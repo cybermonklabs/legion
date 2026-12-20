@@ -654,7 +654,7 @@ theorem heldBlocked_congr {a b : State} (ht : b.tasks = a.tasks) (hw : b.agentWa
   rcases h t (ht ▸ htm) hs hwt i hH' with ⟨x, hx⟩ | ⟨j, hj⟩
   · refine Or.inl ⟨x, ?_⟩
     unfold OccupantHolds at hx ⊢
-    rw [hr, hw, hid]
+    rw [hr, hw, hid, occupantStranded_congr ht]
     exact hx
   · refine Or.inr ⟨j, ?_⟩
     unfold EarlierHolds at hj ⊢

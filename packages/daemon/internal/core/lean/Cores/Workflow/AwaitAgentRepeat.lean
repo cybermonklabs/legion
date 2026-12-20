@@ -582,8 +582,8 @@ branch, which is no merge of its work (R24), the entry tells the phase finished 
 conclusion's second half names. -/
 theorem await_agent_again_takes_at_episode0 (s : State) (e : Event) (he : e.kind = EventAwaitAgent)
     (h0 : ∃ f ∈ (step s e).2, f.kind = EffectAwaitAgent ∧ f.id = 0) :
-    (∃ f ∈ (step (step s e).1 e).2,
-      f.kind = EffectAwaitAgent ∨ f.kind = EffectOweTask ∨ f.kind = EffectTakeMerge) ∨
+    (∃ f ∈ (step (step s e).1 e).2, f.kind = EffectAwaitAgent ∨ f.kind = EffectOweTask ∨
+      (e.agentStart.phase = Merging ∧ f.kind = EffectTakeMerge)) ∨
     ∃ t ∈ s.tasks, t.id = e.agentStart.task ∧ e.agentStart.phase = Merging ∧ t.pullState = PullRequestMerged ∧
       t.pullMergedIntoIssueBase = true := by
   rw [step_awaitAgent_eq (s := s) he] at h0 ⊢
@@ -642,7 +642,7 @@ theorem await_agent_again_takes_at_episode0 (s : State) (e : Event) (he : e.kind
       · left
         obtain ⟨g, hgm, hgk⟩ := owes_merging (held s e.«at» e.agentStart ti stp since).s e.«at» e.agentStart ti stp
           (by rw [held_task s e.«at» e.agentStart ti stp since hT]; exact Bool.eq_false_iff.2 hmb)
-        exact ⟨g, hgm, Or.inr (hgk.imp id fun h => h.2)⟩
+        exact ⟨g, hgm, Or.inr (hgk.imp id fun h => ⟨hT.2.2.2.2.2.1.symm.trans h.1, h.2⟩)⟩
     · left
       obtain ⟨since2, h2⟩ := awaitAgent_takes (held s e.«at» e.agentStart ti stp since).s e.«at» e.agentStart ti stp
         hT2 hbb hno

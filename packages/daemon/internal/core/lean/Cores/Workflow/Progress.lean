@@ -105,9 +105,11 @@ def HeldStart (s : State) (t : Task) (i : Nat) : Prop :=
 instance (s : State) (t : Task) (i : Nat) : Decidable (HeldStart s t i) := by unfold HeldStart; infer_instance
 
 /-- An occupant of the running steps holds the agent the held start at index `i` waits for (`agentRunning`'s branch
-over the record's running steps, `Step.lean:40-45`). -/
+over the record's running steps, `Step.lean:56-65`). An occupant whose task stands at its merge for good holds none
+(`occupantStranded`): M2 counts no wait behind it as held progress. -/
 def OccupantHolds (s : State) (i : Nat) (a : AgentOccupant) : Prop :=
   a ∈ s.runningAgents ∧ a.task ≠ (s.agentWaiters.getD i default).task ∧ a.childrenHeld = false ∧
+    occupantStranded s a.task = false ∧
     agentsMatch (heldIdentity s i) { planned := a.agent, claim := a.claimAgent } = true
 
 instance (s : State) (i : Nat) (a : AgentOccupant) : Decidable (OccupantHolds s i a) := by
@@ -428,10 +430,15 @@ shared module `Fact.lean`. -/
 there (`Events.AwaitAgent`, `corerun/workflowcore/events.go:180-203`: `agentStart` of the line at that place), and the
 engine hands only the start of a step that stands, waiting for nothing (`giveBusyStarts`), or that waits for its agent
 (`adoptWaits`, `events.go:120-160`). A merge's start among them: a merge waits for its merger's agent as any step waits
-for its own (LEGION's rule of 2026-12-18, agreed 03:02Z). The engine starts no merger for a merge already made into no
-other issue's branch while no link holds the close: the move into the merge takes it (`mergeClosesAtMove`,
-`workflow/engine_phase_start.go:153-201`), and the merged handler takes it in the fact its pull request merges
-(`workflow/pullrequest.go:986-1131`), as `EngineWrite.startRun` reads of every start the engine makes. -/
+for its own (LEGION's rule of 2026-12-18, agreed 03:02Z). The engine hands no start of a merge already made into no
+other issue's branch while no link holds the close (`CloseHeld`: a link holds it, `setHolds`, or the boot has not taken
+the links yet, `awaitsBoot`; `workflow/core_doors.go:183-192`, which the loader gives the core at
+`corerun/workflowcore/load.go:123`): the move into
+the merge stands the step and takes the merge (`mergeClosesAtMove`, `workflow/engine_phase_start.go:151-173, 198-202`);
+the merged handler (`workflow/pullrequest.go:993-1180`) takes it where its task stands at its merge (`awaitsMerge`, then
+`closeMerged`, `:1164-1169`); and promotion and the boot's resume skip a step `StepFinished` calls finished, a merge
+made with no link holding it (`workflow/effects.go:38-43, 80-89`). `EngineWrite.startRun` reads the same of every start
+the engine makes. -/
 def StartMatches (s : State) (start : Owe) : Prop :=
   (∀ t ∈ s.tasks, t.id = start.task → t.«at» = start.place → start.phase = Merging →
     t.pullState = PullRequestMerged → t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧

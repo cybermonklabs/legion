@@ -162,9 +162,9 @@ theorem blocked_of_unready {s : State} {c : Nat} (hk : s.runningAgentsKnown = tr
       simp
     · unfold RunsUnder
       simp only [hk, ↓reduceIte]
-      rintro ⟨o, ho, hne, hcho, hsame⟩
+      rintro ⟨o, ho, hne, hcho, hstr, hsame⟩
       rw [hid, sameAgent_iff] at hsame
-      exact hO ⟨o, ho, hne, hcho, hsame⟩
+      exact hO ⟨o, ho, hne, hcho, hstr, hsame⟩
     · intro e he hge hche hste hany hsame
       obtain ⟨j, hjc, -, rfl⟩ := mem_take_index he
       rw [taskWithId_any] at hany

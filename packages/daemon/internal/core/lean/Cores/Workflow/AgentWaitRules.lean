@@ -63,14 +63,16 @@ def runPlace (u : Task) : Int64 :=
 /-- A task other than `except` runs a step under the agent `a`: one of the running agents, where `s` knows them, not
 held by children; else a task running, held or held for its children, waiting for nothing and not held by its
 children, at a step that is not the owner's. A merge is a step as any other (LEGION's rule of 2026-12-18, agreed
-03:02Z). -/
+03:02Z), but a task that stands at its merge for good occupies no agent (`standsMergedElsewhere`,
+`occupantStranded`). -/
 def RunsUnder (s : State) (except : String) (a : AgentIdentity) : Prop :=
   if s.runningAgentsKnown = true then
-    ∃ o ∈ s.runningAgents, o.task ≠ except ∧ o.childrenHeld = false ∧ SameAgent a ⟨o.agent, o.claimAgent⟩
+    ∃ o ∈ s.runningAgents, o.task ≠ except ∧ o.childrenHeld = false ∧ occupantStranded s o.task = false ∧
+      SameAgent a ⟨o.agent, o.claimAgent⟩
   else
     ∃ u ∈ s.tasks, (stepAt u (runPlace u)).2 = true ∧ u.id ≠ except ∧
       (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
-      u.agentHeldByChildren = false ∧ (stepAt u (runPlace u)).1.owner = false ∧
+      u.agentHeldByChildren = false ∧ (stepAt u (runPlace u)).1.owner = false ∧ standsMergedElsewhere u = false ∧
       SameAgent a (agentOfStep (stepAt u (runPlace u)).1 (claimOf s u (runPlace u)))
 
 instance (s : State) (except : String) (a : AgentIdentity) : Decidable (RunsUnder s except a) := by
@@ -280,6 +282,49 @@ theorem taskWithId_any (s : State) (id : String) (f : Task → Bool) :
   rw [taskWithId_eq]
   cases (taskIndex s.tasks id).2 <;> rfl
 
+/-- The stranded read of an occupant reads the task `taskIndex` finds for its id. -/
+theorem occupantStranded_eq (s : State) (id : String) :
+    occupantStranded s id =
+      ((taskIndex s.tasks id).2 && standsMergedElsewhere (s.tasks.getD (taskIndex s.tasks id).1 default)) :=
+  taskWithId_any s id standsMergedElsewhere
+
+/-- The stranded read of an occupant reads the tasks alone. -/
+theorem occupantStranded_congr {a b : State} (ht : b.tasks = a.tasks) (id : String) :
+    occupantStranded b id = occupantStranded a id := by
+  unfold occupantStranded
+  rw [ht]
+
+/-- The first task a test finds is the same once the task at an index, which it does not find, is replaced by another
+it does not find. -/
+theorem find?_set_other (p : Task → Bool) : ∀ (l : List Task) (k : Nat) (Y : Task), p (l.getD k default) = false →
+    p Y = false → (l.set k Y).find? p = l.find? p
+  | [], _, _, _, _ => rfl
+  | a :: l, 0, Y, hX, hY => by
+    simp only [List.getD_cons_zero] at hX
+    simp [List.find?_cons, hX, hY]
+  | a :: l, k + 1, Y, hX, hY => by
+    simp only [List.getD_cons_succ] at hX
+    simp only [List.set_cons_succ, List.find?_cons]
+    rw [find?_set_other p l k Y hX hY]
+
+/-- Replacing the task at an index by one of its id changes the stranded read of no occupant of another id. -/
+theorem occupantStranded_set {a b : State} {k : Nat} {Y : Task} (ht : b.tasks = a.tasks.set k Y)
+    (hX : (a.tasks.getD k default).id = Y.id) {id : String} (hne : id ≠ Y.id) :
+    occupantStranded b id = occupantStranded a id := by
+  have hp : ∀ u : Task, u.id = Y.id → (u.id == id) = false := fun u hu => by
+    rw [hu]; simpa using fun h => hne h.symm
+  unfold occupantStranded
+  rw [ht, find?_set_other _ a.tasks k Y (hp _ hX) (hp _ rfl)]
+
+/-- Whether a task stands at its merge for good reads its line, place, state, and own pull request alone. -/
+theorem standsMergedElsewhere_congr {u v : Task} (hl : u.line = v.line) (ha : u.«at» = v.«at»)
+    (hs : (u.state != TaskHeldForChildren) = (v.state != TaskHeldForChildren)) (hp : u.pullState = v.pullState)
+    (hb : u.pullMergedIntoIssueBase = v.pullMergedIntoIssueBase) :
+    standsMergedElsewhere u = standsMergedElsewhere v := by
+  have hst : stepAt u u.«at» = stepAt v v.«at» := by unfold stepAt; rw [hl, ha]
+  unfold standsMergedElsewhere
+  rw [hst, hs, hp, hb]
+
 theorem skip_or_done {β : Type} (k m : Bool) (y d : β) :
     (if k = true then pure (ForInStep.yield y) else if m = true then pure (ForInStep.done d)
       else pure (ForInStep.yield y) : Id (ForInStep β)) =
@@ -294,20 +339,21 @@ theorem runsUnder_iff (s : State) (except : String) (a : AgentIdentity) :
   · simp only [hk, ↓reduceIte, Id.run_bind]
     rw [forIn_any]
     by_cases hany : (s.runningAgents.any fun o =>
-        o.task != except && !o.childrenHeld && agentsMatch a { planned := o.agent, claim := o.claimAgent }) = true
+        o.task != except && !o.childrenHeld && !occupantStranded s o.task &&
+          agentsMatch a { planned := o.agent, claim := o.claimAgent }) = true
     · simp only [hany, ↓reduceIte]
       simp only [List.any_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true'] at hany
-      obtain ⟨o, ho, ⟨h1, h2⟩, h3⟩ := hany
-      exact iff_of_true ⟨o, ho, h1, h2, (sameAgent_iff _ _).2 h3⟩ rfl
+      obtain ⟨o, ho, ⟨⟨h1, h2⟩, h4⟩, h3⟩ := hany
+      exact iff_of_true ⟨o, ho, h1, h2, h4, (sameAgent_iff _ _).2 h3⟩ rfl
     · simp only [hany, Bool.false_eq_true, ↓reduceIte]
       refine iff_of_false ?_ (by intro h; cases h)
-      rintro ⟨o, ho, h1, h2, h3⟩
-      exact hany (List.any_eq_true.2 ⟨o, ho, by simp [h1, h2, (sameAgent_iff _ _).1 h3]⟩)
+      rintro ⟨o, ho, h1, h2, h4, h3⟩
+      exact hany (List.any_eq_true.2 ⟨o, ho, by simp [h1, h2, h4, (sameAgent_iff _ _).1 h3]⟩)
   · have hk' : s.runningAgentsKnown = false := by simpa using hk
     simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
     let P := fun u : Task => (stepAt u (runPlace u)).2 = true ∧ u.id ≠ except ∧
       (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
-      u.agentHeldByChildren = false ∧ (stepAt u (runPlace u)).1.owner = false ∧
+      u.agentHeldByChildren = false ∧ (stepAt u (runPlace u)).1.owner = false ∧ standsMergedElsewhere u = false ∧
       SameAgent a (agentOfStep (stepAt u (runPlace u)).1 (claimOf s u (runPlace u)))
     rw [forIn_congr _ _ (g := fun u _ => if decide (P u) = true then pure (ForInStep.done (some true, ()))
       else pure (ForInStep.yield (none, ()))) ?_, forIn_any]

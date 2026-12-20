@@ -36,13 +36,27 @@ def startIdentity (s : State) (t : Task) (step : LineStep) (claim : String) : Ag
     | some o => { a with claim := o.claimAgent }
     | none => a
 
+/-- Go's `standsMergedElsewhere` (`agent_wait.go`): `t` stands at its merge with its own pull request merged into
+another issue's branch, not held for its children. That merge moves nothing and starts no merger (`enterReady`), and
+only a person or the controller ending the issue moves the task. A task held for its children there occupies its last
+implementation agent for its retro instead (`rememberHeldRetroAgent`). -/
+def standsMergedElsewhere (t : Task) : Bool :=
+  (stepAt t t.«at»).2 && t.state != TaskHeldForChildren && (stepAt t t.«at»).1.phase == Merging &&
+    t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase
+
+/-- The task of the record's occupant `id`, the first task of that id, stands merged elsewhere (Go's `agentRunning`:
+`taskIndex`, then `standsMergedElsewhere`). -/
+def occupantStranded (s : State) (id : String) : Bool :=
+  (s.tasks.find? (·.id == id)).any standsMergedElsewhere
+
 /-- Go's `agentRunning` (`agent_wait.go`): a task other than `except` runs a step under the agent `identity`. A merge
 is a step as any other: its merger runs under its agent and is busy while it runs (LEGION's rule of 2026-12-18, agreed
-03:02Z as one rule, with no special case for a merge). -/
+03:02Z as one rule, with no special case for a merge). A task that stands at its merge for good runs nothing there
+(`standsMergedElsewhere`), so it occupies no agent, though the record lists it among the running steps. -/
 def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool := Id.run do
   if s.runningAgentsKnown then
     for running in s.runningAgents do
-      if running.task != except && !running.childrenHeld &&
+      if running.task != except && !running.childrenHeld && !occupantStranded s running.task &&
           agentsMatch identity { planned := running.agent, claim := running.claimAgent } then
         return true
     return false
@@ -56,7 +70,8 @@ def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool
       step := next.1
       ok := next.2
     if !ok || task.id == except || (task.state != TaskRunning && task.state != TaskHeld &&
-        task.state != TaskHeldForChildren) || task.wait != "" || task.agentHeldByChildren || step.owner then
+        task.state != TaskHeldForChildren) || task.wait != "" || task.agentHeldByChildren || step.owner ||
+        standsMergedElsewhere task then
       continue
     if agentsMatch identity (agentOfStep step (claimOf s task place)) then
       return true

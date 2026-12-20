@@ -206,6 +206,7 @@ theorem runsUnder_mono {s s' : State} {x except : String} {a : AgentIdentity} {t
     (hk : s'.runningAgentsKnown = s.runningAgentsKnown) (ha : s'.ownArchitect = s.ownArchitect)
     (ht : s'.tasks = s.tasks.set ti X) (hT : (s.tasks.getD ti default).wait = WaitAgent)
     (hR : PutAgents s.runningAgents s'.runningAgents x) (hfree : ∀ o ∈ s.runningAgents, o.task ≠ x)
+    (htask : ∀ id, id ≠ x → taskWithId s' id = taskWithId s id)
     (h : RunsUnder s except a) : RunsUnder s' except a := by
   have hc : ∀ (u : Task) (p : Int64), claimOf s' u p = claimOf s u p := by
     intro u p
@@ -215,11 +216,14 @@ theorem runsUnder_mono {s s' : State} {x except : String} {a : AgentIdentity} {t
   rw [hk]
   by_cases hkn : s.runningAgentsKnown = true
   · rw [ite_eq_left hkn] at h ⊢
-    obtain ⟨o, ho, h1, h2, h3⟩ := h
-    exact ⟨o, hR.keep ho (hfree o ho), h1, h2, h3⟩
+    obtain ⟨o, ho, h1, h2, h4, h3⟩ := h
+    refine ⟨o, hR.keep ho (hfree o ho), h1, h2, ?_, h3⟩
+    show (taskWithId s' o.task).any standsMergedElsewhere = false
+    rw [htask _ (hfree o ho)]
+    exact h4
   · rw [ite_eq_right hkn] at h ⊢
-    obtain ⟨u, hu, h1, h2, h3, h4, h5, h6, h7⟩ := h
-    refine ⟨u, ?_, h1, h2, h3, h4, h5, h6, by rw [hc]; exact h7⟩
+    obtain ⟨u, hu, h1, h2, h3, h4, h5, h6, h8, h7⟩ := h
+    refine ⟨u, ?_, h1, h2, h3, h4, h5, h6, h8, by rw [hc]; exact h7⟩
     rw [ht]
     refine mem_set_of_ne hu fun he => ?_
     rw [← he, h4] at hT
@@ -435,7 +439,7 @@ theorem notReady_before {s s' : State} {i k : Nat} {x : String} {X : Task}
   refine ⟨h1, h2.trans F.gen, hst.symm.trans h3, ?_, h5, fun hrun => h6 ?_, ?_⟩
   · rw [htask _ hwx] at h4; exact h4
   · rw [hag]
-    exact runsUnder_mono F.known F.arch F.tasks hT F.agents hfree hrun
+    exact runsUnder_mono F.known F.arch F.tasks hT F.agents hfree htask hrun
   · intro e he hgen hch hfresh hrun hsame
     have hmem : e ∈ s.agentWaiters := List.mem_of_mem_take he
     have hiTake : e ∈ s.agentWaiters.take i :=

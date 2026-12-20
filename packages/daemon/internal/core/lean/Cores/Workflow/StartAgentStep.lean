@@ -162,11 +162,11 @@ theorem entered_quiet {B S : State} {i : Nat} {x : String} {X : Task} (F : Entry
       (F.liveId hax hla) (F.liveId hbx hlb)
 
 /-- An entry that starts its task keeps the contract and the occupants apart, where the occupant it puts in holds the
-agent the start runs as and shares it with no other occupant not held by its children. -/
+agent the start runs as and shares it with no other occupant of a live start not held by its children. -/
 theorem entered_started {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFrame B S i x X) {v : AgentOccupant}
     (hv : v.task = x) (hR : S.runningAgents = put (forgotten B.runningAgents x) v byTask) (hvc : v.childrenHeld = false)
     (hvo : Occupies v (agentOf S X))
-    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ x → b.childrenHeld = false →
+    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ x → b.childrenHeld = false → LiveId B b.task →
       agentsMatch ⟨v.agent, v.claimAgent⟩ ⟨b.agent, b.claimAgent⟩ = false)
     (hsnap : SnapshotBut B [x]) (hap : ApartBut B [x]) : RunningSnapshot S ∧ OccupantsApart S := by
   obtain ⟨hk, hsorted, hcov⟩ := hsnap
@@ -187,10 +187,10 @@ theorem entered_started {B S : State} {i : Nat} {x : String} {X : Task} (F : Ent
     by_cases hax : a.task = x
     · rw [honly a ha hax]
       have hbx : b.task ≠ x := fun h => hab (hax.trans h.symm)
-      exact hfree b (hE.mem hb hbx) hbx hbc
+      exact hfree b (hE.mem hb hbx) hbx hbc (F.liveId hbx hlb)
     · by_cases hbx : b.task = x
       · rw [honly b hb hbx, agentsMatch_comm]
-        exact hfree a (hE.mem ha hax) hax hac
+        exact hfree a (hE.mem ha hax) hax hac (F.liveId hax hla)
       · exact hap a (hE.mem ha hax) b (hE.mem hb hbx) hab (by simpa using hax) (by simpa using hbx) hac hbc
           (F.liveId hax hla) (F.liveId hbx hlb)
 
@@ -550,15 +550,19 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
         (fun y hy => by simp only [Bool.and_eq_true, beq_iff_eq] at hy; exact hy.1.1.trans hwid)]
       exact ⟨rfl, rfl⟩
     · -- the busy read found the agent free
-      intro b hb' hbt hbc
+      intro b hb' hbt hbc hlb
       cases hm' : agentsMatch I ⟨b.agent, b.claimAgent⟩
       · rfl
       · exfalso
+        have hstr : occupantStranded working b.task = false := by
+          rw [occupantStranded_set (a := B.s) (b := working) (k := i) (Y := waiting) rfl (hidT.trans hwid.symm)
+            (fun h => hbt (h.trans hwid))]
+          exact stranded_of_liveId hd hlb
         apply hb
         refine ⟨hidne, hcne, howner, Or.inl ?_⟩
         unfold RunsUnder
         rw [if_pos hk]
-        exact ⟨b, hb', hbt, hbc, (sameAgent_iff _ _).2 hm'⟩
+        exact ⟨b, hb', hbt, hbc, hstr, (sameAgent_iff _ _).2 hm'⟩
   · -- the step reserves no agent: no occupant is put in
     refine entered_quiet hF (Or.inl ?_) hsnap hap ?_
     · rw [hRS]

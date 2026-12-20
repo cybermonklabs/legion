@@ -168,12 +168,13 @@ theorem invalidAgentWait_wants {s : State} {w : AgentWaiter} (h : invalidAgentWa
     exact absurd h (by decide)
 
 /-- What a release reads of the held start `i` it starts: its task is at a place of the list, the start's claim is
-the step's, and no other occupant, not held by its children, shares the agent the start runs as. -/
+the step's, and no other occupant, not held by its children and not standing at its merge for good, shares the agent
+the start runs as. -/
 theorem ready_facts {s : State} {i : Nat} {w : AgentWaiter} {t : Task} (hk : s.runningAgentsKnown = true)
     (hw : s.agentWaiters.getD i default = w) (ht : s.tasks.getD (taskIndex s.tasks w.task).1 default = t)
     (hv : invalidAgentWait s w = "") (hr : agentWaitReady s i = true) :
     (taskIndex s.tasks w.task).1 < s.tasks.length ∧ claimOf s t t.«at» = w.claim ∧
-      ∀ b ∈ s.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
+      ∀ b ∈ s.runningAgents, b.task ≠ t.id → b.childrenHeld = false → occupantStranded s b.task = false →
         agentsMatch (startIdentity s t (stepAt t t.«at»).1 w.claim) ⟨b.agent, b.claimAgent⟩ = false := by
   have hf := invalidAgentWait_found hv
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
@@ -190,10 +191,10 @@ theorem ready_facts {s : State} {i : Nat} {w : AgentWaiter} {t : Task} (hk : s.r
   rw [ite_eq_left hst, ← hat] at hnr
   unfold RunsUnder at hnr
   rw [ite_eq_left hk] at hnr
-  intro b hb hbt hbc
+  intro b hb hbt hbc hbs
   cases hm : agentsMatch (startIdentity s t (stepAt t t.«at»).1 w.claim) ⟨b.agent, b.claimAgent⟩
   · rfl
-  · exact (hnr ⟨b, hb, fun h => hbt (h.trans hid.symm), hbc, (sameAgent_iff _ _).2 hm⟩).elim
+  · exact (hnr ⟨b, hb, fun h => hbt (h.trans hid.symm), hbc, hbs, (sameAgent_iff _ _).2 hm⟩).elim
 
 /-! ## Occupants put in by task, without a forget -/
 
@@ -255,11 +256,11 @@ theorem put_quiet {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFram
       (F.liveId hax hla) (F.liveId hbx hlb)
 
 /-- A release that starts its task keeps the contract and the occupants apart, where the occupant it puts in holds
-the agent the start runs as and shares it with no other occupant not held by its children. -/
+the agent the start runs as and shares it with no other occupant of a live start not held by its children. -/
 theorem put_started {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFrame B S i x X) {v : AgentOccupant}
     (hv : v.task = x) (hR : S.runningAgents = put B.runningAgents v byTask) (hvc : v.childrenHeld = false)
     (hvo : Occupies v (agentOf S X))
-    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ x → b.childrenHeld = false →
+    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ x → b.childrenHeld = false → LiveId B b.task →
       agentsMatch ⟨v.agent, v.claimAgent⟩ ⟨b.agent, b.claimAgent⟩ = false)
     (hsnap : SnapshotBut B [x]) (hap : ApartBut B [x]) : RunningSnapshot S ∧ OccupantsApart S := by
   obtain ⟨hk, hsorted, hcov⟩ := hsnap
@@ -280,10 +281,10 @@ theorem put_started {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFr
     by_cases hax : a.task = x
     · rw [honly a ha hax]
       have hbx : b.task ≠ x := fun h => hab (hax.trans h.symm)
-      exact hfree b (hE.mem hb hbx) hbx hbc
+      exact hfree b (hE.mem hb hbx) hbx hbc (F.liveId hbx hlb)
     · by_cases hbx : b.task = x
       · rw [honly b hb hbx, agentsMatch_comm]
-        exact hfree a (hE.mem ha hax) hax hac
+        exact hfree a (hE.mem ha hax) hax hac (F.liveId hax hla)
       · exact hap a (hE.mem ha hax) b (hE.mem hb hbx) hab (by simpa using hax) (by simpa using hbx) hac hbc
           (F.liveId hax hla) (F.liveId hbx hlb)
 
@@ -335,7 +336,7 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
     (hHt : H.s.tasks = B.tasks.set ti t2) (hHk : Kept B H.s)
     (h2id : t2.id = t.id) (h2at : t2.«at» = t.«at») (h2line : t2.line = t.line)
     (h2or : t2.ownersRetro = t.ownersRetro) (hclaim : claimOf B t t.«at» = claim)
-    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
+    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false → occupantStranded B b.task = false →
       agentsMatch (startIdentity B t (stepAt t t.«at»).1 claim) ⟨b.agent, b.claimAgent⟩ = false) :
     AgentInv (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed).s := by
   have hd : C5Frames.DistinctTasks B := hB.2.2
@@ -422,7 +423,7 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
         (fun y hy => by simp only [Bool.and_eq_true, beq_iff_eq] at hy; exact hy.1.1)]
       exact ⟨startIdentity_planned B t _ claim, rfl⟩
     · -- the release read the agent free
-      exact fun b hb hbt hbc => hfree b hb hbt hbc
+      exact fun b hb hbt hbc hlb => hfree b hb hbt hbc (stranded_of_liveId hd hlb)
   · -- the step reserves no agent: no occupant is put in
     have hra : S.runningAgents = B.runningAgents := by
       rw [hSr]
@@ -486,7 +487,7 @@ theorem release_enter {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : B
     (hB : AgentInv B) (hti : ti < B.tasks.length) (ht : B.tasks.getD ti default = t)
     (h3t : st3.s.tasks = B.tasks.set ti { t with wait := "" }) (h3k : Kept B st3.s)
     (hclaim : claimOf B t t.«at» = claim)
-    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
+    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false → occupantStranded B b.task = false →
       agentsMatch (startIdentity B t (stepAt t t.«at»).1 claim) ⟨b.agent, b.claimAgent⟩ = false)
     (hh : (holdsStart st3 { t with wait := "" } mb c default).1 = false) :
     AgentInv (enterReady (holdsStart st3 { t with wait := "" } mb c default).2

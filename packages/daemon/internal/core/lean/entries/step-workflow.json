@@ -5372,6 +5372,36 @@
       "test": "TestLean_Faults_MergeReservesNothing_control"
     },
     {
+      "name": "Workflow.Faults.MergeReservesNothing.wide_fails",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_wide_fails"
+    },
+    {
+      "name": "Workflow.Faults.MergeReservesNothing.fires_entry",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_fires_entry"
+    },
+    {
+      "name": "Workflow.Faults.MergeReservesNothing.copy_keeps",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_copy_keeps"
+    },
+    {
+      "name": "Workflow.Faults.MergeReservesNothing.refutes_entry",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_refutes_entry"
+    },
+    {
+      "name": "Workflow.Faults.MergeReservesNothing.control_entry",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_control_entry"
+    },
+    {
+      "name": "Workflow.Faults.MergeReservesNothing.entry_wide_fails",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "test": "TestLean_Faults_MergeReservesNothing_entry_wide_fails"
+    },
+    {
       "name": "Workflow.StartAgentStep.entered_quiet",
       "module": "Cores.Workflow.StartAgentStep",
       "test": "TestLean_StartAgentStep_entered_quiet"
@@ -9491,6 +9521,16 @@
       "test": "TestLean_Faults_MergeReservesNothing_refutes",
       "valid": "Workflow.Faults.MergeReservesNothing.control",
       "valid_test": "TestLean_Faults_MergeReservesNothing_control"
+    },
+    {
+      "id": "merge-entry-reserves-nothing",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeReservesNothing",
+      "refutes": "Workflow.StepKeepsOneLiveStart",
+      "witness": "Workflow.Faults.MergeReservesNothing.refutes_entry",
+      "test": "TestLean_Faults_MergeReservesNothing_refutes_entry",
+      "valid": "Workflow.Faults.MergeReservesNothing.control_entry",
+      "valid_test": "TestLean_Faults_MergeReservesNothing_control_entry"
     },
     {
       "id": "attest-wait-keeps-owed",

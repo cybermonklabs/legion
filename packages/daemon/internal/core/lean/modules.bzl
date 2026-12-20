@@ -884,7 +884,7 @@ MODULES = {
         "Cores.Workflow.LegacyWaitsTable",
     ],
     "Cores.Workflow.Faults.MergeReservesNothing": [
-        "Cores.Workflow.StartAgentExclusive",
+        "Cores.Workflow.StartAgentWhole",
     ],
     "Cores.Workflow.Faults.MergeTakenOffMain": [
         "Cores.Workflow.MergeDoneStep",

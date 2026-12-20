@@ -444,21 +444,21 @@ theorem owes_taken_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
 
 /-! ## A free hand-off reads every occupant -/
 
-/-- Where the busy read of a start finds the agent free, no occupant of another task, not held by its children,
-holds that agent. -/
+/-- Where the busy read of a start finds the agent free, no occupant of another task, not held by its children and
+not standing at its merge for good (`occupantStranded`), holds that agent. -/
 theorem free_apart {s : State} {t : Task} {step : LineStep} {claim : String} {i : AgentIdentity}
     (hk : s.runningAgentsKnown = true) (hid : t.id ≠ "") (hc : claim ≠ "")
     (ho : step.owner = false) (hf : agentBusyUnder s t step claim i = false) :
-    ∀ b ∈ s.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
+    ∀ b ∈ s.runningAgents, b.task ≠ t.id → b.childrenHeld = false → occupantStranded s b.task = false →
       agentsMatch i ⟨b.agent, b.claimAgent⟩ = false := by
-  intro b hb hbt hbc
+  intro b hb hbt hbc hbs
   cases hm' : agentsMatch i ⟨b.agent, b.claimAgent⟩
   · rfl
   · exfalso
     have hR : RunsUnder s t.id i := by
       unfold RunsUnder
       rw [if_pos hk]
-      exact ⟨b, hb, hbt, hbc, (sameAgent_iff _ _).2 hm'⟩
+      exact ⟨b, hb, hbt, hbc, hbs, (sameAgent_iff _ _).2 hm'⟩
     have hB : AgentBusyUnder s t step claim i := ⟨hid, hc, ho, Or.inl hR⟩
     rw [(agentBusyUnder_iff s t step claim i).1 hB] at hf
     exact Bool.noConfusion hf
@@ -499,6 +499,31 @@ theorem same_task {l : List Task} (hd : (l.map (·.id)).Nodup) {ti : Nat} (hti :
   by_cases hji : j = ti
   · subst hji; rfl
   · exact absurd hut (nodup_id_ne hd hj hti hji)
+
+/-- A task that reserves an agent does not stand at its merge for good (`Reserves`' exception), so the occupant of its
+id is not read as stranded. -/
+theorem stranded_of_reserves {s : State} {u : Task} (hd : C5Frames.DistinctTasks s) (hu : u ∈ s.tasks)
+    (hr : Reserves s u) : occupantStranded s u.id = false := by
+  rw [occupantStranded_eq]
+  cases hf : (taskIndex s.tasks u.id).2
+  · rfl
+  · obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
+    rw [← same_task hd hlt hu hid.symm, Bool.true_and]
+    obtain ⟨-, -, -, -, -, h6⟩ := hr
+    cases hs : standsMergedElsewhere u
+    · rfl
+    · exfalso
+      apply h6
+      unfold standsMergedElsewhere at hs
+      simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] at hs
+      exact ⟨hs.1.1.2, hs.1.2, hs.2⟩
+
+/-- The occupant of the id of a live start that reserves an agent is not read as stranded. -/
+theorem stranded_of_liveId {s : State} (hd : C5Frames.DistinctTasks s) {x : String} (h : LiveId s x) :
+    occupantStranded s x = false := by
+  obtain ⟨u, hu, hux, -, hru⟩ := h
+  rw [← hux]
+  exact stranded_of_reserves hd hu hru
 
 theorem startIdentity_planned (s : State) (t : Task) (step : LineStep) (claim : String) :
     (startIdentity s t step claim).planned = (agentOfStep step claim).planned := by
@@ -737,6 +762,11 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
         (fun x hx => by simp only [Bool.and_eq_true, beq_iff_eq] at hx; exact hx.1.1)]
       exact ⟨startIdentity_planned s t step start.claim, rfl⟩
     have hvfree := free_apart hk hid hc ho' hfree
+    have hstr : ∀ x, x ≠ t.id → LiveId S x → occupantStranded s x = false := by
+      intro x hx hl
+      obtain ⟨u, hu, hux, -, hru⟩ := hliveId x hx hl
+      rw [← hux]
+      exact stranded_of_reserves hd hu hru
     refine ⟨⟨by rw [hkk]; exact hk, hsorted', ?_⟩, ?_⟩
     · intro u hu hlu hru
       rw [htasks] at hu
@@ -750,10 +780,10 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
       by_cases hat : a.task = t.id
       · rw [honly a ha hat]
         have hbt : b.task ≠ t.id := fun h => hab (hat.trans h.symm)
-        exact hvfree b (hmemL b hb hbt) hbt hbc
+        exact hvfree b (hmemL b hb hbt) hbt hbc (hstr _ hbt hlb)
       · by_cases hbt : b.task = t.id
         · rw [honly b hb hbt, agentsMatch_comm]
-          exact hvfree a (hmemL a ha hat) hat hac
+          exact hvfree a (hmemL a ha hat) hat hac (hstr _ hat hla)
         · exact hap a (hmemL a ha hat) b (hmemL b hb hbt) hab (hidT ▸ hat) (hidT ▸ hbt) hac hbc (hliveId _ hat hla)
             (hliveId _ hbt hlb)
 

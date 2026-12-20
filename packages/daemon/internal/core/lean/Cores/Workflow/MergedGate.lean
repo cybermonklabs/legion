@@ -28,8 +28,11 @@ made (`takeMerge`) where the issue's pull request merged to main.
   its merge next, no link holding the close, no hold of the owner's retro, its merger's agent free as the move reads it)
   takes the merge already made: the task is verifying, `take_merge` is emitted, and no start is owed. A merge waits for
   its merger's agent as any step waits for its own (LEGION's rule of 2026-12-18, agreed 03:02Z), so where that agent is
-  busy the move holds the entry in a wait instead, and the hand-off that follows takes the merge
-  (`owes_merging`, `AwaitAgentRepeat.lean`). Since LEGION's decision of 2026-12-18 01:51Z the move reads the moving task's own
+  busy the copy's move holds the entry in a wait instead. In Go no hand-off follows that wait: the runner carries the
+  move's `await_agent` as the move's own start (`corerun/workflowcore/carry.go:117-125, 363-364`, `EnterStep`), and the
+  engine's start of a merge already made stands the step and takes the merge (`startMove`,
+  `workflow/engine_phase_start.go:151-173, 198-202`), the case `StartMatches` (`Progress.lean`) excludes from the core's
+  hand-offs. Since LEGION's decision of 2026-12-18 01:51Z the move reads the moving task's own
   pull request (`takesMergeAtMove s t`), so the take holds with the contract broken too:
   `Witnesses/MergedGateUnloaded.lean` (`unloaded_takes_merge`), which before that rule was the planted fault showing
   the contract was needed.

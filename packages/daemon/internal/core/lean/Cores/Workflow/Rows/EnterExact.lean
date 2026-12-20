@@ -80,14 +80,18 @@ def runAt (u : Task) : Int64 :=
 /-- doc.go 602-603 and 112-116: a task other than `except` runs under the agent `a`: one of RunningAgents, where `s`
 knows them, its start not held by children; else, derived from Tasks, a task running, held or held for its
 children, waiting for nothing and not held by its children, at a step that is not the owner's. A merge is a step as
-any other (doc.go 105-108, 670-674: a merge place waits for its own agent; LEGION's rule of 2026-12-18, 03:02Z). -/
+any other (doc.go 105-108, 670-674: a merge place waits for its own agent; LEGION's rule of 2026-12-18, 03:02Z). A
+task that stands at its merge with its own pull request merged into another issue's branch, not held for its
+children, occupies no agent, though RunningAgents lists it (doc.go 674-676; `standsMergedElsewhere`, and for an
+occupant the task of its id, `occupantStranded`). -/
 def RunsAs (s : State) (except : String) (a : AgentIdentity) : Prop :=
   if s.runningAgentsKnown = true then
-    ∃ o ∈ s.runningAgents, o.task ≠ except ∧ o.childrenHeld = false ∧ OneAgent a ⟨o.agent, o.claimAgent⟩
+    ∃ o ∈ s.runningAgents, o.task ≠ except ∧ o.childrenHeld = false ∧ occupantStranded s o.task = false ∧
+      OneAgent a ⟨o.agent, o.claimAgent⟩
   else
     ∃ u ∈ s.tasks, (stepAt u (runAt u)).2 = true ∧ u.id ≠ except ∧
       (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
-      u.agentHeldByChildren = false ∧ (stepAt u (runAt u)).1.owner = false ∧
+      u.agentHeldByChildren = false ∧ (stepAt u (runAt u)).1.owner = false ∧ standsMergedElsewhere u = false ∧
       OneAgent a (agentOn (stepAt u (runAt u)).1 (claimOf s u (runAt u)))
 
 /-- doc.go 604 and 106-111, 385-386: a task other than `except` already waits for the agent `a`: where `s` knows
@@ -382,20 +386,21 @@ theorem runsAs_iff (s : State) (except : String) (a : AgentIdentity) :
   · simp only [hk, ↓reduceIte, Id.run_bind]
     rw [forIn_any]
     by_cases hany : (s.runningAgents.any fun o =>
-        o.task != except && !o.childrenHeld && agentsMatch a { planned := o.agent, claim := o.claimAgent }) = true
+        o.task != except && !o.childrenHeld && !occupantStranded s o.task &&
+          agentsMatch a { planned := o.agent, claim := o.claimAgent }) = true
     · simp only [hany, ↓reduceIte]
       simp only [List.any_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true'] at hany
-      obtain ⟨o, ho, ⟨h1, h2⟩, h3⟩ := hany
-      exact iff_of_true ⟨o, ho, h1, h2, (oneAgent_iff _ _).2 h3⟩ rfl
+      obtain ⟨o, ho, ⟨⟨h1, h2⟩, h4⟩, h3⟩ := hany
+      exact iff_of_true ⟨o, ho, h1, h2, h4, (oneAgent_iff _ _).2 h3⟩ rfl
     · simp only [hany, Bool.false_eq_true, ↓reduceIte]
       refine iff_of_false ?_ (by intro h; cases h)
-      rintro ⟨o, ho, h1, h2, h3⟩
-      exact hany (List.any_eq_true.2 ⟨o, ho, by simp [h1, h2, (oneAgent_iff _ _).1 h3]⟩)
+      rintro ⟨o, ho, h1, h2, h4, h3⟩
+      exact hany (List.any_eq_true.2 ⟨o, ho, by simp [h1, h2, h4, (oneAgent_iff _ _).1 h3]⟩)
   · have hk' : s.runningAgentsKnown = false := by simpa using hk
     simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
     let P := fun u : Task => (stepAt u (runAt u)).2 = true ∧ u.id ≠ except ∧
       (u.state = TaskRunning ∨ u.state = TaskHeld ∨ u.state = TaskHeldForChildren) ∧ u.wait = "" ∧
-      u.agentHeldByChildren = false ∧ (stepAt u (runAt u)).1.owner = false ∧
+      u.agentHeldByChildren = false ∧ (stepAt u (runAt u)).1.owner = false ∧ standsMergedElsewhere u = false ∧
       OneAgent a (agentOfStep (stepAt u (runAt u)).1 (claimOf s u (runAt u)))
     rw [forIn_congr _ _ (g := fun u _ => if decide (P u) = true then pure (ForInStep.done (some true, ()))
       else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
@@ -1781,6 +1786,16 @@ theorem find?_set_ne (p : Task → Bool) : ∀ (l : List Task) (k : Nat) (Y : Ta
     simp only [List.set_cons_succ, List.find?_cons]
     rw [find?_set_ne p l k Y hX hY]
 
+/-- Writing a task back at its own index changes the stranded read of no occupant of another id. -/
+theorem occupantStranded_put {s : State} {k : Nat} {Y : Task} (hX : (s.tasks.getD k default).id = Y.id)
+    {id : String} (hne : id ≠ Y.id) :
+    occupantStranded { s with tasks := putTask s.tasks k Y } id = occupantStranded s id := by
+  have hp : ∀ u : Task, u.id = Y.id → (u.id == id) = false := fun u hu => by
+    rw [hu]; simpa using fun h => hne h.symm
+  unfold occupantStranded
+  show ((s.tasks.set k Y).find? (·.id == id)).any standsMergedElsewhere = _
+  rw [find?_set_ne _ s.tasks k Y (hp _ hX) (hp _ rfl)]
+
 /-- Writing a task back at its own index changes no answer of `Busy` about it. -/
 theorem busy_put (s : State) (k : Nat) (Y : Task) (hX : (s.tasks.getD k default).id = Y.id) :
     Busy { s with tasks := putTask s.tasks k Y } Y ↔ Busy s Y := by
@@ -1798,6 +1813,8 @@ theorem busy_put (s : State) (k : Nat) (Y : Task) (hX : (s.tasks.getD k default)
     unfold RunsAs
     by_cases hk : s.runningAgentsKnown = true
     · rw [ite_eq_left hk, ite_eq_left hk]
+      exact ⟨fun ⟨o, ho, h1, h2, h3, h4⟩ => ⟨o, ho, h1, h2, (occupantStranded_put hX h1).symm.trans h3, h4⟩,
+        fun ⟨o, ho, h1, h2, h3, h4⟩ => ⟨o, ho, h1, h2, (occupantStranded_put hX h1).trans h3, h4⟩⟩
     · rw [ite_eq_right hk, ite_eq_right hk]
       exact set_exists_iff hX rfl _ (fun u hu => hu.2.1)
   have hW : ∀ a : AgentIdentity, WaitsAs { s with tasks := putTask s.tasks k Y } Y.id a ↔ WaitsAs s Y.id a := by

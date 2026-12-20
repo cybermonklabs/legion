@@ -108,7 +108,10 @@ func TestLean_SnapshotFault_snapshot_without_y_breaks(t *testing.T) {
 var mergeReservesNothing = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeReservesNothing",
 	"Workflow.Faults.MergeReservesNothing.copy_decides", "Workflow.Faults.MergeReservesNothing.fires",
 	"Workflow.Faults.MergeReservesNothing.refutes", "Workflow.Faults.MergeReservesNothing.fires_beside",
-	"Workflow.Faults.MergeReservesNothing.refutes_beside", "Workflow.Faults.MergeReservesNothing.control")
+	"Workflow.Faults.MergeReservesNothing.refutes_beside", "Workflow.Faults.MergeReservesNothing.control",
+	"Workflow.Faults.MergeReservesNothing.wide_fails", "Workflow.Faults.MergeReservesNothing.fires_entry",
+	"Workflow.Faults.MergeReservesNothing.copy_keeps", "Workflow.Faults.MergeReservesNothing.refutes_entry",
+	"Workflow.Faults.MergeReservesNothing.control_entry", "Workflow.Faults.MergeReservesNothing.entry_wide_fails")
 
 func TestLean_Faults_MergeReservesNothing_copy_decides(t *testing.T) {
 	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.copy_decides")
@@ -127,6 +130,24 @@ func TestLean_Faults_MergeReservesNothing_refutes_beside(t *testing.T) {
 }
 func TestLean_Faults_MergeReservesNothing_control(t *testing.T) {
 	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.control")
+}
+func TestLean_Faults_MergeReservesNothing_wide_fails(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.wide_fails")
+}
+func TestLean_Faults_MergeReservesNothing_fires_entry(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.fires_entry")
+}
+func TestLean_Faults_MergeReservesNothing_copy_keeps(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.copy_keeps")
+}
+func TestLean_Faults_MergeReservesNothing_refutes_entry(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.refutes_entry")
+}
+func TestLean_Faults_MergeReservesNothing_control_entry(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.control_entry")
+}
+func TestLean_Faults_MergeReservesNothing_entry_wide_fails(t *testing.T) {
+	mergeReservesNothing.Check(t, "Workflow.Faults.MergeReservesNothing.entry_wide_fails")
 }
 
 var startAgentStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentStep",
