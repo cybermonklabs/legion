@@ -3,7 +3,6 @@ package chips
 import (
 	"iter"
 	"regexp"
-	"slices"
 	"strings"
 
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
@@ -23,24 +22,19 @@ func RewriteLinks(markdown string, link func(out *strings.Builder, written, word
 // stands outside code blocks, code spans, escaped characters, pictures and links, so a writer of
 // text changes no code, no link and no address. The code and the links are read once over the
 // whole of markdown (readCode), so a block in a quote or a list item, a span in a paragraph after
-// one, and a backtick in a link's address read as they do in the page. text is given the markdown
-// the run stands in, the text between two code blocks, and the run's bounds in it, so it can read
-// what stands either side of the run, and writes what stands in its place to out. Code blocks,
-// code spans, escaped characters and pictures stay as written.
+// one, and a backtick in a link's address read as they do in the page; each code range is then
+// read once, in order, the spans between two code blocks written as the code of the text between
+// them and each block as written. text is given the markdown the run stands in, the text between
+// two code blocks, and the run's bounds in it, so it can read what stands either side of the run,
+// and writes what stands in its place to out. Code blocks, code spans, escaped characters and
+// pictures stay as written.
 func rewriteMarkdown(markdown string, link func(out *strings.Builder, written, words, href string), text func(out *strings.Builder, markdown string, start, end int)) string {
 	ranges, links := readCode(markdown)
-	return rewriteCode(markdown, slices.Values(ranges), links, link, text)
-}
-
-// rewriteCode is rewriteMarkdown's rewrite of markdown, given its code ranges in order and its
-// links (readCode). It reads each range once: the spans between two code blocks are written as
-// the code of the text between them, and each block as written.
-func rewriteCode(markdown string, ranges iter.Seq[dispatchtext.CodeRange], links map[int]inlineLink, link func(out *strings.Builder, written, words, href string), text func(out *strings.Builder, markdown string, start, end int)) string {
 	var out strings.Builder
 	out.Grow(len(markdown))
 	var spans []dispatchtext.CodeRange
 	from := 0
-	for code := range ranges {
+	for _, code := range ranges {
 		if !code.Block {
 			spans = append(spans, code)
 			continue

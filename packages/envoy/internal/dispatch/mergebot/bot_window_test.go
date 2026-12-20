@@ -50,7 +50,7 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	h.Settle(1, w.head)
 	h.Reconcile()
 	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
-		Results: func(_ context.Context, issue, head, _, _ string, _ int) (mergebot.IssueResults, error) {
+		Results: func(_ context.Context, issue, head, _, _ string, _ int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.asked++
@@ -119,7 +119,7 @@ func TestMergeBotReadsResultsForTheAdmittedPullRequest(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModePrint)
-	w.bot.Results = func(_ context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+	w.bot.Results = func(_ context.Context, issue, head, repo, base string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 		if issue != "ACME-1" || head != w.head || repo != mergewindowtest.Repo || base != w.h.Origin.SHA("main") || number != 1 {
 			return mergebot.IssueResults{Read: true, Failing: []string{"wrong-pull-request"}}, nil
 		}
