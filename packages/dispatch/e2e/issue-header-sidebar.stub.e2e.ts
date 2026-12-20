@@ -131,15 +131,32 @@ async function expectParentPath(page: Page, scene: HeaderSidebarScene): Promise<
   });
 }
 
-// Row 4: the sidebar stands beside the body from 1280 px, folds under the head from 761 to
-// 1279 px, where the body takes the window's content width, and stands after the body at 760 px
-// and below. Control: put `HeaderDetails` back.
+/** Shows or hides today's page's review margin, whichever it is not yet. */
+async function setMargin(page: Page, state: "open" | "shut"): Promise<void> {
+  const toggle = page.getByRole("button", {
+    exact: true,
+    name: state === "open" ? "Show margin" : "Hide margin",
+  });
+  if (await toggle.isVisible()) await toggle.click();
+  await expect(
+    page.getByRole("button", {
+      exact: true,
+      name: state === "open" ? "Hide margin" : "Show margin",
+    })
+  ).toBeVisible();
+}
+
+// Row 4: the sidebar stands beside the body only where the page's own column leaves the body at
+// least 640 px (a reply's quoted link and the authors' names collapse below it), folds under the
+// head from 761 px where it does not, and stands after the body at 760 px and below. At 1440 px
+// the review margin is shut for the beside reading. Control: put `HeaderDetails` back.
 async function expectSidebarPlace(
   page: Page,
   scene: HeaderSidebarScene,
   width: number
 ): Promise<void> {
   await openAt(page, `/issues/${scene.issue}`, width);
+  if (width >= 1280) await setMargin(page, "shut");
   const sidebar = issueSidebar(page);
   await expect(sidebar).toBeAttached();
   // The body: the tab's panel the page shows, which the sidebar stands beside or after.
@@ -178,6 +195,20 @@ async function expectSidebarPlace(
       true
     );
   }
+}
+
+// Row 4, the room: at 1280x720 with the review margin open, the page's column would leave the body
+// less than 640 px beside the sidebar, so the sidebar folds under the head and the body keeps at
+// least 640 px. Control: place the sidebar beside the body from 1280 px by the window alone.
+async function expectSidebarRoom(page: Page, scene: HeaderSidebarScene): Promise<void> {
+  await openAt(page, `/issues/${scene.issue}`, 1280, 720);
+  await setMargin(page, "open");
+  await expect(issueSidebarFold(page), "the sidebar folds beside the open margin").toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
+  const box = await page.locator("[role='tabpanel']:not([hidden])").first().boundingBox();
+  expect(box?.width ?? 0, "the body keeps at least 640 px").toBeGreaterThanOrEqual(640);
 }
 
 /** Where each row of today's Details stands now: the sidebar's row of that label, the head's
@@ -349,6 +380,8 @@ test("today's head and sidebar draw, place, keep and audit every property at 144
   await test.step("row 4: the sidebar stands beside, folded or after by width", async () => {
     for (const width of DESKTOP) await expectSidebarPlace(page, scene, width);
   });
+  await test.step("row 4: at 1280x720 beside the open margin the sidebar folds and the body keeps 640 px", () =>
+    expectSidebarRoom(page, scene));
   await test.step("row 5: every property Details showed is reachable", () =>
     expectCensusReached(page, scene));
   await test.step("row 9: the head and sidebar pass the design audits", async () => {
