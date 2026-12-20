@@ -542,7 +542,7 @@ func firstParent(ctx context.Context, repo, head string) (string, error) {
 }
 
 // requireCommit refuses rev, naming it, when the clone's own object store lacks it. The report
-// fetches nothing: the pr-title job runs .github/scripts/fetch-main-history.sh after its checkout,
+// fetches nothing: the quality job runs .github/scripts/fetch-main-history.sh after its checkout,
 // which leaves HEAD's and main's whole history in it, and a developer's whole clone holds its own
 // history. A fetch here with a depth would make such a clone shallow, and one without a depth,
 // the lazy fetch a partial clone makes when a read names a commit it lacks among them, would hide
