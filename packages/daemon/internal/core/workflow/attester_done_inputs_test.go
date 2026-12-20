@@ -203,7 +203,8 @@ func TestAFailureOfAPassedInputStillReturnsIt(t *testing.T) {
 func TestAFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
 	t.Parallel()
 	got, effects := Step(doneAttesting(PullRequestMerged, PullRequestMerged), NewReport(200, cFails("a", "b")))
-	kinds := []EffectKind{EffectRecordDefect, EffectRecordDefect, EffectNotice, EffectEndStep, EffectReadInputs}
+	// The step's agent is told once that its fail stands (tellFailStands, spec v135 "Work on main").
+	kinds := []EffectKind{EffectRecordDefect, EffectRecordDefect, EffectRoleMessage, EffectNotice, EffectEndStep, EffectReadInputs}
 	if k := effectKinds(effects); !slices.Equal(k, kinds) {
 		t.Fatalf("the failure of inputs on main emitted %v, want %v: %+v", k, kinds, effects)
 	}

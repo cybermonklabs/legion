@@ -69,15 +69,15 @@ func TestMergedFailureTable(t *testing.T) {
 		controlStart *State
 	}{
 		// Astra's F3: t's tester fails a and c, both on main. The failure stands in t's evidence, a defect
-		// is recorded for each, and t goes on as after a pass (here past its one step: passed, its own
-		// head's read asked). The control returns both inputs.
+		// is recorded for each, t's tester is told once, and t goes on as after a pass (here past its one
+		// step: passed, its own head's read asked). The control returns both inputs.
 		{name: "an_attesters_failure_naming_only_work_on_main_stands",
 			start: mfAttester(), on: []string{"a", "c"}, event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task c: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task t: at=1 state=passed wait= pass=0 pull=open joinAttempt=1",
-				"evidence a<-t fail", "evidence c<-t fail",
-				"effect record_defect", "effect record_defect", "effect notice",
+				"evidence a<-t fail", "evidence c<-t fail", msToldT,
+				"effect record_defect", "effect record_defect", "effect " + msStandsT, "effect notice",
 				"effect end_step task=t result=failed returnedTo=0", "effect read_attestations"},
 			control: []string{"task a: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
@@ -102,14 +102,15 @@ func TestMergedFailureTable(t *testing.T) {
 				"effect owe_task task=a place=1", "effect open", "effect owe_task task=c place=1", "effect open",
 				"effect end_step task=t result=failed returnedTo=0"}},
 		// Astra's F3 for a task's own work: m's own tester fails m, whose work is on main. The failure
-		// stands, m's defect is recorded, and m goes past its tester: passed, standing on main, since
-		// its own tester's fail keeps it from done. The control returns m to its implementer.
+		// stands, m's defect is recorded, the tester is told once, and m goes past its tester: passed,
+		// standing on main, since its own tester's fail keeps it from done. The control returns m to its
+		// implementer.
 		{name: "an_own_testers_failure_of_work_on_main_stands",
 			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, true), on: []string{"m"},
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
 			want: []string{"task m: at=2 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"evidence m<-m fail",
-				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"},
+				"evidence m<-m fail", msToldM,
+				"effect record_defect", "effect " + msStandsM, "effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			control: []string{"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"evidence m<-m fail",
 				"effect owe_task task=m place=1", "effect open", "effect notice",
@@ -118,19 +119,35 @@ func TestMergedFailureTable(t *testing.T) {
 		{name: "an_own_testers_failure_of_work_on_main_stands_without_attestation",
 			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, false), on: []string{"m"},
 			event: NewReport(200, msTesterReport("m", "m1", nil)),
-			want: []string{"task m: at=2 state=done wait= pass=0 pull=open joinAttempt=0",
-				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"},
+			want: []string{"task m: at=2 state=done wait= pass=0 pull=open joinAttempt=0", msToldM,
+				"effect record_defect", "effect " + msStandsM, "effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			control: []string{"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"effect owe_task task=m place=1", "effect open", "effect notice",
 				"effect end_step task=m result=failed returnedTo=1"}},
-		// m's own reviewer requests changes of m, whose work is on main: the request stands, m's defect
-		// is recorded and m goes on; the control returns m.
+		// m's own reviewer completes, naming nothing and giving no verdict, beside a request for changes
+		// of m, whose work is on main. The report alone decides (spec v135, "A review round"): the
+		// request records nothing and is told the reviewer once, and the pass attests m, which is done.
+		// The control returns m, as a request for changes of work not on main always did.
 		{name: "an_own_reviewers_request_for_changes_of_work_on_main_stands",
 			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionChangesRequested, "m1"), nil, true),
 			on:    []string{"m"}, event: NewReport(200, msReviewerReport("m", "m1", "rev-1")),
-			want: []string{"task m: at=2 state=passed wait= pass=0 pull=open joinAttempt=0",
+			want: []string{"task m: at=2 state=done wait= pass=0 pull=open joinAttempt=0",
+				"evidence m<-m pass", msToldM,
+				"effect " + msOwnRequestM1, "effect notice", "effect end_step task=m result=passed returnedTo=0"},
+			control: []string{"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"evidence m<-m fail",
-				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"},
+				"effect owe_task task=m place=1", "effect open", "effect notice",
+				"effect end_step task=m result=failed returnedTo=1"}},
+		// The same completion with the verdict fail: m's defect is recorded, the reviewer is told once,
+		// and m goes on, its run ending failed. The control's verdict is read as none (verdictOf), and
+		// the request for changes returns m as before.
+		{name: "an_own_reviewers_fail_of_work_on_main_stands",
+			start: msImplementing(PullRequestOpen, implReview, 2, Reviewer, "v", msDecision(DecisionChangesRequested, "m1"), nil, true),
+			on:    []string{"m"}, event: NewReport(200, msVerdict(msReviewerReport("m", "m1", "rev-1"), VerdictFail)),
+			want: []string{"task m: at=2 state=passed wait= pass=0 pull=open joinAttempt=0",
+				"evidence m<-m fail", msToldM,
+				"effect record_defect", "effect role_message to=v body=The fail of task m's step at head m1 stands, and task m's own work is already on main, so no return can take that work back. Legion recorded a defect of the issue for it, which the issue's next change carries.",
+				"effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			control: []string{"task m: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"evidence m<-m fail",
 				"effect owe_task task=m place=1", "effect open", "effect notice",

@@ -304,9 +304,11 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 	ended := Notice{To: s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: ending.Role, Phase: stands,
 		Summary: row.Summary, Verdict: row.Verdict}
 	// A review decision ends its step at the head the decision names, over the commit the completion
-	// reported and over the pull request's head then (the engine's reviewedCommitOf).
+	// reported and over the pull request's head then (the engine's reviewedCommitOf); a review of a
+	// task whose own work is on main ends at the head its report names, which alone decides it (spec
+	// v135, "A review round"), and at the decision's head only where no report names one.
 	endCommit := row.Commit
-	if stands == Reviewing && row.Decision.State != "" {
+	if stands == Reviewing && row.Decision.State != "" && (!onMain(t) || row.Commit == "") {
 		endCommit = row.Decision.Head
 	}
 	return ended, StepRecord{Task: t.ID, Place: t.At, Role: ending.Role, Claim: row.Claim, Entry: entry.Entry,
@@ -381,13 +383,15 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	t := st.s.Tasks[ti]
 	if onMain(t) {
 		// The failure holds no task: its defect is recorded and the row marked, as a failure that
-		// names only work on main is (recordMergedDefects), so no settle rejoins t for it.
+		// names only work on main is (recordMergedDefects), so no settle rejoins t for it, and the
+		// step's agent is told once that its fail stands (tellFailStands).
 		row := rowAt(st.s.Rows, t.ID, t.At, worked.Role)
 		entry, ran := entryRun(st.s.Runs, t.ID, t.At, worked.Role)
 		st.recordDefect(t, t, worked.Role, carried.Head, carried.Summary, worked.Record, row.ReportKey, true)
 		row.MainFailureRecorded, row.MainFailureNoRun = true, !ran
 		row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
 		st.s.Rows = putRow(st.s.Rows, row)
+		st.tellFailStands(t, worked.Role, carried.Head, worked.Claim, []string{t.ID})
 		st.goesOnFailed(ti, carried, ended, worked)
 		return
 	}
