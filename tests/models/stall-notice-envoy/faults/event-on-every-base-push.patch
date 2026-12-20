@@ -1,0 +1,12 @@
+# event-on-every-base-push: each CONFLICTING read of a told head, which each push to the base owes, decides its event again; violates onceForEachHead.
+--- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
++++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
+@@ -199,7 +199,7 @@
+       history: x.history, observed: x.observed, prepared: x.prepared, closeAge: x.closeAge, merged: x.merged }
+     else if (a.mergeable == UNKNOWN) { ...x, ladder: true }
+     else if (a.mergeable == MERGEABLE) { ...x, owed: owed, ladder: false, first: noFirst }
+-    else if (x.standing == a.head) { ...x, owed: owed, ladder: false, first: noFirst }
++    else if (x.standing == a.head) { ...x, owed: owed, ladder: false, first: noFirst, pending: a.head }
+     else if (x.first.head == a.head and x.first.age >= CONFIRM_TICKS)
+       { ...x, owed: owed, ladder: false, first: noFirst, told: x.told.union(Set(a.head)),
+         pending: if (x.told.contains(a.head)) x.pending else a.head, standing: a.head,
