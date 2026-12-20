@@ -280,7 +280,8 @@ func TestWholeIssueChecksWaitOnlyForPartsInTheirCombinedScope(t *testing.T) {
 // another repository than the one R names does not hold R back (R3). Once that part has merged and
 // a part opens on legion/KEY-y in acme/one, R is not yet due. R is a check CI proves, so its pass
 // is the result its run at acme/one's head derived: Dispatch refuses a recorded result for such a
-// check (refuseCheckProvedByCI).
+// check (refuseCheckProvedByCI). R's CI is read in Dispatch's CI record, and GitHub is asked for
+// no CI.
 func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
 	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)
@@ -307,10 +308,8 @@ func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
 	partInTwo := delivery.PullRequestHead{Repo: two, Number: 1, HeadRef: part, HeadSHA: eachHeadH2}
 	store(delivery.PullRequestHead{Repo: one, Number: 1, HeadRef: work, HeadSHA: eachHeadH1}, nil)
 	store(partInTwo, nil)
-	github.set(one, eachHeadH1, completedRun(61, ciCheckRun, "success"))
-	github.deliver(t, one, 1, eachHeadH1)
-	github.set(two, eachHeadH2, completedRun(62, ciCheckRun, "failure"))
-	github.deliver(t, two, 1, eachHeadH2)
+	github.deliver(t, one, eachHeadH1, completedRun(61, ciCheckRun, "success"))
+	github.deliver(t, two, eachHeadH2, completedRun(62, ciCheckRun, "failure"))
 	recordStored(t, handler, issue.Key, "ordinary", eachHeadH1)
 
 	read := readResults(t, handler, issue.Key)
@@ -321,9 +320,6 @@ func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
 		headOfOne, headOfOne, "yes", "")
 	if r.CI == nil || r.CI.Commit != eachHeadH1 || r.CI.Repo != one {
 		t.Errorf("with the part open in acme/two, R's CI = %+v, want the read of acme/one's head %s", r.CI, eachHeadH1)
-	}
-	if asked := github.requests(two, eachHeadH2); asked != 0 {
-		t.Errorf("GitHub was asked %d times for the check runs at the part's head in acme/two, want never: it is no head of R", asked)
 	}
 
 	merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
@@ -337,6 +333,7 @@ func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
 	if r.CI != nil {
 		t.Errorf("with the part open in acme/one, R's CI = %+v, want none: a check that is not yet due reads no CI", r.CI)
 	}
+	github.requireNoCIRead(t, "the reads of R with the part open in acme/two and then in acme/one")
 }
 
 func checkQualifiedBranchesAcrossRepositories(t *testing.T) {
@@ -461,10 +458,8 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", text)
 	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, nil)
 	writeBranchCheckHead(t, rig, 2, wholeIssueRef, ciJobHead, nil)
-	github.set(ciJobRepository, ciJobCommit, completedRun(51, ciCheckRun, "success"))
-	github.deliver(t, ciJobRepository, 1, ciJobCommit)
-	github.set(ciJobRepository, ciJobHead, completedRun(52, ciCheckRun, "success"))
-	github.deliver(t, ciJobRepository, 2, ciJobHead)
+	github.deliver(t, ciJobRepository, ciJobCommit, completedRun(51, ciCheckRun, "success"))
+	github.deliver(t, ciJobRepository, ciJobHead, completedRun(52, ciCheckRun, "success"))
 
 	read := readResults(t, handler, issue.Key)
 	part, whole := checkOf(t, read, "part"), checkOf(t, read, "whole")
@@ -473,9 +468,6 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 	}
 	if whole.CI != nil || len(whole.Results) != 0 || whole.PassStands.Reason != model.ReasonNotYetDue {
 		t.Errorf("whole's CI = %+v, %d results, reason %q; want no CI or result and not_yet_due", whole.CI, len(whole.Results), whole.PassStands.Reason)
-	}
-	if got := github.requests(ciJobRepository, ciJobHead); got != 0 {
-		t.Errorf("GitHub reads at the whole issue's head = %d, want none", got)
 	}
 
 	merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
@@ -487,6 +479,7 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 			t.Errorf("after the part merged, %s's CI = %+v, %d results, pass_stands %q; want one result and a pass at %s", id, check.CI, len(check.Results), check.PassStands.Answer, commit)
 		}
 	}
+	github.requireNoCIRead(t, "the reads of the part and the whole")
 }
 
 // TestAFailedDiscoveryLeavesABranchCheckNotKnown reads a check that names a branch none of the

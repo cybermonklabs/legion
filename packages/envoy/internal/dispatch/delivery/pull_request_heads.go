@@ -1089,8 +1089,8 @@ const unparkLinkedRead = `
 // head_before_sha is the `before` of the push whose head the row stores: a push's write that
 // applies sets it, any other write that changes head_sha clears it, and a write that keeps the
 // head keeps it, as does a copy of the head it names (upsertHeadReplaced), which keeps the head.
-// ci_record_expires_at is when the CI record of the row's head expires, which the CI reconcile, the
-// check states settler and the CI record watch write and this statement never names: the trigger
+// ci_record_expires_at is when the CI record of the row's head expires, which the CI reconcile
+// writes and this statement never names: the trigger
 // pull_request_heads_ci_record_expiry (migration 20261206090013) clears it on a write that moves
 // head_sha to another commit, since that time is of the head the row no longer holds, whichever
 // release writes the head, and every other write keeps it.

@@ -11,6 +11,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"os"
@@ -19,7 +20,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -204,11 +204,11 @@ console.log("parsed " + payloads.length);`)
 
 // TestEachKindOfChangePublishesTheNewState: each kind of write that can change a state publishes
 // it, each in a rig of its own: a result recorded, a result retracted, the words of a check moved
-// by a document version, a head moved by delivery.UpsertPullRequestHead, a CI run the listener's
-// record holds as concluded, whose settlement the test stands in for with check_states_owe, a
-// check removed, which publishes the head's new set of checks in the set form, and a read of the
-// record that failed, which publishes unknown for read_failed and leaves one mark for a later
-// read. It fails at a settler that appends no check.state_changed.
+// by a document version, a head moved by delivery.UpsertPullRequestHead, a CI run concluded in
+// Dispatch's CI record by a batch of the CI lane, which marks the issue itself
+// (check_states_owe_commit), a check removed, which publishes the head's new set of checks in the
+// set form, and a read of the record that failed, which publishes unknown for read_failed and leaves
+// one mark for a later read. It fails at a settler that appends no check.state_changed.
 func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 	t.Parallel()
 	t.Run("recorded", func(t *testing.T) {
@@ -268,18 +268,16 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 			t.Fatal("the state of k1 at H1, a former head of #70, which is still open, is no longer published")
 		}
 	})
-	t.Run("CI settled through check_states_owe", func(t *testing.T) {
+	t.Run("CI concluded through check_states_owe_commit", func(t *testing.T) {
 		t.Parallel()
 		rig := newCheckStatesRig(t, checkStatesWithCI)
-		owner, name, _ := strings.Cut(ciJobRepository, "/")
-		rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "in_progress", "", "")
+		rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "in_progress", "", "")
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 		started := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
 		if len(started) != 1 || started[0].state() != "no" || started[0].Payload.CICase != ciCaseNotCompleted {
 			t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", eventLines(started), ciCaseNotCompleted)
 		}
-		rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
-		rig.owe(t, rig.issue)
+		rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
 		events := settleOwed(t, rig)
 		wantEvents(t, "k3's run concluded", events, stateWant{"k3", eachHeadH1, "yes", ""})
 		if !slices.Equal(events[0].Payload.Roles, []string{ciResultRole}) || events[0].Payload.CICase != "success" {
@@ -304,13 +302,12 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 	t.Run("a read that failed", func(t *testing.T) {
 		t.Parallel()
 		rig := newCheckStatesRig(t, checkStatesWithCI)
-		owner, name, _ := strings.Cut(ciJobRepository, "/")
-		rig.ci.put(owner, name, 70, eachHeadH1, "not a record")
+		rig.settler.evidence = failingCIReader{err: errors.New("the CI record's tables do not answer")}
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 		began := databaseNow(t, rig.database.Pool)
 		events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
 		ended := databaseNow(t, rig.database.Pool)
-		wantEvents(t, "a record that does not decode", events, stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
+		wantEvents(t, "a read of the record that failed", events, stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
 		marks := marksHeld(t, rig.database, rig.issue)
 		wantRetryDuring(t, marks, began, ended, rig.settler.schedule.retry)
 	})

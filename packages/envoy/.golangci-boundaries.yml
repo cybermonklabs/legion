@@ -138,6 +138,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -266,6 +267,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -358,6 +360,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -442,6 +445,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -598,6 +602,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -685,6 +690,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -795,6 +801,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -872,6 +879,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -979,6 +987,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -1094,6 +1103,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -1189,6 +1199,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -1304,6 +1315,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -1506,6 +1518,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - github.com/sjawhar/envoy/cmd/merge-window$
             - github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - github.com/sjawhar/envoy/internal/dispatch/delivery$
             - github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -1690,6 +1703,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -1868,6 +1882,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -1947,6 +1962,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -2147,6 +2163,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -2263,6 +2280,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -2345,6 +2363,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -2463,6 +2482,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
             - pkg: github.com/sjawhar/envoy/cmd/merge-window$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/lanerepair$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
@@ -2897,6 +2917,7 @@ linters:
             - '!**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
             - '!**/packages/envoy/cmd/dispatch-freeze-test/**.go'
             - '!**/packages/envoy/internal/dispatch/architecture/notes/notestest/**.go'
+            - '!**/packages/envoy/internal/dispatch/cievents/cieventstest/**.go'
             - '!**/packages/envoy/internal/dispatch/delivery/deliverytest/**.go'
             - '!**/packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest/**.go'
             - '!**/packages/envoy/internal/dispatch/mergewindow/mergewindowtest/**.go'
@@ -2931,6 +2952,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest$
@@ -3097,22 +3119,6 @@ linters:
       - path: ^internal/dispatch/mergewindow/mergewindowtest/harness\.go$ # cistore: dispatch://INFRA-7179
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
-      # dispatch://INFRA-7401 moves the check states settler's one read of CI onto the copy of
-      # the record the intake keeps, and with it the intake's watch of the record's writes.
-      - path: ^internal/dispatch/api/check_states_ci\.go$ # cistore: dispatch://INFRA-7401
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
-      - path: ^internal/dispatch/delivery/ci_record_marks\.go$ # bus, cistore and kvwatch: dispatch://INFRA-7401
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore|kvwatch)'
-      - path: ^internal/dispatch/delivery/ci_record_marks\.go$ # bus.Client's Connection() and JS(): dispatch://INFRA-7401
-        linters: [forbidigo]
-        text: ^use of `[^`]*\.(Connection|JS)`
-      # A merged head's kept runs are read from the listener's record until Dispatch keeps each
-      # head's CI from its own check_run events (dispatch://INFRA-3663).
-      - path: ^internal/dispatch/delivery/ci_merged_heads\.go$ # bus and cistore: dispatch://INFRA-3663
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
       # dispatch://INFRA-7347 sends role intents through Envoy's role send and moves the
       # subscriber route onto the filtered queries.
       - path: ^cmd/dispatch/boot_config\.go$ # roles: dispatch://INFRA-7347
@@ -3159,9 +3165,6 @@ linters:
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/agentstream/agentstream\.go$ # bus: dispatch://INFRA-7349
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
-      - path: ^internal/dispatch/api/message_delivery\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/api/message_queue_publish\.go$ # bus: dispatch://INFRA-7349
@@ -3438,6 +3441,9 @@ linters:
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/auth' is not allowed from list 'dispatch-module-order-platform'
+      - linters: [depguard]
+        path: ^internal/dispatch/routes/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/cievents' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/docs' is not allowed from list 'dispatch-module-order-platform'

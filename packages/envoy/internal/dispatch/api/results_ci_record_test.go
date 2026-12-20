@@ -1,15 +1,14 @@
-// results_ci_record_test.go holds the results read to the listener's CI record: the selection
-// (cichecks.Select) decides each check CI proves at a head from the runs GitHub lists there and the
-// facts of each GitHub Actions suite that the listener's record of the issue's pull requests there
-// holds, read from the CI bucket. The read asks GitHub for none of those facts and writes nothing
-// into the record. Each record here is written as the listener writes it, from the check_run and
-// workflow_run webhooks GitHub sends (deliverCIRuns).
+// results_ci_record_test.go holds the results read to Dispatch's CI record: the selection
+// (cichecks.Select) decides each check CI proves at a head from the runs and the facts of each
+// GitHub Actions suite that the record of that head holds (cievents.Read), and a name a gap of the
+// record touches reads unread. The read asks GitHub for no CI and writes nothing into the record.
+// Each record here is written as the CI-lane intake writes it from GitHub's check_run,
+// workflow_run and check_suite deliveries (deliverCIRuns, deliverCIRunsAlone).
 package api
 
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -17,12 +16,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // workflowRunsFixture is the workflow runs of testdata/name, one JSON object a line, each as
@@ -82,22 +79,20 @@ func ciRunSuiteOf(run map[string]any) int64 {
 	return ciNumberOf(suite["id"])
 }
 
-// ciReadWholeSHA is the head that pull request number of repo asks the CI reconcile to read
-// whole (pull_request_heads.ci_read_whole_sha), "" where it asks none.
-func ciReadWholeSHA(t *testing.T, database *store.Store, repo string, number int) string {
+// deliverCIRunsAlone writes runs, check runs as GitHub's REST answer gives them, into Dispatch's
+// CI record of repo at sha as their check_run deliveries alone, and nothing of their suites: the
+// record holds a gap of each suite they name (cievents.GapSuiteRunning), which touches the names
+// of that suite and every name the record does not hold at the head.
+func deliverCIRunsAlone(t *testing.T, rig *ciRecordRig, repo, sha string, runs []map[string]any) {
 	t.Helper()
-	var sha *string
-	if err := database.Pool.QueryRow(t.Context(),
-		`select ci_read_whole_sha from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&sha); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("Dispatch holds no row of %s#%d", repo, number)
-		}
-		t.Fatalf("read the whole-read request of %s#%d: %v", repo, number, err)
-	}
-	if sha == nil {
-		return ""
-	}
-	return *sha
+	rig.w().RunObjects(repo, sha, runs...)
+}
+
+// ciRecordLacks is how the detail of name begins at head, the head of repo#number, where a gap of
+// Dispatch's CI record there touches name: the record of the head does not hold every fact of the
+// runs of that name, followed by the gap.
+func ciRecordLacks(head, repo string, number int, name string) string {
+	return fmt.Sprintf("Dispatch's CI record of %s, the head of %s#%d does not hold every fact of the runs named %s: ", head, repo, number, name)
 }
 
 // assertReadFailed asserts that check, whose ci_check is run, reads unread for read_failed with
@@ -115,227 +110,77 @@ func assertReadFailed(t *testing.T, check displaymodel.CheckBlock, run string, w
 	}
 }
 
-// TestAHeadThatGitHubCouldNotBeReadForReadsUnread: the read's guard holds over the selection. At an
-// open pull request's head whose listener record holds a pass of go-test and of each name the CI
-// checks map gives the check's old name in its place, with the facts of their suites, a read whose
-// listing of the head's check runs GitHub refuses reads each check unread for github_unreadable,
-// the mapped one too, with no derived result and no pass that stands: the selection is not given
-// the record's runs in GitHub's place. Once GitHub answers, both pass from GitHub's runs.
-func TestAHeadThatGitHubCouldNotBeReadForReadsUnread(t *testing.T) {
-	t.Parallel()
-	handler, database, fake := resultsGitHubCheckRuns(t)
-	issue := issueInRepository(t, handler, "RESGU", "acme/widgets", "GitHub unread")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+
-		ciCheckBlock("c2", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+ciMapOldJob+`"`))
-	storeCIJobMap(t, database, ciMapUnit, ciMapRace)
-	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-	fake.set(headCommit, completedRun(21, ciCheckRun, "success"), completedRun(22, ciMapUnit, "success"), completedRun(23, ciMapRace, "success"))
-	fake.deliver(t, 7, headCommit)
-
-	fake.failWith(http.StatusInternalServerError)
-	read := readResults(t, handler, issue.Key)
-	assertUnread(t, checkOf(t, read, "c1"), "status 500")
-	mapped := checkOf(t, read, "c2")
-	assertCI(t, mapped, ciMapOldJob, model.CIStateUnread, ciCaseUnreadable, ciUnconcludedLineOf("c2", ciMapOldJob, ciCaseUnreadable))
-	if len(mapped.Results) != 0 || mapped.PassStands.Answer != model.PassStandsUnknown {
-		t.Fatalf("c2 holds %+v and pass_stands %+v, want no result and pass_stands unknown", mapped.Results, mapped.PassStands)
-	}
-
-	fake.failWith(0)
-	read = readResults(t, handler, issue.Key)
-	assertDerived(t, checkOf(t, read, "c1"), 21, ciCheckRun, "success", model.CIStatePass, headCommit)
-	if mapped := checkOf(t, read, "c2"); mapped.CI == nil || mapped.CI.State != model.CIStatePass || mapped.CI.Result != "ci-run:22+23" {
-		t.Fatalf("once GitHub answers, c2's ci = %+v, want a pass through ci-run:22+23", mapped.CI)
-	}
-}
-
-// TestAHeadWhoseRecordLacksANeededSuiteReadsUnread: a check whose rule needs a GitHub Actions
-// suite's facts that the listener's record lacks reads unread for read_failed, never a pass. At an
-// open pull request's current head, every GitHub Actions suite of the check's name is needed: a
-// record that holds the run of go-test but no workflow_run of its suite names that suite, a head
-// with no record says the bucket holds none, and an overflowed record says so; once the suite's
-// workflow_run is folded into the record, the check passes. At a merged pull request's final head
-// with no record, go-test's one run decides with no facts, while lint, whose runs stand in two
-// suites, needs both suites' facts and reads unread.
+// TestAHeadWhoseRecordLacksANeededSuiteReadsUnread: a check whose name a gap of Dispatch's CI
+// record touches reads unread for read_failed, never a pass, and its detail names the head and the
+// gap. At an open pull request's current head, a record that holds go-test's run and nothing of
+// its suite says that suite has not completed; once the suite's workflow run and completion reach
+// the record, the check passes from the run. A head the record holds no row of says the record
+// holds none, at an open pull request's current head and at a merged pull request's final head
+// alike, for go-test and for lint: missing evidence reads unread, never absent and never a pass.
+// Mutants: SelectionInput leaving the record's gaps out (the first head passes from run 41 before
+// its suite completed; fails); a head with no row read as a known head with no runs (each name
+// absent; fails).
 func TestAHeadWhoseRecordLacksANeededSuiteReadsUnread(t *testing.T) {
 	t.Parallel()
-	handler, database, fake := resultsGitHubCheckRuns(t)
+	handler, database, record, _ := resultsGitHubCI(t)
 	issueInRepository(t, handler, "RESRL", "acme/widgets", "A record that lacks a suite")
 	pass := func() map[string]any { return completedRun(41, ciCheckRun, "success") }
 	open := func(t *testing.T, index int) (string, string, int) {
 		key := issueOfProject(t, handler, "RESRL", fmt.Sprintf("open head %d", index), ciCheckBlock("c1", ciCheckKept))
 		head := fmt.Sprintf("%040x", index)
 		writeHead(t, database, "acme/widgets", 100+index, head, "open", key)
-		fake.set(head, pass())
 		return key, head, 100 + index
 	}
-	t.Run("a record that lacks the suite's workflow run", func(t *testing.T) {
+	t.Run("a record that lacks the suite's facts", func(t *testing.T) {
 		t.Parallel()
 		key, head, number := open(t, 1)
-		recordCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{pass()})
-		assertReadFailed(t, checkOf(t, readResults(t, handler, key), "c1"), ciCheckRun, "41")
+		deliverCIRunsAlone(t, record, "acme/widgets", head, []map[string]any{pass()})
+		assertReadFailed(t, checkOf(t, readResults(t, handler, key), "c1"), ciCheckRun,
+			ciRecordLacks(head, "acme/widgets", number, ciCheckRun)+"check suite 41 has not completed")
 
-		foldCIWorkflowRun(t, fake.record, "acme/widgets", number, head, ciWorkflowRun{suite: 41, path: ciDefaultWorkflow,
-			event: "pull_request", runID: 41, attempt: 1, startedAt: ciSuiteStartedAt})
+		deliverCIRuns(t, record, "acme/widgets", head, []map[string]any{pass()})
 		assertDerived(t, checkOf(t, readResults(t, handler, key), "c1"), 41, ciCheckRun, "success", model.CIStatePass, head)
 	})
-	t.Run("a head with no record", func(t *testing.T) {
+	t.Run("a head the record holds no row of", func(t *testing.T) {
 		t.Parallel()
 		key, head, number := open(t, 2)
 		assertReadFailed(t, checkOf(t, readResults(t, handler, key), "c1"), ciCheckRun,
-			fmt.Sprintf("holds no record of acme/widgets #%d at %s", number, head))
+			ciRecordLacks(head, "acme/widgets", number, ciCheckRun)+"the record holds no row of the head")
 	})
-	t.Run("an overflowed record", func(t *testing.T) {
-		t.Parallel()
-		key, head, number := open(t, 3)
-		fake.record.overflow("acme", "widgets", number, head)
-		assertReadFailed(t, checkOf(t, readResults(t, handler, key), "c1"), ciCheckRun, "overflowed")
-	})
-	t.Run("a merged head with no record", func(t *testing.T) {
+	t.Run("a merged head the record holds no row of", func(t *testing.T) {
 		t.Parallel()
 		key := issueOfProject(t, handler, "RESRL", "merged head", ciCheckBlock("c1", ciCheckKept)+"\n"+
 			ciCheckBlock("c2", `negative_control="`+ciCheckNegativeControl+`" ci_check="lint"`))
 		head := fmt.Sprintf("%040x", 4)
 		writeHead(t, database, "acme/widgets", 104, head, "merged", key)
-		fake.set(head, pass(), completedRun(52, "lint", "success"), completedRun(53, "lint", "success"))
 
 		read := readResults(t, handler, key)
-		assertDerived(t, checkOf(t, read, "c1"), 41, ciCheckRun, "success", model.CIStatePass, head)
-		assertReadFailed(t, checkOf(t, read, "c2"), "lint", "52", "53",
-			fmt.Sprintf("holds no record of acme/widgets #104 at %s", head))
+		assertReadFailed(t, checkOf(t, read, "c1"), ciCheckRun,
+			ciRecordLacks(head, "acme/widgets", 104, ciCheckRun)+"the record holds no row of the head")
+		assertReadFailed(t, checkOf(t, read, "c2"), "lint",
+			ciRecordLacks(head, "acme/widgets", 104, "lint")+"the record holds no row of the head")
 	})
 }
 
-// TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot: at an open pull request's current
-// head where GitHub lists a GitHub Actions run of the check's name whose suite holds no run in the
-// listener's record, as for a pull request opened after its head's push runs ran, a writer's read
-// asks the CI reconcile for a whole read of that head (pull_request_heads.ci_read_whole_sha), and
-// the check reads unread meanwhile; so does a head with no record. The merge gate's read at a head
-// lists no check run, so it asks none. A read-only caller's read asks none, while a writer's read
-// of the same head does. A head whose record holds a run of every listed suite asks none, though
-// one suite's facts are missing (the settler asks for those), and neither does a merged pull
-// request's final head nor a head whose record overflowed.
-func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
-	t.Parallel()
-	fake := newCheckRunsFake()
-	fake.record = newCIRecordRig(t)
-	serving := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, fake.serve)
-	serving.ciRecords = fake.record.reader
-	rig := newBrokerTokenRigOn(t, serving)
-	issueInRepository(t, rig.handler, "RESWR", "acme/widgets", "A run the record never got")
-	caller := newBrokerCaller(t)
-	const readOnly = "a-token-that-only-reads"
-	rig.broker.Says(readOnly, readOnlyToken(caller.jkt))
-	held := func() map[string]any { return completedRun(31, ciCheckRun, "success") }
-	unheld := func() map[string]any { return completedRun(32, ciCheckRun, "success") }
-	for index, row := range []struct {
-		name     string
-		state    string
-		recorded func(head string, number int)
-		read     func(t *testing.T, key, head string, number int)
-		asks     bool
-	}{
-		{name: "a writer's read beside a suite the record never got", state: "open",
-			recorded: func(head string, number int) {
-				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
-			},
-			read: func(t *testing.T, key, _ string, _ int) {
-				assertReadFailed(t, checkOf(t, readResults(t, rig.handler, key), "c1"), ciCheckRun, "32")
-			}, asks: true},
-		{name: "a writer's read of a head with no record", state: "open", asks: true},
-		{name: "the merge gate's read at a head", state: "open",
-			recorded: func(head string, number int) {
-				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
-			},
-			read: func(t *testing.T, key, head string, number int) {
-				if _, err := NewGateReader(rig.served.deps, nil).ResultsAt(t.Context(), key, head, "acme/widgets", "main", number); err != nil {
-					t.Fatalf("the gate's answer of %s at %s: %v", key, head, err)
-				}
-			}},
-		{name: "a read-only caller's read", state: "open",
-			recorded: func(head string, number int) {
-				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
-			},
-			read: func(t *testing.T, key, head string, number int) {
-				response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/issues/"+key+"/results", readOnly, nil))
-				if response.Code != http.StatusOK {
-					t.Fatalf("the read-only read of %s: status=%d body=%s", key, response.Code, response.Body.String())
-				}
-				assertReadFailed(t, checkOf(t, decodeBody[issueResults](t, response), "c1"), ciCheckRun, "32")
-				if asked := ciReadWholeSHA(t, rig.database, "acme/widgets", number); asked != "" {
-					t.Fatalf("the read-only read asked a whole read of %s, want none", asked)
-				}
-				readResults(t, rig.handler, key)
-			}, asks: true},
-		{name: "a record that holds a run of each suite", state: "open",
-			recorded: func(head string, number int) {
-				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
-				recordCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{unheld()})
-			},
-			read: func(t *testing.T, key, _ string, _ int) {
-				assertReadFailed(t, checkOf(t, readResults(t, rig.handler, key), "c1"), ciCheckRun, "32")
-			}},
-		{name: "a merged pull request's final head", state: "merged",
-			recorded: func(head string, number int) {
-				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
-			}},
-		{name: "an overflowed record", state: "open",
-			recorded: func(head string, number int) { fake.record.overflow("acme", "widgets", number, head) }},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			key := issueOfProject(t, rig.handler, "RESWR", row.name, ciCheckBlock("c1", ciCheckKept))
-			head, number := fmt.Sprintf("%040x", index+1), 100+index
-			writeHead(t, rig.database, "acme/widgets", number, head, row.state, key)
-			fake.set(head, held(), unheld())
-			if row.recorded != nil {
-				row.recorded(head, number)
-			}
-			if row.read != nil {
-				row.read(t, key, head, number)
-			} else {
-				readResults(t, rig.handler, key)
-			}
-			want := ""
-			if row.asks {
-				want = head
-			}
-			if asked := ciReadWholeSHA(t, rig.database, "acme/widgets", number); asked != want {
-				t.Fatalf("acme/widgets#%d asks a whole read of %q, want %q", number, asked, want)
-			}
-		})
-	}
-}
-
 // TestTheResultsReadAndTheSettlerGiveOneAnswer: one selection decides each check CI proves for the
-// results read and for the check-state settler (checkStatesCIAt), so at a head whose listener record
-// holds the runs GitHub lists there, with the facts its workflow_run webhooks gave, the two answer
-// alike: the check's state, its case and the result its runs derive. The heads are the captured
-// cases, each the open head of a pull request of its own. LINUX-3358 (unit-tests-2 / test of
-// testdata/check-runs-two-workflows.jsonl) passes from the pull request's run 149587544943, and
+// results read and for the check-state settler (checkStatesCIAt), each reading Dispatch's CI record
+// of the head in the server's database (cievents.StoreReader), so at a head whose record holds the
+// runs and the facts of their suites, as the CI-lane intake writes them from GitHub's deliveries,
+// the two answer alike: the check's state, its case and the result its runs derive. The heads are
+// the captured cases, each the open head of a pull request of its own on a server of its own: the
+// record keys a run by its id, and several cases share their runs. LINUX-3358 (unit-tests-2 / test
+// of testdata/check-runs-two-workflows.jsonl) passes from the pull request's run 149587544943, and
 // from run 149586833002 of the hand-dispatched run-required-jobs.yaml once the repository's CI checks
 // map names that workflow for the name. BET-2252 passes from run 149628693495 beside the later
 // skipped run of a hand-dispatched workflow. INFRA-6274 has no result, the pull request's run having
 // skipped the job, and passes from the dispatched run 150523306409 once the map names ci.yaml. The
 // re-run of workflow run 48668129440, whose two attempts the record holds, passes select from
 // 149598942422, and the partial re-run of suite 124668340223 passes superfans-scanners / test from
-// 140785496313, beside its copy 140792091038. A head whose record never got the workflow_run of a
-// suite reads unread for read_failed in both.
+// 140785496313, beside its copy 140792091038. A head whose record holds the runs and nothing of
+// their suites reads unread for read_failed in both.
 func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 	t.Parallel()
-	fake := newCheckRunsFake()
-	fake.record = newCIRecordRig(t)
 	repos := map[string]bool{"acme/widgets": true, "acme/entries": true}
-	serving := resultsGitHubOptions(t, repos, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" }, fake.serve)
-	serving.ciRecords = fake.record.reader
-	handler, database, _, _ := newRegisteredTestServer(t, serving)
-	issueInRepository(t, handler, "RESOA", "acme/widgets", "One answer")
-	issueInRepository(t, handler, "RESOE", "acme/entries", "One answer under workflows entries")
-	storeCIChecksMapWith(t, database, "acme/entries", ciMapCommit, nil, nil, nil, map[string]string{
-		"unit-tests-2 / test": ".github/workflows/run-required-jobs.yaml",
-		ciSkippedShareJob:     ciDispatchedFile,
-	})
 	twoWorkflows := checkRunsFixture(t, "check-runs-two-workflows.jsonl", 155)
 	twoWorkflowRuns := append(workflowRunsFixture(t, "workflow-runs-two-workflows.jsonl", 3),
 		workflowRunsFixture(t, "workflow-run-attempts-rerun.jsonl", 2)...)
@@ -346,8 +191,9 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 		job       string
 		runs      []map[string]any
 		workflows []ciWorkflowRun
-		// unfolded leaves every workflow_run out of the record, which holds the runs alone.
-		unfolded      bool
+		// alone writes the runs' check_run deliveries alone and nothing of their suites
+		// (deliverCIRunsAlone).
+		alone         bool
 		state, ciCase string
 		result        string
 	}{
@@ -366,26 +212,35 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 		{name: "the partial re-run of suite 124668340223", repo: "acme/widgets", job: "superfans-scanners / test", runs: partial,
 			workflows: workflowRunsFixture(t, "workflow-run-attempts-partial-rerun.jsonl", 2),
 			state:     model.CIStatePass, ciCase: "success", result: "ci-run:140785496313"},
-		{name: "a record that never got a suite's workflow run", repo: "acme/widgets", job: "unit-tests-2 / test", runs: twoWorkflows, unfolded: true,
+		{name: "a record that holds no suite's facts", repo: "acme/widgets", job: "unit-tests-2 / test", runs: twoWorkflows, alone: true,
 			state: model.CIStateUnread, ciCase: ciCaseReadFailed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			serving := resultsGitHubOptions(t, repos, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			record := newCIRecordRig(t)
+			serving.ciRecord = record
+			handler, database, _, _ := newRegisteredTestServer(t, serving)
 			project := "RESOA"
 			if row.repo == "acme/entries" {
 				project = "RESOE"
+				storeCIChecksMapWith(t, database, "acme/entries", ciMapCommit, nil, nil, nil, map[string]string{
+					"unit-tests-2 / test": ".github/workflows/run-required-jobs.yaml",
+					ciSkippedShareJob:     ciDispatchedFile,
+				})
 			}
-			key := issueOfProject(t, handler, project, row.name, ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+row.job+`"`))
+			issue := issueInRepository(t, handler, project, row.repo, row.name)
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+				ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+row.job+`"`))
 			head, number := fmt.Sprintf("%040x", index+1), 100+index
-			writeHead(t, database, row.repo, number, head, "open", key)
-			fake.set(head, row.runs...)
-			if row.unfolded {
-				recordCIRuns(t, fake.record, row.repo, number, head, row.runs)
+			writeHead(t, database, row.repo, number, head, "open", issue.Key)
+			if row.alone {
+				deliverCIRunsAlone(t, record, row.repo, head, row.runs)
 			} else {
-				deliverCIRuns(t, fake.record, row.repo, number, head, row.runs, row.workflows...)
+				deliverCIRuns(t, record, row.repo, head, row.runs, row.workflows...)
 			}
 
-			check := checkOf(t, readResults(t, handler, key), "c1")
+			check := checkOf(t, readResults(t, handler, issue.Key), "c1")
 			if check.CI == nil || check.CI.State != row.state || check.CI.Case != row.ciCase || check.CI.Result != row.result {
 				t.Fatalf("the results read answers c1's ci %+v, want %s for %s from %q", check.CI, row.state, row.ciCase, row.result)
 			}
@@ -395,8 +250,9 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 			}
 			block := check
 			block.Results, block.CI, block.PassStands = nil, nil, displaymodel.CheckPassStands{}
-			answers, _, _, err := checkStatesCIAt(t.Context(), fake.record.reader, checkStateHead{repo: row.repo, sha: head,
-				checks: []displaymodel.CheckBlock{block}, pullRequests: []checkStatePullRequest{{number: number}}, ciMap: maps[row.repo]})
+			answers, err := checkStatesCIAt(t.Context(), cievents.StoreReader{Queryer: database.Pool}, cievents.DispatchChecks{},
+				checkStateHead{repo: row.repo, sha: head, checks: []displaymodel.CheckBlock{block},
+					pullRequests: []checkStatePullRequest{{number: number}}, ciMap: maps[row.repo]})
 			if err != nil {
 				t.Fatalf("the settler's read of %s at %s: %v", row.repo, head, err)
 			}

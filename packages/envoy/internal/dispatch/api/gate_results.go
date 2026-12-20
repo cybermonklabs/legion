@@ -30,7 +30,7 @@ type GateReader struct {
 	// faults, which only a test sets, holds the error a step of resultsOfChecks' ordinary read
 	// fails with, by the step's name: the read itself and the attributed heads answer it in place of
 	// their own answer, and the comparison and the resolve answer their own error joined with it
-	// (TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithTheHeadsAlone).
+	// (TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithAnErrorAlone).
 	faults map[string]error
 }
 

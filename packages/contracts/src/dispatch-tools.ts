@@ -3257,11 +3257,24 @@ export const dispatchToolSpecs = [
       "A result nobody gave a reading says so. A retracted result prints as retracted, with " +
       "the reason and the caller that retracted it. A check with no result says so. " +
       `${CHECK_PROVED_BY_CI}: ` +
-      "no role records its result. Dispatch reads GitHub at the heads where the check's pass " +
-      "must stand, each in that pull request's own repository, and derives one result from the " +
-      "run that its ci_check names at each head it reads. It reads none for a check that is not " +
-      "yet due. One selection decides each check at each head, as the check-state settler decides " +
-      "it from the listener's CI record. A run of a name counts only by the CI App of that name: " +
+      "no role records its result. Dispatch reads its own CI record at the heads where the " +
+      "check's pass must stand, each in that pull request's own repository, and derives one " +
+      "result from the run that its ci_check names at each head it reads. Only the CI lane writes " +
+      "that record, from GitHub's check_run, check_suite, workflow_run and workflow_job events, " +
+      "Dispatch's repairs of them and the backfill, and the read asks GitHub nothing for CI. It " +
+      "reads none for a check that is not yet due. One selection decides each check at each head, " +
+      "as the check-state settler and the merge bot's gate decide it from the same record. A run " +
+      "Dispatch writes itself proves no check: the merge window's own runs (merge-window, Legion " +
+      "merge order and merge-bot), legion-verdict by the verdict App, and the merge window's " +
+      "approval check, such as Legion verification, by its App. A name whose only runs are those " +
+      "reads absent, and the reading says that a run Dispatch writes proves no check. A name that " +
+      "a gap of the record touches reads no result with the case read_failed, whatever its runs " +
+      "say, and the reading names the gap: two completed states of a run that no read of GitHub " +
+      "settled, a delivery the CI lane carried without its body, a run GitHub answered 404 or 410 " +
+      "to, or a check suite whose completion, workflow run, attempts or runs the record lacks. " +
+      "Every name at a head that the record holds no row of reads read_failed too. No read " +
+      "answers the case github_unreadable, which only events stored by older releases hold. " +
+      "A run of a name counts only by the CI App of that name: " +
       "the App that the repository's .dispatch/ci-checks.yaml names for the name under apps, else " +
       "the file's app_id, else GitHub Actions (App 15368); a run of that name by any other App " +
       "proves nothing. The run of the check's own name decides where the head holds one; else each " +
@@ -3292,14 +3305,16 @@ export const dispatchToolSpecs = [
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
       "head, each followed by `    Pull request line:` and the line to write into that pull " +
       "request's body unchanged, then the reading: the " +
-      "conclusion, the run's output title and summary, and its URL. A run that proves nothing " +
+      "conclusion, the run's output title and summary, and its URL. With json, a derived " +
+      "result's actor is {kind: github_app, id: <the slug of the App that wrote the run>}. A run " +
+      "that proves nothing " +
       "prints `- <id> (before_merge): no result:`, the sentence that names why, and the check's " +
       "words, then the `A pass stands:` line, then the line of each head with its `Pull request " +
       "line:`, such as `- Check <id> " +
       "(before_merge): CI run <name> has no result (<case>)`. That is a run that has not " +
       "concluded, one that concluded neutral, skipped or cancelled, one absent at the head, runs " +
-      "that read ambiguous, an " +
-      "issue with no pull request head, or GitHub not read, with what GitHub answered. An issue " +
+      "that read ambiguous, an issue with no pull request head, or a name the CI record cannot " +
+      "decide (read_failed). An issue " +
       "with no pull request head prints no `Pull request line:`, since it has no pull-request " +
       "body to write it in. Each other result, a derived one at another head, prints after these " +
       "lines as a recorded result prints, in the order Dispatch serves them. " +
@@ -3351,7 +3366,7 @@ export const dispatchToolSpecs = [
       at: z
         .string()
         .describe(
-          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
+          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except, for a check CI proves where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads. That check's runs come from Dispatch's CI record, read at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
         )
         .optional(),
       brief: z

@@ -50,8 +50,9 @@ type Run struct {
 // GitHub Actions (AppID 0) also has its workflow run's attempts 1 to Attempt (RunID, Path, Event),
 // completed, written before the suite's completion so the completion is current, and the record
 // then holds every fact the selection reads of it. Attempt 0 is 1, Event "" is pull_request, Path ""
-// is .github/workflows/ci.yaml, RunID 0 is the suite's id plus one, and StartedAt zero is the
-// Writer's clock: attempt n starts n-1 minutes after it.
+// is .github/workflows/ci.yaml, RunID 0 is the suite's id plus one. Attempt k starts at Starts[k-1]
+// where Starts gives it, else StartedAt (zero: the Writer's clock) plus k-1 minutes. Where Attempt
+// is above 1, the record counts only the runs placed in it (Place).
 type Suite struct {
 	Repo, SHA   string
 	ID          int64
@@ -62,6 +63,7 @@ type Suite struct {
 	Attempt     int
 	Path, Event string
 	StartedAt   time.Time
+	Starts      []time.Time
 }
 
 // Writer writes deliveries into pool's record, each at the next stream sequence.
@@ -121,7 +123,13 @@ func (w *Writer) Suite(s Suite) {
 		started = w.now
 	}
 	attempts := max(s.Attempt, 1)
-	newest := started.Add(time.Duration(attempts-1) * time.Minute)
+	startOf := func(attempt int) time.Time {
+		if attempt <= len(s.Starts) && !s.Starts[attempt-1].IsZero() {
+			return s.Starts[attempt-1]
+		}
+		return started.Add(time.Duration(attempt-1) * time.Minute)
+	}
+	newest := startOf(attempts)
 	var raws []cievents.Raw
 	if app == GitHubActionsApp {
 		run, path, event := s.RunID, s.Path, s.Event
@@ -135,7 +143,7 @@ func (w *Writer) Suite(s Suite) {
 			event = "pull_request"
 		}
 		for attempt := 1; attempt <= attempts; attempt++ {
-			at := started.Add(time.Duration(attempt-1) * time.Minute)
+			at := startOf(attempt)
 			raws = append(raws, w.raw(contracts.GithubWorkflowRun, s.Repo, "completed", map[string]any{
 				"action": "completed", "repository": repository(s.Repo),
 				"workflow_run": map[string]any{
@@ -154,6 +162,25 @@ func (w *Writer) Suite(s Suite) {
 			"updated_at": stamp(newest.Add(2 * time.Minute)), "pull_requests": []any{},
 		},
 	}))
+	w.apply(raws)
+}
+
+// Place writes, for each of ids, a completed workflow_job delivery of repo at sha whose job id is
+// that check run's id, in attempt of workflow run runID, so the record places the run in that
+// attempt (W2-E4's workflow_job handler), as a suite whose newest attempt is above 1 needs for each
+// run of that attempt.
+func (w *Writer) Place(repo, sha string, runID int64, attempt int, ids ...int64) {
+	w.t.Helper()
+	raws := make([]cievents.Raw, 0, len(ids))
+	for _, id := range ids {
+		raws = append(raws, w.raw(contracts.GithubWorkflowJob, repo, "completed", map[string]any{
+			"action": "completed", "repository": repository(repo),
+			"workflow_job": map[string]any{
+				"id": id, "run_id": runID, "run_attempt": attempt, "head_sha": sha, "status": "completed",
+				"conclusion": "success", "started_at": stamp(w.now), "completed_at": stamp(w.now.Add(time.Minute)),
+			},
+		}))
+	}
 	w.apply(raws)
 }
 

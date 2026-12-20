@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -23,11 +22,12 @@ import (
 // results_dependency_keys_test.go holds what one results read asks GitHub, by the key the code
 // keys each read by (dependencyKeys): every route the read calls has a row of that table, and one
 // read fetches each key at most once, so two places of one read that need one answer, two checks
-// at one commit, two checks at one head, two repositories of one installation, share one fetch. A
-// fetch is the first request for its key with its pages and the retries a fault caused, and its
-// requests stay inside the page and retry bounds of its route. A key a stored fact answers is not
-// fetched at all. Two reads at once are logged together, and no bound is asserted on them, since
-// the stand-in cannot tell which read made a request.
+// at one commit, two repositories of one installation, share one fetch. A fetch is the first
+// request for its key with its pages and the retries a fault caused, and its requests stay inside
+// the page and retry bounds of its route. A key a stored fact answers is not fetched at all. The
+// read asks GitHub for no CI: it reads a check CI proves from Dispatch's CI record alone. Two reads
+// at once are logged together, and no bound is asserted on them, since the stand-in cannot tell
+// which read made a request.
 
 // dependencyRow is one row of the key table: a GitHub route the results read calls, the key the
 // code keys the read by (key, for a request the stand-in served, as the code keys it), and the
@@ -51,7 +51,6 @@ const (
 	onBranchRow      = "a commit on a branch"
 	holdsRow         = "a merge a commit holds"
 	defaultBranchRow = "the repository's default branch"
-	checkRunsRow     = "a head's check runs"
 	installationRow  = "the installation lookup"
 	grantRow         = "the installation's grant"
 	tokenRow         = "the installation's token"
@@ -123,13 +122,6 @@ var dependencyKeys = []dependencyRow{
 		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return repositoryKey(standInRepo(r)) },
 	},
-	// Keyed by the repository and the head commit: deriveCIResults' readAt (ciHeadKey), up to
-	// ciCheckRunPages pages.
-	{
-		name: checkRunsRow, route: parityCheckRuns,
-		pages: ciCheckRunPages, attempts: 1,
-		key: func(r *http.Request) string { return checkRunsKey(standInRepo(r), r.PathValue("sha")) },
-	},
 	// Keyed by owner/repo: the key of githubapp.Client's repository cache (installationID).
 	{
 		name: installationRow, route: parityInstallation,
@@ -169,11 +161,6 @@ func holdsKey(repo, commit, merge string) string {
 // repositoryKey is the key of a read of repo's default branch.
 func repositoryKey(repo string) string {
 	return "the repository " + repo
-}
-
-// checkRunsKey is the key of a read of the check runs at sha of repo.
-func checkRunsKey(repo, sha string) string {
-	return "the check runs of " + repo + " at " + sha
 }
 
 // installationKey is the key of the lookup of the installation covering repo.
@@ -270,7 +257,9 @@ func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 // of its own, and asserts for each row that the read fetched each key it asked once, each fetch
 // inside its route's bounds, and each key the fixture asks from two places among them
 // (keyedTwice). GitHub answers the first read of keyedUnheaded's pull requests 502, so its one
-// fetch is two requests.
+// fetch is two requests. Each read asks GitHub for no CI, though c1 and c2 are checks CI proves: a
+// read that lists a head's check runs, or reads any other CI, at GitHub fails it
+// (requireNoCIReadOfGitHub).
 //
 // A process that reads after a writer's read stored what it learned fetches no key a stored fact
 // answers. Two reads at once log the fetches of both together and assert no bound on them, since
@@ -303,6 +292,7 @@ func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 				t.Errorf("the read asked GitHub for %s in %v, want one fetch of two requests: a 502 and its retry",
 					pullsKey(parityRepo, keyedUnheaded), counted)
 			}
+			requireNoCIReadOfGitHub(t, fixture.github.counter, "the read by "+caller.who)
 		})
 	}
 	t.Run("a merge-time refresh and a discovery that name one pull request", func(t *testing.T) {
@@ -461,11 +451,14 @@ func dependencyRowNamed(name string) *dependencyRow {
 // keyedGitHub is the stand-in GitHub of the fixture: parityRepo and parityLinkedRepo, each holding
 // every commit, of installation 77, whose default branch is main, answering every route of the key
 // table from its script, GET /repos/{owner}/{repo}/commits/{sha} with the commit itself under a
-// route no row names, and every other request with a 404 under no route. It keeps every request
-// it served, in order (standInRequest), keyed by the row of the key table it is of (rowOf).
+// route no row names, and every other request, a CI read among them, with a 404 under no route. It
+// keeps every request it served, in order (standInRequest), keyed by the row of the key table it
+// is of (rowOf).
 type keyedGitHub struct {
-	url string
-	mu  sync.Mutex
+	// counter is the server the stand-in is served through, which keeps each request with the kind
+	// of CI read it is (githubtest.Kind).
+	counter *githubtest.Counter
+	mu      sync.Mutex
 	// pulls is the pull requests GitHub names for each commit, by pullsKey, a JSON array each;
 	// a commit it does not name heads none.
 	pulls map[string]string
@@ -474,8 +467,6 @@ type keyedGitHub struct {
 	// carries is each compare GitHub answers `behind`, by the key of its row; every other compare
 	// answers `diverged`.
 	carries map[string]bool
-	// runs is the check runs GitHub lists at each head, by checkRunsKey, all on the first page.
-	runs map[string][]map[string]any
 	// faults is the status GitHub answers each next request of a key with, in order, in the
 	// script's place.
 	faults map[string][]int
@@ -498,7 +489,7 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 	t.Helper()
 	g := &keyedGitHub{
 		pulls: map[string]string{}, merged: map[string]linkedMerge{}, carries: map[string]bool{},
-		runs: map[string][]map[string]any{}, faults: map[string][]int{}, lapsing: lapsing,
+		faults: map[string][]int{}, lapsing: lapsing,
 	}
 	mux := http.NewServeMux()
 	g.route(mux, parityInstallation, func(w http.ResponseWriter, _ *http.Request) {
@@ -565,27 +556,13 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		}
 		fmt.Fprintf(w, `{"status":%q}`, status)
 	})
-	g.route(mux, parityCheckRuns, func(w http.ResponseWriter, r *http.Request) {
-		g.mu.Lock()
-		runs := g.runs[checkRunsKey(standInRepo(r), r.PathValue("sha"))]
-		g.mu.Unlock()
-		if requestedPage(r) != 1 || runs == nil {
-			runs = []map[string]any{}
-		}
-		body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		_, _ = w.Write(body)
-	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		route := r.Method + " " + r.URL.Path
 		g.keep(standInRequest{route: route, key: route, page: requestedPage(r), status: http.StatusNotFound})
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"Not Found"}`)
 	})
-	g.url = githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	g.counter = githubtest.NewCounter(t, githubtest.Spec{Handle: mux.ServeHTTP})
 	return g
 }
 
@@ -690,8 +667,8 @@ const (
 )
 
 // keyedVerification is the fixture's Verification document: k1 and k3, two `before_merge` checks;
-// c1 and c2, two checks CI proves, each by a run of its own; d1, a `default_branch` check; and m1,
-// an `after_merge` check.
+// c1 and c2, two checks CI proves, each by a run of its own, which a read takes from Dispatch's CI
+// record; d1, a `default_branch` check; and m1, an `after_merge` check.
 var keyedVerification = siblingChecks + "\n" + ciCheckBlock("c1", ciCheckKept) + "\n" +
 	ciCheckBlock("c2", `negative_control="`+ciCheckNegativeControl+`" ci_check="go-vet"`) + "\n" +
 	parityDefaultBranchCheck + "\n" + parityAfterMergeCheck
@@ -701,9 +678,9 @@ var keyedVerification = siblingChecks + "\n" + ciCheckBlock("c1", ciCheckKept) +
 // application; pull request 51 from d1's merge and m1's; pull request 62's commits from the
 // answers of keyedUnheaded and keyedBehind; whether main carries keyedOnMain from d1's speculative
 // read and from m1, and whether it holds keyedMerge from d1 and m1; parityRepo's default branch
-// from every place that reads it; the check runs at keyedHead from c1 and c2; the installation of
-// parityRepo from each of its reads; and installation 77's token from parityRepo and
-// parityLinkedRepo. Its grant is in no read's key: the installation lookup answers it.
+// from every place that reads it; the installation of parityRepo from each of its reads; and
+// installation 77's token from parityRepo and parityLinkedRepo. Its grant is in no read's key: the
+// installation lookup answers it.
 var keyedTwice = map[string][]string{
 	commitPullsRow:   {pullsKey(parityRepo, keyedUnheaded), pullsKey(parityRepo, keyedBehind)},
 	pullRow:          {pullKey(parityRepo, "51")},
@@ -711,7 +688,6 @@ var keyedTwice = map[string][]string{
 	onBranchRow:      {onBranchKey(parityRepo, "main", keyedOnMain), onBranchKey(parityRepo, "main", keyedOffMain)},
 	holdsRow:         {holdsKey(parityRepo, keyedOnMain, keyedMerge)},
 	defaultBranchRow: {repositoryKey(parityRepo)},
-	checkRunsRow:     {checkRunsKey(parityRepo, keyedHead), checkRunsKey(parityLinkedRepo, keyedLinkedHead)},
 	installationRow:  {installationKey(parityRepo), installationKey(parityLinkedRepo)},
 	tokenRow:         {tokenKey("77")},
 }
@@ -728,9 +704,9 @@ var keyedStored = []string{
 }
 
 // keyedFixture is one Dispatch of the key table's tests: its identity (the clock, the caller and
-// what the stub broker says of the writer's and the read-only token), its stand-in GitHub, the
-// listener's CI record every process of it reads, the process the fixture was built through, and
-// the issue.
+// what the stub broker says of the writer's and the read-only token), its stand-in GitHub, the rig
+// that writes Dispatch's CI record in the database of the process the fixture was built through
+// (nil for a fixture that holds no record), that process, and the issue.
 type keyedFixture struct {
 	identity *parityPair
 	github   *keyedGitHub
@@ -753,8 +729,8 @@ type keyedProcess struct {
 // keyedOffMain and keyedOnMain and m1's at keyedOnMain. Once they are recorded, with GitHub naming no
 // pull request for any commit, GitHub names pull request 62 for keyedUnheaded and keyedBehind, and
 // answers the first read of keyedUnheaded's pull requests 502; answers pull request 51 merged as
-// keyedMerge; carries keyedOnMain on main, holding keyedMerge; and lists a passing c1 run at
-// keyedHead, which the listener's record of pull request 41 holds with its suite.
+// keyedMerge; and carries keyedOnMain on main, holding keyedMerge. Dispatch's CI record holds a
+// passing c1 run at keyedHead, its suite whole.
 func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	t.Helper()
 	fixture := &keyedFixture{identity: newParityIdentity(t, fixtureAppPEM(t)), github: newKeyedGitHub(t, lapsing), record: newCIRecordRig(t)}
@@ -775,6 +751,7 @@ func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 		}
 	}
 	settleAndQuiesce(t, fixture.origin.rig, fixture.origin.documentClock)
+	deliverCIRuns(t, fixture.record, parityRepo, keyedHead, []map[string]any{completedRun(1, ciCheckRun, "success")})
 	github := fixture.github
 	github.mu.Lock()
 	defer github.mu.Unlock()
@@ -788,8 +765,6 @@ func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	}
 	github.carries[onBranchKey(parityRepo, "main", keyedOnMain)] = true
 	github.carries[holdsKey(parityRepo, keyedOnMain, keyedMerge)] = true
-	github.runs[checkRunsKey(parityRepo, keyedHead)] = []map[string]any{completedRun(1, ciCheckRun, "success")}
-	deliverCIRuns(t, fixture.record, parityRepo, 41, keyedHead, github.runs[checkRunsKey(parityRepo, keyedHead)])
 	return fixture
 }
 
@@ -842,22 +817,22 @@ func newRefreshedPullFixture(t *testing.T) *keyedFixture {
 
 // process is a Dispatch process of the fixture on database, or on a database of its own where
 // database is nil: a server whose GitHub client, default-branch cache and claims start empty, on
-// the fixture's clock, stand-in and stub broker answers, reading the fixture's listener CI record
-// where it holds one.
+// the fixture's clock, stand-in and stub broker answers. Dispatch's CI record is in the database:
+// the process that makes the database attaches the fixture's record rig to it, and every process
+// on that database reads what the rig writes.
 func (f *keyedFixture) process(t *testing.T, database *store.Store) keyedProcess {
 	t.Helper()
-	var records CIRecords
-	if f.record != nil {
-		records = f.record.reader
-	}
 	process := keyedProcess{documentClock: clocktest.New(time.Now())}
-	process.rig = newBrokerTokenRigOn(t, testServerOptions{
+	options := testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: f.identity.appKey},
-		githubAPIBase: f.github.url,
+		githubAPIBase: f.github.counter.URL(),
 		documentClock: process.documentClock,
 		store:         database,
-		ciRecords:     records,
-	})
+	}
+	if database == nil {
+		options.ciRecord = f.record
+	}
+	process.rig = newBrokerTokenRigOn(t, options)
 	process.rig.served.resultsClock = f.identity.clock.now
 	process.rig.broker.Says(parityWriterToken, f.identity.writing)
 	process.rig.broker.Says(parityReadOnlyToken, f.identity.narrowed)

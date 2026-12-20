@@ -465,12 +465,15 @@ export const CHECK_CI_CASES_ENDED = [
 ] as const;
 
 /** The cases of such a check whose job has not ended at the head, or whose end could not be read:
- *  its run has not concluded, no run of its name that can prove the check is on the head (a run
- *  of ci-ok's that started at or after 2026-12-19T02:00:00Z, from when a pull request's run
- *  tests nothing, counts as none), no head is held to read at,
- *  GitHub did not answer, a result of the job named no repository that could be resolved, the
- *  read had not started when its batch's bound ended, or the runs of its name at the head disagree
- *  in a way no rule of Dispatch's selection decides. Generated into Go as
+ *  its run has not concluded (not_completed); no run of its name that can prove the check is on the
+ *  head (absent; a run of ci-ok's that started at or after 2026-12-19T02:00:00Z, from when a pull
+ *  request's run tests nothing, counts as none); no head is held to read at (no_head); Dispatch's
+ *  CI record cannot decide the name, since a gap of the record touches it or the record holds no
+ *  row of the head, or a result of the job named no repository that could be resolved
+ *  (read_failed); the read had not started when its batch's bound ended (not_started); or the runs
+ *  of its name at the head disagree in a way no rule of Dispatch's selection decides (ambiguous).
+ *  No read answers github_unreadable, a read of GitHub that did not answer: it stays in the list
+ *  because stored check.state_changed events hold it. Generated into Go as
  *  `contracts.CheckCICasesNotEnded`. */
 export const CHECK_CI_CASES_NOT_ENDED = [
   "not_completed",

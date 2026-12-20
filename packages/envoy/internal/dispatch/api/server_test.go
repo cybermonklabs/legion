@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -422,6 +423,9 @@ type testServerOptions struct {
 	ciRecord       *ciRecordRig
 	ciEvidence     cievents.Reader
 	dispatchChecks cievents.DispatchChecks
+	// githubRate is Deps' count of the server's calls to GitHub (DepsInput.GitHubRate), nil for
+	// none, for a test that reads each call's caller kind through it.
+	githubRate *githubrate.Counter
 	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
 	// testSigningKey.Derive(QuestionMapETagKeyInfo).
 	questionMapETagKeys [][]byte
@@ -699,6 +703,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Logger:                   options.logger,
 		CIEvidence:               options.ciEvidence,
 		DispatchChecks:           options.dispatchChecks,
+		GitHubRate:               options.githubRate,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

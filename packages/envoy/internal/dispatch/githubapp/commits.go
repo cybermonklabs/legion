@@ -302,12 +302,6 @@ func (c *Client) CommitCheckRuns(ctx context.Context, token, owner, repo, sha st
 	return runs, nil
 }
 
-// ScanCommitCheckRuns calls visit for each linked page of a commit's check runs.
-// A caller that selects only a few runs need not keep all of the other pages.
-func (c *Client) ScanCommitCheckRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, visit func([]github.CheckRun)) error {
-	return c.scanCommitCheckRuns(ctx, token, owner, repo, sha, maxPages, nil, visit)
-}
-
 func (c *Client) scanCommitCheckRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, before func(), visit func([]github.CheckRun)) error {
 	return scanCommitObjects(ctx, c, token, owner, repo, sha, "/check-runs?filter=all", "check_runs", maxPages, before, visit,
 		func(body []byte) ([]github.CheckRun, error) {

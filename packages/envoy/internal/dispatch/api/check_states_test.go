@@ -5,7 +5,7 @@
 // The tests are in check_states_publish_test.go (what is published), check_states_settle_test.go
 // (how a settle starts and runs), check_states_subjects_test.go (which heads are subjects, across
 // repositories, links and letter cases), check_states_former_heads_test.go (the former heads of an
-// open pull request) and check_states_ci_test.go (CI from the listener's record).
+// open pull request) and check_states_ci_test.go (CI from Dispatch's CI record).
 //
 // Each test drives the settler itself: settleOwed runs its pass until no mark is due, so a test
 // reads the events one write caused before it makes the next. The tests of the loop run it as
@@ -28,7 +28,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -36,13 +35,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -52,7 +50,7 @@ func checkStatesBlock(id, attributes, words string) string {
 	return ":::check{#" + id + " " + attributes + "}\n" + words + "\n:::\n"
 }
 
-// checkStatesJob is the CI job k3 names: its runs are what the listener's record holds of it.
+// checkStatesJob is the CI job k3 names: its runs are what Dispatch's CI record holds of it.
 const checkStatesJob = "acme-unit"
 
 // checkStatesTwoChecks is the Verification document of most of these tests: k1 and k2, two
@@ -60,8 +58,8 @@ const checkStatesJob = "acme-unit"
 var checkStatesTwoChecks = checkStatesBlock("k1", ciCheckOrdinary, "The server records a result against a check.") + "\n" +
 	checkStatesBlock("k2", ciCheckOrdinary, "The server answers a read of the results.")
 
-// checkStatesWithCI adds k3, a check CI proves: its ci_check names checkStatesJob, whose runs the
-// listener's record holds at each head.
+// checkStatesWithCI adds k3, a check CI proves: its ci_check names checkStatesJob, whose runs
+// Dispatch's CI record holds at each head.
 var checkStatesWithCI = checkStatesTwoChecks + "\n" +
 	checkStatesBlock("k3", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI builds the server at the head.")
 
@@ -106,32 +104,34 @@ func (g *gitHubTrap) logged() []string {
 	return slices.Clone(g.requests)
 }
 
-// settlerServerOptions is what a settler's server is built of beside its database: the
-// listener's CI record it reads, and whether it runs no CI reconcile pass.
-type settlerServerOptions struct {
-	ciRecords         delivery.CIRecords
-	currentHeadExpiry bool
-}
-
 // newSettlerServer is a server on database, as a second process on the rig's database is, whose
 // GitHub client is a gitHubTrap of its own, App key and all, and whose deps the settler is built
-// of (newCheckStatesSettler, Background.RunCheckStates).
-func newSettlerServer(t *testing.T, database *store.Store, options settlerServerOptions) (*server, *gitHubTrap) {
+// of (newCheckStatesSettler, Background.RunCheckStates). It reads Dispatch's CI record in database,
+// as every deployment does.
+func newSettlerServer(t *testing.T, database *store.Store) (*server, *gitHubTrap) {
 	t.Helper()
 	trap, base := newGitHubTrap(t)
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: database, app: &auth.AppConfig{ClientID: "Iv1.check-states", PEM: fixtureAppPEM(t)}, githubAPIBase: base,
-		ciRecords: options.ciRecords, checkStatesCurrentHeadExpiry: options.currentHeadExpiry,
 	})
 	return served, trap
+}
+
+// failingCIReader is a reader of Dispatch's CI record whose every read fails with err, as a read of
+// the record's tables fails where the database does not answer.
+type failingCIReader struct{ err error }
+
+func (r failingCIReader) Read(context.Context, string, string) (cievents.Head, error) {
+	return cievents.Head{}, r.err
 }
 
 // checkStatesRig is a Dispatch on a database of its own, whose server, handler, records every
 // write a test makes and holds no GitHub client, with project ACME, whose default repository is
 // ciJobRepository, and its issue ACME-1, issue, whose Verification document, verification, a test
-// gives; the listener's CI record on a NATS server of the rig's own (ciRecordRig); and a settler
-// built of the deps of a second server on the same database (newSettlerServer), on a lease
-// connection of the rig's own lease pool.
+// gives; Dispatch's CI record in that database, which ci writes as the CI-lane intake does, each
+// batch marking owed the issues at the heads it changed; and a settler built of the deps of a
+// second server on the same database (newSettlerServer), on a lease connection of the rig's own
+// lease pool.
 type checkStatesRig struct {
 	handler      http.Handler
 	database     *store.Store
@@ -144,31 +144,11 @@ type checkStatesRig struct {
 	settler      *checkStatesSettler
 }
 
-// checkStatesRigOptions are what a rig is built with beyond its Verification document: whether
-// the settler's process runs no CI reconcile pass; and whether the listener's store asks Dispatch
-// to verify a settlement (cistore.WithVerify). The CI bucket keeps an hour's MaxAge in every rig
-// (newCIRecordRigOf). noSummaryLoop is the settlement rig's (newCISettlementRigWith): the listener
-// runs no summary loop, so a test makes the listener's claims and settlements itself.
-type checkStatesRigOptions struct {
-	currentHeadExpiry bool
-	ciVerify          bool
-	noSummaryLoop     bool
-}
-
 func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
 	t.Helper()
-	return newCheckStatesRigWith(t, verification, checkStatesRigOptions{})
-}
-
-// newCheckStatesRigWith is newCheckStatesRig with options.
-func newCheckStatesRigWith(t *testing.T, verification string, options checkStatesRigOptions) *checkStatesRig {
-	t.Helper()
-	ci := newCIRecordRigOf(t, options.ciVerify)
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	// The settler's reader of the record reads each head under every case spelling of its
-	// repository's name, as the process's own does (cmd/dispatch, cistore.WithSettlerLookup).
-	ci.reader = ci.settlerReader()
-	served, trap := newSettlerServer(t, database, settlerServerOptions{ciRecords: ci.reader, currentHeadExpiry: options.currentHeadExpiry})
+	ci := newCIRecordRig(t)
+	handler, database, _ := newTestServer(t, testServerOptions{ciRecord: ci})
+	served, trap := newSettlerServer(t, database)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": ciJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", ciJobProject, response.Code, response.Body.String())
@@ -702,30 +682,4 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 	})
 	testcleanup.Add(t, stop)
 	return stop
-}
-
-// revision is the revision of the key of pull request number of owner/repo at sha in the CI
-// bucket: a write of the record moves it.
-func (r *ciRecordRig) revision(owner, repo string, number int, sha string) uint64 {
-	r.t.Helper()
-	entry, err := r.bucket().Get(testnats.Context(r.t), cistore.Key(owner, repo, strconv.Itoa(number), sha))
-	if err != nil {
-		r.t.Fatalf("read the record of %s/%s#%d at %.7s: %v", owner, repo, number, sha, err)
-	}
-	return entry.Revision()
-}
-
-// settlerReader is a reader of the rig's bucket opened as the settler's is, which reads a head
-// under every case spelling of its repository's name (cistore.WithSettlerLookup).
-func (r *ciRecordRig) settlerReader() *cistore.Reader {
-	r.t.Helper()
-	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
-	if err != nil {
-		r.t.Fatalf("jetstream: %v", err)
-	}
-	reader, err := cistore.OpenReader(r.conn, js, cistore.WithSettlerLookup())
-	if err != nil {
-		r.t.Fatalf("open the settler's CI reader: %v", err)
-	}
-	return reader
 }

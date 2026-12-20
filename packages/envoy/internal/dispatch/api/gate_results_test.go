@@ -2,7 +2,6 @@ package api
 
 import (
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"testing"
@@ -25,9 +24,9 @@ const (
 )
 
 // gateRig is an issue of acme/widgets with the Verification document verification, whose pull
-// request #70 is open at headCommit, on a server whose GitHub answers check runs from github and
-// which reads the listener's CI record github.record, and the merge bot's GateReader on that
-// server's Deps.
+// request #70 is open at headCommit, on a server whose Dispatch CI record github.record writes and
+// whose GitHub keeps each request the server sends it in github.counter, and the merge bot's
+// GateReader on that server's Deps.
 type gateRig struct {
 	handler    http.Handler
 	served     *server
@@ -128,8 +127,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			}},
 		{name: "a check CI proves, whose run passed at the head", verification: ciEachHeadVerification, head: headCommit, ready: true,
 			arrange: func(t *testing.T, r gateRig) {
-				r.github.set("acme/widgets", headCommit, completedRun(81, "go-checks", "success"))
-				r.github.deliver(t, "acme/widgets", 70, headCommit)
+				r.github.deliver(t, "acme/widgets", headCommit, completedRun(81, "go-checks", "success"))
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -193,7 +191,7 @@ var gatePartHeads = map[int]string{70: headCommit, 71: newHeadCommit, 72: ciEach
 
 // newPartCIGateRig is newGateRig with p1 and c1, a check CI proves, both naming the part's branch:
 // #70, open on it, is a part and c1's one subject; #71 is open on the whole issue's branch and #72
-// on another. Each head's go-checks run passed, and the listener's record of each head holds it,
+// on another. Each head's go-checks run passed, and Dispatch's CI record of each head holds it,
 // and p1 passed at #70's head. Its checks name branches, so its test swaps pmdoc's schema manifest
 // first (useTheNextReleasesManifest).
 func newPartCIGateRig(t *testing.T) gateRig {
@@ -202,8 +200,8 @@ func newPartCIGateRig(t *testing.T) gateRig {
 }
 
 // newPartCIGateRigOf is newPartCIGateRig, whose record of #70's head holds its go-checks run without
-// the facts of the run's suite where gap says so (recordCIRuns), which the selection needs at an
-// open pull request's current head.
+// the facts of the run's suite where gap says so (deliverCIRunsAlone), a gap of the record that
+// touches the run's name.
 func newPartCIGateRigOf(t *testing.T, gap bool) gateRig {
 	t.Helper()
 	const partBranch, wholeBranch, otherBranch = "legion/GATE-1-p1", "legion/GATE-1", "legion/GATE-1-other"
@@ -215,23 +213,22 @@ func newPartCIGateRigOf(t *testing.T, gap bool) gateRig {
 	r.head(t, 72, otherBranch, gatePartHeads[72], nil)
 	for number, head := range gatePartHeads {
 		run := completedRun(int64(number), "go-checks", "success")
-		r.github.set(r.repo, head, run)
 		if gap && number == 70 {
-			recordCIRuns(t, r.github.record, r.repo, number, head, []map[string]any{run})
+			deliverCIRunsAlone(t, r.github.record, r.repo, head, []map[string]any{run})
 			continue
 		}
-		r.github.deliver(t, r.repo, number, head)
+		r.github.deliver(t, r.repo, head, run)
 	}
 	r.pass(t, "p1", headCommit)
 	return r
 }
 
-// TestTheGatesBranchReadListsNoCheckRun holds the gate's ordinary read, the read naming no commit
-// that places the checks of an issue whose checks name branches, to the listener's record, on the
+// TestTheGatesBranchReadAsksGitHubForNoCI holds the gate's ordinary read, the read naming no commit
+// that places the checks of an issue whose checks name branches, to Dispatch's CI record, on the
 // part rig (newPartCIGateRig), whose record holds each head's passing run. Asked at #70's head, the
 // gate answers no failing check, as for any part, from the record alone: neither the ordinary read
-// nor the read at the head lists GitHub's check runs of any head.
-func TestTheGatesBranchReadListsNoCheckRun(t *testing.T) {
+// nor the read at the head asks GitHub for CI at any head.
+func TestTheGatesBranchReadAsksGitHubForNoCI(t *testing.T) {
 	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)
 	r := newPartCIGateRig(t)
@@ -239,13 +236,7 @@ func TestTheGatesBranchReadListsNoCheckRun(t *testing.T) {
 	if err != nil || !got.Read || len(got.Failing) != 0 {
 		t.Errorf("at the part's head the gate answers %+v (%v); want p1 and c1 passing", got, err)
 	}
-	listed := map[int]int{}
-	for number, head := range gatePartHeads {
-		listed[number] = r.github.requests(r.repo, head)
-	}
-	if want := map[int]int{70: 0, 71: 0, 72: 0}; !maps.Equal(listed, want) {
-		t.Errorf("the gate listed GitHub's check runs %v times, by pull request; want %v: the gate reads the record alone", listed, want)
-	}
+	r.github.requireNoCIRead(t, "the gate's reads at the part's head")
 }
 
 // TestTheGateAtAHeadKeepsEachCheckToItsRepository asks the gate about the issue's pull request 9
@@ -479,9 +470,8 @@ func TestTheGateFailsWhenTheSubjectsRepositoryIsUnknown(t *testing.T) {
 func TestTheGateFailsForAStoredSubjectOfAnIssueWithoutARepository(t *testing.T) {
 	// Not parallel: it swaps pmdoc's schema manifest for the whole process.
 	useTheNextReleasesManifest(t)
-	github := newCIEachHeadGitHub()
 	handler, _, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := createInteractionIssue(t, handler, "NOREPO", "No repository", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"part\"}\nThe part passes.\n:::\n")

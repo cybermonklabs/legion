@@ -197,10 +197,6 @@ var errPushNotHandedOver = errors.New("the push of a branch was not handed to th
 // (contracts.CIResultsPath, contracts.CIResultsPushPath) whatever pull requests it names, so each
 // such run arrives here, and route hands a completed one to the reader of CI-results runs
 // (readCIResultsRun).
-//
-// While it holds the durable's hold it also runs the CI record watch (heldRecordWatch), which each
-// take-over starts and which stops with the hold or with ctx; Run returns once that watch has
-// stopped, so the caller's stop closes neither the client nor the pool under it.
 func (in *Intake) Run(ctx context.Context) {
 	if hook := in.tuning.awaitingSettings.Load(); hook != nil {
 		(*hook)()

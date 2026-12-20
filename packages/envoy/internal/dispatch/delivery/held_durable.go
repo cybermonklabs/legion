@@ -258,10 +258,9 @@ type heldDurable struct {
 	subscribing func()
 	// bound, when not nil, is the owner's take-over callback: it runs on the run loop once each
 	// take-over has bound the durable, with the subject recorded and the subscription delivering,
-	// so work it queues on a key (HeldDurable.Queue) runs on that subscription's keyed runner. The
-	// delivery intake starts its CI record watch there (heldRecordWatch.start), which must not
-	// block the run loop; the job intake sets none; a held durable outside this package names one
-	// (NewHeldDurable).
+	// so work it queues on a key (HeldDurable.Queue) runs on that subscription's keyed runner. It
+	// must not block the run loop. The two intakes of this package set none; a held durable outside
+	// this package names one (NewHeldDurable).
 	bound func()
 	// boundHook, when not nil, runs once a take-over has bound the durable, before the take-over
 	// returns. It is nil outside tests: a test sets it to hold a take-over that has bound the
