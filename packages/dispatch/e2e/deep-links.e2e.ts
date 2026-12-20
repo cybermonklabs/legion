@@ -1263,10 +1263,8 @@ test("every item link lands on exactly one marked card, and a reply link marks i
 // pod of the build before this one serves while a deploy rolls. The page parses the markdown
 // and embeds the quote in its own reading of it, so the reader lands on the words the comment
 // names rather than being told the range is gone - the message this row refuses by name.
-// No `@pr` tag: the pull-request lane's real-stack budget is full, and of this round's two
-// rows this is the one the lane answers least - its claim is also made by a unit row, which
-// asserts the mark and the absence of the changed-text message, while the approval's marks have
-// no unit row that draws them on a real server. It runs on the full lane at the merge queue.
+// A unit row also makes this row's claim, asserting the mark and the absence of the changed-text
+// message. This row runs on the full lane at the merge queue.
 test("a past version's comment link marks its quote where the answer carried no reading", async ({
   browser,
 }) => {

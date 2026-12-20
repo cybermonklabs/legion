@@ -24,10 +24,10 @@ import (
 // webhook is sometimes lost for good, in both orders; the run it leaves open then stays open, its
 // judgement the same. Each push arrives at a random position in a random order, sometimes twice,
 // and the record goes through the store's round trip after every fact.
-// LEGION_RUN_FUZZ_ITERS sets the number of histories, LEGION_RUN_FUZZ_SEED the seed. CI's
-// pull-request lane sets the first to a reduced count and every other lane leaves it empty, which
-// is the full count in the source below; a value neither empty nor a positive number fails the
-// test rather than running none of it.
+// LEGION_RUN_FUZZ_ITERS sets the number of histories, LEGION_RUN_FUZZ_SEED the seed. CI's test
+// step sets the first to a reduced count on a pull request's run (.github/workflows/ci.yaml) and
+// leaves it empty on every other run, which is the full count in the source below; a value
+// neither empty nor a positive number fails the test rather than running none of it.
 func TestEveryRandomOrderOfThePushesGivesThePushesFirstJudgement(t *testing.T) {
 	iters, seed := 20000, uint64(1)
 	if s := os.Getenv("LEGION_RUN_FUZZ_ITERS"); s != "" {

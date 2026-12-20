@@ -1276,8 +1276,8 @@ step_test(
 
 # Job test-x86_64: the ask-card suite. Its run writes under
 # e2e/test-results/e2e_ask_card (--output), and exclusive runs it alone in its leg.
-# It carries neither slow nor merge-group-placement, so it runs wherever a change reaches it: on
-# pull requests, in merge groups and on the schedule.
+# It carries neither slow nor merge-group-placement: a pull request that reaches it runs it, and
+# every merge group, train run and scheduled run runs it, uncached (requires-network, no-sandbox).
 step_test(
     name = "e2e_ask_card",
     timeout = "moderate",

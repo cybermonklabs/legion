@@ -984,7 +984,8 @@ jobs:
     if: ${{ !cancelled() && needs.targets.result == 'success' && github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04-arm
     # Each core's two targets run at once, the cores one after another: 35 minutes a core (the fuzz
-    # target's 2,100 s limit) for the two cores, setup, and the cores' build.
+    # target's 2,100 s limit) for the two cores, setup, and the cores' build. A third core's targets
+    # add 35 minutes here and to the comparison step's limit.
     timeout-minutes: 110
     permissions:
       contents: read

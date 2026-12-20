@@ -528,11 +528,11 @@ run_rows "$root" success success
 check "fails when the failed layout job uploaded nothing" "$(is "$status" 1)"
 check "names its missing blob" "$(contains "$(error_line)" 'no blob report arrived from: alone-chromium-layout;')"
 
-echo "case: the pull-request lane reads its own legs and none of the full lane's"
-# The fixture holds full and pull-request legs under the same leg names to test caller
-# isolation. The script hands the jobs read its caller's id and keeps that caller's jobs alone.
-# Here the full lane's alone leg ran, so reading that other caller would name a leg as having
-# sent no blob to this lane, which never ran it.
+echo "case: another caller reads its own legs and none of the full lane's"
+# The fixture holds the full lane's legs and another caller's, dispatch-browser-pr's, under the
+# same leg names to test caller isolation. The script hands the jobs read its caller's id and
+# keeps that caller's jobs alone. Here the full lane's alone leg ran, so reading that other caller
+# would name a leg as having sent no blob to this caller, which never ran it.
 caller=dispatch-browser-pr
 root=$(fixture pr-caller)
 two_callers "$root"

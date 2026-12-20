@@ -166,7 +166,6 @@ async function denyBoxApprove(browser: Browser, alice: Page): Promise<void> {
 // admit (NOT_APPROVER), so an approval that goes through is one Dispatch named alice on. The
 // reload at the end drops everything the page knew: the decision it shows afterwards can only
 // have come from the broker's own record.
-// The box-approve checks share this row to keep the pull-request lane inside its real-stack budget.
 // @pr: Sign-in and tokens: machine approval, box approval and refusal, and the resulting scope in Settings.
 // SLOW(>=2s): Two people use the machine-code page, with a reload and Settings reads to check broker state.
 test("the machine-login page finds a pending login by its typed code and Approve decides it on the broker @pr", async ({
@@ -268,8 +267,6 @@ test("the machine-code page is served only while the broker serves the device gr
   });
 });
 
-// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
-// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
 test("a Dispatch sign-in asking only issue-create offers and approves only Create issues", async ({
   page,
 }) => {

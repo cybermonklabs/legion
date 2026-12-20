@@ -59,10 +59,11 @@ def ci_run_targets():
         env = {"DAILY_REPORT_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
 
-    # Job test-arm64: the daily run's lean-compare job (lean-compare.sh), over a stand-in Bazel: every
-    # core's run targets run, a core's two before the next core's, each keeping its findings under its
-    # name; a target's difference fails the job naming the core and target; no target fails it as
-    # UNKNOWN.
+    # Job test-arm64: the daily run's lean-compare job (lean-compare.sh), over a stand-in Bazel: one
+    # build of every run target, then each core's two, a core's before the next core's, each keeping
+    # its findings under its name; a target's difference, or a run with no leancompare line, fails
+    # the job naming the core and target; a failed query, no target, or a core with one of its two
+    # fails it as UNKNOWN.
     harness_test(
         name = "lean_compare_test",
         src = "lean-compare.test.sh",
@@ -71,6 +72,7 @@ def ci_run_targets():
             "test-lib.sh",
         ],
     )
+
     # Job test-arm64: the CI run reading (ci_run_reading.py) as a command, over a stand-in gh and a
     # stand-in Bazel: a run's jobs, runner-minutes, queue entry and Bazel test targets read from its
     # logs; two runs of one tree, and the refusal to call two trees' overlap reruns; UNKNOWN, never

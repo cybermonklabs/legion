@@ -715,10 +715,6 @@ const LET_GO_AT_POLL = 3;
 // return in its second poll, which reads the number final again, before it. The row lets each go
 // once the wait has begun its third poll (`LET_GO_AT_POLL`), counted where each poll begins, at
 // its read of the requests in flight, or once the wait has answered, whichever comes first.
-//
-// Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
-// the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
-// given away).
 test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox count reads, and on no replaced one's @pr", async ({
   page,
 }) => {

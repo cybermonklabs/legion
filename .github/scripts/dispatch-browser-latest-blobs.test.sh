@@ -317,21 +317,21 @@ caller=dispatch-browser
 
 echo "case: the other caller's artifact is refused, never merged"
 # The download step's pattern takes only this caller's artifacts. One of the other caller's that
-# reached the directory anyway would merge that lane's rows into this one's report, so it fails
+# reached the directory anyway would merge that caller's rows into this one's report, so it fails
 # by name, as any name that does not read does.
 root=$(fixture other-caller)
 leg "$root" shard-1 1 full-lane
-caller=dispatch-browser-pr leg "$root" shard-1 1 pull-request-lane
+caller=dispatch-browser-other leg "$root" shard-1 1 another-caller
 run_select "$root"
 check "fails" "$(is "$status" 1)"
-check "names the other caller's directory" "$(contains "$out" 'down/dispatch-browser-pr-blob-shard-1-1 is not a leg')"
+check "names the other caller's directory" "$(contains "$out" 'down/dispatch-browser-other-blob-shard-1-1 is not a leg')"
 check "and merges nothing" "$(is "$(find "$root/out" -type f | wc -l)" 0)"
 
 root=$(fixture other-caller-reversed)
 leg "$root" shard-1 1 full-lane
-caller=dispatch-browser-pr
+caller=dispatch-browser-other
 run_select "$root"
-check "the pull-request caller refuses the full lane's artifact too" "$(is "$status" 1)"
+check "the other caller refuses the full lane's artifact too" "$(is "$status" 1)"
 check "naming it" "$(contains "$out" 'down/dispatch-browser-blob-shard-1-1 is not a leg')"
 caller=dispatch-browser
 

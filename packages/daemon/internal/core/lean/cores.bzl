@@ -73,11 +73,13 @@ _FUZZ_TIMEOUT = 2100
 # Each step entry's fixed-seed test (<id>_fixed_seed_test): `count` seeds from `base`, which follow
 # the seeds its entry test compares (the Go tests' stepSeedBase and wfSeedBase, 6532, and their
 # counts, 1024 and 48), and `test`, the Go test whose seed comparison its control runs with one
-# difference planted (LEANCOMPARE_PLANT=1). The counts keep each test near 60% of its deadline,
-# _FIXED_SEED_DEADLINE (Bazel's moderate timeout), on CI's hosted arm64 runner, where the seed
-# comparison runs about twice as slow as on a 16-CPU build pod: 1024 seeds of step-workflow took
-# 14.2 s there and 7.1 s on an amd64 pod and 5.3 s on an arm64 one, so each test takes about a
-# quarter of its deadline on such a pod.
+# difference planted (LEANCOMPARE_PLANT=1). The counts keep each test at about half of its
+# deadline, _FIXED_SEED_DEADLINE (Bazel's moderate timeout), on CI's hosted arm64 runner, the
+# slowest machine that runs it, where a seed takes 2.2 times as long as on a 16-CPU arm64 build pod
+# for step-workflow (1024 seeds: 14.2 s there, 6.4 s on the pod) and 4.1 times for step-daemon (48
+# seeds and the fixed cases: 10.3 s there, 2.5 s on the pod). On that pod the tests took 68 s at
+# 12000 seeds and 72 s at 1600; 1600 step-daemon seeds would take about 280 s on CI's runner, so it
+# runs 900, about 180 s there.
 #
 # A run target's finding becomes a fixed seed by a pull request: a failing seed <n> (the run's
 # `difference at seed <n>` lines, failures.txt, or a fuzz run's kept input, which holds the seed)
@@ -87,7 +89,7 @@ _FUZZ_TIMEOUT = 2100
 # without -test.fuzz, so the fixed-seed test and the entry test run it from then on. Where the package
 # has no testdata directory yet, `bazel run //:gazelle` adds it to its go_test's data.
 _FIXED_SEEDS = {
-    "step-daemon": struct(base = 6580, count = 1600, test = "^TestWorkflowStepAgreesWithLean$"),
+    "step-daemon": struct(base = 6580, count = 900, test = "^TestWorkflowStepAgreesWithLean$"),
     "step-workflow": struct(base = 7556, count = 12000, test = "^TestStepAgreesWithLean$/^seeds$"),
 }
 _FIXED_SEED_DEADLINE = 300

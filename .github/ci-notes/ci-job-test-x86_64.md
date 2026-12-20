@@ -40,7 +40,8 @@ Each run's go-envoy-test restore log shows whether that held: no `Cannot open: F
 
 ## Ask-card placement
 
-`//packages/dispatch:e2e_ask_card` is an x86_64 target, which runs wherever a change reaches it: on a pull request, in merge groups and the train, and on every full run, as every other test does.
+`//packages/dispatch:e2e_ask_card` is an x86_64 target with no placement tag: a pull request that reaches it runs it, and every merge group, train run and full run selects it, as it selects every test.
+Bazel keeps no result of it (`requires-network` and `no-sandbox` make it `external`), so each of those runs runs it whatever its change reaches: about 183 s, alone in its leg (`exclusive`; `.github/ci/test-times.json`, from run 49384059347).
 
 ## The listener image
 

@@ -57,9 +57,6 @@ async function makeToken(page: Page, label: string): Promise<string> {
   return token;
 }
 
-// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
-// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), and the read-only token row below
-// took its place there, since it drives the same Settings section. The full lane runs this one.
 test("a personal agent token attributes its ask, remains private, and is revoked from Settings", async ({
   browser,
 }) => {
@@ -195,8 +192,6 @@ test("read-only tokens made in Settings list their scopes, read whoami, and are 
   }
 });
 
-// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
-// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
 test("Settings mints Create issues and saves its removal and addition on a token", async ({
   page,
 }) => {
@@ -269,8 +264,6 @@ function priorityRow(help: string): string {
   return lines.slice(start, next === -1 ? undefined : next).join("\n");
 }
 
-// This row carries no `@pr` tag: the pull-request lane's real-stack share is at its cap
-// (`realStackBudget`, e2e/__tests__/pull-request-lane.test.ts), so the full lane runs it.
 // SLOW(>=2s): seven cold `bun` starts of the real `dispatch` command around minting and widening
 // personal tokens in Settings.
 test("Settings gives p0 only where its box is ticked, and the command sets P0 only under a token that holds it", async ({

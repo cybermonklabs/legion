@@ -361,8 +361,8 @@ happy_page() {
 # named run 46163941895's when the approval job of the Large PR lanes workflow called ci.yaml, so
 # every job of the run was named under `approval / `, ci.yaml's own as `approval / <job>` or
 # `approval / <job> / <its job>` and this workflow's as `approval / <caller> / <job>`. Beside this
-# lane's jobs it holds sibling callers' legs and the pull-request lane's ask-card job under the
-# same outer name. Those jobs hold the filter to the caller's whole segment even when another
+# lane's jobs it holds sibling callers' legs and another caller's ask-card job under the same
+# outer name. Those jobs hold the filter to the caller's whole segment even when another
 # caller's name starts with this lane's.
 # One leg has two outer names, deeper than the filter reads, as a separate isolation control.
 outer_page() {

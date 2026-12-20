@@ -14,6 +14,7 @@
 # In every case that runs, one `bazel build --config=ci` of every target comes before the first run.
 set -euo pipefail
 
+# shellcheck source=.github/scripts/test-lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-lib.sh"
 script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lean-compare.sh
 work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/lean-compare-test.XXXXXX")
