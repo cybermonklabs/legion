@@ -311,7 +311,11 @@ func readBoundedBody(r *http.Request) ([]byte, bool) {
 // parseGitHubGraphQL reads a GraphQL request's body as GitHub reads it: the document under
 // "query" and the variables under "variables", keys matched byte for byte, which a decode into a
 // struct would match without regard to case, and the document's tokens. A body that is no JSON
-// object with a string query keeps its bytes and is not read.
+// object with a string query keeps its bytes and is not read. Only the variables the document
+// names ($name, where it declares or uses one) are kept: GitHub runs a document with the
+// variables it declares, refuses one that declares a variable and never uses it, and ignores the
+// rest of the request's variables, so a name in any other variable names nothing GitHub acts on,
+// and no reader of the request sees it.
 func parseGitHubGraphQL(body []byte) githubGraphQL {
 	graphql := githubGraphQL{body: body}
 	var fields map[string]json.RawMessage
@@ -320,6 +324,13 @@ func parseGitHubGraphQL(body []byte) githubGraphQL {
 	}
 	_ = json.Unmarshal(fields["variables"], &graphql.variables)
 	graphql.tokens, graphql.read = graphQLTokens(graphql.document), true
+	named := map[string]bool{}
+	for i := 0; i+1 < len(graphql.tokens); i++ {
+		if graphql.tokens[i].kind == 'p' && graphql.tokens[i].text == "$" && graphql.tokens[i+1].kind == 'n' {
+			named[graphql.tokens[i+1].text] = true
+		}
+	}
+	maps.DeleteFunc(graphql.variables, func(name string, _ any) bool { return !named[name] })
 	return graphql
 }
 
