@@ -111,12 +111,12 @@ type filterSummary struct {
 // the label most issues hold, the resolved priority most issues take (read from the route's own
 // totals), the priority most issues advance (the corpus's largest list), and the updated_from that
 // keeps nine tenths, half and one tenth of the issues.
-func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, corpusPath string) ([]filterForm, []string, error) {
+func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, corpusPath, set string) ([]filterForm, map[string]filterForm, []string, error) {
 	var notes []string
 	var label string
 	var labelCount int
 	if err := conn.QueryRow(ctx, `select l, count(*)::int from issues, unnest(labels) l group by l order by 2 desc, 1 limit 1`).Scan(&label, &labelCount); err != nil {
-		return nil, nil, fmt.Errorf("read the label most issues hold: %w", err)
+		return nil, nil, nil, fmt.Errorf("read the label most issues hold: %w", err)
 	}
 	windows := map[string]string{}
 	for _, w := range []struct {
@@ -127,14 +127,41 @@ func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, cor
 		var kept int
 		if err := conn.QueryRow(ctx, `with t as (select percentile_disc($1::float8) within group (order by updated_at) as f from issues)
 			select t.f, (select count(*)::int from issues where updated_at >= t.f) from t`, w.at).Scan(&from, &kept); err != nil {
-			return nil, nil, fmt.Errorf("read the updated_at at %v of issues: %w", w.at, err)
+			return nil, nil, nil, fmt.Errorf("read the updated_at at %v of issues: %w", w.at, err)
 		}
 		windows[w.name] = "updated_from=" + url.QueryEscape(from.UTC().Format(time.RFC3339Nano))
 		notes = append(notes, fmt.Sprintf("%s: updated_from=%s keeps %d issues by SQL", w.name, from.UTC().Format(time.RFC3339Nano), kept))
 	}
+	// The closed_at windows (dispatch://INFRA-7641/comment/6afe6c5f-8f6e-457d-a05c-663715d29e38):
+	// closed_from at the first close, which keeps every closed issue, and at the closes that keep
+	// half and a tenth of the list.
+	var issues int
+	if err := conn.QueryRow(ctx, `select count(*)::int from issues`).Scan(&issues); err != nil {
+		return nil, nil, nil, fmt.Errorf("count issues: %w", err)
+	}
+	for _, w := range []struct {
+		name string
+		keep int
+	}{{"closed", 0}, {"closed50", issues / 2}, {"closed10", issues / 10}} {
+		var from time.Time
+		var kept int
+		statement := `with t as (select min(closed_at) as f from issues)
+			select t.f, (select count(*)::int from issues where closed_at >= t.f) from t`
+		args := []any{}
+		if w.keep > 0 {
+			statement = `with t as (select closed_at as f from issues where closed_at is not null order by closed_at desc offset $1 limit 1)
+			select t.f, (select count(*)::int from issues where closed_at >= t.f) from t`
+			args = append(args, w.keep-1)
+		}
+		if err := conn.QueryRow(ctx, statement, args...).Scan(&from, &kept); err != nil {
+			return nil, nil, nil, fmt.Errorf("read the closed_at of %s: %w", w.name, err)
+		}
+		windows[w.name] = "closed_from=" + url.QueryEscape(from.UTC().Format(time.RFC3339Nano))
+		notes = append(notes, fmt.Sprintf("%s: closed_from=%s keeps %d issues by SQL", w.name, from.UTC().Format(time.RFC3339Nano), kept))
+	}
 	raw, err := os.ReadFile(corpusPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var corpus struct {
 		Priorities []struct {
@@ -145,14 +172,14 @@ func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, cor
 		Pinned   int    `json:"pinned"`
 	}
 	if err := json.Unmarshal(raw, &corpus); err != nil || len(corpus.Priorities) == 0 {
-		return nil, nil, fmt.Errorf("%s holds no priorities", corpusPath)
+		return nil, nil, nil, fmt.Errorf("%s holds no priorities", corpusPath)
 	}
 	advances := corpus.Priorities[0]
 	priority, most := "0", -1
 	for _, v := range []string{"0", "1", "2", "3", "none"} {
 		page, err := c.get(ctx, continuationIssues.Path+"?limit=1&priority="+v, "pick-priority")
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if page.Status != http.StatusOK {
 			notes = append(notes, fmt.Sprintf("priority=%s answered %s", v, page.answer()))
@@ -166,7 +193,8 @@ func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, cor
 	notes = append(notes, fmt.Sprintf("label=%s is held by %d issues", label, labelCount), fmt.Sprintf("advances=%s: the corpus counts %d issues", advances.ID, advances.Issues))
 	labelQuery := "&label=" + url.QueryEscape(label)
 	// Verification v24's filtered groups, and the window alone and with label= at 9/10, 1/2 and
-	// 1/10 (dispatch://INFRA-7641/comment/c0d3a4f2-7297-47ff-9c35-58f1c683698e).
+	// 1/10 (dispatch://INFRA-7641/comment/c0d3a4f2-7297-47ff-9c35-58f1c683698e); or, for the set
+	// closed-dirty, the closed_at windows alone and with label=.
 	forms := []filterForm{
 		{"open", "open=true"},
 		{"label", strings.TrimPrefix(labelQuery, "&")},
@@ -185,7 +213,22 @@ func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, cor
 		{"updated10-label", windows["updated10"] + labelQuery},
 		{"route-no-holder", "route_status=no_holder"},
 	}
-	return forms, notes, nil
+	closed := []filterForm{
+		{"closed", windows["closed"]},
+		{"closed-label", windows["closed"] + labelQuery},
+		{"closed50", windows["closed50"]},
+		{"closed50-label", windows["closed50"] + labelQuery},
+		{"closed10", windows["closed10"]},
+		{"closed10-label", windows["closed10"] + labelQuery},
+	}
+	byName := map[string]filterForm{}
+	for _, f := range append(slices.Clone(forms), closed...) {
+		byName[f.Name] = f
+	}
+	if set == "closed-dirty" {
+		return closed, byName, notes, nil
+	}
+	return forms, byName, notes, nil
 }
 
 func filterTarget(path, sort string, form filterForm, cont bool) string {
@@ -219,6 +262,7 @@ func runContinuationFilters(args []string) error {
 	node := fs.String("node", "", "the node the run's pod runs on")
 	limitedFile := fs.String("limited-token-file", "", "file holding the bearer of a caller who may read only the project's list")
 	limitedCaller := fs.String("limited-caller", "", "that caller's login")
+	set := fs.String("set", "windows", "windows: Verification v24's groups and the updated_at windows; closed-dirty: the closed_at windows, then the dense windows on a dirtied heap")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -265,7 +309,7 @@ func runContinuationFilters(args []string) error {
 		}
 		return os.Rename(tmp, filepath.Join(*out, "summary.json"))
 	}
-	forms, notes, err := filterForms(ctx, conn, client, *corpus)
+	forms, byName, notes, err := filterForms(ctx, conn, client, *corpus, *set)
 	if err != nil {
 		return err
 	}
@@ -308,68 +352,104 @@ func runContinuationFilters(args []string) error {
 		}
 	}
 	for _, form := range forms {
-		if form.Name != "priority" && form.Name != "priority-none" {
+		if *set != "windows" || form.Name != "priority" && form.Name != "priority-none" {
 			continue
 		}
 		plans = append(plans, plan{"limited-status-" + form.Name + "-cont", filterTarget(continuationIssues.Path, "status", form, true), limited})
 	}
-	for _, p := range plans {
-		if _, err := gate.wait(ctx, p.name); err != nil {
+	runPlans := func(plans []plan) error {
+		for _, p := range plans {
+			if _, err := gate.wait(ctx, p.name); err != nil {
+				return err
+			}
+			pages, err := db.issuesPages(ctx)
+			if err != nil {
+				return err
+			}
+			g := filterGroup{Name: p.name, Target: p.target, Start: pages, StartedAt: time.Now().UTC(), Statuses: map[string]int{}}
+			var stats string
+			if err := conn.QueryRow(ctx, filterStatsStatement).Scan(&stats); err != nil {
+				return fmt.Errorf("read the server's statistics before %s: %w", p.name, err)
+			}
+			g.Before = json.RawMessage(stats)
+			previous := g.Before
+			for range *requests {
+				started := time.Now()
+				page, err := p.client.get(ctx, p.target, p.name)
+				clientMs := float64(time.Since(started).Microseconds()) / 1000
+				// A first page past the client's 2 minutes is recorded, and a group stops at its second.
+				var timeout net.Error
+				if errors.As(err, &timeout) && timeout.Timeout() {
+					g.Sent++
+					g.Statuses["timeout"]++
+					g.Pages = append(g.Pages, filterPage{Status: "timeout", ClientMs: clientMs, At: started.UTC()})
+					if g.Statuses["timeout"] == 2 {
+						break
+					}
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				g.Sent++
+				g.Statuses[page.answer()]++
+				if page.Status == http.StatusOK {
+					g.Total = page.Total
+					if page.Next != "" {
+						g.Continuations++
+					}
+				}
+				if err := conn.QueryRow(ctx, filterStatsStatement).Scan(&stats); err != nil {
+					return fmt.Errorf("read the server's statistics after a page of %s: %w", p.name, err)
+				}
+				delta, err := filterKeyDelta(previous, json.RawMessage(stats))
+				if err != nil {
+					return err
+				}
+				previous = json.RawMessage(stats)
+				g.Pages = append(g.Pages, filterPage{Status: page.answer(), ClientMs: clientMs, At: started.UTC(), KeyStmt: delta})
+			}
+			g.After = previous
+			g.EndedAt = time.Now().UTC()
+			fmt.Printf("continuation-filters: %s: %d sent, %v, total %d, %d continuations, issues pages %d, all-visible %d\n",
+				g.Name, g.Sent, g.Statuses, g.Total, g.Continuations, g.Start.Pages, g.Start.AllVisible)
+			summary.Groups = append(summary.Groups, g)
+			if err := write(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := runPlans(plans); err != nil {
+		return err
+	}
+	if *set == "closed-dirty" {
+		// The dense windows on a dirtied heap: autovacuum off on issues, a tenth of its heap's pages
+		// dirtied by the event append's columns (continuationDirtyStatement) and no vacuum, then
+		// the whole list in sort=status, as the cost run's dirty groups do; autovacuum goes back as
+		// the migration set it, also where a group failed.
+		defer func() { _, _ = conn.Exec(context.WithoutCancel(ctx), continuationAutovacuumResetStatement) }()
+		if _, err := conn.Exec(ctx, continuationAutovacuumOffStatement); err != nil {
 			return err
 		}
-		pages, err := db.issuesPages(ctx)
+		tag, err := conn.Exec(ctx, continuationDirtyStatement)
 		if err != nil {
 			return err
 		}
-		g := filterGroup{Name: p.name, Target: p.target, Start: pages, StartedAt: time.Now().UTC(), Statuses: map[string]int{}}
-		var stats string
-		if err := conn.QueryRow(ctx, filterStatsStatement).Scan(&stats); err != nil {
-			return fmt.Errorf("read the server's statistics before %s: %w", p.name, err)
+		if _, err := conn.Exec(ctx, continuationAnalyzeIssuesStatement); err != nil {
+			return err
 		}
-		g.Before = json.RawMessage(stats)
-		previous := g.Before
-		for range *requests {
-			started := time.Now()
-			page, err := p.client.get(ctx, p.target, p.name)
-			clientMs := float64(time.Since(started).Microseconds()) / 1000
-			// A first page past the client's 2 minutes is recorded, and a group stops at its second.
-			var timeout net.Error
-			if errors.As(err, &timeout) && timeout.Timeout() {
-				g.Sent++
-				g.Statuses["timeout"]++
-				g.Pages = append(g.Pages, filterPage{Status: "timeout", ClientMs: clientMs, At: started.UTC()})
-				if g.Statuses["timeout"] == 2 {
-					break
-				}
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			g.Sent++
-			g.Statuses[page.answer()]++
-			if page.Status == http.StatusOK {
-				g.Total = page.Total
-				if page.Next != "" {
-					g.Continuations++
-				}
-			}
-			if err := conn.QueryRow(ctx, filterStatsStatement).Scan(&stats); err != nil {
-				return fmt.Errorf("read the server's statistics after a page of %s: %w", p.name, err)
-			}
-			delta, err := filterKeyDelta(previous, json.RawMessage(stats))
-			if err != nil {
-				return err
-			}
-			previous = json.RawMessage(stats)
-			g.Pages = append(g.Pages, filterPage{Status: page.answer(), ClientMs: clientMs, At: started.UTC(), KeyStmt: delta})
+		dirty, err := db.issuesPages(ctx)
+		if err != nil {
+			return err
 		}
-		g.After = previous
-		g.EndedAt = time.Now().UTC()
-		fmt.Printf("continuation-filters: %s: %d sent, %v, total %d, %d continuations, issues pages %d, all-visible %d\n",
-			g.Name, g.Sent, g.Statuses, g.Total, g.Continuations, g.Start.Pages, g.Start.AllVisible)
-		summary.Groups = append(summary.Groups, g)
-		if err := write(); err != nil {
+		summary.Notes = append(summary.Notes, fmt.Sprintf("dirty: %d rows updated; issues pages %d, all-visible %d", tag.RowsAffected(), dirty.Pages, dirty.AllVisible))
+		fmt.Printf("continuation-filters: %s\n", summary.Notes[len(summary.Notes)-1])
+		var dirtyPlans []plan
+		for _, name := range []string{"updated", "updated50", "closed", "closed50"} {
+			dirtyPlans = append(dirtyPlans, plan{"dirty-issues-status-" + name + "-cont", filterTarget(continuationIssues.Path, "status", byName[name], true), client})
+		}
+		if err := runPlans(dirtyPlans); err != nil {
 			return err
 		}
 	}
