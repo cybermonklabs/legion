@@ -190,6 +190,16 @@ export function IssueHeader({
    *  judge the route the issue held before the save. */
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
   const [subscribersOpen, setSubscribersOpen] = useState(false);
+  useEffect(() => {
+    if (!subscribersOpen) return;
+    const close = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || inputMethodKey(event)) return;
+      event.preventDefault();
+      setSubscribersOpen(false);
+    };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [subscribersOpen]);
   const agentText = useCachedAgentText();
   const subscribers = useQuery({
     queryKey: ["subscribers", issue.key],
@@ -614,8 +624,8 @@ export function IssueHeader({
                   stop and the keys for this press; a key handler here would make the heading a
                   second control. */}
               <h1
-                className={`break-words rounded-md border px-1 text-xl leading-7 font-semibold ${borderTransparent} ${textPrimaryOnSurface} ${
-                  isClosed ? "" : `cursor-text ${borderStrongHover}`
+                className={`break-words rounded-md px-1 text-xl leading-7 font-semibold outline outline-1 outline-transparent ${textPrimaryOnSurface} ${
+                  isClosed ? "" : "cursor-text hover:outline-line-strong"
                 }`}
                 id={titleId}
                 {...{ elementtiming: "issue-page-content" }}

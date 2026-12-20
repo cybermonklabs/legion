@@ -50,7 +50,7 @@ test("an issue shows its spec's task list and its children counted, on its page,
     await page.goto(`/issues/${root.key}`);
     // The spec's tasks and the children's progress stand in the sidebar's "Where it sits" group.
     const sidebar = await openIssueDetails(page);
-    await expect(sidebar.locator("[data-sidebar-tasks]")).toHaveText("2 of 4 tasks");
+    await expect(sidebar.locator("[data-sidebar-tasks]")).toHaveText("2 of 4 items");
     await expect(sidebar.locator("[data-sidebar-children]")).toContainText("1 of 2 done");
     await shot("issue");
 

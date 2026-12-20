@@ -419,8 +419,8 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
 }
 
 /** The page's first-load GETs, apart from timed polls: 50 summaries, 20 other reads of the page
- *  and shell, and two reads for the Waiting on you count. */
-const FIRST_LOAD_GETS = 72;
+ *  and shell, and four reads for the Waiting on you count. */
+const FIRST_LOAD_GETS = 74;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
 // summary its name is read from. A tick of the credential list's or the agent registry's 15 s poll
@@ -469,8 +469,15 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
     for (const path of [
       `/api/v1/issues/${source.key}/asks?state=open`,
       `/api/v1/me/replies?issue=${source.key}&state=unread`,
+      `/api/v1/issues/${source.key}/decisions`,
+      `/api/v1/issues/${source.key}/coverage`,
     ]) {
-      expect.soft(firstLoad.filter((get) => get === path), `Waiting on you: ${path}`).toHaveLength(1);
+      expect
+        .soft(
+          firstLoad.filter((get) => get === path),
+          `Waiting on you: ${path}`
+        )
+        .toHaveLength(1);
     }
     expect(firstLoad.length, `GETs at the first load, by path:\n${byPath(firstLoad)}`).toBe(
       FIRST_LOAD_GETS

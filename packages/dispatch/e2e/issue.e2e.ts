@@ -373,10 +373,9 @@ test("issue pages show subscribers, external-link fallbacks, and children", asyn
     await expect(
       page.getByRole("link", { name: "https://github.com/sjawhar/legion/issues/815" })
     ).toHaveCount(0);
-    // No component attached anywhere on the chain: the Components row of Details says so.
-    await expect(page.getByTestId("issue-details-components")).toContainText(
-      "ComponentsNot attached"
-    );
+    // No component attached anywhere on the chain: the sidebar's Components row says so.
+    await openIssueDetails(page);
+    await expect(issueDetailsRow(page, "components")).toContainText("ComponentsNot attached");
     await page.getByRole("tab", { name: "Children" }).click();
     const childRow = page
       .getByRole("tabpanel")
@@ -1444,7 +1443,13 @@ async function refusalBelowTrigger(trigger: Locator, refusal: Locator) {
   const [triggerRect, refusalRect, cellRect] = await Promise.all([
     trigger.boundingBox(),
     refusal.boundingBox(),
-    trigger.evaluate((node) => node.closest("dd")?.getBoundingClientRect().toJSON()),
+    trigger.evaluate((node) =>
+      node
+        .closest('[data-sidebar-row="Repository"]')
+        ?.querySelector(":scope > div")
+        ?.getBoundingClientRect()
+        .toJSON()
+    ),
   ]);
   if (triggerRect === null || refusalRect === null || cellRect === undefined) {
     throw new Error("expected the trigger, the refusal and the cell to have boxes");

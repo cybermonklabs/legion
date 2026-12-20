@@ -3938,21 +3938,9 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
   },
 };
 
-/** Today's issue page's Assignee from `md`: since INFRA-6758's header and sidebar it stands in the
- *  sidebar's People row, a design control of the one control height, 28 px with a mouse (the
- *  design's Part 5, 21.2 rule 3; plan PR 5 row 9's design audits), where the header's badge was
- *  32 px (`badgeSelectWrapper`'s `md:min-h-8`) at the base. Its wrapper is the control's own
- *  box, so the wrapper is 28 px too. */
-const ASSIGNEE_BADGE = 28;
-
-/** The Repository row's value in today's issue page from `md`: the line around the shared list
- *  trigger's wrapper. Since INFRA-6758's header and sidebar the trigger is a design control of the
- *  one control height, 28 px with a mouse (the design's Part 5, 21.2 rule 3; plan PR 5 row 9's
- *  design audits), and the line is that control's height, where Details' line was the wrapper's
- *  32 px (`badgeSelectPageWrapper`'s `md:min-h-8`). The reference is still the head's own shared
- *  trigger box, not a reading at the base: R3's intended difference from main's visible text box,
- *  which measured 44 px at 1024x768 at 6ef60ff0. */
-const REPOSITORY_LINE = 28;
+/** The sidebar's Assignee and Repository are design controls: 28 px with a mouse, 36 px with a
+ *  finger. Their wrappers keep that same height. */
+const CONTROL_HEIGHT = { coarse: 36, fine: 28 } as const;
 
 /** The parts a Board card or a List row draws now where it drew `parts` at the base. R3 changes
  *  one of them, the issue's priority: the base drew the badge's words with a native select laid
@@ -3974,10 +3962,8 @@ function priorityAtTheHead(parts: string): string {
 // (`ITEMS_AT_THE_BASE`), item by item: the same parts, in the same order, save the priority's,
 // which is the shared list's trigger now (`priorityAtTheHead`), in a box of the same
 // size, where a height the fonts decide is the one its lines and the base's classes give it
-// (`linedHeights`). It holds the issue header's Assignee badge to its height at the base too,
-// and the Repository row's value in the header's Details to the
-// box of the shared trigger that replaces the base's text box (`REPOSITORY_LINE`), at 1024x768,
-// between `md` and `xl`. With touch the trigger reaches 44 px without enlarging its wrapper.
+// (`linedHeights`). At 1024x768 it also holds the sidebar's Assignee and Repository wrappers to
+// the design control height for the pointer, instead of main's removed Details wrappers.
 // The Delivery list draws clock times in the browser's own zone and words, so both are pinned to
 // those used to measure the base.
 test.describe("R8's rows and cards", () => {
@@ -4112,11 +4098,13 @@ test.describe("R8's rows and cards", () => {
     /** Each line read at 1024x768: what it is, its height now, the height it is held to, and
      *  where that height was read. */
     const lines: [line: string, height: number, held: number, from: string][] = [];
+    const controlHeight = await page.evaluate(
+      ({ coarse, fine }) => (matchMedia("(pointer: coarse)").matches ? coarse : fine),
+      CONTROL_HEIGHT
+    );
 
-    // The issue header's two controls, read once CORE has a default repository, so its
-    // Repository names one: the Assignee's wrapper, the control's parent at the base as now and
-    // the badge's own item in the wrapping row, and the Repository row's value in Details, which
-    // the reader opens, the control's grandparent: the line around the shared trigger's wrapper.
+    // The Assignee and Repository controls' wrappers, rather than the sidebar's Repository line,
+    // which also draws where the inherited repository comes from.
     await putProjectDefaultRepository("CORE", "acme/widgets");
     await page.goto(`/issues/${issue}`);
     await openIssueDetails(page);
@@ -4134,19 +4122,17 @@ test.describe("R8's rows and cards", () => {
           (control) =>
             Math.round((control.parentElement?.getBoundingClientRect().height ?? 0) * 100) / 100
         ),
-        ASSIGNEE_BADGE,
-        "at the base",
+        controlHeight,
+        "at the design control height",
       ],
       [
-        "the Repository row's value in the issue header's Details",
+        "the Repository control's wrapper in the sidebar",
         await repositoryControl.evaluate(
           (control) =>
-            Math.round(
-              (control.parentElement?.parentElement?.getBoundingClientRect().height ?? 0) * 100
-            ) / 100
+            Math.round((control.parentElement?.getBoundingClientRect().height ?? 0) * 100) / 100
         ),
-        REPOSITORY_LINE,
-        "in the shared trigger's box",
+        controlHeight,
+        "at the design control height",
       ]
     );
     for (const [line, height, held, from] of lines) {

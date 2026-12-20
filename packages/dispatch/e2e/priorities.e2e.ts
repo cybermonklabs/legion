@@ -3432,7 +3432,7 @@ test("an issue's header names the priorities it advances and links to each", asy
     // (dispatch://INFRA-5200, which moves them from the state row #4316 placed them in).
     await openIssueDetails(page);
     const header = page.getByTestId("issue-header");
-    const stateRow = header.getByTestId("issue-state-actions");
+    const stateRow = header.getByTestId("issue-state");
     const advancesRow = issueDetailsRow(page, "advances");
     const line = chipsLine(page);
     const link = line.getByRole("link", { name: `#1 ${seed.titles[0]}` });
