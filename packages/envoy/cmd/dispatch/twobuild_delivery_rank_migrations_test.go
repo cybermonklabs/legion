@@ -30,8 +30,7 @@ var deliveryRankForwardFiles = []string{
 // validated disk loader, cached once per binary. MigrateSet applies those bytes, so the lock
 // measurement and the forward-file read cover the same files, not a second spelling of their SQL.
 // Rollback scripts are run separately by the cutover row, never by the migration runner. It takes
-// no baseline: a baseline covers the files this fixture leaves out or changes, so Load would refuse
-// it, and the databases the fixture stands for applied each file.
+// no baseline, since the databases the fixture stands for applied each file.
 func deliveryRankMigrationFiles(t *testing.T) fstest.MapFS {
 	t.Helper()
 	set := fstest.MapFS{}

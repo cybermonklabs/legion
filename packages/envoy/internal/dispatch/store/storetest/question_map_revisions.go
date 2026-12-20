@@ -68,9 +68,9 @@ func OpenAtQuestionMapRevisionsFirstText(t testing.TB) *store.Store {
 // questionMapRevisionsSet is the embedded set without the question revision version and its nine
 // trigger migrations (questionMapRevisionsVersion to questionMapRevisionTriggersLast), or, for
 // firstText, the set through that version with its first text. It leaves out the set's baselines
-// (pgmigrate.WithoutBaselines): a baseline covers the files it leaves out or changes, so Load would
-// refuse it, and the database it stands for applied each file. It refuses an embedded set with no
-// file of either end of the versions to leave out or no forward file to replace.
+// (pgmigrate.WithoutBaselines), since the database it stands for applied each file. It refuses an
+// embedded set with no file of either end of the versions to leave out or no forward file to
+// replace.
 func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	embedded := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
 	entries, err := fs.ReadDir(embedded, "migrations")
