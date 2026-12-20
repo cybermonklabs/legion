@@ -171,6 +171,9 @@ type testHooks struct {
 	taskProgress *taskProgressWorker
 	// diagSeq numbers the row 1638 diagnostic's held writes and snapshots (diagSeqNext).
 	diagSeq int64
+	// watchConns holds, per held room, the unpooled connection diagOpenWatchConn opened for the
+	// watcher of the room's next append round trip (diagWatchRoundTrip).
+	watchConns map[string]*pgx.Conn
 }
 
 // keptForLoad is what a catch-up that found no room while ygo loaded one kept for that load
@@ -295,6 +298,7 @@ func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.holds[artifactID] = time.Now().Add(duration)
+	s.diagOpenWatchConn(artifactID, duration)
 	return nil
 }
 
@@ -754,27 +758,17 @@ func (s *Service) diagSnapshot(event, room string) {
 	if s.hooks == nil || s.store == nil || s.store.Pool == nil {
 		return
 	}
-	config := s.store.Pool.Config().ConnConfig
-	config.Tracer = nil
-	if config.RuntimeParams == nil {
-		config.RuntimeParams = map[string]string{}
-	}
-	config.RuntimeParams["application_name"] = "row1638-diag"
 	asked := time.Now()
 	logger := s.log().With("room", room, "event", event, "snapshot", s.hooks.diagSeqNext())
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		conn, err := pgx.ConnectConfig(ctx, config)
+		conn, err := s.diagConnect(ctx, "row1638-diag")
 		if err != nil {
 			logger.Info("dispatch row1638-diag: snapshot failed", "asked", diagClock(&asked), "error", err)
 			return
 		}
-		defer func() {
-			closing, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = conn.Close(closing)
-		}()
+		defer diagCloseConn(conn)
 		logger.Info("dispatch row1638-diag: snapshot connected", "asked", diagClock(&asked), "connect_ms", diagMS(time.Since(asked)))
 		backends, err := diagActivity(ctx, conn, logger)
 		if err != nil {
@@ -790,6 +784,180 @@ func (s *Service) diagSnapshot(event, room string) {
 		}
 		logger.Info("dispatch row1638-diag: snapshot done", "backends", backends, "ungranted_locks", ungranted, "room_locks", roomLocks, "since_asked_ms", diagMS(time.Since(asked)))
 	}()
+}
+
+// diagConnect opens an unpooled connection to the process's database, named application, with
+// none of the pool's tracing.
+func (s *Service) diagConnect(ctx context.Context, application string) (*pgx.Conn, error) {
+	config := s.store.Pool.Config().ConnConfig
+	config.Tracer = nil
+	if config.RuntimeParams == nil {
+		config.RuntimeParams = map[string]string{}
+	}
+	config.RuntimeParams["application_name"] = application
+	return pgx.ConnectConfig(ctx, config)
+}
+
+func diagCloseConn(conn *pgx.Conn) {
+	closing, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = conn.Close(closing)
+}
+
+// diagOpenWatchConn opens, as a persistence hold of room is armed, the unpooled connection the
+// watcher of the room's next append round trip samples on (diagWatchRoundTrip), so the watcher
+// opens no connection inside the round trip it watches. It runs apart from the hold's caller,
+// and closes the connection 5 s after the hold ends unless a watcher has taken it.
+func (s *Service) diagOpenWatchConn(room string, duration time.Duration) {
+	if s.hooks == nil || s.store == nil || s.store.Pool == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		started := time.Now()
+		conn, err := s.diagConnect(ctx, "row1638-diag-watch")
+		if err != nil {
+			s.log().Info("dispatch row1638-diag: watch connection failed", "room", room, "error", err)
+			return
+		}
+		s.log().Info("dispatch row1638-diag: watch connection opened", "room", room, "pid", conn.PgConn().PID(), "connect_ms", diagMS(time.Since(started)))
+		h := s.hooks
+		h.mu.Lock()
+		if h.watchConns == nil {
+			h.watchConns = make(map[string]*pgx.Conn)
+		}
+		old := h.watchConns[room]
+		h.watchConns[room] = conn
+		h.mu.Unlock()
+		if old != nil {
+			diagCloseConn(old)
+		}
+		time.AfterFunc(duration+5*time.Second, func() {
+			h.mu.Lock()
+			kept := h.watchConns[room] == conn
+			if kept {
+				delete(h.watchConns, room)
+			}
+			h.mu.Unlock()
+			if kept {
+				diagCloseConn(conn)
+			}
+		})
+	}()
+}
+
+func (h *testHooks) takeWatchConn(room string) *pgx.Conn {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	conn := h.watchConns[room]
+	delete(h.watchConns, room)
+	return conn
+}
+
+// watchRoundTrip starts the watcher of the append's first round trip on backend pid, the
+// pipeline that takes the document's advisory lock, begins and reads the gate (appendRoomTx),
+// and returns the func to call once that round trip has returned.
+func (t *heldWriteTrace) watchRoundTrip(pid uint32) func() {
+	if t == nil || t.service.store == nil || t.service.store.Pool == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go t.service.diagWatchRoundTrip(t.room, t.write, pid, time.Now(), done)
+	var once sync.Once
+	return func() { once.Do(func() { close(done) }) }
+}
+
+// diagWatchRoundTrip waits 20 ms after sent for done; if the round trip has not returned by
+// then, it samples backend pid on an unpooled connection every 20 ms until done, for at most
+// 5 s: the backend's pg_stat_activity row, pg_blocking_pids, and each blocker's row.
+func (s *Service) diagWatchRoundTrip(room string, write int64, pid uint32, sent time.Time, done <-chan struct{}) {
+	logger := s.log().With("room", room, "write", write, "pid", pid)
+	timer := time.NewTimer(20 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return
+	case <-timer.C:
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	connection := "opened ahead"
+	conn := s.hooks.takeWatchConn(room)
+	if conn == nil {
+		opening := time.Now()
+		var err error
+		if conn, err = s.diagConnect(ctx, "row1638-diag-watch"); err != nil {
+			logger.Info("dispatch row1638-diag: round trip watch failed", "since_sent_ms", diagMS(time.Since(sent)), "error", err)
+			return
+		}
+		connection = fmt.Sprintf("opened now in %.3f ms", diagMS(time.Since(opening)))
+	}
+	defer diagCloseConn(conn)
+	logger.Info("dispatch row1638-diag: round trip watch started", "sent", diagClock(&sent), "since_sent_ms", diagMS(time.Since(sent)),
+		"connection", connection, "watcher_pid", conn.PgConn().PID())
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for sample := 1; ; sample++ {
+		if err := diagSampleBackend(ctx, conn, logger, pid, sent, sample); err != nil {
+			logger.Info("dispatch row1638-diag: round trip sample failed", "sample", sample, "since_sent_ms", diagMS(time.Since(sent)), "error", err)
+		}
+		select {
+		case <-done:
+			logger.Info("dispatch row1638-diag: round trip watch ended", "returned_after_ms", diagMS(time.Since(sent)), "samples", sample)
+			return
+		case <-tick.C:
+		}
+		if time.Since(sent) > 5*time.Second {
+			logger.Info("dispatch row1638-diag: round trip watch gave up", "since_sent_ms", diagMS(time.Since(sent)), "samples", sample)
+			return
+		}
+	}
+}
+
+// diagSampleBackend logs backend pid's pg_stat_activity row and the backends that block it
+// (pg_blocking_pids), each with its own row.
+func diagSampleBackend(ctx context.Context, conn *pgx.Conn, logger *slog.Logger, pid uint32, sent time.Time, sample int) error {
+	var state, waitType, wait, query string
+	var xactStart, queryStart *time.Time
+	var blockers []int32
+	err := conn.QueryRow(ctx, `select coalesce(state, ''), coalesce(wait_event_type, ''), coalesce(wait_event, ''),
+		left(coalesce(query, ''), 80), xact_start, query_start, pg_blocking_pids(pid)
+		from pg_stat_activity where pid = $1`, int32(pid)).Scan(&state, &waitType, &wait, &query, &xactStart, &queryStart, &blockers)
+	taken := time.Now()
+	if errors.Is(err, pgx.ErrNoRows) {
+		logger.Info("dispatch row1638-diag: round trip sample", "sample", sample, "since_sent_ms", diagMS(taken.Sub(sent)), "state", "no row")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	logger.Info("dispatch row1638-diag: round trip sample", "sample", sample, "since_sent_ms", diagMS(taken.Sub(sent)),
+		"state", state, "wait_event_type", waitType, "wait_event", wait, "query", query,
+		"xact_start", diagClock(xactStart), "query_start", diagClock(queryStart), "blocked_by", fmt.Sprint(blockers))
+	if len(blockers) == 0 {
+		return nil
+	}
+	rows, err := conn.Query(ctx, `select pid, coalesce(application_name, ''), coalesce(state, ''), xact_start, query_start,
+		coalesce(wait_event_type, ''), coalesce(wait_event, ''), left(coalesce(query, ''), 80)
+		from pg_stat_activity where pid = any($1) order by pid`, blockers)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var blocker int32
+		var application string
+		var blockerState, blockerWaitType, blockerWait, blockerQuery string
+		var blockerXact, blockerQueryStart *time.Time
+		if err := rows.Scan(&blocker, &application, &blockerState, &blockerXact, &blockerQueryStart, &blockerWaitType, &blockerWait, &blockerQuery); err != nil {
+			return err
+		}
+		logger.Info("dispatch row1638-diag: round trip blocker", "sample", sample, "blocker", blocker, "application_name", application,
+			"state", blockerState, "xact_start", diagClock(blockerXact), "query_start", diagClock(blockerQueryStart),
+			"wait_event_type", blockerWaitType, "wait_event", blockerWait, "query", blockerQuery)
+	}
+	return rows.Err()
 }
 
 func diagActivity(ctx context.Context, conn *pgx.Conn, logger *slog.Logger) (int, error) {

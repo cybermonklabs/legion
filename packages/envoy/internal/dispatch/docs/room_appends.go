@@ -265,7 +265,10 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	// session-level lock outlives the implicit transaction a later statement's error rolls back,
 	// so finish runs.
 	open = true
-	if err := send(ctx, opening); err != nil {
+	roundTripReturned := heldWriteTraceFrom(ctx).watchRoundTrip(conn.Conn().PgConn().PID())
+	sent := send(ctx, opening)
+	roundTripReturned()
+	if err := sent; err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			finish()
 		}
