@@ -181,16 +181,35 @@ func liveTask(root string, pid int, leader string) int {
 // cache trimmer sweep's deleter (startContainedRemover), the curl of a TLS handshake timeout's
 // record (tlstimeout.Recorder.Start), the metadata endpoint's and the session proxy's, the
 // workspace read (workspaceReadInNamespace) and each pack's init (gitLockSweep.pack, through
-// procgroup.Run).
+// procgroup.Run), and the init of the pod's watchman (runWatchman, through startServer).
 // TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt reads every start that process
 // reaches.
+//
+// The memory guard spares each held pid with every process under it (trees), but a server of the
+// launcher's that runs what others ask it to with the children it starts itself alone (servers,
+// protectServers): the pod's watchman's init, whose own children are watchman and its own steps,
+// while what watchman starts is the command a client's trigger names.
 type pidGuard struct {
 	mu   sync.Mutex
 	pids map[int]bool
+	// server marks the pids of pids that startServer recorded. They stay in pids too, so a lookup
+	// there answers whether the guard holds a pid, whatever the memory guard spares of it.
+	server map[int]bool
 }
 
-// start runs cmd and answers its pid, recorded as the launcher's own.
+// start runs cmd and answers its pid, recorded as the launcher's own, with every process under it.
 func (g *pidGuard) start(cmd *exec.Cmd) (int, error) {
+	return g.record(cmd, false)
+}
+
+// startServer is start for a server of the launcher's own, recorded with the children it starts
+// itself alone (servers).
+func (g *pidGuard) startServer(cmd *exec.Cmd) (int, error) {
+	return g.record(cmd, true)
+}
+
+// record runs cmd and records its pid, as a server's where server says so, under the guard's lock.
+func (g *pidGuard) record(cmd *exec.Cmd, server bool) (int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err := cmd.Start(); err != nil {
@@ -201,6 +220,12 @@ func (g *pidGuard) start(cmd *exec.Cmd) (int, error) {
 		g.pids = map[int]bool{}
 	}
 	g.pids[pid] = true
+	if server {
+		if g.server == nil {
+			g.server = map[int]bool{}
+		}
+		g.server[pid] = true
+	}
 	return pid, nil
 }
 
@@ -209,6 +234,7 @@ func (g *pidGuard) done(pid int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(g.pids, pid)
+	delete(g.server, pid)
 }
 
 // starter is start and done as a procgroup.Starter, for the launcher's own children that run
@@ -231,6 +257,27 @@ func (g *pidGuard) starter() procgroup.Starter {
 func (g *pidGuard) held() []int {
 	pids := make([]int, 0, len(g.pids))
 	for pid := range g.pids {
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+// trees are the held pids the memory guard spares with every process under them, and servers those
+// it spares with only the direct children that run its own programs (protectServers). The caller
+// holds the guard's lock.
+func (g *pidGuard) trees() []int {
+	var pids []int
+	for pid := range g.pids {
+		if !g.server[pid] {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+func (g *pidGuard) servers() []int {
+	var pids []int
+	for pid := range g.server {
 		pids = append(pids, pid)
 	}
 	return pids

@@ -1,13 +1,24 @@
-import { describe, expect, test } from "bun:test"
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs"
+import { type FileHandle, open } from "node:fs/promises"
 import { join } from "node:path"
 import type { AgentStreamFrame } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { codexRow } from "../src/codex/codex-agent-stream"
 import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
@@ -935,23 +946,44 @@ describe("the sender of a row this plugin delivered", () => {
   )
 })
 
+// The follower polls on a `setInterval` that the fake clock holds, so each poll runs when a row
+// moves the clock; the reads a poll starts, and the change notifications, run on real turns of the
+// event loop.
 describe("followTranscript", () => {
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
   test("waits for the file, reads it from the start, then each whole line appended", async () => {
     const path = join(directory, "rollout.jsonl")
     const lines: string[] = []
+    jest.useFakeTimers()
     const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
     try {
-      await Bun.sleep(60)
+      // Three polls find no file to read.
+      jest.advanceTimersByTime(60)
+      await turn()
       expect(lines).toEqual([])
       writeFileSync(path, '{"a":1}\n{"b":')
+      // A read asked for while a poll's pass still finds no file is answered by a later pass, so
+      // the row moves the clock until a poll reads the file rather than asking for one read.
+      await turnsUntil("the first whole line", () => lines.length === 1, {
+        each: () => jest.advanceTimersByTime(20),
+      })
+      // The line still being written waits for its newline, however many polls pass. The follower
+      // reads one pass at a time, and a read asked for settles only after a pass that started after
+      // it, so once it settles the passes the three polls started have ended too.
+      jest.advanceTimersByTime(60)
       await follower.read()
-      await Bun.sleep(60)
       expect(lines).toEqual(['{"a":1}'])
       appendFileSync(path, '2}\n{"c":3}\n')
-      await Bun.sleep(100)
+      await turnsUntil("the appended whole lines", () => lines.length === 3, {
+        each: () => jest.advanceTimersByTime(20),
+      })
       expect(lines).toEqual(['{"a":1}', '{"b":2}', '{"c":3}'])
     } finally {
       follower.stop()
+      jest.useRealTimers()
     }
   })
 
@@ -1017,6 +1049,135 @@ describe("followTranscript", () => {
       expect(lines).toEqual(["first", "second", "third"])
     } finally {
       follower.stop()
+    }
+  })
+
+  test("keeps reading a transcript moved away from its path while its writer still appends to it", async () => {
+    const path = join(directory, "moved.jsonl")
+    writeFileSync(path, "first\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
+    try {
+      await follower.read()
+      expect(lines).toEqual(["first"])
+      rmSync(path)
+      writeSync(writer, "second\n")
+      await settled("a read of the transcript after it left its path", follower.read())
+      expect(lines).toEqual(["first", "second"])
+    } finally {
+      follower.stop()
+      closeSync(writer)
+    }
+  })
+
+  // A copy of the rollout put back at its path, made before Codex wrote the start of its next
+  // line: the follower had read past the copy's end, inside that line.
+  test("reads a copy put back at its path on from after the last line it handed over", async () => {
+    const path = join(directory, "put-back.jsonl")
+    writeFileSync(path, "first\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
+    try {
+      await follower.read()
+      rmSync(path)
+      writeSync(writer, "second\n")
+      await follower.read()
+      writeSync(writer, "thi")
+      await follower.read()
+      writeFileSync(path, "first\nsecond\n")
+      await follower.read()
+      appendFileSync(path, "third\n")
+      await follower.read()
+      expect(lines).toEqual(["first", "second", "third"])
+    } finally {
+      follower.stop()
+      closeSync(writer)
+    }
+  })
+
+  // Codex 0.172.0's rollout recorder reopens the path to append after a write fails, which makes
+  // a file of new lines alone where the rollout left. Its first line is as long as the last line
+  // handed over, and the file is longer than what was read before it.
+  test("reads whole a new file at its path that holds only new lines", async () => {
+    const path = join(directory, "reopened.jsonl")
+    writeFileSync(path, "first\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
+    try {
+      await follower.read()
+      rmSync(path)
+      writeSync(writer, "second\n")
+      await follower.read()
+      const fresh = ["fresh!", "a new line longer than every byte read before it"]
+      writeFileSync(path, `${fresh.join("\n")}\n`)
+      await follower.read()
+      expect(lines).toEqual(["first", "second", ...fresh])
+    } finally {
+      follower.stop()
+      closeSync(writer)
+    }
+  })
+
+  // Codex writes its last lines to the file it holds before it opens a new one at the path.
+  test("reads what its file got before another file took its path, then the new file", async () => {
+    const path = join(directory, "drained.jsonl")
+    writeFileSync(path, "one\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
+    try {
+      await follower.read()
+      rmSync(path)
+      writeSync(writer, "two\n")
+      writeFileSync(path, "three\n")
+      await follower.read()
+      expect(lines).toEqual(["one", "two", "three"])
+    } finally {
+      follower.stop()
+      closeSync(writer)
+    }
+  })
+
+  test("looks for the last line again in another file at its path after a read of it failed", async () => {
+    const path = join(directory, "failed-switch.jsonl")
+    writeFileSync(path, "first\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const warnings: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), {
+      pollMs: 20,
+      warn: (text) => warnings.push(text),
+    })
+    const probe = await open(path, "r")
+    const handles = Object.getPrototypeOf(probe) as FileHandle
+    await probe.close()
+    const read = handles.read
+    let failNext = false
+    const reads = spyOn(handles, "read").mockImplementation(function (
+      this: FileHandle,
+      ...args: unknown[]
+    ) {
+      if (!failNext) return Reflect.apply(read, this, args)
+      failNext = false
+      return Promise.reject(new Error("the read failed"))
+    } as never)
+    try {
+      await follower.read()
+      rmSync(path)
+      writeSync(writer, "second\n")
+      await follower.read()
+      failNext = true
+      writeFileSync(path, "second\nthird\nfourth\n")
+      await settled("a read after the failed one", follower.read())
+      expect(warnings.some((warning) => warning.includes("the read failed"))).toBe(true)
+      expect(lines).toEqual(["first", "second", "third", "fourth"])
+    } finally {
+      reads.mockRestore()
+      follower.stop()
+      closeSync(writer)
     }
   })
 
