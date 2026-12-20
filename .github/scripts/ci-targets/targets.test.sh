@@ -1792,7 +1792,11 @@ class SelectionSnapshot(unittest.TestCase):
         whole = Graph()
         self.assertEqual(whole.select("full", event="schedule", ref="refs/heads/main").returncode, 0, whole.stderr)
         runnable = {label for job in JOBS for label in whole.labels(job)}
-        self.assertEqual(set(universe), runnable | {label for label, rule in GRAPH.items() if "ci-step" in rule.get("tags", [])})
+        # The universe is every test of the graph: those a route places, the ci-step tests, and
+        # the graph-audit test, which no route places since the graph checks run it.
+        self.assertEqual(set(universe), runnable | {label for label, rule in GRAPH.items()
+                                                    if {"ci-step", "graph-audit"} & set(rule.get("tags", []))})
+        self.assertIn("//a:graph_audit_test", snapshot["not_selected"])
         self.assertEqual(snapshot["reached"], ["//a:arm_test"])
         self.assertEqual(snapshot["not_selected"], sorted(set(universe) - {"//a:arm_test"}))
         # The group-only test the change reaches, and one it does not reach, are both not selected.
