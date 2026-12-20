@@ -113,6 +113,9 @@ type Config struct {
 	// form names the directory it projects that role's Secret into, as the kubelet projects it at
 	// <RolesDir>/<role>/gh in a pod.
 	GHDir string
+	// WatchmanDir is the directory of the pod's watchman's socket, listener, statefile and log
+	// (serveWatchman); "" is WatchmanDir, which the worker image makes. A test names one of its own.
+	WatchmanDir string
 }
 
 // reconnectDelay is the pause after the first failure since start or the last accepted connection;
@@ -220,6 +223,14 @@ func Run(ctx context.Context, cfg Config) error {
 	// it listening, and a role is told its address only once it listens (metadataEnv). Its server
 	// is waited on with the roles below, as the test database's ticker is.
 	metadata := serveMetadataFor(ctx, cfg, managers, managers[0].log.linef)
+	// The pod's watchman, jj's file monitor for the issue's workspace, started here, before any role
+	// starts and after the lock sweep's first pass, whose rule is that no process of the container
+	// holds a lock yet: watchman's first snapshot runs jj. No role start waits for it (watchman.go
+	// says why), and its loop is waited on with the roles below, as the test database's is.
+	sock, watching := serveWatchman(ctx, cfg, managers[0].log, pids)
+	for _, m := range managers {
+		m.watchmanSock = sock
+	}
 	// The pod's own test database, before any role starts: a role that starts at once finds the
 	// server serving its DSN (serveTestPG). Its ticker is waited on with the roles below, so Run
 	// returns with nothing of the launcher's still running.
@@ -258,6 +269,7 @@ func Run(ctx context.Context, cfg Config) error {
 	// role's own --stop-grace, and the roles are given it whole.
 	<-trim
 	<-locks
+	<-watching
 	return ctx.Err()
 }
 
@@ -1014,6 +1026,9 @@ type manager struct {
 	// metadataAddress is the address this launcher serves the pod-local metadata endpoint at, which
 	// every generation it starts is told (metadataEnv); "" when it serves none.
 	metadataAddress string
+	// watchmanSock is the socket of the pod's watchman, which every generation this launcher starts
+	// is told (watchmanEnv); "" when it serves none (serveWatchman).
+	watchmanSock string
 	// memoryGuard is the pod's one memory guard, which every role manager of a roles-dir
 	// container shares (an issue pod's, or the controller's under a writer audience) and the
 	// controller pod's one manager holds alone in the single-role form: each connection's
@@ -1282,6 +1297,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	// carried, when this launcher serves it, and the environment as it is when it does not
 	// (metadataEnv).
 	env = metadataEnv(env, m.metadataAddress)
+	// The pod's watchman: its socket, over whatever the container or the daemon's start command
+	// carried, when this launcher serves one, and no such variable when it serves none
+	// (watchmanEnv).
+	env = watchmanEnv(env, m.watchmanSock)
 	// The shared check's bytecode pair: the one this launcher's install built, over whatever the
 	// daemon's start command or the container carried, and none where it built none or the role
 	// is told no deployment checker (bytecodeCheckerEnv).
