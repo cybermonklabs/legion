@@ -252,7 +252,7 @@ theorem controls :
     owesAt (step plainOpen (NewReport 200 (tester VerdictFail))).2 "a" 2 = true ∧
     owesAt (step againOpen (NewReport 200 tFails)).2 "t" 1 = true ∧
     owesAt (step (at_ 2) (NewReport 200 implementer)).2 "a" 3 = true := by
-  decide +kernel
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- A late review's outcome holds the report's step effect where its completed row names a record: the settle keeps
 the stepping's effects. -/
