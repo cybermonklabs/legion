@@ -98,7 +98,7 @@ type githubAccount struct {
 	Repository   string // OWNER/REPO, lowercased; "" for an owner-only route (/orgs/{o}/…)
 	Secret       string // the one routed secret of the grant whose serves covers it
 	Installation int64  // secret.GitHubScopes[chosen.slot].InstallationID, read after the chooser sets chosen.slot; 0 for a token secret
-	Source       string // "header" | "path" | "graphql" | "node-id" | "search"
+	Source       string
 }
 
 // callFields is what a call line names of the account its call was sent under: the account and
