@@ -91,8 +91,9 @@ func reportEffectKinds(effects []workflow.Effect) []workflow.EffectKind {
 	return kinds
 }
 
-// The control: the same report without the fail verdict fails no input, so it is not refused for
-// that reason, and the check above can fail for the reason it names.
+// The control of TestApprovedReviewNamingItsInputFailedIsRefused: the same report naming no failed
+// task fails no input, so it is not refused for that reason, and that check can fail for the reason
+// it names.
 func TestApprovedReviewWithoutAFailVerdictIsNotRefusedForIt(t *testing.T) {
 	_, effects := workflow.Step(approvedReviewState(), workflow.NewReport(200, reviewerReportAt("h1")))
 	for _, code := range refusalCodes(effects) {
