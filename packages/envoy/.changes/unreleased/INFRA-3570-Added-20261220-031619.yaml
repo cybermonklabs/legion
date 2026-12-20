@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A step record names the pull request its run worked on. `PUT /api/v1/issues/{key}/steps/{id}` and
+  `PUT /api/v2/issues/{key}/steps/{id}` take `repo`, the repository as owner/name, and
+  `pull_request`, its number from 1, stated together or not at all (`400 STEP_INPUT` otherwise).
+  Each is written once, like every other field of the record: a later write that names another
+  pull request leaves the first. A write that names neither, as a Legion daemon of the release
+  before sends, stores neither. Every step record, in `GET /api/v1/issues/{key}/steps` and
+  `GET /api/v2/issues/{key}/steps` among the rest, carries the two, null where it holds none.
+time: 2026-12-20T03:16:19Z
+custom:
+  Issue: INFRA-3570

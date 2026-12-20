@@ -14,6 +14,7 @@ import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import pkg from "../package.json" with { type: "json" }
 import {
@@ -66,7 +67,6 @@ const owesNothing = () => Response.json({ owes: false, work: "" })
  */
 const QUICK_LIMITS: Record<string, string> = {
   LEGION_STALL_REMINDER_MS: "20",
-  LEGION_STALL_WAITING_MS: "80",
   LEGION_STALL_RESUME_MS: "20",
   LEGION_STALL_ARCHITECT_AFTER: "9",
 }
@@ -776,6 +776,7 @@ test("a report the daemon refuses still leaves the worker its reminder", async (
 test(
   "a Stop finishes inside its bound when the daemon answers no route",
   async () => {
+    useRowGuard(OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000)
     const owed = answersNever()
     const activity = answersNever()
     const { endpoint, inbox, lines, close } = await harness({
@@ -830,9 +831,10 @@ test("a session holding no claim reports nothing", async () => {
   }
 })
 
-test("a settle that says what it waits on buys the quiet wait, and is reminded once after it", async () => {
-  jest.useFakeTimers()
-  const { endpoint, record, inbox, drained, close } = await harness({
+// No host reads a WAITING line any more: a worker that waits declares its wait with
+// `declare_wait`, and a reply's words buy nothing, so the run's first reminder blocks the Stop.
+test("a settle with a WAITING line buys no quiet wait: the run's first reminder blocks its Stop", async () => {
+  const { endpoint, record, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
   })
@@ -842,22 +844,8 @@ test("a settle that says what it waits on buys the quiet wait, and is reminded o
         event: "Stop",
         lastAssistantMessage: "WAITING on CI to go green on the branch.",
       }),
-    ).toEqual({})
-    const waiting = { reported: false, lastMessage: "WAITING on CI to go green on the branch." }
-    expect(await record()).toEqual({ state: "waiting", count: 0, ...waiting })
-    // Nothing is sent into the wait itself: up to its last millisecond (`QUICK_LIMITS`' 80 ms),
-    // no timer has reminded.
-    jest.advanceTimersByTime(79)
-    await drained()
-    expect(inbox).toEqual([])
-    jest.advanceTimersByTime(1)
-    await turnsUntil("the reminder the wait earned", () => inbox.length > 0)
-    expect(inbox).toEqual([REMINDER])
-    expect(await record()).toEqual({ state: "active", count: 1, ...waiting })
-    // One reminder, not a second from the same wait, past every interval the harness sets.
-    jest.advanceTimersByTime(200)
-    await drained()
-    expect(inbox).toEqual([REMINDER])
+    ).toEqual({ decision: "block", reason: REMINDER })
+    expect(await record()).toMatchObject({ state: "active", count: 1 })
   } finally {
     await close()
     jest.useRealTimers()
@@ -1434,6 +1422,43 @@ test("a resumed session the daemon says owes work is reminded once its claim has
   }
 })
 
+// A resumed worker whose run holds a standing declared wait is woken by the daemon at the wait's
+// time. Its relaunched process holds no copy of that wait, so its boot arms the resume timer, and
+// that timer's read of what the claim owes names the wait: it sends nothing into the wait. The row
+// above is its control: the same timer with no standing wait reminds.
+test("a resumed session whose standing wait only the daemon names is sent nothing by its resume timer", async () => {
+  jest.useFakeTimers()
+  const { asked, inbox, boot, drained, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    owed: () =>
+      Response.json({
+        owes: true,
+        work: WORK,
+        wait: {
+          id: "wait-208",
+          waitingOn: "CI on the pull request",
+          wakeAt: "2099-01-01T00:00:00Z",
+        },
+      }),
+  })
+  try {
+    boot()
+    await turn()
+    jest.advanceTimersByTime(20)
+    await turnsUntil("the resume timer's read of what the claim owes", () => asked.length === 1)
+    // Nothing is sent into the wait: past twice the resume interval, every timer that fired has
+    // ended its run and none wrote into the session.
+    jest.advanceTimersByTime(40)
+    await drained()
+    expect(inbox).toEqual([])
+    expect(asked).toHaveLength(1)
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
 test("a resumed session whose task arrives first is not reminded on top of it", async () => {
   jest.useFakeTimers()
   const { endpoint, inbox, boot, drained, close } = await harness({
@@ -1526,6 +1551,7 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   // first recreated the workspace, the second did not, and the third recreated it again. The
   // launcher decides `LEGION_WORKSPACE_RECREATED` afresh for every launch, so the third is a new
   // recreation the worker has not been told of.
+  useRowGuard(20_000)
   const launch = async (record: string, recreated: "true" | "false") => {
     const {
       inbox,
@@ -1553,7 +1579,7 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   expect(second.told).toBe(0)
   const third = await launch(second.record, "true")
   expect(third.told).toBe(1)
-})
+}, 20_000)
 
 test("the architect notice a resumed worker's reminder earns names what the worker last said before its relaunch", async () => {
   const before = await harness({

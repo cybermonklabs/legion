@@ -1,4 +1,6 @@
 -- 20261117025908_comment_block_refs_refs_forms_delete_trigger.up.sql
+-- replaces: 20261117025908_comment_block_refs_refs_forms_delete_trigger.up.sql sha256:82765d72a620391534ed1f386f6a8c509d804bf60d014676b8dfe21f4338f5a4
+-- replaces: 20261117025908_comment_block_refs_refs_forms_delete_trigger.up.sql sha256:46395f41b3bd8c2f38f7676048ed6757ca974d51de90dab15eccc4767cef39b5
 -- Every delete from comment_block_refs owes refs_forms_owed (20261117025900) each comment whose
 -- block edges it deleted, as 20261117025907 owes each document a delete from block_refs touches,
 -- for that migration's reasons: a build that predates the forms 20261117025900 names re-indexes a
@@ -10,6 +12,12 @@
 -- A statement trigger over the deleted rows, whose insert keeps an owed row's enqueued_at, and a
 -- delete that cascades from the comment's own delete owes nothing (20261117025907's rules).
 -- Its own migration, so the transaction holds comment_block_refs' lock alone (0153's precedent).
+--
+-- Settlement and drain ordering:
+-- `20261117025907_block_refs_refs_forms_delete_trigger.up.sql`.
+-- This migration touches no stored row.
+-- replaces: 20261117025908_comment_block_refs_refs_forms_delete_trigger.up.sql sha256:36e9ecb6698484253fd9f52559c38fc9250fd79d7aad2b980135d17293477893
+
 create or replace function refs_forms_owe_deleted_comment_block_refs() returns trigger language plpgsql as $$
 begin
   insert into refs_forms_owed (kind, id)

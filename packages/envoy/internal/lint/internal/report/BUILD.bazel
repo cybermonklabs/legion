@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "report",
+    srcs = ["report.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/internal/report",
+    # go_tree_srcs (packages/envoy/BUILD.bazel) names every go_library of the module.
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/internal/lint:__subpackages__",
+    ],
+    deps = ["@org_golang_x_tools//go/analysis"],
+)
+
+go_analysis_test(
+    name = "report_test",
+    srcs = ["report_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":report",
+        "//packages/envoy/internal/lint/internal/linttest",
+        "@org_golang_x_tools//go/analysis",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

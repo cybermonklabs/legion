@@ -8,7 +8,7 @@ import (
 )
 
 // A layer of a GitHub stack enters the merge queue only once every layer below it has landed:
-// GitHub refuses enqueuePullRequest for a pull request in a stack, and the merger lands a stack
+// GitHub's merge queue admits no pull request in a stack, and the merger lands a stack
 // bottom first, taking it apart once no layer below its own is open
 // (packages/daemon/internal/prompts/roles/merger.md, step 1). A ready upper layer lends its
 // rank to the layers below it, so a two-layer stack's layers stand at one effective rank. With
@@ -18,8 +18,8 @@ import (
 func TestQueueCapGivesAFreePlaceToTheStackLayerThatCanEnter(t *testing.T) {
 	t.Parallel()
 	approvedFirst, approvedLater := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	bottom := pull(30, issueRank(2, "ACME", "M"), layerOf(7, "main"), approvedAt(approvedLater))
-	top := pull(31, issueRank(2, "ACME", "M"), layerOf(7, "b30"), approvedAt(approvedFirst))
+	bottom := pull(30, issueAt("ACME", 35), layerOf(7, "main"), approvedAt(approvedLater))
+	top := pull(31, issueAt("ACME", 35), layerOf(7, "b30"), approvedAt(approvedFirst))
 	e := evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), bottom, top)...))
 	requireKind(t, e.Heads, 30, mergewindow.Free, freeTitle(30))
 	for _, a := range e.Admissions {

@@ -1,6 +1,6 @@
 // Package texttrees is the stored display tree of a stored text: the text_trees table, written by
-// every path that stores a text and read by every path that answers one (migration
-// 20261105121325).
+// every path that stores a text but a document version's write, whose tree its first display read
+// stores, and read by every path that answers one (migration 20261105121325).
 //
 // A row is keyed by the text's sum, the display mode it was read in and the display parser
 // version. The migration names the two modes there were when it shipped, 0 for pmdoc.DisplayLatest
@@ -10,11 +10,10 @@
 // third mode needed no migration: a body's row is simply a row of mode 2.
 //
 // It is a package of its own, depending on store, pmdoc and model and on nothing else of the
-// server, because neither of the two packages that write stored texts can own it: api and docs
-// both write them, and docs cannot import api. Everything either of them needs is here, so a
-// third writer - the architecture importer is one - reaches the table the same way, and the one
-// walk of an ask's stored texts that every path touching one must agree with lives here too
-// (VisitAskTexts).
+// server, because api is not the only package that writes the table: the architecture importer,
+// which api imports, and the background fill (texttreefill) write it too. Everything each of them
+// needs is here, so each reaches the table the same way, and the one walk of an ask's stored texts
+// that every path touching one must agree with lives here too (VisitAskTexts).
 package texttrees
 
 import (
@@ -97,12 +96,12 @@ func ModeOfKind(kind string) pmdoc.DisplayMode {
 }
 
 // StoreFor stores the display trees of texts read in mode through st's pool, under the policy
-// every path that writes a stored text keeps (docs' storeVersionTrees, architecture's
-// storeComponentTrees, and api's writes, which run their Store on a goroutine of the server's
-// background work): the store stands behind that write's own commit, never inside its
-// transaction, and what it answers is logged by its caller under a subject of that caller's and
-// changes no answer, because a tree that cannot be stored costs a later reader a markdown read and
-// nothing more.
+// every eager stored-text writer keeps (architecture's storeComponentTrees, and api's writes,
+// which run their Store on a goroutine of the server's background work): the store stands behind
+// that write's own commit, never inside its transaction, and what it answers is logged by its
+// caller under a subject of that caller's and changes no answer, because a tree that cannot be
+// stored costs a later reader a markdown read and nothing more. A document version's tree is
+// stored by the first display read that misses it, not by its write.
 //
 // It stores nothing and answers nil in the two cases that are no failure. There is no text to
 // store; or the caller still holds a pooled connection, where taking a second one is the

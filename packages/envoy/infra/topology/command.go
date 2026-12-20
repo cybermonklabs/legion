@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
@@ -23,11 +25,18 @@ import (
 const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology list --json
-  apply makes missing stores and, in fixed consumer-name mode, their declared consumers, and
-    updates toward the declared settings without deleting anything or lowering a limit.
+  apply makes missing stores and their declared consumers, but in fresh consumer-name mode no
+    consumer Dispatch names afresh, and updates toward the declared settings without deleting
+    anything or lowering a limit. While a run's only failure is a create, or an update that
+    raises a stream's replicas, answered "no suitable peers for placement, peer offline" (error
+    code 10005), as a hub answers for a moment after a member's route pool registers again, apply
+    runs again after each pause of 1 second, a chosen length, for up to 11 seconds: one STATSZ
+    interval of nats-server and one pause, a bound that holds for any pause longer than one run.
+    It logs each such answer with the time.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
-    key. A missing fresh-mode consumer is reported as owed to Dispatch, not as a difference.
+    key. In fresh consumer-name mode a missing consumer Dispatch names afresh is reported as owed
+    to Dispatch, not as a difference.
   list prints the declared table as one JSON object without connecting: the table's version, its
     inputs' digest, fileStore (the bytes each hub member's file store needs: the byte limits of the
     stores that have one, with a tenth more for Raft; an unbounded bucket adds nothing), and each
@@ -38,13 +47,20 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   --admit-wait defaults to 0. Authorization refusals are logged with the time and retried every
     10 seconds until this duration passes. Any other connection error ends the command at once.
   --help prints this help.
-  ENVOY_CONSUMER_NAMES: unset or fixed makes declared consumers; fresh leaves their creation to
-    Dispatch. Any other value is a usage error.
+  ENVOY_CONSUMER_NAMES: unset or fixed makes every declared consumer; fresh leaves the creation of
+    each consumer Dispatch names afresh to Dispatch. Any other value is a usage error.
   Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
 `
 
 // admissionInterval is the fixed wait between authorization refusals, not a reconnect backoff.
 const admissionInterval = 10 * time.Second
+
+// admissionTimer starts each wait between refusals. A test plants a recorder in it to judge the
+// spacing the loop chose, which the connect attempt after each wait does not change however long a
+// loaded machine takes over it. It is a function, not a clock.Clock (internal/clock): the test
+// records real waits against a real callout service and needs no fake, and Command has no struct to
+// hold a clock.
+var admissionTimer = time.NewTimer
 
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
 // exit code. It reads the consumer-name mode once through the caller's environment lookup before
@@ -124,7 +140,9 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	}
 	defer conn.Close()
 	if word == "apply" {
-		changes, err := reconcile.Apply(work, conn, topology.Declared(), names)
+		changes, err := applyWhilePeerOffline(work, clock.Real(), stderr, func(ctx context.Context) ([]reconcile.Change, error) {
+			return reconcile.Apply(ctx, conn, topology.Declared(), names)
+		})
 		for _, change := range changes {
 			fmt.Fprintln(stdout, change.String())
 		}
@@ -201,7 +219,7 @@ func awaitAdmission(ctx context.Context, servers, tokenFile, seedFile string, wa
 		if remaining <= 0 {
 			return nil, ended(err)
 		}
-		timer := time.NewTimer(min(admissionInterval, remaining))
+		timer := admissionTimer(min(admissionInterval, remaining))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -210,6 +228,76 @@ func awaitAdmission(ctx context.Context, servers, tokenFile, seedFile string, wa
 		}
 		if !time.Now().Before(end) {
 			return nil, ended(err)
+		}
+	}
+}
+
+// statszInterval is nats-server v2.15.4's statsHBInterval (server/events.go:102), the cap of the
+// heartbeat at which each server sends its STATSZ, the statistics the meta leader places copies by:
+// the heartbeat starts at 250 ms and doubles up to it (startStatszTimer and heartbeatStatsz,
+// server/events.go:1152-1183). The server marks it "make configurable", and no option sets it.
+const statszInterval = 10 * time.Second
+
+// peerOfflinePause is the pause between two applies while a run's only error is
+// reconcile.IsPeerOffline. Its length is a choice: peerOfflineWait holds for any pause longer than
+// one run of apply, since the last apply then starts after the latest moment the peer's STATSZ can
+// come.
+const peerOfflinePause = time.Second
+
+// peerOfflineWait is how long after the first apply that ended on reconcile.IsPeerOffline the
+// command applies again. A server whose record the meta leader reset (reconcile.IsPeerOffline)
+// sends its next STATSZ within statszInterval of the reset, which came before that first answer,
+// so no later than one peerOfflinePause before the wait ends. The topology user holds no grant on
+// $SYS, so a request's own answer is the one fact of that record it can read, and applying again
+// is the wait.
+const peerOfflineWait = statszInterval + peerOfflinePause
+
+// waitClock is the part of clock.Clock that applyWhilePeerOffline reads.
+type waitClock interface {
+	Now() time.Time
+	Sleep(ctx context.Context, d time.Duration) error
+}
+
+// applyWhilePeerOffline runs apply, and while a run ends on reconcile.IsPeerOffline it logs the
+// answer with the time on stderr and runs apply again after peerOfflinePause on c, until
+// peerOfflineWait has passed on c since the first such end, a last pause ending where that wait
+// does. It returns the changes of every run, each once, in the order they were first made, and the
+// last run's error, its refusals among them; a ctx that ends during a pause, or as it ends, adds
+// ctx's error to that one.
+//
+// Running reconcile.Apply whole again is safe: it reads each declared store before it writes it,
+// so a store one run made the next compares as one the hub held, and sends it nothing where it
+// matches. A store that a lagging member still answers as missing it creates again, which
+// nats-server answers as made where the configuration is equal (jsClusteredStreamRequest,
+// server/jetstream_cluster.go:11589-11604), so a change two runs report is listed once.
+func applyWhilePeerOffline(ctx context.Context, c waitClock, stderr io.Writer, apply func(context.Context) ([]reconcile.Change, error)) ([]reconcile.Change, error) {
+	var changes []reconcile.Change
+	var end time.Time
+	for {
+		made, err := apply(ctx)
+		for _, change := range made {
+			if !slices.Contains(changes, change) {
+				changes = append(changes, change)
+			}
+		}
+		if !reconcile.IsPeerOffline(err) {
+			return changes, err
+		}
+		now := c.Now()
+		if end.IsZero() {
+			end = now.Add(peerOfflineWait)
+		}
+		if !now.Before(end) {
+			return changes, err
+		}
+		fmt.Fprintf(stderr, "%s %v; applying again until %s\n", now.Format(time.RFC3339Nano), err, end.Format(time.RFC3339Nano))
+		ended := c.Sleep(ctx, min(peerOfflinePause, end.Sub(now)))
+		if ended == nil {
+			// Sleep can report its timer when ctx ended at the same moment.
+			ended = ctx.Err()
+		}
+		if ended != nil {
+			return changes, errors.Join(err, ended)
 		}
 	}
 }

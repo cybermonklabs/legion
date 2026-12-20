@@ -268,7 +268,7 @@ func (r *StreamReport) fromBucket(ctx context.Context, run Runner, stream CacheS
 		return err
 	}
 	verifying := stream.Clock.Now()
-	if err := verifyCache(ctx, run, stream.Clock, stream.Steps, gitDir, deadline, "bucket attempt's", BucketFetchTimeout, false); err != nil {
+	if _, _, err := verifyCache(ctx, run, stream.Clock, stream.Steps, gitDir, deadline, "bucket attempt's", BucketFetchTimeout, false, ""); err != nil {
 		switch {
 		// git's own words for a history that is not whole name the objects the refs reach, which
 		// are the refs' contents: the reason names the check alone.
