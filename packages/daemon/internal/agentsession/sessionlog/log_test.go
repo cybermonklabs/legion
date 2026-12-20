@@ -614,7 +614,7 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 // them.
 func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	t.Parallel()
-	const lease = 2 * time.Second
+	const lease = 3 * time.Second
 	l := openLog(t, lease)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
@@ -650,14 +650,18 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	}
 	next("the first session's commit", func(id uuid.UUID) bool { return id == first })
 
-	var cut int
-	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		return tx.QueryRow(ctx, pg.Observe(`select count(pg_terminate_backend(pid)) from pg_stat_activity
-			where datname = current_database() and application_name = $1`, wakeApplication)).Scan(&cut)
-	})
-	if err != nil || cut != 1 {
-		t.Fatalf("cut Wake's connection: %d backends, %v; want 1", cut, err)
+	cutWake := func() {
+		t.Helper()
+		var cut int
+		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Observe(`select count(pg_terminate_backend(pid)) from pg_stat_activity
+				where datname = current_database() and application_name = $1`, wakeApplication)).Scan(&cut)
+		})
+		if err != nil || cut != 1 {
+			t.Fatalf("cut Wake's connection: %d backends, %v; want 1", cut, err)
+		}
 	}
+	cutWake()
 	next("uuid.Nil after the redial", func(id uuid.UUID) bool { return id == uuid.Nil })
 
 	second := newSession(t, l)
@@ -672,6 +676,9 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		t.Fatal(err)
 	}
 	next("the third session's commit", func(id uuid.UUID) bool { return id == third })
+	cutWake()
+	next("uuid.Nil after the second redial, whose sweep runs inside the third session's lease",
+		func(id uuid.UUID) bool { return id == uuid.Nil })
 	var expires time.Time
 	readClock := func() (now time.Time) {
 		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
