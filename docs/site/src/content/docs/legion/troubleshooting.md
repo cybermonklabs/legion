@@ -1772,9 +1772,16 @@ The daemon queues no further turn-hold notice for that delivery while the task r
 The notice does not release the hold.
 After the holding turn or send ends, the daemon adopts and sends the task at its next decision, unless another hold remains.
 
-The daemon holds adoption while a live claim of the issue that may work in that copy reports background work running, and while the waiting claim itself reports it, in any copy.
+The daemon holds adoption while a live claim of the issue that may work in that copy, and that still works the issue's current run, reports background work running, and while the waiting claim itself reports it, in any copy.
+The architect always works its issue's current run, and any other role works it while it works an open step of that run that is not its retro.
+A worker whose step has ended, or that works no step of the issue's current run, holds no adoption with its background work, whatever its session reports.
+A worker in its retro, beside the merge or after it, holds no adoption with its background work; its turns still hold.
+A worker that handed off while a subagent or job of its own still writes in the shared working copy no longer holds the next role's task.
+The adoption runs under it, so what it writes after the adoption lands in the next role's commit, under that role's App, and the next role starts on a tree that still changes.
+A job such as a watcher can run for as long as its session lives, and its report would otherwise hold every later phase task of the issue with no end.
+Its turns still hold adoption, and the end of each of them lets the held task go.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
-After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
+After the turn of a claim whose background work holds adoption ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.
 This wait does not protect against work the session never reports.
 For example, Claude Code may send no report after `StopFailure` or a `Stop` report timeout.
