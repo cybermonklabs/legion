@@ -56,6 +56,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 			covered[row.path] = true
 		}
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := newProductionCounterRig(t, nil)
 			productionCounterSamples(t, r.met, true)
 			var orphan string
@@ -216,6 +217,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		})
 	}
 	t.Run("reap two locally refused interest deletes", func(t *testing.T) {
+		t.Parallel()
 		r := newProductionCounterRig(t, nil)
 		productionCounterSamples(t, r.met, true)
 		if r.interestWrites.KeyValue == nil {

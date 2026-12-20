@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -92,8 +93,11 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	registered.uncaptured = kept.uncaptured
 	registered.delivery.heard = m.mark()
 	// Rebuild the known fields from the body and carry only the retained entry's gap and unknown
-	// keys, without merging onto the cache or reading the bucket.
+	// keys, without merging onto the cache or reading the bucket. The heartbeat is an admitted
+	// registration, so it writes a new admission token as the full path does: the absence census
+	// reads a session whose token stops changing as absent.
 	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, registered.entry)
+	entry.AdmissionToken = id.New()
 	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
 	if lost || err != nil {
