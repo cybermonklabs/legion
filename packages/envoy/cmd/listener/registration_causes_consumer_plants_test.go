@@ -181,10 +181,10 @@ func plantConsumerMissingOffRelay(t *testing.T) {
 	c.fullThenUnchangedAfterRestart(t, s, "a second listener's repair whose Ensure the server refused")
 }
 
-// The consumer created again at a new start: the relay's restart at the ack floor, which a pause on
-// an unanswered frame after an answered one makes, creates the consumer again at the unanswered
-// frame's sequence; and a second listener's registration of the session whose repair creates the
-// consumer again after a delete raced it.
+// The consumer created again at a new start: the relay's restart at the ack floor, which the
+// session's answer to the paused relay's probe of an unanswered frame after an answered one makes,
+// creates the consumer again at the unanswered frame's sequence; and a second listener's
+// registration of the session whose repair creates the consumer again after a delete raced it.
 func plantConsumerRecreated(t *testing.T) {
 	relayClock := clocktest.New(time.Now())
 	c := newCauseCase(t, causeRigConfig{relayClock: relayClock})
@@ -224,12 +224,17 @@ func plantConsumerRecreated(t *testing.T) {
 }
 
 // recreateAtFloor has the relay of s on rig A, whose relay clock is relayClock, create its consumer
-// again at a new start, as its restart at the ack floor does after a pause on an unanswered frame
-// that follows an answered one: a stand-in of the session answers one frame and leaves the next
-// unanswered, the relay pauses once that frame's receipt wait passes and restarts once its first
-// backoff does, and the restart creates the consumer at the unanswered frame's sequence. The
-// stand-in then answers the frame the restart sends again, and the call returns once the consumer
-// has acknowledged it, answering that sequence, the consumer's new start.
+// again at a new start, as its restart at the ack floor does once the session answers the probe of
+// an unanswered frame that follows an answered one: a stand-in of the session answers one frame and
+// leaves the next unanswered, the relay pauses once that frame's receipt wait passes, and once its
+// first backoff does it sends that frame again as its probe, on the consumer it has
+// (sessionRelays.probeNATS). The stand-in answers the probe with its receipt alone, which takes the
+// restart (relayRewindReply) and acknowledges nothing, so the restart finds the frame still awaiting
+// its ack and creates the consumer at the frame's sequence. A done could reach the server first, and
+// a restart that finds nothing awaiting an ack keeps the consumer
+// (bus.SessionConsumers.RestartAtFloor). The stand-in then answers the frame the restart sends
+// again, and the call returns once the consumer has acknowledged it, answering that sequence, the
+// consumer's new start.
 func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *clocktest.Fake) uint64 {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -256,24 +261,24 @@ func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *c
 	acked(first)
 	standIn.receive(t, 1)
 	answering.Store(false)
-	_, unanswered := c.a.storeEvent(t, agent)
+	missed, unanswered := c.a.storeEvent(t, agent)
 	standIn.receive(t, 1)
 	relayClock.AwaitArmedAt(t, "the unanswered frame's receipt deadline", relayClock.Now().Add(relayReceiptWait))
 	relayClock.Advance(relayReceiptWait)
-	relayClock.AwaitArmedAt(t, "the paused relay's restart deadline", relayClock.Now().Add(relayPauseFirst))
+	relayClock.AwaitArmedAt(t, "the paused relay's probe deadline", relayClock.Now().Add(relayPauseFirst))
 	relayClock.Advance(relayPauseFirst)
-	replayed := standIn.receive(t, 1)[0]
-	testwait.Until(t, fmt.Sprintf("the relay's restart to create the consumer of %s again at %d", s.id, unanswered), func() (string, bool) {
+	probe := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{probe}, missed)
+	answering.Store(true)
+	standIn.reply(probe, relayReplyReceived)
+	testwait.Until(t, fmt.Sprintf("the session's answer to the probe to create the consumer of %s again at %d", s.id, unanswered), func() (string, bool) {
 		info, err := c.a.consumers.Info(ctx, s.id)
 		if err != nil {
 			return err.Error(), false
 		}
 		return fmt.Sprintf("start %d", info.Config.OptStartSeq), info.Config.OptStartSeq == unanswered
 	})
-	answering.Store(true)
-	for _, reply := range answerDone(replayed) {
-		standIn.reply(replayed, reply)
-	}
+	requireFrames(t, standIn.receive(t, 1), missed)
 	acked(unanswered)
 	return unanswered
 }
