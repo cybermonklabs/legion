@@ -10,13 +10,23 @@ import (
 )
 
 // gitCacheConfigPin is the lattice commit whose gitcache/image/gitconfig the fixture's copy
-// (gitcache.gitconfig) is held to: the head of INFRA-4651-git-cache (lattice#207) that allows
-// tree:0, the fork point's commits-only fetch.
-const gitCacheConfigPin = "125752c08e2f9a62edd38c4fb5572c6bb024132c"
+// (gitcache.gitconfig) is held to: the head of INFRA-4651-git-cache (lattice#207) as the copy was
+// last read.
+const gitCacheConfigPin = "b6b70590c6c1a2c98db35389a707366326292b27"
 
-// gitCacheConfigBeforeTree is the head of INFRA-4651-git-cache before gitCacheConfigPin, whose
+// gitCacheConfigBranch is the branch the cache's image is built from, read in the lattice clone as
+// its remote-tracking ref: the copy is held to its head too, so a cache that moves past the pin
+// reads FAIL, never PASS.
+const gitCacheConfigBranch = "origin/INFRA-4651-git-cache"
+
+// gitCacheConfigBeforeTree is the head of INFRA-4651-git-cache before tree:0 was allowed, whose
 // configuration allows no tree filter: the drift check's control.
 const gitCacheConfigBeforeTree = "d3808b235e9dec16ac20f3d9f51275d28f5fc562"
+
+// gitCacheConfigRefInWant is a head of INFRA-4651-git-cache whose configuration holds a reader
+// setting the copy does not, uploadpack.allowRefInWant, which 411cf676 then turned off: the
+// control of a cache that moves past the pin.
+const gitCacheConfigRefInWant = "125752c08e2f9a62edd38c4fb5572c6bb024132c"
 
 // gitCacheConfigGap is what the fixture's copy holds for the cache's allowing tree:0 alone, as
 // `git config --list` writes it: a source without it is short of the copy by exactly this.
@@ -103,47 +113,66 @@ func latticeConfig(t *testing.T, commit string) (string, string) {
 	return string(out), ""
 }
 
-// The fixture's copy of the git cache's reader settings is the pinned lattice commit's: PASS where
-// they agree, and FAIL on any difference. Where the pin allows no tree:0 and the copy differs by
-// that alone, the check says UNKNOWN, naming the missing settings and the commit it read, and
-// skips: it never passes. With no lattice clone (LEGION_TEST_LATTICE_DIR) to read the pin from, it
-// skips and says why.
+// The fixture's copy of the git cache's reader settings is the pinned lattice commit's, and the
+// branch head's: PASS where all three agree, and FAIL on any difference, so a cache that moves
+// past the pin is caught. Where a source allows no tree:0 and the copy differs by that alone, the
+// check says UNKNOWN, naming the missing settings and the commit it read, and skips: it never
+// passes. Where a source cannot be read, with no lattice clone (LEGION_TEST_LATTICE_DIR) among
+// them, it skips and says why.
 func TestTheGitCacheFixtureServesTheCachesUploadPackSettings(t *testing.T) {
 	t.Parallel()
-	source, why := latticeConfig(t, gitCacheConfigPin)
-	if why != "" {
-		t.Skip("UNKNOWN: " + why)
-	}
-	switch verdict, onlySource, onlyCopy := configDrift(readerSettings(t, source), readerSettings(t, gitCacheConfig)); verdict {
-	case driftUnknown:
-		t.Skipf("UNKNOWN: lattice %s holds none of %q, which the fixture's copy holds", gitCacheConfigPin, onlyCopy)
-	case driftFail:
-		t.Errorf("FAIL: the fixture's copy differs from lattice %s's gitcache/image/gitconfig: only the source holds %q, only the copy %q", gitCacheConfigPin, onlySource, onlyCopy)
-	default:
-		t.Logf("PASS: the fixture's copy is lattice %s's reader settings", gitCacheConfigPin)
+	copied := readerSettings(t, gitCacheConfig)
+	for _, source := range []string{gitCacheConfigPin, gitCacheConfigBranch} {
+		text, why := latticeConfig(t, source)
+		if why != "" {
+			t.Skip("UNKNOWN: " + why)
+		}
+		switch verdict, onlySource, onlyCopy := configDrift(readerSettings(t, text), copied); verdict {
+		case driftUnknown:
+			t.Skipf("UNKNOWN: lattice %s holds none of %q, which the fixture's copy holds", source, onlyCopy)
+		case driftFail:
+			t.Errorf("FAIL: the fixture's copy differs from lattice %s's gitcache/image/gitconfig: only the source holds %q, only the copy %q", source, onlySource, onlyCopy)
+		default:
+			t.Logf("PASS: the fixture's copy is lattice %s's reader settings", source)
+		}
 	}
 }
 
-// The drift check's controls: the copy against the head before the pin, which allows no tree:0,
-// is UNKNOWN; the copy with a setting planted, or with one taken out, is FAIL against either head.
-// The first two read lattice (LEGION_TEST_LATTICE_DIR); the planted rows also run on a source made
-// from the copy itself, so the check is seen to fail where no clone is.
+// The drift check's controls: a source short of the copy by the tree:0 gap alone is UNKNOWN; a
+// source that holds a setting the copy does not, as the pin's own predecessor 125752c0 did with
+// allowRefInWant, is FAIL, so a cache that moves is caught; a source that differs both ways, the
+// head before tree:0 was allowed, is FAIL, not UNKNOWN; and the copy with a setting planted, or
+// with one taken out, is FAIL against each source. The lattice rows read the clone
+// (LEGION_TEST_LATTICE_DIR); every other row is made from the copy itself, so the check is seen
+// to fail where no clone is.
 func TestTheGitCacheConfigDriftCheckCanFail(t *testing.T) {
 	t.Parallel()
 	copied := readerSettings(t, gitCacheConfig)
 	planted := readerSettings(t, gitCacheConfig+"[uploadpackfilter \"sparse:oid\"]\n\tallow = true\n")
-	short := readerSettings(t, strings.Replace(gitCacheConfig, "\tallowRefInWant = true\n", "", 1))
+	short := readerSettings(t, strings.Replace(gitCacheConfig, "\tallowFilter = true\n", "", 1))
+	noTree := readerSettings(t, strings.Replace(gitCacheConfig, "[uploadpackfilter \"tree\"]\n\tallow = true\n\tmaxDepth = 0\n", "", 1))
+	if slices.Equal(short, copied) || slices.Equal(noTree, copied) {
+		t.Fatal("a control took no setting out of the copy")
+	}
+	if verdict, _, onlyCopy := configDrift(noTree, copied); verdict != driftUnknown || !slices.Equal(onlyCopy, gitCacheConfigGap) {
+		t.Errorf("the copy against a source short of the tree gap is %s with %q, want UNKNOWN naming %q", verdict, onlyCopy, gitCacheConfigGap)
+	}
 	sources := map[string][]string{"the copy itself": copied}
-	for _, commit := range []string{gitCacheConfigBeforeTree, gitCacheConfigPin} {
+	for _, commit := range []string{gitCacheConfigBeforeTree, gitCacheConfigPin, gitCacheConfigBranch, gitCacheConfigRefInWant} {
 		if text, why := latticeConfig(t, commit); why == "" {
 			sources["lattice "+commit] = readerSettings(t, text)
 		} else {
 			t.Logf("UNKNOWN: lattice %s not read: %s", commit, why)
 		}
 	}
-	if before, read := sources["lattice "+gitCacheConfigBeforeTree]; read {
-		if verdict, _, onlyCopy := configDrift(before, copied); verdict != driftUnknown || !slices.Equal(onlyCopy, gitCacheConfigGap) {
-			t.Errorf("the copy against lattice %s is %s with %q, want UNKNOWN naming %q", gitCacheConfigBeforeTree, verdict, onlyCopy, gitCacheConfigGap)
+	for _, commit := range []string{gitCacheConfigRefInWant, gitCacheConfigBeforeTree} {
+		source, read := sources["lattice "+commit]
+		if !read {
+			continue
+		}
+		verdict, onlySource, _ := configDrift(source, copied)
+		if verdict != driftFail || !slices.Contains(onlySource, "uploadpack.allowrefinwant=true") {
+			t.Errorf("the copy against lattice %s, which holds allowRefInWant, is %s with %q, want FAIL naming it", commit, verdict, onlySource)
 		}
 	}
 	for name, source := range sources {

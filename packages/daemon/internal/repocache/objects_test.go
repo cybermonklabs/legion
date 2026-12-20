@@ -28,6 +28,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/repocache/objectsv1"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -321,6 +322,119 @@ func TestAStoppedCacheLogsNoManifestCopyAsFailed(t *testing.T) {
 				t.Errorf("the cache logged the copies %q, want %v of them, each naming its commit (the newest is %s)", copies, tc.logged, head)
 			}
 		})
+	}
+}
+
+// A stop that kills the commit listing itself logs nothing: the runner answers a command a cancel
+// killed as the signal that ended it, not as the context's error, so the cache tells a stop from
+// a failure by its context (endedByStop). The listing here runs under the cache's own context and
+// takes long enough for the stop to reach it. The control is the same listing failing for a cause
+// of its own while the cache runs on: that is logged, naming the step.
+func TestAStopThatKillsTheCommitListingLogsNothing(t *testing.T) {
+	t.Parallel()
+	const line = "list the commits to keep manifests of: "
+	for _, tc := range []struct {
+		name   string
+		stop   bool
+		logged bool
+	}{
+		{"a stop that kills the listing", true, false},
+		{"a listing that fails while the cache runs", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			remote := newRemote(t)
+			advance(t, remote, "later")
+			run := newTestRunner(t, remote)
+			listing := make(chan struct{})
+			run.instead("--max-count="+strconv.Itoa(manifestCopies), func(ctx context.Context, command workspace.Command) (workspace.Result, error) {
+				close(listing)
+				if !tc.stop {
+					return workspace.Result{}, errors.New("the repository is gone")
+				}
+				// A real git the cache's own cancel kills, as its rev-list is killed: it reads a
+				// standard input that stays open for the context's life, so the cancel ends it
+				// and the run answers the signal, never the context's error.
+				git, err := exec.LookPath("git")
+				if err != nil {
+					return workspace.Result{}, err
+				}
+				killed := exec.CommandContext(ctx, git, "hash-object", "--stdin")
+				killed.Stdin = blockingReader{ctx.Done()}
+				return workspace.Result{}, killed.Run()
+			})
+			c := start(t, testOptions(t, run))
+			testwait.Receive(t, "the cache to list the commits to keep manifests of", listing)
+			if tc.stop {
+				c.cancel()
+			}
+			var logged []string
+			if !testwait.Holds(testTimeout, testwait.Poll, func() bool {
+				logged = logged[:0]
+				for _, entry := range c.log.all() {
+					if strings.HasPrefix(entry, line) {
+						logged = append(logged, entry)
+					}
+				}
+				if !tc.stop {
+					return len(logged) > 0
+				}
+				select {
+				case err := <-c.done:
+					c.done <- err
+					return true
+				default:
+					return false
+				}
+			}) {
+				t.Fatalf("the cache never ended its listing: log %q", c.log.all())
+			}
+			if tc.logged != (len(logged) > 0) {
+				t.Errorf("the cache logged %q, want %v line of %q", logged, tc.logged, line)
+			}
+		})
+	}
+}
+
+// blockingReader reads nothing until done closes, and then ends: a command's standard input that
+// holds it open for as long as its context lives.
+type blockingReader struct{ done <-chan struct{} }
+
+func (r blockingReader) Read([]byte) (int, error) {
+	<-r.done
+	return 0, io.EOF
+}
+
+// The runner answers a command a cancel killed as the signal that ended it, never as the
+// context's error: the fact endedByStop is written for, which no test of the cache's log can show
+// by itself.
+func TestAKilledCommandAnswersItsSignalNotTheContextsError(t *testing.T) {
+	t.Parallel()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	killed := exec.CommandContext(ctx, git, "hash-object", "--stdin")
+	killed.Stdin = blockingReader{ctx.Done()}
+	if err := killed.Start(); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	err = killed.Wait()
+	switch {
+	case err == nil:
+		t.Fatal("the killed git answered no error")
+	case errors.Is(err, context.Canceled):
+		t.Errorf("the killed git answered the context's error (%v): endedByStop would need none of its signal arm", err)
+	case procgroup.Ended(err).Signal == "":
+		t.Errorf("the killed git answered %v, which names no signal: endedByStop cannot tell this stop from a failure", err)
+	}
+	if !endedByStop(ctx, err) {
+		t.Errorf("endedByStop of the killed git's %v is false, want the cache to read it as its own stop", err)
+	}
+	if endedByStop(t.Context(), err) {
+		t.Errorf("endedByStop of the same error under a live context is true, want a failure to be logged")
 	}
 }
 

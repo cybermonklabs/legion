@@ -131,7 +131,17 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		cache:         CacheStream{Repo: request.Repo, URL: issue.cacheURL, Token: issue.cacheToken, CA: issue.cacheCA},
 		gitCache:      issue.gitCache,
 		token:         issue.token,
-		history:       filepath.Join(opened.dir, "default-history.git"),
+		// The default branch's commits, fetched once a provision where the fork point needs them
+		// (gitCacheHeads), with no tree and no blob. opened.dir is under workspace-init's TMPDIR,
+		// a memory-backed emptyDir of the init container, so the history is held in the pod's
+		// memory for the provision: Legion's 7,464 commits of origin/main measured 8.0 MB on
+		// 2026-12-20 (git fetch --filter=tree:0 into a bare repository, then du of its pack),
+		// about 1.1 KB a commit, and the size grows with the default branch's commits alone. No
+		// bound of the fetch is exact for the fork point: a --shallow-since or a depth cuts the
+		// walk at a date or a distance, and a repository whose commit dates are out of order,
+		// which a rebase or an imported history leaves, then hides the commit the branch forked
+		// at. A repository far larger than Legion's would move this to the issue's disk.
+		history: filepath.Join(opened.dir, "default-history.git"),
 	}
 	fetch.deadline = issue.clock.Now().Add(fetch.request.bound())
 

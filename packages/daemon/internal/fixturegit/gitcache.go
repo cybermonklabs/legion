@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -28,13 +29,18 @@ var gitCacheConfig string
 // with at URL/<owner>/<name> with the cache's own upload-pack settings (gitCacheConfig), so a
 // filter the cache refuses is refused here too. A request with no Authorization gets 401 and
 // WWW-Authenticate: Basic; one with HTTP Basic auth of x-access-token and Token is served; every
-// other, a Bearer token among them, gets 403. It records each request's path and Authorization.
+// other, a Bearer token among them, gets 403. Unauthorized makes every request a 401, as the
+// cache answers one it passes through from GitHub for a token GitHub does not know. It records
+// each request's path and Authorization.
 type GitCache struct {
 	// URL is the cache's base, https://127.0.0.1:<port>, under which <owner>/<name> is a
 	// repository.
 	URL    string
 	CAFile string
 	Token  string
+	// Unauthorized answers every request with 401 and WWW-Authenticate: Basic, whatever it
+	// carries.
+	Unauthorized atomic.Bool
 
 	server   *httptest.Server
 	mu       sync.Mutex
@@ -87,7 +93,7 @@ func serveGitCache(tb testing.TB, token string, repositories map[string]string, 
 		c.mu.Unlock()
 		user, password, ok := r.BasicAuth()
 		switch {
-		case header == "":
+		case header == "" || c.Unauthorized.Load():
 			w.Header().Set("WWW-Authenticate", `Basic realm="git-cache"`)
 			http.Error(w, "a credential is required", http.StatusUnauthorized)
 		case !ok || user != "x-access-token" || password != c.Token:

@@ -186,10 +186,13 @@ func TestPrepareTakesTheStoreTheVirtualBlockChooses(t *testing.T) {
 }
 
 // A launch's store is one of the two forms the cluster admits a virtual pod with: the repository
-// cache's https://HOST[:PORT], or exactly GitCacheStore of the pod's repository. Every other
-// form, each made from those two, is refused, naming both. The rows of the git cache's form
-// are the ones the cluster's admission refuses: the https form, .git, a trailing "/", a port,
-// another host, another repository and another case. No row writes a URL of its own.
+// cache's https://HOST[:PORT], as its admission's own expression takes it (repositoryCacheStore),
+// or exactly GitCacheStore of the pod's repository. Every other form, each made from those two,
+// is refused, naming both: of the git cache's form, the https form, .git, a trailing "/", a port,
+// another host, another repository and another case; of the repository cache's, a path, a
+// trailing "/", user information, and the seven the policy's expression refuses, which the
+// daemon's own address (r.cacheURL, built from Kubernetes DNS names) is never one of. No row
+// writes a URL of its own.
 func TestTheStoreIsOneOfTheTwoFormsTheClusterAdmits(t *testing.T) {
 	t.Parallel()
 	k1, git, _, _ := storeLaunches(t)
@@ -216,9 +219,18 @@ func TestTheStoreIsOneOfTheTwoFormsTheClusterAdmits(t *testing.T) {
 		{"the repository cache's address with a path", k1.cacheURL + "/" + repo.String(), false},
 		{"the repository cache's address with a trailing /", k1.cacheURL + "/", false},
 		{"the repository cache's address with user information", strings.Replace(k1.cacheURL, "https://", "https://user:secret@", 1), false},
+		{"the repository cache's address in upper case", strings.ToUpper(k1.cacheURL), false},
+		{"the repository cache's address with an upper-case host", strings.Replace(k1.cacheURL, "legion-cache", "LEGION-cache", 1), false},
+		{"the repository cache's address with an underscore", strings.Replace(k1.cacheURL, "legion-cache", "legion_cache", 1), false},
+		{"the repository cache's address as an IPv6 literal", "https://[::1]:8418", false},
+		{"the repository cache's address with an empty port", strings.TrimSuffix(k1.cacheURL, ":"+k1.cacheURL[strings.LastIndex(k1.cacheURL, ":")+1:]) + ":", false},
+		{"the repository cache's address with a leading dash", strings.Replace(k1.cacheURL, "https://", "https://-", 1), false},
+		{"the repository cache's address with a trailing dot in its host", strings.Replace(k1.cacheURL, ":"+k1.cacheURL[strings.LastIndex(k1.cacheURL, ":")+1:], ".:"+k1.cacheURL[strings.LastIndex(k1.cacheURL, ":")+1:], 1), false},
 	} {
 		err := cacheStoreRefusal(tc.store, repo)
 		switch {
+		case !tc.admitted && (tc.store == k1.cacheURL || tc.store == git.cacheURL):
+			t.Errorf("%s: the row is %q, an address the cluster admits: it made no form of its own", tc.name, tc.store)
 		case tc.admitted && err != nil:
 			t.Errorf("%s: %q is refused: %v", tc.name, tc.store, err)
 		case !tc.admitted && (err == nil || !strings.Contains(err.Error(), "https://HOST[:PORT]") || !strings.Contains(err.Error(), store)):

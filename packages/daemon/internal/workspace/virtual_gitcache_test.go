@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"maps"
 	"path"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwstest"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
@@ -136,11 +138,12 @@ func TestVirtualFallbackFillsFromTheGitCache(t *testing.T) {
 
 // A git cache asked whether the branch's head is one of the default branch's commits, when
 // GitHub's fetch of the branch's own commits selects none (a branch made at main, with none of its
-// own), is reported as what it did: it refused the pod's token (it admits another), it failed (its
-// server is gone), or it answered that it lacks the commit (it serves a copy of the repository
-// taken before main reached the branch's head). Only the last says the cache "does not hold" the
-// head. In none is a fork point mounted. The refusal is the rig's control: the cache's admission
-// is what lets the cases above through.
+// own), is reported as what it did: it refused the pod's token, with a 403 of its own (it admits
+// another token) or with a 401 it passed through from GitHub; it failed (its server is gone); or
+// it answered that it lacks the commit (it serves a copy of the repository taken before main
+// reached the branch's head). Only the last says the cache "does not hold" the head. In none is a
+// fork point mounted. The refusals are the rig's control: the cache's admission is what lets the
+// cases above through.
 func TestVirtualOnAGitCacheSaysWhyItCouldNotAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -157,6 +160,12 @@ func TestVirtualOnAGitCacheSaysWhyItCouldNotAnswer(t *testing.T) {
 			func(r *virtualRig) string {
 				r.gitCache = fixturegit.ServeGitCache(r.t, testInstallationToken, map[string]string{"acme/widgets": r.run.remote})
 				r.gitCache.Stop()
+				return r.history.git("rev-parse", "HEAD")
+			}},
+		{"a cache that passes GitHub's 401 through", "the git cache refused the pod's token", "does not hold",
+			func(r *virtualRig) string {
+				r.gitCache = fixturegit.ServeGitCache(r.t, testInstallationToken, map[string]string{"acme/widgets": r.run.remote})
+				r.gitCache.Unauthorized.Store(true)
 				return r.history.git("rev-parse", "HEAD")
 			}},
 		{"a cache that lacks the branch's head", "the git cache does not hold the branch's head", "refused",
@@ -184,6 +193,48 @@ func TestVirtualOnAGitCacheSaysWhyItCouldNotAnswer(t *testing.T) {
 			}
 			if len(r.mounted()) != 0 {
 				t.Errorf("vwsd mounted %v on a fork point the cache did not answer", r.mounted())
+			}
+		})
+	}
+}
+
+// Each answer the cache gives a reader it refuses is read as the refusal of the pod's token: its
+// own 403, for a token GitHub knows and does not admit, and GitHub's 401 passed through, for one
+// GitHub does not know. git writes neither alike: the 403 names its status, and the 401 is
+// `could not read Username … terminal prompts disabled`, with no status at all. The control is
+// the cache serving the same fetch, which is no refusal.
+func TestTheRefusalOfEachAnswerTheCacheGives(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		token   string
+		passes  bool
+		refused bool
+	}{
+		{"a 403 of the cache's own", "ghs_another_token", false, true},
+		{"a 401 passed through from GitHub", testInstallationToken, true, true},
+		{"the control, a fetch the cache serves", testInstallationToken, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newVirtualRig(t)
+			r.gitCache = fixturegit.ServeGitCache(t, testInstallationToken, map[string]string{"acme/widgets": r.run.remote})
+			r.gitCache.Unauthorized.Store(tc.passes)
+			cache := GitCache{URL: r.gitCache.URL + "/acme/widgets", CAFile: r.gitCache.CAFile}
+			ctx, run := testwait.Context(t), newLocalRunner(t)
+			dir := filepath.Join(t.TempDir(), "history.git")
+			if _, err := RunChecked(ctx, run, []string{"git", "init", "--bare", "--quiet", dir}, isolatedGitConfig, filepath.Dir(dir)); err != nil {
+				t.Fatal(err)
+			}
+			err := fetchFromGitCache(ctx, run, cache, staticToken(tc.token), dir, CommandTimeout, nil, "+refs/heads/main:refs/heads/main")
+			refused := errors.As(err, new(*cacheRefusal))
+			switch {
+			case !tc.refused:
+				if err != nil {
+					t.Errorf("the control's fetch = %v, want the cache to serve it", err)
+				}
+			case err == nil || !refused:
+				t.Errorf("the fetch = %v (a refusal: %v), want the cache's refusal of the token", err, refused)
 			}
 		})
 	}

@@ -511,10 +511,10 @@ func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 // vwsTokenKey is the provisioning Secret's key of the token the store vwsd reads takes. vwsd
 // tells a git server from the repository cache by the store's address alone (lattice's cmd/vwsd,
 // openStore), by the rule stockgit.IsGitServer states, which workspace-init's --virtual reads the
-// same address by: a git+ URL, or an https URL with a path, is a git server, the git cache, which
-// checks a GitHub token that may read the repository, sent as HTTP Basic, so it takes the pod's
-// lease (provisionTokenKey); an https URL with no path is the repository cache, which takes its
-// own bearer (cacheTokenKey).
+// same address by: a git+https URL is the git cache, which checks a GitHub token that may read
+// the repository, sent as HTTP Basic, so it takes the pod's lease (provisionTokenKey); every
+// other address is the repository cache's, which takes its own bearer (cacheTokenKey). A launch
+// writes one of those two forms and no other (cacheStoreRefusal).
 func vwsTokenKey(store string) string {
 	if stockgit.IsGitServer(store) {
 		return provisionTokenKey

@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
+	"regexp"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,16 +28,21 @@ func GitCacheStore(repo ghrepo.Repository) string {
 	return "git+https://" + gitCacheHost + "/" + repo.String()
 }
 
+// repositoryCacheStore is the repository cache's address as the cluster's admission of a virtual
+// pod takes it (agent-infra, cluster-grants/legionmicrovm.go): https:// and a host of lower-case
+// letters, digits, dots and dashes that starts and ends with a letter or a digit, with an
+// optional port of digits, and nothing after it. It is the policy's own expression, so an address
+// Legion admits is one the cluster admits: no upper case, underscore, IPv6 literal, empty port,
+// leading dash, trailing dot or path. r.cacheURL builds the address from Kubernetes DNS names, so
+// it writes none of those.
+var repositoryCacheStore = regexp.MustCompile(`^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?$`)
+
 // cacheStoreRefusal refuses store as an issue pod of repo's cache unless it is one of the two
-// forms the cluster admits: the repository cache's https://HOST[:PORT], with no user information,
-// path, query or fragment, or exactly GitCacheStore(repo). The refusal names both, and quotes
-// store with any user information, which can be a credential, withheld (redact.URLCredentials).
+// forms the cluster admits: the repository cache's (repositoryCacheStore), or exactly
+// GitCacheStore(repo). The refusal names both, and quotes store with any user information, which
+// can be a credential, withheld (redact.URLCredentials).
 func cacheStoreRefusal(store string, repo ghrepo.Repository) error {
-	if store == GitCacheStore(repo) {
-		return nil
-	}
-	u, err := url.Parse(store)
-	if err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Path == "" && u.RawPath == "" && !u.ForceQuery && u.RawQuery == "" && u.Fragment == "" {
+	if store == GitCacheStore(repo) || repositoryCacheStore.MatchString(store) {
 		return nil
 	}
 	return fmt.Errorf("its cache store %q is neither the repository cache's https://HOST[:PORT] nor the git cache's %s", redact.URLCredentials(store), GitCacheStore(repo))

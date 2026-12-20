@@ -290,9 +290,11 @@ func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, cred
 // (stockgit.IsGitServer, the rule the vws sidecar's token follows: internal/runtime/sandbox's
 // vwsTokenKey), which gitCacheInputs reads, or the repository cache's https://HOST[:PORT], with no
 // path; every other address is refused, an https:// URL with a path among them. Without --virtual
-// the address is the repository cache's, any https:// URL, as it always was: an https:// URL with
-// a path is refused for the bearer file the daemon names for no such pod, and a git+https://
-// address as no https:// URL. The checkout's clone from a git cache is INFRA-4651's design step 6.
+// the address is the repository cache's, any https:// URL, as it always was, so a git+https://
+// address is refused as no https:// URL; an https:// URL with a path is read as the repository
+// cache's and fails on its bearer file, and the daemon writes no such address for any pod
+// (internal/runtime/sandbox's cacheStoreRefusal, which refuses it at the launch). The checkout's
+// clone from a git cache is INFRA-4651's design step 6.
 // The repository cache's address needs its bearer's file
 // (repocache.CacheTokenFileEnv) and its CA's file; the git cache checks the provisioning token, so
 // no bearer is read for it. A refusal quotes the address with its user information, which can be

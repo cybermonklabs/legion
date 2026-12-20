@@ -27,6 +27,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/repocache/objectsv1"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -548,15 +549,15 @@ func (c *cache) listing(ctx context.Context, commit string, consume func(io.Read
 // the default branch's newest manifestCopies first-parent commits that it holds no copy of, and
 // removes every other file of manifestDir, a copy a killed process left half written among them.
 // Each failure is logged and leaves that commit without a copy, which Manifest then lists afresh.
-// A stop of the cache ends the copies and is no failure, so its own error (context.Canceled) is not
-// logged; a copy that fails for another cause while the stop is under way still is.
+// A stop of the cache ends the copies and is no failure, so it logs none of its own (endedByStop);
+// one that fails for another cause while the stop is under way still logs.
 func (c *cache) keepManifests(ctx context.Context) {
 	if !c.health.Load().Ready {
 		return
 	}
 	newest, err := workspace.CacheGit(ctx, c.opts.Run, c.dir, "rev-list", "--first-parent", "--max-count="+strconv.Itoa(manifestCopies), "HEAD")
 	if err != nil {
-		if !errors.Is(err, context.Canceled) {
+		if !endedByStop(ctx, err) {
 			c.opts.Log("list the commits to keep manifests of: " + oneLine(err))
 		}
 		return
@@ -591,12 +592,20 @@ func (c *cache) keepManifests(ctx context.Context) {
 			continue
 		}
 		if err := c.copyManifest(ctx, dir, commit); err != nil {
-			if errors.Is(err, context.Canceled) {
+			if endedByStop(ctx, err) {
 				return
 			}
 			c.opts.Log("copy the manifest of " + commit + ": " + oneLine(err))
 		}
 	}
+}
+
+// endedByStop is whether err is the cache's own stop rather than a failure of its own: the
+// cancellation itself, or the end of a command the cancel killed, which the runner answers as the
+// signal that ended it (procgroup.Ended), never as the context's error. A signal counts only
+// while the context has ended, so a command another signal ended is logged.
+func endedByStop(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) || ctx.Err() != nil && procgroup.Ended(err).Signal != ""
 }
 
 // copyManifest writes the manifest of commit into dir as <commit>.gz, through a temporary file it
