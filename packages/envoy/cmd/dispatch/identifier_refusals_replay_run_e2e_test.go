@@ -15,6 +15,7 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -404,7 +405,11 @@ func famReplayRunCase(t *testing.T, h *identifierRefusalsHarness, upgraded *iden
 	if base == nil {
 		return
 	}
-	if res := famReplayCompareBToH(c, bObs, hObs, effects); !res.Equal {
+	routes, err := identifierTreeV1Routes()
+	if err != nil {
+		t.Fatalf("%s: read the /api/v1 routes' successors from %s: %v", label, identifierAPIDir, err)
+	}
+	if res := famReplayCompareBToH(c, bObs, hObs, effects, routes); !res.Equal {
 		t.Errorf("%s: B-to-H comparison found %d differences: %s", label, len(res.Differences), famKeyedComparisonSummary(res))
 	}
 }
@@ -540,14 +545,44 @@ func famReplayEffectProblems(effects *identifierRequestEffectDelta) []string {
 // answers differ by the head's own rule and each is held alone (famReplayBaseProblems,
 // famKeyedAssertPreClaimRefusal), so the two captures alone are compared, as window answers;
 // elsewhere the answers compare whole under the stored refusal's corrections
-// (famReplayStoredPermissions).
-func famReplayCompareBToH(c famReplayCase, bObs, hObs identifierObservedAnswer, effects identifierEffectConfig) identifierComparisonResult {
+// (famReplayStoredPermissions) and the head's refusal Link on its route among routes
+// (famReplayUnfilledLink).
+func famReplayCompareBToH(c famReplayCase, bObs, hObs identifierObservedAnswer, effects identifierEffectConfig, routes identifierV1Routes) identifierComparisonResult {
 	cfg := identifierComparisonConfig{Mode: compareBToH, Effects: effects}
 	if c.refusedFirst() {
 		return compareIdentifierAnswers(famReplayWindow(bObs), famReplayWindow(hObs), cfg)
 	}
 	cfg.R4Permissions = famReplayStoredPermissions(c)
+	if link, ok := famReplayUnfilledLink(c, hObs.Sent, routes); ok {
+		cfg.R4Permissions = append(cfg.R4Permissions, link)
+	}
 	return compareIdentifierAnswers(bObs, hObs, cfg)
+}
+
+// famReplayUnfilledLink is the permission of the head's Link on its repeat of c, a stored refusal,
+// on the /api/v1 route sent names among routes. Where a value the route's successor fills from c's
+// path or query holds a lone CR, B fills the Link with it as with any value (writeParts,
+// api/v1_successor.go:286 at B 7e7470c1), while the head checks each raw value of a refusal before
+// escaping and answers the route's unfilled successor Link (writeParts and unfilledFor, :291 and
+// :230 at H), the Link identifierV1RefusalLink derives. Off the routes identifierRefusedBeforeHandler
+// names, whose refusal on B links the unfilled successor too, that derived Link is the unfilled one
+// only for such a value; every other repeat takes no permission, so its Link compares exactly.
+func famReplayUnfilledLink(c famReplayCase, sent *identifierSentRequest, routes identifierV1Routes) (identifierR4Permission, bool) {
+	if c.StoredStatus < http.StatusBadRequest || sent == nil {
+		return identifierR4Permission{}, false
+	}
+	name := c.Method + " " + sent.Pattern
+	route, declared := routes[name]
+	if !declared || identifierRefusedBeforeHandler[name] {
+		return identifierR4Permission{}, false
+	}
+	link, err := identifierV1RefusalLink(route, c.Path)
+	if err != nil || !strings.HasPrefix(link, wtobLinkV1Index+"; title=") {
+		return identifierR4Permission{}, false
+	}
+	return identifierR4TransformPermission("header:Link", r4PermittedTransform{
+		RuleID: "R4/unfilled-successor-link", Kind: r4TransformUnfilledSuccessorLink, Expected: link,
+	}), true
 }
 
 // famReplayWindow is obs's capture alone, as an R4 window's answer holds it (r4ObserveWindow).
@@ -1495,7 +1530,7 @@ func TestLegacyRefusalReplayComparesBWithTheHeadWhole(t *testing.T) {
 		answer := func(win identifierTimeWindow, status int, body []byte, effects *identifierRequestEffectDelta) identifierObservedAnswer {
 			return identifierObservedAnswer{Method: http.MethodPatch, Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: body, Window: win, RequestEffects: effects}
 		}
-		return famReplayCompareBToH(c, answer(bWin, c.StoredStatus, bBody, quiet(bWin)), answer(hWin, hStatus, hBody, hEffects), identifierEffectConfig{})
+		return famReplayCompareBToH(c, answer(bWin, c.StoredStatus, bBody, quiet(bWin)), answer(hWin, hStatus, hBody, hEffects), identifierEffectConfig{}, nil)
 	}
 	failsAt := func(t *testing.T, res identifierComparisonResult, at string) {
 		t.Helper()
@@ -1604,6 +1639,128 @@ func TestLegacyRefusalReplayComparesBWithTheHeadWhole(t *testing.T) {
 			t.Fatalf("a repeat under a going run that ended reaches the stored answer on both builds and must compare whole: %v", res.Differences)
 		}
 		failsAt(t, compare(ranOut, stored, refusal, http.StatusBadRequest, quiet(hWin)), "status mismatch")
+	})
+}
+
+// TestLegacyRefusalReplayHoldsTheHeadsLinkToItsRefusalRule holds the Link of the head's repeat of a
+// stored refusal on a /api/v1 route, as the tree declares the route's successor, to the head's
+// refusal rule. Where the session the successor fills holds a lone CR, alone or after a backslash,
+// B's filled Link and the head's unfilled one compare equal, and the head's filled Link, another
+// route's unfilled Link and a missing Link each fail, as the comparison with no route to derive the
+// rule from does. Where it holds a CR LF or a literal backslash-r, no permission is taken: the two
+// filled Links compare equal and the head's unfilled one fails. A route whose B refusal links the
+// unfilled successor too, a route that names no successor and a stored success take none either.
+func TestLegacyRefusalReplayHoldsTheHeadsLinkToItsRefusalRule(t *testing.T) {
+	t.Parallel()
+	routes, err := identifierTreeV1Routes()
+	if err != nil {
+		t.Fatalf("read the /api/v1 routes' successors from %s: %v", identifierAPIDir, err)
+	}
+	const (
+		pattern  = "/api/v1/agents/{session_id}/artifacts"
+		unfilled = `</api/v2>; rel="successor-version"; title="POST /api/v2/agents/{session_id}/artifacts"`
+	)
+	start := time.Date(2026, 12, 20, 7, 55, 29, 0, time.UTC)
+	bWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	hWin := identifierTimeWindow{Start: start.Add(time.Second), End: start.Add(3 * time.Second)}
+	refusal := func(session string) []byte {
+		raw, err := json.Marshal(map[string]any{"code": "INVALID_SESSION_ID", "error": fmt.Sprintf("session_id %q is not a session id", session)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(raw, '\n')
+	}
+	row := func(form, insert string) famReplayCase {
+		session := "FRTTHONEA" + insert + "FRTTHONEB"
+		return famReplayCase{Name: "T31/r1-path-session-" + form, Method: http.MethodPost, Path: "/api/v1/agents/" + url.PathEscape(session) + "/artifacts",
+			Key: "fam-replay-t31-r1-path-session-" + form, StoredStatus: http.StatusBadRequest, StoredBody: refusal(session),
+			SlotLoneCR: famReplayHoldsRawLoneCR(session), SlotValues: []string{session}}
+	}
+	filled := func(c famReplayCase) string {
+		return "</api/v2" + strings.TrimPrefix(c.Path, "/api/v1") + `>; rel="successor-version"`
+	}
+	sent := func(c famReplayCase) *identifierSentRequest {
+		return &identifierSentRequest{Method: c.Method, Pattern: pattern, Path: c.Path}
+	}
+	answer := func(c famReplayCase, win identifierTimeWindow, body []byte, link string) identifierObservedAnswer {
+		header := http.Header{"Content-Type": {"application/json"}}
+		if link != "" {
+			header.Set("Link", link)
+		}
+		return identifierObservedAnswer{Method: c.Method, Status: c.StoredStatus, Header: header, Body: body, Window: win, Sent: sent(c),
+			RequestEffects: &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win}}
+	}
+	compare := func(t *testing.T, c famReplayCase, routes identifierV1Routes, bLink, hLink string) identifierComparisonResult {
+		t.Helper()
+		hBody := c.StoredBody
+		if c.SlotLoneCR {
+			hBody = refusal(famKeyedValuePlaceholder)
+		}
+		return famReplayCompareBToH(c, answer(c, bWin, c.StoredBody, bLink), answer(c, hWin, hBody, hLink), identifierEffectConfig{}, routes)
+	}
+	failsAtLink := func(t *testing.T, res identifierComparisonResult) {
+		t.Helper()
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "header:Link ") }) {
+			t.Fatalf("the comparison must fail at header:Link: %v", res.Differences)
+		}
+		t.Logf("differences: %v", res.Differences)
+	}
+
+	for _, form := range []struct{ name, insert string }{{"lone-cr", "\r"}, {"backslash-lone-cr", "\\\r"}} {
+		c := row(form.name, form.insert)
+		t.Run(form.name, func(t *testing.T) {
+			if !c.SlotLoneCR {
+				t.Fatal("the session must hold a raw lone CR")
+			}
+			res := compare(t, c, routes, filled(c), unfilled)
+			if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+				return b.Path == "header:Link" && b.Kind == "r4-permission" && b.Source == "R4/unfilled-successor-link"
+			}) {
+				t.Fatalf("B's filled Link and the head's unfilled one must compare equal under the head's refusal rule: %v (bindings %v)", res.Differences, res.Bindings)
+			}
+			for name, hLink := range map[string]string{
+				"the-head's-filled-link":        filled(c),
+				"another-route's-unfilled-link": `</api/v2>; rel="successor-version"; title="GET /api/v2/agents/{session_id}/artifacts"`,
+				"the-index-link":                wtobLinkV1Index,
+				"no-link-on-the-head":           "",
+			} {
+				t.Run(name, func(t *testing.T) { failsAtLink(t, compare(t, c, routes, filled(c), hLink)) })
+			}
+			t.Run("the-unfilled-link-with-no-route-to-derive-the-rule-from", func(t *testing.T) {
+				failsAtLink(t, compare(t, c, nil, filled(c), unfilled))
+			})
+		})
+	}
+	for _, form := range []struct{ name, insert string }{{"crlf", "\r\n"}, {"backslash-r", `\r`}} {
+		c := row(form.name, form.insert)
+		t.Run(form.name, func(t *testing.T) {
+			if _, ok := famReplayUnfilledLink(c, sent(c), routes); ok {
+				t.Fatal("a session that holds no lone CR must take no Link permission")
+			}
+			if res := compare(t, c, routes, filled(c), filled(c)); !res.Equal {
+				t.Fatalf("both builds' filled Links must compare equal: %v", res.Differences)
+			}
+			failsAtLink(t, compare(t, c, routes, filled(c), unfilled))
+		})
+	}
+	t.Run("routes-and-answers-that-take-no-permission", func(t *testing.T) {
+		slug := url.PathEscape("FRTTHTHREEA\rFRTTHTHREEB")
+		for _, c := range []struct {
+			name, pattern, path string
+			status              int
+		}{
+			{"a-route-whose-B-refusal-links-the-unfilled-successor", "/api/v1/issues/{key}/artifacts/{slug}/edits", "/api/v1/issues/FRDG-1/artifacts/" + slug + "/edits", http.StatusNotFound},
+			{"a-route-that-names-no-successor", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert", "/api/v1/issues/FRDI-1/artifacts/" + slug + "/premortem-convert", http.StatusNotFound},
+			{"a-stored-success", pattern, row("lone-cr", "\r").Path, http.StatusCreated},
+		} {
+			if _, declared := routes[http.MethodPost+" "+c.pattern]; !declared {
+				t.Fatalf("%s: the tree declares no POST %s", c.name, c.pattern)
+			}
+			replay := famReplayCase{Method: http.MethodPost, Path: c.path, StoredStatus: c.status}
+			if perm, ok := famReplayUnfilledLink(replay, &identifierSentRequest{Method: http.MethodPost, Pattern: c.pattern, Path: c.path}, routes); ok {
+				t.Errorf("%s took the Link permission %s", c.name, perm.RuleID)
+			}
+		}
 	})
 }
 

@@ -745,7 +745,7 @@ func fieldRowBuildDesignGates(t *testing.T, env *identifierCaseEnv, entry identi
 		ExpectWarning:        fieldRowIsLoneCRForm(form),
 		ExpectedWarningRoute: entry.Method + " " + entry.Pattern,
 		ExpectedWarningField: "artifact_id",
-		AfterComparison:      fieldRowBindIssueAfterComparison,
+		AfterComparison:      fieldRowBindDesignGatePublishAfterComparison,
 	}
 	if entry.Version == 2 {
 		req.AfterComparison = fieldRowBindDesignGatesIssueAfterComparison
@@ -759,6 +759,45 @@ func fieldRowBuildDesignGates(t *testing.T, env *identifierCaseEnv, entry identi
 		}
 	}
 	return req
+}
+
+// fieldRowBindDesignGatePublishAfterComparison is fieldRowBindIssueAfterComparison for a design gate
+// publish, whose answer carries the published_at of the publication row its own transaction writes,
+// that row's clock_timestamp() (writeDesignGates, api/issue_design_gates.go:317 at B 7e7470c1, :319
+// at H). Each side's value binds to its own row of the issue its own answer names, read on its own
+// database, and to its own window; W writes no such row and answers no such member.
+func fieldRowBindDesignGatePublishAfterComparison(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+	t.Helper()
+	fieldRowBindIssueAfterComparison(t, built, leftStack, rightStack, leftAns, rightAns, binder)
+	lAt, lOK := fieldRowDesignGatePublishedAt(t, leftStack, leftAns)
+	rAt, rOK := fieldRowDesignGatePublishedAt(t, rightStack, rightAns)
+	if !lOK || !rOK {
+		return
+	}
+	if built.TimestampPaths == nil {
+		built.TimestampPaths = map[string]identifierTimestampBinding{}
+	}
+	built.TimestampPaths["$.published_at"] = identifierTimestampBinding{
+		SourceColumn: "design_gate_publications.published_at", LeftExpected: lAt, RightExpected: rAt,
+	}
+}
+
+// fieldRowDesignGatePublishedAt is the published_at of stack's own publication row of the issue ans
+// names, and false for an answer that carries no published_at.
+func fieldRowDesignGatePublishedAt(t testing.TB, stack *identifierRoleStack, ans httpAnswer) (time.Time, bool) {
+	t.Helper()
+	var answer struct {
+		Issue       string     `json:"issue"`
+		PublishedAt *time.Time `json:"published_at"`
+	}
+	if json.Unmarshal(ans.body, &answer) != nil || answer.Issue == "" || answer.PublishedAt == nil {
+		return time.Time{}, false
+	}
+	var at time.Time
+	if err := stack.Pool.QueryRow(context.Background(), `SELECT published_at FROM design_gate_publications WHERE issue = $1`, answer.Issue).Scan(&at); err != nil {
+		t.Fatalf("%s read the design gate publication of %s: %v", stack.Role, answer.Issue, err)
+	}
+	return at, true
 }
 
 func fieldRowBuildProjectController(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string) identifierBuiltRequest {
@@ -1106,4 +1145,99 @@ func TestFieldRowSingletonTimesBindTheirOwnRequestsRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestFieldRowDesignGatePublishedAtBindsItsOwnPublication holds the published_at a design gate
+// publish answers to the publication row of the issue each side's own answer names, on that side's
+// own database and inside that side's own window, and the Content-Length the time's text lengthens
+// to the bodies the binding makes equal. The issue's binder alone, another issue's publication time,
+// the other side's time and a time of the side's own row outside its window each leave
+// $.published_at a difference.
+func TestFieldRowDesignGatePublishedAtBindsItsOwnPublication(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	start := time.Date(2026, 12, 20, 6, 8, 50, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(200 * time.Millisecond)}
+	rWin := identifierTimeWindow{Start: start.Add(-8 * time.Second), End: start.Add(-8*time.Second + 200*time.Millisecond)}
+	// Go writes the left time with five digits of fraction and the right with six, so the two bodies
+	// differ in length by the time's text alone.
+	lAt, rAt := lWin.Start.Add(102290*time.Microsecond), rWin.Start.Add(103514*time.Microsecond)
+	type side struct {
+		stack *identifierRoleStack
+		other time.Time
+	}
+	open := func(role string, at time.Time) side {
+		t.Helper()
+		database := storetest.Open(t)
+		pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		other := at.Add(-time.Second)
+		for _, statement := range []string{
+			`insert into projects (key, name, default_assignee) values ('FRDG', 'FRDG', 'alice'), ('FRDH', 'FRDH', 'alice')`,
+			`insert into issues (key, project_key, number, title, created_by, rank) values
+				('FRDG-1', 'FRDG', 1, 'Row19 gates', '{"kind":"session","id":"s"}', 'U'),
+				('FRDH-1', 'FRDH', 1, 'Another case''s', '{"kind":"session","id":"s"}', 'V')`,
+		} {
+			if _, err := pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: seed the issues: %v", role, err)
+			}
+		}
+		if _, err := pool.Exec(ctx, `insert into design_gate_publications (issue, published_at) values ('FRDG-1', $1), ('FRDH-1', $2)`, at, other); err != nil {
+			t.Fatalf("%s: seed the publications: %v", role, err)
+		}
+		return side{stack: &identifierRoleStack{Role: role, Pool: pool}, other: other}
+	}
+	left, right := open("B", lAt), open("H", rAt)
+	type afterComparison func(testing.TB, *identifierBuiltRequest, *identifierRoleStack, *identifierRoleStack, httpAnswer, httpAnswer, *identifierIDBinder)
+	compare := func(t *testing.T, bind afterComparison, lSent, rSent time.Time) identifierComparisonResult {
+		t.Helper()
+		body := func(at time.Time) []byte {
+			return []byte(`{"issue":"FRDG-1","gates":[{"step":"spec","artifact_id":"FL834BC7L-clean-FRFF5A78R","holds":null}],"open":null,"published_at":"` +
+				at.Format(time.RFC3339Nano) + `","write_recipients":{"known":true,"items":[],"event_ids":[]}}` + "\n")
+		}
+		lBody, rBody := body(lSent), body(rSent)
+		built := identifierBuiltRequest{Method: http.MethodPut, Path: "/api/v1/issues/FRDG-1/design-gates"}
+		binder := newIdentifierIDBinder()
+		bind(t, &built, left.stack, right.stack, httpAnswer{status: http.StatusOK, body: lBody}, httpAnswer{status: http.StatusOK, body: rBody}, binder)
+		length := func(b []byte) http.Header { return http.Header{"Content-Length": {strconv.Itoa(len(b))}} }
+		return compareIdentifierAnswersUnrecorded(actRowEffectAnswer(lBody, length(lBody), lWin, nil, nil), actRowEffectAnswer(rBody, length(rBody), rWin, nil, nil),
+			identifierComparisonConfig{Mode: compareBToH, IDBinder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths})
+	}
+	bound := func(res identifierComparisonResult, path, kind, source string) bool {
+		return slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+			return b.Path == path && b.Kind == kind && (source == "" || b.Source == source)
+		})
+	}
+	t.Run("each-side's-own-publication-binds", func(t *testing.T) {
+		res := compare(t, fieldRowBindDesignGatePublishAfterComparison, lAt, rAt)
+		if !res.Equal || !bound(res, "$.published_at", "timestamp", "design_gate_publications.published_at") || !bound(res, "header:Content-Length", "derived-content-length", "") {
+			t.Fatalf("each side's own publication time must bind $.published_at to its row and window and derive Content-Length: %v (bindings %v)", res.Differences, res.Bindings)
+		}
+	})
+	unbound := func(t *testing.T, res identifierComparisonResult, want string) {
+		t.Helper()
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "$.published_at "+want) }) {
+			t.Fatalf("$.published_at must stay a difference (%s): %v", want, res.Differences)
+		}
+		t.Logf("differences: %v", res.Differences)
+	}
+	t.Run("the-issue's-binder-alone-fails", func(t *testing.T) {
+		unbound(t, compare(t, fieldRowBindIssueAfterComparison, lAt, rAt), "value mismatch")
+	})
+	t.Run("another-issue's-publication-fails", func(t *testing.T) {
+		unbound(t, compare(t, fieldRowBindDesignGatePublishAfterComparison, lAt, right.other), "right timestamp")
+	})
+	t.Run("the-other-side's-time-fails", func(t *testing.T) {
+		unbound(t, compare(t, fieldRowBindDesignGatePublishAfterComparison, rAt, lAt), "left timestamp")
+	})
+	t.Run("a-time-outside-its-window-fails", func(t *testing.T) {
+		late := lWin.End.Add(time.Minute)
+		if _, err := left.stack.Pool.Exec(ctx, `update design_gate_publications set published_at = $1 where issue = 'FRDG-1'`, late); err != nil {
+			t.Fatal(err)
+		}
+		unbound(t, compare(t, fieldRowBindDesignGatePublishAfterComparison, late, rAt), "left timestamp")
+	})
 }
