@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/record.go b/packages/envoy/internal/dispatch/cievents/record.go
+index 53e285a51d2..fcd8c91aca0 100644
+--- a/packages/envoy/internal/dispatch/cievents/record.go
++++ b/packages/envoy/internal/dispatch/cievents/record.go
+@@ -355,7 +355,7 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
+ 		switch {
+ 		case !CurrentCompletion(s, *h):
+ 			if s.canHold() || slices.Contains(named, s.ID) {
+-				h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: s.notCurrentReason()})
++				h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: GapSuiteRunning})
+ 			}
+ 		case ShortOf(s, *h):
+ 			h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: GapSuiteShort})
