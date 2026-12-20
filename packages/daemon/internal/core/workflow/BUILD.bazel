@@ -67,6 +67,7 @@ go_test(
         "settle_workstands_test.go",
         "start_handed_off_test.go",
         "step_attest_test.go",
+        "step_gate_causes_test.go",
         "step_held_test.go",
         "step_merger_test.go",
         "step_review_test.go",
