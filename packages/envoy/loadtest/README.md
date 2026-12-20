@@ -19,7 +19,7 @@ Choose the workflow that answers your question:
 | [Ten-times run](#ten-times-run) | Replay a saved production request mix at ten times its rate on a multiplied copy of production and judge it against the run's limits. |
 | [Results check](#the-github-fake-and-the-results-check) | Judge the results reads and their GitHub calls against the GitHub fake, on one machine or at ten times. |
 
-For past results, see the dated readings in Dispatch: the [historical load-test readings](dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md) (seed timings, the 1x committed-rate spread, replay cores, connect timeouts, the sampler's cost, the quick profile's timing), the [CPU-quota and busy-box readings](dispatch://INFRA-592/artifact/loadtest-readings-cpu-quota-and-busy-box-md), and the [readings of closed issues](dispatch://INFRA-7294/artifact/loadtest-readings-of-closed-issues-md) (disk use, the proxy round trip, the loop-seed rehearsal, the replay's bytes and timings, the stored-order and typing runs, and the document-room steps).
+For past results, see the dated readings in Dispatch: the [historical load-test readings](dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md), the [CPU-quota and busy-box readings](dispatch://INFRA-592/artifact/loadtest-readings-cpu-quota-and-busy-box-md), and the [readings of closed issues](dispatch://INFRA-7294/artifact/loadtest-readings-of-closed-issues-md).
 For flags, defaults, environment variables, output files and their fields, see [Command help](#command-help): every command documents itself.
 
 ## Requirements
@@ -283,10 +283,11 @@ A check that runs on one machine and reads no copy of production, such as a `sta
    `replay-mix` replays the mix against the copy and writes the database's CPU over the window to *db-cpu.json* (`loadgen pod-cpu`); `--merges-per-day` and `--merge-views` add the merges driver beside it, which needs `--github-fake`.
    Its flags also add the signed webhook sender (`--webhook-rates`, beside `--github-fake` too), the access probe, failure and rollout scenarios, and, on a copy of `--layout split`, the pre-window phase (`--background-multiple`), whose failed step stops the run, naming it.
    Every step counts the owed work of each background loop the load test covers at the window's start and end (`loadgen background`), and names each loop it leaves out or cannot measure, with the reason, which the report prints in place of its count.
+   With `--github-fake`, `loadgen pr-subscribers` holds the day's peak of sessions subscribed to pull requests, times the multiple, from before the pre-window phase to the run's end.
    Each outside service the copy calls is a `loadgen` stand-in in the runner pod (`stub-chat`, `stub-embed`, `stub-broker`, `stub-merge-window`, `stub-file-store`, `stub-legion`, `stub-identity`): each answers at times drawn from a sample of production's record of the named day (`--chat-sample`, `--embed-sample`, `--identity-sample` and the rest), or at a stated fallback beside the words that state that record lacks the day.
    People sign in to the copy's Dispatch as production's do, with Google's settings, at `stub-identity`: every `loadgen` and `browsertype` of the runner signs its people in through the server's `/auth/start` and `/auth/callback` (`loadtest/signin`) and sends the session's cookies.
    The header form (`DISPATCH_IDENTITY=header:X-Dispatch-User`) stays where no issuer runs: the local stack, the VM driver (`vm/vm.sh`), and the tests that start Dispatch so.
-   `cluster.sh replay-mix --help` gives each flag, and its "Output files" each file a step writes (*layout.json*, *stand-ins.json*, *phase.json*, *pods-window-start.json*, *rollout.json* and the rest), which the judge's report renders.
+   `cluster.sh replay-mix --help` gives each flag, and its "Output files" each file a step writes, which the judge's report renders.
    The log also holds the copy's Deployments, pods and endpoints as the window starts, and each Deployment's rollout history after a roll.
 
 3. After the Job ends, read its run ID and time bounds. Run the judge with access to the Job's log. It verifies and reassembles the inputs from the log, reads the database's CPU (*db-cpu.json*, or, for a Cloud SQL database, Cloud Monitoring by `-instance`), then writes *REPORT.md* and *report.json*, and exits 0 when every gated measure passes, 1 naming each failure and 2 naming each unmeasured one. `-floors tenfold` gates the load lines.
@@ -381,8 +382,8 @@ The run writes *merges.json*, and `loadgen run -h` gives the rest.
 
 ## The limits the judge holds
 
-`loadgen judge` writes one line a measure in *REPORT.md* and *report.json*: its state (pass, fail or unmeasured), its value, its limit and, for a percentile or a share, the counts it was decided on.
-*report.json* also says whether the measure is gated (it decides the verdict) or reported, and why a line is unmeasured.
+`loadgen judge` writes one line a measure in *REPORT.md* and *report.json*: its state (pass, fail or unmeasured), its value, its limit, its reason and, for a percentile or a share, the counts it was decided on.
+*report.json* also says whether the measure is gated (it decides the verdict) or reported.
 A measure the run cannot read is *unmeasured*, never a pass.
 
 | Measures | Limit |
@@ -412,11 +413,12 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `hub.merges.unacked` | At most 0 envelopes the stream did not acknowledge, of the two each merge publishes: one it refused, one whose publish failed, one of a merge the fake refused to be told of, which is not published, or one with no acknowledgement a minute after the last merge, gated. |
 | `hub.views`, `hub.github_requests_per_changed_head` | The delivery views the run opened (`-merge-views`), with how many a snapshot answered; and the requests the fake answered in the window over the merges published, unmeasured without the fake's counts at both ends of the window or with no merge; both reported. |
 | `pods.restarts` | At most 0 container restarts in the window, from the run's pods listed at the window's start and end (*pods-window-start.json*, *pods-window-end.json*), each restarted container named with the reason its run ended, gated, in a run whose `summary.json` names its `pod_restarts` part. |
+| `nats.store.<pod>.peak` | Each hub pod's peak use of its claim in GiB, at most the store watch's 80% stop line, reported, in a run whose `summary.json` names `hub_store`. |
 | `effects.lost`, `effects.doubled`, `effects.number_gaps`, `effects.cross_project_cycles`, `effects.out_of_order`, `effects.missed_frames` | At most 0 each, in a run that drove a mix: each acknowledged write in the database once, each project's created issue numbers dense and unique, no `blocked_by` cycle across projects, and each live subscriber's frames complete and in order (`loadgen effects -h`), gated; the number gaps, order and missed frames unmeasured where the run holds nothing to judge them on, and the cycle line reported, not gated, with its reason in a run that created no `blocked_by` link, as the replay creates none. |
 | `probe.<family>.leaks` | At most 0 items, counts, ranks or events of the project the probe's reader may not see, for each family, gated, in a run with `-probe`; unmeasured where the family's control read failed. |
 
 The deploy lines appear when the mix holds a deploy write, and the hub lines for a run with *merges.json*.
-A part the run ran, as `summary.json`'s `parts` names it (`probe`, `github_fake`, `merges`, `effects` from `loadgen run`'s flags, and `pod_restarts` and `pg_statements` from its `-step-parts`), whose file the step lacks gives its lines unmeasured, naming the file.
+A part the run ran, as `summary.json`'s `parts` names it (`probe`, `github_fake`, `merges`, `effects` from `loadgen run`'s flags, and `pod_restarts`, `pg_statements` and `hub_store` from its `-step-parts`), whose file the step lacks gives its lines unmeasured, naming the file.
 An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves every line over its route unmeasured: its family and kind's, its route's, the results or deploy lines it belongs to, and `errors.all.5xx_rate`.
 Without `-floors tenfold` the load lines are reported and not gated.
 `loadgen judge` exits 0 when every gated line passes, 1 naming each that fails, 2 naming each unmeasured where none fails, 3 for an input it could not read or write and 4 for a flag it refused.
@@ -463,6 +465,7 @@ The browser typing command, `natsmem` and `webhook-corpus` can be built and run 
 | [Replay manifest](replay-2026-10-26.json) | Names and digests for the replay bundle and seed dump. |
 | [Replay residual](cluster/replay-residual.md) | Differences between the captured workload and what the cluster replay reproduces. |
 | [Outage buckets](outage-2026-10-26-buckets.csv) | Reference input for comparing code-path counts. |
+| [Pull request subscriptions](pr-subscriptions-2026-11-30.json) | Production's peak of pull requests a session subscribed to on 2026-11-30, which `loadgen pr-subscribers` holds. |
 | [Loop-seed TSV](proposals-64796913-byid.tsv) | Proposal input for the spec-loop seed. |
 | [Reference sample](refs-sample-2026-10-27.json) | Input shape for seeding document references. |
 | [GitHub latency sample](githubfake/github-latency.json) | The real GitHub reads whose times and check-run counts the GitHub fake answers with. |
@@ -477,6 +480,8 @@ The browser typing command, `natsmem` and `webhook-corpus` can be built and run 
 - The default seed is synthetic. A project replay restores a reconstructed seed, not a live production database. The ten-times run's copy is production's data with its credential columns masked and its private text scrubbed, multiplied, so its largest issues and its spread of sizes are production's. The cluster and VM copies isolate the services but do not reproduce every production dependency.
 
 - By default the cluster copy's database is a Postgres pod at production's major version, CPU and memory, not Cloud SQL: it has none of Cloud SQL's storage layer or agents, and the report names its database as the pod.
+
+- Each hub pod's claim holds one run's writes, not production's retention, and a store watch stops the run at 80% of a claim (`cluster.sh -h`, "The hub's data volumes").
 
 - With `--github-fake`, the copy's GitHub is the fake: it answers at a sample's delays and does not hold GitHub's facts, only the shapes Dispatch decodes.
   Without it, the copy has no GitHub App, no fake and no seeded pull request heads.
@@ -497,11 +502,14 @@ The browser typing command, `natsmem` and `webhook-corpus` can be built and run 
 
 - The local stack has no production embedding credentials. Some workloads use a stub embedder. Those results do not measure the production embedding service.
 
-- Never use the load generator on production. An explicitly supplied foreign test stack does not get the local reset or process sampling. Commit-derived measurements require the [commit trigger](commit-trigger.sql) and commit-to-delivery latency also requires `track_commit_timestamp`.
+- Never use the load generator on production.
+  An explicitly supplied foreign test stack does not get the local reset or process sampling.
+  Commit-derived measurements require the [commit trigger](commit-trigger.sql) and commit-to-delivery latency also requires `track_commit_timestamp`.
 
 ## Tests
 
-Run the tests from `packages/envoy`, as CI does. The cluster and VM tests run one part at a time; `--parts` lists them.
+Run the tests from `packages/envoy`, as CI does.
+The cluster and VM tests run one part at a time; `--parts` lists them.
 `go test -run '^TestLoadgen' ./loadtest/` holds every `loadgen` command to a help that describes it and each of its flags.
 
 ```bash

@@ -80,11 +80,18 @@ import (
 //     background-base.json   optionally the multiple-1 run's start counts (readStepPrewindow);
 //                            absent for a run with no phase.
 //   - webhooks.json          the window's webhook sender's record; absent for a run with none.
+//   - pr-subscribers.json    loadgen pr-subscribers' record (prSubscribersRecord): its sessions,
+//                            which the live-sessions lines leave out of the listener's count
+//                            (prSubscribersHeld); absent for a run with none (its pr_subscribers
+//                            part).
 //   - rollout.json           the rollout's migrate Job and each pod's build and times
 //                            (stepRollout); absent for a run that rolled no build.
 //   - stand-ins.json         each stand-in's answer time, drawn from a sample of production's
 //                            answers on a named day or the stated fallback (stepStandIns); absent
 //                            for a run that states none, whose report says so.
+//   - hub-store.json         each hub pod's claim and its peak use from up to the window's end, as
+//                            the cluster copy's store watch read them (hubStoreRecord), the
+//                            hub_store part's file.
 //   - cgroup.jsonl           the run's cgroup samples, whose Dispatch containers' samples by their
 //                            deployment the sizing reads each role's CPU and memory from
 //                            (sizingReadingsOf), with layout split only.
@@ -253,6 +260,18 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	hubStore, hubStoreFound, err := readStepFile[hubStoreRecord](filepath.Join(step, hubStoreFile), "hub store", "a hub store record", true)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	subscribers, subscribersFound, err := readStepFile[prSubscribersRecord](filepath.Join(step, prSubscribersFile), "pull request subscribers", "loadgen pr-subscribers' record", true)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	load := loadFactsOf(meta, sum, mixDoc, ws, we)
+	if load != nil && subscribersFound {
+		load.Subscribers, load.SubscribersReason = prSubscribersHeld(subscribers, we)
+	}
 	sizing, err := sizingReadingsOf(step, layout, procs, sum, ws, we, restarts)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -280,7 +299,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		ArtifactsLargestBytes: artifactsLargest,
 		Fleet:                 fleet,
 		Copy:                  copyFacts,
-		Load:                  loadFactsOf(meta, sum, mixDoc, ws, we),
+		Load:                  load,
 		Layout:                layout,
 		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks},
 		Rollout:               rollout,
@@ -298,6 +317,9 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if mergesFound {
 		j.Merges = &merges
 	}
+	if hubStoreFound {
+		j.HubStore = &hubStore
+	}
 	for _, part := range sum.Parts {
 		missing := unwrittenFiles(step, part)
 		if len(missing) == 0 {
@@ -306,6 +328,12 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		reason := fmt.Sprintf("the run ran its %s part and the step holds no %s", part, strings.Join(missing, " and no "))
 		if part == partGitHubFake {
 			j.GitHubFake = &githubFakeWindow{Error: reason}
+			continue
+		}
+		if part == partPRSubscribers {
+			if j.Load != nil {
+				j.Load.SubscribersReason = reason
+			}
 			continue
 		}
 		j.Unwritten = append(j.Unwritten, unwrittenPartLines(part, reason)...)

@@ -90,11 +90,14 @@ func hookedConnection(conn *pgx.Conn, hook string) bool {
 	return hooked
 }
 
-// runsCommitHooks reports whether tracer is commitHooks or a multitracer that holds it.
+// runsCommitHooks reports whether tracer is commitHooks, or a multitracer or a pool's tracer
+// (poolTracer) that holds it.
 func runsCommitHooks(tracer pgx.QueryTracer) bool {
 	switch tracer := tracer.(type) {
 	case commitHooks:
 		return true
+	case *poolTracer:
+		return runsCommitHooks(tracer.Tracer)
 	case *multitracer.Tracer:
 		for _, each := range tracer.QueryTracers {
 			if runsCommitHooks(each) {

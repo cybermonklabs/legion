@@ -22,14 +22,12 @@ import (
 
 // serverCommand is the server's command. At this head its non-test Go is the registry of the
 // server's background loops: each start is a go statement, a goroutine of a sync.WaitGroup's Go,
-// or a statement whose start comment names a class that keeps running (main.go's header). Once
-// main carries INFRA-7369, cmd/dispatch/roles.go's jobs table names every loop and its roles, and
-// this test reads that table's names in place of serverStartLoops.
+// or a statement whose start comment names a class that keeps running (main.go's header).
 const serverCommand = "../cmd/dispatch"
 
 // serverStartLoops names the loop each start in serverCommand starts, by backgroundStarts' key
-// (the function that starts it, then the call it starts), as INFRA-7369's jobs table names the
-// job where it holds one.
+// (the function that starts it, then the call it starts, with the pass a duty runner runs:
+// startKey).
 var serverStartLoops = map[string]string{
 	"startPprof: server.Close":                                           "pprof",
 	"startPprof: server.Serve":                                           "pprof",
@@ -80,8 +78,9 @@ var serverStartLoops = map[string]string{
 	"startStoreLoops: api.RunIssueAskRepair":                             "issue ask repair",
 	"startGitHubLoops: gitHubReadCopy.Run":                               "GitHub reads copy",
 	"startGitHubLoops: sweeper.Run":                                      "webhook redelivery sweep",
-	"startGitHubLoops: duty.RunLeased":                                   "CI reconcile",
-	"startGitHubLoops: duty.RunWoken":                                    "CI verify",
+	"startGitHubLoops: duty.RunLeased(reconciler.Pass)":                  "CI reconcile",
+	"startGitHubLoops: duty.RunWoken(reconciler.Verify)":                 "CI verify",
+	"startGitHubLoops: duty.RunWoken(mergeReads)":                        "merge-state reader",
 	"startGitHubLoops: window.Run":                                       "merge window reconcile",
 	"startGitHubLoops: bot.Run":                                          "merge bot",
 	"startGitHubLoops: mergewindow.Run":                                  "merge window",
@@ -224,7 +223,7 @@ func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 var codeCited = regexp.MustCompile(`(?:cmd|internal)/[a-z0-9_/]+\.go`)
 
 // serverStart is one start of background work: its key (the function that starts it, then the
-// call it starts) and where it is.
+// call it starts, startKey) and where it is.
 type serverStart struct {
 	key, at string
 }
@@ -285,7 +284,7 @@ func backgroundStarts(dir string) ([]serverStart, error) {
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
 				switch node := node.(type) {
 				case *ast.GoStmt:
-					add(calleeOf(node.Call.Fun), node.Pos())
+					add(startKey(node.Call), node.Pos())
 				case *ast.CallExpr:
 					if selector, ok := node.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "Go" && len(node.Args) == 1 {
 						if literal, ok := node.Args[0].(*ast.FuncLit); ok {
@@ -299,7 +298,7 @@ func backgroundStarts(dir string) ([]serverStart, error) {
 						}
 						if keepsRunning(comments[fset.Position(stmt.Pos()).Line-1]) {
 							if call := firstCall(stmt); call != nil {
-								add(calleeOf(call.Fun), stmt.Pos())
+								add(startKey(call), stmt.Pos())
 							}
 						}
 					}
@@ -335,9 +334,38 @@ func firstCall(node ast.Node) *ast.CallExpr {
 	return call
 }
 
+// startKey names what call starts: its callee (calleeOf) and, for a runner of the duty package,
+// which starts many loops, the pass it runs: a woken loop's Pass, or the loop value it is given
+// where that is no literal, and a leased run's pass, its last argument.
+func startKey(call *ast.CallExpr) string {
+	callee := calleeOf(call.Fun)
+	switch {
+	case strings.HasPrefix(callee, "duty.RunWoken") && len(call.Args) > 1:
+		return callee + "(" + wokenPass(call.Args[1]) + ")"
+	case strings.HasPrefix(callee, "duty.RunLeased") && len(call.Args) > 0:
+		return callee + "(" + calleeOf(call.Args[len(call.Args)-1]) + ")"
+	}
+	return callee
+}
+
+// wokenPass names the pass of loop, a duty.WokenLoop: its Pass field where loop is a literal, else
+// the value loop names.
+func wokenPass(loop ast.Expr) string {
+	if literal, ok := loop.(*ast.CompositeLit); ok {
+		for _, element := range literal.Elts {
+			if field, ok := element.(*ast.KeyValueExpr); ok {
+				if key, ok := field.Key.(*ast.Ident); ok && key.Name == "Pass" {
+					return calleeOf(field.Value)
+				}
+			}
+		}
+	}
+	return calleeOf(loop)
+}
+
 // calleeOf names what a start calls: a function or method by its selector, a value made by a
 // composite literal by its type, a call's result by the call, and a func literal by the last call
-// among its statements that is no deferred call and no builtin.
+// among its statements that is no deferred call and no builtin (startKey).
 func calleeOf(expr ast.Expr) string {
 	switch e := expr.(type) {
 	case *ast.Ident:
@@ -378,7 +406,7 @@ func calleeOf(expr ast.Expr) string {
 			if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "close" || id.Name == "panic") {
 				continue
 			}
-			last = calleeOf(call.Fun)
+			last = startKey(call)
 		}
 		return last
 	}

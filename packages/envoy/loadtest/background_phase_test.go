@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/mergestate"
 )
 
 // serverPeriods are the periods of the server's loops that drain a phase loop, where the server
@@ -39,6 +40,7 @@ var serverPeriods = map[string]time.Duration{
 	"merge window":            mergewindow.PassInterval,
 	"maintenance sweep":       dispatchapi.MaintenanceSweepInterval,
 	"CI verify":               cireconcile.VerifyInterval,
+	"merge-state reader":      mergestate.PassInterval,
 }
 
 // openBackgroundConn is a connection to c's database, as loadgen background opens one.

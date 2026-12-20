@@ -15,16 +15,18 @@ import (
 // (unwrittenPartLines), so a file that was never written reads as no pass; a part the run did not
 // run has no line.
 const (
-	partProbe        = "probe"
-	partGitHubFake   = "github_fake"
-	partMerges       = "merges"
-	partEffects      = "effects"
-	partPodRestarts  = "pod_restarts"
-	partPGStatements = "pg_statements"
+	partProbe         = "probe"
+	partGitHubFake    = "github_fake"
+	partMerges        = "merges"
+	partEffects       = "effects"
+	partPodRestarts   = "pod_restarts"
+	partPGStatements  = "pg_statements"
+	partHubStore      = "hub_store"
+	partPRSubscribers = "pr_subscribers"
 )
 
 // harnessParts are the parts the harness around loadgen run runs, which -step-parts names.
-var harnessParts = []string{partPodRestarts, partPGStatements}
+var harnessParts = []string{partPodRestarts, partPGStatements, partHubStore, partPRSubscribers}
 
 // podsWindowStartFile and podsWindowEndFile are the run's pods as the Kubernetes API lists them
 // (kubectl get pods -o json) at the window's start and at its end, before any Dispatch process is
@@ -34,14 +36,20 @@ const (
 	podsWindowEndFile   = "pods-window-end.json"
 )
 
+// hubStoreFile is the hub_store part's file: each hub pod's claim and its peak use from up to the
+// window's end, as the cluster copy's store watch read them (cluster.sh hub_store_json).
+const hubStoreFile = "hub-store.json"
+
 // stepPartFiles are the files each part writes into the step directory.
 var stepPartFiles = map[string][]string{
-	partProbe:        {probeFile},
-	partGitHubFake:   {githubFakeFile},
-	partMerges:       {mergesFile},
-	partEffects:      {effectsInputFile},
-	partPodRestarts:  {podsWindowStartFile, podsWindowEndFile},
-	partPGStatements: {pgStatementsFileName},
+	partProbe:         {probeFile},
+	partGitHubFake:    {githubFakeFile},
+	partMerges:        {mergesFile},
+	partEffects:       {effectsInputFile},
+	partPodRestarts:   {podsWindowStartFile, podsWindowEndFile},
+	partPGStatements:  {pgStatementsFileName},
+	partHubStore:      {hubStoreFile},
+	partPRSubscribers: {prSubscribersFile},
 }
 
 // parseStepParts reads -step-parts, a comma-separated list of harnessParts, refusing any other name.
@@ -135,8 +143,92 @@ func unwrittenPartLines(part, reason string) []measure {
 		return []measure{gated(measurePodsRestarts, unitCount, 0)}
 	case partPGStatements:
 		return []measure{{ID: measureDBLockWaits, Unit: unitCount, State: measureUnmeasured, Reason: reason}}
+	case partHubStore:
+		out := make([]measure, 0, len(hubStorePods))
+		for _, pod := range hubStorePods {
+			out = append(out, measure{ID: fmt.Sprintf(measureHubStorePeakFormat, pod), Unit: unitGiB, State: measureUnmeasured, Reason: reason})
+		}
+		return out
 	}
 	return nil
+}
+
+// hubStorePods are the cluster copy's hub pods, the StatefulSet nats of cluster/nats-values.yaml,
+// each of which has a hub_store line.
+var hubStorePods = []string{"nats-0", "nats-1", "nats-2"}
+
+// measureHubStorePeakFormat is a hub pod's hub_store line: nats.store.nats-0.peak.
+const measureHubStorePeakFormat = "nats.store.%s.peak"
+
+// hubStoreRecord is hubStoreFile: the store watch's stop line, as a percent of a claim, how often it
+// read each pod, the claims' sizing, and each hub pod's claim and peak.
+type hubStoreRecord struct {
+	StopPct     float64         `json:"stop_pct"`
+	PollSeconds int             `json:"poll_seconds"`
+	Sizing      *hubStoreSizing `json:"sizing,omitempty"`
+	Pods        []hubStorePod   `json:"pods"`
+}
+
+// hubStoreSizing is how the run's hub claims were sized: the topology's measured writes at
+// multiple 1, the run's two multiples, its pre-window phase, warm-up and window in seconds, the
+// bytes they write into each replica, and the claim each pod was given.
+type hubStoreSizing struct {
+	WriteBytesPerSecond int64   `json:"write_bytes_per_second"`
+	RateMultiple        float64 `json:"rate_multiple"`
+	BackgroundMultiple  float64 `json:"background_multiple"`
+	PhaseSeconds        int64   `json:"phase_seconds"`
+	WarmupSeconds       int64   `json:"warmup_seconds"`
+	WindowSeconds       int64   `json:"window_seconds"`
+	NeedBytes           int64   `json:"need_bytes"`
+	ClaimBytes          int64   `json:"claim_bytes"`
+}
+
+// hubStorePod is one hub pod of hubStoreFile: its claim's size, as df read its data volume, its
+// highest use and when that was read, how many reads gave a number and how many failed, with the
+// last failure's words; a pod no read reached has no size and no peak.
+type hubStorePod struct {
+	Pod           string `json:"pod"`
+	SizeBytes     *int64 `json:"size_bytes"`
+	PeakUsedBytes *int64 `json:"peak_used_bytes"`
+	PeakAt        string `json:"peak_at,omitempty"`
+	Readings      int    `json:"readings"`
+	Errors        int    `json:"errors"`
+	LastError     string `json:"last_error,omitempty"`
+}
+
+// hubStoreMeasures are the hub_store part's lines, one for each of hubStorePods, reported and not
+// gated: the claim's peak use in GiB against StopPct of the claim, the line past which the store
+// watch stops the run, so a run that reached its window's end stayed under it; a pod with no
+// reading is unmeasured, naming its failed reads.
+func hubStoreMeasures(r hubStoreRecord) []measure {
+	byPod := make(map[string]hubStorePod, len(r.Pods))
+	for _, p := range r.Pods {
+		byPod[p.Pod] = p
+	}
+	out := make([]measure, 0, len(hubStorePods))
+	for _, pod := range hubStorePods {
+		id := fmt.Sprintf(measureHubStorePeakFormat, pod)
+		p := byPod[pod]
+		if p.SizeBytes == nil || p.PeakUsedBytes == nil || *p.SizeBytes <= 0 {
+			reason := fmt.Sprintf("%s holds no reading of %s's data volume", hubStoreFile, pod)
+			if p.Errors > 0 {
+				reason += fmt.Sprintf(": its %d reads failed, the last: %s", p.Errors, p.LastError)
+			}
+			out = append(out, measure{ID: id, Unit: unitGiB, State: measureUnmeasured, Reason: reason})
+			continue
+		}
+		size, peak := gibOf(float64(*p.SizeBytes)), gibOf(float64(*p.PeakUsedBytes))
+		m := atMostMeasure(id, peak, r.StopPct/100*size, unitGiB)
+		m.Gated = false
+		m.Reason = fmt.Sprintf("peak %.1f GiB of the %.1f GiB claim (%.1f%%) at %s; the store watch stops the run once a claim passes %g%%",
+			peak, size, 100*peak/size, p.PeakAt, r.StopPct)
+		if s := r.Sizing; s != nil {
+			m.Reason += fmt.Sprintf("; the claim, %.0f GiB, was sized for the run's writes, %d B/s × (%g × (%d + %d s) + %g × %d s of pre-window phase) = %.1f GiB",
+				gibOf(float64(s.ClaimBytes)), s.WriteBytesPerSecond, s.RateMultiple, s.WarmupSeconds, s.WindowSeconds, s.BackgroundMultiple, s.PhaseSeconds, gibOf(float64(s.NeedBytes)))
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // podRestarts are the restarts of the run's containers over the window, from its pods at the

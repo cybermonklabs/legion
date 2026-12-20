@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -206,6 +207,65 @@ func TestTheLiveSessionsAreTheListenersAtTheWindowsEnd(t *testing.T) {
 	}
 }
 
+// TestTheLiveSessionsLeaveOutThePullRequestSubscribers: loadgen pr-subscribers' sessions are no
+// session of the mix, whose population stands for production's whole, so a step whose record says
+// it held N sessions to the window's end judges both live-sessions lines on the listener's count
+// less N, each reason giving the count, N and the result; a step with no subscribers judges the
+// listener's count. A record that cannot say how many it held at the window's end (a heartbeat the
+// listener refused) and a run that ran the part with no record leave both lines unmeasured, saying
+// why, never a count.
+func TestTheLiveSessionsLeaveOutThePullRequestSubscribers(t *testing.T) {
+	judge := func(t *testing.T, parts []string, rec *prSubscribersRecord) (measure, measure) {
+		t.Helper()
+		dir := judgeInputFixture(t)
+		writeJudgeStepJSON(t, dir, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}, Sessions: 23_000},
+			Sessions: sessionsSummary{ActiveAtWindowEnd: new(int64(23_740))}, Parts: parts})
+		if rec != nil {
+			writeJudgeStepJSON(t, dir, prSubscribersFile, *rec)
+		}
+		readAssembledInput(t, dir)
+		in, _, err := readJudgeInput(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms := runJudgeMeasures(in)
+		return measureByID(t, ms, measureLoadLiveSessions), measureByID(t, ms, measureLoadSessionsScheduled)
+	}
+	ended := winStart.Add(24 * time.Hour)
+	held := prSubscribersRecord{PullRequests: 2400, Sessions: make([]prSubscriberRecord, 740), Ended: &ended,
+		Delivery: &sessionDeliverySummary{ConsumerSessions: 740}}
+	live, share := judge(t, []string{partPRSubscribers}, &held)
+	if live.Value == nil || *live.Value != 23_000 || share.Value == nil || *share.Value != 1 {
+		t.Errorf("with 740 subscribers held of the listener's 23,740 the lines are %s and %s, want 23,000 and 1", fmtFloatPtr(live.Value), fmtFloatPtr(share.Value))
+	}
+	for _, m := range []measure{live, share} {
+		for _, want := range []string{"23000", "the listener's 23740 live sessions", "less the 740 of loadgen pr-subscribers"} {
+			if !strings.Contains(m.Reason, want) {
+				t.Errorf("%s's reason %q does not say %q", m.ID, m.Reason, want)
+			}
+		}
+	}
+	if live, _ := judge(t, nil, nil); live.Value == nil || *live.Value != 23_740 {
+		t.Errorf("with no subscribers the live sessions are %s, want the listener's 23,740", fmtFloatPtr(live.Value))
+	}
+	refused := held
+	refused.HeartbeatErrors = 3
+	for name, c := range map[string]struct {
+		rec  *prSubscribersRecord
+		want string
+	}{
+		"a refused heartbeat": {&refused, "refused 3 of loadgen pr-subscribers' heartbeats"},
+		"no record":           {nil, "the step holds no " + prSubscribersFile},
+	} {
+		live, share := judge(t, []string{partPRSubscribers}, c.rec)
+		for _, m := range []measure{live, share} {
+			if m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, c.want) {
+				t.Errorf("%s: %s is %+v, want unmeasured saying %q", name, m.ID, m, c.want)
+			}
+		}
+	}
+}
+
 // TestTheCycleLineOfARunWithNoLinkIsReportedUngated: the replay sends no blocked_by write, so a run
 // with no link reports effects.cross_project_cycles ungated with its reason, and a run with a
 // cross-project cycle fails it gated; loadgen effects prints a line with no value without failing
@@ -240,6 +300,75 @@ func TestTheResultsFamilyIsJudgedOverBothRoutes(t *testing.T) {
 		moveObs(delta, "GET", c.route, "2xx", c.from, "2xx", c.to)
 		if s := measureStateOf(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, ResultsMix: true}), c.id); s != measureFail {
 			t.Errorf("one observation of %s over %s's limit: %s is %s, want a fail", c.route, c.id, c.id, s)
+		}
+	}
+}
+
+// TestTheHubStoreLinesGiveEachClaimsPeakReportedNotGated: a run that ran its hub_store part has one
+// reported line for each hub pod, its claim's peak use in GiB against the store watch's 80% of the
+// claim, with the claim, the peak's time and the claim's sizing from the run's inputs in its
+// reason; a pod no read reached is unmeasured, naming its failed reads; a step without
+// hub-store.json has each pod's line unmeasured, naming the file; and no line of them decides the
+// verdict.
+func TestTheHubStoreLinesGiveEachClaimsPeakReportedNotGated(t *testing.T) {
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partHubStore}})
+	size, under, over := int64(122406567936), int64(85684596736), int64(97925255168)
+	writeJudgeStepJSON(t, dir, hubStoreFile, hubStoreRecord{StopPct: 80, PollSeconds: 20, Sizing: &hubStoreSizing{WriteBytesPerSecond: 1351454,
+		RateMultiple: 10, BackgroundMultiple: 10, PhaseSeconds: 3600, WarmupSeconds: 30, WindowSeconds: 3600, NeedBytes: 97710124200, ClaimBytes: size}, Pods: []hubStorePod{
+		{Pod: "nats-0", SizeBytes: &size, PeakUsedBytes: &under, PeakAt: "2026-12-20T10:00:00Z", Readings: 400},
+		{Pod: "nats-1", SizeBytes: &size, PeakUsedBytes: &over, PeakAt: "2026-12-20T11:00:00Z", Readings: 400},
+		{Pod: "nats-2", Errors: 400, LastError: "df of /data in nats-2 failed (exit 1): container not found"},
+	}})
+	readAssembledInput(t, dir)
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := runJudgeMeasures(in)
+	for _, c := range []struct {
+		pod    string
+		state  measureState
+		value  string
+		reason []string
+	}{
+		{"nats-0", measurePass, "79.80", []string{"peak 79.8 GiB of the 114.0 GiB claim (70.0%) at 2026-12-20T10:00:00Z", "80%",
+			"the claim, 114 GiB, was sized for the run's writes, 1351454 B/s × (10 × (30 + 3600 s) + 10 × 3600 s of pre-window phase) = 91.0 GiB"}},
+		{"nats-1", measureFail, "91.20", []string{"peak 91.2 GiB of the 114.0 GiB claim (80.0%) at 2026-12-20T11:00:00Z"}},
+		{"nats-2", measureUnmeasured, "", []string{"no reading of nats-2's data volume", "400 reads failed", "container not found"}},
+	} {
+		m := measureByID(t, ms, "nats.store."+c.pod+".peak")
+		if m.Gated || m.State != c.state || m.Unit != unitGiB {
+			t.Errorf("%s's line is %+v, want reported (not gated), %s, in GiB", c.pod, m, c.state)
+		}
+		if got := fmtFloatPtr(m.Value); c.value != "" && (m.Value == nil || strconv.FormatFloat(*m.Value, 'f', 2, 64) != c.value) {
+			t.Errorf("%s's peak is %s GiB, want %s", c.pod, got, c.value)
+		}
+		if c.value != "" && (m.Limit == nil || strconv.FormatFloat(*m.Limit, 'f', 2, 64) != "91.20") {
+			t.Errorf("%s's limit is %s, want 80%% of its 114 GiB claim, 91.20 GiB", c.pod, fmtFloatPtr(m.Limit))
+		}
+		for _, want := range c.reason {
+			if !strings.Contains(m.Reason, want) {
+				t.Errorf("%s's reason %q does not say %q", c.pod, m.Reason, want)
+			}
+		}
+	}
+	if _, named := reportExit(ms); slices.ContainsFunc(named, func(id string) bool { return strings.HasPrefix(id, "nats.store.") }) {
+		t.Errorf("the verdict names a hub store line: %v", named)
+	}
+
+	if err := os.Remove(filepath.Join(dir, hubStoreFile)); err != nil {
+		t.Fatal(err)
+	}
+	readAssembledInput(t, dir)
+	if in, _, err = readJudgeInput(dir); err != nil {
+		t.Fatal(err)
+	}
+	ms = runJudgeMeasures(in)
+	for _, pod := range hubStorePods {
+		m := measureByID(t, ms, "nats.store."+pod+".peak")
+		if m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, hubStoreFile) {
+			t.Errorf("with no %s, %s's line is %+v, want reported unmeasured naming the file", hubStoreFile, pod, m)
 		}
 	}
 }

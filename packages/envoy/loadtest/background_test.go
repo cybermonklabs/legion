@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -19,12 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // backgroundCopy is a copy loadgen background counts: its database, the file holding its URL, and
-// its NATS, with the notification stream and the buckets a listener copies.
+// its NATS, with the notification stream, the buckets a listener copies and the merge-state bucket
+// a listener opens.
 type backgroundCopy struct {
 	database *store.Store
 	pgFile   string
@@ -54,8 +57,16 @@ func openBackgroundCopy(t *testing.T) backgroundCopy {
 		t.Fatal(err)
 	}
 	c.js = js
+	if err := mergestate.Open(ctx, c, 1); err != nil {
+		t.Fatal(err)
+	}
 	return c
 }
+
+// Connection and JS are c's NATS as mergestate.Connection: the client a listener opens the
+// merge-state bucket on, and Dispatch's reader reads it through.
+func (c backgroundCopy) Connection() *natsgo.Conn    { return c.conn }
+func (c backgroundCopy) JS() natsgo.JetStreamContext { return c.js }
 
 func (c backgroundCopy) exec(t *testing.T, sql string, args ...any) {
 	t.Helper()
@@ -410,6 +421,126 @@ func TestBackgroundCountsTheNATSLoopsOnTheCopysNATS(t *testing.T) {
 		if nats != (l.Unmeasured != "") {
 			t.Errorf("with no -nats, %s is unmeasured %t (%q), want %t: only a loop whose owed work is on NATS is unmeasured", l.Loop, l.Unmeasured != "", l.Unmeasured, nats)
 		}
+	}
+}
+
+// mergeStateGitHub answers each pull request it is asked of open and mergeable at a head of its
+// own, and keeps each number it was asked.
+type mergeStateGitHub struct{ asked []string }
+
+func (g *mergeStateGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
+	out := map[string]mergestate.Answer{}
+	for _, n := range numbers {
+		g.asked = append(g.asked, n)
+		out[n] = mergestate.Answer{PullRequest: mergestate.PullRequest{Owner: owner, Repo: repo, Number: n},
+			State: "OPEN", Head: "head-" + n, Base: "main", Mergeable: mergestate.Mergeable}
+	}
+	return out, nil
+}
+
+// TestBackgroundCountsTheMergeStateRecordsWhoseReadIsDue: the merge-state reader's owed work is
+// each record of the merge-state bucket whose read is due as mergestate decides it
+// (mergestate.Record.Due): a read owed while a subscriber's interest is live or none is recorded, a
+// first CONFLICTING read ConfirmWait old, and a topic the listener's scan found, whose discovery
+// owes its pull request's read. A read that waits (another reader's claim, an unknown answer's
+// ladder, a first read younger than ConfirmWait), a read answered, a lapsed interest, a pull
+// request a read found closed, a topic already resolved, a number no query names, a value no reader
+// reads, a value under another pull request's key, a deleted record and a key of no record count
+// nothing. Dispatch's own reader, on the same bucket, reads the three due pull requests and
+// discovers the due topic in one pass, after which the count is the one read that discovery owes,
+// and 0 after a second pass. With no merge-state bucket the loop is unmeasured, naming the bucket.
+func TestBackgroundCountsTheMergeStateRecordsWhoseReadIsDue(t *testing.T) {
+	const loop = "merge-state reader"
+	c := openBackgroundCopy(t)
+	c.exec(t, `update suggestion_outcome_cursor set event_id = 0`)
+	ctx := context.Background()
+	kv, err := c.js.KeyValue(bus.MergeStateBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(key string, value []byte) {
+		t.Helper()
+		if _, err := kv.Put(key, value); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+	record := func(r mergestate.Record) []byte {
+		t.Helper()
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	pull := func(n string) mergestate.PullRequest {
+		return mergestate.PullRequest{Owner: "acme", Repo: "app", Number: n}
+	}
+	topic := func(n string) mergestate.PullRequest {
+		p := pull(n)
+		p.TopicOnly = true
+		return p
+	}
+	now := time.Now()
+	live, lapsed := now.Add(time.Hour).UnixMilli(), now.Add(-time.Minute).UnixMilli()
+	due := []mergestate.Record{
+		{PullRequest: pull("1"), Owed: true, OwedSeq: 1, InterestUntil: live},
+		{PullRequest: pull("2"), Owed: true, OwedSeq: 2},
+		{PullRequest: pull("3"), OwedSeq: 1, InterestUntil: live,
+			First: &mergestate.FirstRead{Head: "head-3", Base: "main", At: now.Add(-2 * mergestate.ConfirmWait).UnixMilli()}},
+		{PullRequest: topic("4"), Owed: true, OwedSeq: 1, InterestUntil: live, Observed: []string{"ses-1"}},
+	}
+	notDue := []mergestate.Record{
+		{PullRequest: pull("5"), Owed: true, OwedSeq: 1, InterestUntil: live, Claim: &mergestate.Claim{Until: live, Seq: 1}},
+		{PullRequest: pull("6"), Owed: true, OwedSeq: 1, InterestUntil: live, NextReadAt: live, Unknown: 1},
+		{PullRequest: pull("7"), OwedSeq: 1, InterestUntil: live, First: &mergestate.FirstRead{Head: "head-7", Base: "main", At: now.UnixMilli()}},
+		{PullRequest: pull("8"), OwedSeq: 1, InterestUntil: live},
+		{PullRequest: pull("9"), Owed: true, OwedSeq: 1, InterestUntil: lapsed},
+		{PullRequest: pull("10"), Owed: true, OwedSeq: 1, InterestUntil: live, Closed: true},
+		{PullRequest: topic("11"), Owed: true, OwedSeq: 1, InterestUntil: live, Resolved: true},
+		{PullRequest: pull("012"), Owed: true, OwedSeq: 1, InterestUntil: live},
+	}
+	for _, r := range slices.Concat(due, notDue) {
+		put(mergestate.Key(r.PullRequest), record(r))
+	}
+	put(mergestate.Key(pull("13")), record(mergestate.Record{PullRequest: pull("14"), Owed: true, OwedSeq: 1}))
+	put(mergestate.Key(pull("15")), []byte("{"))
+	put(mergestate.Key(pull("16")), record(mergestate.Record{PullRequest: pull("16"), Owed: true, OwedSeq: 1}))
+	if err := kv.Delete(mergestate.Key(pull("16"))); err != nil {
+		t.Fatal(err)
+	}
+	put("note.acme.app.pr17", record(mergestate.Record{PullRequest: pull("17"), Owed: true, OwedSeq: 1}))
+
+	if _, loops := c.run(t, backgroundPhaseEnd, "1"); loops[loop].Owed != int64(len(due)) || loops[loop].Unmeasured != "" {
+		t.Errorf("%s owes %d, unmeasured %q; want the %d records whose read is due (%s)", loop, loops[loop].Owed, loops[loop].Unmeasured, len(due), loops[loop].How)
+	}
+
+	github := &mergeStateGitHub{}
+	reader := &mergestate.Reader{
+		Bucket: func() (mergestate.Bucket, error) { return &mergestate.Bound{Client: c}, nil },
+		GitHub: github, Now: func() time.Time { return now },
+		NewResolver: func() mergestate.RepositoryResolver {
+			return func(_ context.Context, p mergestate.PullRequest) ([]mergestate.PullRequest, error) {
+				return []mergestate.PullRequest{pull(p.Number)}, nil
+			}
+		},
+	}
+	reader.Pass(ctx)
+	if slices.Sort(github.asked); !slices.Equal(github.asked, []string{"1", "2", "3"}) {
+		t.Errorf("Dispatch's reader read %v in its pass, want the due pull requests 1, 2 and 3", github.asked)
+	}
+	if _, loops := c.run(t, backgroundPhaseEnd, "1"); loops[loop].Owed != 1 {
+		t.Errorf("after the reader's pass %s owes %d, want the one read the due topic's discovery owes (%s)", loop, loops[loop].Owed, loops[loop].How)
+	}
+	reader.Pass(ctx)
+	if _, loops := c.run(t, backgroundPhaseEnd, "1"); loops[loop].Owed != 0 || !slices.Contains(github.asked, "4") {
+		t.Errorf("after the reader's second pass, which read %v, %s owes %d, want 0", github.asked, loop, loops[loop].Owed)
+	}
+
+	if err := c.js.DeleteKeyValue(bus.MergeStateBucket); err != nil {
+		t.Fatal(err)
+	}
+	if _, loops := c.run(t, backgroundPhaseEnd, "1"); !strings.Contains(loops[loop].Unmeasured, bus.MergeStateBucket) {
+		t.Errorf("with no merge-state bucket %s is unmeasured %q, owing %d; want it unmeasured, naming %s", loop, loops[loop].Unmeasured, loops[loop].Owed, bus.MergeStateBucket)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -24,9 +25,13 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/mergestate"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -185,12 +190,12 @@ func (s *routeSpy) take() (published []string, recorded int, lane []string) {
 }
 
 // listenerRoute serves the listener's own GitHub route under secret, as cmd/listener mounts it
-// with the CI lane on, its effects recorded by the spy.
-func listenerRoute(t *testing.T, secret string) (*httptest.Server, *routeSpy) {
+// with the CI lane on and opts, its effects recorded by the spy.
+func listenerRoute(t *testing.T, secret string, opts ...webhook.GitHubOption) (*httptest.Server, *routeSpy) {
 	t.Helper()
 	spy := &routeSpy{}
 	bodies := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
-	srv := httptest.NewServer(webhook.GitHubHandler(secret, "@legion", "999999", spy, spy, bodies, webhook.WithCILane(spy, nil)))
+	srv := httptest.NewServer(webhook.GitHubHandler(secret, "@legion", "999999", spy, spy, bodies, append([]webhook.GitHubOption{webhook.WithCILane(spy, nil)}, opts...)...))
 	t.Cleanup(srv.Close)
 	return srv, spy
 }
@@ -387,6 +392,141 @@ func TestTheSenderPlacesEachHeadOnItsReplica(t *testing.T) {
 	}
 	if _, err := webhookReplicas(heads, map[string]int{}, 2); err == nil {
 		t.Error("heads the copy's spans place on no replica were taken")
+	}
+}
+
+// mergeStateNATS is a test's NATS as mergestate.Connection.
+type mergeStateNATS struct {
+	conn *natsgo.Conn
+	js   natsgo.JetStreamContext
+}
+
+func (n mergeStateNATS) Connection() *natsgo.Conn    { return n.conn }
+func (n mergeStateNATS) JS() natsgo.JetStreamContext { return n.js }
+
+// subscribedPulls answers mergestate's question from the pull requests a record of loadgen
+// pr-subscribers subscribes, each by one session.
+type subscribedPulls map[string]bool
+
+func (s subscribedPulls) Sessions(p mergestate.PullRequest) []string {
+	if n, err := strconv.Atoi(p.Number); err == nil && s[prSubscribed{Repo: p.Owner + "/" + p.Repo, Number: n}.key()] {
+		return []string{"ses-prsub-00000"}
+	}
+	return nil
+}
+
+func (s subscribedPulls) Subscriptions() ([]mergestate.Subscription, error) { return nil, nil }
+
+// TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple: given the pull requests
+// loadgen pr-subscribers subscribes (-subscribed), the sender's pull_request deliveries of an
+// action that owes a merge-state read name a subscribed pull request at the record's share, and its
+// pushes name the base at its share; through the listener's own GitHub route and its merge-state
+// half (mergestate.Listener.Observe) each subscribed pull request they reach owes a read on every
+// replica the phase sends to, so 3 copies owe 3 times the reads 1 copy owes. Once Dispatch's reader
+// has read them, the pushes to the base owe every one again. The controls are the same schedules
+// at shares 0: the pull_request deliveries name no subscribed pull request and the pushes no base,
+// and no read is owed.
+func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *testing.T) {
+	const secret = "the copy's webhook secret"
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc := mergeStateNATS{conn: conn, js: js}
+	if err := mergestate.Open(context.Background(), nc, 1); err != nil {
+		t.Fatal(err)
+	}
+	const copies, slots = 3, 6
+	replicas := make([][]prHead, copies)
+	rec := prSubscribersRecord{PullRequests: 2 * copies}
+	held := subscribedPulls{}
+	for k := range copies {
+		session := prSubscriberRecord{Session: prSubscriberID(k), Replica: k}
+		for j := range slots {
+			h := testHead("acme/widgets", 10*k+j+1)
+			replicas[k] = append(replicas[k], h)
+			if j == 1 || j == 4 {
+				session.PullRequests = append(session.PullRequests, prSubscribed{Repo: h.Repo, Number: h.Number})
+				held[prSubscribed{Repo: h.Repo, Number: h.Number}.key()] = true
+			}
+		}
+		rec.Sessions = append(rec.Sessions, session)
+	}
+	srv, _ := listenerRoute(t, secret, webhook.WithMergeState(&mergestate.Listener{Bucket: &mergestate.Bound{Client: nc}, Subscribers: held}))
+	bucket, err := js.KeyValue(bus.MergeStateBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	due := func() int {
+		t.Helper()
+		keys, err := bucket.Keys()
+		if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, key := range keys {
+			entry, err := bucket.Get(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mergeStateReadDue(key, entry.Value(), time.Now()) {
+				n++
+			}
+		}
+		return n
+	}
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	// Each arrival 20 ms after the one before, as the day's are spread: one pull request's
+	// deliveries all at once would be more writers of its record than the listener's
+	// compare-and-swap takes, which no day's deliveries are.
+	spaced := func(context.Context, time.Time) bool { time.Sleep(20 * time.Millisecond); return true }
+	send := func(event, action string, copies int, trigger, base float64) {
+		t.Helper()
+		rec.TriggerShare, rec.BasePushShare = trigger, base
+		subscriptions, err := newWebhookSubscriptions(rec, replicas[:copies])
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := webhookRun{plan: webhookPlan{sent: []webhookPlanned{{event, action, 1}}, total: 1}, replicas: replicas[:copies], copies: copies,
+			run: 1_700_000_000, seed: 7, inflight: 1 << 20, subscriptions: subscriptions,
+			poster: webhookPoster{client: srv.Client(), listener: srv.URL, secret: secret}, sleep: spaced}
+		sent := &webhooksRecord{Answered: map[string]int{}, MergeState: &webhooksMergeState{}, statuses: map[string]*webhooksSent{}}
+		run.send(context.Background(), start, start.Add(30*time.Second), sent)
+		if sent.Deliveries == 0 || sent.Answered["200"] != sent.Deliveries {
+			t.Fatalf("the route answered the %s deliveries %v", event, sent.Answered)
+		}
+		if owing := sent.MergeState.SubscribedTriggers + sent.MergeState.BasePushes; (trigger+base == 0) != (owing == 0) {
+			t.Fatalf("the record counts %+v of %d %s deliveries at shares %g and %g", *sent.MergeState, sent.Deliveries, event, trigger, base)
+		}
+	}
+
+	send("pull_request", "synchronize", 1, 0, 0)
+	if n := due(); n != 0 {
+		t.Fatalf("pull_request deliveries that name no subscribed pull request owe %d reads, want 0", n)
+	}
+	send("pull_request", "synchronize", 1, 1, 0)
+	if n := due(); n != 2 {
+		t.Fatalf("one copy of pull_request deliveries naming the subscribed pull requests owes %d reads, want the 2 subscribed on replica 0", n)
+	}
+	send("pull_request", "synchronize", copies, 1, 0)
+	if n := due(); n != 2*copies {
+		t.Fatalf("%d copies of pull_request deliveries naming the subscribed pull requests owe %d reads, want the 2 subscribed on each of the %d replicas", copies, n, copies)
+	}
+
+	reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return &mergestate.Bound{Client: nc}, nil }, GitHub: &mergeStateGitHub{}}
+	reader.Pass(context.Background())
+	if n := due(); n != 0 {
+		t.Fatalf("after Dispatch's reader read them, %d reads are owed, want 0", n)
+	}
+	send("push", "", copies, 0, 0)
+	if n := due(); n != 0 {
+		t.Fatalf("pushes to the heads' branches owe %d reads, want 0: no pull request's base is a head's branch", n)
+	}
+	send("push", "", copies, 0, 1)
+	if n := due(); n != 2*copies {
+		t.Fatalf("pushes to the base owe %d reads, want every one of the %d subscribed pull requests on it", n, 2*copies)
 	}
 }
 

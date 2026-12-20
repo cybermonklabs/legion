@@ -29,9 +29,11 @@ import (
 // requests a day its p95, p99 and 5xx share, the global 5xx share, live delivery on each path the
 // server times, the results family, the GitHub budgets, the deploy write, the live hub, the load
 // lines, the database's CPU, the pod restarts, Part D's effects and Part E's probe lines, and the
-// ungated diagnostics beside them. It exits 0 when every gated measure passes, 1 naming each that
-// fails, 2 naming each that is unmeasured and none fails (reportExit), 3 for an input it could not
-// read or write and 4 for a flag it refused (judgeStatus).
+// ungated diagnostics beside them; with -named-changes, each route and family line of a named
+// change the run's Dispatch build lacks says so (judge_changes.go). It exits 0 when every gated
+// measure passes, 1 naming each that fails, 2 naming each that is unmeasured and none fails
+// (reportExit), 3 for an input it could not read or write and 4 for a flag it refused
+// (judgeStatus).
 
 // httpDurationMetric, poolAcquireMetric and liveDeliveryMetric are the three histograms the judge
 // reads, liveDeliveryBeforeStartMetric the count of live deliveries timed from their event's
@@ -149,6 +151,12 @@ type judgeInput struct {
 	Minutes    []minuteFailures
 	StandIns   *stepStandIns
 	Sizing     *sizingReadings
+	// HubStore is the hub_store part's file, each hub pod's claim and peak use, nil where the step
+	// holds none: its lines are then Unwritten's, for a run that ran the part.
+	HubStore *hubStoreRecord
+	// NamedChanges are the -named-changes the run is judged against, each with whether its
+	// Dispatch build holds it (namedChangesHeld); nil for a judge given none.
+	NamedChanges []heldChange
 }
 
 // replayEntryCounts is one mix entry's offered, sent, answered and dropped request counts, as the
@@ -264,6 +272,10 @@ func runJudgeMeasures(in judgeInput) []measure {
 	if in.Restarts != nil {
 		measures = append(measures, in.Restarts.measure())
 	}
+	// Each hub pod's peak use of its claim, reported.
+	if in.HubStore != nil {
+		measures = append(measures, hubStoreMeasures(*in.HubStore)...)
+	}
 
 	// Part D's six effects measures (effects.json, via judge-input); a run that drove no mix
 	// carries none.
@@ -275,7 +287,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	// Part E's probe lines, and the lines of each part the run ran whose file the step lacks.
 	measures = append(measures, in.Probe...)
 	measures = append(measures, in.Unwritten...)
-	return measures
+	return withLackedChanges(measures, in.NamedChanges)
 }
 
 // keepDeliveryPath accepts the live delivery histogram's series of path.
@@ -607,13 +619,14 @@ func atMostMeasure(id string, value, limit float64, unit string) measure {
 	return measure{ID: id, Value: &v, Unit: unit, Limit: &l, Comparison: compareAtMost, Gated: true, State: state}
 }
 
-// renderReportMarkdown writes REPORT.md: the run's identity and a table of its measures, each with
-// its state, value, limit and basis.
+// renderReportMarkdown writes REPORT.md: the run's identity, the named changes it was judged
+// against, and a table of its measures, each with its state, value, limit, basis and reason.
 func renderReportMarkdown(r report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Load test report\n\nRun %s, image %s, commit %s.\n\n", r.Run.RunID, r.Run.ServerImageDigest, r.Run.ServerCommit)
-	fmt.Fprintln(&b, "| measure | state | value | limit | basis |")
-	fmt.Fprintln(&b, "| --- | --- | --- | --- | --- |")
+	renderNamedChangesMarkdown(&b, r.Run.NamedChanges)
+	fmt.Fprintln(&b, "| measure | state | value | limit | basis | reason |")
+	fmt.Fprintln(&b, "| --- | --- | --- | --- | --- | --- |")
 	for _, m := range r.Measures {
 		value := "—"
 		if m.Value != nil {
@@ -630,7 +643,7 @@ func renderReportMarkdown(r report) string {
 		if m.Basis != nil {
 			basis = fmt.Sprintf("%d / %d", m.Basis.AtOrBelow, m.Basis.Total)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", m.ID, m.State, value, limit, basis)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", m.ID, m.State, value, limit, basis, strings.ReplaceAll(m.Reason, "|", "\\|"))
 	}
 	renderFleetMarkdown(&b, r.Fleet)
 	renderCPUMarkdown(&b, r.CPU)
@@ -696,14 +709,24 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	toFlag := fs.String("to", "", "the end of the Job log's time range, RFC3339 (with -job)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server (with -job)")
 	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server (with -job)")
+	namedChanges := fs.String("named-changes", "", "a JSON list of named changes the run's Dispatch build may lack, each "+
+		`{"name": "cybermonklabs/legion#7011", "link": "<its pull request>", "commit": "<its merge commit, or its branch head before it merges>", `+
+		`"summary": "<what it changes, one sentence>", "routes": ["POST /api/v1/issues", "<method and pattern, as the report names a route>"]}: `+
+		"git merge-base --is-ancestor <commit> <judge-input.json's run.server_commit>, run in -repo, decides whether the build holds each; "+
+		"the report's header and its sizing name each change, both commits and that answer, and each line of a lacked change's routes and of "+
+		"their families says in its reason: the build's commit lacks <name> (<link>): <summary>. Any other answer of git, or a run with no "+
+		"server commit, refuses the run, naming the change and git's words (default: none)")
+	repo := fs.String("repo", "", "the git repository holding the -named-changes commits and the run's Dispatch commit (with -named-changes; default: the one the current directory is in)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-floors tenfold]")
-		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-floors tenfold]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-floors tenfold] [-named-changes <file> [-repo <dir>]]")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-floors tenfold] [-named-changes <file> [-repo <dir>]]")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads the run's series, the database's CPU (the pod's "+podCPUFileName+", else "+cloudsqlCPUFileName+") and the probe report")
 		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each")
 		_, _ = fmt.Fprintln(fs.Output(), "unmeasured, 3 for an input it could not read or write and 4 for a flag it refused, having judged nothing.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -job it first reads the Job's files from its log (Cloud Logging), and for a step with no")
 		_, _ = fmt.Fprintln(fs.Output(), podCPUFileName+" the Cloud SQL instance's CPU (Cloud Monitoring).")
+		_, _ = fmt.Fprintln(fs.Output(), "With -named-changes it asks git whether the run's Dispatch build holds each named change, names each in the")
+		_, _ = fmt.Fprintln(fs.Output(), "report's header and says on each line of a lacked change's routes and families that the build lacks it.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -719,6 +742,13 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	}
 	if *out == "" {
 		*out = *step
+	}
+	var changes []namedChange
+	if *namedChanges != "" {
+		var err error
+		if changes, err = readNamedChanges(*namedChanges); err != nil {
+			return err
+		}
 	}
 	var tokens oauth2.TokenSource
 	if *job != "" {
@@ -755,6 +785,9 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		return err
 	}
 	in.Floors = *floors
+	if in.NamedChanges, err = namedChangesHeld(ctx, *repo, run2.ServerCommit, changes); err != nil {
+		return err
+	}
 	if *job != "" && in.CPUFile != podCPUFileName {
 		if *instance == "" {
 			return usage(errors.New("-instance is required with -job for a step whose files hold no " + podCPUFileName + ": the Cloud SQL instance whose CPU is read"))
@@ -807,7 +840,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 // reportOf is report.json of a run judged from in: its identity, its measures, and the sections
 // in carries beside them, the sizing made from its readings and measures.
 func reportOf(in judgeInput, run reportRun, measures []measure) report {
-	run.FamiliesVersion = familiesVersion
+	run.FamiliesVersion, run.NamedChanges = familiesVersion, in.NamedChanges
 	return report{Schema: reportSchema, Run: run, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
 		Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes, StandIns: in.StandIns,
 		Sizing: sizingOf(in, measures)}
@@ -928,6 +961,8 @@ type judgeInputJSON struct {
 	Minutes    []minuteFailures `json:"minutes,omitempty"`
 	StandIns   *stepStandIns    `json:"stand_ins,omitempty"`
 	Sizing     *sizingReadings  `json:"sizing,omitempty"`
+	// HubStore is the step's hub-store.json, absent where the step holds none.
+	HubStore *hubStoreRecord `json:"hub_store,omitempty"`
 }
 
 // readJudgeInput reads judge-input.json and the database's CPU from step into a judgeInput: the
@@ -977,6 +1012,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Minutes:               j.Minutes,
 		StandIns:              j.StandIns,
 		Sizing:                j.Sizing,
+		HubStore:              j.HubStore,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
 		cpu, found, err := readStepFile[cloudsqlCPUFile](filepath.Join(step, c.file), "database CPU", "a CPU file", true)

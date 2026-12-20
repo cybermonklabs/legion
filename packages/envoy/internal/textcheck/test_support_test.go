@@ -195,6 +195,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryNamedMain,
+		entry:  "loadtest/browsertype",
+		reason: "Types into the load test's documents; it signs its people in through loadtest/signin, which sits under loadtest's directory.",
+	},
+	{
+		kind:   entryNamedMain,
 		entry:  "internal/dispatch/legionfacts/independent/cmd",
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
 	},

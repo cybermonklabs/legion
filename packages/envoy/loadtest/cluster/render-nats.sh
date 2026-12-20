@@ -12,7 +12,7 @@
 # the helm version HELM names below and nats-values.yaml, with each image pinned to the digest a
 # registry manifest read gives its tag, and refuses a render that holds a kind the load-test Role
 # cannot write or an image not pinned by digest. The output keeps the placeholders __NAMESPACE__,
-# __STORAGE_CLASS__, __RUN_ID__ and __OMP_SESSION__, which cluster.sh fills.
+# __STORAGE_CLASS__, __RUN_ID__, __NATS_CLAIM__ and __OMP_SESSION__, which cluster.sh fills.
 #
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
 # `helm version --template '{{.Version}}'`, it runs that helm: CI's .github/actions/install-helm
@@ -147,7 +147,7 @@ fi
   printf '# helm template --skip-tests at helm %s with nats-values.yaml, each image pinned to\n' "$helm_version"
   printf '# its digest:\n'
   printf '#   %s\n' "${pins[@]}"
-  printf '# cluster.sh fills the namespace, storage class and run id placeholders.\n'
+  printf '# cluster.sh fills the namespace, storage class, run id and claim placeholders.\n'
   cat -- "$tmp/rendered.yaml"
 } >"$out.tmp"
 mv -- "$out.tmp" "$out"

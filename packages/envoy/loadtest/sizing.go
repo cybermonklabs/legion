@@ -480,13 +480,14 @@ func readRolesBootLine(path string) (connections int, sizes map[string]int, foun
 }
 
 // reportSizing is the report's sizing section: the rule, the run's multiples and whether its
-// counts are for production, each role's readings and the counts the rule gives, the database's
-// connections at their highest, each API family's result, and the worst roll at the counts and
-// sizes given; or the reason there is none.
+// counts are for production, the named changes the run was judged against, each role's readings
+// and the counts the rule gives, the database's connections at their highest, each API family's
+// result, and the worst roll at the counts and sizes given; or the reason there is none.
 type reportSizing struct {
 	Reason                 string             `json:"reason,omitempty"`
 	Rule                   string             `json:"rule,omitempty"`
 	Run                    *sizingRun         `json:"run,omitempty"`
+	NamedChanges           []heldChange       `json:"named_changes,omitempty"`
 	Roles                  []reportSizingRole `json:"roles,omitempty"`
 	DatabaseConnectionsMax *float64           `json:"database_connections_max,omitempty"`
 	Families               []sizingFamily     `json:"families,omitempty"`
@@ -536,10 +537,11 @@ type reportSizingRole struct {
 	RollConnections  *int     `json:"roll_connections"`
 }
 
-// sizingFamily is one of the judge's family measures and its state.
+// sizingFamily is one of the judge's family measures, its state and its reason.
 type sizingFamily struct {
-	ID    string       `json:"id"`
-	State measureState `json:"state"`
+	ID     string       `json:"id"`
+	State  measureState `json:"state"`
+	Reason string       `json:"reason,omitempty"`
 }
 
 // sizingWorstRoll is the connections of the worst roll at the report's counts: each role's term
@@ -573,10 +575,10 @@ func sizingOf(in judgeInput, measures []measure) *reportSizing {
 	case in.Sizing == nil:
 		return &reportSizing{Reason: "judge-input read no sizing readings for the run"}
 	}
-	s := &reportSizing{Rule: sizingRule, Run: sizingRunOf(in), DatabaseConnectionsMax: in.Sizing.DatabaseConnectionsMax, FamiliesPass: true}
+	s := &reportSizing{Rule: sizingRule, Run: sizingRunOf(in), NamedChanges: in.NamedChanges, DatabaseConnectionsMax: in.Sizing.DatabaseConnectionsMax, FamiliesPass: true}
 	for _, m := range measures {
 		if m.Gated && strings.HasPrefix(m.ID, "family.") {
-			s.Families = append(s.Families, sizingFamily{ID: m.ID, State: m.State})
+			s.Families = append(s.Families, sizingFamily{ID: m.ID, State: m.State, Reason: m.Reason})
 			s.FamiliesPass = s.FamiliesPass && m.State == measurePass
 		}
 	}
@@ -758,9 +760,10 @@ func parseMemoryQuantity(q string) (float64, error) {
 }
 
 // renderSizingMarkdown appends the Sizing section: the rule, the run's multiples and each condition
-// of R21's run with whether the counts are for production, each role's readings and counts with
-// its memory share and connections at the roll, its pool sizes and pools, the database's
-// connections, the families and the worst roll; or the reason there is none.
+// of R21's run with whether the counts are for production, the named changes the run was judged
+// against, each role's readings and counts with its memory share and connections at the roll, its
+// pool sizes and pools, the database's connections, the families with their reasons and the worst
+// roll; or the reason there is none.
 func renderSizingMarkdown(b *strings.Builder, s *reportSizing) {
 	fmt.Fprint(b, "\n## Sizing\n\n")
 	if s == nil {
@@ -783,6 +786,7 @@ func renderSizingMarkdown(b *strings.Builder, s *reportSizing) {
 		}
 		fmt.Fprintln(b)
 	}
+	renderNamedChangesMarkdown(b, s.NamedChanges)
 	num := func(p *float64, format string) string {
 		if p == nil {
 			return "—"
@@ -869,6 +873,9 @@ func renderSizingMarkdown(b *strings.Builder, s *reportSizing) {
 		parts := make([]string, len(s.Families))
 		for i, f := range s.Families {
 			parts[i] = fmt.Sprintf("%s %s", f.ID, f.State)
+			if f.Reason != "" {
+				parts[i] += " (" + f.Reason + ")"
+			}
 		}
 		verdict := "every one passed"
 		if !s.FamiliesPass {

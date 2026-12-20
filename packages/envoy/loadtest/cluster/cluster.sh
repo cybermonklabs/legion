@@ -31,8 +31,10 @@
 #       -sub <subject>=<file>, a prebuilt one's too (Dispatch's identity at the copy's listener,
 #       and Prebuilt binaries, below), a
 #       --pg-volume that is not a whole number of Gi
-#       or is above the 6740Gi the namespace's quota (requests.storage 6800Gi) leaves beside
-#       NATS's three 20Gi claims, a claim of --source-size-gib and --claim-multiple above it too,
+#       or is above the 6458Gi the namespace's quota (requests.storage 6800Gi) leaves beside
+#       the hub's three claims (114Gi each, or tenfold's sized from its run), a claim of
+#       --source-size-gib and --claim-multiple above it too (tenfold's default, 6426Gi, fits
+#       beside the default hub claims),
 #       a --pg-cpu, --pg-memory or --pg-compute-class that is no CPU count, Gi or ComputeClass
 #       name, a --dispatch-memory that is not a whole number of Gi from 1 to 96, and a session id
 #       that is no Kubernetes label value (The session label, below).
@@ -48,8 +50,9 @@
 #       listener admits Dispatch's token and takes a send's role mark from it, copies the
 #       loadgen and (with --browsertype-commit) the static browsertype of that commit for browser
 #       typing (below) that it built before the lock into the runner, starts the heartbeat and
-#       the sampler, and prints each copy container's requests and limits and the size of the
-#       Postgres data volume.
+#       the sampler, whose store watch reads each hub pod's data volume from then on (The hub's
+#       data volumes, below), and prints each copy container's requests and limits and the size
+#       of the Postgres data volume.
 #       The Postgres claim is --pg-volume (default 100Gi), or, for a run at a multiple, the copy
 #       at multiple M with 30% free: ceil(G × M / 0.7) Gi, G the source's size on disk in GiB
 #       (production's dispatch database, 642.6 GiB on 2026-12-18, until a restored dump's size is
@@ -60,7 +63,8 @@
 #       Postgres, Dispatch, the listener, the issuer, three NATS pods, nats-box and the runner.
 #       up creates 12 Services, stub-chat, stub-broker, stub-identity and storage among them.
 #       replay-mix adds dispatch-pods, stub-legion and stub-embed. The 4 claims request
-#       160Gi on --storage-class by default: three NATS claims at 20Gi each and Postgres at 100Gi.
+#       442Gi on --storage-class by default: three NATS claims at 114Gi each, one run's writes
+#       (nats-values.yaml), and Postgres at 100Gi.
 #       Changing the Postgres claim changes only the Postgres claim. db-size 4 15Gi resizes the
 #       Postgres requests to 4 CPUs and 15Gi without changing its claim or its ComputeClass.
 #       The layout: --layout all (the default) is the one Deployment dispatch of every role, as
@@ -318,11 +322,11 @@
 #       db-cpu.json, from the Postgres container's cgroup samples (loadgen pod-cpu; a database
 #       outside the pod has its CPU read from Cloud Monitoring by the judge), then runs loadgen
 #       judge-input and loadgen job-files in the runner so the judge's input, fleet.json, copy.json,
-#       db-cpu.json, layout.json, rollout.json, the background counts and the final metrics lines
-#       reach the Job's log; layout.json, rollout.json and the run's cgroup.jsonl go into the
-#       runner's step directory first, where judge-input reads them. The judge is no cluster.sh
-#       command: loadgen judge, in the issue pod, reads that log and gives the verdict (-floors
-#       tenfold for the ten-times run). With --probe both|one it
+#       db-cpu.json, layout.json, rollout.json, hub-store.json, the background counts and the final
+#       metrics lines reach the Job's log; layout.json, rollout.json, hub-store.json and the run's
+#       cgroup.jsonl go into the runner's step directory first, where judge-input reads them. The
+#       judge is no cluster.sh command: loadgen judge, in the issue pod, reads that log and gives
+#       the verdict (-floors tenfold for the ten-times run). With --probe both|one it
 #       passes -probe to loadgen run (the access probe). --merges-per-day N runs loadgen run's
 #       merges driver, merging the copy's open heads that the GitHub fake's run seeded
 #       (/work/copy/seeded-heads.json) at N a day, with --merge-views N delivery views open while
@@ -361,12 +365,21 @@
 #       in ConfigMap stub-embed-cert; and rolls each Dispatch Deployment to the embedder
 #       (DISPATCH_EMBEDDER=azure at https://stub-embed.<namespace>.svc:8443, SSL_CERT_FILE its
 #       certificate), so the window embeds in production's form. The stub embedder stops at the
-#       run's end. --webhook-rates FILE (loadgen webhook-rates' file, the named day's deliveries to
+#       run's end. A run of a copy with --github-fake holds, from before the pre-window phase to the
+#       run's end, the copy's sessions subscribed to pull request topics, whose pull requests the
+#       listener owes merge-state reads of: loadgen pr-subscribers in the runner pod, on the
+#       listener's token by file, holding production's peak of subscribed pull requests and their
+#       sessions on the named day (the binary's pr-subscriptions-2026-11-30.json) times M (the
+#       run's --background-multiple, else the copy's multiple) on the seeded heads, its record
+#       <step>/pr-subscribers.json; a job that registers none stops the run, naming its log.
+#       --webhook-rates FILE (loadgen webhook-rates' file, the named day's deliveries to
 #       production's listener; it needs --github-fake) runs loadgen webhooks through the warm-up and
 #       the window at --rate-multiple times the day's rate of each event, signed with the listener's
 #       secret (state.json secrets.github_webhook_secret, on the job's standard input), each delivery
-#       naming a seeded head, into <step>/webhooks.json. --background-multiple M (1 to 100; it needs
-#       --phase-duration T, --embed-pending N and a copy of --layout split)
+#       naming a seeded head, those that owe a merge-state read at the day's shares of the subscribed
+#       pull requests (-subscribed <step>/pr-subscribers.json), into <step>/webhooks.json.
+#       --background-multiple M (1 to 100; it needs --phase-duration T, --embed-pending N and a copy
+#       of --layout split)
 #       runs the pre-window phase before the window, each step stopping the run on a failure, naming
 #       it: step 0 waits for the embedding queue to come down to N pending rows (at least 1000) and
 #       reads each loop's count B (loadgen background -phase before); step 1 drains each loop the
@@ -452,7 +465,8 @@
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
 #       calls it stale. Refused when no run is up.
 #   cluster.sh all --namespace NS <up's flags except --dispatch-image, the layout flags, --github-fake,
-#                  --github-fake-image, --ci-revisions-seed and --merge-window-*> --profile quick|full [--manifest FILE]
+#                  --github-fake-image, --ci-revisions-seed, --merge-window-sample and
+#                  --merge-window-no-record> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
 #       db-size 4 15Gi, step 1x-db4, replay r4, collect, down; any exit runs down unless --keep.
@@ -492,7 +506,9 @@
 #                  [replay-mix fault, rollout, fleet or rollback flags]
 #       The ten-times run as one Job: up, restore (on the copy's
 #       Postgres pod, the default), copy (or start --reuse-copy, on a database outside the pod),
-#       replay-mix and down, in one process. On the pod, the claim defaults to the copy of
+#       replay-mix and down, in one process. Each hub claim holds this run's writes, sized from
+#       --phase-duration, --duration and the two multiples before up makes it (The hub's data
+#       volumes, below). On the pod, the claim defaults to the copy of
 #       production's 642.6 GiB at multiple 7 with 30% free (--source-size-gib 642.6
 #       --claim-multiple 7, about 6426Gi; --pg-volume or either flag overrides it), and the
 #       --baseline-* counts default to the read of production's (documents 130089, comments
@@ -520,9 +536,10 @@
 #       Prints (never applies) the run's manifest for INFRA's controller to submit from a comment
 #       (dispatch://INFRA-7159): a v1 List of one batch/v1 Job and, when the args name a local
 #       --mix or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
-#       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample), --webhook-rates
-#       or --background-base, one ConfigMap holding them, mounted read-only; files over 1 MiB, alone
-#       or together, are refused, since Kubernetes holds one ConfigMap's data to 1 MiB. The Job:
+#       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample),
+#       --webhook-rates or --background-base, one ConfigMap holding them, mounted read-only; files
+#       over 1 MiB, alone or together, are refused, since Kubernetes holds one ConfigMap's data to
+#       1 MiB. The Job:
 #       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
 #       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
 #       the cluster autoscaler may not evict (safe-to-evict false), the --image (the loadtest image,
@@ -718,6 +735,30 @@
 # size_bytes, used_before, used_after, used_peak, free_min, samples (each reading with its time)
 # and threshold_pct; a read that failed is a sample with error and no number.
 #
+# The hub's data volumes: each hub pod's claim holds the run's own writes into its replica, the
+# topology's measured loads at multiple 1 (HUB_WRITE_BYTES_PER_SECOND, 1,351,454 B/s) at
+# --background-multiple M over the pre-window phase T and at --rate-multiple R over the window's
+# 30 s warm-up and its --duration W, under the store watch's 80% stop line:
+# ⌈1,351,454 × (R × (30 + W) + M × T) / 0.8⌉ bytes in whole GiB, never below the 114Gi default
+# (R = M = 10, T = W = 1 h). up alone makes the default; tenfold sizes the claims from its own
+# inputs before up, which refuses claims the namespace's quota cannot hold beside the Postgres
+# claim, naming the inputs; replay-mix refuses, before anything starts, a run whose inputs need more
+# than the copy's claims, naming T, the window, the claim and the bytes. state.json keeps the claim
+# (hub_claim_gi). JetStream's max_file_store (192Gi, production's rule applied to the topology's
+# streams) is above the claim, so a pod's disk can fill before any stream's limit holds. So the
+# sampler's store watch reads each hub pod's data volume (df -Pk of /data in its nats container,
+# a read) every HUB_STORE_POLL_SECONDS (20 s) from up until the run ends, through the pre-window
+# phase and the window, into hub-store.jsonl. The first reading past HUB_STORE_STOP_PCT (80
+# percent) of a claim stops the run, before its window or in it: hub-store-stop.txt holds the
+# sentence naming the pod, its use and its claim; each live command of the run gets a SIGTERM,
+# and up, all, tenfold and replay-mix say that sentence and exit 143 (tenfold then tears the copy
+# down); and each runner job with no exit status gets a SIGTERM. Each replay-mix step writes
+# <step>/hub-store.json: stop_pct, poll_seconds, sizing {write_bytes_per_second, rate_multiple,
+# background_multiple, phase_seconds, warmup_seconds, window_seconds, need_bytes, claim_bytes} and
+# pods [{pod, size_bytes, peak_used_bytes, peak_at, readings, errors, last_error}], each hub pod's
+# claim and its peak use from up to the window's end, a pod no read reached with a null size and
+# peak, which the judge's report gives (its hub_store part, loadgen run -step-parts).
+#
 # Output files
 # The worker keeps each run under LOADTEST_CLUSTER_ROOT/<run id>/ (root defaults to
 # ${TMPDIR:-/tmp}/dispatch-loadtest-cluster). state.json (mode 600) records the namespace, build,
@@ -749,7 +790,9 @@
 # cgroup.jsonl holds each container's samples every 5 s, every Dispatch pod's of every replica:
 # at, role, deployment (a Dispatch pod's Deployment, "" for any other), pod, container,
 # usage_usec, throttled_usec, cpu_max, memory_current, inactive_file and memory_max, or an error
-# with no numbers.
+# with no numbers. hub-store.jsonl holds each hub pod's data volume every 20 s: at, pod,
+# size_bytes and used_bytes, or an error with no number; hub-store-stop.txt, the store watch's stop
+# of the run, where it stopped it (The hub's data volumes, above).
 # phases/<phase> lists steps in starting order; steps/<name>/ holds each step. replay/ holds the
 # parts and unpacked bundle; replay-prepared.json records the template, input digests, build,
 # migrations, checksum and phase timings. commands/<pid> and hold-until keep the heartbeat
@@ -775,11 +818,14 @@
 # gone_at}]}), background-before.json, background-drain.json and background-held.json, phase/ (step
 # 3's loadgen run directory, with loadgen webhooks' webhooks.json) and, given --background-base,
 # background-base.json; webhooks.json, the window's webhook sender's record (--webhook-rates);
+# pr-subscribers.json, loadgen pr-subscribers' record of the subscribed pull requests and their
+# sessions (see `loadgen pr-subscribers -h`), under --github-fake;
 # stand-ins.json, each stand-in's answer time and what it served in the window (replay_stand_ins:
 # merge_window, chat, model_gateway, identity, secrets_broker, embed, legion and file_store, each
 # {answer_time: "sample", day, source, answers, p50_seconds, p95_seconds} or {answer_time:
 # "fallback", latency, why}, with served: {alive, answered, refused}, a stand-in the run did not
-# start absent); pods-window-start.json and pods-window-end.json, kubectl's -o json List of every pod of
+# start absent); hub-store.json, each hub pod's claim and its peak use (The hub's data volumes,
+# above); pods-window-start.json and pods-window-end.json, kubectl's -o json List of every pod of
 # the run as loadgen run starts and after the drain, before Dispatch is scaled to 0, which
 # judge-input reads each pod's restarts from (a listing kubectl refused is noted and not written);
 # pods.json, [{pod, address, start_time, ended, final_log, unstamped}], each Dispatch pod the step
@@ -801,9 +847,10 @@
 #
 # The run's two daemons, started under setsid: the heartbeat renews the lock every 60 s while a
 # command of the run is alive or a hold holds it, and the sampler reads every copy container's
-# cgroup. The sampler ends with the heartbeat (no live heartbeat of the run for 60 s, or no run
-# directory), so a killed or torn-down run leaves neither kubectl execs nor growing cgroup.jsonl
-# error lines; the run's next command starts both again. up records its PID namespace in
+# cgroup and, by its store watch, each hub pod's data volume. The sampler ends with the heartbeat
+# (no live heartbeat of the run for 60 s, or no run directory), so a killed or torn-down run
+# leaves neither kubectl execs nor growing cgroup.jsonl error lines; the run's next command starts
+# both again. up records its PID namespace in
 # state.json (pid_ns); a command of the run from another PID namespace is refused before it
 # registers anything or starts a daemon, because the pids of one namespace mean nothing in
 # another (a Legion pod gives each role its own over one CLUSTER_ROOT). status and down are not
@@ -1000,15 +1047,37 @@ ACCOUNT_TOKEN_LIFETIME=168h
 MANIFEST_TYPES='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json'
 # The copy containers the sampler reads and the crash check compares, by role (cgroup.go).
 SAMPLE_ROLES=(dispatch pprof postgres nats-0 nats-1 nats-2 listener runner)
+# The hub's store watch (hub_store_watch): the hub's pods, where each mounts its claim, how often
+# the watch reads each, the percent of a claim past which it stops the run, the run's readings and
+# its stop, and each replay-mix step's hub_store file (loadgen's hubStoreFile).
+HUB_PODS=(nats-0 nats-1 nats-2)
+HUB_DATA_MOUNT=/data
+HUB_STORE_POLL_SECONDS=20
+HUB_STORE_STOP_PCT=80
+HUB_STORE_READINGS=hub-store.jsonl
+HUB_STORE_STOP=hub-store-stop.txt
+HUB_STORE_FILE=hub-store.json
+# Each hub pod's claim holds the run's own writes into its replica (nats-values.yaml): the
+# topology's measured loads at multiple 1, in bytes a second rounded up, at --background-multiple
+# over the pre-window phase and at --rate-multiple over the window's warm-up and its --duration,
+# under the store watch's stop line (hub_claim_size). up alone, which knows no run's inputs, makes
+# the default claim, the claim of a run at both multiples 10 with a phase and a window of an hour
+# each; tenfold sets HUB_CLAIM_GI from its own inputs before up, and replay-mix refuses a run its
+# copy's claims (state.json hub_claim_gi) cannot hold.
+HUB_WRITE_BYTES_PER_SECOND=1351454
+HUB_WARMUP_SECONDS=30
+HUB_CLAIM_DEFAULT_GI=114
+HUB_CLAIM_GI=$HUB_CLAIM_DEFAULT_GI HUB_CLAIM_WHY=""
 # The Postgres data volume: where postgres.yaml mounts the claim (PGDATA is under it), the
 # default and the largest --pg-volume, and what the namespace's ResourceQuota leaves for it.
-# The quota allows requests.storage 6800Gi, and NATS takes three claims of 20Gi, so the Postgres
-# claim may ask for at most 6800 - 60 = 6740Gi. db-size keeps the claim it finds.
+# The quota allows requests.storage 6800Gi beside the hub's three claims, so at the default claim
+# the Postgres claim may ask for at most 6800 - 3 × 114 = 6458Gi, which holds tenfold's default
+# claim, 642.6 GiB at multiple 7 with 30% free, 6426Gi; up takes the run's own claims from the
+# quota in their place. db-size keeps the claim it finds.
 PG_DATA_MOUNT=/var/lib/postgresql/copy
 PG_VOLUME_DEFAULT=100Gi
 PG_QUOTA_STORAGE_GI=6800
-NATS_VOLUME_GI=60
-PG_VOLUME_MAX_GI=$((PG_QUOTA_STORAGE_GI - NATS_VOLUME_GI))
+PG_VOLUME_MAX_GI=$((PG_QUOTA_STORAGE_GI - ${#HUB_PODS[@]} * HUB_CLAIM_DEFAULT_GI))
 # The Postgres pod's tier when up is given no --pg-cpu or --pg-memory: production's Cloud SQL
 # tier, db-custom-32-212992 (32 vCPU, 208 GiB, gcloud sql instances describe on 2026-12-18), and
 # the ComputeClass whose nodes hold a pod of it when up is given no --pg-compute-class (none names
@@ -1087,6 +1156,10 @@ BACKGROUND_HELD_FILE=background-held.json
 BACKGROUND_BASE_FILE=background-base.json
 PREWINDOW_FILE=phase.json
 WEBHOOKS_FILE=webhooks.json
+# loadgen pr-subscribers' record in a step (replay_pr_subscribers_start), which each webhook sender
+# reads, and how many 3 s polls the start waits for it: the job registers every session first.
+PR_SUBSCRIBERS_FILE=pr-subscribers.json
+PR_SUBSCRIBERS_TRIES=100
 # The stub embedder's port in the runner pod (manifests/stub-embed.yaml) and the bound on its
 # certificate's appearing there once it starts.
 STUB_EMBED_PORT=8443
@@ -1681,7 +1754,7 @@ production_file() {
 declare -A PLACEHOLDER_KIND=(
   [NAMESPACE]=namespace [RUN_ID]=run [STORAGE_CLASS]=storage_class [OIDC_ISSUER]=issuer
   [ENVOY_IMAGE]=image [LISTENER_IMAGE]=image [PG_IMAGE]=image [SOCAT_IMAGE]=image [RUNNER_IMAGE]=image
-  [PG_TIER]=tier [PG_CPU]=cpu [PG_MEMORY]=memory [PG_VOLUME]=volume
+  [PG_TIER]=tier [PG_CPU]=cpu [PG_MEMORY]=memory [PG_VOLUME]=volume [NATS_CLAIM]=volume
   [PG_MAX_CONNECTIONS]=pg_setting [PG_SHARED_BUFFERS]=pg_setting [PG_EFFECTIVE_CACHE_SIZE]=pg_setting
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [ACCOUNT_JWT]=jwt
@@ -1820,6 +1893,7 @@ manifest_values() {
     "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
     "PG_VOLUME=\(.postgres.volume)", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
+    "NATS_CLAIM=\(.hub_claim_gi // $hub_claim_default)Gi",
     "PG_MAX_CONNECTIONS=\(.postgres.settings.max_connections)",
     "PG_SHARED_BUFFERS=\(.postgres.settings.shared_buffers)",
     "PG_EFFECTIVE_CACHE_SIZE=\(.postgres.settings.effective_cache_size)",
@@ -1859,7 +1933,7 @@ manifest_values() {
     (if .sign_in_issuer_ip != null then "SIGN_IN_ISSUER_IP=\(.sign_in_issuer_ip)" else empty end),
     (if .stub_embed != null then "STUB_EMBED_KEY=\(.secrets.stub_embed_key)" else empty end)' \
     --arg grace "$GRACE_SECONDS_DEFAULT" --arg prestop "$PRESTOP_SECONDS_DEFAULT" --arg stub_port "$STUB_MERGE_WINDOW_PORT" \
-    --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT"
+    --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT" --arg hub_claim_default "$HUB_CLAIM_DEFAULT_GI"
 }
 
 # require_own_issuer: refuse, before anything changes, a run whose state.json a cluster.sh from
@@ -2606,7 +2680,8 @@ sample_pod_loop() {
 }
 
 # The sampler: one role loop per sampled container (one per Dispatch pod for dispatch and pprof),
-# each holding its own kubectl exec, until sampler_wait says the run is over.
+# each holding its own kubectl exec, and the hub's store watch, until sampler_wait says the run is
+# over.
 cmd__sampler() {
   parse "namespace run" "" "$@"
   use_run any-run
@@ -2621,6 +2696,7 @@ cmd__sampler() {
       *) sample_role_loop "$role" "$RUN_DIR/cgroup.jsonl" & ;;
     esac
   done
+  hub_store_watch "$RUN_DIR/$HUB_STORE_READINGS" &
   sampler_wait
 }
 
@@ -2917,6 +2993,144 @@ pg_disk_watch_stop() {
     fi
   done
   wait "$pid" 2>/dev/null || true
+}
+
+# ---- the hub's store watch ------------------------------------------------------------------------
+
+# The hub's max_file_store is above each pod's claim, which holds one run's writes (nats-values.yaml
+# gives both sizes), so a pod's disk can fill before any stream's limit refuses a write, and a
+# JetStream server whose disk is full takes no write on any stream it holds. So the sampler reads
+# each hub pod's data volume every HUB_STORE_POLL_SECONDS from up until the run ends, through the
+# pre-window phase and the window, into the run's HUB_STORE_READINGS, and the first reading past
+# HUB_STORE_STOP_PCT of a volume stops the run, naming the pod, its use and its claim
+# (hub_store_stop). Each replay-mix step's hub-store.json gives each claim's size and peak
+# (hub_store_json), which the judge's report gives.
+
+# hub_store_read POD: POD's data volume as one line "SIZE USED" in bytes, from df -Pk of
+# HUB_DATA_MOUNT in its nats container (a read): the nats image's df is busybox's, which has no
+# --output. When the read or its parse fails it prints why, in one line, and returns 1.
+hub_store_read() {
+  local out rc=0 kib size used
+  out=$(kube_read exec "$1" -c nats -- df -Pk "$HUB_DATA_MOUNT" 2>&1) || rc=$?
+  if ((rc != 0)); then
+    printf 'df of %s in %s failed (exit %s): %s\n' "$HUB_DATA_MOUNT" "$1" "$rc" "$(tr '\n' ' ' <<<"$out")"
+    return 1
+  fi
+  if kib=$(awk 'NR > 1 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { print $2, $3; found = 1; exit } END { exit !found }' <<<"$out"); then
+    read -r size used <<<"$kib"
+    printf '%s %s\n' "$((size * 1024))" "$((used * 1024))"
+    return 0
+  fi
+  printf 'df of %s in %s gave no size and used blocks: %s\n' "$HUB_DATA_MOUNT" "$1" "$(tr '\n' ' ' <<<"$out")"
+  return 1
+}
+
+# hub_store_poll FILE: one reading of each hub pod's data volume into FILE, one JSON object a line,
+# {at, pod, size_bytes, used_bytes}, or {at, pod, error} with no number for a read that failed; a
+# reading past HUB_STORE_STOP_PCT of its volume stops the run (hub_store_stop).
+hub_store_poll() {
+  local file=$1 pod out size used
+  for pod in "${HUB_PODS[@]}"; do
+    if ! out=$(hub_store_read "$pod"); then
+      jq -nc --arg at "$(utc_now)" --arg pod "$pod" --arg why "$out" '{at: $at, pod: $pod, error: $why}' >>"$file"
+      continue
+    fi
+    read -r size used <<<"$out"
+    jq -nc --arg at "$(utc_now)" --arg pod "$pod" --argjson size "$size" --argjson used "$used" \
+      '{at: $at, pod: $pod, size_bytes: $size, used_bytes: $used}' >>"$file"
+    ((size == 0 || used * 100 <= size * HUB_STORE_STOP_PCT)) || hub_store_stop "$pod" "$size" "$used"
+  done
+}
+
+# hub_store_watch FILE: hub_store_poll into FILE every HUB_STORE_POLL_SECONDS, a loop of the
+# sampler, which ends it with the run; a poll that fails ends no watch.
+hub_store_watch() {
+  while :; do
+    hub_store_poll "$1" || true
+    sleep "$HUB_STORE_POLL_SECONDS"
+  done
+}
+
+# hub_store_stop POD SIZE USED: the run stopped once, naming POD, its use and its claim: the stop's
+# sentence into the run's HUB_STORE_STOP, which each command it stops says on its way out
+# (exit_on_signal); a TERM to each live command of the run, as run_command_alive tells them; and a
+# TERM to each runner job that has recorded no exit status, each through runner_stop's read of the
+# lock, so no load the run started goes on writing into the hub. A later reading past the line
+# does nothing more.
+hub_store_stop() {
+  local pod=$1 size=$2 used=$3 f pid jobs job guard
+  [ ! -e "$RUN_DIR/$HUB_STORE_STOP" ] || return 0
+  printf "the hub's store watch stopped run %s: %s's claim holds %s of its %s (%s%%), past the %s%% stop line\n" \
+    "$RUN" "$pod" "$(pg_disk_gib "$used")" "$(pg_disk_gib "$size")" \
+    "$(awk -v u="$used" -v s="$size" 'BEGIN { printf "%.1f", u * 100 / s }')" "$HUB_STORE_STOP_PCT" >"$RUN_DIR/$HUB_STORE_STOP"
+  note "$(<"$RUN_DIR/$HUB_STORE_STOP")"
+  for f in "$RUN_DIR"/commands/*; do
+    [ -f "$f" ] || continue
+    pid=${f##*/}
+    [[ $pid =~ ^[0-9]+$ ]] && [ -n "$(<"$f")" ] && [ "$(proc_start "$pid")" = "$(<"$f")" ] || continue
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  RUNNER_POD=$(state '.runner_pod // ""')
+  [ -n "$RUNNER_POD" ] || return 0
+  # shellcheck disable=SC2016 # expanded by the runner's sh
+  if ! jobs=$(kube_read exec "$RUNNER_POD" -c runner -- sh -c 'for p in /work/logs/*.pid; do [ -e "$p" ] || continue; j=${p##*/}; j=${j%.pid}; [ -e "/work/logs/$j.rc" ] || echo "$j"; done'); then
+    note "the store watch could not list the runner's jobs, so it stopped none of them"
+    return 0
+  fi
+  for job in $jobs; do
+    guard=0
+    runner_stop "$job" TERM || guard=$?
+    ((guard == 0)) || note "the store watch could not send the runner job $job its SIGTERM (runner_stop answered $guard)"
+  done
+}
+
+# hub_store_stop_say: the store watch's stop of this run, said by a command it stopped; nothing
+# where it stopped none.
+hub_store_stop_say() {
+  [ -n "${RUN_DIR:-}" ] && [ -f "$RUN_DIR/$HUB_STORE_STOP" ] || return 0
+  note "${CMD:-cluster.sh}: $(<"$RUN_DIR/$HUB_STORE_STOP")"
+}
+
+# hub_store_json: hub-store.json from the run's readings, from up to now: the stop line and the
+# poll; the claims' sizing, the run's inputs (hub_claim_inputs), the bytes they write into each
+# replica and the claim each pod has (state.json hub_claim_gi); and each hub pod's claim (its
+# volume's size at its last reading), its peak use and when, its readings that gave a number, and
+# its failed reads with the last one's words; a pod no read reached has a null size and peak.
+hub_store_json() {
+  local readings=$RUN_DIR/$HUB_STORE_READINGS claim
+  [ -f "$readings" ] || readings=/dev/null
+  claim=$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI") || return 1
+  hub_claim_inputs
+  hub_claim_size
+  # shellcheck disable=SC2016 # $all, $r, $ok, $peak, $failed, $p, $pct, $poll and $sizing are jq's variables
+  jq -s --argjson pct "$HUB_STORE_STOP_PCT" --argjson poll "$HUB_STORE_POLL_SECONDS" \
+    --argjson sizing "{\"write_bytes_per_second\": $HUB_WRITE_BYTES_PER_SECOND, \"rate_multiple\": $HUB_R, \"background_multiple\": $HUB_M,
+      \"phase_seconds\": $HUB_T, \"warmup_seconds\": $HUB_WARMUP_SECONDS, \"window_seconds\": $HUB_W, \"need_bytes\": $HUB_NEED_BYTES,
+      \"claim_bytes\": $((claim * 1073741824))}" '. as $all | {stop_pct: $pct, poll_seconds: $poll, sizing: $sizing,
+    pods: [$ARGS.positional[] as $p | [$all[] | select(.pod == $p)] as $r | [$r[] | select(has("error") | not)] as $ok
+      | ($ok | max_by(.used_bytes)) as $peak | [$r[] | select(has("error")) | .error] as $failed
+      | {pod: $p, size_bytes: ($ok | last | .size_bytes), peak_used_bytes: $peak.used_bytes, peak_at: $peak.at,
+        readings: ($ok | length), errors: ($failed | length), last_error: ($failed | last)}]}' --args "${HUB_PODS[@]}" <"$readings"
+}
+
+# hub_claim_inputs: the run's inputs to its hub claims, from its flags: HUB_R its --rate-multiple,
+# HUB_M its --background-multiple (0 with no pre-window phase), HUB_T its --phase-duration in
+# seconds (0 with no pre-window phase) and HUB_W its window's --duration in seconds.
+hub_claim_inputs() {
+  HUB_R=${OPT[rate-multiple]:-1} HUB_M=${OPT[background-multiple]:-0} HUB_T=0 HUB_W=0
+  [ -z "${OPT[background-multiple]:-}" ] || HUB_T=$(duration_seconds "${OPT[phase-duration]}")
+  [ -z "${OPT[duration]:-}" ] || HUB_W=$(duration_seconds "${OPT[duration]}")
+}
+
+# hub_claim_size: what the run's inputs (hub_claim_inputs) write into each hub pod's replica,
+# HUB_WRITE_BYTES_PER_SECOND × (HUB_R × (HUB_WARMUP_SECONDS + HUB_W) + HUB_M × HUB_T) bytes, into
+# HUB_NEED_BYTES, and the claim that holds them under the store watch's stop line, in whole GiB and
+# never below HUB_CLAIM_DEFAULT_GI, into HUB_NEED_GI; HUB_NEED_WORDS says both with their inputs.
+hub_claim_size() {
+  read -r HUB_NEED_BYTES HUB_NEED_GI < <(awk -v b="$HUB_WRITE_BYTES_PER_SECOND" -v r="$HUB_R" -v m="$HUB_M" -v t="$HUB_T" -v w="$HUB_W" \
+    -v warm="$HUB_WARMUP_SECONDS" -v pct="$HUB_STORE_STOP_PCT" -v floor="$HUB_CLAIM_DEFAULT_GI" \
+    'BEGIN { n = b * (r * (warm + w) + m * t); g = n * 100 / pct / 1073741824; c = int(g); if (c < g) c++; if (c < floor) c = floor; printf "%.0f %d\n", n, c }')
+  HUB_NEED_WORDS="its window of $HUB_WARMUP_SECONDS + $HUB_W s at --rate-multiple $HUB_R and its pre-window phase of $HUB_T s at --background-multiple $HUB_M write $HUB_WRITE_BYTES_PER_SECOND B/s × ($HUB_R × ($HUB_WARMUP_SECONDS + $HUB_W) + $HUB_M × $HUB_T) = $HUB_NEED_BYTES B ($(pg_disk_gib "$HUB_NEED_BYTES")) into each hub pod, which under the store watch's $HUB_STORE_STOP_PCT% stop line need a claim of ${HUB_NEED_GI}Gi"
 }
 
 # nats_box ARGS: the nats CLI in the run's nats-box pod: NATS_BOX_POD when reset_copy has looked it
@@ -6464,11 +6678,12 @@ cmd_up() {
 
 # exit_on_signal: a HUP, INT or TERM ends the command with 128 plus the signal's number, so the EXIT
 # trap set before it reads a stopped run as failed and tears it down, instead of reading the status
-# of whatever command ran last. A Job pod that Kubernetes deletes gets the TERM.
+# of whatever command ran last. A Job pod that Kubernetes deletes gets the TERM, and so does each
+# command of a run the hub's store watch stops, which says why (hub_store_stop_say).
 exit_on_signal() {
   trap 'exit 129' HUP
   trap 'exit 130' INT
-  trap 'exit 143' TERM
+  trap 'hub_store_stop_say; exit 143' TERM
 }
 
 # up_exit: up's trap: the checker's scratch directory removed; a failure after the lock was taken
@@ -6984,6 +7199,12 @@ up_run() {
   done
   [ -n "$sc" ] || die "up: --storage-class is required (for GKE: premium-rwo)"
   valid storage_class "$sc" || die "up: --storage-class '$sc' is not a storage class name"
+  # The quota beside the hub's claims, each HUB_CLAIM_GI: the default up alone makes, or the claim
+  # tenfold sized from its run's inputs (HUB_CLAIM_WHY says so).
+  local hub_claims=$((${#HUB_PODS[@]} * HUB_CLAIM_GI))
+  PG_VOLUME_MAX_GI=$((PG_QUOTA_STORAGE_GI - hub_claims))
+  ((PG_VOLUME_MAX_GI > 0)) ||
+    die "up: the hub's ${#HUB_PODS[@]} claims of ${HUB_CLAIM_GI}Gi, ${hub_claims}Gi, leave nothing of the namespace's quota (requests.storage ${PG_QUOTA_STORAGE_GI}Gi)${HUB_CLAIM_WHY}"
   # The claim of a run at a multiple: --source-size-gib (the source's size on disk) and
   # --claim-multiple (the largest multiple the copy may take) give the copy at that multiple with
   # 30% free, ceil(size * multiple / PG_CLAIM_FILL) Gi, in place of --pg-volume; the copy refuses a
@@ -6999,12 +7220,12 @@ up_run() {
     pg_volume=$(awk -v s="${OPT[source-size-gib]}" -v m="$UP_CLAIM_MULTIPLE" -v f="$PG_CLAIM_FILL" \
       'BEGIN { v = s * m / f; c = int(v); if (c < v) c++; printf "%dGi", c }')
     ((${pg_volume%Gi} <= PG_VOLUME_MAX_GI)) ||
-      die "up: the claim for a ${OPT[source-size-gib]} GiB source at multiple $UP_CLAIM_MULTIPLE with 30% free is $pg_volume, more than the ${PG_VOLUME_MAX_GI}Gi the namespace's quota leaves for the Postgres claim (requests.storage ${PG_QUOTA_STORAGE_GI}Gi, of which NATS's three claims take ${NATS_VOLUME_GI}Gi)"
+      die "up: the claim for a ${OPT[source-size-gib]} GiB source at multiple $UP_CLAIM_MULTIPLE with 30% free is $pg_volume, more than the ${PG_VOLUME_MAX_GI}Gi the namespace's quota leaves for the Postgres claim (requests.storage ${PG_QUOTA_STORAGE_GI}Gi, of which the hub's ${#HUB_PODS[@]} claims of ${HUB_CLAIM_GI}Gi take ${hub_claims}Gi)${HUB_CLAIM_WHY}"
   fi
   valid volume "$pg_volume" ||
     die "up: --pg-volume '$pg_volume' is not a whole number of Gi (for example $PG_VOLUME_DEFAULT)"
   ((${pg_volume%Gi} <= PG_VOLUME_MAX_GI)) ||
-    die "up: --pg-volume $pg_volume is more than the ${PG_VOLUME_MAX_GI}Gi the namespace's quota leaves for the Postgres claim (requests.storage ${PG_QUOTA_STORAGE_GI}Gi, of which NATS's three claims take ${NATS_VOLUME_GI}Gi)"
+    die "up: --pg-volume $pg_volume is more than the ${PG_VOLUME_MAX_GI}Gi the namespace's quota leaves for the Postgres claim (requests.storage ${PG_QUOTA_STORAGE_GI}Gi, of which the hub's ${#HUB_PODS[@]} claims of ${HUB_CLAIM_GI}Gi take ${hub_claims}Gi)${HUB_CLAIM_WHY}"
   valid cpu "$pg_cpu" || die "up: --pg-cpu '$pg_cpu' is not a whole number of CPUs from 1 to 99 (default $PG_CPU_DEFAULT): the Postgres pod's tier"
   valid memory "$pg_memory" || die "up: --pg-memory '$pg_memory' is not a whole number of Gi (default $PG_MEMORY_DEFAULT): the Postgres pod's tier"
   [ -z "$pg_class" ] || valid label_value "$pg_class" ||
@@ -7187,6 +7408,8 @@ up_run() {
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk, stub_chat_token: $ct, stub_broker_token: $bt,
         sign_in_client_secret: $sic}}' >"$STATE")
   chmod 600 "$STATE"
+  # shellcheck disable=SC2016 # $c is jq's variable
+  state_set '.hub_claim_gi = $c' --argjson c "$HUB_CLAIM_GI"
   # The stand-ins' samples, which the runner (stub-chat, stub-broker, stub-identity) and ConfigMap
   # stub-merge-window-sample take from here.
   local sample
@@ -7684,6 +7907,7 @@ cmd_replay_mix() {
   replay_mix_validate_arms
   use_run
   require_own_issuer
+  exit_on_signal
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
 }
 
@@ -7997,10 +8221,11 @@ replay_listing() {
 
 # replay_collect NAME DIR: the step's files gathered where judge-input and job-files, which run in
 # the runner, read them. The final metrics logs cluster.sh followed go into the runner's step dir, so
-# do layout.json, rollout.json (a --rollout-at run's), stand-ins.json (replay_stand_ins) and the
-# run's cgroup samples (cgroup.jsonl, whose Dispatch lines name their Deployment), and copy.json, the
-# census and the rankings where copy ran in the same Job go in beside them (the judge reads them in
-# the issue pod). The runner's step dir is copied back here too, for collect.
+# do layout.json, rollout.json (a --rollout-at run's), stand-ins.json (replay_stand_ins),
+# hub-store.json (hub_store_json, the hub_store part's file) and the run's cgroup samples
+# (cgroup.jsonl, whose Dispatch lines name their Deployment), and copy.json, the census and the
+# rankings where copy ran in the same Job go in beside them (the judge reads them in the issue pod).
+# The runner's step dir is copied back here too, for collect.
 replay_collect() {
   local name=$1 dir=$2 logf base
   for logf in "$dir"/final-metrics-*.log; do
@@ -8013,6 +8238,8 @@ replay_collect() {
   [ ! -f "$dir/rollout.json" ] || runner_put "$dir/rollout.json" "/work/steps/$name/rollout.json"
   replay_stand_ins "$dir" >"$dir/stand-ins.json" || die "replay-mix $name: could not write stand-ins.json from $STATE"
   runner_put "$dir/stand-ins.json" "/work/steps/$name/stand-ins.json"
+  hub_store_json >"$dir/$HUB_STORE_FILE" || die "replay-mix $name: could not write $HUB_STORE_FILE from $RUN_DIR/$HUB_STORE_READINGS"
+  runner_put "$dir/$HUB_STORE_FILE" "/work/steps/$name/$HUB_STORE_FILE"
   [ ! -f "$RUN_DIR/cgroup.jsonl" ] || runner_put "$RUN_DIR/cgroup.jsonl" "/work/steps/$name/cgroup.jsonl"
   # shellcheck disable=SC2016 # $1 is the runner's sh variable
   runner_exec sh -c 'd=/work/steps/$1; for f in /work/copy/copy.json /work/copy/census-*.md /work/copy/rank-*.json; do [ -e "$f" ] && cp -f "$f" "$d/"; done; exit 0' sh "$name" ||
@@ -8132,12 +8359,12 @@ stub_legion_start() {
 # replay_judge NAME MIX: loadgen judge-input reads the exact staged MIX the replay used and
 # assembles the step's files into judge-input.json in the runner, then loadgen job-files writes
 # judge-input.json, meta.json and summary.json (and copy.json, the census, the rankings, the
-# database's CPU, db-cpu.json, layout.json, rollout.json, stand-ins.json, the two background
-# counts, and the pre-window phase's files and the window's webhook sender's record where the run
-# has them) to this exec's standard output, which is the run's Job log, so loadgen judge in the issue
-# pod reads them from Cloud Logging. The pods' logs (final-metrics-*.log) and cgroup.jsonl are not
-# shipped: judge-input already read them and wrote what the judge reads into judge-input.json, and
-# the issue pod reads nothing else from them.
+# database's CPU, db-cpu.json, layout.json, rollout.json, stand-ins.json, hub-store.json, the two
+# background counts, and the pre-window phase's files and the window's webhook sender's record
+# where the run has them) to this exec's standard output, which is the run's Job log, so loadgen
+# judge in the issue pod reads them from Cloud Logging. The pods' logs (final-metrics-*.log) and
+# cgroup.jsonl are not shipped: judge-input already read them and wrote what the judge reads into
+# judge-input.json, and the issue pod reads nothing else from them.
 replay_judge() {
   local name=$1 mix=$2 step=/work/steps/$1
   note "replay-mix $name: assembling the judge's input in the runner (loadgen judge-input)"
@@ -8145,7 +8372,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json 2>/dev/null)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json 2>/dev/null)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -8336,7 +8563,10 @@ replay_phase_count() {
 # deliveries signed with the listener's GitHub webhook secret (runner_start -w), posted to the
 # listener's GitHub route at the rates of --webhook-rates (in the runner as <step>/webhook-rates.json)
 # for HOUR, for DURATION, each naming a head of the copy's seeded-heads.json placed on its replica by
-# copy.json, with FLAG... (-phase-copies M or -rate-multiple R), its record at OUT.
+# copy.json, those that owe a merge-state read at the named day's shares of the pull requests
+# loadgen pr-subscribers holds (-subscribed, its record in the step; --webhook-rates needs
+# --github-fake, under which replay_pr_subscribers_start runs), with FLAG... (-phase-copies M or
+# -rate-multiple R), its record at OUT.
 replay_webhooks_start() {
   local name=$1 job=$2 out=$3 hour=$4 duration=$5 secrets
   shift 5
@@ -8344,7 +8574,36 @@ replay_webhooks_start() {
   note "replay-mix $name: starting the webhook sender (loadgen webhooks $*) for $duration at the hour $hour of the named day's deliveries"
   runner_start -w "$secrets" "$job" /work/loadgen webhooks -listener "http://listener.$NS.svc:9020/webhook/github" \
     -secret-file "$secrets/github-webhook-secret" -rates "/work/steps/$name/webhook-rates.json" -heads "$COPY_DIR/seeded-heads.json" \
-    -copy "$COPY_DIR/copy.json" -hour "$hour" -duration "$duration" "$@" -out "$out"
+    -copy "$COPY_DIR/copy.json" -subscribed "/work/steps/$name/$PR_SUBSCRIBERS_FILE" -hour "$hour" -duration "$duration" "$@" -out "$out"
+}
+
+# replay_pr_subscribers_start NAME: the copy's sessions subscribed to pull request topics for
+# replay-mix NAME: loadgen pr-subscribers in the runner pod as the job pr-subscribers-NAME, on the
+# listener's token by file (runner_start -C), holding the binary's reading of production's peak of
+# subscribed pull requests times --background-multiple (else the copy's multiple) on the seeded
+# heads until replay-mix stops it. It waits for the job's record <step>/pr-subscribers.json, which
+# the job writes once the listener has taken every session; a job that ends first, or writes none
+# within PR_SUBSCRIBERS_TRIES polls, stops the run, naming its log.
+replay_pr_subscribers_start() {
+  local name=$1 job=pr-subscribers-$1 try rc="" multiple=()
+  [ -z "${OPT[background-multiple]:-}" ] || multiple=(-multiple "${OPT[background-multiple]}")
+  endpoints "$job"
+  note "replay-mix $name: subscribing the copy's sessions to production's peak of subscribed pull requests on the seeded heads (loadgen pr-subscribers${multiple[*]:+ ${multiple[*]}})"
+  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen pr-subscribers -listener "http://listener.$NS.svc:9020" \
+    -listener-token-file "$JOB_SECRETS/listener-token" -nats "nats://nats.$NS.svc:4222" -heads "$COPY_DIR/seeded-heads.json" \
+    -copy "$COPY_DIR/copy.json" ${multiple[@]+"${multiple[@]}"} -out "/work/steps/$name/$PR_SUBSCRIBERS_FILE"
+  for ((try = 0; try < PR_SUBSCRIBERS_TRIES; try++)); do
+    if kube_read exec "$RUNNER_POD" -c runner -- test -s "/work/steps/$name/$PR_SUBSCRIBERS_FILE" >/dev/null 2>&1; then
+      note "replay-mix $name: loadgen pr-subscribers holds its sessions ($RUN_DIR/steps/$name/$PR_SUBSCRIBERS_FILE once collected)"
+      return 0
+    fi
+    if rc=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$job.rc" 2>/dev/null) && [[ $rc =~ ^[0-9]+$ ]]; then
+      break
+    fi
+    rc=""
+    sleep 3
+  done
+  die "replay-mix $name: loadgen pr-subscribers wrote no record of its sessions${rc:+ and ended with $rc}, so no pull request is subscribed; its log is /work/logs/$job.log in the runner pod"
 }
 
 # replay_phase_stop_pods NAME: step 4 of the pre-window phase: every Dispatch Deployment but
@@ -8452,6 +8711,13 @@ replay_mix_run() {
   local name=$1 mix=$2 rate=$3 sess=$4 hour=$5 duration=$6 probe=$7
   local dir=$RUN_DIR/steps/$name base=${mix##*/}
   [ ! -e "$dir" ] || die "$dir exists: name another replay-mix, or remove it"
+  # The copy's hub claims, made at up, hold this run's writes, or nothing of the run starts.
+  local claim
+  claim=$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI") || die "replay-mix $name: reading the hub's claim from $STATE failed"
+  hub_claim_inputs
+  hub_claim_size
+  ((HUB_NEED_GI <= claim)) ||
+    die "replay-mix $name: run $RUN's hub claims are ${claim}Gi each, and $HUB_NEED_WORDS; nothing was started. Shorten --phase-duration or --duration, or bring the copy up with tenfold, which sizes the claims from them"
   ensure_daemons
   [ -n "$(find_pod dispatch || true)" ] ||
     die "replay-mix: no running Dispatch pod; cluster.sh copy (or start --reuse-copy) must bring the copy up first"
@@ -8498,6 +8764,9 @@ replay_mix_run() {
   # replays the day's writes with the worker stopped, and the window's first count.
   file_store_rewrite "$name"
   stub_legion_start "$name" "$rate"
+  # The sessions subscribed to pull request topics, from before the pre-window phase, whose step 1
+  # drains the merge-state reads their subscriptions owe and whose step 3 feeds more.
+  [ -z "$(state '.github_fake // empty | .latency')" ] || replay_pr_subscribers_start "$name"
   # The pre-window phase, steps 0 to 7, whose step 6 is the window's start count.
   [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$base" "$hour"
 
@@ -8526,11 +8795,16 @@ replay_mix_run() {
 
   # The replay: loadgen run -source mix with the mix, copy.json and the copy's DSN for its pools.
   endpoints "replay-mix-$name"
-  local probe_args=() run_seconds
+  local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store
   [ -z "$probe" ] || probe_args=(-probe "$probe")
   # A run that names the GitHub fake reads its counts at the window's start and end, and a mix
   # change (--mix-change) is the run's own change of the saved mix.
-  [ -z "$(state '.github_fake // empty | .latency')" ] || probe_args+=(-github-fake "http://github-fake.$NS.svc:9022")
+  # The pull request subscribers' record is a part of a run with the fake, whose sessions the
+  # judge's live-sessions lines leave out.
+  if [ -n "$(state '.github_fake // empty | .latency')" ]; then
+    probe_args+=(-github-fake "http://github-fake.$NS.svc:9022")
+    step_parts+=,pr_subscribers
+  fi
   [ -z "${OPT[mix-change]:-}" ] || probe_args+=(-mix-change "${OPT[mix-change]}")
   # The merges driver: merges of the copy's open heads, from the list loadgen pr-heads seeded.
   if [ -n "${OPT[merges-per-day]:-}" ]; then
@@ -8548,7 +8822,7 @@ replay_mix_run() {
     /work/loadgen run -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
     -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
     -rate-multiple "$rate" -session-multiple "$sess" -duration "$duration" -warmup 30s -grace 20s \
-    -rng-seed 1 -build-commit "$(state .dispatch_commit)" -step-parts pod_restarts,pg_statements \
+    -rng-seed 1 -build-commit "$(state .dispatch_commit)" -step-parts "$step_parts" \
     ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
   # The webhook sender, through the warm-up and the window, at the run's rate multiple.
   [ -z "${OPT[webhook-rates]:-}" ] ||
@@ -8603,6 +8877,11 @@ replay_mix_run() {
   replay_logs_stop
   runner_stop "stub-embed-$name" TERM || note "replay-mix $name: stopping the stub embedder returned non-zero"
   runner_stop "stub-legion-$name" TERM || note "replay-mix $name: stopping the Legion daemons' stand-in returned non-zero"
+  if [ -n "$(state '.github_fake // empty | .latency')" ]; then
+    runner_stop "pr-subscribers-$name" TERM || note "replay-mix $name: stopping loadgen pr-subscribers returned non-zero"
+    rc=$(runner_wait "pr-subscribers-$name" 60 "$dir")
+    [ "$rc" = 0 ] || note "replay-mix $name: loadgen pr-subscribers ended with $rc; its record says what it held (see $dir/pr-subscribers-$name.log)"
+  fi
 
   # The step's files collected, the database's CPU read from the Postgres pod's samples while the
   # pod is there, then judge-input and job-files run in the runner (the Job's log).
@@ -8792,7 +9071,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record profile manifest upload-issue keep-for" "keep no-migrate-job" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-$REPLAY_MANIFEST} why
   case ${OPT[profile]:-} in
@@ -9159,6 +9438,12 @@ cmd_tenfold() {
   # and recorded before anything is applied, as cmd_replay_mix validates them.
   replay_mix_validate_arms
   OPT[database]=$database
+  # The hub's claims hold this run's writes: its window and pre-window phase, sized before up makes
+  # them, so up refuses, naming the run's inputs, claims the namespace's quota cannot hold.
+  hub_claim_inputs
+  hub_claim_size
+  HUB_CLAIM_GI=$HUB_NEED_GI HUB_CLAIM_WHY="; $HUB_NEED_WORDS"
+  note "tenfold: each hub claim is ${HUB_CLAIM_GI}Gi: $HUB_NEED_WORDS"
   RUN_TAKEN=""
   trap tenfold_exit EXIT
   exit_on_signal

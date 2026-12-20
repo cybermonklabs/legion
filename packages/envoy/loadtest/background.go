@@ -21,6 +21,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -34,6 +35,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/natsconn"
 )
 
@@ -150,10 +152,13 @@ type backgroundLoopDef struct {
 }
 
 // backgroundKeys are the keys of bucket that match any of filters, each a key's last value that is
-// no delete.
+// no delete; with owes, only those whose value owes the loop work at the count's time, which what
+// names. A loop whose count reads the values (owes) is unmeasured where the bucket cannot be read.
 type backgroundKeys struct {
 	bucket  string
 	filters []string
+	owes    func(key string, value []byte, now time.Time) bool
+	what    string
 }
 
 // backgroundLoops are the loops loadgen background counts, in the order the files list them.
@@ -303,6 +308,15 @@ var backgroundLoops = []backgroundLoopDef{
 		class: classPhase, why: "step 1 waits for every verify and read request to be answered; step 3's CI deliveries from the " +
 			"webhook sender (loadgen webhooks) make the listener write requests (internal/cistore's verify and read requests), " +
 			"and an answered request is deleted",
+	},
+	{
+		name: "merge-state reader", unit: "records",
+		keys: &backgroundKeys{bucket: bus.MergeStateBucket, filters: []string{mergestate.AllKeys}, owes: mergeStateReadDue,
+			what: "records whose read is due (mergestate.Record.Due)"},
+		class: classPhase, why: "step 1 waits for the reader to read every record whose read is due; step 3's push and " +
+			"pull_request deliveries from the webhook sender (loadgen webhooks) reach the pull requests loadgen pr-subscribers " +
+			"subscribes at the multiple, and the listener owes each a read (mergestate.Listener.Observe); a read answered " +
+			"owes nothing until another delivery owes one",
 	},
 	{
 		name: "refs forms reconciliation", unit: "texts",
@@ -593,10 +607,15 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 			loop.How = "unmeasured: " + loop.Unmeasured
 		default:
 			n, where, err := countNATSLoop(ctx, js, def)
-			if err != nil {
+			switch {
+			case err != nil && def.keys != nil && def.keys.owes != nil:
+				loop.Unmeasured = "the copy's NATS gave no read of bucket " + def.keys.bucket + ", whose records hold its owed work: " + err.Error()
+				loop.How = "unmeasured: " + loop.Unmeasured
+			case err != nil:
 				return backgroundFile{}, fmt.Errorf("%s: count its owed %s: %w", def.name, def.unit, err)
+			default:
+				loop.Owed, loop.How = n, loop.How+"; "+where
 			}
-			loop.Owed, loop.How = n, loop.How+"; "+where
 		}
 		if def.uncounted != "" {
 			loop.How += "; the count leaves out " + def.uncounted
@@ -708,21 +727,23 @@ func (f *backgroundFile) owed(loop string) (int64, error) {
 
 // countNATSLoop counts def's owed work on js: the messages each durable consumer of bus.Stream
 // holds that its intake has not acknowledged, delivered or not, or the keys of def's bucket that
-// its filters match. where says where the count was read and the stream's limits, which would cut
-// the count were it to reach one.
+// its filters match, and that owe work now where def counts by value. where says where the count
+// was read and the stream's limits, which would cut the count were it to reach one. A bucket
+// counted by value that is missing is an error: its loop's owed work cannot be read.
 func countNATSLoop(ctx context.Context, js nats.JetStreamContext, def backgroundLoopDef) (owed int64, where string, err error) {
 	read, cancel := context.WithTimeout(ctx, backgroundNATSWait)
 	defer cancel()
 	if def.keys != nil {
 		kv, err := js.KeyValue(def.keys.bucket)
-		if errors.Is(err, nats.ErrBucketNotFound) {
+		if errors.Is(err, nats.ErrBucketNotFound) && def.keys.owes == nil {
 			return 0, "the copy's NATS holds no bucket " + def.keys.bucket, nil
 		}
 		if err != nil {
 			return 0, "", fmt.Errorf("bucket %s: %w", def.keys.bucket, err)
 		}
+		now := time.Now()
 		for _, filter := range def.keys.filters {
-			n, err := countKeys(read, kv, filter)
+			n, err := countKeys(read, kv, filter, def.keys.owes, now)
 			if err != nil {
 				return 0, "", fmt.Errorf("keys %s of bucket %s: %w", filter, def.keys.bucket, err)
 			}
@@ -732,7 +753,11 @@ func countNATSLoop(ctx context.Context, js nats.JetStreamContext, def background
 		if err != nil {
 			return 0, "", err
 		}
-		return owed, fmt.Sprintf("the keys %s of bucket %s; %s", strings.Join(def.keys.filters, " and "), def.keys.bucket, limits), nil
+		what := "the keys " + strings.Join(def.keys.filters, " and ")
+		if def.keys.what != "" {
+			what = "the " + def.keys.what
+		}
+		return owed, fmt.Sprintf("%s of bucket %s; %s", what, def.keys.bucket, limits), nil
 	}
 	limits, err := streamLimits(read, js, bus.Stream)
 	if errors.Is(err, nats.ErrStreamNotFound) {
@@ -757,9 +782,14 @@ func countNATSLoop(ctx context.Context, js nats.JetStreamContext, def background
 	return owed, strings.Join(parts, "; ") + "; " + limits, nil
 }
 
-// countKeys counts the keys of kv that match filter and whose last value is no delete.
-func countKeys(ctx context.Context, kv nats.KeyValue, filter string) (int64, error) {
-	w, err := kv.Watch(filter, nats.IgnoreDeletes(), nats.MetaOnly(), nats.Context(ctx))
+// countKeys counts the keys of kv that match filter and whose last value is no delete and, given
+// owes, owes work at now.
+func countKeys(ctx context.Context, kv nats.KeyValue, filter string, owes func(key string, value []byte, now time.Time) bool, now time.Time) (int64, error) {
+	opts := []nats.WatchOpt{nats.IgnoreDeletes(), nats.Context(ctx)}
+	if owes == nil {
+		opts = append(opts, nats.MetaOnly())
+	}
+	w, err := kv.Watch(filter, opts...)
 	if err != nil {
 		return 0, err
 	}
@@ -774,11 +804,29 @@ func countKeys(ctx context.Context, kv nats.KeyValue, filter string) (int64, err
 			if entry == nil {
 				return n, nil
 			}
-			n++
+			if owes == nil || owes(entry.Key(), entry.Value(), now) {
+				n++
+			}
 		case <-ctx.Done():
 			return 0, fmt.Errorf("the watch did not list every key in time: %w", ctx.Err())
 		}
 	}
+}
+
+// mergeStateReadDue is whether the merge-state record stored at key owes Dispatch's reader work at
+// now, as its pass decides (mergestate.Reader.Pass): a record it can read, as mergestate decodes
+// one, of a number a query can name, whose read is due (mergestate.Record.Due). A due pull request
+// owes a read of GitHub's mergeable, and a due topic the discovery of its repositories, which owes
+// each one's pull request a read.
+func mergeStateReadDue(key string, value []byte, now time.Time) bool {
+	if !mergestate.IsKey(key) {
+		return false
+	}
+	var r mergestate.Record
+	if json.Unmarshal(value, &r) != nil || mergestate.Key(r.PullRequest) != key {
+		return false
+	}
+	return mergestate.CheckNumbers([]string{r.Number}) == nil && r.Due(now)
 }
 
 // streamLimits is stream's messages, bytes and oldest message's age, each beside the limit the

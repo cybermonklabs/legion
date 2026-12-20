@@ -87,6 +87,9 @@ var phaseDrains = map[string]phaseDrain{
 		how: "the intake takes each message as it comes"},
 	"CI verify": {bound: 5 * time.Minute,
 		how: "the verify loop answers each request every 5 s (cireconcile.VerifyInterval)"},
+	"merge-state reader": {bound: 10 * time.Minute,
+		how: "the reader of every process reads each due record, five to a GraphQL query, every 5 s (mergestate.PassInterval); " +
+			"a topic's discovery owes its pull request's read at the next pass"},
 }
 
 // backgroundEmbedding is the embedding queue's rows when a file's counts were read: pending, its

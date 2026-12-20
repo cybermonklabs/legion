@@ -294,6 +294,7 @@ var copyPayloadKeysNotEventIDs = map[string]string{
 	"last_seq":          "an owner's last per-owner sequence, which the broker writes into an owner's payload (events/broker.go), or a NATS stream's",
 	"lowest_seq":        "a CI evidence revision's lowest sequence (cievidence)",
 	"opt_start_seq":     "a NATS consumer's start sequence (internal/bus)",
+	"owed_seq":          "a merge-state record's count of the triggers that owe its read, kept in NATS (internal/mergestate), or the column events.owed_seq, an owner's last_seq the outbox read (outbox); neither is in a payload",
 	"placement_seq":     "the tuple-log position of a node's placement in the issue tree's history read, which no writer sets (displaymodel/issue_tree_history.go)",
 	"previous_last_seq": "an issue's per-owner sequence before a status write (api/status_change.go)",
 	"seq":               "an event's per-owner sequence, events.seq (api), a NATS sequence (internal/bus), a CI evidence revision's (cievidence) or the Legion state stream's (legion)",

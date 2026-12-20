@@ -286,9 +286,10 @@
 # ConfigMap's data to, naming each file and the sum, and carries files of exactly 1 MiB together
 # (run-job-files-sum); (zz) replay-mix lists every pod of the run as the window opens, before loadgen
 # run starts, and at its end, before any Dispatch Deployment is scaled to 0, into the step and the
-# runner, gives loadgen run -step-parts pod_restarts,pg_statements and the sampler -meta, and its
-# pods.json gives a pod killed in the window, ended, the address its follower recorded, each record
-# naming its pod (replay-mix-window-pods); (aaa) a render refusal of a manifest apply_manifest
+# runner, gives loadgen run -step-parts pod_restarts,pg_statements,hub_store and the sampler -meta,
+# puts hub-store.json into the runner before judge-input and ships it, and its pods.json gives a pod
+# killed in the window, ended, the address its follower recorded, each record naming its pod
+# (replay-mix-window-pods); (aaa) a render refusal of a manifest apply_manifest
 # applies, of the ranking Dispatch or of a --fleet build stops the run naming the render, with no
 # kubectl apply of it and no kubectl failure reported (apply-render-refusals); (bbb) up starts
 # the file store's stand-in, loadgen stub-file-store, in the runner on every run before Dispatch, on
@@ -298,12 +299,16 @@
 # hold no bytes, starts loadgen stub-legion and names it in each project's Legion setting before the
 # window's first count, and writes what every stand-in served between its reads before and after
 # the run into stand-ins.json; each missing or bad flag is refused before anything is taken
-# (stand-ins-legion-file-store).
+# (stand-ins-legion-file-store); (ccc) the run's sampler reads each hub pod's data volume from up
+# on, a claim under the store watch's 80% stop line and a failed read stop nothing, the first
+# reading past it stops the run by name (each live command of the run says the pod, its use and
+# its claim and exits 143, each runner job still running takes a SIGTERM) once, and the step's
+# hub-store.json gives each claim's size and peak, a pod no read reached with none (hub-store).
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing open-docs checker-quota identity units daemons stops waits rollout runner-job cloudsql-up github-fake-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes restore copy-pod replay-mix replay-mix-pod replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse tenfold-github-fake github-fake-heads tenfold-seed migrate-order migrate-failed migrate-absent start-sites layout-split layout-samples layout-json stand-ins stand-ins-refusals stand-ins-legion-file-store sign-in background prewindow rollout-split merge-group-cancel
   replay-prepare-migrate copy-rank-migrate rolling-updates errexit-gaps render-refusals all-flags run-job-files-sum replay-mix-window-pods
-  apply-render-refusals)
+  apply-render-refusals hub-store)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -1232,6 +1237,29 @@ case $verb in
         fi
         printf '%s %s %s\n%s\n' 1B-blocks Used Avail "$df_line"
         ;;
+      # A hub pod's data volume (hub_store_read): busybox df -Pk's header and one line, in KiB.
+      # FAKE_HUB_DF_DIR=DIR holds, for each pod, a file DIR/<pod> of `size used` KiB lines, one a
+      # read, the last repeated; a pod with none answers a 114Gi volume a tenth used.
+      # FAKE_HUB_DF_FAIL=POD: that pod's read fails as an exec into a gone container does.
+      "df -Pk /data")
+        hub_pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "exec") { print $(i + 1); exit } }' <<<"$*")
+        if [ "$hub_pod" = "${FAKE_HUB_DF_FAIL:-}" ]; then
+          echo "error: unable to upgrade connection: container not found (\"nats\") in $hub_pod" >&2
+          exit 1
+        fi
+        hub_line='119537664 11953766'
+        hub_seq=${FAKE_HUB_DF_DIR:-}/$hub_pod
+        if [ -n "${FAKE_HUB_DF_DIR:-}" ] && [ -s "$hub_seq" ]; then
+          hub_line=$(head -n1 "$hub_seq")
+          [ "$(wc -l <"$hub_seq")" -le 1 ] || sed -i 1d "$hub_seq"
+        fi
+        read -r hub_size hub_used <<<"$hub_line"
+        printf 'Filesystem           1024-blocks    Used Available Capacity Mounted on\n/dev/sdb %s %s %s %s%% /data\n' \
+          "$hub_size" "$hub_used" "$((hub_size - hub_used))" "$((hub_used * 100 / hub_size))"
+        ;;
+      # The runner jobs that have recorded no exit status (hub_store_stop), one name a line from
+      # FAKE_DIR/runner-running, none where it is absent.
+      'sh -c for p in /work/logs/*.pid; '*) cat -- "$FAKE_DIR/runner-running" 2>/dev/null || true ;;
       # browsertype's exit status (FAKE_TYPING_RC, default 0) and its peer lines: with exit 1, a
       # third peer that failed to connect.
       "cat /work/logs/typing-"*.rc) echo "${FAKE_TYPING_RC:-0}" ;;
@@ -1298,6 +1326,9 @@ case $verb in
         ;;
       "cat /work/logs/"*) echo 'fake runner log' ;;
       "cat /work/seed.json") echo '{"projects": ["LGA"]}' ;;
+      # loadgen pr-subscribers' record (replay_pr_subscribers_start), which the job writes once the
+      # listener has taken its sessions. FAKE_PR_SUBSCRIBERS_DOWN: a job that registers none.
+      "test -s /work/steps/"*"/pr-subscribers.json") [ -z "${FAKE_PR_SUBSCRIBERS_DOWN:-}" ] || exit 1 ;;
       # loadgen pr-heads' list of the copy's heads, which github_fake_start reads for the fake's
       # -repos: two of repositories production's merge window does not name, and one of one it
       # does. FAKE_SEEDED_HEADS_EMPTY: a copy that holds no head. FAKE_SEEDED_HEADS_LARGE: 12,000
@@ -2053,7 +2084,8 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
   FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
-  FAKE_MIGRATE_REFUSE_NULL_DEFAULT CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES CLUSTER_TEST_REFUSE
+  FAKE_MIGRATE_REFUSE_NULL_DEFAULT CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES CLUSTER_TEST_REFUSE \
+  FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL
 # The session that runs up labels every pod of the copy (ii): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -2189,7 +2221,7 @@ reset_fake() {
     "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
     "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" \
     "$fake/default-assignee-repaired" "$fake/default-assignee-repair.sql" "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" \
-    "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated"
+    "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/runner-running"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore"
   write_pods
   # The runner Job's one pod, as get pod -l job-name=runner answers it; a part that tests the
@@ -4452,7 +4484,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
     "RUNNER_IMAGE=mirror.gcr.io/library/debian@$digest")
   mapfile -t -O "${#values[@]}" values < <(pg_tier 16 60 | jq -r '"PG_TIER=\(.tier)", "PG_CPU=\(.cpu)", "PG_MEMORY=\(.memory)",
     (.settings | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
-  values+=(PG_VOLUME=100Gi DISPATCH_MEMORY=32Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
+  values+=(PG_VOLUME=100Gi NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
     "STUB_CHAT_KEY=$(random_hex 32)" "SIGN_IN_CLIENT_SECRET=$(random_hex 32)" SIGN_IN_ISSUER_IP=10.96.0.77 "STUB_BROKER_KEY=$(random_hex 32)" LEGION_STATE_TOKEN_URLS=
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})"
@@ -5597,7 +5629,7 @@ pass "a command of a run another PID namespace started is refused before it regi
 # "pg_wal/xlogtemp.49": No space left on device`, and the step's stored-order check could not even
 # connect, so the step and every later one of that run measured nothing. up now sizes the claim
 # (--pg-volume, or the source's size times the multiple over 0.7, refused above what the namespace's
-# quota leaves beside NATS's three 20Gi claims),
+# quota leaves beside the hub's three 114Gi claims),
 # and every step reads the volume before its load and every 30 s while the load runs: too little
 # free space is a failed step (kind pg_disk) that sends no load, or whose load the watcher stops,
 # never a Postgres that fills its volume.
@@ -5607,13 +5639,25 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-pgdisk
 readonly pg_used_mid=32212254720 pg_free_mid=128849018880
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 7000Gi
 ((RC != 0)) || fail "up accepted --pg-volume 7000Gi, which the namespace's quota cannot hold beside NATS"
-grep -q -- '--pg-volume 7000Gi is more than the 6740Gi' "$tmp/out" ||
+grep -q -- '--pg-volume 7000Gi is more than the 6458Gi' "$tmp/out" ||
   fail "up's refusal of --pg-volume 7000Gi does not name what the quota leaves: $(cat "$tmp/out")"
 no_create || fail "up created something before refusing --pg-volume 7000Gi"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 6459Gi
+{ ((RC != 0)) && grep -q -- '--pg-volume 6459Gi is more than the 6458Gi the namespace.s quota leaves for the Postgres claim (requests.storage 6800Gi, of which the hub.s 3 claims of 114Gi take 342Gi)' "$tmp/out"; } ||
+  fail "up accepted --pg-volume 6459Gi, a Gi past what the quota leaves beside the hub's claims: $(cat "$tmp/out")"
+no_create || fail "up created something before refusing --pg-volume 6459Gi"
+# tenfold's default claim, production's 642.6 GiB at multiple 7 with 30% free, fits beside them.
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  tenfold_claim=$(awk -v s="$SOURCE_SIZE_GIB_DEFAULT" -v m="$TENFOLD_CLAIM_MULTIPLE" -v f="$PG_CLAIM_FILL" 'BEGIN { v = s * m / f; c = int(v); if (c < v) c++; print c }')
+  ((tenfold_claim == 6426 && tenfold_claim <= PG_VOLUME_MAX_GI)) ||
+    fail "tenfold's default Postgres claim is ${tenfold_claim}Gi, which does not fit in the ${PG_VOLUME_MAX_GI}Gi the quota leaves beside the hub's claims"
+)
 # The claim of a run at a multiple: 1000 GiB at multiple 7 with 30% free is 10000Gi, above it; each
 # of the two flags alone, or beside --pg-volume, is refused by name.
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --source-size-gib 1000 --claim-multiple 7
-{ ((RC != 0)) && grep -q -- 'at multiple 7 with 30% free is 10000Gi, more than the 6740Gi' "$tmp/out"; } ||
+{ ((RC != 0)) && grep -q -- 'at multiple 7 with 30% free is 10000Gi, more than the 6458Gi' "$tmp/out"; } ||
   fail "up accepted a claim of 10000Gi for a 1000 GiB source at multiple 7: $(cat "$tmp/out")"
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --source-size-gib 642.6
 { ((RC != 0)) && grep -q -- '--source-size-gib and --claim-multiple size the claim together' "$tmp/out"; } ||
@@ -8624,6 +8668,15 @@ for bad in "--private-projects ACME,BETA|--dump-bucket <bucket> is required" \
   no_create || fail "tenfold created something before refusing ${bad%%|*}"
 done
 
+# A window of 3 h at --rate-multiple 10 needs hub claims of 171Gi, 513Gi, which beside the dump's
+# Postgres claim of 6426Gi pass the namespace's quota of 6800Gi: up refuses, naming the run's inputs,
+# before anything is created.
+local big_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 3h --probe both --name tf "${embed_args[@]}")
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
+  --private-projects ACME,BETA --run-start "$restore_start" "${big_args[@]}"
+{ ((RC != 0)) && grep -qF "is 6426Gi, more than the 6287Gi the namespace's quota leaves for the Postgres claim (requests.storage 6800Gi, of which the hub's 3 claims of 171Gi take 513Gi); its window of 30 + 10800 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 1351454 B/s × (10 × (30 + 10800) + 0 × 0) = 146362468200 B (136.3 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 171Gi" "$tmp/out"; } ||
+  fail "tenfold took hub claims for a 3 h window that the quota cannot hold beside its Postgres claim: $(cat "$tmp/out")"
+no_create || fail "tenfold created something before refusing hub claims the quota cannot hold"
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
   --private-projects ACME,BETA --run-start "$restore_start" "${mix_args[@]}"
 ((RC == 0)) || fail "tenfold exited $RC: $(cat "$tmp/out")"
@@ -8633,6 +8686,7 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket
 # removed the lock.
 grep -q '^# postgres.yaml:' "$fake/applied.yaml" || fail "tenfold's up applied no Postgres StatefulSet"
 grep -q '^ *storage: 6426Gi$' "$fake/applied.yaml" || fail "tenfold's claim is not 642.6 GiB at multiple 7 with 30% free (6426Gi): $(grep -n 'storage:' "$fake/applied.yaml")"
+grep -q '^ *storage: 114Gi$' "$fake/applied.yaml" || fail "tenfold's 2 min window at multiple 10 did not keep the default hub claim, 114Gi: $(grep -n 'storage:' "$fake/applied.yaml")"
 grep -qF " sh /dump $restore_prefix $restore_start 4" "$fake/restore-runs" || fail "tenfold's restore did not load the dump at the run's start: $(cat "$fake/restore-runs" 2>/dev/null)"
 grep -qE "/work/loadgen copy -target incluster .* -multiple 0 -baseline-documents 130089 -baseline-comments 268870 -baseline-asks 13293 -max-multiple 7 -private-projects ACME,BETA -out /work/copy -copy-id [^ ]+ -run-start $restore_start -write-targets-from " "$fake/runner-starts" ||
   fail "tenfold's multiply does not choose its multiple from the default counts within the claim's multiple: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
@@ -10029,6 +10083,7 @@ run_cluster replay-mix --namespace "$ns" pw --mix "$replay_mix_file" --rate-mult
 steps=(
   "file store's rewrite|$(rline 'file-store-rewrite -pg-file')"
   "Legion stand-in's settings|$(rline 'loadgen legion-settings')"
+  "the pull request subscribers|$(rline2 "secrets='/work/secrets/pr-subscribers-pw." 'sh -c name=')"
   "step 0's count|$(rline2 "secrets='/work/secrets/background-before-pw." 'sh -c name=')"
   "step 1's drain|$(rline2 "secrets='/work/secrets/background-drain-pw." 'sh -c name=')"
   "step 2's stop of the worker|$(rline 'scale deployment dispatch-worker --replicas 0')"
@@ -10069,14 +10124,22 @@ for want in "/work/loadgen run -source mix " " -out /work/steps/pw/phase " " -mi
   [[ $got == *"$want"* ]] || fail "step 3's loadgen run lacks '$want': $got"
 done
 got=$(grep '^webhooks-phase-pw ' "$fake/runner-starts") || fail "step 3 started no webhook sender"
-[[ $got == *"/work/loadgen webhooks -listener http://listener.$ns.svc:9020/webhook/github -secret-file /work/secrets/webhooks-phase-pw."*"/github-webhook-secret -rates /work/steps/pw/webhook-rates.json -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -hour peak -duration 5m -phase-copies 10 -out /work/steps/pw/phase/webhooks.json" ]] ||
-  fail "step 3's webhook sender is not loadgen webhooks at the run's hour for T, each delivery 10 times, into the phase's directory: $got"
+[[ $got == *"/work/loadgen webhooks -listener http://listener.$ns.svc:9020/webhook/github -secret-file /work/secrets/webhooks-phase-pw."*"/github-webhook-secret -rates /work/steps/pw/webhook-rates.json -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 5m -phase-copies 10 -out /work/steps/pw/phase/webhooks.json" ]] ||
+  fail "step 3's webhook sender is not loadgen webhooks at the run's hour for T, each delivery 10 times, on the subscribed pull requests, into the phase's directory: $got"
 # The window: the sender through the warm-up and the window at the run's multiple, and the
 # window's writes once each.
 got=$(grep '^webhooks-pw ' "$fake/runner-starts") || fail "the window started no webhook sender"
-[[ $got == *" -hour peak -duration 150s -rate-multiple 10 -out /work/steps/pw/webhooks.json" ]] ||
-  fail "the window's webhook sender does not send through the warm-up and the window at the run's multiple: $got"
+[[ $got == *" -subscribed /work/steps/pw/pr-subscribers.json -hour peak -duration 150s -rate-multiple 10 -out /work/steps/pw/webhooks.json" ]] ||
+  fail "the window's webhook sender does not send through the warm-up and the window at the run's multiple, on the subscribed pull requests: $got"
+# The pull request subscribers: production's peak times M on the seeded heads, on the listener's
+# token by file, from before step 0 (above) to the run's end.
+got=$(grep '^pr-subscribers-pw ' "$fake/runner-starts") || fail "replay-mix started no loadgen pr-subscribers"
+[[ $got == *"/work/loadgen pr-subscribers -listener http://listener.$ns.svc:9020 -listener-token-file /work/secrets/pr-subscribers-pw."*"/listener-token -nats nats://nats.$ns.svc:4222 -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -multiple 10 -out /work/steps/pw/pr-subscribers.json" ]] ||
+  fail "the subscribers are not loadgen pr-subscribers at the run's multiple on the seeded heads with the listener's token by file: $got"
+grep -qx 'pr-subscribers-pw' "$fake/runner-stops" || fail "replay-mix did not stop loadgen pr-subscribers: $(cat "$fake/runner-stops" 2>/dev/null)"
 got=$(grep '^replay-mix-pw ' "$fake/runner-starts") || fail "the window ran no loadgen run"
+[[ $got == *" -step-parts pod_restarts,pg_statements,hub_store,pr_subscribers "* ]] ||
+  fail "the window's run does not name the pull request subscribers' record among its parts: $got"
 [[ $got != *-phase-copies* ]] || fail "the window's run sends copies of each write: $got"
 for want in webhooks-phase-pw webhooks-pw; do
   grep -qE "^$want github-webhook-secret 600 700 $hook\$" "$fake/runner-credentials" ||
@@ -10114,6 +10177,12 @@ FAKE_RC_FAIL_JOB=webhooks-phase-ps run_cluster replay-mix --namespace "$ns" ps -
   fail "a step 3 sender that failed did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
 { [ ! -e "$run_dir/steps/ps/phase.json" ] && ! grep -qE '^(background-start-ps|replay-mix-ps) ' "$fake/runner-starts"; } ||
   fail "the run went on past a failed step 3 sender"
+# Subscribers that register no session stop the run before the phase, naming their log.
+FAKE_PR_SUBSCRIBERS_DOWN=1 run_cluster replay-mix --namespace "$ns" pd --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500
+{ ((RC != 0)) && grep -qF 'replay-mix pd: loadgen pr-subscribers wrote no record of its sessions and ended with 0, so no pull request is subscribed; its log is /work/logs/pr-subscribers-pd.log' "$tmp/out"; } ||
+  fail "subscribers that registered no session did not stop the run naming them: exit $RC: $(tail -n 3 "$tmp/out")"
+! grep -qE '^(background-before-pd|replay-mix-pd) ' "$fake/runner-starts" || fail "the run went on past subscribers that registered no session"
 
 # Each malformed or lone phase or sender flag is refused by name before anything is applied.
 for bad in "--phase-duration 5m|--phase-duration belongs to --background-multiple" \
@@ -10770,16 +10839,33 @@ jq -e 'any(.items[]; .metadata.name == "dispatch-5d9c")' "$sdir/pods-window-star
   fail "pods-window-start.json does not hold the Dispatch pod running as the window opened"
 ! jq -e 'any(.items[]; .metadata.name == "dispatch-5d9c")' "$sdir/pods-window-end.json" >/dev/null ||
   fail "pods-window-end.json holds the Dispatch pod the kill deleted in the window, so it was not listed at the window's end"
-grep -q '^replay-mix-wp .* -step-parts pod_restarts,pg_statements ' "$fake/runner-starts" ||
-  fail "loadgen run was not given -step-parts pod_restarts,pg_statements: $(grep '^replay-mix-wp ' "$fake/runner-starts")"
+grep -q '^replay-mix-wp .* -step-parts pod_restarts,pg_statements,hub_store ' "$fake/runner-starts" ||
+  fail "loadgen run was not given -step-parts pod_restarts,pg_statements,hub_store: $(grep '^replay-mix-wp ' "$fake/runner-starts")"
+# The hub store part's file: each hub pod's claim and peak from the run's readings, in the step and
+# in the runner's step directory before judge-input reads it, and shipped with the step's files.
+jq -e '[.pods[].pod] == ["nats-0", "nats-1", "nats-2"] and .stop_pct == 80' "$sdir/hub-store.json" >/dev/null ||
+  fail "replay-mix wrote no hub-store.json of the three hub pods: $(cat "$sdir/hub-store.json" 2>/dev/null)"
+cmp -s "$sdir/hub-store.json" "$fake/runner/work/steps/wp/hub-store.json" || fail "replay-mix did not put hub-store.json into the runner's step directory"
+put=$(rline ':/work/steps/wp/hub-store.json')
+judge=$(rline 'loadgen judge-input')
+{ [ -n "$put" ] && [ -n "$judge" ] && ((put < judge)); } || fail "hub-store.json reached the runner after judge-input ran (put ${put:-none}, judge-input ${judge:-none})"
+grep -q 'job-files .* stand-ins.json hub-store.json ' "$fake/kubectl.log" || fail "replay-mix did not ship hub-store.json with the step's files"
 grep -q '^scrape-wp .* -meta /work/steps/wp/meta.json ' "$fake/runner-starts" ||
   fail "loadgen scrape-processes was not given -meta /work/steps/wp/meta.json: $(grep '^scrape-wp ' "$fake/runner-starts")"
 jq -e '.[] | select(.pod == "dispatch-5d9c") | .address == "10.1.2.3:8766" and .ended == true and .final_log == "final-metrics-dispatch-5d9c.log"' "$sdir/pods.json" >/dev/null ||
   fail "pods.json does not give the Dispatch pod the kill deleted its recorded address 10.1.2.3:8766, ended, by its name: $(cat "$sdir/pods.json")"
 jq -e 'all(.[]; .pod != null and .pod != "")' "$sdir/pods.json" >/dev/null || fail "a pods.json record names no pod: $(cat "$sdir/pods.json")"
+# A window of 3 h at --rate-multiple 10 writes 1351454 × 10 × (30 + 10800) B, a 171Gi claim's worth,
+# more than the copy's default 114Gi claims: refused, naming both, before anything starts.
+starts_before=$(wc -l <"$fake/runner-starts")
+run_cluster replay-mix --namespace "$ns" big --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour day --duration 3h "${embed_args[@]}"
+{ ((RC != 0)) && grep -qF "replay-mix big: run $run's hub claims are 114Gi each, and its window of 30 + 10800 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 1351454 B/s × (10 × (30 + 10800) + 0 × 0) = 146362468200 B (136.3 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 171Gi; nothing was started" "$tmp/out"; } ||
+  fail "replay-mix ran a window its copy's hub claims cannot hold: $(cat "$tmp/out")"
+[ "$(wc -l <"$fake/runner-starts")" = "$starts_before" ] && [ ! -e "$run_dir/steps/big" ] ||
+  fail "replay-mix started something of a run its hub claims cannot hold: $(tail -n 2 "$fake/runner-starts")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --kill-at exited $RC: $(cat "$tmp/out")"
-pass "replay-mix lists every pod of the run before loadgen run starts and before Dispatch is scaled to 0, into the step and the runner, gives loadgen run -step-parts pod_restarts,pg_statements and scrape-processes -meta, and pods.json gives a pod killed in the window its recorded address, ended, by name"
+pass "replay-mix lists every pod of the run before loadgen run starts and before Dispatch is scaled to 0, into the step and the runner, gives loadgen run -step-parts pod_restarts,pg_statements,hub_store and scrape-processes -meta, puts hub-store.json where judge-input reads and ships it, and pods.json gives a pod killed in the window its recorded address, ended, by name"
 }
 
 part_apply_render_refusals() {
@@ -10830,6 +10916,145 @@ CLUSTER_TEST_REFUSE=pod:dispatch-aaaaaaaaaaaa run_cluster_override "$refuse_one"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the refused fleet render exited $RC: $(cat "$tmp/out")"
 pass "a render refusal of a manifest apply_manifest applies, of the ranking Dispatch or of a --fleet build stops the run naming the render, with nothing of it applied and no kubectl failure reported"
+}
+
+part_hub_store() {
+# ---- (ccc) the hub's store watch --------------------------------------------------------------------
+
+# The hub's max_file_store is above each pod's claim (nats-values.yaml), so a pod's disk can fill
+# before any stream's limit holds. The watch, a loop of the run's sampler from up on, reads each hub
+# pod's data volume; the first reading past HUB_STORE_STOP_PCT of a claim stops the run by name:
+# each live command of it takes a TERM and says the pod, its use and its claim, and each runner job
+# still running takes a TERM. A claim a KiB under the line, and a read that fails, stop nothing,
+# and the step's hub-store.json gives each claim's peak and size, a pod no read reached with none.
+local hub_run hub_dir hub_df=$fake/hub-df hub_err=$tmp/hub-command.err
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-hub-store
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up exited $RC: $(cat "$tmp/out")"
+hub_run=$(jq -r .data.run "$fake/lock.json")
+hub_dir=$LOADTEST_CLUSTER_ROOT/$hub_run
+# shellcheck disable=SC2329 # wait_for calls it by name
+hub_sampled() { [ "$(jq -rs '[.[] | select(has("used_bytes")) | .pod] | unique | length' "$hub_dir/hub-store.jsonl" 2>/dev/null)" = 3 ]; }
+wait_for "the run's sampler to read each hub pod's data volume into hub-store.jsonl" hub_sampled
+grep -qF -- "-n $ns exec nats-2 -c nats -- df -Pk /data" "$fake/kubectl.log" ||
+  fail "the sampler read no hub pod's data volume by df in its nats container: $(grep -F 'df -Pk' "$fake/kubectl.log" | head -n 3)"
+[ "$(jq -r .hub_claim_gi "$hub_dir/state.json")" = 114 ] && [ "$(grep -c '^ *storage: 114Gi$' "$fake/applied.yaml")" = 1 ] ||
+  fail "up alone did not record the default hub claim, 114Gi, in state.json and render the hub's claim template of it: $(jq -c .hub_claim_gi "$hub_dir/state.json"), $(grep -n 'storage:' "$fake/applied.yaml")"
+pass "the run's sampler reads each hub pod's data volume, from up on, into hub-store.jsonl, and up alone makes the default hub claim, 114Gi, which state.json records"
+mkdir -p "$hub_df"
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  CLUSTER_ROOT=$LOADTEST_CLUSTER_ROOT
+  set_run "$hub_run"
+  # The run's own sampler reads these volumes too; each case below watches them alone.
+  stop_daemon sampler
+  readings=$RUN_DIR/$HUB_STORE_READINGS
+  export FAKE_FAST_SLEEP=$HUB_STORE_POLL_SECONDS FAKE_HUB_DF_DIR=$hub_df
+  # hub_polls N: whether the readings hold N or more of each hub pod.
+  # shellcheck disable=SC2329 # wait_for calls it by name
+  hub_polls() { [ "$(jq -rs --argjson n "$1" '[group_by(.pod)[] | select(length >= $n)] | length' "$readings" 2>/dev/null)" = 3 ]; }
+  # hub_command ERR NAME: a command of the run that stops on a TERM as up, all, tenfold and
+  # replay-mix do (exit_on_signal), registered as each command of a run is, its standard error in
+  # ERR; its pid in HUB_CMD.
+  hub_command() {
+    bash -c 'source "$1"; RUN_DIR=$2; CMD=$3; exit_on_signal; while :; do sleep 1; done' hub-command "$cluster" "$RUN_DIR" "$2" 2>"$1" &
+    HUB_CMD=$!
+    proc_start "$HUB_CMD" >"$RUN_DIR/commands/$HUB_CMD"
+  }
+
+  # Under the line: nats-0 at 50% and then just under 70%, nats-1 a KiB under 80% at every read,
+  # and nats-2's read failing.
+  rm -f -- "$readings"
+  printf '%s\n' '119537664 59768832' '119537664 83676364' >"$hub_df/nats-0"
+  printf '%s\n' '119537664 95630131' >"$hub_df/nats-1"
+  export FAKE_HUB_DF_FAIL=nats-2
+  hub_command "$hub_err.under" up
+  under=$HUB_CMD
+  hub_store_watch "$readings" &
+  watch=$!
+  wait_for "two readings of each hub pod under the stop line" hub_polls 2
+  kill "$watch" 2>/dev/null || true
+  wait "$watch" 2>/dev/null || true
+  [ ! -e "$RUN_DIR/$HUB_STORE_STOP" ] || fail "a claim a KiB under 80% stopped the run: $(cat "$RUN_DIR/$HUB_STORE_STOP")"
+  kill -0 "$under" 2>/dev/null || fail "a command of the run ended with no claim past 80%: $(cat "$hub_err.under")"
+  [ ! -s "$fake/runner-stops" ] || fail "the store watch stopped runner jobs with no claim past 80%: $(cat "$fake/runner-stops")"
+  jq -se 'map(select(.pod == "nats-2")) | length > 0 and all(has("error") and (.error | test("nats-2")) and (has("used_bytes") | not))' "$readings" >/dev/null ||
+    fail "a failed read is not a reading with its error and no number: $(grep nats-2 "$readings" | head -n 2)"
+  OPT=([rate-multiple]=10 [background-multiple]=10 [phase-duration]=1h [duration]=1h)
+  hub_store_json >"$tmp/hub-store.json"
+  jq -e --argjson poll "$HUB_STORE_POLL_SECONDS" '.stop_pct == 80 and .poll_seconds == $poll and [.pods[].pod] == ["nats-0", "nats-1", "nats-2"]
+    and .sizing == {write_bytes_per_second: 1351454, rate_multiple: 10, background_multiple: 10, phase_seconds: 3600, warmup_seconds: 30,
+      window_seconds: 3600, need_bytes: 97710124200, claim_bytes: 122406567936}
+    and (.pods[0] | .size_bytes == 122406567936 and .peak_used_bytes == 85684596736 and .readings >= 2 and .errors == 0 and (.peak_at | test("Z$")))
+    and (.pods[1] | .size_bytes == 122406567936 and .peak_used_bytes == 97925254144)
+    and (.pods[2] | .size_bytes == null and .peak_used_bytes == null and .readings == 0 and .errors >= 2 and (.last_error | test("nats-2")))' \
+    "$tmp/hub-store.json" >/dev/null ||
+    fail "hub-store.json does not give the claims' sizing, each claim's size and peak, and the pod no read reached none: $(cat "$tmp/hub-store.json")"
+  # The claim a run's inputs need, never below the default: at both multiples 10, an hour of phase
+  # and an hour of window, 114Gi; three hours of phase, 228Gi; a five-minute window alone at
+  # multiple 1, the default.
+  for c in "10 10 1h 1h 97710124200 114" "10 10 3h 1h 195014812200 228" "1 - - 5m 445979820 114"; do
+    read -r r m t w bytes gi <<<"$c"
+    OPT=([rate-multiple]=$r [duration]=$w)
+    [ "$m" = - ] || OPT+=([background-multiple]=$m [phase-duration]=$t)
+    hub_claim_inputs
+    hub_claim_size
+    [ "$HUB_NEED_BYTES $HUB_NEED_GI" = "$bytes $gi" ] ||
+      fail "a run at --rate-multiple $r, --background-multiple $m, --phase-duration $t and --duration $w needs $HUB_NEED_BYTES B and a ${HUB_NEED_GI}Gi claim, not $bytes B and ${gi}Gi: $HUB_NEED_WORDS"
+  done
+  OPT=()
+  # A TERM that is not the watch's is said as no stop of the watch's.
+  kill -TERM "$under"
+  rc=0
+  wait "$under" || rc=$?
+  ((rc == 143)) || fail "a command of the run TERMed exited $rc, not 143"
+  ! grep -qF "store watch" "$hub_err.under" || fail "a command TERMed with no claim past 80% named the store watch: $(cat "$hub_err.under")"
+  pass "a claim a KiB under 80% and a failed read stop nothing, and hub-store.json gives each claim's size and peak, a pod no read reached with none"
+
+  # Past the line: nats-1 just under 70%, then a KiB past 80%, with two runner jobs still running.
+  rm -f -- "$readings"
+  unset FAKE_HUB_DF_FAIL
+  printf '%s\n' '119537664 59768832' >"$hub_df/nats-0"
+  printf '%s\n' '119537664 83676364' '119537664 95630132' >"$hub_df/nats-1"
+  printf '%s\n' '119537664 11953766' >"$hub_df/nats-2"
+  printf '%s\n' replay-mix-tf webhooks-tf >"$fake/runner-running"
+  hub_command "$hub_err" tenfold
+  stopped=$HUB_CMD
+  hub_store_watch "$readings" &
+  watch=$!
+  # shellcheck disable=SC2329 # wait_for calls it by name
+  hub_stopped() { [ -s "$RUN_DIR/$HUB_STORE_STOP" ] && ! kill -0 "$stopped" 2>/dev/null; }
+  wait_for "the store watch to stop the run once nats-1's claim passed 80%" hub_stopped
+  rc=0
+  wait "$stopped" || rc=$?
+  ((rc == 143)) || fail "the command the store watch stopped exited $rc, not 143"
+  want="the hub's store watch stopped run $hub_run: nats-1's claim holds 91.2 GiB of its 114.0 GiB (80.0%), past the 80% stop line"
+  [ "$(cat "$RUN_DIR/$HUB_STORE_STOP")" = "$want" ] ||
+    fail "the store watch's stop does not name the pod, its use and its claim: $(cat "$RUN_DIR/$HUB_STORE_STOP")"
+  grep -qF "tenfold: $want" "$hub_err" || fail "the command the store watch stopped does not say why: $(cat "$hub_err")"
+  [ "$(sort "$fake/runner-stops" 2>/dev/null)" = "$(printf '%s\n' replay-mix-tf webhooks-tf)" ] ||
+    fail "the store watch did not send each runner job still running its SIGTERM: $(cat "$fake/runner-stops" 2>/dev/null)"
+  # A later reading past the line stops nothing more: a command of the run that starts after the
+  # stop runs on through two more polls.
+  hub_command "$hub_err.after" tenfold
+  after=$HUB_CMD
+  seen=$(wc -l <"$readings")
+  # shellcheck disable=SC2329 # wait_for calls it by name
+  hub_more() { (($(wc -l <"$readings") >= seen + 6)); }
+  wait_for "two more polls of each hub pod past the stop" hub_more
+  kill "$watch" 2>/dev/null || true
+  wait "$watch" 2>/dev/null || true
+  kill -0 "$after" 2>/dev/null || fail "a reading past the line after the stop stopped a later command again: $(cat "$hub_err.after")"
+  [ "$(wc -l <"$fake/runner-stops")" = 2 ] || fail "a reading past the line after the stop stopped runner jobs again: $(cat "$fake/runner-stops")"
+  kill "$after" 2>/dev/null || true
+  wait "$after" 2>/dev/null || true
+)
+pass "the first reading past 80% of a claim stops the run by name: each live command of it says the pod, its use and its claim and exits 143, each runner job still running takes a SIGTERM, and a later reading past the line stops nothing more"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the store watch's cases exited $RC: $(cat "$tmp/out")"
 }
 
 "part_${cluster_test_part//-/_}"

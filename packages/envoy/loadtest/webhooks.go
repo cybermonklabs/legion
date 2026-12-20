@@ -15,6 +15,13 @@ package main
 // review) and its own merge group head, so the listener and the stream keep each copy apart; in
 // the window (-rate-multiple R) the deliveries come at R times the day's rate.
 //
+// Given the pull requests loadgen pr-subscribers subscribes (-subscribed), the deliveries that owe
+// a merge-state read (mergestate.Listener.Observe) owe it at the named day's shares: a
+// pull_request delivery of an action that owes a read names a subscribed pull request at the
+// day's share of those that named one, and a push names the base at the day's share of pushes to
+// a base, which owes a read of each subscribed pull request on it, every replica's, so the phase
+// sends it once.
+//
 // webhookBodies and webhookLeftOut class every event the listener's GitHub route takes;
 // webhooks_test.go derives those events from the route's code (contracts' githubEventKinds and
 // the CI lane's events) and fails on one the sender neither sends nor leaves out with its reason.
@@ -51,15 +58,21 @@ const webhooksFile = "webhooks.json"
 // webhookSender is the login every delivery names as its sender, author and pusher.
 const webhookSender = "loadgen-webhooks"
 
+// webhookBase is the base branch of every pull request the sender names, and the branch the
+// GitHub fake answers as each one's base.
+const webhookBase = "main"
+
 // webhookInflight caps the deliveries in flight at once; an arrival over it is dropped and counted.
 const webhookInflight = 256
 
-// webhookDraw is one delivery to build: its event and action, the head it names, when it is
-// sent, and seq, its place among every delivery of the run, from which its delivery GUID and
-// its object ids are made, so no two deliveries of a run, the copies of one included, share one.
+// webhookDraw is one delivery to build: its event and action, the head it names, whether a push
+// is to the base rather than the head's branch, when it is sent, and seq, its place among every
+// delivery of the run, from which its delivery GUID and its object ids are made, so no two
+// deliveries of a run, the copies of one included, share one.
 type webhookDraw struct {
 	event, action string
 	head          prHead
+	base          bool
 	at            time.Time
 	run           int64
 	seq           int64
@@ -92,7 +105,7 @@ func (d webhookDraw) repository() map[string]any {
 	sum := sha256.Sum256([]byte(d.head.Repo))
 	return map[string]any{
 		"id": int64(binary.BigEndian.Uint32(sum[:4])), "full_name": d.head.Repo, "name": name, "private": false,
-		"owner": map[string]any{"login": owner, "type": "Organization"}, "default_branch": "main",
+		"owner": map[string]any{"login": owner, "type": "Organization"}, "default_branch": webhookBase,
 	}
 }
 
@@ -109,7 +122,7 @@ func (d webhookDraw) pullRequests() []any {
 	return []any{map[string]any{
 		"number": d.head.Number,
 		"head":   map[string]any{"sha": d.head.SHA, "ref": d.branch(), "repo": map[string]any{"full_name": d.head.Repo}},
-		"base":   map[string]any{"ref": "main", "repo": map[string]any{"full_name": d.head.Repo}},
+		"base":   map[string]any{"ref": webhookBase, "repo": map[string]any{"full_name": d.head.Repo}},
 	}}
 }
 
@@ -119,7 +132,7 @@ func (d webhookDraw) pullRequest() map[string]any {
 		"merged": false, "draft": false, "updated_at": d.when(), "user": d.user(),
 		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", d.head.Repo, d.head.Number),
 		"head":     map[string]any{"sha": d.head.SHA, "ref": d.branch(), "repo": map[string]any{"full_name": d.head.Repo}},
-		"base":     map[string]any{"ref": "main", "repo": map[string]any{"full_name": d.head.Repo}},
+		"base":     map[string]any{"ref": webhookBase, "repo": map[string]any{"full_name": d.head.Repo}},
 	}
 }
 
@@ -223,7 +236,11 @@ var webhookBodies = map[string]func(d webhookDraw) map[string]any{
 	},
 	"push": func(d webhookDraw) map[string]any {
 		after := d.sha("push")
-		return map[string]any{"ref": "refs/heads/" + d.branch(), "before": d.head.SHA, "after": after, "created": false, "deleted": false,
+		ref, before := "refs/heads/"+d.branch(), d.head.SHA
+		if d.base {
+			ref, before = "refs/heads/"+webhookBase, d.sha("base")
+		}
+		return map[string]any{"ref": ref, "before": before, "after": after, "created": false, "deleted": false,
 			"forced": false, "repository": d.repository(), "sender": d.user(), "pusher": map[string]any{"name": webhookSender},
 			"commits":     []any{map[string]any{"id": after, "message": "loadgen push", "timestamp": d.when()}},
 			"head_commit": map[string]any{"id": after, "message": "loadgen push", "timestamp": d.when()}}
@@ -456,25 +473,38 @@ func webhookReplicas(heads []prHead, spans map[string]int, copies int) ([][]prHe
 
 // webhooksRecord is the sender's record: the day and source of its rates, the hour and multiple
 // it sent them at, the copies of each delivery, when it sent, and each event and action's
-// deliveries sent and how the listener answered them, and each event of the day it sent none of.
+// deliveries sent and how the listener answered them, each event of the day it sent none of, and,
+// given the subscribed pull requests, what it sent of the deliveries that owe a merge-state read.
 type webhooksRecord struct {
-	From         time.Time      `json:"from"`
-	To           time.Time      `json:"to"`
-	Source       string         `json:"source"`
-	Hour         string         `json:"hour"`
-	RateMultiple float64        `json:"rate_multiple"`
-	Copies       int            `json:"copies"`
-	Started      time.Time      `json:"started"`
-	Ended        time.Time      `json:"ended"`
-	LastSent     *time.Time     `json:"last_sent,omitempty"`
-	Split        *webhookSplit  `json:"split,omitempty"`
-	Sent         []webhooksSent `json:"sent"`
-	Dropped      int            `json:"dropped"`
-	LeftOut      []webhookLeft  `json:"left_out,omitempty"`
-	Deliveries   int            `json:"deliveries"`
-	Answered     map[string]int `json:"answered"`
+	From         time.Time           `json:"from"`
+	To           time.Time           `json:"to"`
+	Source       string              `json:"source"`
+	Hour         string              `json:"hour"`
+	RateMultiple float64             `json:"rate_multiple"`
+	Copies       int                 `json:"copies"`
+	Started      time.Time           `json:"started"`
+	Ended        time.Time           `json:"ended"`
+	LastSent     *time.Time          `json:"last_sent,omitempty"`
+	Split        *webhookSplit       `json:"split,omitempty"`
+	Sent         []webhooksSent      `json:"sent"`
+	Dropped      int                 `json:"dropped"`
+	LeftOut      []webhookLeft       `json:"left_out,omitempty"`
+	Deliveries   int                 `json:"deliveries"`
+	Answered     map[string]int      `json:"answered"`
+	MergeState   *webhooksMergeState `json:"merge_state,omitempty"`
 	statuses     map[string]*webhooksSent
 	mu           sync.Mutex
+}
+
+// webhooksMergeState is what the sender sent of the deliveries that owe a merge-state read: the
+// subscribed pull requests it names, the shares it sent at, and the pull_request deliveries that
+// named a subscribed one and the pushes to the base.
+type webhooksMergeState struct {
+	Subscribed         int     `json:"subscribed"`
+	TriggerShare       float64 `json:"subscribed_trigger_share"`
+	BasePushShare      float64 `json:"base_push_share"`
+	SubscribedTriggers int     `json:"subscribed_triggers"`
+	BasePushes         int     `json:"base_pushes"`
 }
 
 // webhooksSent is one event and action's deliveries and the listener's answers to them, by
@@ -536,22 +566,84 @@ func (p webhookPoster) post(ctx context.Context, d webhookDraw) string {
 }
 
 // webhookRun is one run of the sender: its plan, the heads it names (by replica, aligned, for
-// copies above 1), the copies of each delivery, the run's id, the arrivals' seed, and the
-// deliveries it holds in flight at most.
+// copies above 1), the copies of each delivery, the run's id, the arrivals' seed, the deliveries
+// it holds in flight at most, and where the deliveries that owe a merge-state read go, if any.
 type webhookRun struct {
-	plan     webhookPlan
-	replicas [][]prHead
-	copies   int
-	run      int64
-	seed     uint64
-	inflight int64
-	poster   webhookPoster
-	sleep    func(context.Context, time.Time) bool
+	plan          webhookPlan
+	replicas      [][]prHead
+	copies        int
+	run           int64
+	seed          uint64
+	inflight      int64
+	subscriptions *webhookSubscriptions
+	poster        webhookPoster
+	sleep         func(context.Context, time.Time) bool
+}
+
+// mergeStateTriggers are the pull_request actions on which the listener owes a read of the pull
+// request (mergestate's parseTrigger): a new head, one reopened, a push to it, one leaving draft,
+// and a close. An edit owes one only where it moves the base, which the sender's edits do not.
+var mergeStateTriggers = map[string]bool{"opened": true, "reopened": true, "synchronize": true, "ready_for_review": true, "closed": true}
+
+// webhookSubscriptions is where the deliveries that owe a merge-state read go, given the pull
+// requests loadgen pr-subscribers subscribes: the slots of the sender's heads subscribed on every
+// replica it sends to and the other slots, and the named day's shares, of the pull_request
+// deliveries of a trigger action those that named a subscribed pull request, and of the pushes
+// those to a base.
+type webhookSubscriptions struct {
+	subscribed, others []int
+	triggerShare       float64
+	baseShare          float64
+}
+
+// newWebhookSubscriptions finds rec's subscribed pull requests among replicas, the heads the
+// sender names. A record that subscribes no slot on every replica is refused.
+func newWebhookSubscriptions(rec prSubscribersRecord, replicas [][]prHead) (*webhookSubscriptions, error) {
+	held := map[string]bool{}
+	for _, s := range rec.Sessions {
+		for _, p := range s.PullRequests {
+			held[p.key()] = true
+		}
+	}
+	w := &webhookSubscriptions{triggerShare: rec.TriggerShare, baseShare: rec.BasePushShare}
+	for j := range replicas[0] {
+		all := true
+		for _, heads := range replicas {
+			all = all && held[prSubscribed{Repo: heads[j].Repo, Number: heads[j].Number}.key()]
+		}
+		if all {
+			w.subscribed = append(w.subscribed, j)
+		} else {
+			w.others = append(w.others, j)
+		}
+	}
+	if len(w.subscribed) == 0 {
+		return nil, fmt.Errorf("-subscribed subscribes none of the heads the sender names on each of its %d replicas: loadgen pr-subscribers' -multiple must be at least -phase-copies", len(replicas))
+	}
+	return w, nil
+}
+
+// place is where a draw of planned at slot j goes: a pull_request delivery of a trigger action to
+// a subscribed slot at the trigger share and to another slot otherwise, which subscribed says;
+// a push to the base at the base share, which base says; any other draw to j.
+func (s *webhookSubscriptions) place(r *rand.Rand, planned webhookPlanned, j int) (slot int, subscribed, base bool) {
+	switch {
+	case planned.event == "push":
+		return j, false, r.Float64() < s.baseShare
+	case planned.event == "pull_request" && mergeStateTriggers[planned.action]:
+		if r.Float64() < s.triggerShare || len(s.others) == 0 {
+			return s.subscribed[r.IntN(len(s.subscribed))], true, false
+		}
+		return s.others[r.IntN(len(s.others))], false, false
+	}
+	return j, false, false
 }
 
 // send sends the deliveries whose arrivals fall in [from, to), each arrival's copies together at
 // its offset, and records each answer in rec. An arrival whose copies would pass the in-flight
-// cap is dropped whole, so no arrival reaches some replicas and not others.
+// cap is dropped whole, so no arrival reaches some replicas and not others. A push to the base is
+// sent once: every replica's pull requests are on the one base of the repository, so the one push
+// owes the reads of all of them, as a copy for each replica would owe each of them again.
 func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksRecord) {
 	r := rand.New(rand.NewPCG(w.seed, w.seed^0x9e3779b97f4a7c15))
 	arrivals := mergeArrivals(r, w.plan.total*86400, from, to)
@@ -562,18 +654,35 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 	for _, at := range arrivals {
 		planned := w.plan.pick(r.Float64())
 		j := r.IntN(len(w.replicas[0]))
+		var subscribed, base bool
+		if w.subscriptions != nil {
+			j, subscribed, base = w.subscriptions.place(r, planned, j)
+		}
 		if !w.sleep(ctx, at) {
 			return
 		}
-		if inflight.Load()+int64(w.copies) > w.inflight {
+		copies := w.copies
+		if base {
+			copies = 1
+		}
+		if inflight.Load()+int64(copies) > w.inflight {
 			rec.mu.Lock()
-			rec.Dropped += w.copies
+			rec.Dropped += copies
 			rec.mu.Unlock()
-			seq += int64(w.copies)
+			seq += int64(copies)
 			continue
 		}
-		for k := range w.copies {
-			d := webhookDraw{event: planned.event, action: planned.action, head: w.replicas[k][j], at: at, run: w.run, seq: seq}
+		if rec.MergeState != nil && (subscribed || base) {
+			rec.mu.Lock()
+			if subscribed {
+				rec.MergeState.SubscribedTriggers += copies
+			} else {
+				rec.MergeState.BasePushes += copies
+			}
+			rec.mu.Unlock()
+		}
+		for k := range copies {
+			d := webhookDraw{event: planned.event, action: planned.action, head: w.replicas[k][j], base: base, at: at, run: w.run, seq: seq}
 			seq++
 			inflight.Add(1)
 			wg.Go(func() {
@@ -596,12 +705,14 @@ func runWebhooks(args []string) error {
 	copies := fs.Int("phase-copies", 0, "the pre-window phase's multiple M: each delivery of the day's rate is sent M times at its offset, copy k naming replica k's head, each copy with its own ids (1 names replica 0 alone); it takes no -rate-multiple")
 	rateMultiple := fs.Float64("rate-multiple", 1, "the window's multiple: without -phase-copies the deliveries come at this many times the day's rate, each naming a head of any replica")
 	seed := fs.Uint64("rng-seed", 1, "the seed of the arrivals and of each delivery's event and head, so one seed sends one schedule")
+	subscribedPath := fs.String("subscribed", "", "loadgen pr-subscribers' record: each pull_request delivery of an action that owes a merge-state read names a subscribed pull request at the record's share of the named day, and each push names the base main at the day's share of pushes to a base")
 	out := fs.String("out", "", "where the record is written (required)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r>] -out <file>")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r>] [-subscribed <pr-subscribers.json>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Posts GitHub webhook deliveries to the copy's listener, signed with its secret, at the named day's rate of each")
 		_, _ = fmt.Fprintln(fs.Output(), "event and action, each naming an open pull request head the copy holds, and writes")
-		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","copies","started","ended","last_sent","sent":[{"event","action","sent","answered"}],"dropped","left_out":[{"event","deliveries","why"}],"deliveries","answered"}.`)
+		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","copies","started","ended","last_sent","sent":[{"event","action","sent","answered"}],"dropped","left_out":[{"event","deliveries","why"}],"deliveries","answered",`)
+		_, _ = fmt.Fprintln(fs.Output(), `"merge_state":{"subscribed","subscribed_trigger_share","base_push_share","subscribed_triggers","base_pushes"}}, the last with -subscribed.`)
 		_, _ = fmt.Fprintln(fs.Output(), "Events: "+strings.Join(slices.Sorted(maps.Keys(webhookBodies)), ", ")+". Left out, with the reason in the record: "+strings.Join(slices.Sorted(maps.Keys(webhookLeftOut)), ", ")+".")
 		fs.PrintDefaults()
 	}
@@ -667,11 +778,23 @@ func runWebhooks(args []string) error {
 		// The window names a head of any replica, each delivery once.
 		replicas, sends = [][]prHead{slices.Concat(replicas...)}, 1
 	}
+	var subscriptions *webhookSubscriptions
+	var mergeState *webhooksMergeState
+	if *subscribedPath != "" {
+		subscribed, err := readPRSubscribers(*subscribedPath)
+		if err != nil {
+			return err
+		}
+		if subscriptions, err = newWebhookSubscriptions(subscribed, replicas); err != nil {
+			return err
+		}
+		mergeState = &webhooksMergeState{Subscribed: len(subscriptions.subscribed) * sends, TriggerShare: subscriptions.triggerShare, BasePushShare: subscriptions.baseShare}
+	}
 	start := time.Now()
-	run := webhookRun{plan: plan, replicas: replicas, copies: sends, run: start.Unix(), seed: *seed, inflight: webhookInflight,
+	run := webhookRun{plan: plan, replicas: replicas, copies: sends, run: start.Unix(), seed: *seed, inflight: webhookInflight, subscriptions: subscriptions,
 		poster: webhookPoster{client: &http.Client{Timeout: 30 * time.Second}, listener: *listener, secret: secret}, sleep: sleepUntil}
 	record := &webhooksRecord{From: rates.From, To: rates.To, Source: rates.Source, Split: rates.Split, Hour: *hour, RateMultiple: *rateMultiple,
-		Copies: sends, Started: start.UTC(), LeftOut: plan.leftOut, Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
+		Copies: sends, Started: start.UTC(), LeftOut: plan.leftOut, Answered: map[string]int{}, MergeState: mergeState, statuses: map[string]*webhooksSent{}}
 	run.send(context.Background(), start, start.Add(*duration), record)
 	record.Ended = time.Now().UTC()
 	for _, key := range slices.Sorted(maps.Keys(record.statuses)) {

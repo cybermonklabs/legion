@@ -94,6 +94,9 @@ type reportRun struct {
 	// FamiliesVersion is the version of the classifier's table the measures' families come from.
 	FamiliesVersion int          `json:"families_version"`
 	Window          reportWindow `json:"window"`
+	// NamedChanges are the -named-changes the run was judged against, each with its commit, the
+	// build's commit and whether the build holds it; absent for a judge given none.
+	NamedChanges []heldChange `json:"named_changes,omitempty"`
 }
 
 // reportMultiples are the run's three independent multiples (P-dispatch-server-066).
@@ -142,6 +145,7 @@ const (
 	unitSeconds = "s"
 	unitRatio   = "ratio"
 	unitCount   = "count"
+	unitGiB     = "GiB"
 )
 
 // The ids of the measures whose id names no family, route or probe line. Each id is stable: a

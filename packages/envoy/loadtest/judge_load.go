@@ -54,6 +54,32 @@ type loadFacts struct {
 	SessionsHeld       *int64 `json:"sessions_held,omitempty"`
 	SessionsHeldReason string `json:"sessions_held_reason,omitempty"`
 	SessionsScheduled  int    `json:"sessions_scheduled"`
+	// Subscribers are loadgen pr-subscribers' sessions the listener held at the window's end
+	// (prSubscribersHeld), which the live-sessions lines take from SessionsHeld: the mix's sessions
+	// stand for production's whole population, its subscribing sessions among them, so these are
+	// sessions over it. SubscribersReason says why a run that ran them has no such count, which
+	// leaves both lines unmeasured.
+	Subscribers       *int64 `json:"subscribers,omitempty"`
+	SubscribersReason string `json:"subscribers_reason,omitempty"`
+}
+
+// prSubscribersHeld is how many of loadgen pr-subscribers' sessions rec says the listener held at
+// the window's end we: every session it registered, where it ran past we, the last registration of
+// each was answered consumer delivery and the listener refused none of its heartbeats. Otherwise it
+// is nil and why rec cannot say.
+func prSubscribersHeld(rec prSubscribersRecord, we time.Time) (*int64, string) {
+	n := len(rec.Sessions)
+	switch {
+	case rec.Ended == nil || rec.Delivery == nil:
+		return nil, fmt.Sprintf("%s holds no end of loadgen pr-subscribers, so it says nothing of its %d sessions at the window's end", prSubscribersFile, n)
+	case rec.Ended.Before(we):
+		return nil, fmt.Sprintf("loadgen pr-subscribers ended at %s, before the window's end at %s (%s)", rec.Ended.UTC().Format(time.RFC3339), we.UTC().Format(time.RFC3339), prSubscribersFile)
+	case rec.HeartbeatErrors > 0:
+		return nil, fmt.Sprintf("the listener refused %d of loadgen pr-subscribers' heartbeats, so %s cannot say how many of its %d sessions it held at the window's end", rec.HeartbeatErrors, prSubscribersFile, n)
+	case rec.Delivery.ConsumerSessions != n:
+		return nil, fmt.Sprintf("%s has %d of its %d sessions on consumer delivery at their last registration, so it cannot say how many the listener held at the window's end", prSubscribersFile, rec.Delivery.ConsumerSessions, n)
+	}
+	return new(int64(n)), ""
 }
 
 // loadMeasures are the load lines of a run that drove a saved mix, gated under floors tenfold
@@ -109,8 +135,17 @@ func loadMeasures(in judgeInput) []measure {
 		out = append(out, line(measureLoadDayRPS, unitPerSecond, compareAtLeast, tenfoldDayRPS, nil, "the run names no mix total or rate multiple"))
 	}
 	var held *float64
-	heldReason := f.SessionsHeldReason
-	if f.SessionsHeld != nil {
+	heldReason, of := f.SessionsHeldReason, ""
+	switch {
+	case f.SessionsHeld == nil:
+		heldReason = joinReasons(f.SessionsHeldReason, f.SubscribersReason)
+	case f.SubscribersReason != "":
+		heldReason = f.SubscribersReason
+	case f.Subscribers != nil:
+		held = new(float64(*f.SessionsHeld - *f.Subscribers))
+		of = fmt.Sprintf(" (the listener's %d live sessions at the window's end less the %d of loadgen pr-subscribers, which are no session of the mix)", *f.SessionsHeld, *f.Subscribers)
+		heldReason = fmt.Sprintf("%.0f%s; the schedule named %d", *held, of, f.SessionsScheduled)
+	default:
 		held = new(float64(*f.SessionsHeld))
 		heldReason = fmt.Sprintf("the listener's live sessions at the window's end; the schedule named %d", f.SessionsScheduled)
 	}
@@ -123,7 +158,7 @@ func loadMeasures(in judgeInput) []measure {
 	default:
 		share := *held / float64(f.SessionsScheduled)
 		out = append(out, line(measureLoadSessionsScheduled, unitRatio, compareAtLeast, tenfoldSessionsOverScheduled, &share,
-			fmt.Sprintf("%.0f held of the %d the schedule named", *held, f.SessionsScheduled)))
+			fmt.Sprintf("%.0f held%s of the %d the schedule named", *held, of, f.SessionsScheduled)))
 	}
 	return out
 }
