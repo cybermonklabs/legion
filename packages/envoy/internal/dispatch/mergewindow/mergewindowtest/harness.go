@@ -1019,15 +1019,24 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Pass(h.t.Context())
+	return h.reconcile().Repair(h.t.Context())
 }
 
 // Reconcile runs one pass of the window reconcile of Repo against the fake GitHub and CIRecords.
 func (h *Harness) Reconcile() {
 	h.t.Helper()
-	if err := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Pass(h.t.Context()); err != nil {
+	if err := h.reconcile().Repair(h.t.Context()); err != nil {
 		h.t.Fatalf("the window reconcile: %v", err)
 	}
+}
+
+// reconcile is the window reconcile of Repo against the fake GitHub and CIRecords, with an event
+// feed whose delivery durable has applied every event the stream holds (CaughtUpWindowEventFeed),
+// so its passes repair as production's do (WindowReconcile.Repair): a repository that owes a
+// complete read, as one never read whole or one whose base moved does, is read whole, and each
+// other repository by the reads its pull requests owe.
+func (h *Harness) reconcile() *delivery.WindowReconcile {
+	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).WithEventFeed(delivery.CaughtUpWindowEventFeed())
 }
 
 // refresh does what the reconcile's runner (delivery.WindowReconcile.Run) does on a wake of

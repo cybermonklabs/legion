@@ -102,6 +102,24 @@ func (f natsWindowFeed) Consumer(ctx context.Context) (WindowConsumer, error) {
 	return WindowConsumer{Bound: info.PushBound, AckFloor: bus.AckFloor(consumerPosition(info))}, nil
 }
 
+// caughtUpWindowFeed is the WindowEventFeed of a test's window: a stream of one message that the
+// delivery durable's bound holder has acknowledged, so each repair pass reads the events applied
+// and stamps the repositories it read (CaughtUpWindowEventFeed).
+type caughtUpWindowFeed struct{}
+
+func (caughtUpWindowFeed) Stream(context.Context) (WindowStream, error) {
+	return WindowStream{ID: "caught-up", LastSeq: 1, MaxAge: 72 * time.Hour}, nil
+}
+
+func (caughtUpWindowFeed) Consumer(context.Context) (WindowConsumer, error) {
+	return WindowConsumer{Bound: true, AckFloor: 1}, nil
+}
+
+// CaughtUpWindowEventFeed is a WindowEventFeed for a window whose events are all applied, for a
+// test harness that delivers each event itself (mergewindowtest.Harness) and reconciles as
+// production does, through Repair. No production caller builds it.
+func CaughtUpWindowEventFeed() WindowEventFeed { return caughtUpWindowFeed{} }
+
 // WithEventFeed has the repair pass read feed: the stream at its start, and the delivery durable
 // when it records a repository, which it stamps read through the pass's start only where the
 // durable has acknowledged every message the stream held then (windowEventsThrough). With none,
