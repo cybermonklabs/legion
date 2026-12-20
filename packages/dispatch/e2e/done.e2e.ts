@@ -1035,10 +1035,10 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
             row(page, seed.oldest).count()
           );
           if (drawn > 0) break;
-          await inboxList(page).evaluate((box) => {
-            if (window.innerWidth >= SPLIT_WIDTH) box.scrollTop += box.clientHeight / 2;
+          await inboxList(page).evaluate((box, split) => {
+            if (window.innerWidth >= split) box.scrollTop += box.clientHeight / 2;
             else window.scrollBy(0, window.innerHeight / 2);
-          });
+          }, SPLIT_WIDTH);
           await frameAndTask(page);
         }
         await expect(row(page, seed.oldest)).toBeVisible();
