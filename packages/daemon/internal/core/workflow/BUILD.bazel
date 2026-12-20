@@ -49,6 +49,7 @@ go_test(
         "group_invariant_test.go",
         "group_member_wait_test.go",
         "group_one_agent_rerun_test.go",
+        "group_pull_request_return_test.go",
         "group_return_test.go",
         "group_round_hand_test.go",
         "group_settle_test.go",
