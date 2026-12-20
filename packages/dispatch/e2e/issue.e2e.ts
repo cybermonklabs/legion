@@ -830,8 +830,10 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
     await expect(
       page.getByRole("link", { name: "https://github.com/sjawhar/legion/pull/1051" })
     ).toHaveCount(0);
-    await openAgentsFollowing(page, 1);
+    const followers = await openAgentsFollowing(page, 1);
+    await expect(followers).toBeVisible();
     await page.keyboard.press("Escape");
+    await expect(followers).toHaveCount(0);
     await expect(pageFits()).resolves.toBe(true);
 
     await page.setViewportSize({ height: 900, width: 1280 });
