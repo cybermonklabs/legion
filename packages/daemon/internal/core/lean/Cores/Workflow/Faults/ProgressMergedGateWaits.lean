@@ -13,8 +13,8 @@ The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attes
 `passAttested` (`Attest.lean:941`), which is called only by `moveOn` (`Step.lean:289`), which `settleRound` (`:462`),
 `settleAttestations` (`:507`), `applyOnMain` (`:545`), `pullRequestEvent` (`:587`) and `report` (`:740`, `:745`,
 `:750`) call; `pullRequestEvent` calls `applyOnMain` (`:575`), `report` calls `settleRound` (`:754`), `report`'s
-`settleStep` (`:766`) and `settle` (`:1015`) call `settleAttestations`, and `step` calls `report`, `pullRequestEvent` and
-`settle` (`Step.lean:1024-1035`). #10082's engine review handler is the write `reviewWrite`, which admits any state
+`settleStep` (`:766`) and `settle` (`:1089`) call `settleAttestations`, and `step` calls `report`, `pullRequestEvent` and
+`settle` (`Step.lean:1129-1141`). #10082's engine review handler is the write `reviewWrite`, which admits any state
 (`Fact.lean:329-333`), so no copy of it reads the gate. So this module copies each of these functions over a gate `gate`
 (`passAttestedGate`, `moveOnGate`, `settleRoundGate`, `settleAttestationsGate`, `applyOnMainGate`,
 `pullRequestEventGate`, `reportGate`, `settleGate`, `stepGate`); over the copy's gate they are the copy's step
@@ -387,13 +387,13 @@ where
     let st := settleAttestationsGate gate st
     (st.s, st.effects)
 
-/-- `settle` (`Step.lean:1013-1016`) over the gate `gate`. -/
+/-- `settle` (`Step.lean:1087-1090`) over the gate `gate`. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate st) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1024-1035`) over the gate `gate`. -/
+/-- `step` (`Step.lean:1129-1141`) over the gate `gate`. -/
 def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then reportGate gate s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -405,6 +405,7 @@ def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Eve
   else if e.kind == EventSettle then settleGate gate s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventReadmitted then readmitted s e.«at»
   else (s, [])
 
 /-! Over the copy's gate the copies are the copy's functions: they differ from them in the gate alone. -/

@@ -101,11 +101,12 @@ next move. It is stated IN FULL, with no exclusion hypotheses (the owner's form,
 `run_keeps_tasks` of [DoneKept.lean](DoneKept.lean), and guarantee 1). [ProgressFinal.lean](ProgressFinal.lean) proves
 `fact_keeps_progress_step`, `run_keeps_progress_step` and `plan_carried_out_step`. The proof is b66fed97's
 (`origin/infra-6532/progress`) ported onto #10082's core: [Fact.lean](Fact.lean), [Progress.lean](Progress.lean), the
-event chain (ProgressEntry*, ProgressAttestPass, ProgressSettle, ProgressEvents*, ProgressAvailable), the report and
-writes (ProgressReport*, ProgressWrites), `Kept` ([ProgressPassHead.lean](ProgressPassHead.lean),
+event chain (ProgressEntry*, ProgressAttestPass, ProgressSettle, ProgressEvents*, ProgressAvailable), the opening of a
+generation ([Readmitted.lean](Readmitted.lean), [ProgressReadmit.lean](ProgressReadmit.lean)), the report and writes
+(ProgressReport*, ProgressWrites), `Kept` ([ProgressPassHead.lean](ProgressPassHead.lean),
 [ProgressKept.lean](ProgressKept.lean)), the close (ProgressClose*, ProgressRelease*), and the controls
 ([ProgressStalls.lean](ProgressStalls.lean), [ProgressStallsReview.lean](ProgressStallsReview.lean), ProgressCloseCx*,
-Faults/Progress*, Witnesses/Reach*).
+Faults/Progress*, Faults/Readmit*, Witnesses/Reach*).
 
 A fact's close is Go's (`closeFact`, [Fact.lean](Fact.lean); Main's rulings of 2026-12-19), in the order of LEGION's
 fix of the held start (HeldReleaseFix on `infra-6532/g2-on-head`: the engine's `agent_available` after the fact's
@@ -141,22 +142,24 @@ with the fix the release starts the held start the ready task queued behind (`Ac
 (`regression_ok`, `regression_hold`, `preFix_refuted`). An agent held by children leaves its held start with no
 blocker, a hold `AtWrites NoHolds` takes (`Holds.agent_held_cx`).
 
-The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`, its
-part `NoMergeWaits` among them: no held start is a merge's, which every core event keeps (`waitAgent_keeps`), every
-engine write the copy models and every write of the close keep (`write_noMergeWaits`,
-`Writes.closeAct_noMergeWaits`), and the loader reads from the core's own waits (`Progress.lean` cites the Go); without
-it a re-admission breaks the ledger outside PR-9's configuration (`Stalls.readmit_needs_noMergeWaits`);
-`Occupants` where no hold stands; `Ledger []` where neither a hold nor a PR-9 state stands), `Kept`, and the contract on
-acts `FactActsL` (`ActsL`: a write leaves `ContractL`, and `Occupants` where no hold stands; `EventOK`'s report clause
-admits row 3's wait, `RefusedStart`: a start the engine refused for a lost role or model stays owed with no run, the
-controller told once, and counts as M1). Three configurations the Go
-reaches are excluded by no premise: a hold (`NoHolds`; the loader gives held task states, `corerun/workflowcore/line.go`),
-a carried running task idle at a step that carries nothing (`Writes.ReadmitStalls`; `CarryPlan`, which ends every wait
-for an agent, `record/plan.go:1579-1583`), and an owe beside an open run of
-another place or generation (`OwesApart`). `fact_keeps_progress_step` reads the proof's form (`FactKeepsInv`,
-[ProgressFact.lean](ProgressFact.lean)) where none stands (a hold and an old owe at the fact's first state or after one
-of its writes, `AtWrites`; the PR-9 state at its first state); its other three branches are the first three rows
-below. INFRA-6532's assumption ledger maps every other premise to the Go test that discharges it or names it a gap.
+The premises are the loader's contract `InvL` (`Contract`, its parts `OwesApart` and `NoMergeWaits` among them: no owe
+stands apart from the open run of its task, role and entry, which every core event keeps and a carried re-admission's
+write keeps by carrying the open runs with the owes its opening carries (`ProgressReadmit.readmit_owesApart`; planted
+fault `Faults/ReadmitOwesApart.lean`, the write without `record.Store.CarryOpenRuns`); no held start is a merge's, which
+every core event keeps (`waitAgent_keeps`), every engine write the copy models and every write of the close keep
+(`write_noMergeWaits`, `Writes.closeAct_noMergeWaits`), and the loader reads from the core's own waits (`Progress.lean`
+cites the Go); `Occupants` and `Ledger []` where no hold stands), `Kept`, and the contract on acts `FactActsL` (`ActsL`:
+a write leaves `Contract`, and `Occupants` where no hold stands; `EventOK`'s report clause admits row 3's wait,
+`RefusedStart`: a start the engine refused for a lost role or model stays owed with no run, the controller told once,
+and counts as M1). A carried re-admission leaves its fact the start of each carried task that runs at a step waiting for
+nothing (`carriedStarts`, `EngineWrite.readmit`; `Writes.ledger_readmit`), and its opening keeps the held starts the load
+read, each of a generation the issue left, until the next `agent_available` withdraws each as run end
+(`ProgressReadmit.readmit_keeps_held_starts`, `readmit_available_withdraws_held`; planted fault
+`Faults/ReadmittedDropsWaiters.lean`, the opening that drops them). One configuration the Go reaches is excluded by no
+premise: a hold (`NoHolds`; the loader gives held task states, `corerun/workflowcore/line.go`).
+`fact_keeps_progress_step` reads the proof's form (`FactKeepsInv`, [ProgressFact.lean](ProgressFact.lean)) where no
+hold stands at the fact's first state or after one of its writes (`AtWrites`); its other branch is the first row below.
+INFRA-6532's assumption ledger maps every other premise to the Go test that discharges it or names it a gap.
 
 Each case a SHARED stall (main has the same stall; its fix lands after the cutover, INFRA-3570's p-after-cutover) makes
 false is a `sorry` in a branch of a case split on exactly that configuration, commented with its row of
@@ -167,8 +170,6 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | Where | Case split on | Row / after-cutover PR | Control |
 | --- | --- | --- | --- |
 | ProgressFinal `fact_keeps_progress_step` | `¬ AtWrites NoHolds`: a hold at the fact's first state or after one of its writes | p-core-holds (no obsolete hold, guarantee 5) / p-core-holds | `Holds.holds_stalls` (ProgressHolds) |
-| same | `¬ AtWrites OwesApart`: an owe beside an open run of its task, role and entry at another place or generation | Re-admission carrying open runs (OwesApart) / p-after-cutover's "OwesApart's owed half", with PR-9 | `ProgressEventsFindings.apart_stalls` |
-| same | `Writes.ReadmitStalls` at the fact's first state | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_start_stalls` |
 | ProgressCloseWhole `closeProgress_step` | `SettleUnfixed`: one more attestation settle pass would change a task | Settle fixpoint / settle fixpoint | `Stalls.settleFixpoint_stalls` |
 | same | `MergeAtClosedPull`: a merge task idle, its own pull request not held, report taken | classification-2026-12-18 row "Merger report with no pull request" (SHARED, after the cutover: infra-6532/merger-no-pull-refused 1921529e, infra-6532/merge-closed-pull 990193e6) | `Stalls.mergeAtClosedPull_stalls` |
 | same | `ReviewRoundOpen`: idle at its review, report taken (the runner drops `round`) | Review round / the round's runner effect | `Stalls.reviewRound_stalls` |
@@ -182,7 +183,6 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | same | `¬ HeadsRecorded` | Review handler (HANDOFF_HEAD_REQUIRED) / same | `Stalls.headsUnrecorded_stalls` |
 | same | `MainGateWaits` | mainGate stall… / mainGate's workflow half | `Stalls.mainGate_stalls` |
 | same | `OwnAttestationStale`, `FailedAtHead` (two branches) | GAP: `SelfCovered` across the review writes / the self-cover invariant | `infra-6532/progress` 05e22ad4 (`runFacts_selfCovered`, `KeptAll.frame`), after the cutover |
-| ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle at a step that carries nothing in the new generation (the re-admission ends every wait for an agent; such a task stands at no merge, `NoMergeWaits`) | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls`, `Stalls.readmit_agent_stalls` |
 | ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld` | `EngineWrite.reviewWrite` | Review handler… / the review handler as an engine write | `Stalls.reviewWrite_stalls` |
 | same three | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | `infra-6532/progress`, plan task t-progress, after the cutover; proof-coverage gap R-1/PG-W0, not a shared defect |
 

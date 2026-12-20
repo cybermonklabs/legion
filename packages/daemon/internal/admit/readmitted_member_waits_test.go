@@ -86,7 +86,19 @@ func TestReadmittedMembersOfAClosedRootWhoseRequestWaitsForItsMergeReadComeBackA
 			if line := waitingLine(t, pool, testProject, nil); slices.Contains(line, rmRoot) {
 				t.Fatalf("the waiting line while %s's request waits for its merge read = %v, want it in no line", rmRoot, line)
 			}
-			assertMembersOwedAndWaiting(t, pool, admission, before, row.cleaned, "while the merge read stands")
+			project, err := claim.ProjectToken(testProject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				lifecycle, found, err := treelifecycle.Read(context.Background(), tx, project, rmRoot)
+				if err != nil {
+					t.Fatalf("read the lifecycle of %s's tree: %v", rmRoot, err)
+				}
+				t.Logf("while the read stands: %s lingers %t (until %v), handed over %t, members owed %t; lifecycle found %t: %+v",
+					rmRoot, root.Lingers(), root.LingerUntil, root.HandedOver, root.MembersOwed, found, lifecycle)
+			})
+			assertMembersOwedAndWaiting(t, pool, admission, before, row.cleaned && !root.Lingers(), "while the merge read stands")
 			// What holds the members while the read stands, however the tree reads: a controller pass
 			// (the admission pass, which brings an owed tree's members back where its rules say,
 			// record.MembersReturnOwed) and a boot (the resume of each suspended phase worker of a running
@@ -114,10 +126,6 @@ func TestReadmittedMembersOfAClosedRootWhoseRequestWaitsForItsMergeReadComeBackA
 			assertMembersOwedAndWaiting(t, pool, admission, before, true, "after the read's answer, before the promotion")
 
 			if row.cleaned {
-				project, err := claim.ProjectToken(testProject)
-				if err != nil {
-					t.Fatal(err)
-				}
 				inTx(t, pool, func(tx pgx.Tx) {
 					lifecycle, found, err := treelifecycle.Read(context.Background(), tx, project, rmRoot)
 					if err != nil || !found {

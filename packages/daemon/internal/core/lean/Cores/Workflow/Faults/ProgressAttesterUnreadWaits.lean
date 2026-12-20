@@ -11,13 +11,13 @@ stands): it waited forever.
 
 The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:1015`), and the plant `stepWith` is `stepPass returnsOnlyPass`.
+called only in `settle`, `Step.lean:1089`), and the plant `stepWith` is `stepPass returnsOnlyPass`.
 
 The fact, on `Witnesses/UnreadReturn.lean`'s `attesterNoRun` before its re-admission (copied here with the running steps
 known): `a` done at `head-a`; `t` implements nothing, attests at its one place, needs `a`, passed at `head-t` with no read
 of `head-t`, its tester's run at place 1 standing, so its read is due (M4, `before_read`). The fact's one act is the
-engine's re-admission into the next generation, which carries the plan and no run (`EngineWrite.readmit`) and on #10082
-leaves no start to the fact; then its close.
+engine's re-admission into the next generation, which carries the plan and no run, with its opening
+(`EngineWrite.readmit`), and leaves no start to the fact (`carriedStarts`: no task runs); then its close.
 
 - `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (its one pass records a read
   head), the fact leaves `t` open with no next move (`stuck`): passed, no run, so no read can be asked (`unreadable`,
@@ -48,13 +48,13 @@ def returnsOnlyPass (st : Stepping) : Stepping := Id.run do
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
-/-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean:1087-1090`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:1129-1141`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -66,6 +66,7 @@ def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × L
   else if e.kind == EventSettle then settlePass pass s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventReadmitted then readmitted s e.«at»
   else (s, [])
 
 /-- Over the copy's last pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/
@@ -148,10 +149,11 @@ def before : State :=
   { (default : State) with
     attests := true, runningAgentsKnown := true, tasks := [aTask, tTask], runs := [tRun], evidence := [tPass] }
 
-/-- The re-admission into generation 1: the plan carried, no run (`Witnesses/UnreadReturn.lean`'s `attesterNoRun`). -/
-def readmitted : State := { before with generation := 1, runs := [] }
+/-- The re-admission into generation 1, as its opening's load reads it: the plan carried, no run
+(`Witnesses/UnreadReturn.lean`'s `attesterNoRun`). -/
+def carriedPlan : State := { before with generation := 1, runs := [] }
 
-def acts : List Act := [.write readmitted]
+def acts : List Act := [.write (Workflow.readmitted carriedPlan 100).1]
 
 /-- The state the fact leaves with the plant, no engine act inside its close. -/
 def planted : State := factOf stepWith before acts 100 [] []
@@ -173,14 +175,14 @@ theorem before_read (reaches : Notice → Prop) : NextMove reaches before (befor
   .read (by decide +kernel) (by decide +kernel)
 
 /-- The fact meets its contract for a step whose effects on these states carry ids above 0: the re-admission is a write
-of the engine that leaves no start to the fact, and leaves the loader's contract, no hold and the running steps as they
-were. -/
+of the engine whose opening carries nothing and that leaves no start to the fact, and leaves the loader's contract, no
+hold and the running steps as they were. -/
 theorem acts_ok (stepFn : State → Event → State × List Effect)
-    (h1 : IdsPositive (stepFn readmitted (NewSettle 100)).2)
-    (h2 : IdsPositive (stepFn (stepFn readmitted (NewSettle 100)).1
-      (NewAgentAvailable 100 (stepFn readmitted (NewSettle 100)).1.generation)).2) :
+    (h1 : IdsPositive (stepFn (Workflow.readmitted carriedPlan 100).1 (NewSettle 100)).2)
+    (h2 : IdsPositive (stepFn (stepFn (Workflow.readmitted carriedPlan 100).1 (NewSettle 100)).1
+      (NewAgentAvailable 100 (stepFn (Workflow.readmitted carriedPlan 100).1 (NewSettle 100)).1.generation)).2) :
     FactActs stepFn 100 [] [] before [] acts := by
-  refine ⟨trivial, [], [], .readmit before readmitted (by inv_decide),
+  refine ⟨trivial, _, [], .readmit before carriedPlan 100 (by inv_decide),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, rfl, h2, rfl, trivial⟩ <;> inv_decide
 
 /-- With the plant, `t` is open and has no next move, whatever notices reach: passed, so neither idle nor waiting for

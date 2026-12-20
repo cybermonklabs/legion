@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressEntry
 import Cores.Workflow.Readmitted
+import Cores.Workflow.LegacyWaits
 
 /-!
 # The opening of a generation in guarantee 1 (PR-9)
@@ -19,8 +20,9 @@ the opening (`EngineWrite.readmit`).
   `readmit_carries_owe`: an owe of a task the carried plan holds running at its place stays owed after the write, its
   episode kept. Planted fault: `Faults/ReadmitOwesApart.lean` (the write without `CarryOpenRuns`).
 - **The held starts** (INV-F16, `readmit_keeps_held_starts`): the write and its opening keep the held starts the load
-  read, each of a generation the issue left (`WaitersReadAgain`); the next `agent_available` withdraws them as run end
-  (`ProgressReadmitWaiters.lean`). Planted fault: `Faults/ReadmittedDropsWaiters.lean`.
+  read, each of a generation the issue left (`WaitersReadAgain`); the next `agent_available` withdraws each one the
+  core owns as run end and keeps none of them (`readmit_available_withdraws_held`). Planted fault:
+  `Faults/ReadmittedDropsWaiters.lean`.
 -/
 
 namespace Workflow
@@ -132,13 +134,99 @@ theorem readmit_withdraws_owe {s s1 : State} {at_ : Core.Time} (h : Readmitted s
 /-- **The held starts are kept through the write and its opening** (INV-F16): the opening reads and writes no held
 start, so the state the write leaves holds the held starts the load read after the carry, each of a generation the
 issue left (`WaitersReadAgain`); the next `agent_available` withdraws each as run end (`invalidAgentWait`,
-`ProgressReadmitWaiters.lean`). -/
+`readmit_available_withdraws_held`). -/
 theorem readmit_keeps_held_starts {s s1 : State} {at_ : Core.Time} (h : Readmitted s s1) :
     (readmitted s1 at_).1.agentWaiters = s1.agentWaiters ∧
       ∀ w ∈ (readmitted s1 at_).1.agentWaiters, w.generation ≠ (readmitted s1 at_).1.generation := by
   obtain ⟨-, -, -, hw, -⟩ := h
   rw [readmitted_state]
   exact ⟨rfl, fun w hm => (hw w hm).1⟩
+
+/-- Each held start of `l` with an episode that is stale in `s` has its withdrawal among the reconciling pass's
+(`staleWithdrawals`, `Proofs.lean`), by the word it is stale by. -/
+theorem mem_staleWithdrawals {s : State} {w : AgentWaiter} (hc : (w.episode != 0 && staleWait s w != "") = true) :
+    ∀ {last : Core.EffectID} {l : List AgentWaiter}, w ∈ l →
+      ∃ f ∈ staleWithdrawals s last l, f.kind = EffectMoot ∧ f.moot.kind = "start" ∧
+        f.moot.subject = agentWaitSubject s.issue w ∧ f.moot.episode = w.episode ∧ f.moot.by_ = staleWait s w
+  | _, [], h => absurd h List.not_mem_nil
+  | last, y :: l, h => by
+    unfold staleWithdrawals
+    rcases List.mem_cons.mp h with h | h
+    · subst h
+      rw [if_pos hc]
+      exact ⟨_, List.mem_cons_self, rfl, rfl, rfl, rfl, rfl⟩
+    · split
+      · obtain ⟨f, hf, hr⟩ := mem_staleWithdrawals hc (last := last + 1) h
+        exact ⟨f, List.mem_cons_of_mem _ hf, hr⟩
+      · exact mem_staleWithdrawals hc h
+
+/-- A starting pass leaves no held start it did not start from: each start withdraws its own (`StartFrom.frame`). -/
+theorem startPass_waiters {p : Option WorkPoint} :
+    ∀ (n j : Nat) (B R : Stepping), StartPass p n j B R → ∀ w ∈ R.s.agentWaiters, w ∈ B.s.agentWaiters
+  | 0, _, B, R, h, w, hw => by
+    have hR : R = B := h
+    rw [hR] at hw
+    exact hw
+  | n + 1, j, B, R, h, w, hw => by
+    by_cases hr : StartReady B.s j ∧ Names p B.s j
+    · obtain ⟨s', effs, hs, hp⟩ := h.1 hr
+      have hw' : w ∈ s'.agentWaiters := startPass_waiters n j _ R hp w hw
+      rw [(Workflow.StartFrom.frame hs).1] at hw'
+      rcases List.mem_append.mp hw' with hw' | hw'
+      · exact List.mem_of_mem_take hw'
+      · exact List.mem_of_mem_drop hw'
+    · exact startPass_waiters n (j + 1) B R (h.2 hr) w hw
+
+/-- **`agent_available` withdraws each held start of another generation.** At the state's generation, its reconciling
+pass (`reconciled`, `Proofs.lean`) withdraws a held start with an episode of another generation as run end
+(`invalidAgentWait`'s first word), and its starting pass after it adds no held start (`startPass_waiters`). -/
+theorem available_withdraws_other {x : State} {at_ : Core.Time} {w : AgentWaiter} (hw : w ∈ x.agentWaiters)
+    (he : w.episode ≠ 0) (hg : w.generation ≠ x.generation) :
+    w ∉ (step x (NewAgentAvailable at_ x.generation)).1.agentWaiters ∧
+      ∃ f ∈ (step x (NewAgentAvailable at_ x.generation)).2, f.kind = EffectMoot ∧ f.moot.kind = "start" ∧
+        f.moot.subject = agentWaitSubject x.issue w ∧ f.moot.episode = w.episode ∧ f.moot.by_ = Core.RunEnd := by
+  have hst : staleWait x w = Core.RunEnd := by
+    unfold staleWait
+    exact if_pos hg
+  have hr : (Core.RunEnd != "") = true := by decide
+  have hc : (w.episode != 0 && staleWait x w != "") = true := by
+    rw [hst, hr, Bool.and_true, bne_iff_ne]
+    exact he
+  have hgone : w ∉ (Workflow.reconciled x at_).s.agentWaiters := by
+    intro hm
+    simp only [Workflow.reconciled, List.mem_filter] at hm
+    have h1 : (w.episode == 0) = false := by simp [he]
+    have h2 : (Core.RunEnd == "") = false := by decide
+    rw [hst, h1, h2] at hm
+    exact absurd hm.2 (by decide)
+  obtain ⟨f, hf, hk, hmk, hsub, hep, hby⟩ := mem_staleWithdrawals hc (last := x.lastEffect) hw
+  have hf' : f ∈ (Workflow.reconciled x at_).effects := hf
+  rw [hst] at hby
+  have hA := Workflow.agent_available x (NewAgentAvailable at_ x.generation) rfl rfl
+  cases hl : x.lingers
+  · have hp := hA.2 hl
+    exact ⟨fun hm => hgone (startPass_waiters _ 0 _ _ hp w hm),
+      f, LegacyWaits.startPass_keeps _ 0 _ _ hp f hf', hk, hmk, hsub, hep, hby⟩
+  · rw [hA.1 hl]
+    exact ⟨hgone, f, hf', hk, hmk, hsub, hep, hby⟩
+
+/-- **The held starts are withdrawn at the next `agent_available`** (INV-F16): after a carried re-admission's write and
+its opening, the next `agent_available`, at the issue's generation, withdraws as run end each held start the load read
+that the core owns (an episode), each of a generation the issue left (`readmit_keeps_held_starts`), and keeps none of
+them. -/
+theorem readmit_available_withdraws_held {s s1 : State} {at_ at' : Core.Time} (h : Readmitted s s1)
+    {w : AgentWaiter} (hw : w ∈ s1.agentWaiters) (he : w.episode ≠ 0) :
+    w ∉ (step (readmitted s1 at_).1 (NewAgentAvailable at' s1.generation)).1.agentWaiters ∧
+      ∃ f ∈ (step (readmitted s1 at_).1 (NewAgentAvailable at' s1.generation)).2, f.kind = EffectMoot ∧
+        f.moot.kind = "start" ∧ f.moot.subject = agentWaitSubject s1.issue w ∧ f.moot.episode = w.episode ∧
+        f.moot.by_ = Core.RunEnd := by
+  obtain ⟨hk, hg⟩ := readmit_keeps_held_starts (at_ := at_) h
+  have hw' : w ∈ (readmitted s1 at_).1.agentWaiters := by rw [hk]; exact hw
+  have hs : (readmitted s1 at_).1.generation = s1.generation ∧ (readmitted s1 at_).1.issue = s1.issue := by
+    rw [readmitted_state]; exact ⟨rfl, rfl⟩
+  have hav := available_withdraws_other (at_ := at') hw' he (hg w hw')
+  rw [hs.1, hs.2] at hav
+  exact hav
 
 end ProgressReadmit
 end Workflow
@@ -155,3 +243,11 @@ end Workflow
 info: 'Workflow.ProgressReadmit.readmit_keeps_held_starts' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms Workflow.ProgressReadmit.readmit_keeps_held_starts
+/--
+info: 'Workflow.ProgressReadmit.available_withdraws_other' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.ProgressReadmit.available_withdraws_other
+/--
+info: 'Workflow.ProgressReadmit.readmit_available_withdraws_held' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Workflow.ProgressReadmit.readmit_available_withdraws_held

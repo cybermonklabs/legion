@@ -95,6 +95,8 @@
       "Cores.Workflow.Faults.ProgressLinkedRejection",
       "Cores.Workflow.Faults.ProgressMergedGateWaits",
       "Cores.Workflow.Faults.ProgressUnreadWaits",
+      "Cores.Workflow.Faults.ReadmitOwesApart",
+      "Cores.Workflow.Faults.ReadmittedDropsWaiters",
       "Cores.Workflow.Progress",
       "Cores.Workflow.ProgressAttestPass",
       "Cores.Workflow.ProgressAvailable",
@@ -113,7 +115,6 @@
       "Cores.Workflow.ProgressEntryAttest",
       "Cores.Workflow.ProgressEntryMoves",
       "Cores.Workflow.ProgressEvents",
-      "Cores.Workflow.ProgressEventsFindings",
       "Cores.Workflow.ProgressEventsWhole",
       "Cores.Workflow.ProgressFact",
       "Cores.Workflow.ProgressFinal",
@@ -123,6 +124,7 @@
       "Cores.Workflow.ProgressHolds",
       "Cores.Workflow.ProgressKept",
       "Cores.Workflow.ProgressPassHead",
+      "Cores.Workflow.ProgressReadmit",
       "Cores.Workflow.ProgressRelease",
       "Cores.Workflow.ProgressRelease2",
       "Cores.Workflow.ProgressReport",
@@ -137,6 +139,7 @@
       "Cores.Workflow.ProgressStated",
       "Cores.Workflow.ProgressWhole",
       "Cores.Workflow.ProgressWrites",
+      "Cores.Workflow.Readmitted",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "Cores.Workflow.Witnesses.ReachMergeMissing"
     ],
@@ -7226,26 +7229,6 @@
       "test": "TestLean_ProgressEvents_eventKeeps_pullRequest_of"
     },
     {
-      "name": "Workflow.ProgressEventsFindings.apart_fact_iff",
-      "module": "Cores.Workflow.ProgressEventsFindings",
-      "test": "TestLean_ProgressEventsFindings_apart_fact_iff"
-    },
-    {
-      "name": "Workflow.ProgressEventsFindings.apart_no_progress",
-      "module": "Cores.Workflow.ProgressEventsFindings",
-      "test": "TestLean_ProgressEventsFindings_apart_no_progress"
-    },
-    {
-      "name": "Workflow.ProgressEventsFindings.apart_stalls",
-      "module": "Cores.Workflow.ProgressEventsFindings",
-      "test": "TestLean_ProgressEventsFindings_apart_stalls"
-    },
-    {
-      "name": "Workflow.ProgressEventsFindings.apart_refutes",
-      "module": "Cores.Workflow.ProgressEventsFindings",
-      "test": "TestLean_ProgressEventsFindings_apart_refutes"
-    },
-    {
       "name": "Workflow.ProgressEventsWhole.eventKeeps_agentAvailable",
       "module": "Cores.Workflow.ProgressEventsWhole",
       "test": "TestLean_ProgressEventsWhole_eventKeeps_agentAvailable"
@@ -7454,6 +7437,41 @@
       "name": "Workflow.Progress.noReadHead_control",
       "module": "Cores.Workflow.ProgressPassHead",
       "test": "TestLean_Progress_noReadHead_control"
+    },
+    {
+      "name": "Workflow.ProgressReadmit.eventKeeps_readmitted",
+      "module": "Cores.Workflow.ProgressReadmit",
+      "test": "TestLean_ProgressReadmit_eventKeeps_readmitted"
+    },
+    {
+      "name": "Workflow.ProgressReadmit.readmit_owesApart",
+      "module": "Cores.Workflow.ProgressReadmit",
+      "test": "TestLean_ProgressReadmit_readmit_owesApart"
+    },
+    {
+      "name": "Workflow.ProgressReadmit.readmit_carries_owe",
+      "module": "Cores.Workflow.ProgressReadmit",
+      "test": "TestLean_ProgressReadmit_readmit_carries_owe"
+    },
+    {
+      "name": "Workflow.ProgressReadmit.readmit_withdraws_owe",
+      "module": "Cores.Workflow.ProgressReadmit",
+      "test": "TestLean_ProgressReadmit_readmit_withdraws_owe"
+    },
+    {
+      "name": "Workflow.ProgressReadmit.readmit_keeps_held_starts",
+      "module": "Cores.Workflow.ProgressReadmit",
+      "test": "TestLean_ProgressReadmit_readmit_keeps_held_starts"
+    },
+    {
+      "name": "Workflow.ProgressReadmit.available_withdraws_other",
+      "module": "Cores.Workflow.ProgressReadmit",
+      "test": "TestLean_ProgressReadmit_available_withdraws_other"
+    },
+    {
+      "name": "Workflow.ProgressReadmit.readmit_available_withdraws_held",
+      "module": "Cores.Workflow.ProgressReadmit",
+      "test": "TestLean_ProgressReadmit_readmit_available_withdraws_held"
     },
     {
       "name": "Workflow.Progress.headOf_putInput_unsorted",
@@ -7791,39 +7809,9 @@
       "test": "TestLean_Progress_Stalls_settleFixpoint_stalls"
     },
     {
-      "name": "Workflow.Progress.Stalls.readmit_stalls",
-      "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_readmit_stalls"
-    },
-    {
-      "name": "Workflow.Progress.Stalls.readmit_start_stalls",
-      "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_readmit_start_stalls"
-    },
-    {
-      "name": "Workflow.Progress.Stalls.readmit_agent_stalls",
-      "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_readmit_agent_stalls"
-    },
-    {
-      "name": "Workflow.Progress.Stalls.readmit_needs_noMergeWaits",
-      "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_readmit_needs_noMergeWaits"
-    },
-    {
       "name": "Workflow.Progress.Stalls.reviewWrite_stalls",
       "module": "Cores.Workflow.ProgressStallsReview",
       "test": "TestLean_Progress_Stalls_reviewWrite_stalls"
-    },
-    {
-      "name": "Workflow.Progress.contract_of_L",
-      "module": "Cores.Workflow.ProgressStated",
-      "test": "TestLean_Progress_contract_of_L"
-    },
-    {
-      "name": "Workflow.Progress.contractL_of",
-      "module": "Cores.Workflow.ProgressStated",
-      "test": "TestLean_Progress_contractL_of"
     },
     {
       "name": "Workflow.Progress.invL_of",
@@ -7884,6 +7872,16 @@
       "name": "Workflow.Progress.Writes.closeAct_noMergeWaits",
       "module": "Cores.Workflow.ProgressWrites",
       "test": "TestLean_Progress_Writes_closeAct_noMergeWaits"
+    },
+    {
+      "name": "Workflow.readmitted_eq",
+      "module": "Cores.Workflow.Readmitted",
+      "test": "TestLean_readmitted_eq"
+    },
+    {
+      "name": "Workflow.readmitted_owed_iff",
+      "module": "Cores.Workflow.Readmitted",
+      "test": "TestLean_readmitted_owed_iff"
     },
     {
       "name": "Workflow.Witnesses.ReachFinishedOnMain.witness_stuck",
@@ -10210,6 +10208,26 @@
       "test": "TestLean_Faults_HeldReleaseEarly_refutes",
       "valid": "Workflow.Faults.HeldReleaseEarly.fixed",
       "valid_test": "TestLean_Faults_HeldReleaseEarly_fixed"
+    },
+    {
+      "id": "readmit-open-runs-uncarried",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReadmitOwesApart",
+      "refutes": "Workflow.ProgressReadmit.readmit_owesApart",
+      "witness": "Workflow.Faults.ReadmitOwesApart.refutes",
+      "test": "TestLean_Faults_ReadmitOwesApart_refutes",
+      "valid": "Workflow.Faults.ReadmitOwesApart.control",
+      "valid_test": "TestLean_Faults_ReadmitOwesApart_control"
+    },
+    {
+      "id": "readmitted-drops-waiters",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReadmittedDropsWaiters",
+      "refutes": "Workflow.ProgressReadmit.readmit_keeps_held_starts",
+      "witness": "Workflow.Faults.ReadmittedDropsWaiters.refutes",
+      "test": "TestLean_Faults_ReadmittedDropsWaiters_refutes",
+      "valid": "Workflow.Faults.ReadmittedDropsWaiters.control",
+      "valid_test": "TestLean_Faults_ReadmittedDropsWaiters_control"
     }
   ]
 }

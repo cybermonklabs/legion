@@ -294,10 +294,11 @@ def OneMerge (s : State) : Prop :=
 generation: the run end withdraws the owes of a run it ends by task, role and entry (`endOverRuns`,
 `Step.lean:808-809`), so an owe beside an over run of its entry would be withdrawn with it. The record's owes are kept
 by the obligation table, whose subject holds no generation (`corerun/workflowcore/owed.go:24-60`), and a re-admission
-keeps the old generation's owes and open runs (`admit/admit.go:2234-2420`). The proof's invariant keeps it (`Contract`:
-every core event keeps it); the statement does not assume it (`ContractL`, `ProgressStated.lean`):
-`fact_keeps_progress_step` (`ProgressFinal.lean`) splits on it, a `sorry` naming the classification's SHARED row
-"Re-admission carrying open runs (OwesApart)", which `ProgressEventsFindings.apart_stalls` reaches. -/
+keeps the old generation's owes and open runs (`admit/admit.go:2234-2420`). It is a part of `Contract`, which the
+proof's invariant and the statement's premise (`InvL`, `ProgressStated.lean`) hold: every core event keeps it, and a
+carried re-admission's write moves the open runs with the owes its opening carries (`record.Store.CarryOpenRuns`), so
+the write and its opening keep it (`ProgressReadmit.readmit_owesApart`; planted fault `Faults/ReadmitOwesApart.lean`,
+the write without `CarryOpenRuns`). -/
 def OwesApart (s : State) : Prop :=
   ∀ o ∈ s.owed, ∀ r ∈ s.openRuns, r.task = o.task → r.role = o.role → r.entry = o.entry → 0 < r.entry →
     r.place = o.place ∧ r.generation = s.generation
@@ -330,7 +331,7 @@ def NoMergeWaits (s : State) : Prop := ∀ w ∈ s.agentWaiters, w.start.phase �
 instance (s : State) : Decidable (NoMergeWaits s) := by unfold NoMergeWaits; infer_instance
 
 /-- The proof's form of the loader's contract on every state an event reads (README, "The input's contracts"; the
-statement reads `ContractL`, `ProgressStated.lean`, which leaves out `OwesApart`): distinct task ids
+statement reads it as a part of `InvL`, `ProgressStated.lean`): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
 running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not below 0 (the store's `check (id > 0)`), the
 plan's needs acyclic and one merge, and every wait for an agent the core's own (its `Episode` the `await_agent` that

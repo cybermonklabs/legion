@@ -670,6 +670,7 @@ MODULES = {
         "Cores.Workflow.C5Reach",
         "Cores.Workflow.EntryZeroRuns",
         "Cores.Workflow.PullRequestMergeWitness",
+        "Cores.Workflow.Readmitted",
         "Cores.Workflow.Rows.InputsOf",
     ],
     "Cores.Workflow.C5Answers": [
@@ -994,6 +995,12 @@ MODULES = {
         "Cores.Workflow.Main9982Rules",
         "Cores.Workflow.Witnesses.Main9982",
     ],
+    "Cores.Workflow.Faults.ReadmitOwesApart": [
+        "Cores.Workflow.ProgressReadmit",
+    ],
+    "Cores.Workflow.Faults.ReadmittedDropsWaiters": [
+        "Cores.Workflow.ProgressReadmit",
+    ],
     "Cores.Workflow.Faults.RefusalReceipt": [
         "Cores.Workflow.Proofs",
     ],
@@ -1275,10 +1282,6 @@ MODULES = {
         "Cores.Workflow.C5",
         "Cores.Workflow.ProgressSettle",
     ],
-    "Cores.Workflow.ProgressEventsFindings": [
-        "Cores.Workflow.Progress",
-        "Cores.Workflow.ProgressStated",
-    ],
     "Cores.Workflow.ProgressEventsWhole": [
         "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.ProgressAvailable",
@@ -1293,6 +1296,7 @@ MODULES = {
     "Cores.Workflow.ProgressFinal": [
         "Cores.Workflow.ProgressEventsWhole",
         "Cores.Workflow.ProgressFact",
+        "Cores.Workflow.ProgressReadmit",
         "Cores.Workflow.ProgressReport",
     ],
     "Cores.Workflow.ProgressHeldBlocked": [
@@ -1318,7 +1322,13 @@ MODULES = {
         "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.DoneOnly",
         "Cores.Workflow.Progress",
+        "Cores.Workflow.Readmitted",
         "Cores.Workflow.SettleRules",
+    ],
+    "Cores.Workflow.ProgressReadmit": [
+        "Cores.Workflow.LegacyWaits",
+        "Cores.Workflow.ProgressEntry",
+        "Cores.Workflow.Readmitted",
     ],
     "Cores.Workflow.ProgressRelease": [
         "Cores.Workflow.C5Queue",
@@ -1355,6 +1365,7 @@ MODULES = {
     "Cores.Workflow.ProgressSelfCovered": [
         "Cores.Workflow.DoneOnly",
         "Cores.Workflow.ProgressCloseCx3",
+        "Cores.Workflow.Readmitted",
     ],
     "Cores.Workflow.ProgressSettle": [
         "Cores.Workflow.ProgressEntryMoves",
@@ -1383,6 +1394,7 @@ MODULES = {
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.Progress",
+        "Cores.Workflow.Readmitted",
     ],
     "Cores.Workflow.Proofs": [
         "Cores.Workflow.AgentWaitRules",
@@ -1413,6 +1425,9 @@ MODULES = {
     ],
     "Cores.Workflow.PullRequestRules": [
         "Cores.Workflow.CaseRules",
+    ],
+    "Cores.Workflow.Readmitted": [
+        "Cores.Workflow.ProofsBase",
     ],
     "Cores.Workflow.RejoinRound": [
         "Cores.Workflow.SettleAttest",
@@ -1771,6 +1786,8 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressLinkedRejection",
             "Cores.Workflow.Faults.ProgressMergedGateWaits",
             "Cores.Workflow.Faults.ProgressUnreadWaits",
+            "Cores.Workflow.Faults.ReadmitOwesApart",
+            "Cores.Workflow.Faults.ReadmittedDropsWaiters",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
@@ -1796,7 +1813,6 @@ ENTRIES = {
             "Cores.Workflow.ProgressEntryAttest",
             "Cores.Workflow.ProgressEntryMoves",
             "Cores.Workflow.ProgressEvents",
-            "Cores.Workflow.ProgressEventsFindings",
             "Cores.Workflow.ProgressEventsWhole",
             "Cores.Workflow.ProgressFact",
             "Cores.Workflow.ProgressFinal",
@@ -1806,6 +1822,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressHolds",
             "Cores.Workflow.ProgressKept",
             "Cores.Workflow.ProgressPassHead",
+            "Cores.Workflow.ProgressReadmit",
             "Cores.Workflow.ProgressRelease",
             "Cores.Workflow.ProgressRelease2",
             "Cores.Workflow.ProgressReport",
@@ -1820,6 +1837,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressStated",
             "Cores.Workflow.ProgressWhole",
             "Cores.Workflow.ProgressWrites",
+            "Cores.Workflow.Readmitted",
             "Cores.Workflow.RejoinRound",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",

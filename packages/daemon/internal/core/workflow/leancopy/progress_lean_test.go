@@ -96,6 +96,30 @@ func TestLean_Faults_ProgressUnreadWaits_control(t *testing.T) {
 	progressModFaultsProgressUnreadWaits.Check(t, "Workflow.Faults.ProgressUnreadWaits.control")
 }
 
+var progressModFaultsReadmitOwesApart = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReadmitOwesApart",
+	"Workflow.Faults.ReadmitOwesApart.refutes",
+	"Workflow.Faults.ReadmitOwesApart.control")
+
+func TestLean_Faults_ReadmitOwesApart_refutes(t *testing.T) {
+	progressModFaultsReadmitOwesApart.Check(t, "Workflow.Faults.ReadmitOwesApart.refutes")
+}
+
+func TestLean_Faults_ReadmitOwesApart_control(t *testing.T) {
+	progressModFaultsReadmitOwesApart.Check(t, "Workflow.Faults.ReadmitOwesApart.control")
+}
+
+var progressModFaultsReadmittedDropsWaiters = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReadmittedDropsWaiters",
+	"Workflow.Faults.ReadmittedDropsWaiters.refutes",
+	"Workflow.Faults.ReadmittedDropsWaiters.control")
+
+func TestLean_Faults_ReadmittedDropsWaiters_refutes(t *testing.T) {
+	progressModFaultsReadmittedDropsWaiters.Check(t, "Workflow.Faults.ReadmittedDropsWaiters.refutes")
+}
+
+func TestLean_Faults_ReadmittedDropsWaiters_control(t *testing.T) {
+	progressModFaultsReadmittedDropsWaiters.Check(t, "Workflow.Faults.ReadmittedDropsWaiters.control")
+}
+
 var progressModProgressAttestPass = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressAttestPass",
 	"Workflow.ProgressReport.settle_keeps_of",
 	"Workflow.ProgressReport.settle_preserves",
@@ -860,28 +884,6 @@ func TestLean_ProgressEvents_eventKeeps_pullRequest_of(t *testing.T) {
 	progressModProgressEvents.Check(t, "Workflow.ProgressEvents.eventKeeps_pullRequest_of")
 }
 
-var progressModProgressEventsFindings = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEventsFindings",
-	"Workflow.ProgressEventsFindings.apart_fact_iff",
-	"Workflow.ProgressEventsFindings.apart_no_progress",
-	"Workflow.ProgressEventsFindings.apart_stalls",
-	"Workflow.ProgressEventsFindings.apart_refutes")
-
-func TestLean_ProgressEventsFindings_apart_fact_iff(t *testing.T) {
-	progressModProgressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.apart_fact_iff")
-}
-
-func TestLean_ProgressEventsFindings_apart_no_progress(t *testing.T) {
-	progressModProgressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.apart_no_progress")
-}
-
-func TestLean_ProgressEventsFindings_apart_stalls(t *testing.T) {
-	progressModProgressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.apart_stalls")
-}
-
-func TestLean_ProgressEventsFindings_apart_refutes(t *testing.T) {
-	progressModProgressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.apart_refutes")
-}
-
 var progressModProgressEventsWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEventsWhole",
 	"Workflow.ProgressEventsWhole.eventKeeps_agentAvailable",
 	"Workflow.ProgressEventsWhole.eventKeeps_workPoint",
@@ -1106,6 +1108,43 @@ func TestLean_Progress_coverBad_eq(t *testing.T) {
 
 func TestLean_Progress_noReadHead_control(t *testing.T) {
 	progressModProgressPassHead.Check(t, "Workflow.Progress.noReadHead_control")
+}
+
+var progressModProgressReadmit = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressReadmit",
+	"Workflow.ProgressReadmit.eventKeeps_readmitted",
+	"Workflow.ProgressReadmit.readmit_owesApart",
+	"Workflow.ProgressReadmit.readmit_carries_owe",
+	"Workflow.ProgressReadmit.readmit_withdraws_owe",
+	"Workflow.ProgressReadmit.readmit_keeps_held_starts",
+	"Workflow.ProgressReadmit.available_withdraws_other",
+	"Workflow.ProgressReadmit.readmit_available_withdraws_held")
+
+func TestLean_ProgressReadmit_eventKeeps_readmitted(t *testing.T) {
+	progressModProgressReadmit.Check(t, "Workflow.ProgressReadmit.eventKeeps_readmitted")
+}
+
+func TestLean_ProgressReadmit_readmit_owesApart(t *testing.T) {
+	progressModProgressReadmit.Check(t, "Workflow.ProgressReadmit.readmit_owesApart")
+}
+
+func TestLean_ProgressReadmit_readmit_carries_owe(t *testing.T) {
+	progressModProgressReadmit.Check(t, "Workflow.ProgressReadmit.readmit_carries_owe")
+}
+
+func TestLean_ProgressReadmit_readmit_withdraws_owe(t *testing.T) {
+	progressModProgressReadmit.Check(t, "Workflow.ProgressReadmit.readmit_withdraws_owe")
+}
+
+func TestLean_ProgressReadmit_readmit_keeps_held_starts(t *testing.T) {
+	progressModProgressReadmit.Check(t, "Workflow.ProgressReadmit.readmit_keeps_held_starts")
+}
+
+func TestLean_ProgressReadmit_available_withdraws_other(t *testing.T) {
+	progressModProgressReadmit.Check(t, "Workflow.ProgressReadmit.available_withdraws_other")
+}
+
+func TestLean_ProgressReadmit_readmit_available_withdraws_held(t *testing.T) {
+	progressModProgressReadmit.Check(t, "Workflow.ProgressReadmit.readmit_available_withdraws_held")
 }
 
 var progressModProgressRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease",
@@ -1409,11 +1448,7 @@ var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.Stalls.headsUnrecorded_stalls",
 	"Workflow.Progress.Stalls.mainGate_stalls",
 	"Workflow.Progress.Stalls.reviewRound_stalls",
-	"Workflow.Progress.Stalls.settleFixpoint_stalls",
-	"Workflow.Progress.Stalls.readmit_stalls",
-	"Workflow.Progress.Stalls.readmit_start_stalls",
-	"Workflow.Progress.Stalls.readmit_agent_stalls",
-	"Workflow.Progress.Stalls.readmit_needs_noMergeWaits")
+	"Workflow.Progress.Stalls.settleFixpoint_stalls")
 
 func TestLean_Progress_Stalls_Stalls_refutes(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.Stalls.refutes")
@@ -1467,22 +1502,6 @@ func TestLean_Progress_Stalls_settleFixpoint_stalls(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.settleFixpoint_stalls")
 }
 
-func TestLean_Progress_Stalls_readmit_stalls(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.readmit_stalls")
-}
-
-func TestLean_Progress_Stalls_readmit_start_stalls(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.readmit_start_stalls")
-}
-
-func TestLean_Progress_Stalls_readmit_agent_stalls(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.readmit_agent_stalls")
-}
-
-func TestLean_Progress_Stalls_readmit_needs_noMergeWaits(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.readmit_needs_noMergeWaits")
-}
-
 var progressModProgressStallsReview = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStallsReview",
 	"Workflow.Progress.Stalls.reviewWrite_stalls")
 
@@ -1491,8 +1510,6 @@ func TestLean_Progress_Stalls_reviewWrite_stalls(t *testing.T) {
 }
 
 var progressModProgressStated = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStated",
-	"Workflow.Progress.contract_of_L",
-	"Workflow.Progress.contractL_of",
 	"Workflow.Progress.invL_of",
 	"Workflow.Progress.inv_of_L",
 	"Workflow.Progress.actsOK_of_actsL",
@@ -1500,14 +1517,6 @@ var progressModProgressStated = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.factActs_of_L",
 	"Workflow.Progress.factActsL_of",
 	"Workflow.Progress.factsOKL_of")
-
-func TestLean_Progress_contract_of_L(t *testing.T) {
-	progressModProgressStated.Check(t, "Workflow.Progress.contract_of_L")
-}
-
-func TestLean_Progress_contractL_of(t *testing.T) {
-	progressModProgressStated.Check(t, "Workflow.Progress.contractL_of")
-}
 
 func TestLean_Progress_invL_of(t *testing.T) {
 	progressModProgressStated.Check(t, "Workflow.Progress.invL_of")
@@ -1564,6 +1573,18 @@ func TestLean_Progress_Writes_heldStart_phase(t *testing.T) {
 
 func TestLean_Progress_Writes_closeAct_noMergeWaits(t *testing.T) {
 	progressModProgressWrites.Check(t, "Workflow.Progress.Writes.closeAct_noMergeWaits")
+}
+
+var progressModReadmitted = leanlink.NewTheorems("../../lean", "Cores.Workflow.Readmitted",
+	"Workflow.readmitted_eq",
+	"Workflow.readmitted_owed_iff")
+
+func TestLean_readmitted_eq(t *testing.T) {
+	progressModReadmitted.Check(t, "Workflow.readmitted_eq")
+}
+
+func TestLean_readmitted_owed_iff(t *testing.T) {
+	progressModReadmitted.Check(t, "Workflow.readmitted_owed_iff")
 }
 
 var progressModWitnessesReachFinishedOnMain = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReachFinishedOnMain",
