@@ -311,6 +311,28 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			"scheduledFor", liveness.scheduledFor.Round(time.Second), "startBound", liveness.bound, "claim", spec.Claim)
 		live = false
 	}
+	// A pod still before its launchers (beforeLaunchers) whose workspace-init fills a clone of
+	// another repository than this launch's is not live for it either: the issue's repository moved
+	// while the pod set up. No launcher of such a pod has run since its init containers last began,
+	// so no role's process runs in it and none an update round could ask first; kept, it would go
+	// on filling the clone of a repository the issue no longer names, from that repository's cache,
+	// which may never become ready. It is replaced as a pod that never started is, naming nothing
+	// displaced and with a reason of its own (notLive), and the pod in its place is built from this
+	// launch, so it fills the issue's repository from that repository's cache. The two names of a
+	// configured rename are one repository (r.renames), as the daemon's own repository drift reads
+	// them. A pod past its launchers whose repository moved is its update round's to replace
+	// (podupdate's repositoryReason), since its roles' work is on its disk. IssuePodContract and
+	// livePod do not read this rule: they know no launch's repository, so for such a pod they answer
+	// as for a live one until a launch replaces it.
+	notLive := "the pod was not live"
+	if live && beforeLaunchers(pod) && !l.spec.Repository.IsZero() {
+		if from, named := fetchRepository(pod); named && !r.renames.Same(from.String(), l.spec.Repository.String()) {
+			r.log.Warn("sandbox runtime: replacing a pod still in workspace-init that fills a clone of another repository than its issue's",
+				"pod", pod.Name, "uid", pod.UID, "podRepository", from.String(), "repository", l.spec.Repository.String(), "claim", spec.Claim)
+			live = false
+			notLive = "the pod has not started its launchers and fills a clone of " + from.String() + ", where the issue's repository is now " + l.spec.Repository.String()
+		}
+	}
 	_, accountDrifted := accountDrift(pod, l.kind.serviceAccount(r))
 	installing := l.spec.Plugins != nil
 	// A kept volume on which an init container failed for a cause local to it is reset: the launch
@@ -354,7 +376,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	var forced string
 	switch {
 	case !live:
-		forced = "the pod was not live"
+		forced = notLive
 	case replacement != "" && !drifted:
 		forced = "the issue's Sandbox has a disk shape that this launch does not render (" + string(replacement) + ")"
 	case moved:
@@ -626,9 +648,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	loc := r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation)
-	// The start bound is read from the Sandbox the launch ends on: after a replacement of another
-	// disk shape (replaceSupersededSandbox), the new Sandbox whose volume the pod mounts.
-	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, r.startBound(s))
+	// The start bound and whether the disk is a kept volume are read from the Sandbox the launch
+	// ends on: after a replacement of another disk shape (replaceSupersededSandbox), the new Sandbox
+	// whose volume the pod mounts.
+	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, r.startBound(s), ownsKeptVolume(s))
 	if err != nil {
 		return fail("wait for its role launcher", err)
 	}
@@ -736,10 +759,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	return loc, nil
 }
 
-// livePod is whether pod is the live pod of the Sandbox read as s, by the one reading a launch
-// keeps a pod by (podLiveness): live, and not stuck past its start bound. A launch keeps no other
-// pod, and replaces only a live one by ending the roles in it (suspendOver, displacing).
-// PodLacks and PodSlotsDrift answer only for a live pod (livePodOf).
+// livePod is whether pod is the live pod of the Sandbox read as s, by the reading a launch keeps a
+// pod by (podLiveness): live, and not stuck past its start bound. A launch keeps no other pod, and
+// replaces only a live one by ending the roles in it (suspendOver, displacing). The one pod it
+// replaces beside these, a pod still before its launchers that fills another repository than the
+// launch's (relaunch), is not read here, since no launch's repository is known here: for it this
+// answers live until a launch replaces it. PodLacks and PodSlotsDrift answer only for a live pod
+// (livePodOf).
 func (r *Runtime) livePod(s *sandbox, pod *corev1.Pod) bool {
 	l := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, ownsKeptVolume(s))
 	return l.live && !l.stuck
@@ -1007,16 +1033,15 @@ func armOverlaysField(variant runtime.Variant) string {
 // and its role trades the identity for a token of its own (launch.brokersDispatch,
 // DISPATCH_TOKEN_BROKER). Under dispatch_token_broker, a launch that keeps a pod built before the
 // identity has none to trade until the pod's update round replaces the pod (keptPod.trades), so it
-// carries the transition token as a launch carries the bearer without the setting, the role
-// reading it through DISPATCH_TOKEN_FILE; with no transition token named, the launch is refused
+// carries the transition token as DISPATCH_TOKEN in its start command's Files, the role reading it
+// through DISPATCH_TOKEN_FILE; with no transition token named, the launch is refused
 // (dispatchAwaitsPodRound) with runtime.AwaitingPodRound, which is runtime.ErrAwaitingPodRound
 // naming the pod, and the supervisor waits for that round, charging nothing. The refusal names
 // the pod by the locator this launch's process in it would have had (locatorFor). The supervisor
 // keeps that locator on the claim, and the round opens over the pod and replaces it through that
 // locator where no claim records a process there. A launch never replaces a pod a round covers,
 // and the controller's pod, which no round covers, is never kept without the identity: its launch
-// replaces it for that drift (movedInPod). So under controller_only_exchange no brokered launch
-// keeps a pod without the identity.
+// replaces it for that drift (movedInPod).
 //
 // A launch that carries the transition token is counted, and logged naming the claim, the pod and
 // both counts, once its start is sent (launchedDispatchToken): those are the launches a deployment
@@ -1318,12 +1343,28 @@ func (r *Runtime) startBoundFor(keptVolume bool) time.Duration {
 // move; from then on, the boot timeout from the last moment it saw the pod provisioning, never past
 // the boot timeout plus ProvisionBound from the first (launcherDeadline). A pod that never
 // provisions waits its start bound alone, and the failure names that bound.
-func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, start time.Duration) (bool, time.Time, error) {
+//
+// Provisioning extends the deadline only while the repository cache the pod's fill reads can still
+// serve it (cacheWontServe). workspace-init waits for that cache to be ready before it fills
+// anything (workspace.CacheWaitTimeout), and the kubelet restarts it into the same wait
+// (initRestartGrace), so a pod whose cache will not serve — one that crash-loops on a repository
+// whose objects it cannot fetch, say, or whose pod is never scheduled — was otherwise waited on for
+// the whole ProvisionBound at each try of the claim, the launch holding the machine that runs it and
+// the pod's launch turn all the while. The rule reads only an attempt that can be waiting for
+// nothing but the cache (fillWaitOf): one whose cache has not been ready at any moment since before
+// it began, on a disk that is not a kept volume (keptVolume), which may hold an earlier pod's clone
+// that workspace-init uses without the cache. The wait then gives up at the boot timeout after the
+// last moment it saw the pod provisioning while the cache could still serve, or at the start bound
+// from its own start where it never saw that, and says why.
+func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, start time.Duration, keptVolume bool) (bool, time.Time, error) {
 	what := "role launcher " + string(loc.Claim)
 	began := r.clock.Now()
 	deadline := began.Add(start)
 	var first time.Time
 	ended := false
+	// unserved is why the cache will not serve the pod's fill (cacheWontServe), "" while the wait has
+	// seen no such cache.
+	unserved := ""
 	// await's own budget is only a backstop (launcherBackstop). The check below runs at every
 	// informer event and recheckInterval after each check began (await), and it ends the wait
 	// before it extends the deadline, so the pod is first seen provisioning within the start bound
@@ -1351,17 +1392,53 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, st
 		}
 		now := r.clock.Now()
 		if !now.Before(deadline) {
-			return false, fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, r.stillFetching(view.pod))
+			fetching := r.stillFetching(view.pod)
+			if fetching != "" && unserved != "" {
+				fetching += "; the wait gave the pod no more time once that cache " + unserved
+			}
+			return false, fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, fetching)
 		}
 		if provisioning(view.pod) {
 			if first.IsZero() {
 				first = now
 			}
-			deadline = launcherDeadline(first, now, r.bootTimeout, r.ProvisionBound())
+			if !keptVolume {
+				// The cache's moments are the API server's, so they are read against the wall clock
+				// (r.now), as neverStarted reads a pod's.
+				unserved = r.cacheWontServe(r.fillWaitOf(view.pod), r.now(), unserved)
+			}
+			if unserved == "" {
+				deadline = launcherDeadline(first, now, r.bootTimeout, r.ProvisionBound())
+			}
 		}
 		return false, nil
 	})
 	return ended, deadline, err
+}
+
+// cacheSeenFailing is cacheWontServe's answer for a cache seen failing.
+const cacheSeenFailing = "was seen failing"
+
+// cacheWontServe is why the repository cache a fill's attempt can only be waiting for (fill) will
+// not serve it, given what the wait read before (held), or "" where it may still: cacheSeenFailing
+// for a cache whose container the kubelet reports failing or whose pod failed (cacheFailing), held
+// through the moments a crash-looping container runs between its back-offs, which read cloning; and
+// that the cache had been starting for r.cacheStartBound (workspace.CacheStartTimeout, the share
+// of CacheWaitTimeout its pod has to be scheduled and its volume bound) once it has. A cache that
+// clones after starting, one ready since the attempt began, and an attempt no longer only waiting
+// for the cache (fill.waiting false) clear it.
+func (r *Runtime) cacheWontServe(fill fillWait, now time.Time, held string) string {
+	switch {
+	case !fill.waiting:
+		return ""
+	case fill.state == cacheFailing:
+		return cacheSeenFailing
+	case fill.state == cacheStarting && now.Sub(fill.since) >= r.cacheStartBound:
+		return fmt.Sprintf("had been starting for %s, its pod not scheduled or its volume not bound", r.cacheStartBound)
+	case fill.state == cacheCloning && held == cacheSeenFailing:
+		return held
+	}
+	return ""
 }
 
 // launcherDeadline is when a wait for a role launcher gives up, having first seen its pod

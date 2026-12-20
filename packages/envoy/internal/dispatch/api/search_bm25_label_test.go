@@ -38,12 +38,18 @@ func newLabelWorld(t *testing.T) *store.Store {
 // label taken out, as the read was before the label (searchBM25Label): the control both label
 // tests compare against. It fails t unless each candidate scan of search_items the read makes
 // (`from search_items s`) tests the label; the inner Boolean scan of names holding every word
-// (searchBM25EveryWordNames) is not one, and tests none.
+// (searchBM25EveryWordNames) is not one, and tests none. The scan of a condition's words is in the
+// words function, not the read's text (searchConditionWordsFunction): it feeds the read's cost gate
+// and never its answer, and counts the words' candidates of every project, as INFRA-6722 spec v17's
+// R5 lets keyword statistics count rows a reader may not read, and each kind reads its own rows
+// from them with the label and every other test
+// (TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered).
 func withoutLabel(t *testing.T, read string, parameters searchParameters) string {
 	t.Helper()
 	label := searchBM25Label(parameters.projectScope()) + " and "
-	if labels, scans := strings.Count(read, label), strings.Count(read, "from search_items s\n"); labels != scans || scans == 0 {
-		t.Fatalf("the read tests the project label %d times in its %d scans of search_items, want once in each: %s", labels, scans, read)
+	scans := strings.Count(read, "from search_items s\n")
+	if labels := strings.Count(read, label); labels != scans || scans == 0 {
+		t.Fatalf("the read tests the project label %d times in its %d candidate scans of search_items, want once in each: %s", labels, scans, read)
 	}
 	return strings.ReplaceAll(read, label, "")
 }
