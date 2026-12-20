@@ -650,10 +650,10 @@ test("an Undo of the requirement the page inserted keeps the list another proces
         await editorBlock(page, requirement),
         "the Undo leaves the requirement, its words and the list in the editor"
       ).toBe(held);
+      expect(transport.closes(), "the declined Undo closed no document socket").toEqual([]);
       const notice = page.getByTestId("declined-edit");
       await expect(notice, "the notice names Undo").toHaveText(/\bUndo\b/i);
       await expect(notice, "the notice names the requirement").toContainText("requirement");
-      expect(transport.closes(), "the declined Undo closed no document socket").toEqual([]);
 
       // The page's frames reach a process in the order it wrote them, so once a later edit is
       // stored, a deletion the Undo sent would be stored too.
