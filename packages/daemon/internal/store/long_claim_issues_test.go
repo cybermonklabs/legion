@@ -21,9 +21,9 @@ func TestLongClaimIssuesReadsTheShownClaimsAlone(t *testing.T) {
 	live, open, lingering, ended, operator, short := long("LIVE-1"), long("OPEN-2"), long("LINGER-3"), long("ENDED-4"), long("OPERATOR-5"), "LEGION-6"
 	seed := `
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
- ('` + open + `', '` + open + `', 'legion', 'open', 'implementing', 0, 'in_progress', '1', 0, null),
- ('` + lingering + `', '` + lingering + `', 'legion', 'lingering', 'done', 0, 'done', '2', 0, '2026-12-11 00:00:01+00'),
- ('` + ended + `', '` + ended + `', 'legion', 'ended', 'done', 0, 'done', '3', 0, '2026-12-10 23:59:59+00');
+ ('` + open + `', '` + open + `', 'LEGION', 'open', 'implementing', 0, 'in_progress', '1', 0, null),
+ ('` + lingering + `', '` + lingering + `', 'LEGION', 'lingering', 'done', 0, 'done', '2', 0, '2026-12-11 00:00:01+00'),
+ ('` + ended + `', '` + ended + `', 'LEGION', 'ended', 'done', 0, 'done', '3', 0, '2026-12-10 23:59:59+00');
 insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started, cleanup_confirmed_at) values
  ('legion', '` + operator + `', 1, 'operator', false, null);
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
@@ -37,7 +37,7 @@ insert into claims (token, project, tree, issue, role, generation, session, sess
 analyze claims; analyze issues;`
 	f := newPlanFixture(t, pgplan.HistoryFixture, seed)
 	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
-	got, err := f.st.LongClaimIssues(context.Background(), "legion", "legion", now, 63)
+	got, err := f.st.LongClaimIssues(context.Background(), "legion", "LEGION", now, 63)
 	if err != nil {
 		t.Fatal(err)
 	}

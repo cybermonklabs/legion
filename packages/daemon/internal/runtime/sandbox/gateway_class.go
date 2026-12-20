@@ -758,8 +758,9 @@ type issueKeys struct {
 // past that, the project's record, then the project's shown claim (a live claim, or a retired
 // claim of a tree that is open or still lingers), then the key its Secrets carry
 // (annotationIssue), whose labelValue is the label. So a Sandbox of a retired claim whose tree's
-// linger ended is mapped by its own Secret, as one of a key no record and no claim holds is
-// (dispatch://INFRA-8885 R1: no path reads every claim). A 63-character key that reads as
+// linger ended is mapped by its own Secrets where it still has them, as one of a key no record and
+// no claim holds is (dispatch://INFRA-8885 R1: no path reads every claim); a Sandbox released and
+// kept Suspended has no Secrets, so it maps to no key. A 63-character key that reads as
 // labelValue's hashed form (hashedLabel) is found among the same, and one none of them holds is a
 // key with no record either way, which the write treats as a Sandbox that maps to none. The claims
 // are read by their project and by a key of at least 63 bytes alone (LongClaimIssues): a shorter

@@ -1911,8 +1911,10 @@ func TestAHashedIssueLabelMapsThroughTheShownClaimsAndElseItsSecret(t *testing.T
 	g.store.mu.Lock()
 	reads := slices.Clone(g.store.read)
 	g.store.mu.Unlock()
-	if n := len(slices.DeleteFunc(reads, func(read string) bool { return !strings.HasPrefix(read, "LongClaimIssues(") })); n != 1 {
-		t.Errorf("the scan read the shown claims' long keys %d times, want once: %v", n, reads)
+	reads = slices.DeleteFunc(reads, func(read string) bool { return !strings.HasPrefix(read, "LongClaimIssues(") })
+	wantRead := fmt.Sprintf("LongClaimIssues(%s, %s, %s, %d)", testProject, testDispatchProject, rigNow.UTC().Format(time.RFC3339Nano), maxNameLength)
+	if !slices.Equal(reads, []string{wantRead}) {
+		t.Errorf("the scan read the shown claims' long keys as %v, want exactly [%s]", reads, wantRead)
 	}
 }
 
