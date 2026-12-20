@@ -8,6 +8,7 @@ import {
 } from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
 import { SendInterruptedError, SendStoppedError } from "./keyed-write";
+import { EVERY_WRITE } from "./write-groups";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
 
@@ -47,7 +48,7 @@ function nextControlAfterDiscard(button: HTMLButtonElement): HTMLElement | null 
  */
 export function KeptWrites(): ReactNode {
   const writes = useWrites();
-  const rows = useWriteSelection("kept-while-signed-out", keptWrites);
+  const rows = useWriteSelection("kept-while-signed-out", [EVERY_WRITE], keptWrites);
   if (rows.length === 0) return null;
   const logins = [...new Set(rows.map((row) => row.login))];
   return (
