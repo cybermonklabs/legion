@@ -554,6 +554,22 @@ var CheckCICasesNotEnded = []string{
 	"not_started",
 }
 
+// CheckCICasesTargetEnded are the cases a check.state_changed of a check CI proves through a Bazel
+// target may name in ci_case where its job ended at the head: CI's reports of the target there
+// passed or failed. CheckCICasesTargetNotEnded are the cases where it has not: CI has reported no
+// result of the target there, or the pull request's run did not select it. Generated from
+// CHECK_CI_CASES_TARGET_ENDED and CHECK_CI_CASES_TARGET_NOT_ENDED in packages/contracts;
+// github.com/sjawhar/envoy/cicase says which list a case is of.
+var CheckCICasesTargetEnded = []string{
+	"target_pass",
+	"target_fail",
+}
+
+var CheckCICasesTargetNotEnded = []string{
+	"target_no_result",
+	"target_not_selected",
+}
+
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the
 // order a page lists them. Generated from DISPATCH_SIGN_IN_SCOPES in packages/contracts, so the
 // broker that takes a sign-in's scopes, the verifier that reads its tokens and the clients and

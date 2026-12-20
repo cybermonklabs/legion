@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The check states settler stores the state of a check that names `ci_target` at each open and
+  former pull request head from the reports CI stored there, and publishes it in
+  `check.state_changed` with one of the four target cases. It reads no CI record for such a check.
+  A daemon release that accepts the four cases deploys before this Dispatch release.
+time: 2026-12-20T16:56:16Z
+custom:
+  Issue: pr11212

@@ -2,6 +2,8 @@ import { beforeAll, expect, test } from "bun:test";
 import {
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
+  CHECK_CI_CASES_TARGET_ENDED,
+  CHECK_CI_CASES_TARGET_NOT_ENDED,
   DELETED_POST_DELIVERY_ERROR,
 } from "@legion/contracts";
 import { issue } from "../../__tests__/issue-picks";
@@ -841,11 +843,17 @@ test("the issue log line reads each reason and each CI case as words", () => {
   ]);
   const reasons = ["fail", "no_result", "pass_and_fail", "read_failed"] as const;
   for (const reason of reasons) {
-    for (const ciCase of ["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED] as const) {
+    for (const ciCase of [
+      "",
+      ...CHECK_CI_CASES_ENDED,
+      ...CHECK_CI_CASES_NOT_ENDED,
+      ...CHECK_CI_CASES_TARGET_ENDED,
+      ...CHECK_CI_CASES_TARGET_NOT_ENDED,
+    ] as const) {
       const [line] = eventDescription(checkStateEvent({ ci_case: ciCase, reason }));
       const words = String(line).replace(checkStateHead, "");
       expect(words, `${reason} with ${ciCase}`).not.toContain("_");
-      if (ciCase !== "") expect(words, `${reason} with ${ciCase}`).toContain("; ");
+      if (ciCase !== "") expect(words, `${reason} with ${ciCase}`).toMatch(/; [^)]/);
     }
   }
 });

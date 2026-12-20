@@ -2316,12 +2316,14 @@ type CheckStateChangedEventPayload struct {
 	Results         []string `json:"results"`
 	// CICase is the `ci.case` of a check CI proves at this head ("not_completed" while its run
 	// goes on), "" for every other check: a case where the job ended
-	// (contracts.CheckCICaseJobRecorded, or a conclusion cievidence.Conclusion.Ended takes) or one
-	// of contracts.CheckCICasesNotEnded, the list @legion/contracts' schema closes `ci_case` to. A
-	// struct tag cannot name a constant, so the tag spells the list out, and
-	// TestTheCICaseTagIsContractsList holds it to CHECK_CI_CASES_ENDED of packages/contracts and
-	// contracts.CheckCICasesNotEnded, in their order.
-	CICase string `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started"`
+	// (contracts.CheckCICaseJobRecorded, a conclusion cievidence.Conclusion.Ended takes, or one of
+	// contracts.CheckCICasesTargetEnded) or one of contracts.CheckCICasesNotEnded and
+	// contracts.CheckCICasesTargetNotEnded, the lists @legion/contracts' schema closes `ci_case`
+	// to. A struct tag cannot name a constant, so the tag spells the list out, and
+	// TestTheCICaseTagIsContractsList holds it to CHECK_CI_CASES_ENDED of packages/contracts, then
+	// contracts.CheckCICasesNotEnded, CheckCICasesTargetEnded and CheckCICasesTargetNotEnded, in
+	// their order.
+	CICase string `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,target_pass,target_fail,target_no_result,target_not_selected"`
 	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
 	// issue across all its heads.
 	Serial int64 `json:"serial"`

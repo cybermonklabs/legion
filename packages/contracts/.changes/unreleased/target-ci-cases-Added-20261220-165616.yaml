@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `check.state_changed`'s `ci_case` gains four cases of a check a Bazel target proves:
+  `target_pass` and `target_fail` (`CHECK_CI_CASES_TARGET_ENDED`), and `target_no_result` and
+  `target_not_selected` (`CHECK_CI_CASES_TARGET_NOT_ENDED`).
+time: 2026-12-20T16:56:16Z
+custom:
+  Issue: pr11212

@@ -1172,6 +1172,7 @@ go_test(
         "check_states_route_test.go",
         "check_states_settle_test.go",
         "check_states_subjects_test.go",
+        "check_states_targets_test.go",
         "check_states_test.go",
         "chosen_label_trees_test.go",
         "ci_check_test.go",
