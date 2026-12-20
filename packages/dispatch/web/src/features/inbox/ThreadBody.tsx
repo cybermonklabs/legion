@@ -17,7 +17,7 @@
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { useQuery } from "@tanstack/react-query";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
@@ -57,10 +57,13 @@ import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
+import { composerNameOf } from "../conversation/composer-names";
 import { rootOf } from "../conversation/conversation-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
+import { heldSends } from "../conversation/held-sends";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
@@ -80,9 +83,11 @@ import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard } from "./AskCard";
+import { answerDraft } from "./answer-drafts";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { threadDocument, threadOwner } from "./list-row";
+import { replyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 
 /** One message of a thread, whatever route it was read from. A flattened view model, so the two
@@ -286,6 +291,44 @@ type ThreadOwner = Extract<ComposerOwner, { kind: "issue" } | { kind: "artifact"
  *  matrix's Inbox files seed a stopped reply under it. */
 export function threadSendKey(threadId: string): readonly unknown[] {
   return [INBOX_THREAD_SEND, threadId];
+}
+
+/** Ask reply and answer text live under the ask rather than the displayed row's id. */
+export function askReplyWritten(askId: string): boolean {
+  return replyDraft(askId) !== "" || answerDraft(askId) !== "";
+}
+
+/** Whether a send of the reader's from the thread's own box handed its words back: Dispatch
+ *  refused it, or the reader stopped it, and the box shows its words again with the refusal
+ *  (`held-sends.ts`). An ask's thread replies from the ask's card instead, whose words are the
+ *  ask's drafts and whose refusal the Inbox records itself (`askSendRefused` in
+ *  `own-send-landing.ts`), so this answers for no ask. The Inbox reads it apart from the words
+ *  (`replyUnderWay` in `Inbox.tsx`): the refusal comes while the press that made the send is
+ *  still live there. */
+export function threadSendRefused(client: QueryClient, thread: MyReplyRow): boolean {
+  return (
+    thread.kind !== "ask" &&
+    heldSends(client).get(threadSendKey(thread.thread_id))?.status === "refused"
+  );
+}
+
+/** Whether the reader holds words for the thread's box that no send of theirs holds, as the box
+ *  drawn for the thread again would show them: an ask's thread draws the ask's card, whose reply
+ *  and answer drafts are the ask's (`reply-drafts.ts`, `answer-drafts.ts`); every other thread's
+ *  box shows the send held under its name, else the draft kept there (`threadSendKey`,
+ *  `unsent-drafts.ts`). A send still out holds the words itself, and while it is out the Inbox's
+ *  own send rules keep the form (`own-send-landing.ts`'s `held`), so it counts for none here. A
+ *  send Dispatch refused or the reader stopped puts its words back in the box, so it counts
+ *  (`threadSendRefused`). Read once, at the commit that drops the thread's row (`paneRow` in
+ *  `pane-selection.ts`). */
+export function threadReplyWritten(client: QueryClient, thread: MyReplyRow): boolean {
+  if (thread.kind === "ask") {
+    return askReplyWritten(thread.thread_id);
+  }
+  const sendKey = threadSendKey(thread.thread_id);
+  const held = heldSends(client).get(sendKey);
+  if (held !== undefined) return held.status === "refused";
+  return (unsentDraftsOf(client).read(composerNameOf(sendKey))?.body ?? "") !== "";
 }
 
 /**
