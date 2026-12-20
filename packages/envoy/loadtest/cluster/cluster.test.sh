@@ -8450,6 +8450,7 @@ part_layout_split() {
 # ---- --layout split: a Deployment of api,rooms and one of worker, the load reaching api alone ----
 
 local api worker want svc bad flags
+# shellcheck disable=SC2054 # each --*-pools value is one comma-separated flag value, not two elements
 local split_args=(--layout split --api-replicas 2 --api-cpu 8 --api-memory 16Gi --api-pools DISPATCH_POOL_SIZE_SHARED=48,DISPATCH_POOL_SIZE_LEASES=40
   --worker-cpu 4 --worker-memory 8Gi --worker-pools DISPATCH_POOL_SIZE_OUTBOX=4,DISPATCH_POOL_SIZE_SHARED=16)
 reset_fake
@@ -8518,8 +8519,9 @@ pass "layout all still renders the one Deployment of every role with no roles se
 part_layout_samples() {
 # ---- the sampler streams every Dispatch pod, each line naming its Deployment ---------------------
 
+# shellcheck disable=SC2030,SC2031 # cluster.sh's run state (LOADTEST_CLUSTER_ROOT, RUN_DIR) stays in this part's subshell
 (
-  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
   NS=$ns
   LOADTEST_CLUSTER_ROOT=$tmp/root-layout-samples
@@ -8531,6 +8533,7 @@ part_layout_samples() {
   out=$RUN_DIR/cgroup.jsonl
   FAKE_SAMPLE=1 sample_dispatch_loop dispatch "$out" &
   loop=$!
+  # shellcheck disable=SC2329 # wait_for calls it by name
   sampled() { [ "$(jq -r 'select(.error == "") | .pod' "$out" 2>/dev/null | sort -u | wc -l)" -ge 3 ]; }
   wait_for "a good sample of each of the three Dispatch pods in $out" sampled
   kill "$loop" 2>/dev/null || true
@@ -8632,7 +8635,7 @@ done
 grep -qxF "  STUB_EMBED_KEY: $key" "$fake/applied.yaml" || fail "the run's Secret does not hold the stub embedder's key"
 selects "$(doc_of Service stub-embed)" "$(printf '  template:\n    metadata:\n      labels:\n        dispatch-loadtest/run: %s\n        dispatch-loadtest/role: runner\n' "$run")" ||
   fail "the Service stub-embed does not select the runner pod: $(doc_of Service stub-embed)"
-grep -qF '"name": "stub-embed-cert"' "$fake/applied.yaml" && grep -qF 'BEGIN CERTIFICATE' "$fake/applied.yaml" ||
+{ grep -qF '"name": "stub-embed-cert"' "$fake/applied.yaml" && grep -qF 'BEGIN CERTIFICATE' "$fake/applied.yaml"; } ||
   fail "the stub embedder's certificate did not go into ConfigMap stub-embed-cert"
 dep=$(doc_of Deployment dispatch)
 for want in '              value: azure' "              value: https://stub-embed.$ns.svc:8443" '              value: /var/run/stub-embed/cert.pem' \
@@ -8722,6 +8725,7 @@ pass "a roll of layout split runs the to-build's migrate Job to completion, then
 # The defaults are production's 35 s of grace and 5 s of preStop wait, and a wait the grace does
 # not cover is refused.
 reset_fake
+# shellcheck disable=SC2031 # this export is the calling shell's own; the subshell shellcheck ties it to is an earlier part's ( … ) group
 export LOADTEST_CLUSTER_ROOT=$tmp/root-rollout-defaults
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "up exited $RC: $(cat "$tmp/out")"
@@ -8737,7 +8741,7 @@ no_create || fail "up created something before refusing a preStop wait above the
 # rollout.json from a roll's listings: a pod's deletion is its deletionTimestamp, or the first
 # listing after the last that named it; a pod still there has none.
 (
-  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
   listings=$tmp/rollout-listings.jsonl
   printf '%s\n' \
@@ -8770,7 +8774,7 @@ envimg=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'b%.0s' {1..64})
 oldimg=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'a%.0s' {1..64})
 incluster_env=(LOADTEST_CLUSTER_IN_CLUSTER=1 "LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen" "LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets")
 incluster_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok"
-  --dispatch-image "$envimg" --listener-image ghcr.io/cybermonklabs/legion/envoy:listener)
+  --dispatch-image "$envimg" --listener-image "ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'c%.0s' {1..64})")
 mix_args=(--mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 2m --name ts)
 
 # The seed is a source of its own: beside the dump, a database outside the pod or copy's own flags,

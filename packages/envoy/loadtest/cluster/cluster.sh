@@ -2854,7 +2854,9 @@ dispatch_roll_order() { deployments_jq 'deployments | to_entries | sort_by(.valu
 # build's image, the migrate step's setting and readiness, the embedder).
 apply_dispatch_one() {
   local i=$1 values=()
+  # shellcheck disable=SC2016 # $i is jq's variable
   mapfile -t values < <(deployments_jq 'deployments[$i] | dispatch_values' --argjson i "$i")
+  # shellcheck disable=SC2016 # $i is jq's variable
   [ "${2:-}" != current ] || values+=("DISPATCH_REPLICAS=$(deployments_jq 'deployments[$i].replicas' --argjson i "$i")")
   MANIFEST_OVERRIDES=("${values[@]}")
   apply_manifest dispatch.yaml
@@ -3036,6 +3038,7 @@ migrate_job_run() {
 # rollout history goes into the run's log, which outlives the copy.
 dispatch_roll() {
   local i=$1 d body=""
+  # shellcheck disable=SC2016 # $i is jq's variable
   d=$(deployments_jq 'deployments[$i].name' --argjson i "$i")
   copy_is_ours "deployment $d" ||
     die "refusing to roll deployment $d in $NS: the lock does not give this run that deployment (above), and rolling it would replace another run's copy under it"
@@ -6175,7 +6178,7 @@ layout_opts() {
 # INFRA-7369's DISPATCH_POOL_SIZE_* and given once, the outbox and display tree fill pools for
 # worker alone).
 layout_role() {
-  local role=$1 name=$2 roles=$3 replicas=${OPT[$1-replicas]:-1} cpu=${OPT[$1-cpu]:-$DISPATCH_CPU_DEFAULT}
+  local role=$1 name=$2 roles_csv=$3 replicas=${OPT[$1-replicas]:-1} cpu=${OPT[$1-cpu]:-$DISPATCH_CPU_DEFAULT}
   local memory=${OPT[$1-memory]:-$4} spec=${OPT[$1-pools]:-} pools='{}' pairs=() pair setting size
   [[ $replicas =~ ^[1-9][0-9]?$ ]] || die "up: --$role-replicas '$replicas' is not a whole number from 1 to 99"
   valid dispatch_cpu "$cpu" || die "up: --$role-cpu '$cpu' is not whole cores from 1 to 99 or millicores (for example 8 or 7500m)"
@@ -6187,15 +6190,15 @@ layout_role() {
       [[ $pair == *=* && " ${POOL_SETTINGS[*]} " == *" $setting "* ]] ||
         die "up: --$role-pools '$spec' holds '$pair', which is not SETTING=SIZE with SETTING one of ${POOL_SETTINGS[*]}"
       valid pool_size "$size" || die "up: --$role-pools '$spec' gives $setting '$size', not a whole number from 1 to 99999"
-      [[ $roles == worker || $POOL_WORKER_ONLY != *" $setting "* ]] ||
-        die "up: --$role-pools '$spec' sizes $setting, a pool the $roles Deployment does not open (it opens for worker alone)"
+      [[ $roles_csv == worker || $POOL_WORKER_ONLY != *" $setting "* ]] ||
+        die "up: --$role-pools '$spec' sizes $setting, a pool the $roles_csv Deployment does not open (it opens for worker alone)"
       [ "$(jq -r --arg s "$setting" 'has($s)' <<<"$pools")" = false ] || die "up: --$role-pools '$spec' gives $setting twice"
       # shellcheck disable=SC2016 # $s and $n are jq's variables
       pools=$(jq -c --arg s "$setting" --arg n "$size" '. + {($s): $n}' <<<"$pools")
     done
   fi
   # shellcheck disable=SC2016 # $n, $r, $c, $m, $p and $roles are jq's variables
-  jq -cn --arg n "$name" --arg roles "$roles" --argjson r "$replicas" --arg c "$cpu" --arg m "$memory" --argjson p "$pools" \
+  jq -cn --arg n "$name" --arg roles "$roles_csv" --argjson r "$replicas" --arg c "$cpu" --arg m "$memory" --argjson p "$pools" \
     '{name: $n, roles: ($roles | split(",")), replicas: $r, cpu: $c, memory: $m, pools: $p}'
 }
 
@@ -7977,7 +7980,8 @@ cmd_tenfold() {
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
   local private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} snapshot
   local bucket=${OPT[dump-bucket]:-} prefix=${OPT[dump-prefix]:-} sa=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT} jobs=${OPT[jobs]:-4}
-  local seed=${OPT[seed]:-} seed_multiple=${OPT[seed-multiple]:-} seed_image=${OPT[seed-image]:-}
+  local seed=${OPT[seed]:-}
+  local seed_multiple=${OPT[seed-multiple]:-} seed_image=${OPT[seed-image]:-}
   local mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
   local write_from="" write_to=""

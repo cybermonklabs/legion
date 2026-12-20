@@ -379,7 +379,7 @@ func readRolesBootLine(path string) (connections int, sizes map[string]int, foun
 	} else if err != nil {
 		return 0, nil, false, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
 	for sc.Scan() {
