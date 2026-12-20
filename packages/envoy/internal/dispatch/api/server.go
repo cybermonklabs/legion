@@ -241,7 +241,11 @@ type Deps struct {
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
-	Files            files.Store
+	Files files.Store
+	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
+	// (cmd/dispatch: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
+	// (uploadTooLarge). Empty is a deployment that names none.
+	LargeFileStorage string
 	TestHooksEnabled bool
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
@@ -581,7 +585,9 @@ type DepsInput struct {
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
-	Files            files.Store
+	Files files.Store
+	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
+	LargeFileStorage string
 	TestHooksEnabled bool
 	// CredentialCheck replaces how often the document and live sockets resolve their caller again
 	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
@@ -742,6 +748,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
+		LargeFileStorage:         input.LargeFileStorage,
 		TestHooksEnabled:         input.TestHooksEnabled,
 		CredentialCheck:          check,
 		RouteRosterTTL:           input.RouteRosterTTL,
@@ -1392,7 +1399,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// answers the row's one declaration as /api/v2 does (R2). The keyed layer does not follow
 	// them: keyedMethod keys a PUT and a DELETE on a route the rules of /api/v2 bind alone
 	// (apiRoute.v2Bound), since on /api/v1 neither takes an Idempotency-Key
-	// (packages/envoy/cmd/dispatch/README.md, "Keyed writes").
+	// (docs/site/src/content/docs/dispatch/server/keyed-writes.md).
 	var decoder *v2Decoder
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
@@ -1708,7 +1715,9 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 					// the request, which for a broker-issued token on the live socket asks the
 					// broker's answer alone rather than the proof the upgrade already spent
 					// (callerStillResolves).
-					if err := stillResolves(check); err != nil {
+					err := stillResolves(check)
+					s.heartbeatChecks.Add(1)
+					if err != nil {
 						if errors.Is(err, identity.ErrCredentialExpired) {
 							closeConnection(errCredentialExpired)
 						} else {
@@ -2993,8 +3002,9 @@ type actorInput struct {
 // decodeJSON decodes r's body, one JSON value of at most maxJSONRequestBytes, into value. A member
 // value does not declare is ignored, because two builds of Dispatch serve one database while a
 // release rolls out, and a body a newer build's client sends can reach the older build.
-// cmd/dispatch/README.md, "Two builds at once", "Request bodies", says how a member whose loss
-// would change what a request does ships, and its exceptions. The ignored top-level members are
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once", "Request bodies",
+// says how a member whose loss would change what a request does ships, and its exceptions. The
+// ignored top-level members are
 // logged at debug with the route (logUndeclaredMembers); the test hooks, which no other build
 // calls, refuse them instead (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that
 // reads its body itself). A string the body holds anywhere that carries U+0000 is refused, naming

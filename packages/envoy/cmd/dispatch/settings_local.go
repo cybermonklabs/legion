@@ -109,7 +109,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_TEST_CI_RECONCILE_AT_START", Required: "no",
 			Description: "Set to `1` so a test process makes its first CI reconcile tick at startup rather than waiting the five minutes a deployment waits. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_MERGE_BOT_FAST", Required: "no",
-			Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds, cancels a staging whose run has not started after 10 seconds and binds a CI send's run after 2 seconds, in place of a deployment's minute, 2 minutes, 10 minutes and 2 minutes, for an end-to-end test whose holds, verdicts, tree checks and recoveries need repeated polls. Set only with `DISPATCH_TEST_HOOKS=1`."},
+			Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds and cancels a staging whose run has not started after 10 seconds, in place of a deployment's minute, 2 minutes and 10 minutes, for an end-to-end test whose holds, verdicts and recoveries need repeated polls. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_CI_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 			Description: "How often a test process's CI reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", Default: "the CI reconcile's interval after each pass's start: `5m`, or `DISPATCH_TEST_CI_RECONCILE_INTERVAL`", Required: "no",

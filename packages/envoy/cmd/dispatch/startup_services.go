@@ -36,6 +36,7 @@ func (startup *startupState) prepareServices() {
 	signIn := signInFlow(boot)
 	if signIn != nil {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
+		// Boot pass with retries.
 		go signIn.Run(ctx)
 	}
 
@@ -44,6 +45,7 @@ func (startup *startupState) prepareServices() {
 		slog.Error("dispatch: load signing key", "error", err)
 		os.Exit(1)
 	}
+	// Boot pass (unleased).
 	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 
@@ -162,6 +164,7 @@ func (startup *startupState) configureRuntime() {
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
+	// Per-process worker.
 	go receipts.Run(ctx)
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
@@ -406,5 +409,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
+	built.LargeFileStorage = boot.LargeFileStorage
 	return built
 }
