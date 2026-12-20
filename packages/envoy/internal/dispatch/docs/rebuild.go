@@ -351,6 +351,9 @@ func (s *Service) roomOpenForRebuild(ctx context.Context, q store.Queryer, artif
 	// of a document whatever its floor (doc_history_floors): a rebuild beside it would leave it
 	// reading the history the rebuild superseded. So no rebuild, a person's included, sets a floor
 	// while one is live.
+	if !every {
+		return "", nil
+	}
 	live, err := processes.Live(ctx, q)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
@@ -359,9 +362,6 @@ func (s *Service) roomOpenForRebuild(ctx context.Context, q store.Queryer, artif
 		if process.Commit != s.buildCommit {
 			return roomOtherBuild, nil
 		}
-	}
-	if !every {
-		return "", nil
 	}
 	if len(unanswered) > 0 {
 		return roomUnanswered, nil
