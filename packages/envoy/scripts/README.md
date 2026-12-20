@@ -2066,10 +2066,11 @@ fetched from the public repository into a bare repository of its own and built b
 `build-dispatch-build.sh --repo` (or its web app alone, `web_only`), so the remote cache keeps it:
 the commit is a digest of its whole tree, and what the action fetches besides is what that commit's
 `go.sum` and `bun.lock` pin. The action runs host tools with PATH `/usr/bin:/bin`. In a CI job that
-uses the remote cache, setup-bazel computes `LEGION_DISPATCH_BUILD_TOOLS` with `runtime-inputs
-runner` on that same PATH and puts it in the job's Bazel rc; Bazel keys the action on that
-identity. Without it, including in a local run, the action runs without caching rather than reusing
-an unkeyed host build.
+uses the remote cache, setup-bazel computes the host-tool identity with `runtime-inputs runner` on
+that same PATH and passes it as `--define=legion_dispatch_build_tools` in the job's Bazel rc; only
+`dispatch_build` reads it, so the release build's key holds it and no other action's does. Without
+it, including in a local run, the action runs without caching rather than reusing an unkeyed host
+build.
 `@dispatch_earlier_builds` holds one such build for each of
 `previous`, `first_rollout`, `base`, `retry_rollback` and `rank_first`, of the commit
 `dispatch-build-prepare.sh resolve <build>` prints in the checkout, with that command's refusals; a

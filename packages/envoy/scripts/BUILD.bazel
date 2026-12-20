@@ -4,8 +4,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
-load(":builds.bzl", "dispatch_build")
-load(":builds_test.bzl", "dispatch_build_identity_test")
+load(":builds_test.bzl", "dispatch_build_requirements_test")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -106,20 +105,8 @@ harness_test(
     data = [":files"],
 )
 
-# Analysis control for the actual release build action: a host identity is in its environment and
-# keys the action. This only analyzes the fixture and never fetches its commit.
-dispatch_build(
-    name = "dispatch_build_identity_fixture",
-    testonly = True,
-    commit = "03f954138111f057bddf7dec881eeadbc4a57966",
-    tags = ["manual"],
-    web_only = True,
-)
-
-dispatch_build_identity_test(
-    name = "dispatch_build_identity_test",
-    target_under_test = ":dispatch_build_identity_fixture",
-)
+# The release build's cache rule (builds.bzl): with no host-tool identity it is no-cache.
+dispatch_build_requirements_test(name = "dispatch_build_requirements_test")
 
 # Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
 harness_test(

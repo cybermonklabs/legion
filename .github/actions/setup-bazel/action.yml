@@ -31,7 +31,8 @@ description: >-
   PostgreSQL under /usr/lib/postgresql and /usr/share/postgresql with the locale data under
   /usr/lib/locale that its initdb lists;
   LEGION_DISPATCH_BUILD_TOOLS is the same runner identity computed with the fixed
-  /usr/bin:/bin PATH of the Dispatch release-build action, which keys it;
+  /usr/bin:/bin PATH of the Dispatch release-build action, which it passes to that one rule as
+  --define=legion_dispatch_build_tools in ~/.bazelrc, so only that action's key holds it;
   LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS initially hold
   the identities of no services. The service step of .github/scripts/ci-leg.sh records a container
   job's own container (its image and options) in a frozen runtime rc file for its ordinary and
@@ -383,9 +384,10 @@ runs:
           echo "::error::setup-bazel: no valid Dispatch build runner identity" >&2
           exit 1
         fi
-        # A bare --action_env=NAME resolves at execution time, after Starlark analysis; the action
-        # cannot choose no-cache from it. Put the value in the job's home rc so analysis sees it.
-        printf 'build --action_env=LEGION_DISPATCH_BUILD_TOOLS=%s\n' "$dispatch_identity" >> "$HOME/.bazelrc"
+        # Only the release-build rule reads it (ctx.var), so only that action's key holds it: an
+        # --action_env would put it in every test, genrule and default-environment action's key. A
+        # --define needs no flag of this workspace, so ~/.bazelrc can hold it for any workspace.
+        printf 'build --define=legion_dispatch_build_tools=%s\n' "$dispatch_identity" >> "$HOME/.bazelrc"
         printf 'LEGION_DISPATCH_BUILD_TOOLS=%s\n' "$dispatch_identity" >> "$GITHUB_ENV"
         echo "setup-bazel: runtime-inputs runner took $(( ($(date +%s%N) - ran) / 1000000 )) ms; built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
 

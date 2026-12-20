@@ -8,9 +8,11 @@ digest of its whole tree, so the commit, the script, the pinned Bun and the Go S
 for go.work are the action's inputs, and the remote cache keeps the build: a run fetches and builds
 it only when the cache has none. The action reads GitHub, npm and proxy.golang.org
 (requires-network); what it fetches is the commit, and the modules and packages that commit's
-go.sum and bun.lock pin. Its PATH is /usr/bin:/bin. LEGION_DISPATCH_BUILD_TOOLS identifies the
-host's tools and their libraries on that PATH, using runtime-inputs runner; it is in the action's
-environment and key. Without the identity, the action runs without caching. It runs Bun as bun,
+go.sum and bun.lock pin. Its PATH is /usr/bin:/bin. The identity of the host's tools and their
+libraries on that PATH (runtime-inputs runner) reaches the rule as
+--define=legion_dispatch_build_tools, which only a rule that reads ctx.var sees; the rule puts it in
+the action's environment as LEGION_DISPATCH_BUILD_TOOLS, so this action's key holds it and no other
+action's does. Without the identity, the action runs without caching. It runs Bun as bun,
 bunx and node, as bazel/bun/build.sh runs one, and the SDK's go, with GOTOOLCHAIN=auto as the
 script asks, so a commit that needs a newer Go than the SDK fetches it, held to Go's checksum database.
 
@@ -88,12 +90,7 @@ def _dispatch_build_impl(ctx):
         arguments.append(sdk.go.path)
         inputs += [sdk.go, sdk.root_file, sdk.package_list]
         transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]
-    identity = ctx.configuration.default_shell_env.get("LEGION_DISPATCH_BUILD_TOOLS", "")
-    requirements = {"requires-network": "1"}
-    if not identity:
-        # A developer or a CI job without a remote cache may have no runner identity. Running the
-        # build is safe; reusing it across changes to its undeclared host tools is not.
-        requirements["no-cache"] = "1"
+    identity = ctx.var.get("legion_dispatch_build_tools", "")
     ctx.actions.run_shell(
         command = _BUILD_COMMAND,
         arguments = arguments,
@@ -103,11 +100,21 @@ def _dispatch_build_impl(ctx):
             "LEGION_DISPATCH_BUILD_TOOLS": identity,
             "PATH": "/usr/bin:/bin",
         },
-        execution_requirements = requirements,
+        execution_requirements = dispatch_build_requirements(identity),
         mnemonic = "DispatchBuild",
         progress_message = "Building %s %s for %%{label}" % ("the web app of" if ctx.attr.web_only else "Dispatch at", ctx.attr.commit),
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+def dispatch_build_requirements(identity):
+    """The execution requirements of a dispatch_build action whose host-tool identity is identity:
+    it reads the network, and with no identity it is never cached. A developer or a CI job without a
+    remote cache has no identity; running the build is safe, but reusing it across a change to its
+    undeclared host tools is not."""
+    requirements = {"requires-network": "1"}
+    if not identity:
+        requirements["no-cache"] = "1"
+    return requirements
 
 dispatch_build = rule(
     implementation = _dispatch_build_impl,

@@ -870,8 +870,10 @@ libpq, and architecture, as `LEGION_RUNNER_TOOLS`.
 The Dispatch release-build action uses the host tools on its fixed `/usr/bin:/bin` PATH, which can
 select different executables from the job's PATH. In a job that uses the remote cache, setup-bazel
 also runs the same `runtime-inputs runner` with an empty environment except that fixed PATH and
-writes `build --action_env=LEGION_DISPATCH_BUILD_TOOLS=<identity>` into the job's home Bazel rc.
-The action holds that value in its environment and key. When the identity is unset, the action runs
+writes `build --define=legion_dispatch_build_tools=<identity>` into the job's home Bazel rc. Only
+the release-build rule reads the define (`ctx.var`); it puts the value in that action's environment
+as `LEGION_DISPATCH_BUILD_TOOLS`, so that action's key holds it and no test's or genrule's does (an
+`--action_env` would reach every action that uses Bazel's default environment). When the identity is unset, the action runs
 with `no-cache` instead of reusing a build whose host tools it cannot identify; this includes
 local builds and CI without a remote cache.
 The service step of `.github/scripts/ci-leg.sh` calls the same Go writer's `services` mode over the

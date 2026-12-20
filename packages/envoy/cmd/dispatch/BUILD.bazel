@@ -346,6 +346,11 @@ go_binary(
 go_binary(
     name = "dispatch_current_server",
     embed = [":dispatch_lib"],
+    # The tag of dispatch_twobuild_inner (go_tagged_inner), so this server and the inner test are
+    # one configuration and the test's build reuses every compile of the server's dependencies
+    # (c-7859-compile-reuse). No non-test file of the server or its dependencies names the tag:
+    # go list -deps of ./cmd/dispatch prints the same packages and files with and without it.
+    gotags = ["twobuild"],
     race = "off",
     x_defs = {"main.buildCommit": _CURRENT_BUILD_COMMIT},
 )
