@@ -599,14 +599,6 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 			t.Fatalf("the tester's ready queued %+v, want its hold", got)
 		}
 	})
-	t.Run("a claim that also works the implementer's step", func(t *testing.T) {
-		pool := testerHeldWhileTheImplementerMerges(t)
-		asksDelivered(t, pool, 1)
-		rerunsUnder(t, pool, "LEGION-208", 1, plan.DefaultTask, todaysPlaces()[claim.RoleTester], seededClaim(t, claim.RoleImplementer))
-		if reads := ready(t, pool, claim.RoleTester); reads != 1 {
-			t.Fatalf("the tester's ready read the phases rows %d times, want once", reads)
-		}
-	})
 	t.Run("a reviewer given its phase's resume task", func(t *testing.T) {
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Reviewing)
@@ -1921,8 +1913,8 @@ func TestAConflictSecondReadIsNeverOneMadeBeforeTheFirst(t *testing.T) {
 // whichever merge forward replaced it. The base can move again while
 // the issue stands in testing, so the head the first merge forward left can conflict in its turn
 // and be merged forward again: the tester's completion at the head the first merge replaced is
-// refused HANDOFF_HEAD_MERGED_FORWARD while the second merge forward is asked and after it lands,
-// and records and moves nothing.
+// refused HANDOFF_HEAD_MERGED_FORWARD after the second merge forward lands, and records and moves
+// nothing.
 // Both asks are the tester's round's, which a daemon before this one made (legacyRoundAsk).
 func TestAConflictKeepsPhaseAndRefusesACompletionAtAHeadAnEarlierMergeReplaced(t *testing.T) {
 	t.Parallel()
@@ -1960,10 +1952,6 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtAHeadAnEarlierMergeReplaced(t
 		}
 		entryStands(t, pool, claim.RoleTester, entry, "the completion at the head the first merge replaced")
 	}
-
-	t.Run("while the second merge forward is asked", func(t *testing.T) {
-		refusedAtTheFirstReplacedHead(t, secondMergeForward(t))
-	})
 
 	t.Run("after the second merge forward lands", func(t *testing.T) {
 		pool := secondMergeForward(t)

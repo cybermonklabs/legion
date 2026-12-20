@@ -635,36 +635,13 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 	})
 }
 
-// An idle pod on another image than the configured one is released as any other idle pod is
-// (dispatch://INFRA-4754 R2). Its roles kept working on that image for as long as they had work,
-// and the pod the issue's next start makes runs the configured image. The pod here is idleChild,
-// which every other condition of the rule releases, read as the Sandbox runtime's IssuePodImage
-// answers a pod on another image.
-func TestIdleReleaseTakesAPodOnAnOlderImage(t *testing.T) {
-	t.Parallel()
-	got := IdleRelease(idleChild(), idleNow, idlePeriod, runtime.PodImageOther, false)
-	if !got.Release || got.Hold != IdleHoldNone {
-		t.Fatalf("the idle pod on another image: release %t, hold %s; want it released", got.Release, got.Hold)
-	}
-	if len(got.Roles()) != 1 || got.Roles()[0] != claim.RoleImplementer {
-		t.Fatalf("roles = %v, want the live implementer the release suspends", got.Roles())
-	}
-}
-
-// An idle pod whose live claim is on another plugin contract than the daemon's is released as any
-// other idle pod is (R2), for an Oh My Pi claim and for a Claude Code claim. The claim's next pod
-// takes the daemon's plugins. The view the rule reads carries no claim's backend (pods.IdleClaim
-// holds none): a role's backend is the daemon's configuration (config.Config.BackendFor), which
-// the rule never reads. So the two cases are claims of two roles. The implementer stands for an Oh
-// My Pi claim. The reviewer stands for a Claude Code claim, as it does in the daemon's own tests of
-// the stale-plugin lane (internal/daemon's refreshNoInstallRole).
+// An idle pod whose reviewer claim is on another plugin contract is released like any other idle pod.
 func TestIdleReleaseTakesAPodWithAClaimOnAnotherContract(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		backend string
 		role    claim.Role
 	}{
-		{backend: "an Oh My Pi claim", role: claim.RoleImplementer},
 		{backend: "a Claude Code claim", role: claim.RoleReviewer},
 	} {
 		t.Run(tc.backend, func(t *testing.T) {

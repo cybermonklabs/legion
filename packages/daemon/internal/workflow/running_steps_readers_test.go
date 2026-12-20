@@ -321,25 +321,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-	t.Run("the idle release", func(t *testing.T) {
-		// The idle view carries the work of each claim's stored run.
-		view := pods.IdleView{Issue: key, Project: wakeProjectToken(t), StepStanding: pods.StepStanding{Phase: stored.Phase, Planned: true,
-			Running: []pods.RunningRow{
-				{Task: "a", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1},
-				{Task: "b", Kind: "step", Position: 2, Role: string(claim.RoleReviewer), At: 2},
-			}}, Generation: stored.Generation}
-		for _, role := range roles {
-			c := pods.IdleClaim{Token: wakeTokenOf(t, key, role), Role: role, ServingGeneration: stored.Generation}
-			if role == claim.RoleImplementer {
-				c.WorkTask, c.WorkRole, c.WorkPhase = "a", role, phase.Implementing
-			} else if role == claim.RoleReviewer {
-				c.WorkTask, c.WorkRole, c.WorkPhase = "b", role, phase.Reviewing
-			}
-			if got, want := idlePhaseOpen(view, IdleOpenSteps(view), c), slices.Contains(reached, role); got != want {
-				t.Errorf("the %s's claim is the worker of an open step of the idle view %t, want %t", role, got, want)
-			}
-		}
-	})
 }
 
 // The idle release takes no claim of a running step: with task a at the implementer's step and

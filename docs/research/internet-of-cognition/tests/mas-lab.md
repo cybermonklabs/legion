@@ -83,7 +83,7 @@ A MAS Lab table is data in a manifest, so I wrote the 21 transitions out by hand
 
 No coverage is checked.
 `validate_definition` checks shape: that `start` is a state, that some state is `run: end`, that each `goto` names a state, that keys are known.
-It cannot check that every phase has a row for every trigger, because it has no idea of a trigger; our `validateTable` and `TestDeletingAnyTransitionRowBreaksCoverage` do exactly that [tm-gap-coverage].
+It cannot check that every phase has a row for every trigger, because it has no idea of a trigger; our `TestEveryLineHasARowForEachPhaseAndTrigger` uses `validateTable` to check coverage [tm-gap-coverage].
 
 ## Their other format, the one called workflow
 

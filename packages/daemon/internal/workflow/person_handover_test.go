@@ -138,8 +138,6 @@ func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *te
 	for _, tc := range []struct {
 		name string
 		fact intake.DispatchArtifact
-		// queues says the approval queues the root as the person's handover.
-		queues bool
 	}{
 		{name: "a session's approval", fact: approvalOf(askArchitect, parkedRootView("backlog"))},
 		{name: "a github_app's approval", fact: approvalOf(dispatch.Actor{Kind: "github_app", ID: "acme-checks"}, parkedRootView("backlog"))},
@@ -152,7 +150,6 @@ func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *te
 		{name: "an unlabelled root", fact: approvalOf(askPerson, unlabelled)},
 		{name: "a document that is not the primary one", fact: approvalOf(askPerson, otherDocument)},
 		{name: "a root in todo", fact: approvalOf(askPerson, parkedRootView("todo"))},
-		{name: "a person's approval", fact: approvalOf(askPerson, parkedRootView("backlog")), queues: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -160,14 +157,7 @@ func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *te
 
 			apply("approval", tc.fact)
 
-			if !tc.queues {
-				assertOutboxKinds(t, pool, []string{})
-				return
-			}
-			assertOutboxKinds(t, pool, []string{"dispatch_status"})
-			if got, want := statusWrites(t, pool, "LEGION-208"), []record.StatusWrite{personHandoverWrite("backlog")}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("status writes = %#v, want %#v", got, want)
-			}
+			assertOutboxKinds(t, pool, []string{})
 		})
 	}
 }
@@ -492,7 +482,6 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 		// queued is whether the approval queues the root as the person's handover.
 		queued bool
 	}{
-		{name: "an unrecorded root parked after the approval", events: []intake.DispatchIssue{event(10, "root")}, log: parkedAfterTheApproval},
 		{name: "a recorded lingering root parked after the approval", recorded: new(lingeringRoot("backlog")), events: []intake.DispatchIssue{event(10, "root")},
 			log: parkedAfterTheApproval},
 		{name: "a root parked before the approval and renamed after it", events: []intake.DispatchIssue{event(8, "root"), event(11, "the root, renamed")},

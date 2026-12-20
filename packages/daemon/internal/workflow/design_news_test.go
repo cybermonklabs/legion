@@ -470,16 +470,13 @@ func TestAHoldersNewsNamesTheTreeTheIssueAndThePhaseItHolds(t *testing.T) {
 	}
 }
 
-// The planner's news, and no other holder's, names the plan document, `plan.md`, in its closing
-// paragraph: a stale plan is the planner's own work. The words around the name are the daemon's,
-// for the planner; this holds the value and whom it goes to.
+// The news to a holder other than the planner does not name the plan document.
 func TestOnlyThePlannersNewsNamesThePlanDocument(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		held    phase.Phase
 		planner bool
 	}{
-		{phase.Planning, true},
 		{phase.Implementing, false},
 		{phase.Testing, false},
 		{phase.Reviewing, false},

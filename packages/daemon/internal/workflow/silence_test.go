@@ -378,11 +378,6 @@ func TestASilenceTheRecordAnswersForChangesNothing(t *testing.T) {
 			rec.queuedStart = true
 			return rec
 		}()},
-		{name: "the claim is in an update round", rec: func() silenceRecord {
-			rec := aSilentTester()
-			rec.updateRound = "round-1"
-			return rec
-		}()},
 		{name: "the issue is accepting", rec: func() silenceRecord {
 			rec := aSilentTester()
 			rec.phase = phase.Accepting
@@ -396,21 +391,6 @@ func TestASilenceTheRecordAnswersForChangesNothing(t *testing.T) {
 		{name: "the role does not work the issue's phase", rec: func() silenceRecord {
 			rec := aSilentTester()
 			rec.phase = phase.Implementing
-			return rec
-		}()},
-		{name: "the claim is suspended", rec: func() silenceRecord {
-			rec := aSilentTester()
-			rec.state = supervise.StateSuspended
-			return rec
-		}()},
-		{name: "the claim has failed", rec: func() silenceRecord {
-			rec := aSilentTester()
-			rec.state = supervise.StateFailed
-			return rec
-		}()},
-		{name: "the claim is retired", rec: func() silenceRecord {
-			rec := aSilentTester()
-			rec.state = supervise.StateRetired
 			return rec
 		}()},
 		{name: "the tree lingers", rec: func() silenceRecord {

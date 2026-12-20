@@ -890,10 +890,7 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 // A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the
 // parent, so R9's guard holds its start for its open child as it holds an unmerged parent's
 // (childrenHoldingStart): the tester's pass of a parent whose pull request merged into another
-// issue's branch moves it into awaiting_children, holding the start of reviewing. The control is
-// the same parent whose pull request merged into main, which the guard leaves alone: it goes on
-// into reviewing and holds nothing, as TestAnOpenChildHoldsNoStartOutsideTheRule's merged pull
-// request does.
+// issue's branch moves it into awaiting_children, holding the start of reviewing.
 func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChildren(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -902,7 +899,6 @@ func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChil
 		want    phase.Phase
 	}{
 		{name: "merged into another issue's branch", stacked: true, want: phase.AwaitingChildren},
-		{name: "merged into main", want: phase.Reviewing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

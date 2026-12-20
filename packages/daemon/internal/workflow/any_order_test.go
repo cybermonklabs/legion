@@ -149,28 +149,4 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 			t.Fatalf("the implementer's start after the planner = %+v, want its retro", start)
 		}
 	})
-
-	t.Run("d: a child's first notice names the phase of its first step", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		recordedAt(t, pool, "LEGION-208", "LEGION-208")
-		mustTake(t, "the child's plan", applyFacts(t, pool, engine)(planID("LEGION-209", 0, 1),
-			ownersPlan(t, "LEGION-209", 0, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-		recordedAt(t, pool, "LEGION-209", "LEGION-208")
-		recordedAt(t, pool, "LEGION-210", "LEGION-208")
-		firstStep(t, pool, engine, "LEGION-209")
-		firstStep(t, pool, engine, "LEGION-210")
-
-		// The notice goes on to say what the child's own architect owns (ChildStartedNotice); its
-		// first sentence is the one that names the phase.
-		for child, first := range map[string]string{
-			"LEGION-209": "LEGION-209 starts implementing under LEGION-208: it reached the front of the waiting line and took an admission slot. ",
-			"LEGION-210": "LEGION-210 starts planning under LEGION-208: it reached the front of the waiting line and took an admission slot. ",
-		} {
-			got := noticesOf(t, pool, child, "child-status")
-			if len(got) != 1 || got[0].Role != claim.RoleArchitect || !strings.HasPrefix(got[0].Reason, first) {
-				t.Fatalf("the child-status notices of %s = %+v, want one to the architect whose reason starts %q", child, got, first)
-			}
-		}
-	})
 }

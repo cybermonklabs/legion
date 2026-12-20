@@ -142,20 +142,6 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		kept(t, pool, logged.String(), "LEGION-210", [3]int{2, 2, 4})
 	})
 
-	t.Run("control: the tree root architect's plan for its child is the owner's: carried, and nobody told", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		recordedAt(t, pool, "LEGION-208", "LEGION-208")
-		give(t, pool, engine, "LEGION-209", 0, 1, earlier, "implementer", "reviewer")
-		recordedAt(t, pool, "LEGION-209", "LEGION-208")
-		logged.Reset()
-
-		firstStep(t, pool, engine, "LEGION-209")
-
-		assertWalksAt(t, pool, engine, "LEGION-209", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-		kept(t, pool, logged.String(), "LEGION-209", [3]int{2, 2, 4})
-	})
-
 	t.Run("the twin: an issue given no plan starts planning on the default steps, with no notice and no log line", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()

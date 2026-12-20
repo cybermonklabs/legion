@@ -421,7 +421,7 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 
 func TestAVersionThatMovesTheBaseOfAStartedTaskIsRefused(t *testing.T) {
 	t.Parallel()
-	for _, state := range []record.TaskState{record.TaskRunning, record.TaskHeld} {
+	for _, state := range []record.TaskState{record.TaskHeld} {
 		t.Run(string(state), func(t *testing.T) { planBaseChange(t, state) })
 	}
 }

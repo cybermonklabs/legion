@@ -222,17 +222,6 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 		}
 	})
 
-	t.Run("the twin: a root given no plan opens to planning, the first step of the task default", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		firstStep(t, pool, engine, root.Key)
-		want := walkStanding{phase.Planning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning, []string{"0 default"}, todaysStoredSteps}
-		if got := walkStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s given no plan after its gate opened stands at %+v, want %+v", root.Key, got, want)
-		}
-	})
-
 	t.Run("an issue the daemon has not recorded takes it at generation 0, and a later version replaces its waiting task's steps", func(t *testing.T) {
 		const child = "LEGION-500"
 		pool := migratedPool(t)

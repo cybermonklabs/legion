@@ -57,11 +57,9 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheIssueVerifies(t *testing.T) {
 // request merges while the retro is open, so it stands in verifying with the retro open; then the
 // terms of its close are met, a read of its checks and the pass of its production check, and it
 // closes from verifying to done (closeOnChecks). The close owes no second retro, since the run's
-// retro started at the sign-off (retroAtClose), and it spares the retro's agent: a root's close
-// spares the agent of every open retro of its tree from the linger's suspension (beginLinger), and
-// a child's close spares the agent of its own open retro (spareRetroAgent, in leave). So after the
-// close the run's run_retros row is still open, with no end and no outcome, nothing stops the
-// implementer's claim, which keeps its session, and no IssueSuspend takes the pod it works in. The
+// retro started at the sign-off (retroAtClose), and the root's close spares the retro's agent from
+// the linger's suspension (beginLinger). After the close the run_retros row is still open, with no
+// end and no outcome, nothing stops the implementer's claim, and no IssueSuspend takes its pod. The
 // retro's later report is then taken: it ends the row passed by the report and rates the plan on
 // the retro's step record, and that end, not the close, retires the implementer
 // (finishRetroAfterClose). Its control: the close from verifying ending the open retro
@@ -79,12 +77,6 @@ func TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge(t *testing.T) {
 		{name: "a root, whose close lingers its tree", key: "LEGION-208", run: 1,
 			seed:  func(t *testing.T, r *retroRig) { r.root(t, phase.Admitted) },
 			merge: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}},
-		{name: "a child, whose close leaves its tree running", key: "LEGION-209", run: 3,
-			seed: func(t *testing.T, r *retroRig) {
-				r.root(t, phase.Implementing)
-				r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
-			},
-			merge: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

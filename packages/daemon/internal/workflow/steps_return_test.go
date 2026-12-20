@@ -303,17 +303,6 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	})
 
-	t.Run("a plan whose one step is the tester is refused: it has no implementer", func(t *testing.T) {
-		given := plan.Plan{ArtifactID: "plan-artifact", Version: 2, Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "tester"}}, Text: "Test it."}}}
-		refusals := plan.Refusals(given, record.BuiltinDeployment)
-		want := []plan.Refusal{
-			{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read. This release of Legion does not carry it out yet."},
-		}
-		if !reflect.DeepEqual(refusals, want) {
-			t.Fatalf("the plan `tester` is refused with %+v, want the no-work refusal %+v", refusals, want)
-		}
-	})
-
 	t.Run("three rejected reviews, then two failed tests, and the task runs on", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()

@@ -11,9 +11,9 @@
 #   label-texts.sh build [--compile]
 #       Uses the supplied prebuilt binaries for their named checkout and tree, otherwise compiles
 #       with `go test -c -tags e2e` once per tree state into $RIG_TEXTS_BIN/<commit>[-<digest>]/.
-#       The e2e tag puts TestRigDaemonLive into the daemon binary. Then it runs the own case of
-#       TestRigWorld, TestRigLaunch and TestRigPlanCheck, with no request, and prints the three
-#       `--- PASS:` lines. With --compile it prepares the binaries and runs no test.
+#       The e2e tag puts TestRigDaemonLive into the daemon binary. Then it runs TestRigWorld,
+#       TestRigLaunch and TestRigPlanCheck with no request, and prints their `--- PASS:` lines.
+#       With --compile it prepares the binaries and runs no test.
 #   label-texts.sh world <request> <answer>        runs TestRigWorld      (internal/workflow)
 #   label-texts.sh launch <request> <answer>       runs TestRigLaunch     (internal/daemon)
 #   label-texts.sh plan-check <request> <answer>   runs TestRigPlanCheck  (internal/api)
@@ -312,7 +312,7 @@ compile() {
   go test -c -tags e2e -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api
 }
 
-# build [--compile] makes the binaries of this label's tree once, then runs each own case unless
+# build [--compile] makes the binaries of this label's tree once, then runs the three tests unless
 # it is told to compile alone.
 build() {
   local key
