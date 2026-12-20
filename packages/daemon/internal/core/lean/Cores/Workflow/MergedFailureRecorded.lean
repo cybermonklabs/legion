@@ -16,6 +16,41 @@ namespace MergedFailureRecorded
 
 open MergedNeverBack MergedFailureReads
 
+/-! ## What the tell that a fail stands writes, and the fold of the defects -/
+
+/-- A tell once keeps the runs, the rows and whether the plan attests. -/
+theorem tellOnce_fields (st : Stepping) (T : Task) (kind : String) (entry : Int64) (pull head claim role body : String) :
+    (tellOnce st T kind entry pull head claim role body).s.runs = st.s.runs ∧
+    (tellOnce st T kind entry pull head claim role body).s.rows = st.s.rows ∧
+    (tellOnce st T kind entry pull head claim role body).s.attests = st.s.attests := by
+  obtain ⟨_, _, h, -⟩ := tellOnce_state st T kind entry pull head claim role body
+  rw [h]
+  exact ⟨rfl, rfl, rfl⟩
+
+theorem tellFailStands_runs (st : Stepping) (T : Task) (role head claim : String) (failed : List String) :
+    (tellFailStands st T role head claim failed).s.runs = st.s.runs := by
+  unfold Workflow.tellFailStands
+  exact (tellOnce_fields _ _ _ _ _ _ _ _ _).1
+
+theorem tellFailStands_rows (st : Stepping) (T : Task) (role head claim : String) (failed : List String) :
+    (tellFailStands st T role head claim failed).s.rows = st.s.rows := by
+  unfold Workflow.tellFailStands
+  exact (tellOnce_fields _ _ _ _ _ _ _ _ _).2.1
+
+theorem tellFailStands_attests (st : Stepping) (T : Task) (role head claim : String) (failed : List String) :
+    (tellFailStands st T role head claim failed).s.attests = st.s.attests := by
+  unfold Workflow.tellFailStands
+  exact (tellOnce_fields _ _ _ _ _ _ _ _ _).2.2
+
+/-- The fold `recordMergedDefects` runs over the named tasks on main emits their defects (`defectFold_emitAll`, each
+found by its id, `namedOnMain_id`). -/
+theorem mergedFold_emitAll (st : Stepping) (T : Task) (row : Row) (r : Report) (k : String) (b : Bool) :
+    ((namedFailed st.s T row).filter fun id => onMain (taskOf st.s.tasks id).1).foldl
+        (fun x id => recordDefect x T (taskOf st.s.tasks id).1 r.role r.commit row.summary row.record k b) st =
+      emitAll st (defectEffects st.s T row r k b
+        ((namedFailed st.s T row).filter fun id => onMain (taskOf st.s.tasks id).1)) :=
+  defectFold_emitAll T row r k b st.s.tasks _ st rfl (namedOnMain_id _ _ _)
+
 /-! ## The report's place and the role of its step -/
 
 theorem standing_step {T : Task}
@@ -409,24 +444,36 @@ theorem effects_split :
   exact (((MergedFailureFrames.kindsKept_moveOn _ _ _ _ _).trans (MergedFailureFrames.kindsKept_rateStep _ _ _ _)).trans
     (MergedFailureFrames.kindsKept_readStep _ _ _ _)).trans (MergedFailureFrames.kindsKept_settleAttestations _)
 
-/-- The failure's stepping holds the closes and the defects, but for ids: no refusal and no run end. -/
+/-- The tell `report` emits after a failure's defects (`failTellsOf`) is a role message. -/
+theorem failTells_kind {g : Effect} (hg : g ∈ failTellsOf s t r) : g.kind = EffectRoleMessage := by
+  unfold failTellsOf failTellsAt failTellOf at hg
+  repeat' split at hg
+  all_goals first
+    | exact absurd hg List.not_mem_nil
+    | (rw [List.mem_singleton] at hg; rw [hg])
+
+/-- The failure's stepping holds the closes, the defects, and the tell that the fail stands, but for ids: no refusal
+and no run end. -/
 theorem failSt_effect (h : Prem s r) {f : Effect} (hf : f ∈ (failSt s t r).effects) :
-    f.kind = EffectClose ∨ ∃ g ∈ defectsOf s t r, unId g = unId f := by
+    f.kind = EffectClose ∨ (∃ g ∈ defectsOf s t r, unId g = unId f) ∨ f.kind = EffectRoleMessage := by
   obtain ⟨g, hg, e⟩ := mem_same (report_eq (t := t) h).2 hf
-  rcases List.mem_append.1 hg with hc | hd
-  · left
-    have := mem_emitted_close hc
-    have e' := congrArg Effect.kind e
-    exact e'.symm.trans this
-  · exact Or.inr ⟨g, hd, e⟩
+  rcases List.mem_append.1 hg with hg | ht
+  · rcases List.mem_append.1 hg with hc | hd
+    · left
+      have := mem_emitted_close hc
+      have e' := congrArg Effect.kind e
+      exact e'.symm.trans this
+    · exact Or.inr (Or.inl ⟨g, hd, e⟩)
+  · exact Or.inr (Or.inr ((congrArg Effect.kind e).symm.trans (failTells_kind ht)))
 
 theorem failSt_kind (h : Prem s r) {f : Effect} (hf : f ∈ (failSt s t r).effects) :
-    f.kind = EffectClose ∨ f.kind = EffectRecordDefect := by
-  rcases failSt_effect h hf with hc | ⟨g, hg, e⟩
+    f.kind = EffectClose ∨ f.kind = EffectRecordDefect ∨ f.kind = EffectRoleMessage := by
+  rcases failSt_effect h hf with hc | ⟨g, hg, e⟩ | hm
   · exact Or.inl hc
-  · right
+  · right; left
     rw [defects_eq h] at hg
     exact (congrArg Effect.kind e).symm.trans (mem_defectEffects hg).1
+  · exact Or.inr (Or.inr hm)
 
 /-- (a): no refusal among the step's effects. -/
 theorem no_refuse (h : Prem s r) :
@@ -435,7 +482,7 @@ theorem no_refuse (h : Prem s r) :
   intro f hf
   rw [hl] at hf
   rcases List.mem_append.1 hf with hf | hf
-  · rcases failSt_kind h hf with e | e <;> rw [e] <;> decide
+  · rcases failSt_kind h hf with e | e | e <;> rw [e] <;> decide
   · exact (hk f hf).1
 
 /-- (b): each named task has exactly one recorded defect among the step's effects. -/
@@ -454,7 +501,15 @@ theorem defect_count (h : Prem s r) {id : String} (hid : id ∈ reportedFailureN
     intro L
     rw [List.filter_map, List.length_map]
     rfl
-  rw [key, (report_eq (t := t) h).2, ← key, List.filter_append]
+  rw [key, (report_eq (t := t) h).2, ← key, List.filter_append, List.filter_append]
+  have ht0 : (failTellsOf s t r).filter (fun f => f.kind == EffectRecordDefect && f.defect.task == id) = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro f hf
+    have := failTells_kind hf
+    simp only [this, Bool.and_eq_true, beq_iff_eq, not_and]
+    intro e
+    exact absurd e (by decide)
+  rw [ht0, List.append_nil]
   have hc0 : (closes s r).filter (fun f => f.kind == EffectRecordDefect && f.defect.task == id) = [] := by
     rw [List.filter_eq_nil_iff]
     intro f hf
@@ -476,7 +531,8 @@ theorem defect_count (h : Prem s r) {id : String} (hid : id ∈ reportedFailureN
           sourceTask := (Case.task s r).id, sourcePlace := (Case.task s r).«at»,
           sourceEntry := (entryRun (baseSt s t r).s.runs (Case.task s r).id (Case.task s r).«at» r.role).1.entry,
           sourceAttempt := (Case.task s r).joinAttempt, reportKey := r.key, allOnMain := true,
-          noRun := !(entryRun (baseSt s t r).s.runs (Case.task s r).id (Case.task s r).«at» r.role).2 } } : Effect)) =
+          noRun := !(entryRun (baseSt s t r).s.runs (Case.task s r).id (Case.task s r).«at» r.role).2,
+          failureKey := failureKey (baseSt s t r).s (taskOf (baseSt s t r).s.tasks id').1 } } : Effect)) =
       fun id' => id' == id := by
     funext id'
     simp
@@ -644,7 +700,7 @@ theorem failSt_row (h : Prem s r) :
         mainFailureAttempt := T.joinAttempt } := by
     rw [failSt_eq]
     unfold recordMergedDefects
-    simp only [hm, ↓reduceIte, defectFold_emitAll, emitAll_s_eq, k1, k2, k3]
+    simp only [hm, ↓reduceIte, mergedFold_emitAll, emitAll_s_eq, tellFailStands_rows, k1, k2, k3]
     have hk := rowAt_key (baseSt s t r).s.rows T.id T.«at» r.role
     rw [hk.2.1, hk.2.2, hruns]
   have hk := rowAt_key (baseSt s t r).s.rows T.id T.«at» r.role
@@ -691,8 +747,8 @@ theorem failSt_tasks : (failSt s t r).s.tasks = (baseSt s t r).s.tasks := by
   unfold recordMergedDefects
   dsimp only
   split
-  · simp only [defectFold_emitAll, emitAll_s_eq]
-  · simp only [defectFold_emitAll, emitAll_s_eq]
+  · simp only [mergedFold_emitAll, emitAll_s_eq, tellFailStands_tasks]
+  · simp only [mergedFold_emitAll, emitAll_s_eq, tellFailStands_tasks]
 
 theorem failSt_map (h : Prem s r) {β : Type} (f : Task → β)
     (hf : ∀ u : Task, ∀ h : String, ∀ ins : List Input, f { u with joinedHead := h, joinedInputs := ins } = f u) :
