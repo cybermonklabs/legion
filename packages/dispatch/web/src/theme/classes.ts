@@ -184,6 +184,9 @@ export const SURFACE_MUTED_STRONG = THEME_COLORS["surface-muted-strong"];
 export const SURFACE_RECESSED = THEME_COLORS["surface-recessed"];
 
 export const surfaceMutedHoverBg = "hover:bg-surface-muted";
+/** `surfaceMutedHoverBg` for the row the keyboard's focus is on (a menu's focused item), so the
+ *  key and the pointer fill a row alike. */
+export const surfaceMutedFocusBg = "focus:bg-surface-muted";
 export const surfaceMutedStrongBg = "bg-surface-muted-strong";
 export const surfaceRecessedBg = "bg-surface-recessed";
 
@@ -244,7 +247,9 @@ export const CONTROL_HOVER_ACCENT = THEME_COLORS.accent;
  * e.g. an inline title showing its editability on hover without a persistent outline. */
 export const borderStrongHover = "hover:border-line-strong";
 export const focusBorder = "focus:border-focus";
-/** `focusBorder` for a wrapper that paints the field of the control focused inside it. */
+/** `focusBorder` for a wrapper that paints the field of the control focused inside it: the
+ *  control bar's search field, and the side panel's box (`BoxFrame`), whose frame holds its chip
+ *  beside the words and takes the focus accent while the input inside it holds the focus. */
 export const focusWithinBorder = "focus-within:border-focus";
 export const focusRing = "focus:ring-focus";
 /** `focusVisibleRing` drawn on a mark inside its control (a `group`): the rewrite badge's pill,
@@ -1355,6 +1360,66 @@ export const chartBar = {
   targetLine: "stroke-chart-target",
 } as const;
 
+/** The command bar's chart block (`features/search/blocks/ChartBlock.tsx`), drawn as SVG: its one
+ *  series in the focus colour, with its bars and points filled and its line stroked; the value
+ *  axis's grid lines in the default border's shades and the category axis in the strong border's;
+ *  the tick labels and each point's value in the muted ink the muted surface takes
+ *  (`TEXT_MUTED_ON_SURFACE_MUTED`); the place whose tip shows shaded in the muted surface; and a
+ *  ring round the focused point in the primary ink.
+ *
+ *  The series is read as shapes, so it reaches WCAG 1.4.11's 3:1 against the card the answer
+ *  stands on (`SURFACE`) in each scheme. By WCAG relative luminance from the hex values, the focus
+ *  colour's sky-600 (#0084d1) reads 4.02:1 on the light card's white (#ffffff), and its sky-400
+ *  (#00bcff) 8.18:1 on the dark card's slate-900 (#0f172b): the pair the "focus ring on surface"
+ *  check above holds at 3:1.
+ *  Each point's value is written above it and in the table under the chart, so the fills register
+ *  no check of their own.
+ *
+ *  The labels are text, so they reach WCAG 1.4.3's 4.5:1 on each ground they are drawn on: the
+ *  card, and the band behind the place whose tip shows. By the same measure, slate-600 (#45556c)
+ *  reads 6.92:1 on the light band, slate-100 (#f1f5f9), and 7.58:1 on the light card's white;
+ *  slate-400 (#90a1b9) reads 5.56:1 on the dark band, slate-800 (#1d293d), and 6.78:1 on the dark
+ *  card's slate-900. The "command bar chart labels on their band" check below, which reads the
+ *  colours `label` and `band` name (`fillColor`), holds the band at 4.5:1, and "muted text
+ *  (surface-muted shade) on surface" above holds the card.
+ *
+ *  The ring is the primary ink rather than the focus colour the series wears, so the focused point
+ *  stands apart from its own fill as well as from the points that wear no ring: slate-900
+ *  (#0f172b) reads 17.83:1 on white and 16.28:1 on the light band behind the focused place,
+ *  slate-100 (#f1f5f9); slate-100 reads 16.28:1 on slate-900 and 13.34:1 on the dark band,
+ *  slate-800 (#1d293d). */
+export const answerChart = {
+  bar: "fill-focus",
+  point: "fill-focus",
+  line: "stroke-focus",
+  grid: "stroke-line",
+  axis: "stroke-line-strong",
+  label: "fill-ink-muted-strong",
+  band: "fill-surface-muted",
+  ring: "stroke-ink-primary",
+} as const;
+
+/** Whether `token` names a `THEME_COLORS` entry. */
+function isThemeToken(token: string): token is keyof typeof THEME_COLORS {
+  return Object.hasOwn(THEME_COLORS, token);
+}
+
+/** The colour pair `className`, an SVG fill class, paints: `fill-` and a `THEME_COLORS` token.
+ *  A class that is no fill of a token throws as the module loads. */
+function fillColor(className: string): ColorPair {
+  const token = className.slice("fill-".length);
+  if (!className.startsWith("fill-") || !isThemeToken(token)) {
+    throw new Error(`${className} is no fill class of a THEME_COLORS token`);
+  }
+  return THEME_COLORS[token];
+}
+
+registerText(
+  "command bar chart labels on their band",
+  fillColor(answerChart.label),
+  fillColor(answerChart.band)
+);
+
 // ---------------------------------------------------------------------------------------------
 // Sizing-agnostic composites the components import directly
 // ---------------------------------------------------------------------------------------------
@@ -1369,6 +1434,14 @@ export const chartBar = {
  */
 export const scrollFadeTrailing =
   "[mask-image:linear-gradient(to_right,black_calc(100%-32px),transparent)]";
+
+/**
+ * A 24 px fade at the top edge of a scroll while something is scrolled out of view above it (the
+ * command bar's conversation, `ConversationView.tsx`): what is above fades out rather than stops
+ * at a hard line under the header. A mask, like `scrollFadeTrailing`: its colours give alpha only,
+ * so it carries no palette role and stays correct in both schemes.
+ */
+export const scrollFadeTop = "[mask-image:linear-gradient(to_bottom,transparent,black_24px)]";
 
 // ---------------------------------------------------------------------------------------------
 // Spec block marks: editor decorations (`ProofEditorHandle.setBlockMarks`), never classes written
