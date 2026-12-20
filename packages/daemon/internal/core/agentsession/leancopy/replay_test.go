@@ -104,16 +104,9 @@ func stepOldTurnEnded(s agentsession.State, e agentsession.Event) (agentsession.
 	return agentsession.Step(s, e)
 }
 
-// stepOldCancelApplied follows a cancel_applied only under a standing cancel, as the core did
-// before a limit and a failed compaction wrote one: a replay, which has no LimitReached, then runs
-// the stopped turn on.
-func stepOldCancelApplied(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
-	if ca, ok := e.(agentsession.CancelApplied); ok && !s.Lost && ca.Seq > s.Seq && s.Cancel != agentsession.Cancelling {
-		s.Seq = ca.Seq
-		return s, nil
-	}
-	return agentsession.Step(s, e)
-}
+// (A core that follows a cancel_applied only under a standing cancel is a planted fault of the
+// Lean copy, Faults/CancelAppliedNeedsCancel: it makes the holder and a replay agree on a turn
+// neither stops, so the theorem catches it, not this comparison.)
 
 // stepOldLimit applies a limit's stop when LimitReached is fed, as the core did before the stop
 // moved to the limit's cancel_applied: a tool's result that commits between the two then applies
@@ -134,19 +127,20 @@ func stepOldLimit(s agentsession.State, e agentsession.Event) (agentsession.Stat
 }
 
 // stateDiff names the fields in which a rebuilt state differs from its holder's: what the turn is
-// doing, the inputs it took and waits on, the stop and the session.
+// doing, the inputs it took, joined and waits on, the stop and the session.
 func stateDiff(live, rebuilt agentsession.State) string {
 	if live.Turn == rebuilt.Turn && live.Phase == rebuilt.Phase && live.Step == rebuilt.Step &&
 		live.Calling == rebuilt.Calling && live.Cancel == rebuilt.Cancel && live.Code == rebuilt.Code &&
-		live.Session == rebuilt.Session && slices.Equal(live.Taken, rebuilt.Taken) &&
+		live.Session == rebuilt.Session && slices.Equal(live.Started, rebuilt.Started) &&
+		slices.Equal(live.Taken, rebuilt.Taken) && slices.Equal(live.Joined, rebuilt.Joined) &&
 		slices.Equal(live.Waiting, rebuilt.Waiting) {
 		return ""
 	}
-	return fmt.Sprintf("live turn %d phase %d step %d calling %v cancel %d code %s session %d taken %v waiting %v; "+
-		"rebuilt turn %d phase %d step %d calling %v cancel %d code %s session %d taken %v waiting %v",
-		live.Turn, live.Phase, live.Step, live.Calling, live.Cancel, live.Code, live.Session, live.Taken, live.Waiting,
-		rebuilt.Turn, rebuilt.Phase, rebuilt.Step, rebuilt.Calling, rebuilt.Cancel, rebuilt.Code, rebuilt.Session,
-		rebuilt.Taken, rebuilt.Waiting)
+	return fmt.Sprintf("live turn %d phase %d step %d calling %v cancel %d code %s session %d started %v taken %v joined %v waiting %v; "+
+		"rebuilt turn %d phase %d step %d calling %v cancel %d code %s session %d started %v taken %v joined %v waiting %v",
+		live.Turn, live.Phase, live.Step, live.Calling, live.Cancel, live.Code, live.Session, live.Started, live.Taken,
+		live.Joined, live.Waiting, rebuilt.Turn, rebuilt.Phase, rebuilt.Step, rebuilt.Calling, rebuilt.Cancel,
+		rebuilt.Code, rebuilt.Session, rebuilt.Started, rebuilt.Taken, rebuilt.Joined, rebuilt.Waiting)
 }
 
 // holderDiffs compares, after each log record of a run, the holder's state with the state a new
@@ -169,12 +163,10 @@ func holderDiffs(step stepFn, name string, r run) (cuts int, diffs []string) {
 // A new holder that rebuilds a session from its log, as doc.go's Acquire says, resumes no turn
 // whose turn_ended the log holds: for every cut of the generated valid runs and for the saved
 // schedules of a limit and a failed compaction. The same check fails on a core that follows a
-// turn_ended only while the turn is ending, and on one that follows a cancel_applied only under a
-// standing cancel.
+// turn_ended only while the turn is ending.
 func TestAcquireResumesNoEndedTurn(t *testing.T) {
 	var cuts, ended int
-	controls := map[string]stepFn{"turn_ended only while ending": stepOldTurnEnded,
-		"cancel_applied only under a standing cancel": stepOldCancelApplied}
+	controls := map[string]stepFn{"turn_ended only while ending": stepOldTurnEnded}
 	planted := map[string][]string{}
 	check := func(name string, r run) {
 		for i := 1; i <= len(r.events); i++ {
@@ -220,19 +212,24 @@ func TestAcquireResumesNoEndedTurn(t *testing.T) {
 }
 
 // After each log record, the state a new holder rebuilds from the log matches its holder's in the
-// turn, its phase and step, the model call, the stop, the session and the inputs taken and
+// turn, its phase and step, the model call, the stop, the session and the inputs taken, joined and
 // waiting: over the generated valid runs (where tool results and gateway inputs commit between a
 // driver's decision and its record) and the saved runs of a limit fed while a call runs and of a
-// limit and a failed compaction. The same check fails on a core that applies a limit when it is fed.
+// limit and a failed compaction. The same check fails on a core that applies a limit when it is
+// fed.
 func TestAcquireMatchesHolder(t *testing.T) {
 	var cuts int
-	var real, planted []string
+	var real []string
+	planted := map[string][]string{}
+	controls := map[string]stepFn{"a limit applied when it is fed": stepOldLimit}
 	check := func(name string, r run) {
 		n, diffs := holderDiffs(agentsession.Step, name, r)
 		cuts += n
 		real = append(real, diffs...)
-		_, diffs = holderDiffs(stepOldLimit, name, r)
-		planted = append(planted, diffs...)
+		for control, step := range controls {
+			_, diffs = holderDiffs(step, name, r)
+			planted[control] = append(planted[control], diffs...)
+		}
 	}
 	for seed := seedBase; seed < seedBase+seedCount; seed++ {
 		check(fmt.Sprintf("seed %d", seed), generateValid(seeded(seed), runLength))
@@ -251,9 +248,13 @@ func TestAcquireMatchesHolder(t *testing.T) {
 	if cuts == 0 {
 		t.Fatal("UNKNOWN: no cut was compared")
 	}
-	if len(planted) == 0 {
-		t.Fatal("the planted core that applies a limit when it is fed passes the check")
+	for control := range controls {
+		if len(planted[control]) == 0 {
+			t.Errorf("the planted core (%s) passes the check", control)
+			continue
+		}
+		t.Logf("the planted core (%s) differs at %d cuts, first: %s", control, len(planted[control]),
+			planted[control][0])
 	}
-	t.Logf("compared %d cuts; the planted core that applies a limit when it is fed differs at %d, first: %s",
-		cuts, len(planted), planted[0])
+	t.Logf("compared %d cuts", cuts)
 }

@@ -250,7 +250,7 @@ func placementWordsOf() []string {
 }
 
 func resultWordsOf() []string {
-	return wordsOf(int(agentsession.ResultMayHaveRun)+1, func(i int) agentsession.ResultStatus { return agentsession.ResultStatus(i) })
+	return wordsOf(int(agentsession.ResultNotStarted)+1, func(i int) agentsession.ResultStatus { return agentsession.ResultStatus(i) })
 }
 
 func codeWordsOf() []string {

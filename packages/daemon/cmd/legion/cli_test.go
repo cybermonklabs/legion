@@ -183,6 +183,7 @@ var legionCommands = [][]string{
 	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"}, {"review-read", "ls"},
 	{"merge-history-report"}, {"reopened-report"},
 	{"tree-waits"},
+	{"harness"}, {"harness", "run"}, {"harness", "gateway"}, {"harness", "driver"}, {"harness", "executor"}, {"harness", "migrate"},
 }
 
 // legionHidden is every command only a program runs — a pod's, a pane's, git's or an image
@@ -196,6 +197,7 @@ var legionHidden = [][]string{
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
 	{"git-credential"}, {"git"}, {"jj"}, {"gh"},
 	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
+	{"harness", "tool"},
 }
 
 // The conformance case's two lists are newRoot's commands, split by Hidden, cobra's own help and

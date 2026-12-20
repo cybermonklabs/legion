@@ -1,0 +1,1261 @@
+package driver
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/agentloop"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// A driver takes a woken session, runs its turn's bash call through the executor and ends the
+// turn, all under one lease, whose renewals outlast a tool that runs longer than the lease; with
+// nothing left to do, it then releases the lease and forgets the session. Controls: a driver that
+// does not renew loses the lease while the tool runs, and the turn ends under a second epoch; one
+// that does not release leaves the lease held, and the test's Acquire is refused.
+func TestATurnRunsAToolAndTheDriverLetsTheSessionGo(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Second})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if res := req.results(); len(res) > 0 {
+			return say("the tool said " + res[0].text), nil
+		}
+		return calls(toolCall{"call_1", "bash", `{"command":"sleep 1.5; printf hello"}`}), nil
+	}
+	d, _ := r.start("driver-a", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "say hello")
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeDone || b.Model != "m1" {
+		t.Fatalf("turn 1 ended %+v, want done by m1", b)
+	}
+	evs := r.events(sid)
+	want := []event.Kind{event.KindInput, event.KindCheckpoint, event.KindTurnStarted, event.KindModelReply, event.KindToolPlanned,
+		event.KindToolStarted, event.KindToolResult, event.KindModelReply, event.KindTurnEnded}
+	if got := kinds(evs); !slices.Equal(got, want) {
+		t.Fatalf("the log holds %v, want %v", got, want)
+	}
+	for _, ev := range evs {
+		if ev.Author != event.AuthorGateway && ev.Epoch != end.Epoch {
+			t.Errorf("seq %d (%s by %s) has epoch %d, want the one lease's %d", ev.Seq, ev.Kind, ev.Author, ev.Epoch, end.Epoch)
+		}
+	}
+	if res := decode[event.ToolResult](t, evs[6]); res.Status != event.StatusOK || res.Result.Content[0].Text != "hello" {
+		t.Fatalf("the result is %+v, want ok with hello", res)
+	}
+	seen := r.model.seen()
+	if len(seen) != 2 || len(seen[1].results()) != 1 || seen[1].results()[0].text != "hello" {
+		t.Fatalf("the model was asked %d times, the second with results %+v; want 2, the second with hello", len(seen), seen[len(seen)-1].results())
+	}
+	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
+	if _, err := r.log.Acquire(testwait.Context(t), sid, "test"); err != nil {
+		t.Fatalf("acquire the session the driver let go: %v", err)
+	}
+}
+
+// A driver paused past its lease while its tool runs writes nothing once it wakes, and the driver
+// that takes the session next attaches to the running tool rather than run it again, then ends the
+// turn with its result. Control: a driver that ignores the executor's answer to Reconcile reports
+// the running tool as one that may have run, and the test fails.
+func TestAPausedDriverWritesNothingAndTheNextDriverAttachesItsTool(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Second})
+	r.agent("coder", "You code.")
+	runs := filepath.Join(t.TempDir(), "runs")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if res := req.results(); len(res) > 0 {
+			return say("the tool said " + res[0].text), nil
+		}
+		return calls(toolCall{"call_1", "bash", fmt.Sprintf(`{"command":"echo run >> %s; sleep 2.5; printf finished"}`, runs)}), nil
+	}
+	r.start("paused", func(c *Config) { c.Renew, c.Stop = time.Hour, 2*time.Hour })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "run it")
+	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
+	r.start("next", nil)
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	evs := r.events(sid)
+	var result event.ToolResult
+	firstNew := int64(0)
+	for _, ev := range evs {
+		switch {
+		case ev.Kind == event.KindToolStarted && ev.Seq != started.Seq:
+			t.Errorf("a second tool_started at seq %d", ev.Seq)
+		case ev.Kind == event.KindToolResult:
+			result = decode[event.ToolResult](t, ev)
+			if ev.Author != event.AuthorExecutor {
+				t.Errorf("the result was written by %s, want the executor", ev.Author)
+			}
+		}
+		if ev.Author == event.AuthorDriver && ev.Epoch > started.Epoch && firstNew == 0 {
+			firstNew = ev.Seq
+		}
+	}
+	if result.Status != event.StatusOK || result.Result.Content[0].Text != "finished" {
+		t.Fatalf("the result is %+v, want ok with the attached tool's output", result)
+	}
+	for _, ev := range evs {
+		if ev.Author == event.AuthorDriver && ev.Epoch == started.Epoch && ev.Seq > firstNew {
+			t.Errorf("the paused driver wrote seq %d (%s) after the next driver's first write at seq %d", ev.Seq, ev.Kind, firstNew)
+		}
+	}
+	if end.Epoch <= started.Epoch || firstNew == 0 {
+		t.Fatalf("turn 1 ended under epoch %d, the tool started under %d: want the next driver's", end.Epoch, started.Epoch)
+	}
+	data, err := os.ReadFile(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "run\n"); n != 1 {
+		t.Fatalf("the tool ran %d times, want once", n)
+	}
+}
+
+// notStarting is an executor whose every call never runs: Run answers as an executor that killed
+// the call while it was starting does, with a not_started result in the log.
+type notStarting struct{ log *sessionlog.PG }
+
+// notStartedNote is the line an executor writes for a call whose tool never ran.
+const notStartedNote = "the tool did not run: its executor ended before it released the tool"
+
+func (n notStarting) Run(ctx context.Context, run executor.Run) error {
+	ev, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{
+		CallID: run.Call, Status: event.StatusNotStarted, Result: event.TextResult(notStartedNote, true)})
+	if err != nil {
+		return err
+	}
+	_, err = n.log.AppendResult(ctx, run.Session, ev)
+	return err
+}
+
+func (notStarting) Kill(context.Context, executor.Kill) error { return nil }
+
+func (notStarting) Reconcile(context.Context, executor.Reconcile) (executor.Reconciliation, error) {
+	return executor.Reconciliation{}, nil
+}
+
+// A call its executor killed while it was starting ends not_started: the core closes the call, the
+// model reads that the tool did not run, and the turn ends. Control: a driver that cannot read a
+// not_started result stops the session, and the turn never ends.
+func TestANotStartedCallEndsItsTurn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if res := req.results(); len(res) > 0 {
+			return say("the tool said " + res[0].text), nil
+		}
+		return calls(toolCall{"call_1", "bash", `{"command":"printf never"}`}), nil
+	}
+	r.start("driver", func(c *Config) {
+		c.Executor = func(context.Context, string) (executor.Commander, error) { return notStarting{r.log}, nil }
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "run it")
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeDone {
+		t.Fatalf("turn 1 ended %s, want done", b.Code)
+	}
+	var results []event.ToolResult
+	for _, ev := range r.events(sid) {
+		switch ev.Kind {
+		case event.KindToolStarted:
+			t.Errorf("seq %d: a tool_started for a call that never ran", ev.Seq)
+		case event.KindToolResult:
+			results = append(results, decode[event.ToolResult](t, ev))
+		}
+	}
+	if len(results) != 1 || results[0].Status != event.StatusNotStarted {
+		t.Fatalf("the results are %+v, want one not_started", results)
+	}
+	seen := r.model.seen()
+	last := seen[len(seen)-1].results()
+	if len(last) != 1 || !last[0].isError || last[0].text != notStartedNote {
+		t.Fatalf("the model read the call's result as %+v, want the note that the tool did not run", last)
+	}
+}
+
+// A Reconcile that races the call's result (the executor deletes the record once the result is in
+// the log) answers missing for a call that finished. The driver's may_have_run write then answers
+// the real result's seq, and the driver feeds that result: the log holds one ok result, and the
+// next request carries the tool's real output. The test fails unless Reconcile really answered
+// missing. Control: a driver that feeds its own may_have_run shows the model the may-have-run
+// text, and the test fails.
+func TestAReconcileRacingTheResultFeedsTheRealResult(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if res := req.results(); len(res) > 0 {
+			return say("the tool said " + res[0].text), nil
+		}
+		return calls(toolCall{"call_1", "bash", `{"command":"sleep 2; printf finished"}`}), nil
+	}
+	_, stopA := r.start("a", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "run it")
+	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
+	call := decode[event.ToolStarted](t, started).CallID
+	stopA()
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	var mu sync.Mutex
+	var missing []core.CallID
+	r.start("b", func(c *Config) {
+		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
+			switch e := e.(type) {
+			case core.ToolStarted:
+				// Hold b's replay until the result is in and its record deleted, so the
+				// Reconcile that follows finds no record of a call that finished.
+				once.Do(func() { close(held); <-release })
+			case core.Recovered:
+				mu.Lock()
+				missing = append(missing, e.Missing...)
+				mu.Unlock()
+			}
+		}
+	})
+	testwait.Receive(t, "b to feed tool_started on resume", held)
+	r.await(sid, "the tool's result", kind(event.KindToolResult))
+	record := filepath.Join(r.execDir, sid.String(), call+".json")
+	testwait.Eventually(t, "the executor to delete the record", func() bool {
+		_, err := os.Stat(record)
+		return os.IsNotExist(err)
+	})
+	close(release)
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	mu.Lock()
+	raced := slices.Contains(missing, core.CallID(call))
+	mu.Unlock()
+	if !raced {
+		t.Fatalf("Reconcile did not answer missing for %s (missing %v): the race was not exercised", call, missing)
+	}
+	var results []event.ToolResult
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindToolResult {
+			b := decode[event.ToolResult](t, ev)
+			if ev.Author != event.AuthorExecutor || b.Status != event.StatusOK {
+				t.Errorf("seq %d: result %s by %s, want ok by the executor", ev.Seq, b.Status, ev.Author)
+			}
+			results = append(results, b)
+		}
+	}
+	if b := decode[event.TurnEnded](t, end); len(results) != 1 || b.Code != event.CodeDone {
+		t.Fatalf("the log holds %d results and turn 1 ended %s, want one ok result and done", len(results), b.Code)
+	}
+	seen := r.model.seen()
+	last := seen[len(seen)-1].results()
+	if len(last) != 1 || last[0].text != "finished" || last[0].isError {
+		t.Fatalf("the model read the call's result as %+v, want the tool's real output", last)
+	}
+}
+
+// A call whose executor record is gone after a crash, with its toolwrap and its process, is shown
+// to the model as one that may have run, and is not run again. Control: a driver that runs a
+// missing call again starts a second tool_started, and the test fails.
+func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Second, poll: time.Second})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if res := req.results(); len(res) > 0 {
+			return say("noted that it may have run"), nil
+		}
+		return calls(toolCall{"call_1", "bash", `{"command":"sleep 60"}`}), nil
+	}
+	r.start("paused", func(c *Config) { c.Renew, c.Stop = time.Hour, 2*time.Hour })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "run it")
+	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
+	call := decode[event.ToolStarted](t, started).CallID
+	path := filepath.Join(r.execDir, sid.String(), call+".json")
+	rec := testwait.Until(t, "the record to say running", func() (toolwrap.Record, bool) {
+		var rec toolwrap.Record
+		data, err := os.ReadFile(path)
+		return rec, err == nil && json.Unmarshal(data, &rec) == nil && rec.State == toolwrap.StateRunning
+	})
+	// Freeze toolwrap so it records nothing, kill the tool, delete the record, then kill toolwrap:
+	// the machine lost every trace of the call.
+	if err := syscall.Kill(rec.Supervisor, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(-rec.PGID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(rec.Supervisor, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	r.start("next", nil)
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	var result event.Event
+	for _, ev := range r.events(sid) {
+		switch ev.Kind {
+		case event.KindToolResult:
+			result = ev
+		case event.KindToolStarted:
+			if ev.Seq != started.Seq {
+				t.Errorf("the call started again at seq %d", ev.Seq)
+			}
+		}
+	}
+	b := decode[event.ToolResult](t, result)
+	if b.Status != event.StatusMayHaveRun || result.Author != event.AuthorDriver || result.Epoch != end.Epoch || end.Epoch <= started.Epoch {
+		t.Fatalf("the result is %+v by %s at epoch %d (turn ended at %d, started at %d), want may_have_run by the next driver",
+			b, result.Author, result.Epoch, end.Epoch, started.Epoch)
+	}
+	seen := r.model.seen()
+	last := seen[len(seen)-1].results()
+	if len(last) != 1 || !last[0].isError || last[0].text != mayHaveRunText {
+		t.Fatalf("the model read the call's result as %+v, want the may-have-run text as an error", last)
+	}
+}
+
+// A turn whose first model fails falls back to the next and ends done; a turn whose every model
+// fails ends provider_error. A driver that resumes the session afterwards replays both as ended:
+// the next input starts turn 3, and nobody calls a model for turn 2 again. Control: a driver that
+// treats every failed attempt in the log as one that ends nothing replays turn 2 as still calling
+// its model, calls it again, and the test fails.
+func TestAFailedTurnStaysEndedWhenAnotherDriverResumes(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.", "fake/m1", "fake/m2")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		switch {
+		case req.lastUser() == "first" && req.model == "m2":
+			return say("fell back"), nil
+		case req.lastUser() == "third":
+			return say("back again"), nil
+		}
+		return failed(req.model + " is down"), nil
+	}
+	live := &liveRecord{}
+	_, stop := r.start("first", nil, WithLiveSink(live))
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "first")
+	if b := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1))); b.Code != event.CodeDone || b.Model != "m2" {
+		t.Fatalf("turn 1 ended %+v, want done by m2", b)
+	}
+	r.send(sid, "d2", "second")
+	if b := decode[event.TurnEnded](t, r.await(sid, "turn 2 to end", turnEnded(2))); b.Code != event.CodeProviderError {
+		t.Fatalf("turn 2 ended %+v, want provider_error", b)
+	}
+	stop()
+	live.mu.Lock()
+	if len(live.failed) == 0 || !strings.HasPrefix(live.failed[0], "turn 1 step 1: fake/m1 failed") {
+		t.Errorf("the attempt failures were %q, want first that turn 1's first model failed", live.failed)
+	}
+	var committed []event.Kind
+	for _, ev := range live.committed {
+		committed = append(committed, ev.Kind)
+	}
+	live.mu.Unlock()
+	var written []event.Kind
+	for _, ev := range r.events(sid) {
+		if ev.Author == event.AuthorDriver {
+			written = append(written, ev.Kind)
+		}
+	}
+	if !slices.Equal(committed, written) {
+		t.Errorf("the live sink was handed %v, want each event the driver wrote, %v", committed, written)
+	}
+	before := len(r.model.seen())
+	r.start("second", nil)
+	r.send(sid, "d3", "third")
+	if b := decode[event.TurnEnded](t, r.await(sid, "turn 3 to end", turnEnded(3))); b.Code != event.CodeDone {
+		t.Fatalf("turn 3 ended %+v, want done", b)
+	}
+	if after := r.model.seen()[before:]; len(after) != 1 || after[0].lastUser() != "third" {
+		t.Fatalf("the resumed driver made %d model calls, want the one for turn 3", len(after))
+	}
+	replies := map[int][]event.ModelReply{}
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindModelReply {
+			b := decode[event.ModelReply](t, ev)
+			replies[b.Turn] = append(replies[b.Turn], b)
+		}
+	}
+	if len(replies[1]) != 2 || replies[1][0].Fault == nil || replies[1][1].Fault != nil || len(replies[2]) != 2 || len(replies[3]) != 1 {
+		t.Fatalf("the replies per turn are %d, %d and %d, want 2 (one failed), 2 and 1", len(replies[1]), len(replies[2]), len(replies[3]))
+	}
+}
+
+// A cancel request read while a model call runs stops the call: the driver records no reply, writes
+// cancel_applied and ends the turn cancelled. Control: a driver that does not read the log during a
+// model call waits for the model's late reply and ends the turn done.
+func TestACancelStopsTheModelCall(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	stopped := make(chan struct{})
+	r.model.script = func(ctx context.Context, _ request) (agentloop.CallResult, error) {
+		select {
+		case <-ctx.Done():
+			close(stopped)
+			return agentloop.CallResult{}, ctx.Err()
+		case <-time.After(10 * time.Second):
+			return say("too late"), nil
+		}
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "think hard")
+	testwait.Eventually(t, "the model call to start", func() bool { return len(r.model.seen()) == 1 })
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled {
+		t.Fatalf("turn 1 ended %+v, want cancelled", b)
+	}
+	testwait.Receive(t, "the model call's context to end", stopped)
+	got := kinds(r.events(sid))
+	if slices.Contains(got, event.KindModelReply) || !slices.Contains(got, event.KindCancelApplied) {
+		t.Fatalf("the log holds %v, want a cancel_applied and no model_reply", got)
+	}
+}
+
+// A cancel read in the same catch-up as the tool result that asks for the next model call stops
+// the turn with no further model call: the queued CallModel is withdrawn by the cancel fed after
+// it. Control: a driver that runs every queued effect calls the model a second time, and its reply
+// lands after the turn's cancelled end.
+func TestACancelReadWithAResultStartsNoModelCall(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	var turnCalls atomic.Int32
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		turnCalls.Add(1)
+		if len(req.results()) > 0 {
+			return say("after the tool"), nil
+		}
+		return calls(toolCall{"call_1", "bash", `{"command":"sleep 0.5; printf hi"}`}), nil
+	}
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	r.start("driver", func(c *Config) {
+		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
+			if _, ok := e.(core.ToolStarted); ok {
+				// Hold the loop until the result and the cancel are both in the log, so one
+				// catch-up reads them together.
+				once.Do(func() { close(held); <-release })
+			}
+		}
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "go")
+	testwait.Receive(t, "the loop to feed tool_started", held)
+	r.await(sid, "the tool's result", kind(event.KindToolResult))
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
+		event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	time.Sleep(1500 * time.Millisecond)
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled {
+		t.Errorf("turn 1 ended %s, want cancelled", b.Code)
+	}
+	var after []event.Kind
+	for _, ev := range r.events(sid) {
+		if ev.Seq > end.Seq {
+			after = append(after, ev.Kind)
+		}
+	}
+	if n := turnCalls.Load(); n != 1 || len(after) > 0 {
+		t.Fatalf("the model was called %d times (want 1), and the log holds %v after turn 1's cancelled end (want nothing)", n, after)
+	}
+}
+
+// A failed compaction before a model call stops the turn with context_overflow, and the model call
+// it was made for does not run. Control: a driver that calls the model after its compaction failed
+// writes a model_reply after cancel_applied.
+func TestAFailedCompactionStartsNoModelCall(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\nYou code.\n")
+	var turnCalls atomic.Int32
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.system != "You code." {
+			return failed("the summary model is down"), nil
+		}
+		turnCalls.Add(1)
+		return say("answered " + req.lastUser()), nil
+	}
+	_, stop := r.start("first", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "one")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	stop()
+	r.start("second", func(c *Config) { c.CompactAt = 1 })
+	r.send(sid, "d2", "two")
+	end := r.await(sid, "turn 2 to end", turnEnded(2))
+	time.Sleep(1500 * time.Millisecond)
+	got := kinds(r.events(sid))
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeContextOverflow {
+		t.Errorf("turn 2 ended %s, want context_overflow; log %v", b.Code, got)
+	}
+	if n := turnCalls.Load(); n != 1 {
+		t.Fatalf("the turn's model was called %d times (want 1, turn 1's only); log %v", n, got)
+	}
+}
+
+// A cancel read after a call's Run was queued, and before the Run was carried out, starts no tool:
+// the call never runs, and the turn's cancel_applied closes it. Control: a driver that runs every
+// queued RunTool starts the tool after the cancel, and its tool_started follows the cancel.
+func TestACancelReadBeforeAQueuedRunStartsNoTool(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	marker := filepath.Join(t.TempDir(), "ran")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) > 0 {
+			return say("after"), nil
+		}
+		return calls(
+			toolCall{"c1", "bash", fmt.Sprintf(`{"command":"echo c1 >> %s; sleep 5"}`, marker)},
+			toolCall{"c2", "bash", fmt.Sprintf(`{"command":"echo c2 >> %s; sleep 5"}`, marker)},
+		), nil
+	}
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	r.start("driver", func(c *Config) {
+		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
+			if _, ok := e.(core.ToolPlanned); ok {
+				// Hold the loop after the first plan, so the cancel is read before any Run.
+				once.Do(func() { close(held); <-release })
+			}
+		}
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "go")
+	testwait.Receive(t, "the loop to feed the first tool_planned", held)
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
+		event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	time.Sleep(500 * time.Millisecond)
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled {
+		t.Errorf("turn 1 ended %s, want cancelled", b.Code)
+	}
+	var started []string
+	cancelSeq := int64(0)
+	for _, ev := range r.events(sid) {
+		switch ev.Kind {
+		case event.KindCancelRequested:
+			cancelSeq = ev.Seq
+		case event.KindToolStarted:
+			started = append(started, fmt.Sprintf("%s@%d", decode[event.ToolStarted](t, ev).CallID, ev.Seq))
+		}
+	}
+	data, _ := os.ReadFile(marker)
+	if len(started) > 0 || len(data) > 0 {
+		t.Fatalf("after the cancel at seq %d the driver started %v and the tools wrote %q; want no start", cancelSeq, started, data)
+	}
+}
+
+// A turn whose replies cost $1 each reaches a $2.50 limit at its third reply although the driver
+// compacts before every model call: the turn's spend and the session's totals live in the driver's
+// sums and in each checkpoint, not in the window a checkpoint cuts. The newest checkpoint carries
+// the spend of every reply it covers, which a resume starts from. Control: a driver that sums the
+// window only ends the turn done after every reply, with $1 of usage.
+func TestTheCostLimitHoldsAcrossACompaction(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		res := calls(toolCall{"c", "bash", `{"command":"printf x"}`})
+		if len(req.results()) >= 6 {
+			res = say("done")
+		}
+		res.Step.Usage.CostUSD = 1
+		return res, nil
+	}
+	r.start("driver", func(c *Config) { c.CompactAt = 1; c.CostLimit = 2.5 })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "go")
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	evs := r.events(sid)
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCostLimit || b.Usage.CostUSD != 3 {
+		t.Fatalf("turn 1 ended %s with usage $%.2f, want cost_limit at $3; log %v", b.Code, b.Usage.CostUSD, kinds(evs))
+	}
+	var newest event.Checkpoint
+	for _, ev := range evs {
+		if ev.Kind == event.KindCheckpoint {
+			if cp := decode[event.Checkpoint](t, ev); cp.Method != event.MethodOpen {
+				newest = cp
+			}
+		}
+	}
+	var covered float64
+	for _, ev := range evs {
+		if ev.Kind == event.KindModelReply && ev.Seq <= newest.CoversToSeq {
+			covered += decode[event.ModelReply](t, ev).Usage.CostUSD
+		}
+	}
+	if newest.Turn == nil || newest.Turn.Turn != 1 || newest.Turn.Usage.CostUSD != covered || newest.Totals.CostUSD != covered || covered < 2 {
+		t.Fatalf("the newest checkpoint carries turn %+v and totals %+v, want turn 1 and totals at the $%.0f its covered replies cost (at least $2)",
+			newest.Turn, newest.Totals, covered)
+	}
+}
+
+// A reply the context window cut is the size trigger's backstop: the session compacts with no
+// client request and calls the step again, once, and the cut attempt ends nothing. When the
+// retry fits, the turn ends done; when the retry is cut too, the turn ends context_overflow.
+// Control: a driver that ends the turn at the first cut ends both turns with context_overflow
+// and writes no checkpoint between the cut and the turn's end.
+func TestAContextWindowCutCompactsAndRetriesTheStep(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+	var asked sync.Map
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		n, _ := asked.LoadOrStore(req.lastUser(), new(atomic.Int32))
+		count := n.(*atomic.Int32).Add(1)
+		if req.lastUser() == "always too large" || req.lastUser() == "too large once" && count == 1 {
+			return agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "model_context_window_exceeded"}, nil
+		}
+		return say("answered " + req.lastUser()), nil
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "first")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	for turn, c := range []struct {
+		input string
+		code  event.TurnCode
+	}{{"too large once", event.CodeDone}, {"always too large", event.CodeContextOverflow}} {
+		r.send(sid, fmt.Sprintf("d%d", turn+2), c.input)
+		end := r.await(sid, fmt.Sprintf("turn %d to end", turn+2), turnEnded(turn+2))
+		if b := decode[event.TurnEnded](t, end); b.Code != c.code {
+			t.Fatalf("turn %d (%q) ended %s, want %s", turn+2, c.input, b.Code, c.code)
+		}
+		var cut, checkpoint int64
+		for _, ev := range r.events(sid) {
+			switch {
+			case ev.Kind == event.KindModelReply && cut == 0:
+				if b := decode[event.ModelReply](t, ev); b.Turn == turn+2 && b.Fault != nil {
+					cut = ev.Seq
+				}
+			case ev.Kind == event.KindCheckpoint && cut != 0 && checkpoint == 0 && ev.Seq < end.Seq:
+				checkpoint = ev.Seq
+			}
+		}
+		n, _ := asked.Load(c.input)
+		if cut == 0 || checkpoint == 0 || n.(*atomic.Int32).Load() != 2 {
+			t.Fatalf("turn %d: cut at seq %d, checkpoint at %d before the end at %d, %d calls; want a cut, then a checkpoint, then one retry",
+				turn+2, cut, checkpoint, end.Seq, n.(*atomic.Int32).Load())
+		}
+	}
+}
+
+// A method that falls through is recorded on the checkpoint the next method writes: a soft
+// compaction whose summary model fails leaves `attempts` [soft, with its reason], and shake writes
+// the checkpoint. Control: a driver that drops the attempts writes a checkpoint with none.
+func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft, shake]\n---\nYou code.\n")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.system != "You code." {
+			return failed("the summary model is down"), nil
+		}
+		return say("answered"), nil
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "first")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
+		event.CompactRequested{DeliveryID: "c1"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	ev := r.await(sid, "the checkpoint", func(ev event.Event) bool {
+		return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen
+	})
+	cp := decode[event.Checkpoint](t, ev)
+	if cp.Method != event.MethodShake || len(cp.Attempts) != 1 || cp.Attempts[0].Method != event.MethodSoft ||
+		!strings.Contains(cp.Attempts[0].Reason, "no model wrote the summary") {
+		t.Fatalf("the checkpoint is %s with attempts %+v, want shake after soft fell through on the summary model", cp.Method, cp.Attempts)
+	}
+}
+
+// sizedRig is a rig whose agent calls fake/big, then fake/small; withWindows sets their windows.
+func sizedRig(t *testing.T) *rig {
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/big, fake/small]\ncompaction: [shake]\n---\nYou code.\n")
+	return r
+}
+
+func withWindows(big, small int) func(*Config) {
+	return func(c *Config) {
+		fake := c.Deployment.Providers["fake"]
+		fake.Models = map[string]agentdef.ModelEntry{"big": {ContextWindow: big}, "small": {ContextWindow: small}}
+		c.Deployment.Providers["fake"] = fake
+	}
+}
+
+// A fallback route whose context window cannot hold the request is skipped, with no request sent
+// to it: big fails, small is too small for a 4000-character tool output, so the session compacts
+// and calls the step again, and small answers the compacted request. A request small can hold is
+// sent to it at once, with no compaction. Control: a driver that skips nothing sends small the
+// over-size request.
+func TestARouteTooSmallForTheRequestIsSkippedAndTheStepCompacts(t *testing.T) {
+	t.Parallel()
+	r := sizedRig(t)
+	var mu sync.Mutex
+	var smallSaw []int
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.model == "small" {
+			longest := 0
+			for _, res := range req.results() {
+				longest = max(longest, len(res.text))
+			}
+			mu.Lock()
+			smallSaw = append(smallSaw, longest)
+			mu.Unlock()
+			return say("small answered"), nil
+		}
+		if len(req.results()) > 0 {
+			return failed("big is down"), nil
+		}
+		size := 300
+		if req.lastUser() == "a large output" {
+			size = 4000
+		}
+		res := calls(toolCall{"c", "bash", fmt.Sprintf(`{"command":"head -c %d /dev/zero | tr '\\0' x"}`, size)})
+		res.Step.Usage = agentloop.Usage{Input: 50, Output: 20, Metered: true}
+		return res, nil
+	}
+	r.start("driver", withWindows(4000, 400))
+	for _, c := range []struct {
+		input     string
+		compacted bool
+	}{{"a large output", true}, {"a small output", false}} {
+		mu.Lock()
+		smallSaw = nil
+		mu.Unlock()
+		sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+		r.send(sid, "d1", c.input)
+		if b := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1))); b.Code != event.CodeDone {
+			t.Fatalf("%s: turn 1 ended %s, want done", c.input, b.Code)
+		}
+		var skipped, compacted bool
+		for _, ev := range r.events(sid) {
+			switch ev.Kind {
+			case event.KindModelReply:
+				if f := decode[event.ModelReply](t, ev).Fault; f != nil && strings.Contains(f.Detail, "larger than this model's context window") {
+					skipped = true
+				}
+			case event.KindCheckpoint:
+				compacted = compacted || decode[event.Checkpoint](t, ev).Method != event.MethodOpen
+			}
+		}
+		mu.Lock()
+		saw := slices.Clone(smallSaw)
+		mu.Unlock()
+		if skipped != c.compacted || compacted != c.compacted || len(saw) != 1 || saw[0] >= 4000 {
+			t.Fatalf("%s: small skipped %v, compacted %v, small saw results of %v characters; want skipped and compacted %v, and one request to small with no 4000-character result",
+				c.input, skipped, compacted, saw, c.compacted)
+		}
+	}
+}
+
+// noisePNG is a size×size PNG of noise, which does not compress: a large data URL for a small
+// image.
+func noisePNG(t *testing.T, size int) string {
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i*7919 + i/3*104729)
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+// The request size is the newest reply's reported input and output, plus what the window gained
+// after it as a request carries it: an image by the API's image rule, not its base64, and no
+// thinking signature. So a fallback whose window holds the real request is kept although the
+// window's bytes are many times its size. Control: the whole-window byte estimate skips small,
+// and the turn does not end done.
+func TestTheRequestSizeCountsWhatTheRequestCarries(t *testing.T) {
+	t.Parallel()
+	r := sizedRig(t)
+	var smallAsked atomic.Int32
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		switch {
+		case req.model == "small":
+			smallAsked.Add(1)
+			return say("small answered"), nil
+		case req.lastUser() == "first":
+			res := agentloop.CallResult{Step: agentloop.Step{Finish: "stop", Blocks: []agentloop.Block{
+				{Kind: agentloop.ThinkingBlock, Text: "pondering", Signature: strings.Repeat("s", 8000)},
+				{Kind: agentloop.TextBlock, Text: "big answered"},
+			}, Usage: agentloop.Usage{Input: 50, Output: 20, Metered: true}}}
+			return res, nil
+		}
+		return failed("big is down"), nil
+	}
+	r.start("driver", withWindows(100000, 1000))
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "first")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	look := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "d2", Source: event.SourceACP, Wake: true,
+		Items: []event.Item{{Type: event.ItemMessage, Role: event.RoleUser, Content: event.Parts{
+			{Type: "input_text", Text: "look"}, {Type: "input_image", ImageURL: noisePNG(t, 64)},
+		}}}})
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, look, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	end := r.await(sid, "turn 2 to end", turnEnded(2))
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeDone || smallAsked.Load() != 1 {
+		t.Fatalf("turn 2 ended %s with small asked %d times; want done by small, asked once", b.Code, smallAsked.Load())
+	}
+	for _, ev := range r.events(sid) {
+		switch {
+		case ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen:
+			t.Fatalf("the session compacted at seq %d: small was skipped first, though the request fits its window", ev.Seq)
+		case ev.Kind == event.KindModelReply:
+			if f := decode[event.ModelReply](t, ev).Fault; f != nil && strings.Contains(f.Detail, "larger than this model's context window") {
+				t.Fatalf("seq %d skipped a route as too small: %s", ev.Seq, f.Detail)
+			}
+		}
+	}
+}
+
+// A session whose next request passes 85% of its model's context window compacts before the model
+// call, with no client request, when the driver keeps the default compaction size. Control: a
+// driver whose default size ignores the context window writes no checkpoint before turn 2's reply.
+func TestASessionNearItsContextWindowCompactsByItself(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		return say("answered"), nil
+	}
+	r.start("driver", func(c *Config) {
+		c.CompactAt = CompactAtWindow
+		fake := c.Deployment.Providers["fake"]
+		// 85% of 400 tokens is 340: turn 1's request stays under it, and turn 2's input of about
+		// 360 tokens passes it while it still fits the window, so the model is called.
+		fake.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: 400}}
+		c.Deployment.Providers["fake"] = fake
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "first")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	r.send(sid, "d2", strings.Repeat("a long input ", 110))
+	if b := decode[event.TurnEnded](t, r.await(sid, "turn 2 to end", turnEnded(2))); b.Code != event.CodeDone {
+		t.Fatalf("turn 2 ended %s, want done", b.Code)
+	}
+	var compacted, replied bool
+	for _, ev := range r.events(sid) {
+		switch {
+		case ev.Kind == event.KindCompactRequested:
+			t.Fatalf("the log holds a compact_requested at seq %d: the test asks for none", ev.Seq)
+		case ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen && !replied:
+			compacted = true
+		case ev.Kind == event.KindModelReply && decode[event.ModelReply](t, ev).Turn == 2:
+			replied = true
+		}
+	}
+	if !compacted {
+		t.Fatalf("no checkpoint came before turn 2's model reply; log %v", kinds(r.events(sid)))
+	}
+	if n := len(r.model.seen()); n != 2 {
+		t.Fatalf("the model was asked %d times, want 2: compaction by shake calls no model", n)
+	}
+}
+
+// A wake input that joins a model call which a cost limit stops before any reply saw it starts
+// exactly one next turn, as that turn's starting input: the limit is reached by the compaction run
+// for the call it joined. turn_ended lists the turn's starting input only. Control: a core that
+// consumes the joined input on a cost limit starts no second turn, and the test fails.
+func TestAnInputACostLimitLeftUnseenStartsOneNextTurn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\nYou code.\n")
+	var expensive atomic.Bool
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.system != "You code." {
+			res := say("SUMMARY")
+			if expensive.Load() {
+				res.Step.Usage.CostUSD = 2
+			}
+			return res, nil
+		}
+		if len(req.results()) == 0 {
+			return calls(toolCall{"c", "bash", `{"command":"sleep 1; printf x"}`}), nil
+		}
+		return say("done"), nil
+	}
+	r.start("driver", func(c *Config) { c.CompactAt = 1; c.CostLimit = 1.5 })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	first := r.send(sid, "d1", "go")
+	r.await(sid, "the tool to start", kind(event.KindToolStarted))
+	expensive.Store(true)
+	joined := r.send(sid, "d2", "and this too")
+	if b := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1))); b.Code != event.CodeCostLimit || !slices.Equal(b.InputSeqs, []int64{first}) {
+		t.Fatalf("turn 1 ended %s with inputs %v, want cost_limit with only its starting input %d", b.Code, b.InputSeqs, first)
+	}
+	r.await(sid, "turn 2 to end", turnEnded(2))
+	time.Sleep(1500 * time.Millisecond)
+	var starts [][]int64
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindTurnStarted {
+			starts = append(starts, decode[event.TurnStarted](t, ev).InputSeqs)
+		}
+	}
+	if len(starts) != 2 || !slices.Equal(starts[1], []int64{joined}) {
+		t.Fatalf("the turns started with inputs %v, want two, the second with the joined input %d alone", starts, joined)
+	}
+}
+
+// A model that gives every call the same id still has each call run once: the driver gives each a
+// session-unique id before it writes the reply. Control: a driver that keeps the model's ids takes
+// turn 2's call for turn 1's, plans nothing, and ends turn 2 with no tool run.
+func TestARepeatedModelCallIDRunsEachCall(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.lastUser() == "one" && len(req.results()) == 0 || req.lastUser() == "two" && len(req.results()) == 1 {
+			return calls(toolCall{"call_1", "bash", fmt.Sprintf(`{"command":"printf %s"}`, req.lastUser())}), nil
+		}
+		return say("ran " + req.lastUser()), nil
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "one")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	r.send(sid, "d2", "two")
+	r.await(sid, "turn 2 to end", turnEnded(2))
+	var ids, outputs []string
+	for _, ev := range r.events(sid) {
+		switch ev.Kind {
+		case event.KindToolPlanned:
+			ids = append(ids, decode[event.ToolPlanned](t, ev).CallID)
+		case event.KindToolResult:
+			outputs = append(outputs, decode[event.ToolResult](t, ev).Result.Content[0].Text)
+		}
+	}
+	if !slices.Equal(ids, []string{"t1s1_call_1", "t2s1_call_1"}) || !slices.Equal(outputs, []string{"one", "two"}) {
+		t.Fatalf("the calls planned are %v with outputs %v, want t1s1_call_1 and t2s1_call_1 printing one and two", ids, outputs)
+	}
+}
+
+// startedSubagent is the child id in a task call's result.
+var startedSubagent = regexp.MustCompile(`Started the subagent ([0-9a-f-]{36})`)
+
+// A task call gives the child only tools the parent holds, and the recursion limit one below the
+// parent's. A call that asks for a tool the parent lacks is refused and makes no child. The child
+// is offered only its tools and cannot call another, and its end reaches the parent's log once, as
+// an input that wakes the parent, after the child's log marks it published. Control: a driver that
+// gives the child a tool its parent lacks fails the test.
+func TestChildAuthority(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.system == "You work." {
+			if len(req.results()) == 0 {
+				return calls(toolCall{"w1", "bash", `{"command":"echo the child ran bash"}`}), nil
+			}
+			return say("the worker is done"), nil
+		}
+		if strings.Contains(req.userText(), "ended with code") {
+			return say("all done"), nil
+		}
+		switch len(req.results()) {
+		case 0:
+			return calls(toolCall{"c1", "task", `{"agent":"worker","task":"look around","tools":["read","write"]}`}), nil
+		case 1:
+			return calls(toolCall{"c2", "task", `{"agent":"worker","task":"look around","tools":["read"]}`}), nil
+		}
+		return say("waiting for the worker"), nil
+	}
+	r.start("driver", nil)
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"bash", "read", "task"}, Depth: 2, Workspace: r.ws})
+	r.send(parent, "d1", "go")
+	childEnd := r.await(parent, "the child's end to reach the parent", func(ev event.Event) bool {
+		return ev.Kind == event.KindInput && decode[event.Input](t, ev).Source == event.SourceChildEnd
+	})
+	r.await(parent, "the parent's turn that took the child's end to end", func(ev event.Event) bool {
+		return ev.Kind == event.KindTurnEnded && slices.Contains(decode[event.TurnEnded](t, ev).InputSeqs, childEnd.Seq)
+	})
+	results := map[string]event.ToolResult{}
+	for _, ev := range r.events(parent) {
+		if ev.Kind == event.KindToolResult {
+			b := decode[event.ToolResult](t, ev)
+			results[b.CallID] = b
+		}
+		if ev.Kind == event.KindInput && ev.Seq != childEnd.Seq && decode[event.Input](t, ev).Source == event.SourceChildEnd {
+			t.Errorf("a second child end at seq %d", ev.Seq)
+		}
+	}
+	refused, granted := results["t1s1_c1"], results["t1s2_c2"]
+	if refused.Status != event.StatusError || !strings.Contains(refused.Result.Content[0].Text, `"write"`) {
+		t.Fatalf("the call asking for write got %+v, want an error naming write", refused)
+	}
+	m := startedSubagent.FindStringSubmatch(granted.Result.Content[0].Text)
+	if granted.Status != event.StatusOK || m == nil {
+		t.Fatalf("the call asking for read got %+v, want the child's id", granted)
+	}
+	child := uuid.MustParse(m[1])
+	head := r.head(child)
+	if head.Spec.Parent == nil || *head.Spec.Parent != parent || head.Spec.Root != r.head(parent).Spec.Root ||
+		head.Spec.Depth != 1 || !slices.Equal(head.Spec.Tools, []string{"read"}) || head.Spec.Key != "t1s2_c2" {
+		t.Fatalf("the child's row is %+v, want parent %s, the parent's root, depth 1, tools [read], key t1s2_c2", head.Spec, parent)
+	}
+	if de := decode[event.Input](t, childEnd); de.DeliveryID != event.ChildEndDeliveryID(child) || !de.Wake {
+		t.Fatalf("the child's end is %+v, want delivery %s that wakes", de, event.ChildEndDeliveryID(child))
+	}
+	for _, req := range r.model.seen() {
+		if req.system == "You work." && !slices.Equal(req.tools, []string{"read"}) {
+			t.Fatalf("the child was offered %v, want [read]", req.tools)
+		}
+	}
+	var childKinds []event.Kind
+	for _, ev := range r.events(child) {
+		childKinds = append(childKinds, ev.Kind)
+		switch ev.Kind {
+		case event.KindToolResult:
+			if b := decode[event.ToolResult](t, ev); b.Status != event.StatusError || !strings.Contains(b.Result.Content[0].Text, `no tool "bash"`) {
+				t.Errorf("the child's bash call got %+v, want an error: it holds no bash", b)
+			}
+		case event.KindSessionEnded:
+			if b := decode[event.SessionEnded](t, ev); b.Code != event.CodeDone || text(b.FinalMessage) != "the worker is done" {
+				t.Errorf("the child ended %+v, want done with its last reply", b)
+			}
+		case event.KindChildEndPublished:
+			if b := decode[event.ChildEndPublished](t, ev); b.Parent != parent || b.DeliveryID != event.ChildEndDeliveryID(child) {
+				t.Errorf("the child marked %+v published, want parent %s", b, parent)
+			}
+		}
+	}
+	if slices.Contains(childKinds, event.KindToolStarted) || !slices.Contains(childKinds, event.KindChildEndPublished) {
+		t.Fatalf("the child's log holds %v, want no tool_started and a child_end_published", childKinds)
+	}
+}
+
+// Closing a parent while two children run ends both: the parent's end asks each to close, which
+// stops the model call each waits on, and each child marks its end published although its ended
+// parent refuses the end as input. Nothing is owed afterwards, so no session is taken again.
+// Control: a driver that keeps retrying the end's append on ErrEnded never marks it published, and
+// the test fails.
+func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Second})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		if req.system == "You work." {
+			<-ctx.Done()
+			return agentloop.CallResult{}, ctx.Err()
+		}
+		if len(req.results()) == 0 {
+			return calls(toolCall{"c1", "task", `{"agent":"worker","task":"wait"}`}, toolCall{"c2", "task", `{"agent":"worker","task":"wait"}`}), nil
+		}
+		return say("both started"), nil
+	}
+	d, _ := r.start("driver", nil)
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task"}})
+	r.send(parent, "d1", "start two")
+	r.await(parent, "turn 1 to end", turnEnded(1))
+	testwait.Eventually(t, "both children to call their model", func() bool {
+		n := 0
+		for _, req := range r.model.seen() {
+			if req.system == "You work." {
+				n++
+			}
+		}
+		return n == 2
+	})
+	if _, _, err := r.log.AppendInput(testwait.Context(t), parent, mustEvent(t, event.KindCloseRequested, event.AuthorGateway,
+		event.CloseRequested{DeliveryID: "close-1", Reason: "the test closes it"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.await(parent, "the parent to end", kind(event.KindSessionEnded))
+	children, err := r.log.Children(testwait.Context(t), parent)
+	if err != nil || len(children) != 2 {
+		t.Fatalf("the parent has children %v, %v; want 2", children, err)
+	}
+	for _, child := range children {
+		r.await(child, "child "+child.String()+" to mark its end published", kind(event.KindChildEndPublished))
+		if b := decode[event.SessionEnded](t, r.await(child, "child "+child.String()+" to end", kind(event.KindSessionEnded))); b.Code != event.CodeClosed {
+			t.Errorf("child %s ended %s, want closed", child, b.Code)
+		}
+	}
+	for _, ev := range r.events(parent) {
+		if ev.Kind == event.KindInput && decode[event.Input](t, ev).Source == event.SourceChildEnd {
+			t.Errorf("the ended parent took a child's end at seq %d", ev.Seq)
+		}
+	}
+	testwait.Eventually(t, "the driver to let every session go", func() bool { return d.Held() == 0 })
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if n := d.Held(); n != 0 {
+			t.Fatalf("the driver took %d sessions again after every one ended: one still owes work", n)
+		}
+	}
+}
+
+// The notes tool writes a doc_revision fenced by the lease, and a soft compaction asked for by a
+// client carries the latest revision and a summary into the next window: a driver that resumes the
+// session from that checkpoint opens its next request with them, and with none of the covered
+// exchange, and goes on with turn 2 from the checkpoint's core state. The session has no
+// workspace, so it is offered only the driver's tools. Control: a driver that offers every tool of
+// the session's authority without a workspace fails the test.
+func TestTheNotesSurviveASoftCompaction(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("planner", "You plan.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.system != "You plan." {
+			return say("SUMMARY: the planner saved its plan"), nil
+		}
+		switch req.lastUser() {
+		case "plan":
+			if len(req.results()) == 0 {
+				return calls(toolCall{"n1", "notes", `{"text":"the plan: A then B"}`}), nil
+			}
+			return say("noted"), nil
+		}
+		return say("continuing"), nil
+	}
+	_, stop := r.start("first", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "planner"})
+	r.send(sid, "d1", "plan")
+	ended := r.await(sid, "turn 1 to end", turnEnded(1))
+	if offered := r.model.seen()[0].tools; !slices.Equal(offered, []string{"task", "notes", "history"}) {
+		t.Fatalf("the session with no workspace was offered %v, want only the driver's task, notes and history", offered)
+	}
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
+		event.CompactRequested{DeliveryID: "c1", Method: event.MethodSoft}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	cpEvent := r.await(sid, "the soft checkpoint", func(ev event.Event) bool {
+		return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method == event.MethodSoft
+	})
+	stop()
+	doc := r.await(sid, "the notes revision", kind(event.KindDocRevision))
+	if b := decode[event.DocRevision](t, doc); b.Doc != event.DocNotes || b.Text != "the plan: A then B" || doc.Author != event.AuthorDriver || doc.Epoch != ended.Epoch {
+		t.Fatalf("the revision is %+v by %s at epoch %d, want the notes by the driver at %d", b, doc.Author, doc.Epoch, ended.Epoch)
+	}
+	cp := decode[event.Checkpoint](t, cpEvent)
+	var opening strings.Builder
+	for _, item := range cp.WindowItems {
+		for _, p := range item.Content {
+			opening.WriteString(p.Text + "\n")
+		}
+	}
+	if cp.CoversToSeq != ended.Seq || !strings.Contains(opening.String(), "SUMMARY: the planner saved its plan") ||
+		!strings.Contains(opening.String(), "the plan: A then B") {
+		t.Fatalf("the checkpoint covers seq %d with %q, want turn 1's end at %d, the summary and the notes", cp.CoversToSeq, opening.String(), ended.Seq)
+	}
+	state, err := core.Init(cp.CoreState)
+	if err != nil || state.Turn != 1 || state.Phase != core.Idle {
+		t.Fatalf("the checkpoint's core state is %+v, %v; want turn 1, idle", state, err)
+	}
+	r.start("second", nil)
+	r.send(sid, "d2", "next")
+	r.await(sid, "turn 2 to end", turnEnded(2))
+	seen := r.model.seen()
+	last := seen[len(seen)-1]
+	if text := last.userText(); !strings.Contains(text, "the plan: A then B") || !strings.Contains(text, "SUMMARY") || !strings.Contains(text, "next") {
+		t.Fatalf("turn 2's request holds the user text %q, want the summary, the notes and the new input", text)
+	}
+	if len(last.results()) != 0 {
+		t.Fatalf("turn 2's request holds the covered results %+v", last.results())
+	}
+}
+
+// stalledRenewals is a log whose renewals of epoch fail as an unreachable database does, once
+// failing is set.
+type stalledRenewals struct {
+	*sessionlog.PG
+	epoch   int64
+	failing *atomic.Bool
+}
+
+func (l stalledRenewals) Renew(ctx context.Context, sid uuid.UUID, epoch int64) error {
+	if epoch == l.epoch && l.failing.Load() {
+		return errors.New("the database is out of reach")
+	}
+	return l.PG.Renew(ctx, sid, epoch)
+}
+
+// A driver whose renewals fail stops after Stop without one: it lets the session go while the tool
+// still runs, writes nothing more under its epoch, and keeps the lease until it expires, so the
+// turn goes on under a new epoch only after the lease's length. Control: a driver that ignores
+// failed renewals goes on under the first epoch and writes the next model reply under it.
+func TestADriverStopsAfterStopWithoutARenewal(t *testing.T) {
+	t.Parallel()
+	const lease = 3 * time.Second
+	r := newRig(t, rigOptions{lease: lease})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) > 0 {
+			return say("done"), nil
+		}
+		return calls(toolCall{"call_1", "bash", `{"command":"sleep 1.5; printf ok"}`}), nil
+	}
+	failing := &atomic.Bool{}
+	d, _ := r.start("stalled", func(c *Config) {
+		c.Log = stalledRenewals{PG: r.log, epoch: 1, failing: failing}
+		c.Renew, c.Stop = 100*time.Millisecond, 400*time.Millisecond
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "go")
+	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
+	if started.Epoch != 1 {
+		t.Fatalf("the tool started under epoch %d, want 1", started.Epoch)
+	}
+	failing.Store(true)
+	testwait.Eventually(t, "the driver to stop", func() bool { return d.Held() == 0 })
+	if slices.Contains(kinds(r.events(sid)), event.KindToolResult) {
+		t.Fatal("the tool ended before the driver stopped: the test proves nothing")
+	}
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	result := r.await(sid, "the tool's result", kind(event.KindToolResult))
+	for _, ev := range r.events(sid) {
+		if ev.Author == event.AuthorDriver && ev.Epoch == 1 && ev.Seq > result.Seq {
+			t.Errorf("the stopped driver wrote seq %d (%s) under epoch 1", ev.Seq, ev.Kind)
+		}
+	}
+	if end.Epoch < 2 || end.At.Sub(started.At) < lease-time.Second {
+		t.Fatalf("turn 1 ended under epoch %d, %s after the tool started; want a new epoch after the kept lease expired",
+			end.Epoch, end.At.Sub(started.At))
+	}
+}

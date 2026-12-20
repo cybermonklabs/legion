@@ -35,21 +35,41 @@ def mayRun (calls : List Call) (id : String) : Bool :=
 def killList (calls : List Call) : List String :=
   (calls.filter fun c => c.status == .planned || c.status == .started).map (·.id)
 
+/-- Starts a turn with `inputs`, and with every input the state still holds, so a turn stopped
+before its model reply loses none of them. In a run from a new session a turn starts idle, where
+`started`, `taken` and `joined` are empty. -/
 def startTurn (s : State) (inputs : List Int64) : State × List Effect :=
   ({ s with
       turn := s.turn + 1, phase := .starting, step := 0, calling := false, cancel := .none,
-      taken := inputs, waiting := [] },
-    [.startTurn (s.turn + 1) inputs])
+      started := s.started ++ (s.taken ++ (s.joined ++ inputs)), taken := [], joined := [],
+      waiting := [] },
+    [.startTurn (s.turn + 1) (s.started ++ (s.taken ++ (s.joined ++ inputs)))])
 
 def callModel (s : State) : State × List Effect :=
-  ({ s with step := s.step + 1, calling := true, taken := s.taken ++ s.waiting, waiting := [] },
+  ({ s with step := s.step + 1, calling := true, joined := s.joined ++ s.waiting, waiting := [] },
     [.callModel s.turn (s.step + 1)])
 
+/-- Whether a turn's end with `code` leaves the inputs of a model call with no reply to wait
+again: only its cost limit does, and a closing session, which takes no more turns. -/
+def endWaits (s : State) (code : TurnCode) : Bool :=
+  code == .costLimit || s.session == .closing
+
+/-- The state a turn's end leaves: `taken` holds every listed input but the starting ones, and
+`joined` only those that wait again, so nothing recomputes the split later. -/
+def settleInputs (s : State) (code : TurnCode) : State :=
+  if endWaits s code then s else { s with taken := s.taken ++ s.joined, joined := [] }
+
+/-- The inputs a turn's end lists, once it is settled. -/
+def endListed (s : State) : List Int64 :=
+  s.started ++ s.taken
+
 /-- Ends the turn with `code`, by the result of call `endedBy`, or by nothing where it is `""`
-(Go's `endTurn` and `endTurnBy`). -/
+(Go's `endTurn` and `endTurnBy`). The turn's inputs stay in the state until its `turn_ended`, so a
+recovery re-emits the same `EndTurn`, and a close that commits in between changes neither the
+record nor the state. -/
 def endTurn (s : State) (code : TurnCode) (endedBy : String := "") : State × List Effect :=
-  ({ s with phase := .ending, code := code, endedBy := endedBy, calling := false },
-    [.endTurn code s.taken endedBy])
+  ({ settleInputs s code with phase := .ending, code := code, endedBy := endedBy, calling := false },
+    [.endTurn code (endListed (settleInputs s code)) endedBy])
 
 def input (s : State) (q : Int64) (wake : Bool) : State × List Effect :=
   if !wake || s.session != .active then (s, [])
@@ -72,15 +92,20 @@ def addCalls (turn q : Int64) : List Call → List ToolCall → List Call × Lis
         .planTool tc.id tc.placement ::
           (addCalls turn q (calls ++ [⟨tc.id, tc.placement, turn, .planning, q, 0, false⟩]) rest).2)
 
+/-- The state a reply leaves before its branch: no model call, and the inputs its request held
+moved from `joined` to `taken`, so the turn's end lists them. -/
+def replied (s : State) : State :=
+  { s with calling := false, taken := s.taken ++ s.joined, joined := [] }
+
 def reply (s : State) (q t k : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault) :
     State × List Effect :=
   if s.phase == .running && s.calling && t == s.turn && k == s.step then
-    if fault != .none then endTurn { s with calling := false } fault.code
+    if fault != .none then endTurn (replied s) fault.code
     else if (addCalls s.turn q s.calls calls).2 != [] then
-      ({ s with calling := false, calls := (addCalls s.turn q s.calls calls).1 },
+      ({ replied s with calls := (addCalls s.turn q s.calls calls).1 },
         (addCalls s.turn q s.calls calls).2)
-    else if !final || s.waiting != [] then callModel { s with calling := false }
-    else endTurn { s with calling := false } .done
+    else if !final || s.waiting != [] then callModel (replied s)
+    else endTurn (replied s) .done
   else (s, [])
 
 def toolPlanned (s : State) (id : String) (endsTurn : Bool) : State × List Effect :=
@@ -160,7 +185,8 @@ def cancelApplied (s : State) (q t : Int64) (code : TurnCode) : State × List Ef
   else (s, [])
 
 def endSessionClosed (s : State) : State × List Effect :=
-  ({ s with session := .ending, endCode := .closed, waiting := [] }, [.endSession .closed])
+  -- The session takes no more turns, so a pending input starts none; the log keeps it.
+  ({ s with session := .ending, endCode := .closed }, [.endSession .closed])
 
 /-- A close cancels an open turn as a cancel does and ends the session when the turn ends, at once
 when no turn is open. -/
@@ -181,9 +207,10 @@ def limitReached (s : State) (t : Int64) : State × List Effect :=
 /-- The state a fenced `turn_ended` leaves: idle, with the turn's code, and each call that never
 started closed at the event's seq. -/
 def endedState (s : State) (q : Int64) (code : TurnCode) : State :=
-  { s with
-    phase := .idle, taken := [], code := code, calling := false,
-    calls := closeUnstarted s.calls q }
+  { (if s.phase == .ending then s else settleInputs s code) with
+    phase := .idle, started := [], taken := [], joined := [],
+    waiting := (if s.phase == .ending then s else settleInputs s code).joined ++ s.waiting,
+    code := code, calling := false, calls := closeUnstarted s.calls q }
 
 /-- A fenced `turn_ended` of the current turn is followed whatever the turn's phase: it is an earlier
 holder's decision, which a replay reads without the driver events that led to it. -/
@@ -191,9 +218,10 @@ def turnEnded (s : State) (q t : Int64) (code : TurnCode) : State × List Effect
   if s.phase != .idle && t == s.turn then
     if s.session == .closing then endSessionClosed (endedState s q code)
     else if s.parent != "" && s.session == .active then
-      ({ endedState s q code with session := .ending, endCode := code, waiting := [] },
+      ({ endedState s q code with session := .ending, endCode := code },
         [.endSession code])
-    else if s.waiting != [] then startTurn (endedState s q code) s.waiting
+    else if (endedState s q code).waiting != [] then
+      startTurn (endedState s q code) (endedState s q code).waiting
     else (endedState s q code, [])
   else (s, [])
 
@@ -227,9 +255,21 @@ def lower (calls : List Call) : Nat → Int64 → Int64
   | 0, b => b
   | n + 1, b => if lowerPass calls b == b then b else lower calls n (lowerPass calls b)
 
-/-- The newest seq that splits no call, found by moving below each call that splits it. -/
+/-- The oldest input of the model call that is open whose reply is not in the log, `0` where none
+is: a checkpoint that covered such an input would leave the next window with an input the reply
+after it answers. The inputs that started the turn count only until its first recorded reply,
+which held them; after that they stay in `started` for the turn's end alone. -/
+def unanswered (s : State) : Int64 :=
+  if s.calling then
+    (if s.step ≤ 1 then s.started ++ s.joined else s.joined).foldl
+      (fun oldest q => if oldest == 0 || q < oldest then q else oldest) 0
+  else 0
+
+/-- The newest seq that splits no call and covers no input the open model call's reply has not
+answered, found by moving below each call that splits it. -/
 def boundary (s : State) : Int64 :=
-  lower s.calls (s.calls.length + 1) s.seq
+  lower s.calls (s.calls.length + 1)
+    (if 0 < unanswered s && unanswered s - 1 < s.seq then unanswered s - 1 else s.seq)
 
 /-- A compaction request: a checkpoint up to the newest boundary, or `compactSkipped` when no
 boundary is above the newest checkpoint; nothing while a compaction runs, whose outcome ends the
@@ -265,10 +305,11 @@ def recoverCalls (s : State) (found : List String) : List Call → List Call × 
   | c :: cs => ((recoverCall s found c).1 :: (recoverCalls s found cs).1,
       (recoverCall s found c).2 ++ (recoverCalls s found cs).2)
 
-/-- A Compact not yet confirmed is still owed: its boundary is above the newest checkpoint and
-splits no call. -/
+/-- A Compact not yet confirmed is still owed: its boundary is above the newest checkpoint, covers
+no input of the open model call, and splits no call. -/
 def keepCompact (s : State) : Bool :=
   s.compacting && decide (s.floor < s.coversTo) && decide (s.coversTo ≤ s.seq) &&
+    (unanswered s == 0 || decide (s.coversTo < unanswered s)) &&
     validBoundary s.calls s.coversTo
 
 def recovered (s : State) (live exited : List String) : State × List Effect :=
@@ -277,12 +318,12 @@ def recovered (s : State) (live exited : List String) : State × List Effect :=
       compacting := keepCompact s,
       method := if keepCompact s then s.method else "",
       coversTo := if keepCompact s then s.coversTo else 0 },
-    (if s.phase == .starting then [.startTurn s.turn s.taken] else []) ++
+    (if s.phase == .starting then [.startTurn s.turn s.started] else []) ++
     (if s.cancel == .cancelling then
       [.applyCancel s.turn (killList (recoverCalls s (live ++ exited) s.calls).1) s.code] else []) ++
     (recoverCalls s (live ++ exited) s.calls).2 ++
     (if s.phase == .running && s.calling then [.callModel s.turn s.step]
-      else if s.phase == .ending then [.endTurn s.code s.taken s.endedBy] else []) ++
+      else if s.phase == .ending then [.endTurn s.code (endListed s) s.endedBy] else []) ++
     (if keepCompact s then [.compact s.method s.coversTo] else []) ++
     (match s.session with
       | .ending => [.endSession s.endCode]

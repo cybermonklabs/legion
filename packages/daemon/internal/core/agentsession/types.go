@@ -73,7 +73,9 @@ const (
 	PlaceDriver
 )
 
-// ResultStatus is the status of a tool_result.
+// ResultStatus is the status of a tool_result. Step reads none of them: any result closes its call.
+// ResultNotStarted is a call that ended without starting (a before-tool hook refused it, or the
+// driver closed it unstarted), as a result after cancel_applied closes a call that never started.
 type ResultStatus uint8
 
 const (
@@ -82,6 +84,7 @@ const (
 	ResultCancelled
 	ResultTimeout
 	ResultMayHaveRun
+	ResultNotStarted
 )
 
 // TurnCode is the code a turn ends with, and a session's end code.
@@ -134,7 +137,7 @@ func (f Fault) Code() TurnCode {
 // The words the log's event bodies use for each value.
 var (
 	placementWords = [...]string{"executor", "driver"}
-	resultWords    = [...]string{"ok", "error", "cancelled", "timeout", "may_have_run"}
+	resultWords    = [...]string{"ok", "error", "cancelled", "timeout", "may_have_run", "not_started"}
 	codeWords      = [...]string{"done", "cancelled", "busy", "cost_limit", "context_overflow", "model_refused",
 		"provider_error", "refused_loop", "closed"}
 	faultWords = [...]string{"none", "busy", "cost_limit", "context_overflow", "model_refused", "provider_error",
@@ -194,9 +197,15 @@ type State struct {
 	// Calling is true from a CallModel until its Reply.
 	Calling bool
 	Cancel  CancelState
-	// Taken is every input the turn took: those of its StartTurn, then each input that joined it
-	// before a later model call.
+	// Started is every input that started the turn: its StartTurn lists them, and so does its end,
+	// whatever the code.
+	Started []int64
+	// Taken is every input of the turn that a recorded model reply's request held: the turn's end
+	// lists these too.
 	Taken []int64
+	// Joined is each input a later model call took whose reply never came. The turn's end lists
+	// them, unless it ends on its cost limit or the session is closing: then they wait again.
+	Joined []int64
 	// Waiting is each wake input no model call has taken yet: it joins the running turn at its
 	// next model call, or starts the next turn.
 	Waiting []int64

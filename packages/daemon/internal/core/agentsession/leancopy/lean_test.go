@@ -11,7 +11,7 @@ import (
 var proofs = leanlink.NewTheorems("../../lean", "Cores.AgentSession.Proofs",
 	"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
 	"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite",
-	"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning")
+	"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning", "AgentSession.noLostInput")
 
 func TestLean_noSecondRun(t *testing.T) { proofs.Check(t, "AgentSession.noSecondRun") }
 func TestLean_noEffectAfterLeaseLost(t *testing.T) {
@@ -27,6 +27,7 @@ func TestLean_endsTurnAfterAllResults(t *testing.T) {
 	proofs.Check(t, "AgentSession.endsTurnAfterAllResults")
 }
 func TestLean_limitKillsRunning(t *testing.T) { proofs.Check(t, "AgentSession.limitKillsRunning") }
+func TestLean_noLostInput(t *testing.T)       { proofs.Check(t, "AgentSession.noLostInput") }
 
 var wire = leanlink.NewTheorems("../../lean", "Cores.AgentSession.Wire",
 	"AgentSession.state_get_put", "AgentSession.event_get_put", "AgentSession.effect_get_put")
@@ -53,6 +54,8 @@ var (
 	endsTurnIgnored     = fault("EndsTurnIgnored", "breaks_endsTurnAfterAllResults")
 	limitKillsNothing   = fault("LimitKillsNothing", "breaks_limitKillsRunning")
 	compactFailedAtOnce = fault("CompactFailedEndsAtOnce", "breaks_limitKillsRunning")
+	listsUnseenInput    = fault("ListsUnseenInput", "breaks_noLostInput")
+	cancelNeedsCancel   = fault("CancelAppliedNeedsCancel", "breaks_limitKillsRunning")
 )
 
 func TestLean_Faults_NoLeaseCheck_breaks(t *testing.T) {
@@ -114,4 +117,16 @@ func TestLean_Faults_CompactFailedEndsAtOnce_breaks(t *testing.T) {
 }
 func TestLean_Faults_CompactFailedEndsAtOnce_valid(t *testing.T) {
 	compactFailedAtOnce.Check(t, "AgentSession.Faults.CompactFailedEndsAtOnce.valid")
+}
+func TestLean_Faults_ListsUnseenInput_breaks(t *testing.T) {
+	listsUnseenInput.Check(t, "AgentSession.Faults.ListsUnseenInput.breaks_noLostInput")
+}
+func TestLean_Faults_ListsUnseenInput_valid(t *testing.T) {
+	listsUnseenInput.Check(t, "AgentSession.Faults.ListsUnseenInput.valid")
+}
+func TestLean_Faults_CancelAppliedNeedsCancel_breaks(t *testing.T) {
+	cancelNeedsCancel.Check(t, "AgentSession.Faults.CancelAppliedNeedsCancel.breaks_limitKillsRunning")
+}
+func TestLean_Faults_CancelAppliedNeedsCancel_valid(t *testing.T) {
+	cancelNeedsCancel.Check(t, "AgentSession.Faults.CancelAppliedNeedsCancel.valid")
 }

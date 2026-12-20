@@ -45,8 +45,8 @@
 // holds no live or exited process of (no tool_started is in the log, so it never started), Attach
 // of each live or exited call (and KillTool under a cancel), MarkMayHaveRun of a started call the
 // executor holds no record of or the driver did not list, CallModel of a model step whose reply is
-// not in, EndTurn, Compact (while its boundary still splits no call), EndSession and
-// PublishChildEnd.
+// not in, EndTurn, Compact (while its boundary still splits no call and covers no unanswered input
+// of the open model call, as Compaction says), EndSession and PublishChildEnd.
 //
 // Turns. A wake Input starts a turn when none runs, and otherwise waits: it joins the running turn
 // at its next model call, or starts the next turn. A quiet Input changes nothing; the model sees it
@@ -56,12 +56,22 @@
 // that reply with Final false). A Reply with a Fault ends the turn with the fault's code. When the
 // last open call of a step gets its result, the turn ends done when one of the step's calls ends
 // the turn (ToolPlanned with EndsTurn; EndTurn names it in EndedBy), and calls the model again
-// otherwise. EndTurn lists every input the turn took: those of its StartTurn and each one a later
-// model call took.
+// otherwise.
+//
+// A turn's inputs. EndTurn lists the inputs that started the turn (State.Started) and those a
+// recorded model reply's request held (State.Taken), whatever the end code. An input a later model
+// call took whose reply never came (State.Joined; the driver aborts that call under a stop) is
+// listed too, so a cancel does not send its request again and a failed compaction does not loop.
+// It waits again only when the turn ends on its cost limit: it then starts the next turn as a
+// starting input, and so runs at most once more. A closing session lists nothing of it and keeps
+// it; the log holds it. The split is decided when EndTurn is emitted, not at its turn_ended: the
+// state then holds the listed inputs in Started and Taken and the waiting ones in Joined, so a
+// close that commits in between changes neither the record nor the state.
 //
 // Calls. RunTool is emitted only once tool_planned is in, and never for a call the state knows as
 // started, marked may-have-run or done. A call a before-tool hook refused ends with its
-// tool_result after RunTool and never starts. A ToolStarted or ToolResult for a call the state does not
+// tool_result (status not_started) after RunTool and never starts. Step reads no result's status:
+// any tool_result closes its call. A ToolStarted or ToolResult for a call the state does not
 // know is remembered as done, so no later reply runs that id. The state remembers each call until
 // the checkpoint that covers its result.
 //
@@ -84,8 +94,13 @@
 // detect it again.
 //
 // Compaction. ContextFull asks for a checkpoint by its method. Step chooses CoversTo, the newest
-// seq that splits no call: no CoversTo lies between the reply that made a call (the last Reply
-// before its ToolPlanned, whose seq the state records as the call's Opened) and the call's result.
+// seq that splits no call and covers no unanswered input of the open model call. No CoversTo lies
+// between the reply that made a call (the last Reply before its ToolPlanned, whose seq the state
+// records as the call's Opened) and the call's result. While a model call is open, CoversTo stays
+// below the oldest input that call took whose reply is not in the log, so the next window never
+// holds an input without the reply that answers it; the inputs that started the turn count only
+// until the turn's first recorded reply, which held them. A call a stop aborted is not open: no
+// reply comes, and the turn's end lists the inputs it took.
 // When no such seq is above the newest checkpoint's, Step emits CompactSkipped{nothing_to_compact},
 // so every request ends in a logged outcome; while a Compact waits for its checkpoint it emits
 // nothing, as that compaction's outcome ends the request. The checkpoint's core_state is the State

@@ -24,9 +24,10 @@ module and what each entry builds; no BUILD line names a module. lean_cores decl
     archive; anywhere else :link is the empty :no_link, and a build without the tag reads no Lean;
   - `<id>_test` (entry-test.sh entry): the binaries' run, with lean and lake first on PATH, in a
     writable copy of their runfiles beside a copy of the project that holds the source and the
-    build of each of the entry's modules and nothing else, where each TestLean_ test's own
-    `lake build` finds every module it names built, so no test builds Lean (leancores refuses an
-    entry whose theorem or fault names a module its lean.modules does not reach);
+    build of each of the entry's modules and nothing else. LEGION_LEAN_BUILT names that project to
+    the binaries, so the TestLean_ tests run no lake build of it: Lean prints every theorem's
+    axioms from those builds in one process, and no test builds Lean (leancores refuses an entry
+    whose theorem or fault names a module its lean.modules does not reach);
     the entry's fuzz target for 60 s beside them; every test the entry names held to a pass, the
     binaries' packages to the entry's go.packages, and the run to the entry's limit, its deadline;
   - `<id>_seeded_test` and `<id>_fuzz_test`, the deep runs: the comparison over seeds of its own
