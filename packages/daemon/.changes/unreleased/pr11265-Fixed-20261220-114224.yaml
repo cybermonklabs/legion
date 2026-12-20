@@ -13,4 +13,4 @@ body: >-
   this call recorded nothing, where it said that nothing was recorded.
 time: 2026-12-20T11:42:24Z
 custom:
-    Issue: INFRA-6532
+    Issue: pr11265
