@@ -88,17 +88,9 @@ type rigPod struct {
 	spec corev1.PodSpec
 	dir  string
 	disk string
-	// inherited is what the disk held when the pod was created, before its first init container
-	// ran: nothing, for a pod whose disk is its own.
-	inherited []string
 }
 
-func newInitRig(t *testing.T, legion string) *initRig {
-	t.Helper()
-	return newInitRigOf(t, legion, goldenOptions())
-}
-
-// newMicroVMInitRig is newInitRig for a project whose sandbox block is of type kind, names
+// newMicroVMInitRig is the rig of a project whose sandbox block is of type kind, names
 // canaries in its canary list, and keeps an issue pod's volume where keep is true. An issue pod
 // of the project that runs in a microVM (SandboxConfig.Of) then mounts the claim that its Sandbox
 // owns (keptVolume), and the rig maps that claim to its tree. The microvm block names no metadata
@@ -175,8 +167,7 @@ func (rig *initRig) start(spec corev1.PodSpec) (*rigPod, error) {
 }
 
 // create is a pod of spec as the kubelet holds it before its first init container runs: its disk
-// is there (volumeDir), and inherited records what that disk already holds. A test reads the disk
-// a pod starts on between create and initialize.
+// is there (volumeDir). A test reads the disk a pod starts on between create and initialize.
 func (rig *initRig) create(spec corev1.PodSpec) (*rigPod, error) {
 	rig.t.Helper()
 	rig.pod++
@@ -188,13 +179,6 @@ func (rig *initRig) create(spec corev1.PodSpec) (*rigPod, error) {
 	pod.disk = rig.volumeDir(pod, spec.Volumes[at])
 	if err := os.MkdirAll(pod.disk, 0o700); err != nil {
 		return pod, err
-	}
-	entries, err := os.ReadDir(pod.disk)
-	if err != nil {
-		return pod, err
-	}
-	for _, entry := range entries {
-		pod.inherited = append(pod.inherited, entry.Name())
 	}
 	return pod, nil
 }

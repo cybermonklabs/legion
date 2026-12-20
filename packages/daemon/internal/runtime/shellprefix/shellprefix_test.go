@@ -25,7 +25,6 @@ func TestForResetsTheShellThenPutsTheDirectoriesFirst(t *testing.T) {
 	}
 }
 
-
 // runPrefix runs prefix in bash under each PATH given, then prints the PATH it left and whether
 // the helper variable is gone.
 func runPrefix(t *testing.T, prefix string, paths ...string) []string {

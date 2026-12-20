@@ -2165,23 +2165,6 @@ func TestGitHubRefreshSkipsCachePods(t *testing.T) {
 	}
 }
 
-// mountsOf is a container's mounts of the issue volume, as "<path> <subPath> <ro|rw>".
-func mountsOf(c corev1.Container) []string {
-	var mounts []string
-	for _, m := range c.VolumeMounts {
-		if m.Name != issueVolume {
-			continue
-		}
-		mode := "rw"
-		if m.ReadOnly {
-			mode = "ro"
-		}
-		mounts = append(mounts, m.MountPath+" "+m.SubPath+" "+mode)
-	}
-	slices.Sort(mounts)
-	return mounts
-}
-
 // initEnv is workspace-init's environment in the pod template of the Sandbox name.
 func (g *rig) initEnv(name string) map[string]string {
 	env := map[string]string{}
