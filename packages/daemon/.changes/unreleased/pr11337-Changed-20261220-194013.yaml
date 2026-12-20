@@ -10,4 +10,4 @@ body: >-
   `verifying` and closed the other tasks' pull requests with `Merged in #<n>.`.
 time: 2026-12-20T19:40:13Z
 custom:
-    Issue: own-join-stranded
+    Issue: pr11337
