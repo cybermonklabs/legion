@@ -835,6 +835,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 		}
 		for _, order := range v2Orders {
 			texts[v2IssueListTextKey{filters: plain, order: order, continued: true, index: true}] = issuePlainIndexContinuedV2Query(plain.ProjectScan, order)
+			texts[v2IssueListTextKey{filters: plain, order: order, continued: true, stored: true}] = issueStoredContinuedV2Query(plain.ProjectScan, order)
 			for _, pinned := range []bool{false, true} {
 				for _, routes := range []bool{false, true} {
 					for _, terms := range v2IssueFilterTermsForms(false) {
@@ -1726,6 +1727,12 @@ func scanIssueRouteCandidatesV2(ctx context.Context, q queryer, listQuery string
 	if err != nil {
 		return nil, err
 	}
+	return collectIssueRouteCandidatesV2(rows, changedAfter)
+}
+
+// collectIssueRouteCandidatesV2 reads every row of rows as a candidate's key and route, and its
+// last_event_id where changedAfter says the text answers it, and closes rows.
+func collectIssueRouteCandidatesV2(rows pgx.Rows, changedAfter bool) ([]v2IssueRouteCandidate, error) {
 	defer rows.Close()
 	candidates := []v2IssueRouteCandidate{}
 	for rows.Next() {
@@ -1837,6 +1844,13 @@ type v2IssueListRead struct {
 	// noProjectSeen is a changed_after read whose project= names only projects its reader may
 	// not see (answerIssueListV2), which answers as a read of a project with no change.
 	noProjectSeen bool
+	// stored is a first page of the plain list with continuation=true whose key statement reads
+	// priority= and advances= from the stored membership, as the same list read without
+	// continuation=true does (issueStoredContinuedV2Query), and windowed one whose filters hold a
+	// time window (updated_from, updated_to, closed_from or closed_to), whose key statement keeps the
+	// plan pins (keyStatementTakesPins).
+	stored   bool
+	windowed bool
 }
 
 // text is the builder's text of read's filters, pinned or not, paged or routes, in its order.
