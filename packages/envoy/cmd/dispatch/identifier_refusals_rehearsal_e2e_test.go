@@ -397,7 +397,9 @@ func identifierRehearsalSites(files map[string][]byte) ([]identifierRehearsalSit
 // conversion of image, paired one to one with B's call of the same signature it replaces, or
 // with H's it keeps, which fails, or with neither, a later commit's.
 func identifierRehearsalJudgeCode(base, head, image map[string][]byte) (identifierRehearsalCensus, error) {
-	var census identifierRehearsalCensus
+	// An image that keeps no lonecr call, as B's own image standing in keeps none, still records its
+	// list: the launcher's judge reads an absent list as a missing census.
+	census := identifierRehearsalCensus{Calls: []identifierRehearsalKept{}}
 	b, err := identifierRehearsalSites(base)
 	if err != nil {
 		return census, err
