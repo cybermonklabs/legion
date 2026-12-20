@@ -45,8 +45,8 @@ export const ENVOY_SESSION_LIVE_PREFIX = "envoy.live.session." as const;
 export const ENVOY_AUTHORITY_RECORD_PREFIX = "notifications.envoy.authority.repository." as const;
 /** The authority writer's pass record, one subject for every pass. */
 export const ENVOY_AUTHORITY_PASS_SUBJECT = "notifications.envoy.authority.pass" as const;
-/** The authority writer's index, which lists each key's newest authority record and which a pass
- *  record names, one subject for every index. */
+/** The authority index subject, whose one record fan-out's owner of partition 0 writes: one literal
+ *  subject of ENVOY_NOTIFICATIONS, with no token after it, a family that answers no project. */
 export const ENVOY_AUTHORITY_INDEX_SUBJECT = "notifications.envoy.authority.index" as const;
 /** A session context's head subject, where the source of `envoy_context_records` stores each
  *  value of the context's head key: `<prefix><sid>.<ctx>`. */
