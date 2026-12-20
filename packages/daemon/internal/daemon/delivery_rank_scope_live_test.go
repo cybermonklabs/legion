@@ -9,11 +9,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -22,61 +19,45 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const rankBrokerAccount = "delivery-rank-fixture-account"
-
 // scopedRankBoard starts the step's Dispatch from binary with env, as stampedBoard does (an empty
-// binary is the branch's build), beside a broker that supplies the same introspection as
-// Dispatch's private-project rig. The proxy signs the daemon's fixture credential. Dispatch still
-// verifies the proof and determines the caller's scope through its normal broker-backed
-// authentication.
+// binary is the branch's build), on the package's broker (sharedScratchBroker), where each daemon
+// trades at its boot for a token of its own project alone, as a daemon on dispatch_token_broker
+// does, and where the credentials the test presents itself are minted (rankCredentials). Dispatch
+// still verifies each proof and reads the caller's scope back at the broker. A daemon behind one of
+// the test's proxies signs its proofs for the proxy's URL, which the board's Dispatch takes once the
+// step names the proxy (scratchDispatch.acceptProofsAt).
 func (p *deliveryRankProof) scopedRankBoard(binary string, env []string) (*rankBoardRig, *rankCredentials) {
-	credentials := &rankCredentials{t: p.t}
-	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/oauth/introspect" || r.Header.Get("Authorization") != "Bearer "+rankBrokerAccount || r.ParseForm() != nil {
-			http.Error(w, "unexpected broker request", http.StatusBadRequest)
-			return
-		}
-		answer, _ := credentials.answers.Load(r.PostForm.Get("token"))
-		w.Header().Set("Content-Type", "application/json")
-		if answer == nil {
-			answer = ciphertest.Introspection{}
-		}
-		_ = json.NewEncoder(w).Encode(answer)
-	}))
-	p.t.Cleanup(broker.Close)
-	file := writeSecret(p.t, "dispatch-account", rankBrokerAccount)
-	board := p.stampedBoard(binary, slices.Concat(env, []string{"DISPATCH_AGENT_SECRETS_URL=" + broker.URL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + file})...)
-	return board, credentials
+	return p.stampedBoard(binary, env...), &rankCredentials{t: p.t}
 }
 
-// rankCredentials are the DPoP-bound credentials that scopedRankBoard's broker answers for.
+// rankCredentials are the DPoP-bound credentials the test presents itself, minted on the package's
+// broker.
 type rankCredentials struct {
-	t       *testing.T
-	answers sync.Map
+	t *testing.T
 }
 
 // scoped is the credential a Legion daemon's own broker entry trades for: it names project alone
 // and acts for the person smoke@example.test.
 func (c *rankCredentials) scoped(project string) (string, func(*http.Request)) {
-	return c.mint("rank-scope-fixture-"+project, ciphertest.Introspection{Session: "legion-daemon:" + project, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{project}, Scope: "legion-status"})
+	return c.mint(ciphertest.Introspection{Session: "legion-daemon:" + project, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{project}, Scope: "legion-status"})
 }
 
 // person is the credential a person's own session trades for (personScopedTokenAnswer in
 // Dispatch's API tests): it acts for login under the project scope person and lists no project.
 func (c *rankCredentials) person(login string) (string, func(*http.Request)) {
-	return c.mint("rank-scope-person-"+login, ciphertest.Introspection{Session: "rank-scope-session:" + login, Person: login, ProjectScope: "person"})
+	return c.mint(ciphertest.Introspection{Session: "rank-scope-session:" + login, Person: login, ProjectScope: "person"})
 }
 
-// mint has the broker answer token with answer, live for an hour and bound to a key of its own,
-// and returns token and the function that presents it with that key's proof.
-func (c *rankCredentials) mint(token string, answer ciphertest.Introspection) (string, func(*http.Request)) {
+// mint has the broker answer a new token with answer, live for an hour and bound to a key of its
+// own, and returns the token and the function that presents it with that key's proof.
+func (c *rankCredentials) mint(answer ciphertest.Introspection) (string, func(*http.Request)) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		c.t.Fatal(err)
 	}
 	answer.Active, answer.ClientID = true, "dispatch-token-exchange"
 	answer.Thumbprint, answer.ExpiresAt = keyThumbprint(c.t, key), time.Now().Add(time.Hour).Unix()
-	c.answers.Store(token, answer)
+	token := sharedScratchBroker().store(answer)
 	signer := cipherclient.NewDPoPTransport(key, rankCaptureRequest{})
 	present := func(req *http.Request) {
 		toSign := req.Clone(req.Context())
@@ -143,7 +124,9 @@ func (p *deliveryRankProof) scopeHidden() {
 			sign(req)
 		}
 	})
-	a.cfg.DispatchTokenFile = writeSecret(p.t, "scoped-token", token)
+	// A's daemon trades for its own project's token and signs each proof for the proxy's URL; the
+	// proxy signs only the test's own requests, which carry token.
+	board.server.acceptProofsAt(proxy.url)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	q.boot()

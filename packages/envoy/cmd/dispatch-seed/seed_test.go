@@ -565,6 +565,48 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 	}
 }
 
+// TestSeedThatMigratesRetiresTheRetiredIndexes holds Seed with Migrate true to dropping the indexes
+// this release retires (store.RetireIndexes), as a server does once it serves: migration 0072
+// builds embeddings_cosine on an empty database. storetest's template has already dropped it, so
+// each row builds it again first, as that migration built it, and Seed then runs over a migrated
+// database that holds no row. With Migrate true the graph is gone after the seed and the HNSW
+// indexes of embeddings are the three per-kind graphs alone; with Migrate false, the control, which
+// --no-migrate leaves to its caller, the graph stands, so a reading that could not see it fails.
+func TestSeedThatMigratesRetiresTheRetiredIndexes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		migrate bool
+		want    []string
+	}{
+		{"migrating", true, []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
+		{"control: not migrating", false, []string{"embeddings_cosine", "embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			for _, statement := range store.RetiredIndexRebuildsForTest() {
+				if _, err := database.Pool.Exec(ctx, statement); err != nil {
+					t.Fatalf("rebuild %q: %v", statement, err)
+				}
+			}
+			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Migrate: row.migrate, Out: io.Discard}); err != nil {
+				t.Fatalf("Seed: %v", err)
+			}
+			var graphs []string
+			if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
+				from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
+				where i.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`).Scan(&graphs); err != nil {
+				t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+			}
+			if !slices.Equal(graphs, row.want) {
+				t.Fatalf("after the seed the HNSW indexes of embeddings are %q; want %q", graphs, row.want)
+			}
+		})
+	}
+}
+
 // TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable seeds a database whose schema has no
 // reference_excerpt_freshness, the schema of a release before 20261204150510, which the
 // measurement protocol seeds with --no-migrate (Seed). The seed reads the catalogue for the table
