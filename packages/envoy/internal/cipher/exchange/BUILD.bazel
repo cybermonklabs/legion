@@ -22,6 +22,7 @@ go_test(
         "entry_project_key_test.go",
         "exchange_test.go",
         "jobs_test.go",
+        "person_pod_session_test.go",
         "private_projects_test.go",
         "projects_test.go",
         "restricted_test.go",
