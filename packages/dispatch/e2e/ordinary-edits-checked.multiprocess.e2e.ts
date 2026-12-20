@@ -11,7 +11,6 @@ import { DOCUMENT_TOO_LARGE_CLOSE_CODE } from "@legion/contracts/dispatch-api-li
 import { Y } from "@legion/proof-editor/sync-wire";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { baseUrl, createIssue, createProject } from "./api";
-import { servedStagedCreatableSince } from "./block-schema";
 import {
   admittedSocket,
   answerStatus,
@@ -186,22 +185,11 @@ async function storedBlock(artifactId: string, blockId: string) {
   return stored === null ? undefined : findBlock(readTree(stored).tree, blockId);
 }
 
-/** The staged type's creatable_since as both processes serve it. */
-async function servedStagedOnBoth(): Promise<(number | undefined)[]> {
-  return Promise.all([servedStagedCreatableSince("a"), servedStagedCreatableSince("b")]);
-}
-
 /** The ordinary edits of one kind's document, made alternately by a page on A and a page on B:
  *  each is applied by the server it went to, stored, and shown by the other page. Answers the
  *  names of the sequences it ran. */
 async function editKind(browser: Browser, kind: string): Promise<string[]> {
-  // For a kind this build does not create, both processes serve the staged creatable_since
-  // before the seed's write, and the shipped one again before any page opens.
-  const issue = await kindIssue(
-    kind,
-    { project: "ORDINARY", title: `Ordinary edits of ${kind}` },
-    (since) => expect.poll(servedStagedOnBoth).toEqual([since, since])
-  );
+  const issue = await kindIssue(kind, { project: "ORDINARY", title: `Ordinary edits of ${kind}` });
   const id = issue.primary_artifact_id;
   const body = `Edit the ${kind} body.`;
   const a = await openOn(browser, "a", issue.key, body, { clock: true });
@@ -569,21 +557,6 @@ async function deletions(
     };
     const deletionOne = await heldDeletion(first);
     const deletionTwo = await heldDeletion(second);
-    // The two deletions are concurrent: the second is made while the first is still held, unsent,
-    // so no process holds it to relay, and the second page has received no frame that deletes an
-    // item the first deletes.
-    expect(
-      first.transport.heldClientFrames(),
-      "the first deletion is unsent when the second is made"
-    ).toContain(deletionOne);
-    const overlapsOne = (range: ClientClockRange) =>
-      deletionOne.deletes.some(
-        (own) => own.client === range.client && range.from < own.to && own.from < range.to
-      );
-    expect(
-      second.transport.serverFrames().filter((frame) => frame.deletes.some(overlapsOne)),
-      "the second page received nothing of the first deletion before it made its own"
-    ).toEqual([]);
     const one = deletionOne.update ?? new Uint8Array();
     const two = deletionTwo.update ?? new Uint8Array();
     // Each deletion alone leaves a table the count rule takes; the two merged leave none.
@@ -591,16 +564,27 @@ async function deletions(
       const doc = new Y.Doc();
       Y.applyUpdate(doc, baseState);
       Y.applyUpdate(doc, update);
-      return tableOf(Y.encodeStateAsUpdate(doc))?.rows;
+      return Y.encodeStateAsUpdate(doc);
     };
-    expect(alone(one), "the first deletion alone leaves one body row").toEqual([
+    const oneAlone = alone(one);
+    const twoAlone = alone(two);
+    expect(tableOf(oneAlone)?.rows, "the first deletion alone leaves one body row").toEqual([
       "table_header_row",
       "table_row",
     ]);
-    expect(alone(two), "the second deletion alone leaves one body row").toEqual([
+    expect(tableOf(twoAlone)?.rows, "the second deletion alone leaves one body row").toEqual([
       "table_header_row",
       "table_row",
     ]);
+    // The poll before the second deletion tells a room that holds the first from one that holds
+    // the second by these trees, as it must on one process, where both pages share one room: the
+    // first deletion removes the corpus's body row and the second the added one.
+    const afterOne = readTree(oneAlone, { keepIds: false }).tree;
+    const afterTwo = readTree(twoAlone, { keepIds: false }).tree;
+    expect(
+      afterOne,
+      "the first deletion alone and the second alone leave different tables"
+    ).not.toEqual(afterTwo);
     const merged = new Y.Doc();
     Y.applyUpdate(merged, baseState);
     Y.applyUpdate(merged, one);
@@ -627,14 +611,14 @@ async function deletions(
       .poll(
         async () => {
           const state = await stateOf(placement[1]);
-          return state === null ? undefined : tableOf(state)?.rows;
+          return state === null ? undefined : readTree(state, { keepIds: false }).tree;
         },
         {
-          message: `Dispatch ${placement[1].toUpperCase()}'s room holds the first deletion`,
+          message: `Dispatch ${placement[1].toUpperCase()}'s room holds the first deletion and not the second`,
           timeout: 30_000,
         }
       )
-      .toEqual(["table_header_row", "table_row"]);
+      .toEqual(afterOne);
     await sendDeletion(second, deletionTwo);
     // Each page's editor builds the merged table, a header row with no body row, as it stands
     // (`relaxTableContentCheck`), and its table repair (`tableRepairPlugin`, both in

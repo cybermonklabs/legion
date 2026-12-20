@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Restores the newest nightly Dispatch dump into a local Postgres container and prints its
-# DATABASE_URL, so a search change can be measured on the real corpus (cmd/dispatch/README.md,
-# "Search"). The dump is production data: it stays on this machine, the downloaded file is deleted
+# DATABASE_URL, so a search change can be measured on the real corpus (packages/envoy/scripts/README.md,
+# "Measuring search on a copy of the corpus"). The dump is production data: it stays on this machine, the downloaded file is deleted
 # once it is restored, and the container is the copy (`docker rm -f -v <container>` deletes it with its data volume).
 # Re-running while the container holds the database skips the download and the restore.
 set -euo pipefail
