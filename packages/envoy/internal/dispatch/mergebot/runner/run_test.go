@@ -96,6 +96,12 @@ case "$cmd:$target" in
       s=$(status "$l"); [ "$s" = PASSED ] || exit=3
       printf '{"id":{"testResult":{"label":"%s"}},"testResult":{"status":"%s"}}\n{"id":{"testSummary":{"label":"%s"}},"testSummary":{"overallStatus":"%s"}}\n' "$l" "$s" "$l" "$s" >> "$bep"
     done
+    if [ -n "$patterns" ] && [ -f "$rec/hang-after-results" ]; then
+      trap 'kill $! 2>/dev/null; exit 8' INT
+      echo "hang" >> "$rec/$arch.order"
+      sleep 600 >/dev/null 2>&1 &
+      wait
+    fi
     exit $exit ;;
   *)
     echo "fake bazel: no case for $cmd $target" >&2
@@ -370,6 +376,71 @@ func TestTheTreesDownloaderConfigHoldsTheRunsFetches(t *testing.T) {
 		if _, read, _ := strings.Cut(line, "|"); read != config {
 			t.Errorf("a Bazel command read the downloader config %q, want %s: %s", read, config, line)
 		}
+	}
+}
+
+// A staging whose .bazelrc names a remote executor is red: validate, and leaves main's tree in the
+// checkout, so the runner starts again; a main that names one still stops it at its next start.
+func TestAStagingThatNamesAnExecutorDoesNotStopTheRunner(t *testing.T) {
+	f := newRunFixture(t)
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	executor := map[string]string{".bazelrc": "build:remote --remote_executor=grpcs://executor.example.invalid\n"}
+	named := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, executor)
+	if result := start(t, r, testRequest("named", "automation/merge-bot-run", stagingA, 1, named, main)); result.Verdict != Red || result.Reason != "validate" {
+		t.Fatalf("the staging that names an executor is %s %q, want red validate", result.Verdict, result.Reason)
+	}
+	r.Close()
+	again, err := Open(r.s)
+	if err != nil {
+		t.Fatalf("the runner refused to start after a staging that names an executor: %v", err)
+	}
+	namedMain := f.origin.commit(t, "main", main, executor)
+	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingC+"/1", namedMain, map[string]string{"a.txt": "a\n"})
+	if result := start(t, again, testRequest("on-named-main", "automation/merge-bot-run", stagingC, 1, staged, namedMain)); result.Verdict != Red || result.Reason != "validate" {
+		t.Fatalf("the staging on a main that names an executor is %s %q, want red validate", result.Verdict, result.Reason)
+	}
+	again.Close()
+	if _, err := Open(r.s); err == nil || !strings.Contains(err.Error(), "names a remote executor") {
+		t.Fatalf("the runner started on a main that names an executor: %v", err)
+	}
+}
+
+// A run its bound cuts while its test command runs keeps each result the command wrote: a failure
+// it saw stays among its targets.
+func TestACutRunKeepsTheFailuresItSaw(t *testing.T) {
+	f := newRunFixture(t)
+	for name, content := range map[string]string{"fail": "//a:a_test\n", "hang-after-results": ""} {
+		if err := os.WriteFile(filepath.Join(f.rec, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	req := testRequest("cut", "automation/merge-bot-run", stagingA, 1, staged, main)
+	if _, _, err := r.Start(req); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Minute)
+	for !slices.Contains(f.steps(t, "arm64"), "hang") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the run's test command never wrote its results: %q", f.steps(t, "arm64"))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := r.Cancel(req.Run); err != nil {
+		t.Fatal(err)
+	}
+	r.wait(req.Run)
+	result, _ := r.Result(req.Run)
+	if result.Verdict != Unavailable || result.Reason != "cancelled" {
+		t.Fatalf("the cut run is %s %q, want unavailable cancelled", result.Verdict, result.Reason)
+	}
+	if !slices.ContainsFunc(result.Targets, func(t TargetResult) bool {
+		return t.Label == "//a:a_test" && t.Arch == "arm64" && t.Status == "FAILED"
+	}) {
+		t.Fatalf("the cut run's targets %+v lack the failure it saw, //a:a_test FAILED", result.Targets)
 	}
 }
 

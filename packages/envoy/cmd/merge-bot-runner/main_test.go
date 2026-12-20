@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -89,9 +91,15 @@ func TestTheRunnerRefusesToStart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			env, workdir := environment(t)
 			tc.change(env, workdir)
-			out, err := command(binary, env).CombinedOutput()
+			// A runner that starts rather than refuses never exits; the context ends it, so the
+			// case fails by name at once.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binary)
+			cmd.Env = command(binary, env).Env
+			out, err := cmd.CombinedOutput()
 			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
-				t.Fatalf("the runner exited %v, want 1:\n%s", err, out)
+				t.Fatalf("the runner exited %v, want 1 (it refuses to start):\n%s", err, out)
 			}
 			if !strings.Contains(string(out), tc.says) {
 				t.Fatalf("the refusal does not say %q:\n%s", tc.says, out)

@@ -356,6 +356,16 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 	before := p.serverPID()
 	p.execute(bounded)
 	after := p.serverPID()
+	// A run cut before its verdict step, the reader of its test command's results, still keeps
+	// each result its test command wrote: a failure it saw stays recorded.
+	if _, judged := p.checks["verdict"]; p.ran && !judged {
+		wanted := map[string]bool{}
+		for _, label := range p.part {
+			wanted[canonicalLabel(label)] = true
+		}
+		p.keepResults(p.bep(), wanted, nil)
+	}
+	p.leaveMain()
 	// A cut run failed where it was cut: the cut is its reason, not the failure the cut caused.
 	switch context.Cause(bounded) {
 	case errCancelled:
@@ -763,6 +773,21 @@ func (p *pass) validate(context.Context) {
 		return
 	}
 	p.record("validate", Passed, "")
+}
+
+// leaveMain puts main's tree back in the checkout where the run's tree names a remote executor,
+// however the run ended: the runner's next start refuses a checkout whose .bazelrc names one, so
+// one such staging, which validate makes red, must not stop the runner. A main that names one
+// still stops it, as it should.
+func (p *pass) leaveMain() {
+	if line, err := RemoteExecutorIn(p.checkout.dir); err != nil || line == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if _, err := p.checkout.git(ctx, true, "checkout", "--quiet", "--force", "--detach", "refs/remotes/origin/main"); err != nil {
+		p.unavailable("runner_setup", "the checkout names a remote executor and could not return to main's tree: "+err.Error())
+	}
 }
 
 // service holds the operator's file to what puts the executor's machine into each test's key:
