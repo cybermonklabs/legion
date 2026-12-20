@@ -319,18 +319,19 @@ def implUnstood : State :=
     attests := true, owner := "L-1/architect", tasks := [implWaits], runningAgentsKnown := true,
     runs := [ran "a" Reviewer "r" 2 1] }
 
-/-- **The control of the rule for a task that implements** (`UnstoodRules.lean`, LEGION 2026-12-19 20:38:36Z; the
-classification's row "Review handler: ..., the unstood rejoin"). Task `a` implements and waits for its attestation at
-its review, its read standing, while its reviewer's row is not completed and holds no approval: the state is in
-`WorkNotStanding`. #10082's settle skipped it and the close left `a` with no next move. The settle now takes `a` to its
-review check and enters its review again: `a` runs at its review waiting for nothing, its pass count unchanged, and its
-reviewer's start is owed there (M1). -/
+/-- **The control of the rule for a task that implements, at a review** (`UnstoodRules.lean`, LEGION 2026-12-19
+20:38:36Z; the classification's row "Review handler: ..., the unstood rejoin"). Task `a` implements and waits for its
+attestation at its review, its read standing, while its reviewer's row is not completed and holds no approval: its work
+does not stand (`WorkUnstood`). #10082's settle skipped it and the close left `a` with no next move. The settle now
+takes `a` to its review check and enters its review again: `a` runs at its review waiting for nothing, its pass count
+unchanged, and its reviewer's start is owed there (M1). -/
 theorem implUnstood_reenters :
-    Inv implUnstood ∧ WorkNotStanding implUnstood ∧
+    Inv implUnstood ∧ WorkUnstood implUnstood implWaits ∧
       ((closeFact step implUnstood 300 [] []).tasks.getD 0 default).«at» = 2 ∧
       ((closeFact step implUnstood 300 [] []).tasks.getD 0 default).pass = 0 ∧
       ∀ reaches, Progressing reaches (closeFact step implUnstood 300 [] []) := by
-  refine ⟨by inv_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel, fun reaches => ?_⟩
+  refine ⟨by inv_dec (fun _ => 0), by unfold WorkUnstood; decide +kernel, by decide +kernel, by decide +kernel,
+    fun reaches => ?_⟩
   exact progressing_one (by decide +kernel) fun _ => NextMove.owed (by decide +kernel) (by decide +kernel)
 
 /-- The merge task `m` implements nothing; it waits for its attestation at its test, place 1, its own pull request
@@ -345,14 +346,13 @@ def mainUnstood : State :=
 
 /-- **The control of the rule for a task that implements nothing, on main.** The merge task `m` implements nothing, its
 own pull request merged to main, and waits for its attestation at its test, whose row is not completed and holds no
-approval: the state is in `WorkNotStanding`. #10082's settle skipped it and the close left `m` with no next move. The
-settle now rejoins `m`, whatever its own merge, as it rejoins a rejected wait: `m` waits for the join of its next
-attempt (M5). -/
+approval (`WorkUnstood`). #10082's settle skipped it and the close left `m` with no next move. The settle now rejoins
+`m`, whatever its own merge, as it rejoins a rejected wait: `m` waits for the join of its next attempt (M5). -/
 theorem mainUnstood_rejoins :
-    Inv mainUnstood ∧ WorkNotStanding mainUnstood ∧
+    Inv mainUnstood ∧ WorkUnstood mainUnstood mainWaits ∧
       ((closeFact step mainUnstood 300 [] []).tasks.getD 0 default).wait = WaitJoin ∧
       ∀ reaches, Progressing reaches (closeFact step mainUnstood 300 [] []) := by
-  refine ⟨by inv_dec (fun _ => 0), by decide +kernel, by decide +kernel, fun reaches => ?_⟩
+  refine ⟨by inv_dec (fun _ => 0), by unfold WorkUnstood; decide +kernel, by decide +kernel, fun reaches => ?_⟩
   exact progressing_one (by decide +kernel) fun _ => NextMove.join (by decide +kernel) (by decide +kernel)
 
 /-! ## The axioms check -/

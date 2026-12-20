@@ -9,10 +9,13 @@ waits for its attestation, its join ready, at a step whose row is not completed 
 such a task. The engine's review handler leaves it so: its reviewer's own approval ends the review round before the
 reviewer reports, the task waits at its merge's gate, and a person's later approval at the same head is written over the
 row (ClassifyUnstood, `origin/infra-6532/classify-unstood-implementing` 2573b1d3). LEGION's rule (Envoy 2026-12-19
-20:38:36Z): the settle's pass rejoins such a task that implements nothing (cb2c4582's rejoin); a task that implements
-goes on to the review check, and where no approval of its pull request's head decides it, its review is entered again:
-its reviewer starts again at the same head, no pass is counted, its implementer is untouched, and a person's approval
-held there decides the reviewer's next report (`keepHeldApproval`).
+20:38:36Z, as he read it at 2026-12-20 02:06:49Z): the settle's pass rejoins such a task that implements nothing
+(cb2c4582's rejoin); a task that implements goes on only at a review, and where no approval of its pull request's head
+decides it, its review is entered again: its reviewer starts again at the same head, no pass is counted, its implementer
+is untouched, and a person's approval held there decides the reviewer's next report (`keepHeldApproval`). A task whose
+own pull request merged moves on at its review by the merged-task rule (LEGION 2026-12-17 22:52Z), the merge being the
+outcome. At any other step a task that implements and whose work does not stand waits on: it is moved past no step that
+has not reported (`Progress.Close.WorkNotStanding`).
 
 - `keepHeldApproval_unreported` (t-g1-pm's case, unchanged) and `keepHeldApproval_awaitsReport` (this rule's case): a
   person's approval waiting for its reviewer's report is put back on the entered row, on a row whose completion a
@@ -21,7 +24,7 @@ held there decides the reviewer's next report (`keepHeldApproval`).
 - `pass_rejoins_unstood`: one pass of the settle rejoins each attester that implements nothing whose work does not
   stand, its join asked.
 - `pass_reenters_unstood`: one pass enters again the review of each task that implements, waits ready for its
-  attestation, and whose review does not let it through (`ReviewLets`), whatever its row's completion.
+  attestation at a review, and whose review does not let it through (`ReviewLets`), whatever its row's completion.
 - `settle_leaves_no_unstood`: after the settle no task that implements nothing waits ready where its work does not
   stand, and no task that implements waits ready at a review that does not let it through.
 -/
@@ -94,10 +97,12 @@ theorem pass_rejoins_unstood (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
   exact hA.2.1 (Or.inr ⟨hi, hw, Or.inl hu⟩) hok
 
 /-- A task that implements and waits ready for its attestation, whose review does not let it through, is in the case
-of a review entered again, whatever its row's completion: no rejoin takes a task that implements. -/
+of a review entered again, whatever its row's completion: no rejoin takes a task that implements, and a review that
+does not let a task through is a review. -/
 theorem reenters_of_implements {s : State} {T : Task} (hi : implements T = true) (hw : WaitsReady s T)
     (hl : ¬ ReviewLets s T) : ReentersReview s T :=
-  ⟨⟨hw.1, hw.2.1, hw.2.2.1, hw.2.2.2, Or.inr hi⟩, fun ⟨h, _⟩ => by rw [hi] at h; exact absurd h (by decide), hl⟩
+  ⟨⟨hw.1, hw.2.1, hw.2.2.1, hw.2.2.2, Or.inr ⟨hi, Decidable.byContradiction fun hp => hl fun hp' => absurd hp' hp⟩⟩,
+    fun ⟨h, _⟩ => by rw [hi] at h; exact absurd h (by decide), hl⟩
 
 /-- **One pass of the settle enters again the review of each task that implements, waits ready for its attestation,
 and whose review does not let it through** (`ReviewLets`: no approval of its pull request's head decides it), whether

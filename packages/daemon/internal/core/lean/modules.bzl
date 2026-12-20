@@ -591,6 +591,7 @@ MODULES = {
         "Cores.Workflow.Faults.StartWhileBusy",
         "Cores.Workflow.Faults.UnreadJoinUnready",
         "Cores.Workflow.Faults.UnreadWaits",
+        "Cores.Workflow.Faults.UnstoodWaits",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.GateUnreadRules",
@@ -644,6 +645,7 @@ MODULES = {
         "Cores.Workflow.Types",
         "Cores.Workflow.UnmergedHeads",
         "Cores.Workflow.UnreadRules",
+        "Cores.Workflow.UnstoodRules",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DoneUnattested",
         "Cores.Workflow.Witnesses.DraftLinked",
@@ -662,6 +664,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.SettleAgain",
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Witnesses.UnreadReturn",
+        "Cores.Workflow.Witnesses.UnstoodReentry",
         "Cores.Workflow.Words",
     ],
     "Cores.Workflow.AgentWaitRules": [
@@ -1141,6 +1144,9 @@ MODULES = {
     "Cores.Workflow.Faults.UnreadWaits": [
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.UnreadReturn",
+    ],
+    "Cores.Workflow.Faults.UnstoodWaits": [
+        "Cores.Workflow.Witnesses.UnstoodReentry",
     ],
     "Cores.Workflow.Faults.WorkPointCloses": [
         "Cores.Workflow.C5",
@@ -1641,6 +1647,9 @@ MODULES = {
     "Cores.Workflow.UnreadRules": [
         "Cores.Workflow.LackingRules",
     ],
+    "Cores.Workflow.UnstoodRules": [
+        "Cores.Workflow.SettleFixpoint",
+    ],
     "Cores.Workflow.Witnesses.DoneInputs": [
         "Cores.Workflow.Proofs",
     ],
@@ -1706,6 +1715,10 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.Workflow.Witnesses.UnstoodReentry": [
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.UnstoodRules",
     ],
     "Cores.Workflow.Witnesses.WorkStandsGap": [
         "Cores.Workflow.SettleAttest",

@@ -865,7 +865,7 @@ theorem moves_not_rule {s : State} {t : Task} (hm : SettleAttest.MovesOn s t) : 
     · rw [hm.1.1] at hp; exact absurd hp (by decide)
     · rw [hm.1.2.1] at hw; exact absurd hw (by decide)
   · rcases h.2.2 with hu | hr
-    · rcases hm.1.2.2.2.2 with hs | hi
+    · rcases hm.1.2.2.2.2 with hs | ⟨hi, -⟩
       · exact hu hs
       · rw [h.1] at hi; exact absurd hi (by decide)
     · exact hm.2.1 ⟨h.1, hr⟩

@@ -274,7 +274,7 @@ theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settlePass :=
   unfold WaitsSettled at hw'
   obtain ⟨-, -, -, -, hstands⟩ := hw'
   replace hstands : WorkStandsDoc Z.s (Z.s.tasks.getD j default) := by
-    rcases hstands with h | h
+    rcases hstands with h | ⟨h, -⟩
     · exact h
     · rw [hiZ] at h; exact absurd h (by decide)
   unfold WorkStandsDoc at hstands

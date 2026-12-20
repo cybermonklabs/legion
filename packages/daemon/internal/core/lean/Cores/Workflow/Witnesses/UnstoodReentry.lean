@@ -12,8 +12,8 @@ review, place 2. A person's approval of `z`'s pull request at the same head was 
 (the engine's review handler): the row holds a person's approval and no completion (`route`). Each case below is read
 on the core's step:
 
-1. `route_reached`: `route` is in `WorkNotStanding`, `z` implements, its review does not let it through (`ReviewLets`
-   asks a report for a person's approval), and nothing is owed.
+1. `route_reached`: `z`'s work does not stand (`WorkUnstood`), `z` implements, its review does not let it through
+   (`ReviewLets` asks a report for a person's approval), and nothing is owed.
 2. `settle_reenters`: the settle enters `z`'s review again: running at place 2 and waiting for nothing, its pass count
    unchanged, its reviewer's start owed at place 2, nothing owed to its implementer, and its reviewer's row holding the
    person's approval and no completion (`keepHeldApproval`'s `awaitsReport` case).
@@ -23,10 +23,14 @@ on the core's step:
    (`report_refused_waiting`): it is the report the re-entered review gives.
 4. `own_approval_again`: the reviewer's own approval at `h1` written over the row (the engine's write): the settle
    moves `z` on to its merge.
-5. `merged`: a person merges `z`'s pull request at `h1` outside Legion (the loader then holds it merged): its work is
-   on main, so the settle takes it past its review check and moves it on, its merge taken.
+5. `merged`, the on-main trace: a person merges `z`'s pull request at `h1` outside Legion, and the same fact writes the
+   person's approval over the row: its work is on main, so the settle takes it past its review check and moves it on,
+   its merge taken, by the merged-task rule (LEGION 2026-12-17 22:52Z).
 6. `control_reported`: the reviewer reported before its own approval, so the row is completed when the person's
-   approval is written over it: no `WorkNotStanding`, and the settle moves `z` on to its merge.
+   approval is written over it: `z`'s work stands, and the settle moves `z` on to its merge.
+
+`nonReview_waits`: at a step that is no review, a task that implements and whose work does not stand waits on, moved
+past no step that has not reported (LEGION 2026-12-20 02:06:49Z); the state is in `WorkNotStanding`.
 
 The person's request for changes, ClassifyUnstood's fourth later event, is the engine's review handler's move (the
 round sends `z` back to its implementer), which this core does not hold; the Go engine test covers it.
@@ -106,12 +110,12 @@ def settled : State := (settle route 300).1
 
 /-! ## 1. The state is reached -/
 
-/-- **Case 1.** `route` is in `WorkNotStanding`: `z` waits ready for its attestation, its reviewer's row not completed
-and holding a person's approval, so its work does not stand; it implements, its review does not let it through, and
-nothing is owed. -/
+/-- **Case 1.** `z`'s work does not stand (`WorkUnstood`): `z` waits ready for its attestation, its reviewer's row not
+completed and holding a person's approval; it implements, its review does not let it through, and nothing is owed. It
+waits at a review, so the state is outside `WorkNotStanding`, the configuration the settle leaves waiting. -/
 theorem route_reached :
-    Progress.Close.WorkNotStanding route ∧ implements zWaits = true ∧ WaitsReady route zWaits ∧
-      ¬ WorkStandsDoc route zWaits ∧ ¬ ReviewLets route zWaits ∧ route.owed = [] := by
+    Progress.Close.WorkUnstood route zWaits ∧ ¬ Progress.Close.WorkNotStanding route ∧ implements zWaits = true ∧
+      WaitsReady route zWaits ∧ ¬ WorkStandsDoc route zWaits ∧ ¬ ReviewLets route zWaits ∧ route.owed = [] := by
   decide +kernel
 
 /-! ## 2. The settle enters the review again -/
@@ -162,15 +166,20 @@ theorem own_approval_again :
       ((settle ownAgain 300).1.tasks.getD 0 default).wait ≠ WaitAttestation := by
   decide +kernel
 
-/-! ## 5. A person merges `z`'s pull request -/
+/-! ## 5. A person merges `z`'s pull request: the on-main trace -/
 
-/-- A person merged `z`'s own pull request at `h1` outside Legion: the loader holds it merged. -/
+/-- A person merged `z`'s own pull request at `h1` outside Legion, and the fact that brought the merge also wrote the
+person's approval over the reviewer's row: the loader holds it merged, the row unstood. -/
 def mergedRoute : State := routeWith [reviewRow personsApproval] PullRequestMerged
 
-/-- **Case 5.** `z`'s work is on main: the settle takes it past its review check and moves it on, its gate open on its
-own merge: its merge is taken and it stands verifying at its merge, place 3. -/
+/-- **Case 5, the on-main trace.** `z` waits at its review, which has not reported, its own pull request merged: its
+work does not stand. It moves on by the merged-task rule (LEGION 2026-12-17 22:52Z: a task whose own pull request merged
+moves on, the merge being the outcome), past its review check: its merge is taken and it stands verifying at its merge,
+place 3. LEGION's rule of 2026-12-19 20:38:36Z, as he read it at 2026-12-20 02:06:49Z, moves no task past a step that
+has not reported on the unstood fall-through alone; this move is the merge's. Kept waiting, `z` would have no next move
+(`Faults.UnstoodWaits.refutes_mainWait`). -/
 theorem merged :
-    onMain (mergedRoute.tasks.getD 0 default) = true ∧
+    onMain (mergedRoute.tasks.getD 0 default) = true ∧ Progress.Close.WorkUnstood mergedRoute zWaits ∧
       ((settle mergedRoute 300).1.tasks.getD 0 default).«at» = 3 ∧
       ((settle mergedRoute 300).1.tasks.getD 0 default).state = TaskVerifying := by
   decide +kernel
@@ -181,11 +190,32 @@ theorem merged :
 def reportedFirst : State :=
   routeWith [{ reviewRow personsApproval with completed := 250, commit := "h1", record := "z-review" }]
 
-/-- **Case 6, the control.** The row is completed, so the state is not in `WorkNotStanding`, and the settle moves `z`
-on to its merge, as before the rule. -/
+/-- **Case 6, the control.** The row is completed, so `z`'s work stands, and the settle moves `z` on to its merge, as
+before the rule. -/
 theorem control_reported :
-    ¬ Progress.Close.WorkNotStanding reportedFirst ∧
+    ¬ Progress.Close.WorkUnstood reportedFirst zWaits ∧
       ((settle reportedFirst 300).1.tasks.getD 0 default).«at» = 3 := by
+  decide +kernel
+
+/-! ## At a step that is no review -/
+
+/-- `z`'s line with its tester's step, attesting, where its review stood. -/
+def zAtTest : Task :=
+  { zWaits with line := [implStep, { (default : LineStep) with phase := Testing, role := Tester, claim := "t",
+                                                               attests := true }, mergeStep] }
+
+/-- `z` waits for its attestation at its test, place 2, whose row is not written. -/
+def atTest : State :=
+  { route with tasks := [zAtTest], rows := [],
+               runs := [{ reviewRun with role := Tester, claim := "t", phase := Testing }] }
+
+/-- **At a step that is no review `z` waits on** (LEGION 2026-12-20 02:06:49Z): the state is in `WorkNotStanding`, and
+the settle leaves `z` waiting for its attestation at place 2, its pass count unchanged. -/
+theorem nonReview_waits :
+    Progress.Close.WorkNotStanding atTest ∧
+      ((settle atTest 300).1.tasks.getD 0 default).wait = WaitAttestation ∧
+      ((settle atTest 300).1.tasks.getD 0 default).«at» = 2 ∧
+      ((settle atTest 300).1.tasks.getD 0 default).pass = 0 := by
   decide +kernel
 
 /-! ## The half of the rule for a task that implements nothing -/
@@ -242,6 +272,8 @@ info: 'Workflow.Witnesses.UnstoodReentry.own_approval_again' depends on axioms: 
 #guard_msgs in #print axioms merged
 /-- info: 'Workflow.Witnesses.UnstoodReentry.control_reported' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_reported
+/-- info: 'Workflow.Witnesses.UnstoodReentry.nonReview_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms nonReview_waits
 /-- info: 'Workflow.Witnesses.UnstoodReentry.waiting_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms waiting_rejoins
 /-- info: 'Workflow.Witnesses.UnstoodReentry.onMain_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/

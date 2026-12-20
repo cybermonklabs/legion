@@ -198,16 +198,18 @@ def MergeMissingAttestationHead (s : State) : Prop :=
 instance (s : State) : Decidable (MergeMissingAttestationHead s) := by
   unfold MergeMissingAttestationHead; infer_instance
 
-/-- An open task waits for its attestation, its join ready, at a step whose row is not completed and holds no reviewer's
-own approval (`WorkUnstood`): the configuration of the classification's row "Review handler: HANDOFF_HEAD_REQUIRED, the
-unstood rejoin, completion time max(t, 1)", which the engine's review handler leaves (a person's decision written over a
-row no report completed). It is no stall of the close: the settle's pass rejoins such a task that implements nothing,
-and takes one that implements on to its review check, which enters its review again where no approval of its pull
-request's head decides it, a person's approval kept for the reviewer's report (LEGION 2026-12-19 20:38:36Z), and else
-moves it on (`Step.lean`'s `settlePass`); `ProgressCloseSettle.attestSettled_of_rel` reads the settle's fixpoint. -/
+/-- An open task that implements waits for its attestation, its join ready, at a step that is no review, whose row is
+not completed and holds no reviewer's own approval (`WorkUnstood`). The settle leaves it waiting: it moves a task whose
+work does not stand past no step but a review, which it enters again (LEGION 2026-12-19 20:38:36Z, as he read it at
+2026-12-20 02:06:49Z). ClassifyUnstood's route 3 (`origin/infra-6532/classify-unstood-implementing` 2573b1d3) reads the
+state as unreachable: a task that implements waits for its attestation only at a step it reported, and only a review
+writes a person's decision over a row. The other configurations of the classification's row "Review handler:
+HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)" are no stall: the settle rejoins such a task that
+implements nothing, and enters again the review of one that implements, a person's approval kept for the reviewer's
+report, or moves it on by its own merge (LEGION 2026-12-17 22:52Z). -/
 def WorkNotStanding (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
-    (joinInputs s.tasks t).2 = true ∧ WorkUnstood s t
+    (joinInputs s.tasks t).2 = true ∧ WorkUnstood s t ∧ implements t = true ∧ (stepAt t t.«at»).1.phase ≠ Reviewing
 
 /-- Every open attesting task reads its passed inputs and the inputs of its own attestation at a recorded head. Its
 negation, **a pass at no head**, is a **SHARED stall (row "Review handler: HANDOFF_HEAD_REQUIRED")**: `passAttested`
@@ -237,6 +239,7 @@ structure Excluded (s : State) : Prop where
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
   testerMissingAttestationHead : ¬ TesterMissingAttestationHead s
   mergeMissingAttestationHead : ¬ MergeMissingAttestationHead s
+  workNotStanding : ¬ WorkNotStanding s
   headsRecorded : HeadsRecorded s
   mainGateWaits : ¬ MainGateWaits s
   ownAttestationStale : ¬ OwnAttestationStale s

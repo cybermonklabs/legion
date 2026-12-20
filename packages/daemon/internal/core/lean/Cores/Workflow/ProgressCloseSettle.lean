@@ -840,8 +840,9 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     hF.joinInputs_eq hI ht
   have hrowZ : SettleAttest.stepRow Z.s t = rowHere S t := hF.stepRow ht ha
   -- If the join is ready, the task is not rejoined, so its work stands where it implements nothing (a waiting rejoin
-  -- takes one whose work does not stand). A review that would re-enter is impossible at the settle's fixed point, so
-  -- the move-on guard holds as well.
+  -- takes one whose work does not stand), and where it implements and waits at a step that is no review (outside
+  -- `WorkNotStanding`). A review that would re-enter is impossible at the settle's fixed point, so the move-on guard
+  -- holds as well.
   have movesZ : t.state = TaskRunning → t.wait = WaitAttestation → (joinInputs S.tasks t).2 = true →
       SettleAttest.WaitsSettled Z.s t ∧ SettleAttest.MovesOn Z.s t := by
     intro hrun hwt hRd
@@ -852,7 +853,10 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       cases himp : implements t
       · exact Or.inl (workStands_of hrowZ fun hns =>
           rW ⟨himp, ⟨hrun, hwt, hRdZ, hok⟩, Or.inl (not_workStands_of hrowZ hns)⟩)
-      · exact Or.inr rfl
+      · by_cases hp : (stepAt t t.«at»).1.phase = Reviewing
+        · exact Or.inr ⟨rfl, hp⟩
+        · exact Or.inl (workStands_of hrowZ fun hns =>
+            hX.workNotStanding ⟨t, ht, hOA.2.1, hrun, hwt, hRd, hns, himp, hp⟩)
     have hnr : ¬ (implements t = false ∧ (SettleAttest.WorkRejected Z.s t ∨ SettleAttest.WorkUnreported Z.s t ∨
         joinedCurrent Z.s.tasks t = false)) := fun ⟨h1, h3⟩ => rW ⟨h1, hws.ready, Or.inr h3⟩
     exact ⟨hws, hws, hnr, Classical.byContradiction fun hlets => rR ⟨hws, hnr, hlets⟩⟩

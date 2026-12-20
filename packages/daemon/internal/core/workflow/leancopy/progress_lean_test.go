@@ -258,8 +258,8 @@ var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.Close.Cx.gate_stale_control",
 	"Workflow.Progress.Close.Cx.read_after_return_control",
 	"Workflow.Progress.Close.Cx.unreadableGate_control",
-	"Workflow.Progress.Close.Cx.cx_workNotStandingImpl",
-	"Workflow.Progress.Close.Cx.cx_workNotStandingMain")
+	"Workflow.Progress.Close.Cx.implUnstood_reenters",
+	"Workflow.Progress.Close.Cx.mainUnstood_rejoins")
 
 func TestLean_Progress_Close_Cx_closeCx_static(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.closeCx_static")
@@ -305,12 +305,12 @@ func TestLean_Progress_Close_Cx_unreadableGate_control(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.unreadableGate_control")
 }
 
-func TestLean_Progress_Close_Cx_cx_workNotStandingImpl(t *testing.T) {
-	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_workNotStandingImpl")
+func TestLean_Progress_Close_Cx_implUnstood_reenters(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.implUnstood_reenters")
 }
 
-func TestLean_Progress_Close_Cx_cx_workNotStandingMain(t *testing.T) {
-	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_workNotStandingMain")
+func TestLean_Progress_Close_Cx_mainUnstood_rejoins(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.mainUnstood_rejoins")
 }
 
 var progressModProgressCloseCx2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx2",
@@ -1403,7 +1403,7 @@ var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.Stalls.finishedAttester_stalls",
 	"Workflow.Progress.Stalls.attestHeadScope_stalls",
 	"Workflow.Progress.Stalls.mergeMissingHead_stalls",
-	"Workflow.Progress.Stalls.workNotStanding_stalls",
+	"Workflow.Progress.Stalls.workUnstood_rejoins",
 	"Workflow.Progress.Stalls.headsUnrecorded_stalls",
 	"Workflow.Progress.Stalls.mainGate_stalls",
 	"Workflow.Progress.Stalls.reviewRound_stalls",
@@ -1437,8 +1437,8 @@ func TestLean_Progress_Stalls_mergeMissingHead_stalls(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.mergeMissingHead_stalls")
 }
 
-func TestLean_Progress_Stalls_workNotStanding_stalls(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.workNotStanding_stalls")
+func TestLean_Progress_Stalls_workUnstood_rejoins(t *testing.T) {
+	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.workUnstood_rejoins")
 }
 
 func TestLean_Progress_Stalls_headsUnrecorded_stalls(t *testing.T) {
