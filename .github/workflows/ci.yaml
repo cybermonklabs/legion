@@ -512,10 +512,9 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # go-envoy-race, last: the race builds that the forced-order tests make with the host go's
-      # `go test -race` in these legs, and the connection sizing program pg-connection-ceiling.sh
-      # runs with `go run`, which ci-caches.yaml's envoy-race fill builds on each push to main.
-      # Without it each compiled its race build from nothing, beside the leg's other actions. The
-      # same chmod comes first, for the modules the earlier entries left read-only.
+      # `go test -race` in these legs, which ci-caches.yaml's envoy-race fill builds on each push
+      # to main. Without it each compiled its race build from nothing, beside the leg's other
+      # actions. The same chmod comes first, for the modules the earlier entries left read-only.
       # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
       - name: Make the module cache writable for the go-envoy-race restore
         if: steps.restores.outputs.empty != 'true'
@@ -609,9 +608,13 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # The sizing program comes from Bazel (`bazel run`), so the step waits on the remote cache, or
+      # on a build where the cache misses: 140 s from nothing in a build-cluster pod. The limit only
+      # stops a hung step.
       - &postgres-ceiling
         name: Check the service allows the tests' Dispatch processes
         if: steps.restores.outputs.empty != 'true'
+        timeout-minutes: 10
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - &validate
         name: Validate this leg's selection
