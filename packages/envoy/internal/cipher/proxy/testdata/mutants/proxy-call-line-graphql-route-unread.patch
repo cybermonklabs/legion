@@ -1,0 +1,19 @@
+# proxy-call-line-graphql-route-unread: the call line's route reads no GraphQL request, so every
+# GraphQL call is named "graphql" alone, and an hour of lines cannot tell an enqueue from a read.
+# must fail: TestARoutedCallLineNamesItsAccountInstallationAndGraphQLRoute
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
+index 561ca167bdf..49f4d882806 100644
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -927,7 +927,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
+ 		// A call to GitHub's API names its route (githubRoute) and the rate limit GitHub counted
+ 		// it under, so an hour of lines is counted by what each call asked and what it cost.
+ 		if info.host == s.gitHubAPIHost {
+-			fields = append(fields, "route", githubRoute(r.Method, r.URL.Path, graphql))
++			// MUTANT: the route reads no GraphQL request, so every GraphQL call is "graphql" alone.
++			fields = append(fields, "route", githubRoute(r.Method, r.URL.Path, githubGraphQL{}))
+ 		}
+ 		fields = append(fields, result.rate.fields()...)
+ 		if aborted {
