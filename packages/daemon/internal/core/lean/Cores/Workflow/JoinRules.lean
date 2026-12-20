@@ -547,17 +547,33 @@ theorem groupReturnTarget_named (t : Task) {fallback : Int64} (hfb : 0 < fallbac
 
 /-! ## 3. A report that serves no run -/
 
+theorem recovers_other {s : State} {r : Report} (hm : r.role ≠ Merger) : recoversByReceipt s r = false := by
+  have hb : (r.role == Merger) = false := beq_eq_false_iff_ne.mpr hm
+  unfold recoversByReceipt
+  generalize taskIndex s.tasks r.task = p
+  cases p
+  simp [hb]
+
 theorem servesNoRun_other {st : Stepping} {T : Task} {r : Report} (hm : r.role ≠ Merger) :
     servesNoRun st T r =
       refuse st 409 "HANDOFF_NO_RUN" (noRunWords st.s.issue st.s.generation (standing T) r.claimHolds) := by
   have hb : (r.role == Merger) = false := beq_eq_false_iff_ne.mpr hm
-  have hr : recoversByReceipt st.s r = false := by
-    unfold recoversByReceipt
-    generalize taskIndex st.s.tasks r.task = p
-    cases p
-    simp [hb]
   unfold servesNoRun
-  simp [hr, hb]
+  simp [recovers_other hm, hb]
+
+/-- Rule 3's answer, a merger's report included: where the report repeats no completion a receipt of this generation
+says was taken (`recoversByReceipt`, answered 409 `HANDOFF_ALREADY_RECORDED`), it is refused 409 `HANDOFF_NO_RUN`. -/
+theorem servesNoRun_noRun {st : Stepping} {T : Task} {r : Report} (hr : recoversByReceipt st.s r = false) :
+    ∃ w, servesNoRun st T r = refuse st 409 "HANDOFF_NO_RUN" w := by
+  unfold servesNoRun
+  simp only [Id.run_pure, Id.run_bind, id_pure, id_run]
+  split
+  · rename_i hc
+    rw [hr] at hc
+    exact absurd hc Bool.false_ne_true
+  · split
+    · exact ⟨_, rfl⟩
+    · exact ⟨_, rfl⟩
 
 /-- `reportOn`'s rule 3 on any stepping a report starts from: the stepping its refusal leaves, its group kept. -/
 theorem reportOn_noRun_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : NoRun s r) :
@@ -569,11 +585,14 @@ theorem reportOn_noRun_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r
   have f0 := Fresh.bools hF
   navigate [f0, beq_iff_eq.mpr h0, hf]
 
-/-- Rule 3: a report no run serves, of any role but the merger's, is refused 409 `HANDOFF_NO_RUN` by one effect, and
-nothing else changes: the state is the input's but for the allocator, so the key stays unspent (`applied`). This holds
-whether or not its task stands at a group: a member's report is read at its place (`report`'s member branch), and the
-refusal puts the task back where it stood. -/
-theorem report_noRun_refused {s : State} {t : Core.Time} {r : Report} (h : NoRun s r) (hm : r.role ≠ Merger) :
+/-- Rule 3: a report no run serves is refused 409 `HANDOFF_NO_RUN` by one effect, and nothing else changes: the state
+is the input's but for the allocator, so the key stays unspent (`applied`). This holds whether or not its task stands
+at a group: a member's report is read at its place (`report`'s member branch), and the refusal puts the task back
+where it stood. A merger's report is included where it repeats no completion a receipt of this generation says was
+taken (`recoversByReceipt`, which Go's `servesNoRun`, `merger.go:33-41`, answers `HANDOFF_ALREADY_RECORDED`, also
+unspent); a merger is no step of a plan's line, so no member of a group. -/
+theorem report_noRun_refused {s : State} {t : Core.Time} {r : Report} (h : NoRun s r)
+    (hm : r.role ≠ Merger ∨ (reportMember s r).2 = 0 ∧ recoversByReceipt s r = false) :
     (report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧ (report s t r).1.applied = s.applied ∧
       (report s t r).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
         [(EffectRefuse, 409, "HANDOFF_NO_RUN")] := by
@@ -585,9 +604,20 @@ theorem report_noRun_refused {s : State} {t : Core.Time} {r : Report} (h : NoRun
   · have hser : report s t r = (reportOn { s, effects := [], «at» := t } r).out := by
       unfold report
       simp only [hrm, hm0, beq_self_eq_true, ↓reduceIte]
-    rw [hser, reportOn_noRun h, servesNoRun_other hm]
+    have hrec : recoversByReceipt s r = false := by
+      rcases hm with hm | ⟨_, hr⟩
+      · exact recovers_other hm
+      · exact hr
+    obtain ⟨w, hw⟩ := servesNoRun_noRun (st := { s, effects := [], «at» := t })
+      (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) hrec
+    rw [hser, reportOn_noRun h, hw]
     exact ⟨rfl, rfl⟩
-  · rw [report_member hrm hm0]
+  · have hm : r.role ≠ Merger := by
+      rcases hm with hm | ⟨h0, _⟩
+      · exact hm
+      · rw [hrm] at h0
+        exact absurd h0 hm0
+    rw [report_member hrm hm0]
     unfold memberStart
     have hS : NoRun { s with tasks := putTask s.tasks ti (memberView (s.tasks.getD ti default) m) } r := by
       obtain ⟨hF, h0, hf⟩ := h
