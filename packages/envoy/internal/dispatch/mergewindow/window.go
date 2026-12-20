@@ -642,6 +642,10 @@ func (w *window) ask(i, x, q int) (byRank, ok bool) {
 	case w.sameStack(i, q) || w.joinsStack(i, q):
 		// Layers of one stack, or of another pull request's stack at i's head, do not hold one another.
 		return false, false
+	case p.Rank.Known && w.prs[i].Rank.Known && p.Rank.HasIssue && w.prs[i].Rank.HasIssue &&
+		p.Rank.IssueKey != w.prs[i].Rank.IssueKey && compareEffective(p.Rank, w.prs[i].Rank) == Equal:
+		// PLANTED FAULT G1: two issues at one effective rank hold nothing for each other, in a group in flight too.
+		return false, false
 	}
 	byRank = !w.inFlight(i) && w.countsAgainstRun(q, i, x)
 	return byRank, byRank || w.queueEntry(q) || w.inFlight(q)
