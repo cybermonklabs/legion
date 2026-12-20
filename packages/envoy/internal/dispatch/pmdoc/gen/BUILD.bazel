@@ -77,15 +77,17 @@ harness_test(
 
 # Job test-x86_64: the comparison of pmdoc's reading with the browser editor's, run from the pmdoc
 # package: `bash gen/differential.sh --base <base> --out <dir> --rendering-reported`, the base
-# the commit the change lands onto (LEGION_BASE_SHA), within a 3-minute deadline. It builds
-# pmdoc at the base from git and at the head with the host go (GOWORK=off) and reads the corpus with
-# bun through the checkout's node_modules (`bun install`), so it runs in the checkout. Its data are
-# what it reads: the envoy module (pmdoc, its corpus and gen/), the proof editor's sources and the
-# Bun install. It stays external on the host go: it builds pmdoc at the change's base, which differs
-# in every merge group, and that base's modules need not be in the declared module proxy.
+# the commit the change lands onto (LEGION_BASE_SHA), within an 8-minute deadline, which holds a
+# head build from a cold Go cache after a module pin (ygo) moves, past 180 s against 112 s warm. It
+# builds pmdoc at the base from git and at the head with the host go (GOWORK=off) and reads the
+# corpus with bun through the checkout's node_modules (`bun install`), so it runs in the checkout.
+# Its data are what it reads: the envoy module (pmdoc, its corpus and gen/), the proof editor's
+# sources and the Bun install. It stays external on the host go: it builds pmdoc at the change's
+# base, which differs in every merge group, and that base's modules need not be in the declared
+# module proxy.
 step_test(
     name = "differential",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 112.0 s
+    timeout = "long",  # holds the deadline of 480 s below; a cold head build ran past 180 s in run 50538808887
     command = [
         "bash",
         "gen/differential.sh",
@@ -100,7 +102,7 @@ step_test(
         "//packages/envoy:tree",
         "//packages/proof-editor:srcs",
     ],
-    deadline = 180,
+    deadline = 480,
     directory = "packages/envoy/internal/dispatch/pmdoc",
     env_inherit = ["LEGION_BASE_SHA"],
     tags = [
