@@ -130,7 +130,9 @@ which names the sender and the hook target's type and id. The body's signature c
 `X-GitHub-Delivery` nor the two hook-target headers, so the lines write what they hold of them
 quoted: the `github sender` line `target_type`, `target_id` and `delivery`
 (`target_type="integration" target_id="5341240"`), the `github published` line `target_id`,
-`delivery` and `key`, the key being built from the delivery, and the `github mention detected`
+`delivery` and `key`, the key being built from the delivery, the `github ci lane` line
+(`stored`, `duplicate` or `marker`, which a `workflow_job` or `workflow_run` delivery logs once
+the CI lane holds it) `delivery` and `target_id`, and the `github mention detected`
 line `delivery`. A merge group's `github published` line also names, after `resent`, the group's
 head and base SHA and ref and a destroyed group's reason, quoted as the envelope's payload holds
 them (`head_sha`, `head_ref`, `base_sha`, `base_ref` and `reason`, which is `reason=""` for
