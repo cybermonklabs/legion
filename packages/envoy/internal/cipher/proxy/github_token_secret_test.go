@@ -382,13 +382,6 @@ func TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation(t *testing.T) {
 		calls, seen := len(row.rig.logs.calls()), len(row.rig.standCalls(0))
 		answer, body := row.rig.call(row.method, row.path, row.body, row.rig.holder(routedPublic, ""))
 		checkRefused(t, row.rig.rig, row.what, answer, body, http.StatusForbidden, row.code, row.says)
-		if got := len(row.rig.logs.calls()); got != calls {
-			t.Errorf("%s: the proxy wrote %d call lines, %d before it; want none for a refused call", row.what, got, calls)
-		}
-		for _, call := range row.rig.standCalls(seen) {
-			if call.Path != "/repositories/303" {
-				t.Errorf("%s: the stand saw %+v; want nothing of a refused call", row.what, call)
-			}
-		}
+		checkNothingSent(t, row.rig, row.what, calls, seen)
 	}
 }
