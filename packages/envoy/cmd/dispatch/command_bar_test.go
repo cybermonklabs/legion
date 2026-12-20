@@ -195,12 +195,18 @@ func firstCardRequest(t *testing.T) map[string]any {
 	return model.bodies[0]
 }
 
-// The card's call to an anthropic group asks for no reasoning: its thinking is disabled.
+// The card's call to an anthropic group asks for no reasoning: its thinking is disabled and its
+// effort is low, the lowest the Messages API takes. Thinking disabled alone still let
+// claude-opus-5-5 think through the gateway (agentloop's
+// TestAnthropicSendsEffortOffAsThinkingDisabledAtEffortLow).
 func TestTheCardsCallAsksReasoningOff(t *testing.T) {
 	body := firstCardRequest(t)
 	thinking, _ := body["thinking"].(map[string]any)
 	if thinking["type"] != "disabled" {
 		t.Fatalf("the card's request carries thinking %v, want disabled: %v", body["thinking"], body)
+	}
+	if config, _ := body["output_config"].(map[string]any); config["effort"] != "low" {
+		t.Fatalf("the card's request carries output_config %v, want effort low beside the disabled thinking", body["output_config"])
 	}
 }
 
