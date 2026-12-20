@@ -74,6 +74,8 @@ type schedulingRuntime struct {
 	failReplace  map[string]bool
 	failAct      map[string]bool
 	actHeldUntil time.Time
+	// slowAct is the tester's attack: each read of such an issue's act waits this long, then fails.
+	slowAct map[string]time.Duration
 }
 
 func (r *schedulingRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -208,8 +210,11 @@ func (r *schedulingRuntime) IssuePodDrift(ctx context.Context, issue, pod string
 
 func (r *schedulingRuntime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) (err error) {
 	r.mu.Lock()
-	failed, until := r.failAct[issue], r.actHeldUntil
+	failed, until, slow := r.failAct[issue], r.actHeldUntil, r.slowAct[issue]
 	r.mu.Unlock()
+	if slow > 0 {
+		failed, until = true, time.Now().Add(slow)
+	}
 	if !failed {
 		return r.real.ReadAct(ctx, issue, act, decide)
 	}
