@@ -567,7 +567,8 @@ theorem settleFix_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.
 no case to the SHARED stall `SettleUnfixed`: on a plan that does not attest the settle of the attestations changes
 nothing, before the pass or after it (`SettleFrame.settle_idle`); with no task signed off the pass changes nothing
 (`SignOffRules.signOffs_none`). On a plan that attests, where a task stands signed off, the stall reads the stepping
-after that task's sign-off move. -/
+after that task's sign-off move, and there the two readings can differ (`Witnesses/SignOffSettleUnfixed.lean`,
+`readings_differ`). -/
 theorem settleUnfixed_settleFix (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup)
     (h : s.attests = false ∨ ∀ k < (settleAttestations { s, effects := [], «at» := «at» }).s.tasks.length,
       ¬ SignOffRules.SignedOff (settleAttestations { s, effects := [], «at» := «at» }).s

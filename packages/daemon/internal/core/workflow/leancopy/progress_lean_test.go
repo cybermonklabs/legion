@@ -1711,3 +1711,26 @@ func TestLean_Witnesses_ReachMergeMissing_answer_closes(t *testing.T) {
 func TestLean_Witnesses_ReachMergeMissing_control_own_head_only(t *testing.T) {
 	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.control_own_head_only")
 }
+
+var progressModWitnessesSignOffSettleUnfixed = leanlink.NewTheorems("../../lean",
+	"Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+	"Workflow.Witnesses.SignOffSettleUnfixed.signed_after_attestations",
+	"Workflow.Witnesses.SignOffSettleUnfixed.readings_differ",
+	"Workflow.Witnesses.SignOffSettleUnfixed.signOff_records",
+	"Workflow.Witnesses.SignOffSettleUnfixed.close_premises")
+
+func TestLean_Witnesses_SignOffSettleUnfixed_signed_after_attestations(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.signed_after_attestations")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_readings_differ(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.readings_differ")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_signOff_records(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.signOff_records")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_close_premises(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.close_premises")
+}

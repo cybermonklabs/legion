@@ -1697,6 +1697,11 @@ MODULES = {
         "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Witnesses.DoneInputs",
     ],
+    "Cores.Workflow.Witnesses.SignOffSettleUnfixed": [
+        "Cores.Workflow.ProgressCloseLacking",
+        "Cores.Workflow.ProgressStalls",
+        "Cores.Workflow.SignOffRules",
+    ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",
     ],
@@ -1916,6 +1921,7 @@ ENTRIES = {
             "Cores.Workflow.Witnesses.DoneUnattested",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachMergeMissing",
+            "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
     },

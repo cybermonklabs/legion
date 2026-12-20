@@ -195,6 +195,14 @@ The tree-cleared member of a re-admitted root (p-guarantee-reach PR-9) is one of
 writes `completed := at`, so the row reads not completed and the run's report stays owed (M3); `report_releases` states
 `completed ≠ 0` only where `at ≠ 0` and takes no premise (production event times are positive).
 
+The stall `SettleUnfixed` reads the stepping the settle's first two passes leave (`Close.settleFix`: the settle of the
+attestations, then the owner's sign-offs). Since the sign-off pass moves the tasks of a plan that attests too (INFRA-6532
+S4, M1), that reading differs from the reading of the settle of the attestations alone:
+[Witnesses/SignOffSettleUnfixed.lean](Witnesses/SignOffSettleUnfixed.lean)'s `readings_differ` is a state that keeps
+`Inv`, in `closeProgress_step`'s domain with no engine acts (`close_premises`), where the first holds and the second does
+not. `Close.settleUnfixed_settleFix` proves the two agree where the plan does not attest or no task stands signed off
+after the settle of the attestations; no proof reads it.
+
 ## The input's contracts
 
 The step finds a task by `taskIndex`, which takes the first task with the id, as Go's does. With two tasks of one id, one task's pass of the settle moves the other, so what the settle moves holds only for a `State` whose task ids are distinct: [ProofsSettle.lean](ProofsSettle.lean)'s `settle_moves_frame` takes `(st.s.tasks.map (·.id)).Nodup`, and `settle_moves_false_dup` proves the statement false without it.

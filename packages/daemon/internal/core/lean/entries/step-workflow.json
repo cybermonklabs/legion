@@ -139,7 +139,8 @@
       "Cores.Workflow.ProgressWhole",
       "Cores.Workflow.ProgressWrites",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "Cores.Workflow.Witnesses.ReachMergeMissing"
+      "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "Cores.Workflow.Witnesses.SignOffSettleUnfixed"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -8505,6 +8506,26 @@
       "name": "Workflow.Witnesses.ReachMergeMissing.control_own_head_only",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
       "test": "TestLean_Witnesses_ReachMergeMissing_control_own_head_only"
+    },
+    {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.signed_after_attestations",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_signed_after_attestations"
+    },
+    {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.readings_differ",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_readings_differ"
+    },
+    {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.signOff_records",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_signOff_records"
+    },
+    {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.close_premises",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_close_premises"
     }
   ],
   "faults": [
