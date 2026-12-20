@@ -474,7 +474,8 @@ fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRE
 at its merge carries the task's own pull request: the engine raises it there only for the row the record ranks for the
 task (`workflow/pullrequest.go`, `ownAtMerge`: `Store.PullRequestRowOfTask`), and the loader reads the task's pull
 request fields from that same row (`corerun/workflowcore/load.go`, `task`), so the task's state and base read as the
-event's (rule 2, INFRA-6532). -/
+event's (rule 2, INFRA-6532; Go test `TestAPullRequestEventAtAMergeCarriesTheTasksOwnPullRequest`,
+`workflow/new_pull_at_merge_test.go`, which fails where the engine raises another row as the task's own). -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
