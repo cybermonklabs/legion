@@ -159,6 +159,14 @@ func (p *Provider) introspect(ctx context.Context, token string, reader *identit
 			return oauthwire.Introspection{}, nil
 		}
 	}
+	// Ordinary answers stay wire-compatible; only the delegated shape needs these new fields.
+	if session.Extra[ClaimProjectScope] == oauthwire.ProjectScopeDelegated {
+		answer.Subject = session.GetSubject()
+		answer.Act, err = storedTokenActor(session.Extra["act"])
+		if err != nil {
+			return oauthwire.Introspection{}, fmt.Errorf("%w: the delegated token's actor: %w", ErrStoredClaimMalformed, err)
+		}
+	}
 	answer.Thumbprint = session.GetDPoPJWKThumbprint()
 	if expires := session.GetExpiresAt(oauth2.AccessToken); !expires.IsZero() {
 		answer.ExpiresAt = expires.Unix()
@@ -376,4 +384,35 @@ func brokerFailure(err error) error {
 		return cause
 	}
 	return fmt.Errorf("the provider failed the introspection with %s: %s", rfc.ErrorField, rfc.GetDescription())
+}
+
+func storedTokenActor(value any) (*oauthwire.Actor, error) {
+	if value == nil {
+		return nil, nil
+	}
+	claims, ok := value.(map[string]any)
+	if !ok {
+		return nil, errors.New("act is not an object")
+	}
+	actor := &oauthwire.Actor{}
+	for _, field := range []struct {
+		name string
+		into *string
+	}{{"sub", &actor.Subject}, {"client_id", &actor.ClientID}} {
+		if value, present := claims[field.name]; present {
+			text, ok := value.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s is not a string", field.name)
+			}
+			*field.into = text
+		}
+	}
+	if nested, present := claims["act"]; present {
+		raw, err := json.Marshal(nested)
+		if err != nil {
+			return nil, err
+		}
+		actor.Act = raw
+	}
+	return actor, nil
 }

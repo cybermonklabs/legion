@@ -77,14 +77,14 @@ export function processHook(
 }
 
 /** A process-local hook's listener and the dashboard host its server accepts. */
-export interface HookTarget {
+interface HookTarget {
   readonly port: number;
   readonly host: string;
   readonly label: string;
 }
 
 /** Calls a hook directly on the caller's port, without passing through the round-robin proxy. */
-export function hookAt(
+function hookAt(
   { port, host, label }: HookTarget,
   method: "GET" | "PUT" | "DELETE" | "POST",
   path: string,
