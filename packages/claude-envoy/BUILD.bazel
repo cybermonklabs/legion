@@ -126,8 +126,8 @@ _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 # refusing on GitHub Actions without it. This command excludes the files of _ALONE, which
 # bun_test_alone runs, and _BUILD_INPUTS_TEST, which bun_test_build_inputs runs. They stay in this
 # copy because tests/transpiler-cache.test.ts scans every .ts file under tests/ for the Bun
-# processes it starts and expects open-asks-hook.test.ts among them. Both targets reserve all four
-# CPUs (cpu:4), so Bazel runs neither beside another test on a leg's four-CPU runner.
+# processes it starts and expects open-asks-hook.test.ts among them. bun_test and bun_test_alone
+# reserve all four CPUs (cpu:4), so neither runs beside another test on a leg's four-CPU runner.
 # The runner's Docker daemon is outside the sandbox's mounts, so the target runs outside it.
 # Every Bun test target of this package fails a run that leaves anything in its TMPDIR
 # (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
@@ -139,7 +139,10 @@ bun_test(
         ["**/*.test.ts"],
         # codex-shared-real.test.ts runs by hand alone (scripts/check-codex-shared.sh sets its
         # case), so no CI run reports its opt-in skip as a pass.
-        exclude = _ALONE + ["tests/codex-shared-real.test.ts", _BUILD_INPUTS_TEST],
+        exclude = _ALONE + [
+            "tests/codex-shared-real.test.ts",
+            _BUILD_INPUTS_TEST,
+        ],
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
     bun_args = [
