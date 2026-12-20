@@ -23,7 +23,7 @@ It compares the stored age of the oldest uncommitted CI message against the stre
 A gap is a row of `ci_event_gaps`. A row the intake writes stays open until the next quiet check closes it; while it is open, each further finding extends it.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it: the intake, `envoy-dispatch ci-purge`, or an operator. A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.
 Each count logs one ERROR line naming its reason.
-The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age.
+The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age; `envoy_dispatch_ci_intake_bound` is 1 on the process that holds the intake and is bound to `dispatch-ci`. A process that loses the hold sets all three to 0, so the largest value across Dispatch's processes is the holder's.
 `envoy_dispatch_ci_intake_parked_total` counts parked messages by kind and reason, and `envoy_dispatch_ci_intake_refused_total` counts subject and duplicate refusals.
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
 

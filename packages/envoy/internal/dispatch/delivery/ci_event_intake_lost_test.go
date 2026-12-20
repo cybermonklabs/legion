@@ -24,10 +24,11 @@ func failingCommits(r *ciRig) {
 	r.tuning.beforeCommit.Store(&outage)
 }
 
-// A process that loses dispatch-ci's hold while behind reports no lag: its oldest-pending and lag
-// gauges read 0 once it stops delivering, so the alerts' largest value across Dispatch's processes
-// is the new holder's. The hold is lost as a renewal finds its row naming another holder. Mutant:
-// no reset when delivery stops (the old holder keeps its last reading; fails).
+// A process that loses dispatch-ci's hold while behind reports no lag and no bind: its
+// oldest-pending, lag and bound gauges read 0 once it stops delivering, so the alerts' largest
+// value across Dispatch's processes is the new holder's. The hold is lost as a renewal finds its row
+// naming another holder. Mutant: no reset when delivery stops (the old holder keeps its last
+// reading; fails).
 func TestAProcessThatLosesTheCIHoldReportsNoLag(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Hour})
@@ -53,13 +54,17 @@ func TestAProcessThatLosesTheCIHoldReportsNoLag(t *testing.T) {
 		v := gauge("envoy_dispatch_ci_intake_oldest_pending_seconds")
 		return v, v > 0
 	})
+	if bound := gauge("envoy_dispatch_ci_intake_bound"); bound != 1 {
+		t.Fatalf("the holder's envoy_dispatch_ci_intake_bound reads %d, want 1", bound)
+	}
 	tag, err := r.pool.Exec(t.Context(), `update duty_holds set holder = gen_random_uuid() where name = $1`, intakeHoldName(ciRigDurable))
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("hand the hold's row to another holder: %d rows, %v", tag.RowsAffected(), err)
 	}
-	testwait.Until(t, "the former holder's gauges to read 0", func() ([2]int64, bool) {
-		v := [2]int64{gauge("envoy_dispatch_ci_intake_oldest_pending_seconds"), gauge("envoy_dispatch_ci_intake_lag_messages")}
-		return v, v == [2]int64{}
+	testwait.Until(t, "the former holder's gauges to read 0", func() ([3]int64, bool) {
+		v := [3]int64{gauge("envoy_dispatch_ci_intake_oldest_pending_seconds"), gauge("envoy_dispatch_ci_intake_lag_messages"),
+			gauge("envoy_dispatch_ci_intake_bound")}
+		return v, v == [3]int64{}
 	})
 	if len(r.logged("dispatch ci intake: the hold is lost; it stops delivering")) == 0 {
 		t.Error("the holder never logged that it lost the hold")

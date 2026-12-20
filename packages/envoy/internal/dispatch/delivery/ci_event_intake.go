@@ -210,6 +210,7 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		c.tuning.log.Error("dispatch ci intake: read whether a parked row is due", "error", err)
 	}
 	c.replaying = true
+	c.metrics.bound.Set(1)
 	return hold
 }
 
@@ -270,6 +271,7 @@ func (c *CIIntake) releaseNow(hold *duty.Hold) {
 func (c *CIIntake) clearHolderGauges() {
 	c.metrics.lag.Set(0)
 	c.metrics.oldestPending.Set(0)
+	c.metrics.bound.Set(0)
 }
 
 // deliver fetches, applies and acknowledges batches, with one parked batch after each fetch while
