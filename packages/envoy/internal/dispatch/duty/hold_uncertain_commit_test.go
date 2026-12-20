@@ -31,13 +31,6 @@ func (p *lostCommitPool) Exec(ctx context.Context, sql string, args ...any) (pgc
 	return p.Holds.Exec(ctx, sql, args...)
 }
 
-func (p *lostCommitPool) Begin(ctx context.Context) (pgx.Tx, error) {
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return lostCommitTx{Tx: tx}, nil
-}
 func (p *lostCommitPool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
 	tx, err := p.pool.BeginTx(ctx, opts)
 	if err != nil {

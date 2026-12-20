@@ -22,13 +22,6 @@ type pausedTakePool struct {
 	failOther bool
 }
 
-func (p *pausedTakePool) Begin(ctx context.Context) (pgx.Tx, error) {
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &pausedTakeTx{Tx: tx, pool: p.pool, failOther: p.failOther}, nil
-}
 func (p *pausedTakePool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
 	tx, err := p.pool.BeginTx(ctx, opts)
 	if err != nil {

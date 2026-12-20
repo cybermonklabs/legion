@@ -92,9 +92,20 @@ type stampedHolds struct {
 	stamps []time.Time
 }
 
-// Begin records the database transaction's start time, which is also now() for its take.
-func (s *stampedHolds) Begin(ctx context.Context) (pgx.Tx, error) {
-	tx, err := s.pool.Begin(ctx)
+// inTransaction lets a test send a take inside a transaction it already opened, so the take's
+// statement runs at that transaction's fixed now(). BeginTx opens a savepoint and drops the
+// options: PostgreSQL applies `set local` to the whole transaction, not to a savepoint, so the
+// take's idle bound is the outer transaction's. The test's take is refused at once and never
+// idles, so no bound is needed for it.
+type inTransaction struct{ pgx.Tx }
+
+func (t inTransaction) BeginTx(ctx context.Context, _ pgx.TxOptions) (pgx.Tx, error) {
+	return t.Tx.Begin(ctx)
+}
+
+// BeginTx records the database transaction's start time, which is also now() for its take.
+func (s *stampedHolds) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := s.pool.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +213,7 @@ func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) 
 	standbyOpts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second}
 
 	// Fact 1: a standby try whose statement runs before the lapse (at s0) is refused.
-	if refused, err := duty.TryHold(ctx, early, holdName, standby, standbyOpts); err != nil {
+	if refused, err := duty.TryHold(ctx, inTransaction{early}, holdName, standby, standbyOpts); err != nil {
 		t.Fatalf("the standby's try before the lapse: %v", err)
 	} else if refused != nil {
 		t.Cleanup(func() { _ = refused.Release(context.Background()) })
@@ -478,12 +489,14 @@ type unansweredRenewal struct {
 	sent []time.Time
 }
 
-func (u *unansweredRenewal) Begin(ctx context.Context) (pgx.Tx, error) {
-	beginner, ok := u.Holds.(interface{ Begin(context.Context) (pgx.Tx, error) })
+func (u *unansweredRenewal) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	beginner, ok := u.Holds.(interface {
+		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+	})
 	if !ok {
 		return nil, errors.New("the renewal test pool cannot open a transaction")
 	}
-	return beginner.Begin(ctx)
+	return beginner.BeginTx(ctx, opts)
 }
 
 func (u *unansweredRenewal) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {

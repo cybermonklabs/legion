@@ -21,8 +21,8 @@ type pausedTakeLeases struct {
 	triggered atomic.Bool
 }
 
-func (p *pausedTakeLeases) Begin(ctx context.Context) (pgx.Tx, error) {
-	tx, err := beginTestLease(ctx, p.DurableLeases)
+func (p *pausedTakeLeases) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := beginTestLease(ctx, p.DurableLeases, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -35,9 +35,6 @@ type pausedIntakeTake struct {
 }
 
 func (tx *pausedIntakeTake) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	if tx.owner.failOther && strings.HasPrefix(sql, "set local idle_in_transaction_session_timeout") {
-		return tx.Tx.Exec(ctx, "set local idle_in_transaction_session_timeout = '0'")
-	}
 	tag, err := tx.Tx.Exec(ctx, sql, args...)
 	if err == nil && strings.HasPrefix(sql, "insert into duty_holds") {
 		tx.owner.triggered.Store(true)

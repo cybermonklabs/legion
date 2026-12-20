@@ -21,13 +21,6 @@ type stalledRollbackPool struct {
 	release chan struct{}
 }
 
-func (p *stalledRollbackPool) Begin(ctx context.Context) (pgx.Tx, error) {
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &stalledRollbackTx{Tx: tx, pool: p}, nil
-}
 func (p *stalledRollbackPool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
 	tx, err := p.pool.BeginTx(ctx, opts)
 	if err != nil {

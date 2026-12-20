@@ -319,8 +319,8 @@ type holdReads struct {
 	heldFrom, heldUntil time.Time
 }
 
-func (r *holdReads) Begin(ctx context.Context) (pgx.Tx, error) {
-	tx, err := beginTestLease(ctx, r.DurableLeases)
+func (r *holdReads) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := beginTestLease(ctx, r.DurableLeases, opts)
 	if err != nil {
 		return nil, err
 	}

@@ -34,7 +34,7 @@ var ErrHoldLost = errors.New("the hold no longer names this holder")
 
 // ErrTakeUnsettled means a take may have landed and its cleanup could not settle the row.
 // A caller may retry LapseHeldBy before its next take or when it stops.
-var ErrTakeUnsettled = errors.New("the unanswered take may still hold the name")
+var ErrTakeUnsettled = errors.New("the take may still hold the name")
 
 // ErrTakeIdleTimeout is PostgreSQL ending an idle take transaction before it commits. The take
 // did not land, so the caller may try again; the error still carries PostgreSQL's answer.
@@ -200,17 +200,14 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	return h, nil
 }
 
-// takers opens the transaction a take needs. Both *pgxpool.Pool and *store.Pool satisfy it.
-type takers interface {
-	Begin(ctx context.Context) (pgx.Tx, error)
-}
-
 // takeBounds limits how long a stalled transaction can hold a row lock after its last statement.
 // The outbox renews every second, the shortest production renewal, so 500 ms leaves half that
 // interval for the holder's renewal after PostgreSQL ends the stalled transaction.
 const takeBounds = "set local idle_in_transaction_session_timeout = '500ms'"
 
-type boundedTakers interface {
+// txBeginner opens the bounded transaction a take needs, in one round trip with its bounds. Both
+// *pgxpool.Pool and *store.Pool satisfy it.
+type txBeginner interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
@@ -236,17 +233,11 @@ func takeError(name string, err error) error {
 //
 // A pool that cannot open a transaction is refused before a take is sent.
 func sendTake(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (took bool, err error) {
-	pool, transactional := db.(takers)
+	pool, transactional := db.(txBeginner)
 	if !transactional {
 		return false, fmt.Errorf("take hold %q: the pool cannot open a transaction", name)
 	}
-	var tx pgx.Tx
-	bounded, hasBounds := db.(boundedTakers)
-	if hasBounds {
-		tx, err = bounded.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; " + takeBounds})
-	} else {
-		tx, err = pool.Begin(ctx)
-	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; " + takeBounds})
 	if err != nil {
 		return false, takeError(name, err)
 	}
@@ -257,11 +248,6 @@ func sendTake(ctx context.Context, db Holds, name string, holder uuid.UUID, opts
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	if !hasBounds {
-		if _, err := tx.Exec(ctx, takeBounds); err != nil {
-			return false, takeError(name, err)
-		}
-	}
 	tag, err := tx.Exec(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds())
 	if err != nil {
 		return false, takeError(name, err)
@@ -275,7 +261,7 @@ func sendTake(ctx context.Context, db Holds, name string, holder uuid.UUID, opts
 	if err := tx.Commit(ctx); takeIdleExpired(err) {
 		// PostgreSQL ended the idle transaction before the commit. No row landed; a later try
 		// may take the hold, so this is a retryable refusal, not a database error.
-		return false, fmt.Errorf("take hold %q: %w: %w", name, ErrTakeIdleTimeout, err)
+		return false, takeError(name, err)
 	} else if err != nil {
 		// Every caller can stop while this answer is lost. Free a row the commit may have left
 		// before returning, on a context that survives the caller's cancellation.

@@ -17,11 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lateTake wraps one process's lease pool. lateTx sends the take's insert to the database and
-// holds its answer until the test lets it go or its context ends. On the transaction path a take
-// whose context ended is rolled back; with the one-statement control, Exec instead lets the
-// given-up statement reach the database after the test releases it. reached closes when the take
-// reaches the wrapper, and landed carries the commit or one-statement send's answer.
+// lateTake wraps one process's lease pool and holds the take of the durable's hold until the test
+// lets it go. duty sends the take in a transaction, which reaches lateTx; a take sent as one
+// statement, outside a transaction, reaches Exec. reached closes in whichever of the two the take
+// arrives at, and landed carries the answer of the commit, or of the one-statement send.
 type lateTake struct {
 	DurableLeases
 	once    sync.Once
@@ -30,8 +29,12 @@ type lateTake struct {
 	landed  chan error
 	// take is the context the take was sent under, set before reached closes.
 	take context.Context
+	// beginner opens the transaction a take needs, read from the pool once at construction.
+	beginner interface {
+		BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
+	}
 	// late is closed once a take its caller gave up is on its way to the database on a context of
-	// its own (a take sent as one statement, which the database may run after the caller stopped).
+	// its own. Only a take sent as one statement reaches it: a transaction's take is rolled back.
 	late     chan struct{}
 	lateOnce sync.Once
 	// loseAnswer makes the take's commit answer lostAnswer in place of nil: the row is committed
@@ -45,25 +48,21 @@ type lateTake struct {
 // fails before it calls letGo leaves no goroutine waiting.
 func newLateTake(t *testing.T, leases DurableLeases) *lateTake {
 	t.Helper()
-	l := &lateTake{DurableLeases: leases, reached: make(chan struct{}), release: make(chan struct{}), landed: make(chan error, 1), late: make(chan struct{})}
+	beginner, ok := leases.(interface {
+		BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
+	})
+	if !ok {
+		t.Fatalf("the test's lease pool (%T) opens no transaction, which a take needs", leases)
+	}
+	l := &lateTake{DurableLeases: leases, beginner: beginner, reached: make(chan struct{}), release: make(chan struct{}), landed: make(chan error, 1), late: make(chan struct{})}
 	l.letGo = sync.OnceFunc(func() { close(l.release) })
 	t.Cleanup(l.letGo)
 	return l
 }
 
-// errNoBegin is the error a lease pool that opens no transaction returns. The one-statement
-// control sends the take through Exec instead.
-var errNoBegin = errors.New("the test's lease pool opens no transaction")
-
-// Begin opens a transaction of the pool's, in the wrapper that holds this row's take (lateTx).
-func (l *lateTake) Begin(ctx context.Context) (pgx.Tx, error) {
-	beginner, ok := l.DurableLeases.(interface {
-		Begin(ctx context.Context) (pgx.Tx, error)
-	})
-	if !ok {
-		return nil, errNoBegin
-	}
-	tx, err := beginner.Begin(ctx)
+// BeginTx opens a transaction of the pool's, in the wrapper that holds this row's take (lateTx).
+func (l *lateTake) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := l.beginner.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -76,11 +75,11 @@ func (l *lateTake) Begin(ctx context.Context) (pgx.Tx, error) {
 // before the test lets the take go (letGo).
 func (l *lateTake) takeEnded() bool { return l.take.Err() != nil }
 
-// Exec sends every statement but the take as it comes. duty sends the take in a transaction
-// (lateTx), which holds it and rolls it back when its context ends. The one-statement control
-// sends the take through here: let go while its context lasts, it lands as the row asks
-// (loseAnswer); where its context ends first, the caller is answered with that end, and the
-// statement reaches the database afterwards on a context of its own.
+// Exec sends every statement but the take as it comes. A take reaches it only under the scratch
+// control that sends the take as one statement: let go while its context lasts, it lands as the
+// row asks (loseAnswer); where its context ends first, the caller is answered with that end, and
+// the statement reaches the database afterwards on a context of its own. duty's own take goes
+// through the transaction (lateTx).
 func (l *lateTake) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	if !strings.HasPrefix(sql, "insert into duty_holds") {
 		return l.DurableLeases.Exec(ctx, sql, arguments...)

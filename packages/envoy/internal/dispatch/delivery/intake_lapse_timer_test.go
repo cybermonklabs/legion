@@ -459,8 +459,8 @@ type holdRenewals struct {
 	renewed []leaseExec
 }
 
-func (r *holdRenewals) Begin(ctx context.Context) (pgx.Tx, error) {
-	return beginTestLease(ctx, r.DurableLeases)
+func (r *holdRenewals) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	return beginTestLease(ctx, r.DurableLeases, opts)
 }
 
 func (r *holdRenewals) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {

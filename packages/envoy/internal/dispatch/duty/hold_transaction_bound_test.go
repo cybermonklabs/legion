@@ -22,14 +22,6 @@ type observingTakePool struct {
 	bounds chan takeBounds
 }
 
-func (p *observingTakePool) Begin(ctx context.Context) (pgx.Tx, error) {
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &observingTakeTx{Tx: tx, bounds: p.bounds}, nil
-}
-
 func (p *observingTakePool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
 	tx, err := p.pool.BeginTx(ctx, opts)
 	if err != nil {
