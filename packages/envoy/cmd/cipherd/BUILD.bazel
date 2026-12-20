@@ -61,7 +61,6 @@ go_library(
         "//packages/envoy/internal/cipher/wake",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",

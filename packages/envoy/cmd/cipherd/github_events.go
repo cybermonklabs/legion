@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/githubevents"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -33,7 +32,7 @@ func startGitHubEventReader(ctx context.Context, cfg config.Config, registry *me
 	host, _ := os.Hostname()
 	if _, err := githubevents.Start(ctx, githubevents.Settings{
 		URLs: cfg.NATS.URLs, Credential: credential, Keeper: keeper, Name: "cipher/" + host,
-		Limit: settings.FreshLimit, Clock: clock.Real(), Metrics: registry, Log: slog.Default(),
+		Limit: settings.FreshLimit, Metrics: registry,
 	}); err != nil {
 		return err
 	}
