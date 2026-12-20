@@ -23,19 +23,25 @@ import (
 
 // Arm is one replica's read-once arm: it contends for the router while no live router holds it,
 // and for each partition no live owner holds, and runs each it acquires until it stops or the arm
-// is stopped.
+// is stopped. Once its router stopped at a record of ENVOY_NOTIFICATIONS that the stream cannot
+// load (store.ErrDamaged), it holds the router (store.DamageHold), and contends for it again only
+// once a read of the record each store.DamageRelease finds the damage ended: the router's alert is
+// only a candidate for INFRA-7052's stream-damage entry, which confirms it under a writer hold
+// before any restore, and fan-out starts no restore of its own.
 type Arm struct {
 	conn *nats.Conn
 	cfg  Config
 	log  *slog.Logger
 
 	mu sync.Mutex
-	// router is the router the arm runs now, nil for none; owned is each partition it runs now;
+	// router is the router the arm runs now, nil for none; damaged holds the router after one it
+	// ran stopped at a record it cannot load, nil for none; owned is each partition it runs now;
 	// ended counts what the routers and owners it ran before counted.
-	router *Router
-	owned  map[uint32]*Owner
-	ended  Counts
-	runs   sync.WaitGroup
+	router  *Router
+	damaged *store.DamageHold
+	owned   map[uint32]*Owner
+	ended   Counts
+	runs    sync.WaitGroup
 	// running is whether Run is running.
 	running atomic.Bool
 }
@@ -116,13 +122,15 @@ func (a *Arm) Run(ctx context.Context) error {
 	}
 }
 
-// contend is one round of Run's contention.
+// contend is one round of Run's contention, after the read of a damaged record that is due
+// (release).
 func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue, every time.Duration) {
+	a.release(ctx)
 	live, routed, ok := a.readLiveness(ctx, liveness)
 	if !ok {
 		return
 	}
-	if !routed && !a.Routing() {
+	if !routed && a.mayRoute() {
 		if a.cfg.clock().Sleep(ctx, rand.N(every/4+1)) != nil {
 			return
 		}
@@ -156,8 +164,38 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue, every ti
 	}
 }
 
+// mayRoute reports whether the arm may take the router: it runs none, and holds none for damage.
+func (a *Arm) mayRoute() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.router == nil && a.damaged == nil
+}
+
+// release reads again the record a router it ran stopped at, where that read is due
+// (store.DamageHold.Release), and lets the arm contend for the router again once the damage has
+// ended.
+func (a *Arm) release(ctx context.Context) {
+	a.mu.Lock()
+	hold := a.damaged
+	a.mu.Unlock()
+	if hold == nil {
+		return
+	}
+	released, err := hold.Release(ctx, a.conn, a.cfg.clock().Now())
+	switch {
+	case err != nil:
+		a.log.Warn("the read of the damaged router's record failed; the replica reads it again later", "holder", a.cfg.Holder, "error", err)
+	case released:
+		a.log.Info("the damaged router's record reads whole, is deleted or has left the stream; the replica contends for the router again", "holder", a.cfg.Holder)
+		a.mu.Lock()
+		a.damaged = nil
+		a.mu.Unlock()
+	}
+}
+
 // startRouter acquires the router and runs it until it stops or ctx ends; a router that stops
-// while the arm runs is closed, and the arm contends for the router again.
+// while the arm runs is closed, and the arm contends for the router again, once the damage ends
+// where it stopped at damage.
 func (a *Arm) startRouter(ctx context.Context) {
 	r, err := ActivateRouter(ctx, a.conn, a.cfg)
 	if err != nil {
@@ -178,10 +216,18 @@ func (a *Arm) startRouter(ctx context.Context) {
 			// The arm is stopping: the router stays, for Drain.
 			return
 		}
-		a.log.Warn("the router stopped; the replica contends for it again", "holder", a.cfg.Holder, "term", r.Term(), "error", err)
+		hold, damaged := store.HoldDamage(err, a.cfg.clock().Now())
+		if damaged {
+			a.log.Warn("the router stopped at a record its stream cannot load; the replica contends for it again only once the damage ends", "holder", a.cfg.Holder, "term", r.Term(), "error", err)
+		} else {
+			a.log.Warn("the router stopped; the replica contends for it again", "holder", a.cfg.Holder, "term", r.Term(), "error", err)
+		}
 		r.Close()
 		a.mu.Lock()
 		a.router = nil
+		if damaged {
+			a.damaged = hold
+		}
 		a.ended.add(r.Counts())
 		a.mu.Unlock()
 	}()

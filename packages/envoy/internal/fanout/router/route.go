@@ -67,9 +67,14 @@ type Router struct {
 
 	// incoming are the sources taken from deliveries, or read from the stream where a delivery
 	// skipped them, in stream order, that the router has not routed yet; seen is the last sequence
-	// among them or routed.
+	// among them or routed, or that a read of skipped sources decided.
 	incoming []protocol.Source
 	seen     uint64
+	// behind are the delivered sources past the next one the router has not taken whose skipped
+	// sources a read has not decided yet, in stream order, and readAt when the router reads them
+	// again (takeBehind).
+	behind []protocol.Source
+	readAt time.Time
 	// deliveries are the durable's deliveries since the last CommitStep, each held by the router's
 	// owner there until a committed checkpoint covers it.
 	deliveries []delivery
@@ -228,8 +233,14 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 		r.incoming = slices.DeleteFunc(r.incoming, func(src protocol.Source) bool {
 			return mapPosition(src.Seq) != src.Seq
 		})
+		r.behind = slices.DeleteFunc(r.behind, func(src protocol.Source) bool {
+			return mapPosition(src.Seq) != src.Seq
+		})
 		for i := range r.incoming {
 			r.incoming[i].StreamID = chain.Identity
+		}
+		for i := range r.behind {
+			r.behind[i].StreamID = chain.Identity
 		}
 		r.seen = r.copied
 		if n := len(r.incoming); n > 0 {
@@ -256,10 +267,12 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 // rewind takes the router back to its checkpoint where a restore of envoy_fanout put back one
 // below the last it committed, under the stream identity it routes: each owner's checkpoint went
 // back with it, so the router routes again every source after it, one CopyStep each and in stream
-// order, read from the stream, since its durable acknowledged them and delivers none of them again.
-// It reads the checkpoint witnessed by an unchanged rewrite (store.Owner.WitnessCheckpoint), as at
-// its takeover: a deposed leader's older checkpoint, or none, would take it back too far or not at
-// all. Before its first commit there is nothing to take back.
+// order, read from the stream, since its durable acknowledged them and delivers none of them again
+// (store.Owner.ReadSkipped): where that read does not decide each of them, the router routes none
+// of them yet, and the caller takes the whole step again. It reads the checkpoint witnessed by an
+// unchanged rewrite (store.Owner.WitnessCheckpoint), as at its takeover: a deposed leader's older
+// checkpoint, or none, would take it back too far or not at all. Before its first commit there is
+// nothing to take back.
 func (r *Router) rewind(ctx context.Context) error {
 	if r.committed == 0 {
 		return nil
@@ -271,7 +284,7 @@ func (r *Router) rewind(ctx context.Context) error {
 	if err := r.owner.Rewind(*checkpoint); err != nil {
 		return err
 	}
-	again, err := r.owner.ReadSkipped(ctx, ">", checkpoint.SourceSeq, r.copied+1)
+	again, _, err := r.owner.ReadSkipped(ctx, ">", checkpoint.SourceSeq, r.copied+1)
 	if err != nil {
 		return err
 	}
@@ -590,13 +603,22 @@ func (r *Router) release() {
 	r.deliveries = nil
 }
 
-// receive pulls up to batch deliveries of the router's durable, waiting at most wait for the first
-// and taking the rest it has ready at once. Every delivery is kept for the next CommitStep to hold.
-// A delivery of a source the router has taken already is a delivery again, and adds nothing else;
-// a delivery past the next source it has not taken comes after sources a former router's
-// deliveries hold, which it reads from the stream directly (store.Owner.ReadSkipped) and takes
-// before it. A pull that ends with no delivery is no error.
+// receive takes the router's next sources. Where sources wait behind a gap whose read decided
+// nothing, it pulls nothing: it waits until readAt, at most wait, and then reads the gap again
+// (takeBehind). Otherwise it pulls up to batch deliveries of the router's durable, waiting at most
+// wait for the first and taking the rest it has ready at once, and takes each (take); a pull whose
+// delivery leaves sources behind a gap takes no more. A pull that ends with no delivery is no
+// error.
 func (r *Router) receive(ctx context.Context, batch int, wait time.Duration) error {
+	if len(r.behind) > 0 {
+		if err := r.clock.Sleep(ctx, min(r.readAt.Sub(r.clock.Now()), wait)); err != nil {
+			return err
+		}
+		if r.clock.Now().Before(r.readAt) {
+			return nil
+		}
+		return r.takeBehind(ctx)
+	}
 	first, err := r.durable.Next(jetstream.FetchMaxWait(wait))
 	switch {
 	case errors.Is(err, nats.ErrTimeout) || errors.Is(err, jetstream.ErrNoMessages):
@@ -608,8 +630,7 @@ func (r *Router) receive(ctx context.Context, batch int, wait time.Duration) err
 		r.log.Warn("a pull of the router's durable failed; it pulls again", "error", err)
 		return r.clock.Sleep(ctx, r.cfg.retryEvery())
 	}
-	taking, err := r.take(ctx, first, true)
-	if err != nil || batch <= 1 {
+	if err := r.take(ctx, first); err != nil || batch <= 1 || len(r.behind) > 0 {
 		return err
 	}
 	rest, err := r.durable.FetchNoWait(batch - 1)
@@ -621,7 +642,7 @@ func (r *Router) receive(ctx context.Context, batch int, wait time.Duration) err
 		return nil
 	}
 	for msg := range rest.Messages() {
-		if taking, err = r.take(ctx, msg, taking); err != nil {
+		if err := r.take(ctx, msg); err != nil {
 			return err
 		}
 	}
@@ -634,37 +655,62 @@ func (r *Router) receive(ctx context.Context, batch int, wait time.Duration) err
 	return nil
 }
 
-// take keeps msg, a delivery of the router's durable, for the next CommitStep to hold, and, while
-// taking, takes its source and any a former router's deliveries hold before it. It answers whether
-// it still takes sources: a read of skipped sources that fails takes none of this pull's later
-// ones, which a later delivery's read takes again.
-func (r *Router) take(ctx context.Context, msg jetstream.Msg, taking bool) (bool, error) {
+// take keeps msg, a delivery of the router's durable, for the next CommitStep to hold, and takes
+// its source after those a former router's deliveries hold before it (takeBehind). A delivery of a
+// source the router has taken already, or keeps behind a gap, is a delivery again, and adds
+// nothing else.
+func (r *Router) take(ctx context.Context, msg jetstream.Msg) error {
 	meta, err := msg.Metadata()
 	if err != nil {
 		r.log.Warn("a delivery of the router's durable carried no metadata", "subject", msg.Subject(), "error", err)
-		return taking, nil
+		return nil
 	}
 	seq := meta.Sequence.Stream
 	r.deliveries = append(r.deliveries, delivery{seq: seq, delivery: store.Delivery{Ack: msg.Ack, Nak: msg.Nak}})
-	if !taking || seq <= r.seen {
-		return taking, nil
+	if n := len(r.behind); seq <= r.seen || n > 0 && seq <= r.behind[n-1].Seq {
+		return nil
 	}
-	if seq > r.seen+1 {
-		skipped, err := r.owner.ReadSkipped(ctx, ">", r.seen, seq)
-		if err != nil {
-			if stop := r.stopped(ctx); stop != nil {
-				return false, stop
+	if len(r.behind) == 0 && seq == r.seen+1 {
+		r.incoming = append(r.incoming, r.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
+		r.seen = seq
+		return nil
+	}
+	r.behind = append(r.behind, r.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
+	if len(r.behind) > 1 {
+		return nil
+	}
+	return r.takeBehind(ctx)
+}
+
+// takeBehind takes each source behind, in order, each after the sources it skipped past the last
+// sequence the router took, which it reads from the stream directly (store.Owner.ReadSkipped). A
+// read that decides nothing, or fails, takes the sources it read before the first sequence it could
+// not decide, and leaves that source and those after it behind, to be read again a retry interval
+// later (receive): the router takes no later source meanwhile.
+func (r *Router) takeBehind(ctx context.Context) error {
+	for len(r.behind) > 0 {
+		src := r.behind[0]
+		if src.Seq > r.seen+1 {
+			skipped, through, err := r.owner.ReadSkipped(ctx, ">", r.seen, src.Seq)
+			for _, raw := range skipped {
+				r.incoming = append(r.incoming, r.sourceOf(raw.Sequence, raw.Subject, raw.Time, raw.Header, raw.Data))
 			}
-			r.log.Warn("the router could not read the sources a delivery skipped; it reads them at a later delivery", "after", r.seen, "before", seq, "error", err)
-			return false, nil
+			r.seen = through
+			if err != nil {
+				if stop := r.stopped(ctx); stop != nil {
+					return stop
+				}
+				r.log.Warn("the router could not read the sources a delivery skipped; it reads them again a retry interval later", "after", r.seen, "before", src.Seq, "error", err)
+				r.readAt = r.clock.Now().Add(r.cfg.retryEvery())
+				return nil
+			}
 		}
-		for _, raw := range skipped {
-			r.incoming = append(r.incoming, r.sourceOf(raw.Sequence, raw.Subject, raw.Time, raw.Header, raw.Data))
-		}
+		r.incoming = append(r.incoming, src)
+		r.seen = src.Seq
+		r.behind = r.behind[1:]
 	}
-	r.incoming = append(r.incoming, r.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
-	r.seen = seq
-	return true, nil
+	r.behind = nil
+	return nil
 }
 
 // sourceOf is a stored message of ENVOY_NOTIFICATIONS as the router takes it.

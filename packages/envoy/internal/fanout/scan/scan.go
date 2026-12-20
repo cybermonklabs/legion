@@ -68,6 +68,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -250,7 +251,11 @@ func (c *Counts) add(o Counts) {
 }
 
 // Arm is one replica's scan arm: it contends for each partition no live owner holds and runs each
-// partition it acquires until the partition's owner stops or the arm is stopped.
+// partition it acquires until the partition's owner stops or the arm is stopped. A partition whose
+// owner stopped at a record its stream cannot load (store.ErrDamaged) it holds (store.DamageHold),
+// and contends for again only once a read of the record each store.DamageRelease finds the damage
+// ended: the owner's alert is only a candidate for INFRA-7052's stream-damage entry, which confirms
+// it under a writer hold before any restore, and fan-out starts no restore of its own.
 type Arm struct {
 	conn *nats.Conn
 	cfg  Config
@@ -258,10 +263,11 @@ type Arm struct {
 
 	mu sync.Mutex
 	// owned is each partition the arm runs now; ended counts what the partitions it ran before
-	// counted.
-	owned map[uint32]*Partition
-	ended Counts
-	runs  sync.WaitGroup
+	// counted; damaged holds each partition whose owner stopped at a record it cannot load.
+	owned   map[uint32]*Partition
+	ended   Counts
+	damaged map[uint32]*store.DamageHold
+	runs    sync.WaitGroup
 	// running is whether Run is running.
 	running atomic.Bool
 }
@@ -272,7 +278,7 @@ func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
-	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}}, nil
+	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}, damaged: map[uint32]*store.DamageHold{}}, nil
 }
 
 // Owned is each partition the arm runs now, in ascending order.
@@ -333,8 +339,10 @@ func (a *Arm) Run(ctx context.Context) error {
 	}
 }
 
-// contend is one round of Run's contention.
+// contend is one round of Run's contention, after the reads of damaged records that are due
+// (release).
 func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue, every time.Duration) {
+	a.release(ctx)
 	if len(a.Owned()) == int(a.cfg.Partitions) {
 		return
 	}
@@ -374,14 +382,47 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue, every ti
 				// The arm is stopping: the partition stays owned, for Drain.
 				return
 			}
-			a.log.Warn("a partition's owner stopped; the replica contends for the partition again",
-				"partition", partition, "holder", a.cfg.Holder, "error", err)
+			hold, damaged := store.HoldDamage(err, a.cfg.clock().Now())
+			if damaged {
+				a.log.Warn("a partition's owner stopped at a record its stream cannot load; the replica contends for the partition again only once the damage ends",
+					"partition", partition, "holder", a.cfg.Holder, "error", err)
+			} else {
+				a.log.Warn("a partition's owner stopped; the replica contends for the partition again",
+					"partition", partition, "holder", a.cfg.Holder, "error", err)
+			}
 			p.Close()
 			a.mu.Lock()
 			delete(a.owned, partition)
 			a.ended.add(p.Counts())
+			if damaged {
+				a.damaged[partition] = hold
+			}
 			a.mu.Unlock()
 		}()
+	}
+}
+
+// release reads again each damaged record whose read is due (store.DamageHold.Release), and lets
+// the arm contend again for each partition whose damage has ended.
+func (a *Arm) release(ctx context.Context) {
+	a.mu.Lock()
+	if len(a.damaged) == 0 {
+		a.mu.Unlock()
+		return
+	}
+	holds := maps.Clone(a.damaged)
+	a.mu.Unlock()
+	for partition, hold := range holds {
+		released, err := hold.Release(ctx, a.conn, a.cfg.clock().Now())
+		switch {
+		case err != nil:
+			a.log.Warn("the read of a damaged partition's record failed; the replica reads it again later", "partition", partition, "holder", a.cfg.Holder, "error", err)
+		case released:
+			a.log.Info("a damaged partition's record reads whole, is deleted or has left the stream; the replica contends for the partition again", "partition", partition, "holder", a.cfg.Holder)
+			a.mu.Lock()
+			delete(a.damaged, partition)
+			a.mu.Unlock()
+		}
 	}
 }
 
@@ -407,9 +448,9 @@ func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (ma
 	return live, true
 }
 
-// free reports whether partition has no live owner in live, nor is one the arm runs, while the arm
-// runs fewer partitions than its share: the partition count over the live holders live names,
-// this replica among them, rounded up.
+// free reports whether partition has no live owner in live, nor is one the arm runs or holds for
+// damage, while the arm runs fewer partitions than its share: the partition count over the live
+// holders live names, this replica among them, rounded up.
 func (a *Arm) free(live map[uint32]string, partition uint32) bool {
 	holders := map[string]bool{a.cfg.Holder: true}
 	for _, holder := range live {
@@ -420,7 +461,8 @@ func (a *Arm) free(live map[uint32]string, partition uint32) bool {
 	defer a.mu.Unlock()
 	_, mine := a.owned[partition]
 	_, owned := live[partition]
-	return !mine && !owned && len(a.owned) < share
+	_, held := a.damaged[partition]
+	return !mine && !owned && !held && len(a.owned) < share
 }
 
 // order is every partition, starting from one the holder's name chooses, so replicas that start
