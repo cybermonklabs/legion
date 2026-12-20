@@ -416,8 +416,9 @@ func (c *catalogueRequired) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fa
 // A daemon caller of FreshSession tells what a refused fresh session had already done to the claim
 // by the Refusal's typed fields alone, as the routes tell it by answering a current caller 200: a
 // failure of the daemon's own after the forget, the workflow's refusal after it, a refusal after
-// this request both stopped the claim and left its session behind, and the controller's refusal
-// before anything changed.
+// this request both stopped the claim and left its session behind, and two refusals before
+// anything changed: the controller's, and the operator's suspension holding a claim that records a
+// session, which the request did not leave behind.
 func TestAFreshSessionRefusalSaysWhatItHadDoneToTheClaim(t *testing.T) {
 	recoveries := func(h *harness, handler intake.Handler) *Recoveries {
 		return mustRecoveries(t, Options{
@@ -455,6 +456,15 @@ func TestAFreshSessionRefusalSaysWhatItHadDoneToTheClaim(t *testing.T) {
 			h := newHarness(t)
 			token, _ := h.launchController()
 			_, _, refusal := recoveries(h, &phaseRestarter{}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
+			return refusal
+		}, "", false},
+		{"the operator's suspension before the forget of a recorded session", func(t *testing.T) *Refusal {
+			h := freshSessionHarness(t, &phaseRestarter{})
+			token := suspendedImplementer(t, h, supervise.SuspendedByOperator)
+			if session := h.stored(token).Session; session == "" {
+				t.Fatal("the suspended implementer records no session, so this case could not tell one left behind")
+			}
+			_, _, refusal := recoveries(h, &phaseRestarter{}).FreshSession(h.ctx, token, supervise.SuspendedByController)
 			return refusal
 		}, "", false},
 	} {
