@@ -62,8 +62,8 @@ proc_group() { proc_stat_field "$1" 5 pgid; }
 # proc_start PID prints PID's start time, field 22 of /proc/PID/stat: clock ticks since boot, which
 # the kernel sets once, at the fork, and exec keeps, so a pid and its start name one process even
 # once the kernel has given the pid to another. It prints nothing for a process that is gone, a
-# zombie included, since a zombie runs nothing any more. A host with no /proc asks ps for the start
-# as a date (lstart).
+# zombie (Z) or one being reaped (X) included, since neither runs anything any more. A host with no
+# /proc asks ps for the start as a date (lstart).
 proc_start() {
   local stat=
   local -a fields
@@ -75,7 +75,7 @@ proc_start() {
   { IFS= read -r -d '' stat <"/proc/$1/stat"; } 2>/dev/null || :
   [ -n "$stat" ] || return 0
   read -r -a fields <<<"${stat##*) }"
-  [ "${fields[0]}" != Z ] || return 0
+  case ${fields[0]} in Z | X) return 0 ;; esac
   printf '%s\n' "${fields[19]}"
 }
 
@@ -622,7 +622,9 @@ ns_init_adopts() {
 # it cannot. The kernel gives a process's environ to root while the process is not dumpable: one
 # that set PR_SET_DUMPABLE to 0 (ssh-agent and gpg-agent do at their start), one whose credentials
 # changed (a login session's process that tailscaled or sshd started as root), and one with no
-# memory left (a zombie); its /proc/PID directory, its stat and its status stay its own user's.
+# memory left (a zombie, and a process that is exiting: the kernel frees its memory before it
+# becomes a zombie, for about a second at 3 GiB, while its state still reads R or D); its /proc/PID
+# directory, its stat and its status stay its own user's.
 # SHELL_START is the start (proc_start) of this shell, $$, the run's own, and each ANCESTOR is one
 # of this shell's whole line of parents up to its top, as PID:START (proc_parent and proc_start;
 # procs_naming refuses a line it could not read to the top), so a pid another process has taken
@@ -639,8 +641,8 @@ ns_init_adopts() {
 # the namespace's init. A subreaper that is none of the ANCESTORs adopts none of the run's
 # processes, since the kernel gives an orphan only to a subreaper above its own dead parent. So PID
 # may carry the mark when its line reaches this shell itself (its pid and SHELL_START), as
-# run_descendant reads it, whatever is above this shell. It cannot when it runs nothing (it has
-# ended or is a zombie), when it started before this shell (a devbox's own ssh-agent, gpg-agent or
+# run_descendant reads it, whatever is above this shell. It cannot when it runs nothing (ended,
+# zombie or exiting), when it started before this shell (a devbox's own ssh-agent, gpg-agent or
 # forward), when its line reaches a process other than pid 1 whose parent reads 0 before it meets
 # this shell or a process older than this shell (one that `kubectl exec` or `docker exec` put in
 # from outside this pid namespace during the run, which no process of the run is), and when the
@@ -686,7 +688,7 @@ unread_older_may_adopt() {
 # shell, or meets first an older process that is the init of a pid namespace below this shell's
 # and that may hold the run's orphans (ns_init_adopts), and one whose line could not be read to
 # there (a parent that ended during the read) may, unless it has ended since. PID cannot when it
-# runs nothing (it has ended or is a zombie), when it started before this shell, when its line
+# runs nothing (ended, zombie or exiting), when it started before this shell, when its line
 # reaches first a process other than pid 1 whose parent reads 0 (one put in from outside this pid
 # namespace), and when its line meets first another process older than this shell, this
 # namespace's pid 1 among them, and an init whose namespace the run could not enter (a rootful
@@ -701,8 +703,9 @@ run_descendant() { parents_may_carry "$1" "$2" subreaped_older_may_adopt; }
 subreaped_older_may_adopt() { [ "$1" != 1 ] && ns_init_adopts "$1"; }
 
 # parents_may_carry PID SHELL_START OLDER [ARG…] walks PID's line of parents, up from PID itself,
-# for unread_may_carry and run_descendant. It fails when PID runs nothing (it has ended or is a
-# zombie) or started before this shell (SHELL_START, the start of $$); succeeds when the line
+# for unread_may_carry and run_descendant. It fails when PID runs nothing (it has ended, is a zombie
+# or is being reaped, Z or X, or is exiting: its size, field 23, reads 0 where this shell's does not)
+# or started before this shell (SHELL_START, the start of $$); succeeds when the line
 # reaches this shell itself (its pid and SHELL_START); fails when the line reaches a process other
 # than pid 1 whose parent reads 0 (one put in from outside this pid namespace); and at the first
 # parent older than this shell answers what OLDER PARENT START [ARG…] answers, the caller's
@@ -722,7 +725,8 @@ parents_may_carry() {
     { IFS= read -r -d '' stat <"/proc/$parent/stat"; } 2>/dev/null || :
     [ -n "$stat" ] || break
     read -r -a fields <<<"${stat##*) }"
-    [ "${fields[0]}" != Z ] || break
+    case ${fields[0]} in Z | X) break ;; esac
+    [ "${fields[20]}" != 0 ] || ! sizes_shown || break
     at=${fields[19]}
     if [ -z "$start" ]; then
       start=$at
@@ -737,6 +741,17 @@ parents_may_carry() {
     parent=${fields[1]}
   done
   [ -n "$start" ] && [ "$(proc_start "$pid")" = "$start" ]
+}
+
+# sizes_shown succeeds when this kernel shows a process's size in its stat (field 23, vsize): this
+# shell runs, so its own size reads 0 only where the kernel shows none. A process of this user whose
+# size reads 0 where sizes are shown has no memory left: it is exiting, and runs nothing.
+sizes_shown() {
+  local stat=
+  local -a fields
+  { IFS= read -r -d '' stat <"/proc/$BASHPID/stat"; } 2>/dev/null || :
+  read -r -a fields <<<"${stat##*) }"
+  [ "${fields[20]:-0}" != 0 ]
 }
 
 # exec_state PID START NAME [SHOWN] assigns to NAME what one read of /proc/PID/stat says of PID's
@@ -769,7 +784,7 @@ exec_state() {
     return 0
   fi
   read -r -a fields <<<"${stat##*) }"
-  if [ "${fields[0]}" = Z ] || [ "${fields[19]}" != "$2" ]; then
+  if [ "${fields[0]}" = Z ] || [ "${fields[0]}" = X ] || [ "${fields[19]}" != "$2" ]; then
     printf -v "$3" '%s' gone
   elif [ "$#" -ge 4 ] && [ -z "$4" ]; then
     printf -v "$3" '%s' 'set -'

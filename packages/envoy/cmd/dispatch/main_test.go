@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -962,7 +963,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 	}
 
 	boot, err := resolveBootConfig(env(nil))
-	if err != nil || boot.OIDCIssuer != "" || boot.OIDCAudience != "" {
+	if err != nil || boot.OIDCIssuers != nil || boot.OIDCAudience != "" {
 		t.Fatalf("unset: boot=%#v err=%v", boot, err)
 	}
 
@@ -980,7 +981,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 		"DISPATCH_OIDC_ISSUER":   "https://oidc.example",
 		"DISPATCH_OIDC_AUDIENCE": "dispatch",
 	}))
-	if err != nil || boot.OIDCIssuer != "https://oidc.example" || boot.OIDCAudience != "dispatch" {
+	if err != nil || !slices.Equal(boot.OIDCIssuers, []oidc.NamedIssuer{{URL: "https://oidc.example"}}) || boot.OIDCAudience != "dispatch" {
 		t.Fatalf("both: boot=%#v err=%v", boot, err)
 	}
 }
@@ -1214,7 +1215,7 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	serviceTokenIssuer.PublishKey(t, "signing-key")
 	configured := issuers{
 		signIn:        oidc.NewCodeFlow(signInIssuer.URL(), "dispatch-client", "client-secret", "", oidc.WithWaitArm(testwait.BoundArm(t))),
-		serviceTokens: oidc.NewLazyVerifier(serviceTokenIssuer.URL(), "dispatch", oidc.WithWaitArm(testwait.BoundArm(t))),
+		serviceTokens: oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: serviceTokenIssuer.URL()}}, "dispatch", oidc.WithWaitArm(testwait.BoundArm(t))),
 	}
 	if status, health := probe(configured); status != http.StatusOK || health["ok"] != true || health["signin"] != false || health["service_tokens"] != false {
 		t.Fatalf("healthz before either issuer is discovered: %d %v, want 200 ok with signin and service_tokens false", status, health)
@@ -1972,7 +1973,8 @@ var twoBuildCLIDir string
 // 0.45 to 0.7 s in the pod, where the write and the fill took about 0.35 s in the test's first
 // leaf: the rest is the template's copy of Open's and storetest's checks of it. That is paid by a
 // run of other tests by name too, such as dispatch_alone_test's run of the rows whose bound is on
-// time, alone (BUILD.bazel). A
+// time, alone (BUILD.bazel). The tests run through mergewindowtest.Run, whose origin each
+// merge-window harness copies. A
 // copy run as the server makes neither template: it runs main and exits before MainEager. Only
 // TestMain makes a server of a copy a test starts: without it, such a copy runs the tests, each of
 // which starts copies that run them again. dispatchCopy refuses to start a copy in such a process
@@ -1996,7 +1998,7 @@ func TestMain(m *testing.M) {
 	flag.Parse()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
-		code := storetest.MainEager(m, issueSessionsBootTemplate, restoreTemplate)
+		code := mergewindowtest.Run(func() int { return storetest.MainEager(m, issueSessionsBootTemplate, restoreTemplate) })
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {

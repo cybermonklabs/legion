@@ -143,19 +143,11 @@ func (fixture *roomLoadFixture) run(b *testing.B) {
 	if rows := storedUpdateCount(b, fixture.service.store, fixture.artifactID); rows != fixture.rows {
 		b.Fatalf("document holds %d rows, want %d", rows, fixture.rows)
 	}
-	service := fixture.service
-	adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
 	b.ReportAllocs()
 	b.ResetTimer()
 	var stateBytes int
 	for range b.N {
-		if _, err := adapter.LoadDoc(fixture.artifactID); err != nil {
-			b.Fatal(err)
-		}
-		state := service.takeLoadedState(fixture.artifactID)
-		if err := service.bootstrapLoadedState(fixture.artifactID, newDocumentCopy(), state); err != nil {
-			b.Fatal(err)
-		}
+		_, state := loadStoredRoom(b, fixture.service, fixture.artifactID)
 		stateBytes = len(state)
 	}
 	b.StopTimer()

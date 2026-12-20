@@ -262,7 +262,10 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   });
   const createPi = () => ({
     zod: {
-      object: (shape: unknown) => shape,
+      // The shape itself, with the `optional` a field of object kind (submit_review's
+      // `pull_request`, each of its `comments`) is made with, as legion.test.ts's stub has it.
+      object: (shape: Record<string, unknown>) =>
+        Object.defineProperty({ ...shape }, "optional", { value: property }),
       string: property,
       number: property,
       boolean: property,
