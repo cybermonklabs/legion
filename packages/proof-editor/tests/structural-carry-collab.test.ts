@@ -3831,7 +3831,7 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
           ? "with the window's hold lifted and a carry planned for it (a control), her z's clocks part the kept copy's from the answer's, and"
           : "with the window's reading lifted and a carry planned for it (a control),";
         const readingAlone = beneath
-          ? `with the window's reading lifted alone (a control), ${atMain[2]}; `
+          ? `beneath that, with the window's reading lifted alone, ${atMain[2]}; `
           : "";
         test(`${steps}; ${delivery}: ${atMain[2]}; ${readingAlone}${lifted} ${alone[2]}`, async () => {
           const read = await readsOf(seed(), reconnects, atMain);
@@ -3940,11 +3940,12 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
         });
         return read;
       };
-      test(`${steps}, and Carol Tabs X, an item of another list; Bob reconnects, and his socket drops after the answer's first message, which brings both copies; Alice types z in last, which the room gets; he reconnects, and the room's broadcast of her z comes after his SyncStep1 and before the answer's marker: his window holds it and applies it after the answer, so the answer's series reads both copies with the kept set as one frame: ${atMain[2]}; with the window's hold lifted (a control), her z's clocks part her kept copy from the answer's, while Carol's stays in it, and with the earlier-copy test only where a reading is not whole, ${alone[2]}`, async () => {
+      test(`${steps}, and Carol Tabs X, an item of another list; Bob reconnects, and his socket drops after the answer's first message, which brings both copies; Alice types z in last, which the room gets; he reconnects, and the room's broadcast of her z comes after his SyncStep1 and before the answer's marker: his window holds it and applies it after the answer, so the answer's series reads both copies with the kept set as one frame: ${atMain[2]}; beneath that, with the window's hold lifted, her z's clocks part her kept copy from the answer's, while Carol's stays in it, and the earlier-copy test, which runs in a whole reading too, still plans no carry for the item: ${atMain[2]}; with that test only where a reading is not whole as well (a control), ${alone[2]}`, async () => {
         const looksOf = (looks: readonly string[]) => Array.from({ length: 4 }, () => [...looks]);
         const read = await withASecondReplacement();
         expect(read).toEqual(looksOf(atMain[1]));
         expect(await withASecondReplacement({ carry: false })).toEqual(read);
+        expect(await withoutTheHold(withASecondReplacement)).toEqual(read);
         expect(await withoutTheHold(() => onlyWhereNotWhole(withASecondReplacement))).toEqual(
           looksOf(alone[1])
         );
@@ -4016,7 +4017,7 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
     ] as const;
     for (const [delivery, reconnects, ruleDecides] of UNMARKED) {
       const beneath = carryShows && ruleDecides;
-      test(`${steps}; Bob reconnects to a server process that writes no marker, ${delivery}: ${atMain[2]}${markerShows ? `; with the marker (a control), ${kept[2]}` : ""}${beneath ? `; with the window's reading lifted alone (a control), ${atMain[2]}` : ""}${carryShows ? `; with the window's reading lifted and a carry planned for it (a control), ${alone[2]}` : ""}`, async () => {
+      test(`${steps}; Bob reconnects to a server process that writes no marker, ${delivery}: ${atMain[2]}${markerShows ? `; with the marker (a control), ${kept[2]}` : ""}${beneath ? `; beneath that, with the window's reading lifted alone, ${atMain[2]}` : ""}${carryShows ? `; with the window's reading lifted and a carry planned for it (a control), ${alone[2]}` : ""}`, async () => {
         const read = await readsOf(seed(), reconnects, atMain, { marker: false });
         expect(read).toEqual(await atMainOf(reconnects, false));
         if (markerShows) await readsOf(seed(), reconnects, kept);
@@ -5098,7 +5099,7 @@ describe("the join window: ygo joins a reconnecting page's socket to the room's 
       },
       { marker: false }
     );
-  test(`${K}; Bob reconnects to a server process that writes no marker, and the room, which applied her delete and her Tab before it encoded his answer, relays a copy of a peer's marker after his SyncStep1 and before the answer, and then broadcasts her Tab: his SyncStep1 is unanswered, so the copy begins a series, which reads her Tab and the answer's parts, which bring it again, as one answer: his k, which Alice saw and deleted, comes back, and his k and Q each stand twice, xmykQkQ, worse than main's xmy, the residual of a previous-release process; with the copy after the SyncStep2 (a control), it begins nothing, and his page holds the Tab with the answer's parts and applies them at the SyncStep2 with no carry for the item: xmy, as at main`, async () => {
+  test(`${K}; Bob reconnects to a server process that writes no marker, and the room, which applied her delete and her Tab before it encoded his answer, relays a copy of a peer's marker after his SyncStep1 and before the answer, and then broadcasts her Tab: his SyncStep1 is unanswered, so the copy begins a series, which reads her Tab and the answer's parts, which bring it again, as one answer: his k, which Alice saw and deleted, comes back, and his k and Q each stand twice, xmykQkQ, worse than main's xmy, the residual of a previous-release process; with the copy after the SyncStep2 (a control of its timing; the guard's own rows relay one after the answer with every marker counted), his page holds the Tab with the answer's parts and applies them at the SyncStep2 with no carry for the item: xmy, as at main`, async () => {
     expect(await relayedK("before the answer")).toEqual(everywhere("xmykQkQ"));
     const control = await relayedK("after the SyncStep2");
     expect(control).toEqual(everywhere("xmy"));
