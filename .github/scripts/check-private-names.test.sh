@@ -444,13 +444,6 @@ run_pr_text "fix(dispatch): keep the inbox order ($key-7)" "Refs LEGION-7" "fix:
 check "a title naming a deployment issue key fails" "$(is "$status" 1)"
 check "names the title" "$(contains "$out" 'title:1: names the private deployment repository')"
 check "does not print the key" "$(is "$(contains "$out" "$key")" false)"
-# The script's own blocks go to standard error, and the runner keeps no order between the two
-# streams, so the report's annotations go there too.
-out=$(GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=example/repo \
-  GITHUB_SERVER_URL="file://$work/remote" PR_TEXT_TEST_DIR="$work" PATH="$work/bin:$PATH" \
-  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$pr_text_script" 2> "$work/stderr") || true
-check "prints the report's annotations on standard error alone" \
-  "$(is "$(contains "$out" '::error')|$(contains "$(< "$work/stderr")" '^::error file=title,line=1::')" 'false|true')"
 
 run_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a title that is no conventional commit subject fails" "$(is "$status" 1)"

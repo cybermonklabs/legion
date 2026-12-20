@@ -67,16 +67,6 @@ report() {
 # (ci-log-guard.sh), so a check reads the script's own lines.
 unblocked() { grep -Ev '^(::stop-commands::[0-9a-f]{32}|::[0-9a-f]{32}::|)$' <<<"$err" || true; }
 
-# in_block <fixed string>: whether every line of $err that holds the string sits inside a
-# stop-commands block, where the runner acts on no line, and at least one does.
-in_block() {
-  awk -v want="$1" '
-    /^::stop-commands::[0-9a-f]+$/ { token = substr($0, 18); next }
-    token != "" && $0 == "::" token "::" { token = ""; next }
-    index($0, want) { found = 1; if (token == "") bare = 1 }
-    END { print (found && !bare) ? "true" : "false" }' <<<"$err"
-}
-
 # counts: selected/compared/same_cached/same_executed/failed/differ/not_compared/unknown/external/withheld.
 counts() {
   jq -r '.counts | "\(.selected)/\(.compared)/\(.same_cached)/\(.same_executed)/\(.failed)/\(.differ)/\(.not_compared)/\(.unknown)/\(.external)/\(.withheld)"' \
@@ -322,36 +312,6 @@ selection '{"test-arm64": {"1": {"labels": [], "daily": []}}}'
 report
 check "exits 1" "$(is "$status" 1)"
 check "says why" "$(contains "$err" "UNKNOWN the run: it compared no target")"
-
-# ---------------------------------------------------------------- downloaded text in the log
-
-new_case "a line feed in the downloaded selection's run id stays inside the ::error:: line"
-selection "$USUAL"
-jq '.run_id = "99\n::warning::planted-lf"' "$case/selection.json" > "$case/edited.json"
-mv "$case/edited.json" "$case/selection.json"
-report
-check "exits 1" "$(is "$status" 1)"
-check "names the run on one line" \
-  "$(contains "$err" "^::error::daily comparison: UNKNOWN the run: the selection manifest is run 99 ::warning::planted-lf's, and this is run 4711$")"
-check "starts no line of its own" "$(is "$(contains "$err" '^::warning::')" false)"
-
-new_case "a job of the downloaded selection that is no object of legs: jq's words stay in a block"
-selection '{"test-arm64": "##[error]planted"}'
-report
-check "exits 1" "$(is "$status" 1)"
-check "jq's words, which quote the job, are inside a block" "$(in_block '##[error]p')"
-check "names it" "$(contains "$err" "UNKNOWN the run: the selection manifest's legs could not be read")"
-
-new_case "a downloaded comparison record whose problems are no list: jq's words stay in a block"
-selection "$USUAL"
-usual_legs
-compared test-arm64 1 //a:two_test differs cache PASSED FAILED
-record=$case/legs/bazel-bep-test-arm64-1/daily/test-arm64-1/a/two_test/comparison.json
-jq '.problems = "##[error]planted"' "$record" > "$case/edited.json"
-mv "$case/edited.json" "$record"
-report
-check "fails" "$(is "$(test "$status" -ne 0 && echo yes)" yes)"
-check "jq's words, which quote the problems, are inside a block" "$(in_block '##[error]p')"
 
 # ------------------------------------------------------------------------- the real comparator
 

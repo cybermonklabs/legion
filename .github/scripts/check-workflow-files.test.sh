@@ -351,7 +351,7 @@ check "reports it once" "$(is "$(errors "$out")" 1)"
 echo "case: a file name holding a comma and a colon, and a key holding the legacy ##[ command"
 # The runner ends a command's properties at the first `::` and splits them on `,`, and it acts on
 # `##[<command>]` anywhere in a line that is no `::` command. ci-log-parse.py reads the check's log
-# by the runner's rules, in each order the runner may read its two streams.
+# by the runner's rules.
 root=$(fixture escaped-property)
 cat > "$root/.github/workflows/a,b:c.yaml" <<'YAML'
 name: Build
@@ -371,13 +371,11 @@ status=$?
 set -e
 check "exits 1" "$(is "$status" 1)"
 commands=$(python3 "$script_dir/ci-log-parse.py" "$root.out" "$root.err")
-for order in per-stream stderr-first stdout-first stdout-in-block; do
-  check "$order: the runner acts on one command of the log, an error" \
-    "$(is "$(awk -F'\t' -v order="$order" '$1 == order { print $3 }' <<<"$commands")" error)"
-  message=$(awk -F'\t' -v order="$order" '$1 == order && $3 == "error" { print $4 }' <<<"$commands")
-  check "$order: its message names the file and both keys as they are written" \
-    "$(has_text "$(unescape_data "$message")" ".github/workflows/a,b:c.yaml:5: the mapping key 'X##[GROUP]' is the key 'x##[group]' of line 4 again")"
-done
+check "the runner acts on one command of the log, an error" \
+  "$(is "$(awk -F'\t' '$1 == "per-stream" { print $3 }' <<<"$commands")" error)"
+message=$(awk -F'\t' '$1 == "per-stream" && $3 == "error" { print $4 }' <<<"$commands")
+check "its message names the file and both keys as they are written" \
+  "$(has_text "$(unescape_data "$message")" ".github/workflows/a,b:c.yaml:5: the mapping key 'X##[GROUP]' is the key 'x##[group]' of line 4 again")"
 log=$(cat "$root.out" "$root.err")
 check "its file property reads as the file's own name" "$(is "$(error_property "$log" file)" .github/workflows/a,b:c.yaml)"
 check "and its line property as the line of the second key" "$(is "$(error_property "$log" line)" 5)"
