@@ -124,6 +124,19 @@ theorem mout_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks
          dsimp only [Id.run_pure]
          exact mout_same hN [])
 
+/-- The boot's conversion of a task held for its children at its merge: nothing, or the live entry of that task, which
+runs (`convertsLegacyMerge`). -/
+theorem mout_convertLegacyMerge (s : State) (t : Core.Time) (p : StartPlace) (hN : (s.tasks.map (·.id)).Nodup) :
+    MOut s (convertLegacyMerge s t p) := by
+  unfold convertLegacyMerge
+  split
+  · rename_i hc
+    simp only [convertsLegacyMerge, Bool.and_eq_true, beq_iff_eq] at hc
+    obtain ⟨⟨⟨⟨⟨⟨⟨hfound, -⟩, -⟩, -⟩, hrun⟩, -⟩, -⟩, -⟩ := hc
+    exact mout_keeps (KeepsMerged.enter (KeepsMerged.refl _ hN)
+      (await_facts hN (C5Frames.taskIndex_found hfound).1 hrun))
+  · exact mout_same hN []
+
 theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step s e) := by
   unfold step
   split
@@ -142,6 +155,8 @@ theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step 
   · exact mout_settleStart s e.«at» e.starting hc.1
   split
   · exact mout_agentAvailable s e.«at» s.generation (some e.point) hc.1
+  split
+  · exact mout_convertLegacyMerge s e.«at» e.starting hc.1
   · exact mout_same hc.1 []
 
 theorem refused_of_step (s : State) (e : Event) : MergedFailureRefused s e (step s e) := by

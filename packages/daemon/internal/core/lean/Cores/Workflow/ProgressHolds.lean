@@ -9,23 +9,23 @@ R42); `Faults/Hold*.lean` plants each against guarantee 5 (`NoObsoleteHold.lean`
 (`TaskHeld`) stays for the owner's stop (`StopOwner`, `workflow/plan_stop.go:291`), kept until INFRA-3570 p-agents (B),
 and the stop of a lost role or model (`StopLostRole`, `EngineWrite.stopTask`, `workflow/engine_phase_start.go:454`),
 kept until p-agents (A) (LEGION 2026-12-18 15:01Z, `Task.stopCause`); and, by LEGION's ruling of 2026-12-19, for a stop
-whose cause the record does not name, which the loader never guesses and whose move is one notice to the controller.
-The proof's invariant keeps no held task (`NoHolds`, `Progress.lean`); the statement does not assume that
-(`ProgressStated.lean`), and `fact_keeps_progress_step` (`ProgressFinal.lean`) splits on a held task at the fact's first
-state or after one of its writes: that branch is a `sorry` naming the owner's stop (plan task t-g1-stop), the lost
-role's stop and the stop of unknown cause, whose move (the controller's notice, INFRA-3570 design row 3) is still to be
-proved. `holds_stalls` is its control on the statement's own terms (`InvL`, `Kept`, `FactActsL`): a task the owner
-stopped, which the loader gives, after whose fact the issue has an open task with no next move.
+whose cause the record does not name (`StopUnknown`), which the loader never guesses and whose move is one notice to
+the controller.
+The proof's invariant keeps `NoOwnerStop` (`Progress.lean`): every held task was stopped for a lost role or model
+(`StopLostRole`) or for a cause the record does not establish (`StopUnknown`), and the controller is told, which is
+its next move (M7, `NoticeOwed.stopped`; `ProgressClose.free_next`). The statement does not assume it
+(`ProgressStated.lean`), and `fact_keeps_progress_step` (`ProgressFinal.lean`) splits on the owner's stop at the
+fact's first state or after one of its writes: that branch is a `sorry` naming plan task t-g1-stop (p-agents (B)).
+`holds_stalls` is its control on the statement's own terms (`InvL`, `Kept`, `FactActsL`): a task the owner stopped,
+which the loader gives, after whose fact the issue has an open task with no next move.
 
-- No state that meets `Ledger []` has a held task (`ledger_unheld`), so `NoHolds` adds nothing to `Inv`. The lost role's
-  stop of a ready task's start (`HoldWrite`, `EngineWrite.stopTask`) is the one write that makes a held task, which no
-  state meeting `NoHolds` admits and the statement's `AtWrites NoHolds` split takes (`ProgressFinal.lean`). No other
-  engine write a constructor models, from a state that keeps the invariant within a fact, makes one
-  (`write_keeps_unheld`); #10082's engine review handler (`EngineWrite.reviewWrite`) and the writes no constructor
-  models (`EngineWrite.unlisted`) admit any state, so their two cases are `sorry`s naming the stall row and the gap, as
-  in `writeKeeps`. No rule file of the copy writes `held`; they only read it.
-- A held task has no next move (`stopped_no_move`), shown on a task the owner stopped, outside `Ledger []`: `held_cx`,
-  control `held_control`.
+- The lost role's stop of a ready task's start (`HoldWrite`, `EngineWrite.stopTask`) is the one write a constructor
+  models that makes a held task (`write_keeps_unheld`); #10082's engine review handler (`EngineWrite.reviewWrite`)
+  and the writes no constructor models (`EngineWrite.unlisted`) admit any state, so their two cases are `sorry`s
+  naming the stall row and the gap, as in `writeKeeps`. No rule file of the copy writes `held`; they only read it.
+- A task the owner stopped has no next move (`stopped_no_move`): `held_cx`, control `held_control`. A task held for a
+  lost role or an unknown cause moves where its notice reaches (`lostRole_control`, `unknown_control`), and does not
+  where no notice reaches (`unknown_cx`, the planted fault of a copy that owes the controller nothing).
 -/
 
 namespace Workflow
@@ -34,21 +34,13 @@ namespace Holds
 
 /-! ## Deciding the statement's parts -/
 
-instance heldStartExists (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
-  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
-    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
-
 instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
 instance (s : State) : Decidable (Rows.Contract s) := by unfold Rows.Contract; infer_instance
 instance (s : State) : Decidable (OneMerge s) := by unfold OneMerge; infer_instance
 instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_instance
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
-instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
-instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
-instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
 instance (P : List (String × Int64)) (s : State) : Decidable (Ledger P s) := by unfold Ledger; infer_instance
 instance (s : State) : Decidable (Occupants s) := by unfold Occupants; infer_instance
 instance (s : State) : Decidable (NoHolds s) := by unfold NoHolds; infer_instance
@@ -66,9 +58,10 @@ macro "inv_dec" : tactic =>
 
 /-! ## Reading no next move -/
 
-/-- A task neither running nor passed has no next move: every case needs it running or passed. -/
+/-- A task neither running nor passed, held for no stop the controller can move, has no next move: every case needs it
+running or passed, or its stop told to the controller. -/
 theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr : t.state ≠ TaskRunning)
-    (hp : t.state ≠ TaskPassed) : ¬ NextMove reaches s t := by
+    (hp : t.state ≠ TaskPassed) (hm : ¬ MovableStop t) : ¬ NextMove reaches s t := by
   intro h
   cases h with
   | owed hi _ => exact hr hi.1
@@ -83,7 +76,33 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
     rcases ha with ha | ha
     · exact hp ha
     · exact hr ha.1
-  | notice _ hn _ => cases hn <;> exact hr ‹Idle t›.1
+  | notice _ hn _ =>
+    cases hn with
+    | stopped _ _ hms _ _ _ _ _ _ => exact hm hms
+    | _ => exact hr ‹Idle t›.1
+  | mergeQueued hm => exact hr hm.1.1
+  | needsWait hu _ _ _ _ => exact hr hu.1
+  | startReady hu _ => exact hr hu.1
+
+/-- A task neither running nor passed has no next move where no notice reaches its recipient: the planted fault of a
+copy that tells the controller nothing of a stop (`unknown_cx`). -/
+theorem stopped_no_move_unreached {reaches : Notice → Prop} {s : State} {t : Task} (hr : t.state ≠ TaskRunning)
+    (hp : t.state ≠ TaskPassed) (hn : ∀ n, ¬ reaches n) : ¬ NextMove reaches s t := by
+  intro h
+  cases h with
+  | owed hi _ => exact hr hi.1
+  | held _ hs _ _ _ _ _ => exact hr hs
+  | report hi _ => exact hr hi.1
+  | read ha _ =>
+    rcases ha with ha | ha
+    · exact hp ha
+    · exact hr ha.1
+  | join hs _ => exact hr hs
+  | waitsOn ha _ _ =>
+    rcases ha with ha | ha
+    · exact hp ha
+    · exact hr ha.1
+  | notice n _ hre => exact hn n hre
   | mergeQueued hm => exact hr hm.1.1
   | needsWait hu _ _ _ _ => exact hr hu.1
   | startReady hu _ => exact hr hu.1
@@ -120,6 +139,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
     | mergedIntoIssueBase _ hp _ _ => exact hM hp
     | closeHeld _ hp _ _ => exact hM hp
     | pullRequestClosed _ hp _ => exact hM hp
+    | stopped _ hh _ _ _ _ _ _ _ => rw [hs] at hh; exact absurd hh (by decide)
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
   | startReady hu _ => exact h0 hu.2.2
@@ -143,7 +163,10 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | join _ hj => exact absurd (hw.symm.trans hj) (by decide)
   | waitsOn ha _ _ => exact hna ha
   | needsWait hu' _ _ _ _ => exact hu hu'
-  | notice _ hn _ => cases hn <;> exact hni ‹Idle t›
+  | notice _ hn _ =>
+    cases hn with
+    | stopped _ hh _ _ _ _ _ _ _ => rw [hs] at hh; exact absurd hh (by decide)
+    | _ => exact hni ‹Idle t›
   | mergeQueued hm => exact hni hm.1
   | startReady hu' _ => exact hu hu'
 
@@ -237,12 +260,13 @@ theorem running_unheld {t : Task} (h : t.state = TaskRunning) : Unheld t := by
   rw [h]
   decide
 
-/-- `Ledger []` already excludes every held task: a task carries a state the core writes, running, passed, verifying
-or done. So no state meeting `Ledger []` fails `NoHolds`. -/
-theorem ledger_unheld {s : State} (h : Ledger [] s) : ∀ t ∈ s.tasks, Unheld t := by
-  intro t ht
-  rcases ((h t ht).2.2 List.not_mem_nil).1 with hs | hs | hs | hs <;>
-    (unfold Unheld; rw [hs]; decide)
+/-- A held task is outside no part of `Ledger []`: it carries that it is held and waits for nothing
+(`Writes.carried_stopped`). Which stop it is `NoOwnerStop` says, and `Inv` keeps. -/
+theorem ledger_held {s : State} (h : Ledger [] s) {t : Task} (ht : t ∈ s.tasks) (hs : t.state = TaskHeld) :
+    t.wait = "" := by
+  rcases ((h t ht).2.2 List.not_mem_nil).2.1 with hw | ⟨hr, -⟩
+  · exact hw
+  · rw [hs] at hr; exact absurd hr (by decide)
 
 /-- The lost role's stop of a ready task's start (`EngineWrite.stopTask`): the one write that makes a held task. -/
 def HoldWrite (s s' : State) : Prop :=
@@ -256,9 +280,8 @@ split takes (`ProgressFinal.lean`). Every other write keeps every task's state, 
 verifying or done, or (a fresh re-admission, the first plan, the run's first start) leaves every task running at place
 0. The writes of #10082's engine review handler (`reviewWrite`) and the writes no constructor models (`unlisted`) admit
 any state: each is one `sorry` case, as in `writeKeeps`. -/
-theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
-    (hI : InvAt P s) : (∀ t ∈ s'.tasks, Unheld t) ∨ HoldWrite s s' := by
-  have h : ∀ t ∈ s.tasks, Unheld t := fun t ht => hI.2.1 t ht
+theorem write_keeps_unheld {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
+    (h : ∀ t ∈ s.tasks, Unheld t) : (∀ t ∈ s'.tasks, Unheld t) ∨ HoldWrite s s' := by
   cases hw with
   | readAnswer i inputs digest _ _ _ _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
   | joinAnswer i head inputs _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
@@ -298,6 +321,8 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
   | moved m _ => exact Or.inl h
   | clearHandoff id rows linked _ => exact Or.inl h
   | stopTask i hi hu => exact Or.inr ⟨i, hi, hu, rfl⟩
+  | releaseLegacyMerge i hi hheld _ _ _ => exact absurd hheld (h _ (Writes.getD_mem hi))
+  | keepLostStop i hi hs _ => exact absurd hs (h _ (Writes.getD_mem hi))
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
     sorry
@@ -313,6 +338,16 @@ def unheldStart : State := { planning implementStep with runningAgents := [] }
 def heldTask : State :=
   { unheldStart with tasks := unheldStart.tasks.map fun t => { t with state := TaskHeld, stopCause := StopOwner } }
 
+/-- `unheldStart` with task `a` stopped because its role or model is gone (`StopLostRole`, `stopLostRole`,
+`workflow/engine_phase_start.go`), as the loader gives it. -/
+def lostRoleTask : State :=
+  { unheldStart with tasks := unheldStart.tasks.map fun t => { t with state := TaskHeld, stopCause := StopLostRole } }
+
+/-- `unheldStart` with task `a` stopped for a cause the record does not establish (`StopUnknown`, LEGION
+2026-12-19; the loader never guesses it from the stop's reason text). -/
+def unknownTask : State :=
+  { unheldStart with tasks := unheldStart.tasks.map fun t => { t with state := TaskHeld, stopCause := StopUnknown } }
+
 /-- The control: the close changes nothing of task `a` in `unheldStart`, which has M1. -/
 theorem held_control :
     Inv unheldStart ∧ FactActs step 300 [] [] unheldStart [] [] ∧
@@ -322,17 +357,56 @@ theorem held_control :
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
-/-- The owner's stop: a held task (outside `Ledger []`, as `ledger_unheld` says any must be) stays held through the
-close (the run of its step stays open: `stepStanding` reads `held` as standing), and has no next move. -/
+/-- The owner's stop: the task stays held through the close (the run of its step stays open: `stepStanding` reads
+`held` as standing), it carries what it must (`Ledger []`), and it has no next move. It is the one hold
+`NoOwnerStop` refuses, so `fact_keeps_progress_step` splits on it. -/
 theorem held_cx :
-    Contract heldTask ∧ Occupants heldTask ∧ ¬ Ledger [] heldTask ∧ ¬ NoHolds heldTask ∧
+    Contract heldTask ∧ Occupants heldTask ∧ Ledger [] heldTask ∧ ¬ NoOwnerStop heldTask ∧
     FactActs step 300 [] [] heldTask [] [] ∧
     ∀ reaches, ¬ Progressing reaches (factOf step heldTask [] 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, ?_, fun reaches => ?_⟩
   · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
+      (stopped_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel))
+
+/-- **The control of the lost role's stop**: the same state whose task's stop names its lost role keeps the
+invariant, and after its fact the held task's next move is the controller's notice (M7, `NoticeOwed.stopped`),
+wherever that notice reaches its recipient. -/
+theorem lostRole_control :
+    Inv lostRoleTask ∧ FactActs step 300 [] [] lostRoleTask [] [] ∧
+    ∀ reaches, (∀ t n, NoticeOwed (factOf step lostRoleTask [] 300 [] []) t n → reaches n) →
+      Progressing reaches (factOf step lostRoleTask [] 300 [] []) := by
+  refine ⟨by inv_dec, ?_, fun reaches hR => ?_⟩
+  · simp only [FactActs, ActsOK, CloseOK]
+    decide +kernel
+  · have hn : NoticeOwed (factOf step lostRoleTask [] 300 [] [])
+        (onlyTask (factOf step lostRoleTask [] 300 [] []))
+        (stoppedNotice (onlyTask (factOf step lostRoleTask [] 300 [] []))) :=
+      NoticeOwed.stopped (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl rfl rfl rfl rfl rfl
+    exact progressing_one (by decide +kernel) (NextMove.notice _ hn (hR _ _ hn))
+
+/-- **The control of the stop of unknown cause**: the record does not establish why the task was stopped, so the
+controller is told once (`workflow/unknown_stop_cause.go`), and that notice is the task's next move. -/
+theorem unknown_control :
+    Inv unknownTask ∧ FactActs step 300 [] [] unknownTask [] [] ∧
+    ∀ reaches, (∀ t n, NoticeOwed (factOf step unknownTask [] 300 [] []) t n → reaches n) →
+      Progressing reaches (factOf step unknownTask [] 300 [] []) := by
+  refine ⟨by inv_dec, ?_, fun reaches hR => ?_⟩
+  · simp only [FactActs, ActsOK, CloseOK]
+    decide +kernel
+  · have hn : NoticeOwed (factOf step unknownTask [] 300 [] [])
+        (onlyTask (factOf step unknownTask [] 300 [] []))
+        (stoppedNotice (onlyTask (factOf step unknownTask [] 300 [] []))) :=
+      NoticeOwed.stopped (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl rfl rfl rfl rfl rfl
+    exact progressing_one (by decide +kernel) (NextMove.notice _ hn (hR _ _ hn))
+
+/-- **The planted fault**: a copy that tells the controller nothing of the stop. Where no notice reaches its
+recipient, the task held for an unknown cause has no next move, so the notice is what moves it. -/
+theorem unknown_cx (reaches : Notice → Prop) (hn : ∀ n, ¬ reaches n) :
+    ¬ Progressing reaches (factOf step unknownTask [] 300 [] []) :=
+  not_progressing (by decide +kernel) (by decide +kernel)
+    (stopped_no_move_unreached (by decide +kernel) (by decide +kernel) hn)
 
 /-! ## A re-admission's held starts -/
 
@@ -358,14 +432,14 @@ theorem readmit_ends_waits {s s' : State} (h : Readmitted s s') :
 /-! ## The control of the statement's hold split -/
 
 /-- **The hold split's control** (`fact_keeps_progress_step`, `ProgressFinal.lean`): `heldTask`, whose task the owner
-stopped, meets the statement's premises, the loader's contract `InvL` (where a task is held, `InvL` asks no running
-steps and no history) and `Kept` (no evidence); the close alone meets `FactActsL`; a hold stands; and the fact leaves
-task `a` open and held, with no next move: guarantee 1 is false there, so its branch is a `sorry`. -/
+stopped, meets the statement's premises, the loader's contract `InvL` and `Kept` (no evidence); the close alone meets
+`FactActsL`; the owner's stop stands; and the fact leaves task `a` open and held, with no next move: guarantee 1 is
+false there, so its branch is a `sorry`. -/
 theorem holds_stalls :
-    InvL heldTask ∧ Kept heldTask ∧ FactActsL step 300 [] [] heldTask [] [] ∧ ¬ NoHolds heldTask ∧
+    InvL heldTask ∧ Kept heldTask ∧ FactActsL step 300 [] [] heldTask [] [] ∧ ¬ NoOwnerStop heldTask ∧
     ∀ reaches, ¬ Progressing reaches (factOf step heldTask [] 300 [] []) := by
   obtain ⟨hC, -, -, hN, hF, hP⟩ := held_cx
-  exact ⟨⟨contractL_of hC, fun h => absurd h hN⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
+  exact ⟨⟨contractL_of hC, by decide +kernel, fun h => absurd h hN⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
 
 /-- The hold split's control refutes guarantee 1 for the copy's `step`. -/
 theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
@@ -374,10 +448,16 @@ theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.Progress.Holds.ledger_unheld' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ledger_unheld
+/-- info: 'Workflow.Progress.Holds.ledger_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ledger_held
 /-- info: 'Workflow.Progress.Holds.write_keeps_unheld' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms write_keeps_unheld
+/-- info: 'Workflow.Progress.Holds.lostRole_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms lostRole_control
+/-- info: 'Workflow.Progress.Holds.unknown_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms unknown_control
+/-- info: 'Workflow.Progress.Holds.unknown_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms unknown_cx
 /-- info: 'Workflow.Progress.Holds.held_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms held_control
 /-- info: 'Workflow.Progress.Holds.held_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/

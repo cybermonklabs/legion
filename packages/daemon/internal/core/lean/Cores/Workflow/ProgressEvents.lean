@@ -351,7 +351,11 @@ theorem standing_implementing {t : Task} (h : standing t = Implementing) :
     · rfl
   · simp only [hs, Bool.false_eq_true, ↓reduceIte] at h
     exfalso
-    repeat' split at h <;> exact absurd h (by decide)
+    split at h
+    · exact absurd h (by decide)
+    · split at h
+      · exact absurd h (by decide)
+      · exact absurd h (by decide)
 
 /-- The held completion's end as a refusal (`endHold`) of a running task at `ti`, at a step of its line: the task, its
 wait cleared and its count of returns raised, is written exempt and entered again at its place (`enter_keeps`); its
@@ -367,7 +371,7 @@ theorem endHold_keeps {P : List (String × Int64)} {st : Stepping} (h : Progress
   have K1 : ProgressEntry.Keeps ((T.id, T.«at») :: P)
       { st with s.tasks := putTask st.s.tasks ti { T with wait := "", pass := T.pass + 1 } } :=
     putTask_keeps h hlt _ (by rw [hT]) (by rw [hT]) (by rw [hT])
-      (fun hI => (invAt_iff.mp hI).1.noHolds T hTm)
+      (fun _ hH => absurd (hrun.symm.trans hH) (by decide))
       (fun hp => absurd (hrun.symm.trans hp) running_ne_passed)
       (fun _ _ _ _ => Or.inl ⟨⟨hrun, rfl⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
@@ -392,7 +396,7 @@ theorem eventKeeps_pullRequest_of
   rw [step_pullRequest hk] at hid ⊢
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventPullRequest]
   rw [hpend]
-  have hpr := hok.2.2.2.2 hk
+  have hpr := hok.2.2.2.2.1 hk
   -- the predicate the event's answer meets, held opaque so that `split` does not reach under its binder
   obtain ⟨Q, hQ⟩ : ∃ Q : State × List Effect → Prop,
       ∀ R, Q R ↔ ∃ st : Stepping, R = (st.s, st.effects) ∧ ProgressEntry.Keeps P st := ⟨_, fun _ => Iff.rfl⟩

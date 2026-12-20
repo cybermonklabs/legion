@@ -2436,7 +2436,7 @@ theorem input_entered {input : Task} (hrep : e.kind = EventReport ∧ Taken s e.
       ⟨ha, original, ho, hid, (lastImplementation_line hline).symm⟩
     rcases hrep with hrep | hs
     · exact Or.inl ⟨hrep.1, hrep.2, Or.inr (Or.inl hE)⟩
-    · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨hs, Or.inr hE⟩)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hs, Or.inr hE⟩))))
 
 /-- A task written at the first index of its id, which it keeps, stands there. -/
 theorem stands_put' {l : List Task} {i : Nat} {x : Task} (hti : taskIndex l (l.getD i default).id = (i, true))
@@ -3544,7 +3544,7 @@ decision of 2026-12-17 22:45Z). -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha T hT hs hw =>
-    Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, T, hT, rfl, hs, hw, rfl⟩⟩)))⟩) (Or.inr he)
+    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, T, hT, rfl, hs, hw, rfl⟩⟩))))⟩) (Or.inr he)
   have h2 := Ok.endOverRuns (starting := none) h1 (Or.inl he)
   exact (Ok.returnLacking (Ok.joinCarried h2) he).good
 
@@ -3702,6 +3702,30 @@ theorem endOverRuns_pass (st : Stepping) (p : Option StartPlace) : RunEndSoFar p
       · exact hb.restart (by simpa [hp] using hc)
       · exact hb.endRunNoEntry (r := r) hp
 
+/-- The boot's conversion of a task held for its children at its merge: nothing where it does not apply
+(`convertsLegacyMerge`); else the live entry of that task at its merge (`Ok.enter`), which the event enters
+(`C5Frames.ConvertEntry`). -/
+theorem good_convertLegacyMerge {at_ : Core.Time} (he : e.kind = EventConvertLegacyMerge) :
+    Good s e (convertLegacyMerge s at_ e.starting).2 := by
+  have hpr : e.kind ≠ EventPullRequest := by rw [he]; decide
+  unfold convertLegacyMerge
+  split
+  · rename_i hc
+    have hc' := hc
+    simp only [convertsLegacyMerge, Bool.and_eq_true, beq_iff_eq] at hc'
+    obtain ⟨⟨⟨⟨⟨⟨⟨hfound, hok⟩, hph⟩, hat⟩, hrun⟩, -⟩, -⟩, -⟩ := hc'
+    obtain ⟨-, hmem, hid⟩ := C5Frames.taskIndex_found hfound
+    dsimp only
+    refine (Ok.enter (ok_initAt at_ hpr) ?_ ?_).good
+    · unfold MergeEntered
+      intro _
+      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, hid, hat, _, hmem, rfl, rfl, hrun,
+        by rw [hat]; exact hok, by rw [hat]; exact hph⟩))))
+    · unfold StandsIn
+      intro _
+      exact ⟨(taskIndex s.tasks e.starting.task).1, by rw [hid]; exact Prod.ext rfl hfound, rfl⟩
+  · exact good_nil
+
 /-- The effects of every step of the copy: each `Open` right after its trigger, each `Close` at its
 outcome, each `Moot` at its withdrawal. -/
 theorem step_good (s : State) (e : Event) : Good s e (step s e).2 := by
@@ -3743,8 +3767,11 @@ theorem step_good (s : State) (e : Event) : Good s e (step s e).2 := by
           refine good_agentAvailable hp (fun hn => absurd hn (by simp)) fun _ _ _ _ hpt => ?_
           simp only [Option.any_some, Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hpt
           exact Or.inr ⟨h6.1, h6.2, hpt.1, hpt.2⟩
-        · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
-          exact good_nil
+        · by_cases h10 : (e.kind == EventConvertLegacyMerge) = true
+          · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+            exact good_convertLegacyMerge (beq_iff_eq.mp h10)
+          · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+            exact good_nil
 
 /-! ## Keys -/
 
@@ -3851,11 +3878,12 @@ def CloseOnlyAtOutcome (stepFn : State → Event → State × List Effect) : Pro
   ∀ (s : State) (e : Event), ∀ f ∈ (stepFn s e).2, f.kind = EffectClose → CloseOK s e (stepFn s e).2 f
 
 /-- The events at which a rule of the copy withdraws an obligation (doc.go, "Rules of Step"); a delivery and any other
-work point withdraw nothing. -/
+work point withdraw nothing. The boot's conversion of a task held for its children at its merge withdraws as the live
+entry it makes does. -/
 def Withdrawing (e : Event) : Prop :=
   e.kind = EventReport ∨ e.kind = EventPullRequest ∨ e.kind = EventAgentAvailable ∨
     e.kind = EventWorkPoint ∧ e.point.kind = "start" ∨ e.kind = EventAwaitAgent ∨ e.kind = EventSettle ∨
-    e.kind = EventSettleStart
+    e.kind = EventSettleStart ∨ e.kind = EventConvertLegacyMerge
 
 /--
 C5 (c) over a step function. A `Moot` occurs only at a `Withdrawing` event, never at a delivery or the work point of
@@ -4135,6 +4163,7 @@ theorem workflow_moot_reason (s : State) (e : Event) (f : Effect)
 theorem step_rest {s : State} {e : Event} (h1 : e.kind ≠ EventReport) (h2 : e.kind ≠ EventDelivered)
     (h3 : e.kind ≠ EventPullRequest) (h4 : e.kind ≠ EventAgentAvailable)
     (h7 : e.kind ≠ EventAwaitAgent) (h8 : e.kind ≠ EventSettle) (h9 : e.kind ≠ EventSettleStart)
+    (h10 : e.kind ≠ EventConvertLegacyMerge)
     (h6 : ¬ (e.kind = EventWorkPoint ∧ e.point.kind = "start")) : step s e = (s, []) := by
   have h6' : (e.kind == EventWorkPoint && e.point.kind == "start") = false := by
     rw [Bool.eq_false_iff]
@@ -4143,7 +4172,7 @@ theorem step_rest {s : State} {e : Event} (h1 : e.kind ≠ EventReport) (h2 : e.
     exact h6 h
   simp only [step, beq_eq_false_iff_ne.mpr h1, beq_eq_false_iff_ne.mpr h2, beq_eq_false_iff_ne.mpr h3,
     beq_eq_false_iff_ne.mpr h4, beq_eq_false_iff_ne.mpr h7, beq_eq_false_iff_ne.mpr h8,
-    beq_eq_false_iff_ne.mpr h9, h6', Bool.false_eq_true, ↓reduceIte]
+    beq_eq_false_iff_ne.mpr h9, beq_eq_false_iff_ne.mpr h10, h6', Bool.false_eq_true, ↓reduceIte]
 
 /--
 C5 (c): a `Moot` comes only at a `Withdrawing` event. A step obligation's moot names a task owed
@@ -4174,9 +4203,11 @@ theorem moot_only_at_withdrawal : MootOnlyAtWithdrawal step := by
   by_cases h8 : e.kind = EventSettle
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h8)))))
   by_cases h9 : e.kind = EventSettleStart
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h9)))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h9))))))
+  by_cases h10 : e.kind = EventConvertLegacyMerge
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h10))))))
   · exfalso
-    rw [step_rest h1 h2 h3 h4 h7 h8 h9 h6] at hf
+    rw [step_rest h1 h2 h3 h4 h7 h8 h9 h10 h6] at hf
     exact List.not_mem_nil hf
 
 /--
@@ -4186,7 +4217,7 @@ point of a held start closes only that start, `started`.
 theorem work_point_closes_nothing : WorkPointClosesNothing step := by
   intro s e hk
   refine ⟨fun hs => step_rest (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
-    (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
+    (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
     fun h => hs h.2, fun f hf hc => ?_⟩
   rcases (step_good s e).2.1 f hf hc with ⟨_, _, _, ⟨_, he, _⟩ | ⟨_, he, _⟩⟩ | ⟨hs, ho, w, hn, hat⟩
   · exact absurd (hk.symm.trans he) (by decide)
