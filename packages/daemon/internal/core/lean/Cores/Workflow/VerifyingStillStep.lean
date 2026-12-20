@@ -160,7 +160,7 @@ theorem noVer_rejoin (x : Stepping) (j : Nat) (h0 : NoVer x.s.tasks) : NoVer (re
   · split
     · exact h0
     · rw [(SettleFrame.same_emit _ _).1, (SettleFrame.same_clearRejoinedRound _ _ _ _).1]
-      refine noVer_put ?_ (by decide)
+      refine noVer_put ?_ (by show TaskRunning ≠ TaskVerifying; decide)
       rw [(SettleFrame.same_mootOwed _ _ _).1]
       exact h0
 
@@ -204,14 +204,15 @@ theorem returnInput_facts (st : Stepping) (id : String) (why : FailedInput) (car
     (h0l : lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ≠ 0) (h0 : NoVer st.s.tasks) :
     let out := returnInput st id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why carried
     Rows.Contract out.s ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧ NoVer out.s.tasks := by
-  intro out
+  dsimp only
   obtain ⟨hk, hid⟩ := Rows.taskIndex_mem hf
-  generalize hkd : (taskIndex st.s.tasks id).1 = k at hk hid h0l out
+  generalize hkd : (taskIndex st.s.tasks id).1 = k at hk hid h0l ⊢
   have hX : st.s.tasks.getD k default ∈ st.s.tasks := getD_mem' hk
   obtain ⟨hok, himp⟩ := (Rows.lastImplementation_spec _ (hC.2.2 _ hX)).1 h0l
   obtain ⟨ha, hr, hm⟩ := hC.2.1 _ hX _ (Rows.mem_of_stepAt himp) himp
   obtain ⟨hlen, hoth, hkey, -, -, hent⟩ :=
     Rows.returnInput_spec st id _ why carried k hkd hk hid ha hr hm
+  generalize returnInput st id (lastImplementation (st.s.tasks.getD k default)) why carried = out at hlen hoth hkey hent ⊢
   have hpt : ∀ j, (out.s.tasks.getD j default).id = (st.s.tasks.getD j default).id ∧
       (out.s.tasks.getD j default).line = (st.s.tasks.getD j default).line := by
     intro j
@@ -260,6 +261,17 @@ theorem waitAttestation_cases (st : Stepping) (j : Nat) :
   · left
     rfl
 
+/-- A loop whose every pass keeps the tasks keeps them. -/
+theorem forIn_tasks {α : Type} (l : List α) (x : Stepping) (f : α → Stepping → Id (ForInStep Stepping))
+    (hf : ∀ a r, (ForInStep.run (f a r)).s.tasks = r.s.tasks) : (forIn l x f).s.tasks = x.s.tasks :=
+  forIn_invariant l x f (fun r => r.s.tasks = x.s.tasks) rfl fun a r hr => (hf a r).trans hr
+
+/-- The rows' contract reads only the tasks. -/
+theorem rc_of_tasks {a b : State} (h : b.tasks = a.tasks) (hC : Rows.Contract a) : Rows.Contract b := by
+  unfold Rows.Contract
+  rw [h]
+  exact hC
+
 /-- `returnAttested` writes no verifying task: the task waits for its attestation, and each failed input enters its
 last implementation step. -/
 theorem returnAttested_noVer (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows.Contract st.s)
@@ -292,16 +304,17 @@ theorem returnAttested_noVer (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
           · rw [h]
           · rw [h]
             exact SettleFrame.map_id_set rfl
-      have hT := forIn_invariant _ (waitAttestation st ti) _
-        (fun r : Stepping => r.s.tasks = (waitAttestation st ti).s.tasks) rfl
-        (fun id r hr => (tellInputHead_tasks _ _ _ _ _).trans hr)
-      refine returnInputs_noVer _ _ _ _ ?_ ?_ ?_
-      · exact rc_of_pointwise hW.1 (by rw [hT]) fun j => by rw [hT]; exact ⟨rfl, rfl⟩
-      · intro id hid
-        rw [hT, hW.2.1]
-        exact ProofsReturn.failedInputs_found himp id hid
-      · rw [hT]
-        exact hW.2.2
+      suffices hS : ∀ y : Stepping, y.s.tasks = (waitAttestation st ti).s.tasks → ∀ ids base,
+          (∀ id ∈ ids, id ∈ st.s.tasks.map (·.id)) → NoVer (returnInputs y ids base c).s.tasks by
+        refine hS _ (forIn_tasks _ _ _ fun _ r => by
+          first
+            | exact tellInputHead_tasks _ _ _ _ _
+            | (simp only [ForInStep.run]; exact tellInputHead_tasks _ _ _ _ _)) _ _ fun id hid => ?_
+        exact failedInputs_found himp id hid
+      intro y hy ids base hin
+      refine returnInputs_noVer y ids base c (rc_of_tasks hy hW.1) (fun id hid => ?_) (by rw [hy]; exact hW.2.2)
+      rw [show y.s.tasks.map (·.id) = st.s.tasks.map (·.id) by rw [hy]; exact hW.2.1]
+      exact hin id hid
 
 /-- A place before a task's own, at a step of its line whose merge is its last place, is no merge. -/
 theorem not_merge_before {T : Task} {p : Int64}
@@ -413,7 +426,7 @@ theorem moveOn_noVer_passed (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice
     · rename_i hgo
       exfalso
       apply hgo
-      rw [(SettleFrame.same_mootOwed _ _ _).1, hline, hat]
+      rw [hline, hat]
       exact hend
   · simp only [↓reduceIte]
     split
@@ -460,8 +473,8 @@ write none (`noVer_rejoin`), and each move is of a running task at a step of a l
 theorem pass_fine {a x : Stepping} (hK : KeepsMain a x) (hLa : ∀ u ∈ a.s.tasks, LineShape u)
     (hF : Fine x.s.tasks) : Fine (settlePass x).s.tasks := by
   rcases hF with h0 | ⟨hd, hc⟩
-  swap
-  · have hW := settlePass_calm x hc
+  case inr =>
+    have hW := settlePass_calm x hc
     exact Or.inr ⟨allDone_mono (mono_wholeV hW) hd, calm_wholeV hW hc⟩
   rw [MergedNeverBack.settlePass_eq]
   split
@@ -539,8 +552,8 @@ reference whose lines meet `LineShape`. -/
 theorem settle_fine {a x : Stepping} (hK : KeepsMain a x) (hLa : ∀ u ∈ a.s.tasks, LineShape u)
     (hF : Fine x.s.tasks) : Fine (settleAttestations x).s.tasks :=
   (SettleRepeat.settle_inv2 (fun y => KeepsMain a y ∧ Fine y.s.tasks)
-    (fun y ti hy => ⟨KeepsMain.rejoinAttester hy.1, fine_rejoin hy.2 ti⟩)
-    (fun y hy => ⟨KeepsMain.settlePass hy.1, pass_fine hy.1 hLa hy.2⟩) x ⟨hK, hF⟩).2
+    (fun _ ti hy => ⟨KeepsMain.rejoinAttester hy.1, fine_rejoin hy.2 ti⟩)
+    (fun _ hy => ⟨KeepsMain.settlePass hy.1, pass_fine hy.1 hLa hy.2⟩) x ⟨hK, hF⟩).2
 
 /-! ## The settle's last pass -/
 
@@ -548,7 +561,7 @@ theorem rejoinsUnread_inputDone {s : State} {t : Task} (h : rejoinsUnread s t = 
     inputDone t = false := by
   unfold rejoinsUnread at h
   simp only [Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_true, beq_iff_eq] at h
-  obtain ⟨⟨⟨⟨-, -⟩, hom⟩, hst⟩, -⟩ := h
+  obtain ⟨⟨⟨⟨⟨-, -⟩, hom⟩, hst⟩, -⟩, -⟩ := h
   rcases hst with hp | ⟨⟨hrun, -⟩, -⟩
   · simp only [inputDone, isDone, standsOnMain, hom, hp, Bool.and_false, Bool.or_false]
     decide
@@ -556,7 +569,7 @@ theorem rejoinsUnread_inputDone {s : State} {t : Task} (h : rejoinsUnread s t = 
 
 /-- While every task is finished, the settle's last pass returns and rejoins none. -/
 theorem returnLacking_allDone (st : Stepping) (hd : AllDone st.s.tasks) : returnLacking st = st := by
-  refine SettlePasses.returnLacking_none fun t ht => ?_
+  refine Workflow.returnLacking_none fun t ht => ?_
   have hr : t.state ≠ TaskRunning := inputDone_not_running (hd t ht)
   constructor
   · cases h : returnsLacking st.s t
@@ -769,7 +782,7 @@ theorem settleRound_fine (st : Stepping) (ti : Nat) (row : Row) (before : Round)
     exact noVer_getD ha0 i hv
   have hEv : ∀ {X : Stepping}, EvidenceOnly st X →
       X.s.tasks = st.s.tasks ∧ X.s.attests = st.s.attests := fun {X} h =>
-    ⟨congrArg State.tasks h.2, congrArg State.attests h.2⟩
+    ⟨by rw [h.2], by rw [h.2]⟩
   obtain ⟨jt, ja⟩ := hEv (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
   obtain ⟨at_, aa⟩ := hEv (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   unfold settleRound
@@ -828,11 +841,11 @@ theorem vreach_fine {s : State} {t : Core.Time} {r : Report} (hI : Inv s) (hM : 
     obtain ⟨hC, hA, hp0, hN, hl⟩ := hpre hp
     obtain ⟨m1, m2, m3, -⟩ := ProgressReport.moved_task hT hm.2.1 hp
     exact fine_of (moveOn_fine _ _ c n w hN m1 hA (Or.inl m2) m3 (lineShape_congr (hl m1) hLS) hp0)
-  | returnWork c reason n w hm hp =>
+  | @returnWork x c reason n w hm hp =>
     obtain ⟨hC, -, hp0, -, hl⟩ := hpre hp
     obtain ⟨m1, m2, m3, m4⟩ := ProgressReport.moved_task hT hm.2.1 hp
-    have hph : (stepAt (st.s.tasks.getD (Case.index s r) default)
-        (st.s.tasks.getD (Case.index s r) default).«at»).1.phase ≠ Merging := by
+    have hph : (stepAt (x.s.tasks.getD (Case.index s r) default)
+        (x.s.tasks.getD (Case.index s r) default).«at»).1.phase ≠ Merging := by
       rw [m4, Rows.stepAt_congr (hl m1)]
       exact hm.2.2.2
     refine Or.inl (returnWork_noVer _ _ _ c reason n w hC m1 m2 m3 hph ?_ ?_ ?_ hp0)
@@ -844,11 +857,11 @@ theorem vreach_fine {s : State} {t : Core.Time} {r : Report} (hI : Inv s) (hM : 
     · intro p
       rw [Rows.stepAt_congr (hl m1)]
       exact hLS.1 p
-  | settleRound row before at' c n w hm hp =>
+  | @settleRound x row before at' c n w hm hp =>
     obtain ⟨hC, hA, hp0, -, hl⟩ := hpre hp
     obtain ⟨m1, m2, m3, m4⟩ := ProgressReport.moved_task hT hm.2.1 hp
-    have hph : (stepAt (st.s.tasks.getD (Case.index s r) default)
-        (st.s.tasks.getD (Case.index s r) default).«at»).1.phase ≠ Merging := by
+    have hph : (stepAt (x.s.tasks.getD (Case.index s r) default)
+        (x.s.tasks.getD (Case.index s r) default).«at»).1.phase ≠ Merging := by
       rw [m4, Rows.stepAt_congr (hl m1)]
       exact hm.2.2.2
     exact settleRound_fine _ _ row before at' c n w hC m1 hA m2 m3 hph (by rw [hl m1]; exact hlast)
@@ -907,6 +920,38 @@ theorem report_fine (s : State) (t : Core.Time) (r : Report) (hI : Inv s) (hM : 
 
 /-! ## A pull request event -/
 
+/-- A write of the task at `ti` that keeps its state, over a stepping where no task verifies or every task is finished,
+and where no other task verifies: no task verifies after it, or every task is finished. -/
+theorem fine_put_state {M : Stepping} {ti : Nat} {X : Task} (hlM : ti < M.s.tasks.length)
+    (hXs : X.state = (M.s.tasks.getD ti default).state)
+    (hothers : ∀ j, j ≠ ti → (M.s.tasks.getD j default).state ≠ TaskVerifying)
+    (hM : NoVer M.s.tasks ∨ AllDone M.s.tasks) : Fine (putTask M.s.tasks ti X) := by
+  have hput : ∀ j, j ≠ ti → (putTask M.s.tasks ti X).getD j default = M.s.tasks.getD j default := fun j hj => by
+    unfold putTask
+    exact SettleFrame.getD_set_ne hj
+  have hself : (putTask M.s.tasks ti X).getD ti default = X := ProgressEntry.getD_putTask_self hlM _
+  have hlen : (putTask M.s.tasks ti X).length = M.s.tasks.length := by simp [putTask]
+  by_cases hd : isDone (M.s.tasks.getD ti default) = true
+  · rcases hM with hM0 | hMd
+    · exact Or.inl (noVer_put hM0 (by rw [hXs]; exact noVer_getD hM0 ti))
+    · refine fine_of (Or.inr fun u hu => ?_)
+      obtain ⟨j, hj, rfl⟩ := mem_getD' hu
+      by_cases hjt : j = ti
+      · subst hjt
+        rw [hself]
+        have hX : isDone X = true := by unfold isDone at hd ⊢; rw [hXs]; exact hd
+        simp [inputDone, hX]
+      · rw [hput j hjt]
+        exact hMd _ (getD_mem' (by rw [← hlen]; exact hj))
+  · refine Or.inl fun u hu hv => ?_
+    obtain ⟨j, -, rfl⟩ := mem_getD' hu
+    by_cases hjt : j = ti
+    · subst hjt
+      rw [hself, hXs] at hv
+      exact hd (by unfold isDone; rw [hv]; rfl)
+    · rw [hput j hjt] at hv
+      exact hothers j hjt hv
+
 /-- A move whose take of the merge leaves every task finished, then the record of the task's head on main: the head
 changes no state, and a task that verifies after the move is the moved task (`moveOn`'s frame writes no other task
 verifying), finished whatever its head. -/
@@ -920,55 +965,17 @@ theorem fine_applyOnMain (st : Stepping) (at' : Core.Time) (ti : Nat) (c : Hando
   have hfr := (SettleFrame.moveOn_frame { st with s.movedAt := at' } ti c n w hti hN).1
   generalize moveOn { st with s.movedAt := at' } ti c n w = M at hM hfr ⊢
   have hlM : ti < M.s.tasks.length := by rw [hfr.1.length]; exact hti
-  have hput : ∀ j, j ≠ ti → (putTask M.s.tasks ti { M.s.tasks.getD ti default with passedHead := head,
-      passedHeadOnMain := (M.s.tasks.getD ti default).passedHeadOnMain && head == (M.s.tasks.getD ti default).passedHead }).getD
-      j default = M.s.tasks.getD j default := fun j hj => by
-    unfold putTask
-    exact SettleFrame.getD_set_ne hj
-  have hself : (putTask M.s.tasks ti { M.s.tasks.getD ti default with passedHead := head,
-      passedHeadOnMain := (M.s.tasks.getD ti default).passedHeadOnMain && head == (M.s.tasks.getD ti default).passedHead }).getD
-      ti default = { M.s.tasks.getD ti default with passedHead := head,
-      passedHeadOnMain := (M.s.tasks.getD ti default).passedHeadOnMain && head == (M.s.tasks.getD ti default).passedHead } :=
-    ProgressEntry.getD_putTask_self hlM _
-  have hlen : (putTask M.s.tasks ti { M.s.tasks.getD ti default with passedHead := head,
-      passedHeadOnMain := (M.s.tasks.getD ti default).passedHeadOnMain && head == (M.s.tasks.getD ti default).passedHead }).length =
-      M.s.tasks.length := by simp [putTask]
   have hothers : ∀ j, j ≠ ti → (M.s.tasks.getD j default).state ≠ TaskVerifying := by
     intro j hj hv
     rcases hfr.2 j hj with h | ⟨-, h⟩
     · rw [h] at hv
       exact noVer_getD h0 j hv
     · rw [h] at hv
-      exact absurd hv (by decide)
-  by_cases hd : isDone (M.s.tasks.getD ti default) = true
-  · rcases hM with hM0 | hMd
-    · exact Or.inl (noVer_put hM0 (noVer_getD hM0 ti))
-    · refine fine_of (Or.inr fun u hu => ?_)
-      obtain ⟨j, hj, rfl⟩ := mem_getD' hu
-      by_cases hjt : j = ti
-      · subst hjt
-        rw [hself]
-        unfold inputDone
-        simp only [isDone] at hd ⊢
-        rw [hd]
-        rfl
-      · rw [hput j hjt]
-        exact hMd _ (getD_mem' (by rw [← hlen]; exact hj))
-  · refine Or.inl fun u hu hv => ?_
-    obtain ⟨j, -, rfl⟩ := mem_getD' hu
-    by_cases hjt : j = ti
-    · subst hjt
-      rw [hself] at hv
-      apply hd
-      unfold isDone
-      dsimp only at hv
-      rw [hv]
-      rfl
-    · rw [hput j hjt] at hv
-      exact hothers j hjt hv
+      exact absurd hv (by show TaskDone ≠ TaskVerifying; decide)
+  exact fine_put_state hlM rfl hothers hM
 
 /-- **A pull request event from a state where no task verifies leaves no task verifying, or every task finished.** -/
-theorem pullRequest_fine (s : State) (at_ : Core.Time) (p : PullRequestEvent) (hI : Inv s) (hM : MergeContract s)
+theorem pullRequest_fine (s : State) (at_ : Core.Time) (p : PullRequestEvent) (hI : Inv s)
     (ha : s.attests = true) (hL : AttestingLinesNoRetro s) (h0 : NoVer s.tasks) :
     Fine (pullRequestEvent s at_ p).1.tasks := by
   have hN : (s.tasks.map (·.id)).Nodup := hI.1.1.1
@@ -989,7 +996,7 @@ theorem pullRequest_fine (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h
     MergedNeverBack.stepAt_ok_of_standing himp (by decide) (by decide) (by decide) (by decide) (by decide)
   have hph : (stepAt (s.tasks.getD (taskIndex s.tasks p.task).1 default)
       (s.tasks.getD (taskIndex s.tasks p.task).1 default).«at»).1.phase = Implementing :=
-    phase_of_standing himp (by unfold StepPhaseOf; decide)
+    DoneKept.phase_of_standing himp (by unfold MergedNeverBack.StepPhaseOf; decide)
   have hpm : (stepAt (s.tasks.getD (taskIndex s.tasks p.task).1 default)
       (s.tasks.getD (taskIndex s.tasks p.task).1 default).«at»).1.phase ≠ Merging := by rw [hph]; decide
   have hpr : (stepAt (s.tasks.getD (taskIndex s.tasks p.task).1 default)
@@ -1003,10 +1010,7 @@ theorem pullRequest_fine (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h
     have hNs : (st.s.tasks.map (·.id)).Nodup := by rw [hst]; exact hN
     have hlts : (taskIndex s.tasks p.task).1 < st.s.tasks.length := by rw [hst]; exact hlt
     rcases standing_implementing himp with hr | hp
-    · revert hNs hlts
-      rw [hst] at *
-      intro hNs hlts
-      have h := moveOn_fine st (taskIndex s.tasks p.task).1 c n w hNs hlts hsa (Or.inl (by rw [hst]; exact hr))
+    · have h := moveOn_fine st (taskIndex s.tasks p.task).1 c n w hNs hlts hsa (Or.inl (by rw [hst]; exact hr))
         (by rw [hst]; exact hok) (by rw [hst]; exact hLS) (by rw [hst]; exact h0)
       exact h
     · obtain ⟨hend, hpos⟩ := (hI.2.2.1 _ hTm).1 hp
@@ -1020,7 +1024,10 @@ theorem pullRequest_fine (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h
   · split
     · split
       · exact fine_applyOnMain _ _ _ _ _ _ _ hN hlt h0 (hmove _ _ _ _ rfl ha)
-      · exact Or.inl (noVer_endHold _ _ _ _ hN hlt hpr hpm h0)
+      · unfold Fine
+        left
+        dsimp only
+        exact noVer_endHold _ _ _ _ hN hlt hpr hpm h0
     · exact Or.inl h0
   · split
     · split
@@ -1125,11 +1132,11 @@ theorem verifyingStill_step (s : State) (e : Event) (hI : Inv s) (hE : EventOK s
     VerifyingStill (step s e).1 := by
   rcases noVer_or s with h0 | hv
   · by_cases hr : e.kind = EventReport
-    · rw [C5.step_report_eq hr]
+    · rw [Workflow.step_report_eq hr]
       exact still_of_fine (report_fine s _ _ hI hM ha hL h0)
     by_cases hp : e.kind = EventPullRequest
     · rw [ProgressEvents.step_pullRequest hp]
-      exact still_of_fine (pullRequest_fine s _ _ hI hM ha hL h0)
+      exact still_of_fine (pullRequest_fine s _ _ hI ha hL h0)
     by_cases hs : e.kind = EventSettle
     · rw [ProgressSettle.step_settle hs] at hP ⊢
       exact still_of_fine (settle_event_fine s _ hI hM ha hL hP h0)
