@@ -23,7 +23,7 @@ The project uses `config.Project{}`, with no experiment override.
   Unset, the driver logs that it did not run that read.
 
 - `LEGION_E2E_NATS_BIN`: an optional native nats-server executable.
-  The shared wrapper otherwise installs its pinned nats-server into its own scratch directory.
+  The shared wrapper otherwise builds its pinned nats-server into its own scratch directory.
 
 - `LEGION_E2E_SIZE_DRIVER`: an optional absolute path of a prebuilt daemon test binary, built with `-tags e2e`.
   Without it, the shared wrapper builds that driver.

@@ -20,6 +20,9 @@
     "phase": {
       "type": "string"
     },
+    "step_session": {
+      "type": "string"
+    },
     "version": {
       "type": "integer"
     },

@@ -408,3 +408,93 @@ for (const row of [
     expect(await client.end()).toBe(0);
   });
 }
+
+const subscribe = {
+  method: "tools/call",
+  name: "envoy_subscribe",
+  result: { content: [{ type: "text", text: '{"topics":["fixture"]}' }] },
+};
+
+test("repeat calls a tool one call after another until the stop, and the wait ends after the call in flight", async () => {
+  const client = start([initialize, whoami, subscribe, subscribe, { ...subscribe, gate: "third" }]);
+  expect(await client.next()).toMatchObject({ ready: true });
+  await client.send({
+    id: "renew",
+    op: "repeat",
+    name: "envoy_subscribe",
+    args: { topics: ["fixture"] },
+    everyMs: 0,
+  });
+  expect(await client.next()).toEqual({ id: "renew", ok: true });
+  await until("the third repeated call to reach its response barrier", () => {
+    if (client.requests().length > 5) throw new Error("the repeat sent a call past its third");
+    return client.requests().length === 5;
+  });
+  // The stop's answer says the driver has taken it while the third call is still held, so no
+  // call may follow that one: the peer holds no reply for a fourth.
+  await client.send({ id: "stop", op: "repeat-stop" });
+  expect(await client.next()).toEqual({ id: "stop", ok: true });
+  await client.send({ id: "wait", op: "repeat-wait" });
+  await client.send({ id: "barrier", op: "deliveries" });
+  writeFileSync(join(client.state, "third"), "go\n");
+  expect(await client.next()).toEqual({ id: "wait", ok: true, calls: 3 });
+  expect(await client.next()).toEqual({ id: "barrier", ok: true, deliveries: [] });
+  const calls = client.requests().slice(2);
+  expect(calls.map((request) => request.params)).toEqual(
+    Array.from({ length: 3 }, () => ({
+      name: "envoy_subscribe",
+      arguments: { topics: ["fixture"] },
+    }))
+  );
+  expect(await client.end()).toBe(0);
+});
+
+test("a repeated call that fails ends the repeat, and the wait answers the failure", async () => {
+  const refused = {
+    ...subscribe,
+    result: { isError: true, content: [{ type: "text", text: "registration refused" }] },
+  };
+  const client = start([initialize, whoami, subscribe, refused]);
+  expect(await client.next()).toMatchObject({ ready: true });
+  await client.send({ id: "renew", op: "repeat", name: "envoy_subscribe", args: {}, everyMs: 0 });
+  expect(await client.next()).toEqual({ id: "renew", ok: true });
+  await until("the refused call to be sent", () => client.requests().length === 4);
+  await client.send({ id: "stop", op: "repeat-stop" });
+  expect(await client.next()).toEqual({ id: "stop", ok: true });
+  await client.send({ id: "wait", op: "repeat-wait" });
+  expect(await client.next()).toMatchObject({
+    id: "wait",
+    ok: false,
+    calls: 1,
+    result: { jsonrpc: "2.0", id: 4, result: refused.result },
+  });
+  await client.send({ id: "barrier", op: "deliveries" });
+  expect(await client.next()).toEqual({ id: "barrier", ok: true, deliveries: [] });
+  expect(client.requests()).toHaveLength(4);
+  expect(await client.end()).toBe(0);
+});
+
+test("a repeat-stop with no repeat running and a repeat-wait before the stop are refused", async () => {
+  const client = start([initialize, whoami, { ...subscribe, gate: "held" }]);
+  expect(await client.next()).toMatchObject({ ready: true });
+  await client.send({ id: "stop", op: "repeat-stop" });
+  expect(await client.next()).toMatchObject({
+    id: "stop",
+    ok: false,
+    error: "no repeat is running",
+  });
+  await client.send({ id: "renew", op: "repeat", name: "envoy_subscribe", args: {}, everyMs: 0 });
+  expect(await client.next()).toEqual({ id: "renew", ok: true });
+  await client.send({ id: "early", op: "repeat-wait" });
+  expect(await client.next()).toMatchObject({
+    id: "early",
+    ok: false,
+    error: "the repeat has not been stopped",
+  });
+  await client.send({ id: "stop", op: "repeat-stop" });
+  expect(await client.next()).toEqual({ id: "stop", ok: true });
+  writeFileSync(join(client.state, "held"), "go\n");
+  await client.send({ id: "wait", op: "repeat-wait" });
+  expect(await client.next()).toEqual({ id: "wait", ok: true, calls: 1 });
+  expect(await client.end()).toBe(0);
+});

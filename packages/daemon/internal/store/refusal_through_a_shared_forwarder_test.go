@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // beginThrough is a forwarder the compiler keeps as one function, as it keeps intake.ApplyFact
@@ -36,7 +37,7 @@ func TestRefusalsThroughAForwarderTheCompilerKeepsWholeLogOneLineEach(t *testing
 	pool := store.Pool()
 	logged := captureLog(t, pool)
 
-	ctx := WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	if err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "select 1"); err != nil {
 			return err
@@ -44,13 +45,13 @@ func TestRefusalsThroughAForwarderTheCompilerKeepsWholeLogOneLineEach(t *testing
 		asking, cancel := context.WithTimeout(ctx, refusalBound)
 		defer cancel()
 		for range 2 {
-			if err := askThroughFromA(asking, pool); !errors.Is(err, ErrNestedAcquire) {
-				t.Fatalf("caller A's transaction through the forwarder = %v, want %v", err, ErrNestedAcquire)
+			if err := askThroughFromA(asking, pool); !errors.Is(err, poolguard.ErrNestedAcquire) {
+				t.Fatalf("caller A's transaction through the forwarder = %v, want %v", err, poolguard.ErrNestedAcquire)
 			}
 			refusalsLogged(t, logged, 1)
 		}
-		if err := askThroughFromB(asking, pool); !errors.Is(err, ErrNestedAcquire) {
-			t.Fatalf("caller B's transaction through the forwarder = %v, want %v", err, ErrNestedAcquire)
+		if err := askThroughFromB(asking, pool); !errors.Is(err, poolguard.ErrNestedAcquire) {
+			t.Fatalf("caller B's transaction through the forwarder = %v, want %v", err, poolguard.ErrNestedAcquire)
 		}
 		refusalsLogged(t, logged, 2)
 		return nil

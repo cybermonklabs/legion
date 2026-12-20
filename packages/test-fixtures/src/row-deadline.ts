@@ -4,10 +4,10 @@ import { markRow } from "./deadline";
 // The row-deadline preload. A `bun test` command whose rows wait through
 // `@legion/test-fixtures/wait` loads it (docs/testing.md, "A Bun test waits for its fact, and its
 // command sets its one guard"), through a package's `bunfig.toml` `[test] preload`
-// (packages/pi-legion, beside a preload that declares its guard) or a
-// `--preload @legion/test-fixtures/row-deadline` flag, as the `test` scripts of the packages whose
-// tests wait through it do. A command whose rows wait through nothing of it loads none, as most
-// of the session-stall suites do; a wait of it under no mark counts from its own start, and
+// (packages/pi-legion, beside a preload that declares its guard, and packages/envoy-client) or a
+// `--preload @legion/test-fixtures/row-deadline` flag, as the `test` scripts of the other packages
+// whose tests wait through it do. A command whose rows wait through nothing of it needs none; a
+// wait of it under no mark counts from its own start, and
 // its failure says so. Each wait of `@legion/test-fixtures/wait` ends at the newest mark it took
 // plus the command's guard, less a margin.
 //

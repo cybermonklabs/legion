@@ -2,6 +2,7 @@ package record
 
 import (
 	"cmp"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -112,8 +113,9 @@ type SuperviseRequest struct {
 	// Entry is the phase entry this start's task is of, as the transition raised it on the role's
 	// phases row in its own transaction (record.PhaseRow.Entry). It travels to the claim's
 	// delivery and, once a confirmed delivery is retired, onto the claim, so a completion can be
-	// held to the entry the turn reporting it was given (intake.EntryFence) rather than to the run
-	// alone, whose value every phase entry of one run shares. Three starts raise the entry they
+	// held to the entry the turn reporting it was given (rule 8 of the workflow core's report)
+	// rather than to the run alone, whose value every phase entry of one run shares. Three starts
+	// raise the entry they
 	// carry: a transition's start of the phase the issue has moved into, the promotion's start of
 	// a mid-phase worker a re-admitted tree brings back (workflow's start and
 	// StartPromotedWorker), and a root architect's start that hands it work it was not on —
@@ -129,6 +131,19 @@ type SuperviseRequest struct {
 	// architect start, a production check look, a pod wake, a cancelled idle release's resume,
 	// and a start queued only for design news.
 	Entry int64 `json:"entry,omitempty"`
+	// OwedEffect is the id of the workflow core's owe_task effect whose task this start delivers
+	// (internal/corerun/workflowcore): the daemon applies that task's delivery to the core under its
+	// id once the outbox hands the task to its claim, and the core closes the task's wait. 0 for a
+	// start the core owes no task of. A release before this field refuses a row that carries it
+	// (DisallowUnknownFields), so the way back of store migration 20261217084903_core_runner takes
+	// the key off every supervise row.
+	OwedEffect int64 `json:"owedEffect,omitempty"`
+	// Obligation is the exact open episode carried by this owed start. A legacy start has none;
+	// it must not be reconstructed from the claim's later task or phase.
+	Obligation *ObligationRef `json:"obligation,omitempty"`
+	// ObligationGeneration is the original issue generation recorded when this episode opened.
+	// It is not the claim's launch fence, which can refer to a different generation.
+	ObligationGeneration uint64 `json:"obligationGeneration,omitempty"`
 	// News marks a start queued for news of the approved design alone: the reconcile of a tree's
 	// news (the daemon's design_changes executor) queues it as a row of its own (Store.Enqueue),
 	// never through workflow.StartOrOwe, which would take the issue's owed phase start out in its
@@ -371,6 +386,21 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
+	// ExitWake marks the start of a wake of a tree root's architect that its own exit suspended
+	// (workflow's listenerWakeExited, the one writer that sets it). Its task says that the
+	// architect's own exit stopped its session and that this wake starts it again (workflow.WakeTask,
+	// StoppedByExit), so the start executor finishes it without acting once the claim is no longer
+	// suspended by its exit: another start or the daemon's exitWake resumed it, or another holder
+	// took it over, and those words would then be false. It is a start of the architect with a wake
+	// kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a
+	// retro's finding (RetroWake) nor a first message's start (FirstMessage), and the validation
+	// refuses any other row that carries it. The
+	// field is decoded strictly, as every field is (DecodeOutboxPayload), so a daemon of an earlier
+	// release refuses a row this one wrote and retries it on its backoff until this release runs
+	// again; a rollback deletes such rows first
+	// (docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped.md,
+	// store's exit_wake_way_back.sql). Every other request carries none.
+	ExitWake bool `json:"exitWake,omitempty"`
 	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
 	// sign-off of the issue's head (workflow's followsSignOff), and the launch a pause owed that
 	// start's claim when it stopped it with the mark standing (workflow.PauseWakeRow): the same
@@ -383,6 +413,49 @@ type SuperviseRequest struct {
 	// carries it (DisallowUnknownFields), so the way back of store migration
 	// 20261206053940_sign_off_wake takes it off every supervise row.
 	AfterSignOff bool `json:"afterSignOff,omitempty"`
+	// FirstMessage marks the taskless start the workflow queues for a role of a live task of the
+	// issue that has no claim, on a wake the listener raised once it stored a message for that role
+	// (workflow's firstMessageWake): the start that brings the role up so that its first message,
+	// kept by Envoy, is the first thing it reads. The outbox checks the task's role again before it
+	// runs the row, and holds the row until that message starts a turn of the claim, or until the
+	// message's keep has ended and no turn can start from it (internal/daemon's
+	// firstMessageKeepBound); every start of that claim and generation that carries a phase or a task
+	// waits behind it (store's outboxInOrder). The validation refuses it on every row but a start of
+	// a role message's wake that names its detail and carries no phase, no task, no entry, and is
+	// neither news, nor held for a slot, nor a fresh session, nor a retro's wake, nor the merger's
+	// start after a sign-off (firstMessageStart). A release before this key refuses a row that
+	// carries it (DisallowUnknownFields), so a rollback takes the key off every queued supervise row
+	// of the project first, with store's first_message_way_back.sql
+	// (docs/rollbacks/sections/rolling-back-the-release-that-starts-a-role-on-its-first-message.md).
+	FirstMessage bool `json:"firstMessage,omitempty"`
+}
+
+// validateObligation refuses an obligation on anything but a start, an incomplete one, one whose
+// original generation is missing or out of range or whose episode is not the owed effect, and an
+// original generation without its obligation.
+func (r SuperviseRequest) validateObligation() error {
+	if r.Obligation == nil {
+		if r.ObligationGeneration != 0 {
+			return fmt.Errorf("an obligation generation requires its original obligation")
+		}
+		return nil
+	}
+	if err := r.Obligation.validate(); err != nil {
+		return err
+	}
+	if r.Op != "start" || r.ObligationGeneration == 0 || r.ObligationGeneration > maxInt64 || r.OwedEffect != r.Obligation.Episode {
+		return fmt.Errorf("a start's obligation requires its original generation and matching owed effect")
+	}
+	return nil
+}
+
+// firstMessageStart is whether value has the shape that may carry FirstMessage: a start of a role
+// message's wake that names its detail, with no phase, no task and no entry, for neither news nor a
+// slot nor a fresh session nor a retro's wake nor the merger's start after a sign-off.
+func firstMessageStart(value SuperviseRequest) bool {
+	return value.Op == "start" && value.WakeKind == pods.WakeRoleMessage && value.WakeDetail != "" &&
+		value.Phase == "" && value.Task == "" && value.Entry == 0 && !value.News && !value.NeedsSlot &&
+		!value.FreshSession && !value.RetroWake && !value.AfterSignOff
 }
 
 // signOffStart is whether value has a shape that may carry AfterSignOff: the merger's start in

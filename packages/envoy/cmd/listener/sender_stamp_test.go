@@ -346,7 +346,7 @@ type stampRig struct {
 // role claim view, which refuses until it is complete.
 func openStampRig(t *testing.T, client *bus.Client, options ...store.OpenOption) stampRig {
 	t.Helper()
-	registry, sessions := openRouteTestRegistries(t, client, append([]store.OpenOption{store.WithReplicas(1)}, options...)...)
+	registry, sessions := openRouteTestRegistries(t, client, append([]store.OpenOption{store.WithReplicas(1)}, options...))
 	interests, err := client.JS().KeyValue(bus.InterestBucket)
 	if err != nil {
 		t.Fatalf("open the interest bucket: %v", err)

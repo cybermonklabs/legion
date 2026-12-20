@@ -99,6 +99,8 @@ type roomLoad struct {
 	// (takeState, takeLoadedState) and decodes it itself (bootstrapLoadedState) rather than ygo:
 	// nil once taken, and for a load that read an empty history.
 	state []byte
+	// guarded is restored only in OnRoomReady, after persistence and relay observers exist.
+	guarded []byte
 	// appended are the versions took recorded before the instance existed, folded into its cursor
 	// when it does (start). instance is that instance, which took advances directly from then on.
 	appended []int64
@@ -125,15 +127,17 @@ func (s *Service) beginRoomLoad(room string) *roomLoad {
 	return load
 }
 
-// read records what the load's read of the store saw: the head, the version the room it loads
-// holds every update through, the state through that head, which the room's load applies next
-// (takeState), and rendered, what a document socket's admission read and rendered of that state,
+// read records what the load's read of the store saw, loaded: its version, the head the room it
+// loads holds every update through; its update, the state through that head, which the room's load
+// applies next (takeState); and its guarded bytes, which the room restores once it is ready
+// (takeGuarded). rendered is what a document socket's admission read and rendered of that state,
 // when the load took that socket's preload, zero when the load read the store itself (takeLoaded).
-func (load *roomLoad) read(head persistence.Version, state []byte, rendered admissionRendering) {
+func (load *roomLoad) read(loaded guardedLoadResult, rendered admissionRendering) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	load.head = int64(head)
-	load.state, load.size, load.rendered = state, len(state), rendered
+	load.head = int64(loaded.Version)
+	load.state, load.size, load.rendered = loaded.Update, len(loaded.Update), rendered
+	load.guarded = loaded.guarded
 }
 
 // takeState hands over the state the load read, once, so the record holds no copy of it for as
@@ -144,6 +148,14 @@ func (load *roomLoad) takeState() []byte {
 	state := load.state
 	load.state = nil
 	return state
+}
+
+func (load *roomLoad) takeGuarded() []byte {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	guarded := load.guarded
+	load.guarded = nil
+	return guarded
 }
 
 // takeLoaded is the size of the history the load read, and what a socket's admission read and
@@ -303,10 +315,11 @@ type roomCursor struct {
 	// head again. closeTaken is set once an append stored that way has asked for the instance's
 	// close (takeReplaced), so later ones do not ask again.
 	replaced, closeTaken bool
-	// refusalDropped is set once the instance's persistence has dropped an update of it that the
-	// append gate refused, for the document's delete or its closed issue (appendRoomTx,
-	// dropRefused). The instance holds that update and the store never will, and every later
-	// update of the instance can build on it, so from then on nothing of the instance is stored:
+	// refusalDropped is set once the instance holds an update the store never will: the append
+	// gate refused it, for the document's delete or its closed issue, and the instance's
+	// persistence dropped it (appendRoomTx, dropRefused), or ygo logged it unobserved, and the
+	// room's drain fails the room over it (classifyDrained, dropRefused). Every later update of
+	// the instance can build on that update, so from then on nothing of the instance is stored:
 	// the gate refuses every run of it (gateAppend, errRoomDroppedRefusal), whichever path stores
 	// the run - its persistence's batch, the bytes it parks, a writer's flush, the update a
 	// write derives, a repair - since each reaches the gate with this cursor. A read of it that
@@ -315,27 +328,33 @@ type roomCursor struct {
 	// (readFork, captureLiveTextAndAuthors, settlement.roomRefusedUpdate). The call whose append
 	// set it starts the instance's close once it returns, not before (refuseDeletedDocumentAppend,
 	// refuseClosedIssueAppend), and so does the writer that set it for an instance it found
-	// outlived a delete (dropOutlivedInstance); a room that loads after it is a new instance, read
-	// from the store. It sits on the cursor, which is the instance's, because every path that
-	// stores the instance's updates carries the cursor, where some carry nothing else of it (a
-	// flush, a parked append).
+	// outlived a delete (dropOutlivedInstance); the drain that set it for an unobserved commit
+	// fails the room at once, and the failure's eviction closes it (failRoom). A room that loads
+	// after it is a new instance, read from the store. It sits on the cursor, which is the
+	// instance's, because every path that stores the instance's updates carries the cursor, where
+	// some carry nothing else of it (a flush, a parked append).
 	//
-	// It is set where the update is dropped, not where it is refused, and that is what keeps the
-	// rule to updates that build on the dropped one. The closed issue's other refusals drop nothing
-	// of the room's tree: a settlement's own flush that the gate refused rolls back and leaves the
-	// update queued, and a commit's parked bytes are in no tree (storeParked). After either the
-	// room's persistence still stores what the room took inside the close margin, as the close's
-	// own flush does (issueCloseStarted, which they take, says only that the close has started).
+	// For a refusal it is set where the update is dropped, not where it is refused, and that is
+	// what keeps the rule to updates that build on the dropped one. The closed issue's other
+	// refusals drop nothing of the room's tree: a settlement's own flush that the gate refused
+	// rolls back and leaves the update queued, and a commit's parked bytes are in no tree
+	// (storeParked). After either the room's persistence still stores what the room took inside
+	// the close margin, as the close's own flush does (issueCloseStarted, which they take, says
+	// only that the close has started).
 	// The append that drops the update sets it, under the document's advisory lock and before it
 	// gives that lock back (appendRoomTx), and the update leaves the room's queue only when that
 	// append's call returns (finishUpdateClass). A writer that reads the queue holds the same lock,
 	// so it reads either before the append's gate has refused the update, which its own append's
 	// gate then judges, or after the mark: it never finds the refused update still queued with no
 	// mark, which its own append's gate - lifted by the restore or the reopen it may be part of -
-	// would no longer refuse. For the document's delete the gate refuses a stale instance by its
-	// count whatever this mark says (deletes), so a writer that finds an instance that outlived the
-	// delete sets the mark itself where it chooses what to render from (dropOutlivedInstance), and
-	// the choosers and the settlement's reads then treat it as one that dropped an update.
+	// would no longer refuse. The drain sets it for an unobserved commit under the room's deliver
+	// and without that lock (classifyDrained): that commit is never queued, and the drain marks
+	// the instance before it queues any later class of it, so no writer finds a later class of
+	// the instance without the mark. For the document's delete the gate refuses a stale instance
+	// by its count whatever this mark says (deletes), so a writer that finds an instance that
+	// outlived the delete sets the mark itself where it chooses what to render from
+	// (dropOutlivedInstance), and the choosers and the settlement's reads then treat it as one
+	// that dropped an update.
 	refusalDropped atomic.Bool
 	// deletes is the count of the document's deletes (artifact_deletions.delete_count) as of the read the
 	// instance's room load made of a live document (readLiveDeletes), set once when the instance
@@ -357,19 +376,22 @@ func (cursor *roomCursor) outlivedDelete(deletes int64) bool {
 	return cursor != nil && cursor.deletes < deletes
 }
 
-// dropRefused records that the instance's persistence is dropping an update of it the append
-// gate refused (refusalDropped). A nil cursor, an update no class was recorded for, records
-// nothing: nothing says which instance took it. The room's append calls it holding the
-// document's lock (appendRoomTx).
+// dropRefused records that the instance holds an update the store never will (refusalDropped):
+// its persistence is dropping an update of it the append gate refused, or its drain met a commit
+// ygo logged unobserved. A nil cursor, an update no class was recorded for, records nothing:
+// nothing says which instance took it. The room's append calls it holding the document's lock
+// (appendRoomTx). The room's drain calls it under the room's deliver, without that lock, before
+// it queues any later class of the instance (classifyDrained): the unobserved commit is never
+// queued, so no writer finds a later class of the instance without the mark.
 func (cursor *roomCursor) dropRefused() {
 	if cursor != nil {
 		cursor.refusalDropped.Store(true)
 	}
 }
 
-// droppedRefusal reports whether the instance has dropped an update the append gate refused
-// (refusalDropped), false for a nil cursor. The gate reads it for every run it judges
-// (gateAppend).
+// droppedRefusal reports whether the instance holds an update the store never will
+// (refusalDropped): one the append gate refused, or one ygo logged unobserved. False for a nil
+// cursor. The gate reads it for every run it judges (gateAppend).
 func (cursor *roomCursor) droppedRefusal() bool {
 	return cursor != nil && cursor.refusalDropped.Load()
 }

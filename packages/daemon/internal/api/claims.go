@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -168,7 +169,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 // (RouteDecisions) for as long as it runs.
 func (s *server) registration(ctx context.Context, w http.ResponseWriter, r *http.Request, decided func(), m *supervise.Machine,
 	ev supervise.RequestRegister) (ended bool, err error) {
-	answered, written, done := m.HandleAnswering(store.ForConcurrentWorker(ctx), ev)
+	answered, written, done := m.HandleAnswering(pg.Worker(ctx, pg.ClassAPI), ev)
 	var answer error
 	select {
 	case err := <-done:

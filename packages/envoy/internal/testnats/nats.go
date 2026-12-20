@@ -40,6 +40,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -59,27 +60,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Image is one of the NATS server images Envoy's test containers run, beside HubImage,
-// VMHubImage and LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1
-// (.github/ci-images.yaml), the release the VM hub runs. CI's test-arm64 and test-x86_64 jobs read
-// this declaration and pull the image before each leg's bazel test (.github/workflows/ci.yaml,
-// "Pull the test container images"), so no test reaches the registry mid-run; keep it a
-// single-line string constant.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a"
+// Image is one of the NATS server images Envoy's test containers run, beside HubImage and
+// LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.4 (.github/ci-images.yaml),
+// the scratch image of the release this module links and the clustered hub runs. CI's test-arm64
+// and test-x86_64 jobs read this declaration and pull the image before each leg's bazel test
+// (.github/workflows/ci.yaml, "Pull the test container images"), so no test reaches the registry
+// mid-run; keep it a single-line string constant.
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
 
 // HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
-// copy of nats:2.15.3-alpine (.github/ci-images.yaml). CI's test-arm64 and test-x86_64 jobs read
+// copy of nats:2.15.4-alpine (.github/ci-images.yaml). CI's test-arm64 and test-x86_64 jobs read
 // this declaration and pull the image before each leg's bazel test; keep it a single-line string
 // constant.
-const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
-
-// VMHubImage is the NATS server image the VM hub runs: ghcr.io/cybermonklabs/legion/ci, the copy of
-// nats:2.15.1-alpine (.github/ci-images.yaml). That server answers a JetStream reply aimed at
-// $JS.API., which nats-server 2.15.3 refuses, so the natsgrant rows that pin those reaches run on
-// it as well as on HubImage; it and those rows' 2.15.1 half go when the VM hub is removed. CI's
-// test-arm64 job reads this declaration and pulls the image before each leg's bazel test; keep it
-// a single-line string constant.
-const VMHubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
+const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
 
 // LegacyImage is the copy of nats:2.10 (.github/ci-images.yaml), whose server, v2.10.29, Envoy
 // refuses to run its session consumers on (natsversion.Refusal), and the one server older than the
@@ -92,11 +85,11 @@ const VMHubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fec
 const LegacyImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
 
 // Images are the two NATS server images the real-server tests run Envoy on, Image and HubImage,
-// each with the short name its subtest takes: nats:2.15.1 and the clustered hub's
-// nats:2.15.3-alpine, two official variants that take their configuration by different default
-// commands and paths. No nats:2.10 is among them: Envoy requires a server whose scan of a
-// consumer's stored messages reads every filter (natsversion), which nats:2.10 is not.
-var Images = []struct{ Name, Ref string }{{"2.15.1", Image}, {"hub", HubImage}}
+// each with the short name its subtest takes: the scratch nats:2.15.4 and the clustered hub's
+// nats:2.15.4-alpine, two official variants of one release that take their configuration by
+// different default commands and paths. No nats:2.10 is among them: Envoy requires a server whose
+// scan of a consumer's stored messages reads every filter (natsversion), which nats:2.10 is not.
+var Images = []struct{ Name, Ref string }{{"scratch", Image}, {"hub", HubImage}}
 
 var (
 	mainRuns      bool
@@ -278,12 +271,8 @@ func (s *accountServer) url(t testing.TB) string {
 		t.Fatalf("add the NATS account of user %s: %v", user, err)
 	}
 	uri := fmt.Sprintf("nats://%s:%s@%s", user, user, s.host)
-	// Wait for the account to answer a JetStream API request. On a server's first hand-out that
-	// also closes a race in nats-server: the first request through any service export of the system
-	// account makes that account's reply prefix and subscribes to it only after it has handed the
-	// prefix out (newServiceReply, server/accounts.go:2504-2522 in v2.15.1), so the answer to a
-	// request another connection sent in between would be dropped. No test has the server's URL
-	// until this answer has come back through that subscription.
+	// Wait for the account to answer a JetStream API request, so no test has the account's URL
+	// before the account serves JetStream.
 	Connect(t, uri).Close()
 	name := t.Name()
 	s.holders[name] = uri
@@ -910,13 +899,13 @@ func startAuthenticated(t testing.TB, config string, serverArgs []string, authen
 
 // startIn is startAuthenticated with the server's directory made in parent, or, when parent is "",
 // under TEST_TMPDIR when that is set and in the default directory for temporary files otherwise.
-// StartOnMemoryFilesystem passes its validated memory filesystem as parent. The optional settings
-// select the listener host, short first PING and announced version (KeepMonitorHost,
-// KeepShortFirstPing, Announcing); omitting them keeps start's defaults.
+// StartOnMemoryFilesystem and StartClusterOnMemoryFilesystem pass their validated memory filesystem
+// as parent. The optional settings select the listener host, short first PING and announced
+// version (KeepMonitorHost, KeepShortFirstPing, Announcing); omitting them keeps start's defaults.
 // It is the one place a server of this package is made: every helper here is a call on it,
-// through start or startAuthenticated but for StartOnMemoryFilesystem, StartConfig and
-// StartAnnouncing. It writes the server's timing lines (writeTiming) once its first launch has
-// returned.
+// through start or startAuthenticated but for StartOnMemoryFilesystem, a cluster's members
+// (startCluster), StartConfig and StartAnnouncing. It writes the server's timing lines
+// (writeTiming) once its first launch has returned.
 func startIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
 	t.Helper()
 	var settings startSettings
@@ -989,9 +978,12 @@ const unbounded = time.Duration(math.MaxInt64)
 // than these waits.
 const startMargin = 30 * time.Second
 
-// testDeadline is when a wait of t on a server's own fact gives up: startMargin before t's
-// deadline, or halfway to it, as startMargin says, and never when t names no deadline (bounded
-// false), so the wait lasts as long as the binary does. It reads the wall clock.
+// testDeadline is the end of a wait of t on a server's own fact: startMargin before t's deadline,
+// or halfway to it when less than twice startMargin is left (as startMargin says), or the deadline
+// itself once it has already passed, never after it, so a stall before the wait begins cannot push
+// the end a failure names past the deadline (the wait gives up at once either way), and none when
+// t names no deadline (bounded false), so the wait lasts as long as the binary does. It reads the
+// wall clock.
 // Each such wait ends on its fact: a server accepting connections (awaitReady), a cluster's
 // JetStream ready (Cluster.AwaitReady), a bucket every member answers for (Cluster.AwaitBucket), a
 // seed the server admits (awaitSeed). A server can take longer than a fixed wait
@@ -1005,7 +997,10 @@ func testDeadline(t testing.TB) (deadline time.Time, bounded bool) {
 	if deadline, bounded = timed.Deadline(); !bounded {
 		return time.Time{}, false
 	}
-	return deadline.Add(-min(startMargin, time.Until(deadline)/2)), true
+	// remaining is clamped at zero: a deadline already passed puts the wait's end at the deadline
+	// itself, never after it.
+	remaining := max(time.Until(deadline), 0)
+	return deadline.Add(-min(startMargin, remaining/2)), true
 }
 
 // waitEnd is where a wait of a test on a server's own fact ends (testDeadline), read once, as the
@@ -1094,10 +1089,17 @@ func receive[T any](t testing.TB, end waitEnd, what string, ch <-chan T) T {
 	return zero
 }
 
+// selfRecorder is a testing.TB that records a Fatalf of its own instead of printing it
+// (fatalRecorder), so gaveUp need not copy the message to stderr: a control that fails such a
+// handle on each poll (TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline does, through
+// AwaitReady) would otherwise write one stderr line per poll.
+type selfRecorder interface{ recordsOwnFailure() }
+
 // gaveUp fails t for a wait whose end, b, has come: "testnats: <test>: gave up waiting for <what>
 // at <b>, short of the test binary's deadline (testDeadline)", with "; last read: <reading>" for a
 // wait that has a reading, as one line. It writes the text to stderr first, as the shared wait
-// writes its own, since go test's alarm panics without printing a running test's log.
+// writes its own, since go test's alarm panics without printing a running test's log, unless t
+// records its own failure (selfRecorder), which reads the message itself and needs no stderr copy.
 func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 	t.Helper()
 	text := fmt.Sprintf("testnats: %s: gave up waiting for %s at %s, short of the test binary's deadline (testDeadline)", t.Name(), what, b)
@@ -1105,7 +1107,9 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 		text += "; last read: " + reading
 	}
 	text = strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(text)
-	_, _ = os.Stderr.WriteString(text + "\n")
+	if _, ok := t.(selfRecorder); !ok {
+		_, _ = os.Stderr.WriteString(text + "\n")
+	}
 	t.Fatalf("%s", text)
 }
 
@@ -1113,11 +1117,10 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 // connections and has logged no fatal error (awaitReady), answering how long each part of the
 // launch took (startTimes), which startIn writes for the server's first launch. It runs again at
 // each Start, Restart and member restart, on the same log, so what an earlier run logged that a
-// launch reads, a fatal error among it, is forgotten first. Each launch primes the new server's
-// reply prefix (primeReplyPrefix) before any client can reach it. A launch that ends before the
-// server is set on s shuts that server down, however it ends: by its own t.Fatalf, or by
-// awaitReady's end, which fails t inside the wait (until). Otherwise the server would go on
-// running while start's cleanup removes its store.
+// launch reads, a fatal error among it, is forgotten first. A launch that ends before the server
+// is set on s shuts that server down, however it ends: by its own t.Fatalf, or by awaitReady's
+// end, which fails t inside the wait (until). Otherwise the server would go on running while
+// start's cleanup removes its store.
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
 	began := observeBegin()
@@ -1166,11 +1169,6 @@ func (s *Server) launch(t testing.TB) startTimes {
 		timing.made, timing.ran = starting.Sub(began), time.Since(starting)
 		timing.jetStream, timing.jetStreamLogged = s.log.jetStreamSpan()
 		timing.withJetStream = opts.JetStream
-	}
-	// The relay still refuses every connection, so no client's first request can race the prime
-	// (primeReplyPrefix). It runs after outliveResponseTimers: its request arms an export's timer.
-	if err := primeReplyPrefix(srv, opts, boundOf(t)); err != nil {
-		t.Fatalf("prime the NATS server's reply prefix before any client reaches it: %v", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1307,14 +1305,23 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 	// answers or its authorization timeout passes (nats-server v2.15.1 server/auth_callout.go:457-464),
 	// and it starts that client's first PING timer before it asks (client.go:2352-2353): two seconds
 	// plus up to a fifth of that (client.go:7136-7142), against the callout's two. So a client the
-	// service never answers is now and then sent a PING before its refusal, and nats.go fails the
-	// connect with "expected 'PONG', got 'PING'" rather than nats.ErrAuthorization, which a test
-	// that waits out the hub's timeout for the refusal reads as a failure. The rig turns the short
-	// first PING off on such a server, so its first PING waits for the ping interval, two minutes,
-	// unless the test keeps it on because that PING racing the callout is what it checks.
+	// service never answers is now and then sent a PING before its refusal, and nats.go v1.56.0 and
+	// earlier failed the connect with "expected 'PONG', got 'PING'" rather than nats.ErrAuthorization,
+	// which a test that waits out the hub's timeout for the refusal read as a failure. The nats.go
+	// this module pins answers that PING and waits for the refusal (nats-io/nats.go#2301). The rig
+	// still turns the short first PING off on such a server, so its first PING waits for the ping
+	// interval, two minutes, unless the test keeps it on because that PING racing the callout is
+	// what it checks.
 	if opts.AuthCallout != nil && !settings.keepShortFirstPing {
 		opts.DisableShortFirstPing = true
 	}
+	// nats-server's diffOptions (v2.15.1 through v2.15.4, which this module links) sorts the live
+	// old Routes by URL.String() while routeStillValid reads them without a lock. Order each fresh
+	// parse before the server owns it so the later sort of the rig's small route lists needs no
+	// swaps.
+	slices.SortFunc(opts.Routes, func(a, b *url.URL) int {
+		return strings.Compare(a.String(), b.String())
+	})
 	return opts, nil
 }
 
@@ -2007,14 +2014,17 @@ const (
 // RecreateKeyValue creates the KV bucket config names in place of one the test has just deleted,
 // and returns it.
 //
-// nats-server answers a stream delete before it is done with the account's directories: a
-// goroutine of its own then removes the account's streams directory, which it can only do once
-// that directory is empty, so only when the deleted stream was the account's last (stream.go,
-// stop, v2.10 through v2.15). A create that arrives before that goroutine has run can lose the
-// directory between making it and making its stream's own inside it: the server logs "could not
-// create storage directory - mkdir .../streams/<stream>: no such file or directory" and answers
-// the create "error creating store for stream". No API says when the goroutine has run, so the
-// create is retried on exactly that answer; any other error fails the test at once.
+// nats-server before 2.15.3 answers a stream delete before it is done with the account's
+// directories: a goroutine of its own then removes the account's streams directory, which it can
+// only do once that directory is empty, so only when the deleted stream was the account's last
+// (stream.go, stop, v2.10 through v2.15.1). A create that arrives before that goroutine has run
+// can lose the directory between making it and making its stream's own inside it: the server logs
+// "could not create storage directory - mkdir .../streams/<stream>: no such file or directory" and
+// answers the create "error creating store for stream". No API says when the goroutine has run, so
+// the create is retried on exactly that answer; any other error fails the test at once. From 2.15.3
+// stop removes no account directory (v2.15.4 stream.go:9005-9011), so on the 2.15.4 the module
+// links, and that CI and the Bazel services run, the retry never fires; it stays for an older
+// server the pool is given (LEGION_TEST_NATS_URLS), which the pool does not refuse.
 func RecreateKeyValue(t testing.TB, js natsgo.JetStreamContext, config *natsgo.KeyValueConfig) natsgo.KeyValue {
 	t.Helper()
 	var kv natsgo.KeyValue

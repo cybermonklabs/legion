@@ -98,9 +98,8 @@ var artifactDeletedList = sqlList(artifactDeletedTypes)
 // artifact.removed too, but it deletes the document's artifacts row, and with it the row of this
 // table, so this shadow reads no event of it. A statement that joins this shadow for a document
 // with no row reads one probe of the table's primary key and no event: a statement that tests
-// the mark for each row it reads, as the meaning arm of a search at a cut does for each window it
-// checks (api's searchAsOfMeaningBody), reads no block of events for a document never deleted
-// (api.TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent).
+// the mark for each document it reads, as the document keyword legs of a search at a cut do (api's
+// searchAsOfDocumentLegs), reads no block of events for a document never deleted.
 func artifactDeletionsShadow(cut string) string {
 	return `select d.artifact_id as artifact_id,
 		case when mark.type = 'artifact.removed' then mark.created_at end as deleted_at,

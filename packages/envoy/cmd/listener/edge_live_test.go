@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -92,7 +93,7 @@ func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dis
 	}
 	hub.server, hub.uri = testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(static...), []string{"-js"}, false)
 	dispatchSeed := hub.seeds[dispatch]
-	client, err := bus.ConnectOwningStream([]string{hub.uri}, bus.WithName(dispatch), bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))
+	client, err := bus.ConnectOwningStream([]string{hub.uri}, append([]bus.ConnectOption{bus.WithName(dispatch), bus.WithEnvironment(testnats.SeedOnly(dispatchSeed))}, eventPublisherBounds(t)...)...)
 	if err != nil {
 		t.Fatalf("Dispatch's user creates the stream: %v", err)
 	}
@@ -534,9 +535,7 @@ func TestAnEdgeSessionIsRelayedARoleMessageWhoseRoleAnotherSessionHolds(t *testi
 
 	const summary = "forwarded while the edge session held the role"
 	item := edgeRoleEnvelope(contracts.RoleTopicPrefix+edgeLiveRole, summary)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := rig.dispatch.PublishStoredAck(ctx, contracts.LegacyAgentSubject(edgeLiveSession), item, item.DedupeKey); err != nil {
+	if _, err := rig.dispatch.PublishStoredAck(testwait.Context(t), contracts.LegacyAgentSubject(edgeLiveSession), item, item.DedupeKey); err != nil {
 		t.Fatalf("store the role message on session %s's subject: %v", edgeLiveSession, err)
 	}
 	envelope, ok := nextRelayFrame(t, frames, 20*time.Second)

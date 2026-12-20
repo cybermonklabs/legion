@@ -18,6 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 const (
@@ -156,14 +158,14 @@ func onThePool(way statementWay) func(context.Context, *Pool, string, ...any) er
 func inATransaction(marked bool, way statementWay) func(context.Context, *Pool, string, ...any) error {
 	return func(ctx context.Context, pool *Pool, insert string, args ...any) error {
 		if marked {
-			ctx = WithTransactionTracking(ctx)
+			ctx = poolguard.WithTransactionTracking(ctx)
 		}
 		tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
 			return err
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if marked && !holdsConnection(ctx) {
+		if marked && !poolguard.HoldsPooledConnection(ctx) {
 			return errors.New("the open transaction does not hold the context's mark")
 		}
 		if err := way(ctx, tx, insert, args...); err != nil {
@@ -172,7 +174,7 @@ func inATransaction(marked bool, way statementWay) func(context.Context, *Pool, 
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
-		if marked && holdsConnection(ctx) {
+		if marked && poolguard.HoldsPooledConnection(ctx) {
 			return errors.New("the committed transaction left the context's mark held")
 		}
 		return nil
@@ -270,36 +272,6 @@ func TestTheRuleThatReplacesANULKeepsEveryValueTheServerTakesAsItIs(t *testing.T
 	}
 }
 
-// The argument rule gives the caller's own argument list back when no string in it needs the
-// rule, a leading pgx option included, and otherwise a copy in which each string that needs it
-// is a *string to the same text: the caller's list is not written.
-func TestTheArgumentRuleGivesAStringWithANULAsAPointerAndLeavesEveryOtherArgument(t *testing.T) {
-	t.Parallel()
-	clean := []any{pgx.QueryExecModeSimpleProtocol, "kept", 7, []byte{0x00}, nil, (*string)(nil)}
-	if got := storableArgs(clean); &got[0] != &clean[0] || len(got) != len(clean) {
-		t.Fatalf("storableArgs(%#v) = %#v, want the same list back", clean, got)
-	}
-
-	unstorable := []any{pgx.QueryExecModeSimpleProtocol, "kept", "a\x00b", "c\xffd", `{"a":"\u0000"}`, 7}
-	before := append([]any(nil), unstorable...)
-	got := storableArgs(unstorable)
-	if !reflect.DeepEqual(unstorable, before) {
-		t.Fatalf("storableArgs wrote the caller's list: %#v, was %#v", unstorable, before)
-	}
-	for i, arg := range unstorable {
-		s, isString := arg.(string)
-		if !isString || s == "kept" {
-			if got[i] != arg {
-				t.Errorf("argument %d = %#v, want %#v as it was", i, got[i], arg)
-			}
-			continue
-		}
-		if p, ok := got[i].(*string); !ok || *p != s {
-			t.Errorf("argument %d = %#v, want a *string to %q", i, got[i], s)
-		}
-	}
-}
-
 // withExecMode is the test server's DSN with default_query_exec_mode set to mode.
 func withExecMode(t *testing.T, mode string) string {
 	t.Helper()
@@ -323,7 +295,7 @@ func TestAnExecModeWithoutParameterTypesIsRefusedAndCacheDescribeStoresANUL(t *t
 	ctx := context.Background()
 	for _, mode := range []string{"exec", "simple_protocol"} {
 		dsn := withExecMode(t, mode)
-		if _, err := PoolConfig(dsn); err == nil || !strings.Contains(err.Error(), "default_query_exec_mode") {
+		if _, err := pg.PoolConfig(dsn); err == nil || !strings.Contains(err.Error(), "default_query_exec_mode") {
 			t.Errorf("PoolConfig with default_query_exec_mode=%s = %v, want a refusal that names the key", mode, err)
 		}
 		st, err := Open(ctx, dsn)

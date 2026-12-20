@@ -50,6 +50,7 @@ import (
 
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
@@ -154,6 +155,7 @@ type rigNATS struct {
 	listenerSeedFile, daemonSeedFile string
 	adminSeed                        string
 	dispatchPassword                 string
+	fixturePassword                  string
 	sessionPublic                    string
 	listenerPublic, daemonPublic     string
 	adminPublic                      string
@@ -177,6 +179,7 @@ func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) 
 	n.adminSeed, n.adminPublic = testnkeys.User(t)
 	_, n.sessionPublic = testnkeys.User(t)
 	n.dispatchPassword = strings.ToLower(randomSuffix(t)) + strings.ToLower(randomSuffix(t))
+	n.fixturePassword = strings.ToLower(randomSuffix(t)) + strings.ToLower(randomSuffix(t))
 	n.listenerSeedFile = filepath.Join(n.dir, "listener.seed")
 	n.daemonSeedFile = filepath.Join(n.dir, "daemon.seed")
 	writeProofFile(t, n.listenerSeedFile, listenerSeed+"\n")
@@ -212,6 +215,8 @@ func (n *rigNATS) configuration() string {
 	b.WriteString(user("Dispatch's user: core.DispatchPermissions("+n.grants.Machine+") at "+n.grants.Revision,
 		map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch}))
 	b.WriteString(user("the rig's own reads, which no process under test is handed", nkey(n.adminPublic, everything)))
+	b.WriteString(user("the provisioning of the buckets a listener copies (provisionCopiedBuckets), which no process under test is handed",
+		map[string]any{"user": "fixture", "password": n.fixturePassword, "permissions": everything}))
 	b.WriteString(user("members: core.SessionPermissions at "+n.grants.Revision+", the no_auth_user every session that presents no credential is", nkey(n.sessionPublic, n.grants.Sessions)))
 	b.WriteString("  ]\n}\n")
 	fmt.Fprintf(&b, "no_auth_user: %q\n", n.sessionPublic)
@@ -316,6 +321,23 @@ func (n *rigNATS) end() {
 	case <-time.After(15 * time.Second):
 		_ = n.cmd.Process.Kill()
 		<-n.exited
+	}
+}
+
+// provisionCopiedBuckets gives the server every bucket a listener copies, which a listener built
+// from this checkout creates none of, through Envoy's fixturebuckets command, as the package's
+// other tests that run that listener provision theirs (testbuild.ProvisionFixtureBuckets). The
+// command connects as the fixture's own user, whose password it reads from FIXTUREBUCKETS_URL
+// rather than from its arguments, which every user of the machine reads.
+func (n *rigNATS) provisionCopiedBuckets() {
+	t := n.t
+	t.Helper()
+	address := strings.TrimPrefix(n.url, "nats://")
+	cmd := exec.Command(testbuild.EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets"))
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"),
+		"FIXTUREBUCKETS_URL=nats://fixture:" + url.QueryEscape(n.fixturePassword) + "@" + address}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixturebuckets could not provision the rig's nats-server with the buckets a listener copies: %v\n%s", err, output)
 	}
 }
 

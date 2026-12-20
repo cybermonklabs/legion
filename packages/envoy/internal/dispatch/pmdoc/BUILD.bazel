@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
@@ -73,6 +74,7 @@ go_library(
         "manifest.go",
         "markers.go",
         "marks.go",
+        "membership.go",
         "multiblock.go",
         "nesting.go",
         "node.go",
@@ -185,6 +187,7 @@ go_test(
         "email_readback_test.go",
         "engine_answers_test.go",
         "escape_test.go",
+        "fence_cases_test.go",
         "fenced_code_test.go",
         "final_resorts_test.go",
         "find_marks_bench_test.go",
@@ -215,6 +218,7 @@ go_test(
         "malformed_block_id_test.go",
         "manifest_test.go",
         "mark_name_test.go",
+        "membership_test.go",
         "multiblock_test.go",
         "nesting_test.go",
         "node_exchange_line_endings_test.go",
@@ -296,6 +300,8 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
+        # fence_cases_test.go reads the shared fence cases.
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
         # search_origins_test.go reads the api package's pinned search sources and records.
         "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
     ],
@@ -310,6 +316,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testwait",
@@ -535,6 +542,16 @@ filegroup(
         exclude = ["**/*_test.go"],
     ),
     visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# Job test-arm64: the control patch of composed-workflows.sh that mutates this package's block
+# schema, applied to a copy of the package and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_composed_workflows_remove_issue",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":pmdoc",
+    patch = "//scripts:e2e/controls/composed-workflows/remove-issue.patch",
 )
 
 # keep

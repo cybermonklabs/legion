@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "printf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"CONVERSATION-CLAUDE-HOOK-PRIVATE\"}}'",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "modules": ["./note.ts"]
+}

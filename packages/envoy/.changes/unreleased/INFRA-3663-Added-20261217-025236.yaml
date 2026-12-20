@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Dispatch keeps the CI runs of each merged pull request's final head in `ci_merged_head_runs`
+  (migration `20261217024204`), past the week the listener's CI record holds them. The intake
+  writes them when the merge arrives and folds the record in again at each later settlement of the
+  merged head; a merge or settlement whose runs it could not keep is handed back to NATS. No route
+  reads the table yet. The fold of a head's CI records (`cistore.MergeStates`) keeps, of two copies
+  of one run that differ in the App id alone, the one that names the App. A redelivered
+  `pull_request` envelope whose head write landed reads nothing from GitHub for the head.
+time: 2026-12-17T02:52:36Z
+custom:
+  Issue: INFRA-3663

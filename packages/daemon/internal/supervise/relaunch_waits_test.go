@@ -355,32 +355,29 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 // A task a false death took back goes to the process a read found running behind the one
 // sentence of a task sent again (EndedWork.SentAgain), and it keeps that sentence until a turn
 // runs it to its result, the process is let go or the task retires
-// (dispatch://INFRA-1117/comment/71ee0bb6-4a7e-4e7c-839e-43bf45039938). A provider error that
-// ends the turn of the task sent again takes the task back under a new id (takeBackPending), and
-// the mark moves with the id, so the ladder's send carries the sentence, then the provider's. A
-// send that rewrites the task under a new id for news of the approved design the record no
-// longer reads as it did (currentNews, rewritePending) moves the mark with the id too, so the
-// rewritten task carries the sentence. A second false death before the task's turn keeps the
-// mark: in the turn the process was in, on the record that death writes (recordEnd); in no turn,
-// cutting off nothing, on the record of the first death it types (retype), the agent then
-// answering the task's prompt busy, which takes the task back under a new id; and through the
-// read that ends it, which took nothing back (reportedProcess). Each row checks the whole text of
-// each prompt the process gets after the first read, and that the result of the turn that runs
-// the task ends the mark, in the claim and in the store, while the task is still the claim's until
-// that turn ends, so a restart between the two reads no mark back; and the next task is its text
-// alone. A newer task that takes the place of the task sent again while the provider error's
-// ladder holds it retires that task with no result to end the mark, and the retirement ends it.
+// (dispatch://INFRA-1117/comment/71ee0bb6-4a7e-4e7c-839e-43bf45039938). The mark names the task's
+// id, which the task keeps: a provider error that ends the turn of the task sent again takes the
+// task back (takeBackPending), so the ladder's send carries the sentence, then the provider's,
+// and a send that rewrites the task for news of the approved design the record no longer reads as
+// it did (currentNews, rewritePending) keeps it too, so the rewritten task carries the sentence. A
+// second false death before the task's turn keeps the mark: in the turn the process was in, on the
+// record that death writes (recordEnd); in no turn, cutting off nothing, on the record of the
+// first death it types (retype), the agent then answering the task's prompt busy, which takes the
+// task back; and through the read that ends it, which took nothing back (reportedProcess). Each
+// row checks the whole text of each prompt the process gets after the first read, and that the
+// result of the turn that runs the task ends the mark, in the claim and in the store, while the
+// task is still the claim's until that turn ends, so a restart between the two reads no mark back;
+// and the next task is its text alone. A newer task that takes the place of the task sent again
+// while the provider error's ladder holds it retires that task with no result to end the mark, and
+// the retirement ends it.
 //
-// The negative controls: takeBackPending leaving the mark on the old id fails the provider
-// error's rows, the newer task's and the row in no turn; rewritePending leaving it there fails
-// the news row; recordEnd writing its record without the mark fails the row in the turn, and
-// recordEnd clearing the mark, as it did, fails both rows of a second false death; retype
+// The negative controls: recordEnd writing its record without the mark fails the row in the turn,
+// and recordEnd clearing the mark, as it did, fails both rows of a second false death; retype
 // clearing the mark fails the row in no turn; reportedProcess naming only a task its own death
-// took back fails both rows of a second false death; promptResulted leaving the mark at the
-// turn's result fails every row that runs the task to its result, and promptResulted clearing it
-// without writing it fails, at the store, each of those rows whose result ends no run of provider
-// errors, which writes the claim anyway; and retirePending leaving the mark fails the newer
-// task's row.
+// took back fails both rows of a second false death; promptResulted leaving the mark at the turn's
+// result fails every row that runs the task to its result, and promptResulted clearing it without
+// writing it fails, at the store, each of those rows whose result ends no run of provider errors,
+// which writes the claim anyway; and retirePending leaving the mark fails the newer task's row.
 func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T) {
 	t.Parallel()
 	const task, next = "implement the plan", "the next task"
@@ -483,8 +480,8 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		// The record moves before the task's next send: the item that send renders changed.
 		answer.task, answer.news = text, []byte(narrowed)
 		sendsWhole(t, h, sentAgainTask+text, StreamTurnEnd{Claim: h.token})
-		if h.pending().ID == was {
-			t.Fatalf("the rewrite kept the id %s, want the new one the changed news gives the task", was)
+		if h.pending().ID != was {
+			t.Fatalf("the rewrite moved the task to %s, want its own id %s", h.pending().ID, was)
 		}
 		named(t, h, "the rewrite", itsOwn)
 		h.must(StreamTurnStart{Claim: h.token})
@@ -507,7 +504,7 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		}
 		readRunning(t, h)
 		// The agent answers the prompt of the task sent again busy, in a turn of its own, whose
-		// end sends the task again under the new id the busy answer's take-back gave it.
+		// end sends the task again.
 		h.must(StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: false, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
 		h.must(StreamTurnStart{Claim: h.token})

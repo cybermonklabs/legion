@@ -155,6 +155,7 @@ func newDriveRig(t *testing.T) *driveWorld {
 		mergeWindowRepos:     []string{driveWindowRepo},
 		mergeWindowQueueCaps: mergewindow.QueueCaps{driveWindowRepo: driveWindowCap},
 		dashboardAssets:      holdingSourceMap(driveSourceMap),
+		ciStamps:             stampedCIStamps{},
 	})
 	world.rig.served.readWorkers = &duty.Work{}
 	world.tracer.waitWork = world.waitReadWork

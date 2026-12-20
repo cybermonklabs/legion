@@ -2,10 +2,11 @@ package natscallout
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base32"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/nats-io/nkeys"
@@ -13,13 +14,13 @@ import (
 )
 
 // The two keys answer uses on every request do, through nkeys, work whose result never changes
-// for the key: nkeys derives an account key's ed25519 private key from its seed at every Sign, and
-// its public key at every PublicKey, which jwt's Encode asks for each claim it signs; and it
-// computes the curve25519 shared key of the service's curve key and the server's at every Open
-// and every Seal. Each admitted request needs two service-side shared-key scalar multiplications
-// (one box.Open and one box.Seal) and four repeated issuer key derivations (two JWT encodes, each
-// calling PublicKey and Sign). issuerKey and curveKey cache those results until Wipe, after which
-// each answers as its nkeys key, wiped, does.
+// for the key: nkeys v0.5.1 encodes an account key's public key at every PublicKey, which jwt's
+// Encode asks for each claim it signs (keypair.go:212-229); and it computes the curve25519 shared
+// key of the service's curve key and the server's at every Open and every Seal, with a second
+// scalar multiplication through crypto/ecdh that refuses a key of low order (x25519SharedBoxKey).
+// Each admitted request needs one box.Open and one box.Seal, four scalar multiplications through
+// nkeys, and two public-key encodings (two JWT encodes). issuerKey and curveKey keep those results
+// until Wipe, curveKey once per server key, after which each answers as its nkeys key, wiped, does.
 
 // issuerKey is the account key the service signs every answer with, its ed25519 private key and
 // its public key derived once (newIssuerKey); every other method but Wipe is the nkeys key's own.
@@ -73,10 +74,10 @@ func (k *issuerKey) Sign(input []byte) ([]byte, error) {
 	return ed25519.Sign(k.private, input), nil
 }
 
-// Wipe wipes the nkeys key as nkeys' own Wipe does, which randomizes its seed and drops it (nkeys
-// v0.4.16 keypair.go:69-72), so that its Sign and PublicKey answer the error of a seed that does
-// not decode, and erases the private key derived from that seed. Like nkeys' own Wipe, it is not
-// safe beside the key's other methods.
+// Wipe wipes the nkeys key as nkeys' own Wipe does, which clears its seed and private key (nkeys
+// v0.5.1 keypair.go:184-191), so that its Sign and PublicKey answer nkeys' error for a wiped key,
+// and erases the private key derived from that seed. Like nkeys' own Wipe, it is not safe beside
+// the key's other methods.
 func (k *issuerKey) Wipe() {
 	k.KeyPair.Wipe()
 	clear(k.private)
@@ -87,12 +88,15 @@ func (k *issuerKey) Wipe() {
 // every answer to the server's curve key, with the shared key of each server key it meets computed
 // once (shared); every other method but Wipe is the nkeys key's own. Open and Seal read and write
 // nkeys' own format: the version "xkv1", the nonce and the nacl box. Once Wipe has erased the raw
-// private key and the shared keys, and set wiped, Open and Seal are the nkeys key's own too,
-// which open and seal as the new key nkeys' Wipe leaves.
+// private key and the shared keys, and set wiped, Open and Seal are the nkeys key's own too, which
+// refuse a wiped key.
 type curveKey struct {
 	nkeys.KeyPair
 	private [curveKeyBytes]byte
-	wiped   bool
+	// ecdhPrivate is private as crypto/ecdh reads it, with which sharedWith refuses a server key of
+	// low order as nkeys does.
+	ecdhPrivate *ecdh.PrivateKey
+	wiped       bool
 
 	mu     sync.Mutex
 	shared map[string]*[curveKeyBytes]byte
@@ -104,12 +108,9 @@ const curveKeyBytes = 32
 // curveNonceBytes is the length of a nacl box's nonce.
 const curveNonceBytes = 24
 
-// curvePublicBytes is the length of a curve public key as nkeys encodes it, once decoded: its
-// prefix byte, the raw key and a CRC-16.
-const curvePublicBytes = 1 + curveKeyBytes + 2
-
-// curvePublicEncoding is nkeys' own encoding of a key: base32 with no padding (nkeys' b32Enc).
-var curvePublicEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+// curveKeyLineBreaks drops the line breaks nkeys' own Seal and Open drop from a curve public key
+// before they read it (decodePubCurveKey, nkeys v0.5.1 xkeys.go:308-319).
+var curveKeyLineBreaks = strings.NewReplacer("\r", "", "\n", "")
 
 // curveSharedBound is how many servers' shared keys a curveKey keeps: each nats-server makes a
 // curve key of its own at each start, and the hub runs three (clusteredHubServers in
@@ -120,7 +121,7 @@ const curveSharedBound = 16
 
 // newCurveKey is key, a curve key pair, with its raw private key read once. Its seed is 32 bytes:
 // nkeys.FromCurveSeed, which nkeys.FromSeed makes every curve key pair of a seed with, refuses any
-// other (nkeys v0.4.16 xkeys.go:65), and CreateCurveKeys makes one of 32.
+// other (nkeys v0.5.1 xkeys.go:216-241), and CreateCurveKeys makes one of 32.
 func newCurveKey(key nkeys.KeyPair) (*curveKey, error) {
 	raw, err := rawSeed(key)
 	if err != nil {
@@ -128,13 +129,19 @@ func newCurveKey(key nkeys.KeyPair) (*curveKey, error) {
 	}
 	k := &curveKey{KeyPair: key, shared: map[string]*[curveKeyBytes]byte{}}
 	copy(k.private[:], raw)
+	clear(raw)
+	if k.ecdhPrivate, err = ecdh.X25519().NewPrivateKey(k.private[:]); err != nil {
+		return nil, err
+	}
 	return k, nil
 }
 
 // sharedWith is the shared key of this key and server, a curve public key as nkeys encodes it, or
-// the error decodeCurvePublic answers when server is no such key. A key not yet kept is decoded
-// and its shared key computed under k's lock, so the first requests that name a server key at
-// once compute its shared key once.
+// the error decodeCurvePublic answers when server is no such key, or crypto/ecdh's when it is a key
+// of low order, whose shared key is all zeros and so known to anyone: nkeys refuses it there too
+// (x25519SharedBoxKey, nkeys v0.5.1 xkeys.go:344-363). A key not yet kept is decoded and its shared
+// key computed under k's lock, so the first requests that name a server key at once compute its
+// shared key once.
 func (k *curveKey) sharedWith(server string) (*[curveKeyBytes]byte, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -145,6 +152,15 @@ func (k *curveKey) sharedWith(server string) (*[curveKeyBytes]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	peer, err := ecdh.X25519().NewPublicKey(public[:])
+	if err != nil {
+		return nil, err
+	}
+	secret, err := k.ecdhPrivate.ECDH(peer)
+	if err != nil {
+		return nil, err
+	}
+	clear(secret)
 	shared := new([curveKeyBytes]byte)
 	box.Precompute(shared, public, &k.private)
 	if len(k.shared) >= curveSharedBound {
@@ -154,32 +170,21 @@ func (k *curveKey) sharedWith(server string) (*[curveKeyBytes]byte, error) {
 	return shared, nil
 }
 
-// decodeCurvePublic is the raw key of public, a curve public key as nkeys encodes it, decoded as
-// nkeys' own Seal and Open decode one (decodePubCurveKey, nkeys v0.4.16 xkeys.go:91-120): base32
-// with no padding of exactly curvePublicBytes, whose prefix byte is exactly PrefixByteCurve, under
-// a CRC that holds. It refuses what nkeys refuses, with the error nkeys answers: base32's own,
-// ErrInvalidCurveKey for another length, ErrInvalidPublicKey for another prefix byte and
-// ErrInvalidChecksum for a CRC that does not hold. The one difference is a key that decodes to
-// more bytes, which nkeys decodes into a buffer of curvePublicBytes and panics on: here it is
-// ErrInvalidCurveKey.
+// decodeCurvePublic is the raw key of public, a curve public key as nkeys encodes it, read as
+// nkeys' own Seal and Open read one (decodePubCurveKey, nkeys v0.5.1 xkeys.go:308-319): its line
+// breaks dropped, then nkeys' own decoding of a key with the curve prefix byte, which must be an
+// X25519 key of curveKeyBytes. It refuses what nkeys refuses; Seal and Open answer
+// ErrInvalidRecipient and ErrInvalidSender for any key it refuses, as nkeys' do.
 func decodeCurvePublic(public string) (*[curveKeyBytes]byte, error) {
-	raw := make([]byte, curvePublicEncoding.DecodedLen(len(public)))
-	n, err := curvePublicEncoding.Decode(raw, []byte(public))
+	alg, raw, err := nkeys.DecodeWithAlg(nkeys.PrefixByteCurve, []byte(curveKeyLineBreaks.Replace(public)))
 	if err != nil {
 		return nil, err
 	}
-	if n != curvePublicBytes {
+	if alg != nkeys.AlgX25519 || len(raw) != curveKeyBytes {
+		clear(raw)
 		return nil, nkeys.ErrInvalidCurveKey
 	}
-	if nkeys.PrefixByte(raw[0]) != nkeys.PrefixByteCurve {
-		return nil, nkeys.ErrInvalidPublicKey
-	}
-	// nkeys.Decode checks the CRC as decodePubCurveKey does; the prefix byte it compares with its
-	// low 3 bits masked is already exact here, so the CRC is all it can refuse.
-	if _, err := nkeys.Decode(nkeys.PrefixByteCurve, []byte(public)); err != nil {
-		return nil, err
-	}
-	return (*[curveKeyBytes]byte)(raw[1 : 1+curveKeyBytes]), nil
+	return (*[curveKeyBytes]byte)(raw), nil
 }
 
 // Seal seals input to recipient, a curve public key, as nkeys' Seal does, with a nonce from
@@ -188,7 +193,8 @@ func (k *curveKey) Seal(input []byte, recipient string) ([]byte, error) {
 	return k.SealWithRand(input, recipient, rand.Reader)
 }
 
-// SealWithRand is Seal with the nonce read from random.
+// SealWithRand is Seal with the nonce read from random, or from crypto/rand when random is nil, as
+// nkeys' own SealWithRand does (sealV1, nkeys v0.5.1 xkeys.go:401-403).
 func (k *curveKey) SealWithRand(input []byte, recipient string, random io.Reader) ([]byte, error) {
 	if k.wiped {
 		return k.KeyPair.SealWithRand(input, recipient, random)
@@ -196,6 +202,9 @@ func (k *curveKey) SealWithRand(input []byte, recipient string, random io.Reader
 	shared, err := k.sharedWith(recipient)
 	if err != nil {
 		return nil, nkeys.ErrInvalidRecipient
+	}
+	if random == nil {
+		random = rand.Reader
 	}
 	var nonce [curveNonceBytes]byte
 	if _, err := io.ReadFull(random, nonce[:]); err != nil {
@@ -206,24 +215,30 @@ func (k *curveKey) SealWithRand(input []byte, recipient string, random io.Reader
 	return box.SealAfterPrecomputation(out, input, &nonce, shared), nil
 }
 
-// Open opens input, sealed by sender, a curve public key, as nkeys' Open does.
+// Open opens input, sealed by sender, a curve public key, as nkeys' Open does, with its checks in
+// nkeys' order (openV1, nkeys v0.5.1 xkeys.go:479-509): a box too short for the version, then the
+// version, then a box too short for the nonce and the nacl box's overhead, then the sender.
 func (k *curveKey) Open(input []byte, sender string) ([]byte, error) {
 	if k.wiped {
 		return k.KeyPair.Open(input, sender)
 	}
-	header := len(nkeys.XKeyVersionV1) + curveNonceBytes
-	if len(input) <= header {
+	version := len(nkeys.XKeyVersionV1)
+	if len(input) < version {
 		return nil, nkeys.ErrInvalidEncrypted
 	}
-	if !bytes.Equal(input[:len(nkeys.XKeyVersionV1)], []byte(nkeys.XKeyVersionV1)) {
+	if !bytes.Equal(input[:version], []byte(nkeys.XKeyVersionV1)) {
 		return nil, nkeys.ErrInvalidEncVersion
+	}
+	header := version + curveNonceBytes
+	if len(input) < header+box.Overhead {
+		return nil, nkeys.ErrInvalidEncrypted
 	}
 	shared, err := k.sharedWith(sender)
 	if err != nil {
 		return nil, nkeys.ErrInvalidSender
 	}
 	var nonce [curveNonceBytes]byte
-	copy(nonce[:], input[len(nkeys.XKeyVersionV1):header])
+	copy(nonce[:], input[version:header])
 	opened, ok := box.OpenAfterPrecomputation(nil, input[header:], &nonce, shared)
 	if !ok {
 		return nil, nkeys.ErrCouldNotDecrypt
@@ -231,16 +246,18 @@ func (k *curveKey) Open(input []byte, sender string) ([]byte, error) {
 	return opened, nil
 }
 
-// Wipe wipes the nkeys key as nkeys' own Wipe does, which leaves it a new curve key of a random
-// seed (nkeys v0.4.16 xkeys.go:177-179), and erases the raw private key and the shared keys
-// computed from the old one, so that Open and Seal open and seal as the key PublicKey then
-// reports. Like nkeys' own Wipe, it is not safe beside the key's other methods.
+// Wipe wipes the nkeys key as nkeys' own Wipe does, which clears its seed and marks it wiped
+// (nkeys v0.5.1 xkeys.go:569-577), after which nkeys' PublicKey, Seed, Seal and Open answer
+// ErrInvalidCurveKey, and erases the raw private key and the shared keys computed from it, so that
+// Open and Seal answer as nkeys' wiped key does. Like nkeys' own Wipe, it is not safe beside the
+// key's other methods.
 func (k *curveKey) Wipe() {
 	k.KeyPair.Wipe()
 	k.wiped = true
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	clear(k.private[:])
+	k.ecdhPrivate = nil
 	for _, shared := range k.shared {
 		clear(shared[:])
 	}

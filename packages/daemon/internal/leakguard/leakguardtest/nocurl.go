@@ -15,7 +15,10 @@ import "strings"
 //     its TestMain. A test there names a stand-in with LEGION_CMD_TEST_CURL, or with
 //     leakguardCurl in that process.
 //   - A `legion` that a test builds links it with NoCurlLinked. That binary has no other way to
-//     learn of a stand-in, so a test that needs a curl read builds a binary of its own.
+//     learn of a stand-in, so a test that needs a curl read builds a binary of its own. The
+//     `legion` that Bazel builds for the tmux runtime's real-tmux tests
+//     (//packages/daemon/cmd/legion:legion_test_nocurl) writes this path in its x_defs, since
+//     Bazel cannot read this constant: a change here changes that target too.
 const NoCurl = "/nonexistent/legion-test-names-no-curl"
 
 // NoCurlLinked is the linker flag that sets NoCurl as the guards' curl of a `legion` that a test
