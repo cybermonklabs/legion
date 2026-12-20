@@ -33,6 +33,8 @@
 #   ${ISSUE_LIST_SIDE}         load, heap-only, v2-explain and v2-tenfold alone: base or head, the commit Dispatch is built at; else empty
 #   ${ISSUE_LIST_RUN}          the run's name, the last part of the bucket prefix the results go to
 #   ${ISSUE_LIST_QUALITY_REPORT}  lint-counts alone: 1 also runs tools/quality's report; else empty
+#   ${ISSUE_LIST_V2_START_STATE}  v2-tenfold alone: skip makes its start state a reading of issues with
+#                              no update and no refusal (the script's header); else empty
 #   ${ISSUE_LIST_IMAGE}        the worker image the issue pod runs, by digest: Go, git, curl, jq,
 #                              gcloud, and PostgreSQL 18 with pgvector in /usr/lib/postgresql/18/bin
 #   ${ISSUE_LIST_BUCKET}       the build bucket's output prefix for this issue,
@@ -174,6 +176,8 @@ spec:
               value: "${ISSUE_LIST_RUN}"
             - name: ISSUE_LIST_QUALITY_REPORT
               value: "${ISSUE_LIST_QUALITY_REPORT}"
+            - name: ISSUE_LIST_V2_START_STATE
+              value: "${ISSUE_LIST_V2_START_STATE}"
             - name: ISSUE_LIST_BUCKET
               value: "${ISSUE_LIST_BUCKET}"
             - name: ISSUE_LIST_REPO

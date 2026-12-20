@@ -263,13 +263,19 @@ func issueSeenV2(viewerParam string) func(alias string) string {
 // no priority of their own that resolve one for this reader, which the filter's arms test
 // (issueListFilterTermsAfterParent), so priority= reads each row's priority as the row answers it.
 // A level reads only the issues that resolve to it, where a climb from every issue with none of
-// its own read every such issue of the projects named; none starts at every priority, since its
-// arm keeps the issues with none of their own that no descent reaches. The read is gated on the
-// request naming a priority at all: the clause holds no column, so a request that names none walks
-// nothing. The descent passes into every project, since an issue takes the priority of an issue of
-// another project above it, and the text's project arm keeps the rows of the projects named.
+// its own read every such issue of the projects named; none starts at every priority, since
+// `priority_none` holds the issues of the projects named with no priority of their own that no
+// descent reaches, which one anti-join collects and the none arm tests (issueListPriorityFilter).
+// The read is gated on the request naming a priority at all: the clause holds no column, so a
+// request that names none walks nothing. The descent passes into every project, since an issue
+// takes the priority of an issue of another project above it, and the text's project arm keeps the
+// rows of the projects named.
 var issuePriorityFilterTermsV2WithAccess = refs.IssueInheritingDescentSeen("priority_descent", issueSeenV2("$19"), issuePriorityDescentSeedV2) + `, priority_inherited as (
 		select key, level as priority from priority_descent where depth > 0
+	), priority_none as (
+		select i.key from issues i
+		where $8::boolean and i.priority is null and ` + issueListProjectFilterV2 + ` and ` + issueListOpenFilter + `
+		  and not exists (select 1 from priority_inherited p where p.key = i.key)
 	)`
 
 // issuePriorityDescentSeedV2 is the test of a seed of priority_descent: an issue whose own priority
@@ -348,8 +354,13 @@ const issuePriorityAskedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) a
 //     conjunct of its own arm, which Postgres plans as a hashed join against the walk's rows read
 //     once; under a disjunction it is a subplan that scans the walk again for each row.
 //   - v2ReaderWalks: the cut walks (issueAdvancesFilterTermsNamed, priority_descent), whose seeds of
-//     priority_descent are read by the projects the reader may read (v2ProjectsOfReader), and the
-//     own priorities of the issues of those projects.
+//     priority_descent are read by the projects the reader may read (v2ProjectsOfReader), the own
+//     priorities of the issues of those projects, and, where the request asks for none, the issues
+//     of those projects with no priority of their own that the descent does not reach. That test
+//     is a conjunct of its own arm, an anti-join against the walk's rows read once, as each test
+//     of priority_tainted is: under the level arm's disjunction it would be a subplan that Postgres
+//     hashes only while the walk's estimated rows fit in hash_mem, and scans the walk again for
+//     each issue where they do not (issueListPriorityFilter).
 //
 // Each arm is gated by subqueries that name no column, so the planner makes them one-time filters
 // and a statement reads one arm: the others, and the walks' terms they alone read, read nothing.
@@ -433,9 +444,12 @@ var issueChainFilterTermsV2Stored = issueAdvancesFilterTermsNamed(advancesLiveNo
 		union all
 		select c.key
 		from issues c
-		where ` + v2ReaderWalks + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
-		  and (c.priority = any($7::smallint[])
-		       or ($8::boolean and c.priority is null and c.key not in (select key from priority_inherited_walk)))
+		where ` + v2ReaderWalks + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `) and c.priority = any($7::smallint[])
+		union all
+		select c.key
+		from issues c
+		where ` + v2ReaderWalks + ` and $8::boolean and c.priority is null and c.project_key = any(` + v2ProjectsOfReader(true) + `)
+		  and not exists (select 1 from priority_inherited_walk w where w.key = c.key)
 	)`
 
 // priorityResolvedAskedV2 is the test of a row of issue_resolved aliased r that priority= reads
@@ -1841,6 +1855,21 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 // only`, so every statement of the read sees one snapshot.
 var readOneSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
+// plainReadWorkMem is the work_mem of a plain /api/v2 read's transaction (inPlainReadSnapshot). It
+// must hold in hash_mem, work_mem times hash_mem_multiplier, every key set the read's texts test an
+// issue against by `in` or `not in` inside a disjunction: priority_keys, advancing and
+// advances_originating of the stored texts, and priority_inherited, priority_none and advancing of
+// the walking terms. Postgres hashes such a subplan only while the set's estimated rows, at their
+// width, fit there, and otherwise reads the set again for each issue it tests. The largest on
+// Production's corpus is priority_keys for every level and none, an estimate of 37,036 rows of 32
+// bytes, 1.19 MB, which grows with the issues to 11.1 MB at 163,710 (issuelistseed.Tenfold);
+// advancing for advances=none is 0.64 MB there and 5.7 MB at 163,710. 32 MB holds the largest about
+// three times over at a hash_mem_multiplier of 1; a reading at the size the list must answer at is
+// what resizes it. It bounds each sort and hash of the read, each of which holds no more than the
+// read's own rows, not the read as a whole.
+// TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue holds it at ten times the data.
+const plainReadWorkMem = "32MB"
+
 // inPlainReadSnapshot runs read in one transaction of readOneSnapshot whose statements Postgres
 // plans for their own values (plan_cache_mode = force_custom_plan, local to the transaction),
 // whatever plan_cache_mode the connection runs: the transaction of a plain /api/v2 read
@@ -1852,10 +1881,11 @@ var readOneSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pg
 // open=true's first page 3 and 204 ms, and the generic plans of a deep page of priority= or
 // advances= 316 to 691 ms, where planning a filter text took about 4 ms and the page's summaries
 // about 13. TestNoListingRequestReadsMoreOnTheGenericPlan holds the setting: on a connection that
-// forces the generic plan, these reads still run plans made for their values.
+// forces the generic plan, these reads still run plans made for their values. Its work_mem is
+// plainReadWorkMem, local to the transaction too.
 func (s *server) inPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', 'force_custom_plan', true)`); err != nil {
+		if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '`+plainReadWorkMem+`', true)`); err != nil {
 			return err
 		}
 		return read(tx)

@@ -2014,6 +2014,7 @@ go_test(
         "v2_marks_race_test.go",
         "v2_merge64_routes_test.go",
         "v2_person_nodes_test.go",
+        "v2_priority_none_plan_test.go",
         "v2_priority_successors_test.go",
         "v2_project_default_repository_test.go",
         "v2_project_proven_sessions_test.go",

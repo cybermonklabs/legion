@@ -128,6 +128,13 @@ const people = 10
 // Login is the n'th person's login.
 func Login(n int) string { return "person-" + strconv.Itoa(n) }
 
+// LargestProjectReader is Tenfold's walk reader (Corpus.LargestProjectReader): a restricted member
+// whom Seed lists on the largest project's access list alone, so a request in its identity header
+// sees that project and no other. Its number is past the people, whom Seed writes as full members,
+// and past person-10, the restricted reader loadgen seed-issue-lists writes after the seed on
+// another project.
+const LargestProjectReader = "person-11"
+
 // sessions is how many sessions write the issues and hold the claims: the n'th session's actor is
 // sessionActors[n] (sessionActor(n)), whose owner is person n mod 10.
 const sessions = 200
@@ -931,11 +938,13 @@ func productionLayout() *layout {
 
 // tenfoldLayout is Tenfold's layout: Production's 25 projects with P01 at 75,580 issues and the
 // other 24 production's apportioned over the 88,130 issues the 163,710 leave, and production's
-// groups scaled to 163,710 as Scale scales them, tenfoldTrees in the place of the two subtrees.
+// groups scaled to 163,710 as Scale scales them, tenfoldTrees in the place of the two subtrees, with
+// its walk reader on P01 (LargestProjectReader).
 func tenfoldLayout() *layout {
 	sizes := append([]int{tenfoldLargest}, apportion(tenfoldIssues-tenfoldLargest, productionSizes[1:])...)
 	l, roles, largest := groupedLayout("tenfold", groupedProjects(sizes), scaleGroups(tenfoldIssues, tenfoldTrees), "priority-", tenfoldSwapEvery)
 	l.corpus.Profile = Tenfold.String()
+	l.corpus.LargestProjectReader = LargestProjectReader
 	l.nameTrees(roles, largest)
 	return l
 }

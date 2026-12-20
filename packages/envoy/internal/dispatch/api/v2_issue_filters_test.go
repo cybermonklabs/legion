@@ -1361,10 +1361,14 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 // route_status) over AccessTree, Production and the changed_after fixture (changedAfterFixture) on
 // both custom and generic plans via EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON). Every scan of `issues`
 // and of `issue_last_event` must belong to one of R1's allowed parts (starting set, parent chain,
-// or page item's own keyed reads) and stay within its row bound; a changed_after statement
-// examines at most 1,000 issues, reading at most 1,000 entries of issue_last_event and the rows of
-// those issues alone, and a dense page of 50 at most 51 index entries and 51 issue rows. Controls
-// prove that the plain list's `parent=` arm and a project-scanning text fail the same measurement.
+// or page item's own keyed reads) and stay within its row bound (a statement's reads for its page's
+// items at most the items' own rows, their children and their blockers' rows); a changed_after
+// statement examines at most 1,000 issues, reading at most 1,000 entries of issue_last_event and
+// the rows of those issues alone, and a dense page of 50 at most 51 index entries and 51 issue
+// rows. AccessTree is measured with sequential scans off, so the bounds of a root's chain, of the
+// chain of an issue three below its root and of a key= of a root with three blockers are measured
+// again on Production, under its default planner. Controls prove that the plain list's `parent=`
+// arm and a project-scanning text fail the same measurement.
 //
 // Base verdict: fails at the base commit (filters are 400 QUERY_KEY_UNKNOWN).
 func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
@@ -1403,8 +1407,9 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			"/api/v2/issues?ancestor=" + corpus.Root + "&limit=50",
 			"/api/v2/projects/" + corpus.PublicProject + "/issues?ancestor=" + corpus.Root + "&limit=50",
 		} {
-			_, rep := rig.measureRequest(t, get(target))
+			resp, rep := rig.measureRequest(t, get(target))
 			assertNoUnclassified(t, target, rep)
+			requirePageItemsAtMost(t, target, database, rep, decodeV2IssueListPage(t, resp).Items)
 			for _, kind := range []string{"custom", "generic"} {
 				parts := rep.rowsByPart(kind)
 				if parts[issueScanStart] > float64(rootSub+2) {
@@ -1422,8 +1427,9 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			"/api/v2/issues?ancestor=" + corpus.ThreeBelowRoot + "&limit=50",
 			"/api/v2/projects/" + corpus.PublicProject + "/issues?ancestor=" + corpus.ThreeBelowRoot + "&limit=50",
 		} {
-			_, rep := rig.measureRequest(t, get(target))
+			resp, rep := rig.measureRequest(t, get(target))
 			assertNoUnclassified(t, target, rep)
+			requirePageItemsAtMost(t, target, database, rep, decodeV2IssueListPage(t, resp).Items)
 			for _, kind := range []string{"custom", "generic"} {
 				parts := rep.rowsByPart(kind)
 				if parts[issueScanStart] > float64(threeSub+2) {
@@ -1439,8 +1445,9 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		// subtree and its 3 ancestors.
 		for _, extra := range []string{"priority=1", "advances=" + corpus.Priorities[0].ID} {
 			target := "/api/v2/issues?ancestor=" + corpus.ThreeBelowRoot + "&" + extra + "&limit=50"
-			_, rep := rig.measureRequest(t, get(target))
+			resp, rep := rig.measureRequest(t, get(target))
 			assertNoUnclassified(t, target, rep)
+			requirePageItemsAtMost(t, target, database, rep, decodeV2IssueListPage(t, resp).Items)
 			for _, kind := range []string{"custom", "generic"} {
 				parts := rep.rowsByPart(kind)
 				if parts[issueScanStart] > float64(threeSub+2) {
@@ -1479,8 +1486,9 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		q5.Set("limit", "50")
 		for _, extra := range []string{"priority=1", "advances=" + corpus.Priorities[0].ID} {
 			target := "/api/v2/issues?" + q5.Encode() + "&" + extra
-			_, rep := rig.measureRequest(t, get(target))
+			resp, rep := rig.measureRequest(t, get(target))
 			assertNoUnclassified(t, target, rep)
+			requirePageItemsAtMost(t, target, database, rep, decodeV2IssueListPage(t, resp).Items)
 			for _, kind := range []string{"custom", "generic"} {
 				parts := rep.rowsByPart(kind)
 				if parts[issueScanStart] > 5 {
@@ -1584,6 +1592,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
 			t.Fatalf("vacuum analyze Production: %v", err)
 		}
+		issues := loadStoredIssues(t, database)
 		rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
 
 		get := func(target string) *http.Request {
@@ -1591,21 +1600,55 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		}
 
 		// 869-issue subtree alone, on project route, and with priority=1 / advances=<largest>.
-		for _, target := range []string{
-			"/api/v2/issues?ancestor=" + corpus.Subtree869 + "&limit=50",
-			"/api/v2/projects/" + corpus.LargestProject + "/issues?ancestor=" + corpus.Subtree869 + "&limit=50",
-			"/api/v2/issues?ancestor=" + corpus.Subtree869 + "&priority=1&limit=50",
-			"/api/v2/issues?ancestor=" + corpus.Subtree869 + "&advances=" + corpus.Priorities[0].ID + "&limit=50",
+		// Subtree869 is a root, so the plain rows climb nothing above it, as AccessTree's root row
+		// holds.
+		for _, row := range []struct {
+			target string
+			chain  int
+		}{
+			{"/api/v2/issues?ancestor=" + corpus.Subtree869 + "&limit=50", 0},
+			{"/api/v2/projects/" + corpus.LargestProject + "/issues?ancestor=" + corpus.Subtree869 + "&limit=50", 0},
+			{"/api/v2/issues?ancestor=" + corpus.Subtree869 + "&priority=1&limit=50", refs.IssueDepthCap},
+			{"/api/v2/issues?ancestor=" + corpus.Subtree869 + "&advances=" + corpus.Priorities[0].ID + "&limit=50", refs.IssueDepthCap},
 		} {
-			_, rep := rig.measureRequest(t, get(target))
-			assertNoUnclassified(t, target, rep)
+			resp, rep := rig.measureRequest(t, get(row.target))
+			assertNoUnclassified(t, row.target, rep)
+			requirePageItemsAtMost(t, row.target, database, rep, decodeV2IssueListPage(t, resp).Items)
 			for _, kind := range []string{"custom", "generic"} {
 				parts := rep.rowsByPart(kind)
 				if parts[issueScanStart] > 871 {
-					t.Errorf("%s (%s): start read %.0f rows, want <= 871 (869 subtree + anchor)\n%s", target, kind, parts[issueScanStart], rep.summary())
+					t.Errorf("%s (%s): start read %.0f rows, want <= 871 (869 subtree + anchor)\n%s", row.target, kind, parts[issueScanStart], rep.summary())
 				}
-				if parts[issueScanChain] > float64(refs.IssueDepthCap) {
-					t.Errorf("%s (%s): chain read %.0f rows, want <= %d\n%s", target, kind, parts[issueScanChain], refs.IssueDepthCap, rep.summary())
+				if parts[issueScanChain] > float64(row.chain) {
+					t.Errorf("%s (%s): chain read %.0f rows, want <= %d\n%s", row.target, kind, parts[issueScanChain], row.chain, rep.summary())
+				}
+			}
+		}
+
+		// ancestor=ThreeBelowRoot alone, on its project's route, and with priority=1 /
+		// advances=<largest>: starting set <= subtree + 2, chain <= 3 (its 3 ancestors), as
+		// AccessTree's rows 2 and 3 hold. A parent of Production can sit in another project, so the
+		// project route names the anchor's own.
+		threeSub := len(oracleSubtree(issues, corpus.ThreeBelowRoot))
+		if threeSub == 0 {
+			t.Fatalf("%s has no issue below it: anchor_chain climbs only where ancestor_all holds an issue, so a chain bound would hold of a read that climbs nothing", corpus.ThreeBelowRoot)
+		}
+		for _, target := range []string{
+			"/api/v2/issues?ancestor=" + corpus.ThreeBelowRoot + "&limit=50",
+			"/api/v2/projects/" + issues[corpus.ThreeBelowRoot].Project + "/issues?ancestor=" + corpus.ThreeBelowRoot + "&limit=50",
+			"/api/v2/issues?ancestor=" + corpus.ThreeBelowRoot + "&priority=1&limit=50",
+			"/api/v2/issues?ancestor=" + corpus.ThreeBelowRoot + "&advances=" + corpus.Priorities[0].ID + "&limit=50",
+		} {
+			resp, rep := rig.measureRequest(t, get(target))
+			assertNoUnclassified(t, target, rep)
+			requirePageItemsAtMost(t, target, database, rep, decodeV2IssueListPage(t, resp).Items)
+			for _, kind := range []string{"custom", "generic"} {
+				parts := rep.rowsByPart(kind)
+				if parts[issueScanStart] > float64(threeSub+2) {
+					t.Errorf("%s (%s): start read %.0f rows, want <= %d\n%s", target, kind, parts[issueScanStart], threeSub+2, rep.summary())
+				}
+				if parts[issueScanChain] > 3 {
+					t.Errorf("%s (%s): 3-below chain read %.0f rows, want <= 3\n%s", target, kind, parts[issueScanChain], rep.summary())
 				}
 			}
 		}
@@ -1634,13 +1677,39 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		q5.Set("limit", "50")
 		for _, extra := range []string{"priority=1", "advances=" + corpus.Priorities[0].ID} {
 			target := "/api/v2/issues?" + q5.Encode() + "&" + extra
-			_, rep := rig.measureRequest(t, get(target))
+			resp, rep := rig.measureRequest(t, get(target))
 			assertNoUnclassified(t, target, rep)
+			requirePageItemsAtMost(t, target, database, rep, decodeV2IssueListPage(t, resp).Items)
 			for _, kind := range []string{"custom", "generic"} {
 				parts := rep.rowsByPart(kind)
 				if parts[issueScanStart] > 5 {
 					t.Errorf("%s (%s): start read %.0f rows, want <= 5\n%s", target, kind, parts[issueScanStart], rep.summary())
 				}
+			}
+		}
+
+		// key= of a root with no child and three blockers, as AccessTree's BlockedThrice: of the
+		// issues, its own row, read as the key the read starts from, as its chain's one row and as
+		// the page's item, and its 3 blockers' rows by primary key, and no other issue row.
+		var blockedThrice string
+		if err := database.Pool.QueryRow(ctx, `
+			select i.key from issues i
+			where i.parent_key is null
+			  and not exists (select 1 from issues c where c.parent_key = i.key)
+			  and (select count(*) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by') = 3
+			order by i.key limit 1`).Scan(&blockedThrice); err != nil {
+			t.Fatalf("find a root of Production with no child and three blockers: %v", err)
+		}
+		target := "/api/v2/issues?key=" + blockedThrice
+		resp, rep := rig.measureRequest(t, get(target))
+		if p := decodeV2IssueListPage(t, resp); len(p.Items) != 1 || p.Items[0].Key != blockedThrice {
+			t.Fatalf("%s returned %+v, want [%s]", target, p.Items, blockedThrice)
+		}
+		assertNoUnclassified(t, target, rep)
+		for _, kind := range []string{"custom", "generic"} {
+			parts := rep.rowsByPart(kind)
+			if read := totalIssueRows(rep, kind); read > 6 || parts[issueScanPageItem] > 4 || parts[issueScanChain] > 1 || rep.maxStatementRows(kind, issueScanStart) > 1 {
+				t.Errorf("%s (%s): read %v, %.0f issue rows in all, want its own row and its 3 blockers' rows alone\n%s", target, kind, parts, read, rep.summary())
 			}
 		}
 	})
@@ -1694,8 +1763,9 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		// rows and the page's own rows alone.
 		cursor = fixture.maxEventID()
 		fixture.change(fixture.descendants...)
-		_, rep = measure(fromCursor("/api/v2/issues?ancestor="+fixture.anchor+"&limit=50", cursor))
+		subtreePage, rep := measure(fromCursor("/api/v2/issues?ancestor="+fixture.anchor+"&limit=50", cursor))
 		requireExaminedAtMost(t, "ancestor= of 1,500", rep, changedAfterBound)
+		requirePageItemsAtMost(t, "ancestor= of 1,500", database, rep, subtreePage.Items)
 		for _, kind := range []string{"custom", "generic"} {
 			if start := rep.maxStatementRows(kind, issueScanStart); start > float64(len(fixture.descendants)+2) {
 				t.Errorf("ancestor= of 1,500 (%s): a statement read %.0f rows of the subtree, want at most %d and the anchor\n%s", kind, start, len(fixture.descendants), rep.summary())
@@ -1714,9 +1784,11 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		} {
 			cursor = fixture.maxEventID()
 			fixture.change(append(append(slices.Clone(fixture.flat[:1200]), row.match), fixture.flat[1200:1499]...)...)
-			_, rep = measure(fromCursor("/api/v2/issues?"+row.query+"&limit=50", cursor))
+			var page v2ChangedAfterTestPage
+			page, rep = measure(fromCursor("/api/v2/issues?"+row.query+"&limit=50", cursor))
 			requireExaminedAtMost(t, row.query, rep, changedAfterBound)
 			requireStartAtMost(t, row.query, rep, changedAfterBound)
+			requirePageItemsAtMost(t, row.query, database, rep, page.Items)
 		}
 
 		// key= of the one key behind 1,500 other changes: that key's row, its chain and its blockers'
@@ -2813,6 +2885,42 @@ func requireStartAtMost(t *testing.T, label string, rep issueScanReport, bound f
 	requireLastEventStartAtMost(t, label, rep, bound)
 }
 
+// requirePageItemsAtMost fails unless, under each plan, each statement of rep read at most as many
+// rows of issues for its page's items (issueScanPageItem) as items hold: each item's own row, its
+// direct children, which progress counts, and its blockers' rows, which blocked_by reads by key.
+// Both counts take the rows the reader may not read, which the statements read and then drop.
+func requirePageItemsAtMost(t *testing.T, label string, database *store.Store, rep issueScanReport, items []v2IssueListTestItem) {
+	t.Helper()
+	keys := make([]string, len(items))
+	for i, item := range items {
+		keys[i] = item.Key
+	}
+	var children, blockers float64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from issues where parent_key = any($1::text[])),
+		       (select count(*) from issue_links where issue_key = any($1::text[]) and kind = 'blocked_by')`,
+		keys).Scan(&children, &blockers); err != nil {
+		t.Fatalf("%s: count the children and the blockers of its page's items: %v", label, err)
+	}
+	bound := float64(len(keys)) + children + blockers
+	for kind, scans := range map[string][]issueScanRecord{"custom": rep.Custom, "generic": rep.Generic} {
+		read, rounding := map[int]float64{}, map[int]float64{}
+		for _, s := range scans {
+			if s.Relation == issuesTable && s.Part == issueScanPageItem {
+				_, r := v2NodeRows(s.Node)
+				read[s.Statement] += s.RowsRead
+				rounding[s.Statement] += r
+			}
+		}
+		for statement, rows := range read {
+			if rows-rounding[statement] > bound {
+				t.Errorf("%s (%s stmt#%d): read %.0f rows of issues for its page's items, want at most %.0f: the %d items' own rows, their %.0f children and their %.0f blockers' rows\n%s",
+					label, kind, statement, rows, bound, len(keys), children, blockers, rep.summary())
+			}
+		}
+	}
+}
+
 // totalIssueRows sums every scan of issues under planKind, whatever part it fits.
 func totalIssueRows(rep issueScanReport, planKind string) float64 {
 	return totalRowsOf(rep, planKind, issuesTable)
@@ -3356,7 +3464,8 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	// answers where the private project holds no change (pagesWithoutPrivate, from the public
 	// changes alone): no changed_through names a private event, and the 1,000 a read examines are
 	// the reader's own. project=PB beside P02 reads P02 alone, and project=PB alone answers as a
-	// project with no change. The member reads the private changes.
+	// project with no change and sends no statement that reads issues or issue_last_event. The
+	// member reads the private changes.
 	t.Run("the outsider's reads examine no change of the private project", func(t *testing.T) {
 		cursor := fixture.maxEventID()
 		public := slices.Clone(fixture.flat[:4])
@@ -3391,19 +3500,30 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 			}
 		}
 		for _, row := range []struct {
-			query string
-			keys  []string
+			query     string
+			keys      []string
+			scansNone bool
 		}{
-			{"", public},
-			{"&project=P02&project=" + corpus.PrivateProject, public},
-			{"&project=" + corpus.PrivateProject, nil},
+			{"", public, false},
+			{"&project=P02&project=" + corpus.PrivateProject, public, false},
+			{"&project=" + corpus.PrivateProject, nil, true},
 		} {
 			for _, limit := range []int{2, 50} {
 				target := "/api/v2/issues?limit=" + strconv.Itoa(limit) + row.query
 				want := pagesWithoutPrivate(row.keys, limit)
 				from := cursor
 				for index, page := range want {
-					got := read(t, outsider, fromCursor(target, from))
+					var got v2ChangedAfterTestPage
+					if row.scansNone {
+						response, rep := rig.measureRequestThatMayReadNothing(t, newDispatchRequest(t, http.MethodGet, fromCursor(target, from), nil, outsider))
+						if len(rep.Statements) != 0 {
+							t.Errorf("%s from %d as the outsider: sent %d statements that read issues or issue_last_event, want none, as it names no project the outsider may see\n%s",
+								target, from, len(rep.Statements), rep.summary())
+						}
+						got = decodeChangedAfterPage(t, response)
+					} else {
+						got = read(t, outsider, fromCursor(target, from))
+					}
 					if private[got.ChangedThrough] {
 						t.Errorf("%s from %d as the outsider: changed_through %d names a private event", target, from, got.ChangedThrough)
 					}
@@ -3441,6 +3561,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 			page, rep := measured(t, owner, fromCursor("/api/v2/issues?ancestor="+fixture.anchor+"&limit=250", from))
 			label := fmt.Sprintf("ancestor= page %d", pages)
 			requireExaminedAtMost(t, label, rep, changedAfterBound)
+			requirePageItemsAtMost(t, label, database, rep, page.Items)
 			for _, kind := range []string{"custom", "generic"} {
 				if start := rep.maxStatementRows(kind, issueScanStart); start > float64(len(fixture.descendants)+2) {
 					t.Errorf("%s (%s): a statement read %.0f rows of its starting set, want at most the subtree's %d and the anchor\n%s",
@@ -3479,6 +3600,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 				label := fmt.Sprintf("%s page %d", row.name, pages)
 				requireExaminedAtMost(t, label, rep, changedAfterBound)
 				requireStartAtMost(t, label, rep, changedAfterBound)
+				requirePageItemsAtMost(t, label, database, rep, page.Items)
 				keys = append(keys, page.keys()...)
 				if page.ChangedComplete {
 					if page.ChangedThrough != horizon {

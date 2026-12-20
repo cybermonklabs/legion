@@ -716,12 +716,14 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 // made for its arguments and under the generic plan: no statement reads a row of a relation of an
 // item's summary (v2PageRelations), its components and its advances relations among them, but the
 // page's items' own and, for the chained ones, those of the issues above them, nor more children
-// than the page's items have, nor more issues up their parent chains than those chains hold; and
-// the walks up the parent chains of the issues a request tests, and the advances relations of those
-// issues, read a row only under priority= and advances=, whose answer an issue above decides. Each
-// bound is what the corpus holds for the page (v2PageScope). Each form is read once more at its
-// first page past the end, which holds no issue (for changed_after=, after the corpus's newest
-// event), where none of its statements reads an item's summary, components, children or chain.
+// than the page's items have, nor more of its items' own rows than the page holds where it reads
+// for them, nor more blockers' rows than its items have, nor more issues up their parent chains
+// than those chains hold; and the walks up the parent chains of the issues a request tests, and the
+// advances relations of those issues, read a row only under priority= and advances=, whose answer
+// an issue above decides. Each bound is what the corpus holds for the page (v2PageScope). Each form
+// is read once more at its first page past the end, which holds no issue (for changed_after=, after
+// the corpus's newest event), where none of its statements reads an item's summary, components,
+// children or chain.
 //
 // At the base, every form's statement reads issue_links, issue_components, issue_component_members
 // and priority_tuples whole on production's corpus, and route_status reads every match's summary.
@@ -784,11 +786,12 @@ func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {
 // v2PageScope is what a page's statements may read: of each relation of v2PageRelations the rows
 // it holds for each of the page's items, and for a chained one for each row of the items' walks
 // up their parent chains (the item and each issue above it, as many times as the walks reach it);
-// the page's items' children; and the rows of those walks.
+// the page's items' children and the issues that block them; and the rows of those walks.
 type v2PageScope struct {
 	page      []string
 	relations map[string]float64
 	children  float64
+	blockers  float64
 	chains    float64
 }
 
@@ -839,19 +842,23 @@ func newV2PageScope(t *testing.T, database *store.Store, issues map[string]store
 	for _, count := range held(`select parent_key, count(*) from issues where parent_key = any($1::text[]) group by 1`, page) {
 		scope.children += count
 	}
+	for _, count := range held(`select issue_key, count(*) from issue_links where issue_key = any($1::text[]) and kind = 'blocked_by' group by 1`, page) {
+		scope.blockers += count
+	}
 	return scope
 }
 
 // hold fails t for each read of plan, one of a statement target sent for form, past the scope. A
-// node that reads for the page's items (their summaries, components, children and chains) looks up
-// one key a loop, a loop that finds no row included, so a node of more loops than the keys it may
-// look up (the page's items, or for a chained one the rows of their walks) looks up a key outside
-// the page; and a statement that reads for the page's items answers at most a row for each.
+// node that reads for the page's items (their summaries, components, children, blockers and
+// chains) looks up one key a loop, a loop that finds no row included, so a node of more loops than
+// the keys it may look up (the page's items, their blocked_by links, or for a chained one the rows
+// of their walks) looks up a key outside the page; and a statement that reads for the page's items
+// answers at most a row for each and reads at most each one's own row.
 func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2StatementPlan) {
 	t.Helper()
 	type tally struct{ read, rounding float64 }
 	relations, chains := map[string]tally{}, map[string]tally{}
-	var children, tested tally
+	var children, tested, items, blockers tally
 	failed, readsForItems := false, false
 	page := float64(len(s.page))
 	lookups := func(node explaintest.Node, keys float64) {
@@ -892,10 +899,22 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 		case term == "" && (node.Alias == "c" || strings.HasPrefix(node.Alias, "c_")):
 			add(&children)
 			lookups(node, page)
+		case term == "" && (node.Alias == "blocker" || strings.HasPrefix(node.Alias, "blocker_")):
+			add(&blockers)
+			lookups(node, s.blockers)
+		// A pinned plain page's keys read probes each of the reader's pins here, more than a project's
+		// page holds, and reads for no item, so this tally is held to the page only where the statement
+		// reads for its items.
+		case term == "" && (node.Alias == "i" || strings.HasPrefix(node.Alias, "i_")):
+			add(&items)
 		}
 	}
 	if root := plan.nodes[0]; readsForItems && root.Rows*root.Loops > page {
 		t.Errorf("%s (%s plan): answers %.0f rows and reads for the page's items, where the page holds %.0f", target, plan.kind, root.Rows*root.Loops, page)
+		failed = true
+	}
+	if readsForItems && items.read-items.rounding > page {
+		t.Errorf("%s (%s plan): reads %.0f issues by their own rows and reads for the page's items, where the page holds %.0f", target, plan.kind, items.read, page)
 		failed = true
 	}
 
@@ -907,6 +926,10 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 	}
 	if children.read-children.rounding > s.children {
 		t.Errorf("%s (%s plan): reads %.0f issues to count children, where the page's items have %.0f", target, plan.kind, children.read, s.children)
+		failed = true
+	}
+	if blockers.read-blockers.rounding > s.blockers {
+		t.Errorf("%s (%s plan): reads %.0f issues for blocked_by, where the page's items have %.0f blockers", target, plan.kind, blockers.read, s.blockers)
 		failed = true
 	}
 	for term, read := range chains {

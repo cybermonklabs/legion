@@ -26,7 +26,7 @@ const issueListCaptureDirEnv = "ISSUE_LIST_CAPTURE_DIR"
 
 // filtersBaseServerEnv names an envoy-dispatch built at the base commit, which the test asks for
 // each filter of the /api/v2 issue list and which refuses each as an unknown query key. Unset, the
-// test reads no base.
+// base's subtest skips.
 const filtersBaseServerEnv = "DISPATCH_BASE_SERVER"
 
 // changedAfterPadding is how many issues of P01 the test changes between and after its two
@@ -536,8 +536,7 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 
 	t.Run("the base refuses each filter as an unknown query key", func(t *testing.T) {
 		if baseServer == "" {
-			t.Logf("%s is unset: build envoy-dispatch at the base commit and name it there to read the base's refusals", filtersBaseServerEnv)
-			return
+			t.Skipf("%s is unset: build envoy-dispatch at the base commit and name it there to read the base's refusals", filtersBaseServerEnv)
 		}
 		base := startDispatchProcessWith(t, storetest.Empty(t), dispatchOptions{Binary: baseServer})
 		base.waitHealthy(t)

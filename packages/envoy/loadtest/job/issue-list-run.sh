@@ -119,24 +119,46 @@
 #                 seeded with --corpus issue-lists at the profile tenfold
 #                 (LOADTEST_ISSUE_LIST_PROFILE, which stack.sh hands loadgen seed-issue-lists as
 #                 -profile: issuelistseed.Tenfold, 163,710 issues, the largest project of 75,580,
-#                 then the restricted reader person-10 and the private project, whose list names
-#                 person-7 alone). Then load's EXPLAIN of the forms, each form at its first page
-#                 and at its last: the last as a form of its own, <form>-last, at offset= the last
-#                 multiple of the page's limit below the first page's total, or, where the total is
-#                 null (changed_after), at changed_after= the first page's changed_through, while it
-#                 says changed_complete false; a form of one page has no last. It writes
-#                 explain-v2.md and explain-v2.json: for each form and page its status, bytes and
-#                 server time (elapsed_ms, db_ms and db_calls of its line in Dispatch's log); for
-#                 each of its statements, custom and generic, the execution and planning time, the
-#                 shared hit and read buffers and the rows; and each top-level term's share of the
-#                 execution time (plan_terms: each CTE, InitPlan and SubPlan off the main plan's
-#                 tree, and the main plan, by its actual total time times its loops). No step and no
-#                 judge: it passes once both files are in the bucket and every statement EXPLAINed
-#                 within explain_statement_timeout.
+#                 its walk reader person-11, a restricted member on that project's access list
+#                 alone, then the restricted reader person-10 and the private project, whose list
+#                 names person-7 alone); and after it routes-INFRA-7548-v2-priority-gate.txt, the
+#                 query-plan gate's priority forms: GET /api/v2/issues and the largest project's
+#                 route, each with priority=none, with every priority level (priority=0, 1, 2, 3
+#                 and none) and with advances=none, as the v2 mix's three readers (person-10 on its
+#                 own project's route) and as the walk reader, whom the seeded template must hold
+#                 as the corpus names it (v2_walk_reader_check, walk-reader.txt); a form both mixes
+#                 name is the same line in each and is read once. Then load's EXPLAIN of the forms
+#                 of both mixes, each form at its first page and at its last:
+#                 the last as a form of its own, <form>-last, at offset= the last multiple of the
+#                 page's limit below the first page's total, or, where the total is null
+#                 (changed_after), at changed_after= the first page's changed_through, while it
+#                 says changed_complete false; a form of one page has no last. The boot fills of
+#                 priority_members and issue_resolved read done there, as the seeded template holds
+#                 them. Then the gate's forms so again with those fills not done
+#                 (v2_gate_not_done): Dispatch stopped, each fill's progress row set done false, a
+#                 session of this script holding the rows for update from then until after the
+#                 pass, so no batch of the fills can move them (a select of each for update nowait
+#                 must be refused), and Dispatch booted again on them (stack.sh start-dispatch);
+#                 each fill's done and cursor are read after that boot and after the pass, and the
+#                 run fails unless each reads done false with its cursor unmoved. It writes
+#                 explain-v2.md and explain-v2.json: for each form and page of each pass its status,
+#                 bytes and server time (elapsed_ms, db_ms and db_calls of its line in Dispatch's
+#                 log); for each of its statements, custom and generic, the execution and planning
+#                 time, the shared hit and read buffers and the rows; each top-level term's share
+#                 of the execution time (plan_terms: each CTE, InitPlan and SubPlan off the main
+#                 plan's tree, and the main plan, by its actual total time times its loops); each
+#                 hash node's buckets, batches and peak memory (Hash, HashAggregate and hashed
+#                 SubPlan), from which work_mem is sized, and the file of the whole plan in
+#                 explain.tgz or explain-not-done.tgz; and each gate read's server time by reader
+#                 and fill state beside the gate's bound, 300 ms of server time on one read at
+#                 rest, with the fills' readings. No step: it passes once both files are in the
+#                 bucket, every statement EXPLAINed within explain_statement_timeout, and every
+#                 gate read answered 200 within the bound with each form's first page read in both
+#                 passes; a read over the bound, or not answered 200, fails the run (3).
 #   v2-tenfold    c-v2-tenfold, R7's run of the /api/v2 list at ten times the data, at
 #                 ISSUE_LIST_SIDE's commit in load's Job shape: v2-explain's setup and seed
 #                 (routes-INFRA-7548-v2-tenfold.txt over the Tenfold corpus), no EXPLAIN, and
-#                 load's step at the mix's 49 requests a second (each form at 1 a second, the plain
+#                 load's step at the mix's 57 requests a second (each form at 1 a second, the plain
 #                 forms too, as the mix's header says), load's sessions, writes and 5-minute
 #                 warm-up, and a 30-minute window. Each form pages through its whole answer at
 #                 limit 250, a page a request in its own slots, and then from its first page again
@@ -151,7 +173,10 @@
 #                 --before-window script, job/v2-tenfold-start-state.sh, makes the start state of
 #                 issues after the step's reset and before its probe and warm-up (v2-start-state,
 #                 below): at least 50% of its heap pages not all-visible, read right after its
-#                 updates, before any autovacuum, and each build's own settings of issues back.
+#                 updates, before any autovacuum, and each build's own settings of issues back;
+#                 with ISSUE_LIST_V2_START_STATE=skip it makes no update and refuses nothing, and
+#                 takes its reading alone, named "start state skipped", which report.md and
+#                 v2-tenfold.json name the start state skipped by.
 #                 Beside the step, a reader in the background reads, at the window's start and at
 #                 its end, the share of the heap pages of issues that are all-visible (relallvisible
 #                 over relpages of pg_class, each read just after an analyze (skip_locked) of
@@ -162,13 +187,17 @@
 #                 filter and form, its offered and completed counts, the p50, p95 and p99 of its
 #                 server time and of its db_ms, and its 5xx count, over the whole window and,
 #                 beside them, over its last 5 minutes alone, each form judged on the read limits
-#                 over both (p95 at most 300 ms, p99 at most 1 s, at most one 5xx in 1,000), with
-#                 the all-visible share after the updates and at the window's start and end, and
-#                 the autovacuum runs on issues from the first reading to the window's start and
-#                 in the window. Visibility recovery is judged separately from latency: at least
-#                 one autovacuum must complete after the dirty reading and at least 90% of issues'
-#                 pages must be all-visible at window start. No manual vacuum follows the dirty
-#                 reading. Then the totals after
+#                 over both (p95 at most 300 ms, p99 at most 1 s, at most one 5xx in 1,000); each
+#                 form's pages, last pages and pager faults over the whole window (summary.json's
+#                 cursor of its line), a form whose pager reached no last page in the window
+#                 failing, its faults not judged; and the all-visible share after the updates and
+#                 at the window's start and end, with the autovacuum runs on issues from the first
+#                 reading to the window's start and in the window, the judge holding the visibility
+#                 recovery of issues as a verdict of its own beside latency: at least one
+#                 autovacuum of issues completed from the reading after the updates to the window's
+#                 start, and at least 90% of its heap pages all-visible at the window's start (a
+#                 skipped start state's recovery is not judged). No manual vacuum follows the
+#                 reading after the updates. Then the totals after
 #                 the window (v2_totals): stack.sh start-dispatch starts Dispatch again, which the
 #                 step stopped, on the step's database as the window's writes left it, with no
 #                 write, so the totals read the rows the window's writes left and no total moves
@@ -193,23 +222,27 @@
 #                 writes report.md (the judge's report, then the totals' table)
 #                 and v2-tenfold.json (the run, the commits, the corpus, the window, the
 #                 all-visible readings, the judge's command, rows and verdict, and each form's
-#                 count, pages and totals), and passes only when every row meets the read limits
-#                 over both spans and every page's total is its count.
+#                 count, pages and totals), and passes only when the judge passes (every row within
+#                 the read limits over both spans, each form's pager at a last page in the window,
+#                 and the visibility recovered) and every page's total is its count; a failed
+#                 run's last line names each verdict that failed, from the judge's error.
 #                 Its negative controls run the same Job at ISSUE_LIST_SIDE=base: with
 #                 ISSUE_LIST_BASE_COMMIT=aefc0ed54a9338aef5fd6de168e4e93dbca59c5d, the head of
 #                 #6938 when R7 was written, whose page statement gathers, sorts and counts the
 #                 whole filtered list in one statement (the base side builds that commit's Dispatch
-#                 with this tree's harness, as load's base side does), it must fail GET
-#                 /api/v2/issues's plain form on the read limits; with ISSUE_LIST_BASE_COMMIT a
-#                 scratch commit of the head with job/v2-tenfold-count-cap.patch applied (git
-#                 apply), pushed and never merged, whose totals count at most 1,000 issues, the
-#                 totals must differ on each form whose count is above 1,000; and with
-#                 ISSUE_LIST_BASE_COMMIT a scratch commit of the head without the migration that
-#                 sets the autovacuum settings of issues, pushed and never merged, no autovacuum
-#                 completes before the window and at least 50% of its pages remain not all-visible,
-#                 so it fails visibility recovery. Report both builds' three visibility readings,
-#                 autovacuum counts and plain-list latency percentiles. This control need not fail
-#                 latency; the head keeps every latency limit.
+#                 with this tree's harness, as load's base side does), and
+#                 ISSUE_LIST_V2_START_STATE=skip, since that build's step refused the start state,
+#                 it must fail GET /api/v2/issues's plain form on the read limits; with
+#                 ISSUE_LIST_BASE_COMMIT a scratch commit of the head with
+#                 job/v2-tenfold-count-cap.patch applied (git apply), pushed and never merged, whose
+#                 totals count at most 1,000 issues, the totals must differ on each form whose count
+#                 is above 1,000; and with ISSUE_LIST_BASE_COMMIT a scratch commit of the head
+#                 without the migration that sets the autovacuum settings of issues, pushed and
+#                 never merged, no autovacuum completes before the window and at least 50% of its
+#                 pages remain not all-visible, so the judge fails its visibility recovery and the
+#                 run fails on it; report.md gives its three visibility readings, autovacuum
+#                 counts and plain-list latency percentiles beside the head's. This control need
+#                 not fail latency; the head keeps every latency limit.
 #                 Its Job, its disk reading, its two samplers and its report's last section are
 #                 load's (build-nosandbox, local SSD, disk_reading, disk_report).
 #   check-stream  c-stream. Builds the D/api test binary at ISSUE_LIST_COMMIT and runs it against
@@ -261,7 +294,7 @@
 #                 issues and each index of issues the base has at its first snapshot at most the
 #                 larger base value plus the larger of the two base runs' difference of it and one
 #                 8 KiB page (8,192 bytes), its line giving the base values, which allowance it
-#                 took and each head run's value (an index a run has not counts 0 there); (c) its
+#                 took and each head run's value; (c) its
 #                 indexes of issues the base's and issues_list_order and issues_project_list_order
 #                 and no other, and each index of issues the base lacks reported at both snapshots
 #                 and failed when its definition names a column the append writes (last_seq,
@@ -279,13 +312,16 @@
 #                 and autoanalyze counts and time are reported in the tables, without attributing
 #                 any record to an operation or a process. Its last line
 #                 is `heap-only-judge: pass` (exit 0) or `heap-only-judge: fail: <the terms that
-#                 fail>` (exit 1); four runs it cannot read, a run with no write request or no
-#                 update of issues to judge, a run without the kinds phase's object (any run before
-#                 the phase), a run without the row counts of a kind (any run before those
+#                 fail>` (exit 1); four runs it cannot read, a run whose side is not its place's,
+#                 two base runs that name two dispatch_commits, two head runs that do, head runs
+#                 that name the base runs' (or a run that names none), a run with no write request
+#                 or no update of issues to judge, a run without the kinds phase's object (any run
+#                 before the phase), a run without the row counts of a kind (any run before those
 #                 readings), a kind whose counts were not read at least 10 s after its driver
-#                 stopped and again with the two readings equal, and a head run whose snapshots
-#                 hold no definition of an index the base lacks are refused (exit 2), each naming
-#                 its run (and kind). Touches no cluster.
+#                 stopped and again with the two readings equal, a head run whose snapshots hold no
+#                 definition of an index the base lacks, and a run with no size at its first
+#                 snapshot of the heap of issues or of an index of issues the base has are refused
+#                 (exit 2), each naming its run (and kind or size). Touches no cluster.
 #   v2-start-state STEP_DIR
 #                 run-step.sh's, through job/v2-tenfold-start-state.sh, in v2-tenfold's Job,
 #                 with STEP_DIR the step's directory and the stack that LOADTEST_ROOT's stack.json
@@ -303,14 +339,20 @@
 #                 updates and that reading, the dead rows then reach autovacuum's trigger without
 #                 the table's settings (50 plus a fifth of the rows, as the server's settings
 #                 give it), fewer than 50% of the heap pages are then not all-visible, or the
-#                 storage parameters of issues did not come back.
+#                 storage parameters of issues did not come back. With
+#                 ISSUE_LIST_V2_START_STATE=skip it makes no update and refuses nothing: it reads
+#                 the all-visible share alone (the reading "start state skipped"), writes
+#                 start-state.json as that reading with skipped true, and exits 0; any other value
+#                 but empty exits 2.
 #   help          prints this header.
 #
 # Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 # `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
 # read limits, which the base load run's GET /api/v1/issues line must be: c-limits' negative
-# control; a form over the read limits or a page whose total is not its form's count by SQL,
-# which v2-tenfold's controls must give; a test that failed; a base verdict other than the test's
+# control; a form over the read limits, a form whose pager reached no last page, a visibility of
+# issues that did not recover before the window or a page whose total is not its form's count by
+# SQL, which v2-tenfold's controls must give; a priority=none read over the query-plan gate's
+# bound in v2-explain; a test that failed; a base verdict other than the test's
 # doc names; a new lint finding) or 4 when the harness could not run it, which it reads from the
 # text its tools print as well as from their status (a build that failed, a seed or a step that did
 # not say it was done, a probe that did not pass, a step set aside, a named test that reported SKIP
@@ -334,6 +376,8 @@
 #   ISSUE_LIST_RUN          the run's name, the bucket prefix's last part: letters, digits, '.', '_', '-'
 #   ISSUE_LIST_BUCKET       the build bucket's output prefix for this issue, gs://<build bucket>/out/infra-7548
 #   ISSUE_LIST_QUALITY_REPORT  lint-counts alone: 1 runs the quality report too
+#   ISSUE_LIST_V2_START_STATE  v2-tenfold alone: skip makes the start state a reading of issues with no
+#                           update and no refusal (v2-start-state); else empty
 #   ISSUE_LIST_CPUS         the container's CPU limit: Dispatch's GOMAXPROCS (LOADTEST_GOMAXPROCS)
 #   ISSUE_LIST_CPU_REQUESTED, ISSUE_LIST_MEMORY_BYTES  the CPU request and the memory limit, recorded
 #   ISSUE_LIST_WORK         default /scratch: the build-scratch claim, or for load and v2-tenfold an
@@ -368,8 +412,9 @@
 #   ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=heap-only-head-1 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-head-1.yaml"
 #   ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=heap-only-head-2 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-head-2.yaml"
 #   ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=v2-explain-head-1 bash issue-list-run.sh render v2-explain >"$TMPDIR/infra-7548-v2-explain-head-1.yaml"
+#   ISSUE_LIST_SIDE=base ISSUE_LIST_RUN=v2-explain-base-1 bash issue-list-run.sh render v2-explain >"$TMPDIR/infra-7548-v2-explain-base-1.yaml"
 #   ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=v2-tenfold-head-1 bash issue-list-run.sh render v2-tenfold >"$TMPDIR/infra-7548-v2-tenfold-head-1.yaml"
-#   ISSUE_LIST_SIDE=base ISSUE_LIST_BASE_COMMIT=aefc0ed54a9338aef5fd6de168e4e93dbca59c5d ISSUE_LIST_RUN=v2-tenfold-base-1 bash issue-list-run.sh render v2-tenfold >"$TMPDIR/infra-7548-v2-tenfold-base-1.yaml"
+#   ISSUE_LIST_SIDE=base ISSUE_LIST_BASE_COMMIT=aefc0ed54a9338aef5fd6de168e4e93dbca59c5d ISSUE_LIST_V2_START_STATE=skip ISSUE_LIST_RUN=v2-tenfold-base-1 bash issue-list-run.sh render v2-tenfold >"$TMPDIR/infra-7548-v2-tenfold-base-1.yaml"
 #   ISSUE_LIST_SIDE=base ISSUE_LIST_BASE_COMMIT=<the count-cap scratch commit, 40 hex> ISSUE_LIST_RUN=v2-tenfold-cap-1 bash issue-list-run.sh render v2-tenfold >"$TMPDIR/infra-7548-v2-tenfold-cap-1.yaml"
 #   ISSUE_LIST_RUN=check-stream-1 bash issue-list-run.sh render check-stream >"$TMPDIR/infra-7548-check-stream-1.yaml"
 #   ISSUE_LIST_RUN=v1-same-1 bash issue-list-run.sh render v1-same >"$TMPDIR/infra-7548-v1-same-1.yaml"
@@ -636,6 +681,11 @@ render() {
   elif [ -n "${ISSUE_LIST_QUALITY_REPORT:-}" ]; then
     refused+=("ISSUE_LIST_QUALITY_REPORT is lint-counts' alone, and $mode was given '${ISSUE_LIST_QUALITY_REPORT}'")
   fi
+  if [ "$mode" = v2-tenfold ]; then
+    [[ ${ISSUE_LIST_V2_START_STATE:-} =~ ^(skip)?$ ]] || refused+=("ISSUE_LIST_V2_START_STATE='${ISSUE_LIST_V2_START_STATE}' is neither skip nor empty")
+  elif [ -n "${ISSUE_LIST_V2_START_STATE:-}" ]; then
+    refused+=("ISSUE_LIST_V2_START_STATE is v2-tenfold's alone, and $mode was given '${ISSUE_LIST_V2_START_STATE}'")
+  fi
   if ((${#refused[@]} > 0)); then
     printf 'issue-list-run: render: %s\n' "${refused[@]}" >&2
     return 2
@@ -650,7 +700,8 @@ render() {
       ISSUE_LIST_DEADLINE=$deadline ISSUE_LIST_CPU_REQUEST=$cpu_request ISSUE_LIST_TIMED=$timed \
       ISSUE_LIST_CPU_LIMIT=$cpu_limit ISSUE_LIST_MEMORY=$memory ISSUE_LIST_BASE_COMMIT=${ISSUE_LIST_BASE_COMMIT:-} \
       ISSUE_LIST_SIDE=${ISSUE_LIST_SIDE:-} ISSUE_LIST_QUALITY_REPORT=${ISSUE_LIST_QUALITY_REPORT:-} ISSUE_LIST_DISK=$disk \
-      yq '(.. | select(tag == "!!str" and test("\$\{[A-Z_]+\}"))) |= envsubst(nu) |
+      ISSUE_LIST_V2_START_STATE=${ISSUE_LIST_V2_START_STATE:-} \
+      yq '(.. | select(tag == "!!str" and test("\$\{[A-Z][A-Z0-9_]*\}"))) |= envsubst(nu) |
         (.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds) tag = "!!int" |
         with(select(strenv(ISSUE_LIST_TIMED) == "true");
           .spec.template.metadata.labels["theorem.dev/cpu-qos"] = "guaranteed" |
@@ -662,7 +713,7 @@ render() {
       "$job_dir/issue-list-job.yaml"
   ) || return 2
   # shellcheck disable=SC2016 # yq's regular expression
-  if ! yq -e '[.. | select(tag == "!!str" and test("\$\{[A-Z_]+\}"))] | length == 0' >/dev/null <<<"$rendered"; then
+  if ! yq -e '[.. | select(tag == "!!str" and test("\$\{[A-Z][A-Z0-9_]*\}"))] | length == 0' >/dev/null <<<"$rendered"; then
     printf 'issue-list-run: render: the rendered Job still holds a ${NAME}\n' >&2
     return 2
   fi
@@ -1314,16 +1365,16 @@ keep_form_statements() {
        window_reads: $read, dropped_as_loops: ($read - ($own | length)), dropped_as_repeats: (($own | length) - ($kept | length))}' "$1"
 }
 
-# mix_forms: each form of the route mix $mix as the load client sends it over the seeded corpus,
-# from loadgen issue-list-forms (the client's own render of each form's path, identity, encoding
-# and trees header, beside its rate and whether it is the priority page's), into $forms, one JSON
-# line a form; a mix or a corpus that loadgen refuses ends the run.
+# mix_forms MIX FILE: each form of the route mix MIX as the load client sends it over the seeded
+# corpus, from loadgen issue-list-forms (the client's own render of each form's path, identity,
+# encoding and trees header, beside its rate and whether it is the priority page's), into FILE, one
+# JSON line a form, uploaded; a mix or a corpus that loadgen refuses ends the run.
 mix_forms() {
-  forms=$out/issue-list-forms.jsonl
-  "$lt/stack.sh" loadgen issue-list-forms -mix "$mix" -issue-list-corpus "$LOADTEST_ROOT/issue-list-corpus.json" >"$forms" 2>"$out/issue-list-forms.err" ||
-    fail "loadgen issue-list-forms refused the mix or the corpus: $(tr '\n' ' ' <"$out/issue-list-forms.err")"
-  [ -s "$forms" ] || fail "loadgen issue-list-forms printed no form of $mix"
-  upload "$forms"
+  local err=${2%.jsonl}.err
+  "$lt/stack.sh" loadgen issue-list-forms -mix "$1" -issue-list-corpus "$LOADTEST_ROOT/issue-list-corpus.json" >"$2" 2>"$err" ||
+    fail "loadgen issue-list-forms refused $(basename -- "$1") or the corpus: $(tr '\n' ' ' <"$err")"
+  [ -s "$2" ] || fail "loadgen issue-list-forms printed no form of $1"
+  upload "$2"
 }
 
 # plan_terms: the jq definition of terms, the top-level terms of one statement's EXPLAIN (ANALYZE,
@@ -1336,14 +1387,30 @@ mix_forms() {
 # time of every node below it, and PostgreSQL runs a CTE's plan where its CTE Scan first reads it,
 # so a CTE's time is also inside the time of the term that scans it (the main plan, or another
 # CTE), and a term that is an InitPlan or SubPlan of a node is inside that node's: the shares are
-# each of the whole execution, not parts of it, and do not add up to 100.
+# each of the whole execution, not parts of it, and do not add up to 100. With it, hashes: every
+# hash node of the plan, InitPlans and SubPlans included, as EXPLAIN ANALYZE gives its memory, from
+# which work_mem is sized: a Hash node's buckets and batches (now and as planned) and its peak memory
+# in kB, a HashAggregate's (Strategy Hashed, or Mixed) planned partitions, batches, peak memory and
+# disk use, and a hashed SubPlan's top node, whose memory EXPLAIN does not give; each with its
+# rows (Actual Rows times Actual Loops) and loops. PostgreSQL 18 names a hashed SubPlan "SubPlan
+# <n>" and marks it hashed only where an expression reads it, "(hashed SubPlan <n>)", where an
+# older one names it "hashed SubPlan <n>": either way its subplan reads "hashed SubPlan <n>".
 # shellcheck disable=SC2016 # jq's program, whose $-words are its own
 plan_terms='def terms: ."Execution Time" as $exec
   | def term($name): (."Actual Total Time" * ."Actual Loops") as $ms
       | {term: $name, ms: ($ms * 1000 | round / 1000), share: (if $exec > 0 then ($ms / $exec * 10000 | round / 100) else null end)};
   [(.Plan | recurse(.Plans[]? | select(."Parent Relationship" != "InitPlan" and ."Parent Relationship" != "SubPlan"))
       | .Plans[]? | select(."Parent Relationship" == "InitPlan" or ."Parent Relationship" == "SubPlan") | term(."Subplan Name")),
-    (.Plan | term("main plan"))];'
+    (.Plan | term("main plan"))];
+  def hashes: ([.. | strings | match("hashed (SubPlan [0-9]+)"; "g") | .captures[0].string] | unique) as $hashed
+    | [.Plan | recurse(.Plans[]?)
+    | (."Subplan Name" as $n | if $n != null and any($hashed[]; . == $n) then "hashed " + $n else $n end) as $subplan
+    | select(."Node Type" == "Hash" or ."Strategy" == "Hashed" or ."Strategy" == "Mixed" or (($subplan // "") | startswith("hashed ")))
+    | {node: (if ."Node Type" == "Aggregate" and ."Strategy" == "Hashed" then "HashAggregate" elif ."Node Type" == "Aggregate" and ."Strategy" == "Mixed" then "MixedAggregate"
+              elif ."Node Type" == "SetOp" and ."Strategy" == "Hashed" then "HashSetOp" else ."Node Type" end),
+       subplan: $subplan, buckets: ."Hash Buckets", original_buckets: ."Original Hash Buckets",
+       batches: (."Hash Batches" // ."HashAgg Batches"), original_batches: ."Original Hash Batches", planned_partitions: ."Planned Partitions",
+       peak_memory_kb: ."Peak Memory Usage", disk_kb: ."Disk Usage", rows: (."Actual Rows" * ."Actual Loops"), loops: ."Actual Loops"}];'
 
 # form_headers FORM WHO ENCODING TREES FILE: into FILE, the headers of one request of the form FORM
 # as the load client sends it (routeForm.setHeaders and the identity of its line), its User-Agent
@@ -1366,7 +1433,7 @@ form_headers() {
   } >"$file"
 }
 
-# explain_request MIX_FORM PAGE RATE PATH WHO ENCODING TREES: under explain_forms (its dir and the
+# explain_request MIX_FORM PAGE RATE PATH WHO ENCODING TREES: under explain_pass (its dir and the
 # mix's form's line: RATE, WHO, ENCODING and TREES), one request of the form MIX_FORM at PATH: its
 # first page (PAGE first), as the form's name, or its last (PAGE last), as MIX_FORM-last, with the
 # form's headers (form_headers). It keeps the answer's body (<form>.body), the statements of the
@@ -1419,19 +1486,18 @@ last_page_path() {
     else empty end' 2>/dev/null || true
 }
 
-# explain_statement_timeout bounds each EXPLAIN (ANALYZE) of explain_forms. A statement that runs
+# explain_statement_timeout bounds each EXPLAIN (ANALYZE) of explain_pass. A statement that runs
 # longer at rest cannot meet the read limits under load, so its plan is recorded as one that did
 # not EXPLAIN, with the timeout as its error, rather than holding the run to its Job's deadline.
 explain_statement_timeout=60s
 
-# explain_forms [last]: the statements of one request of each form, with last a second request of
-# its last page (last_page_path) for each form whose first page is not its last, and EXPLAIN
-# (ANALYZE, BUFFERS) of each, custom and generic (the header says how), into $out/explain/ and
-# explain.md.
+# explain_forms PAGES MIXES FORMS...: the statements of one request of each form of the files FORMS
+# (mix_forms' lines of the route mixes MIXES names), with PAGES last a second request of its last
+# page (last_page_path) for each form whose first page is not its last, and EXPLAIN (ANALYZE,
+# BUFFERS) of each, custom and generic (the header says how), on a reset of the stack from the
+# seeded template (explain_pass), into $out/explain/ and explain.md.
 explain_forms() {
-  local pages=${1:-} dir=$out/explain
-  local rate form who path encoding trees before after last how_pages=""
-  local item sql args plan i n=0 version extensions
+  local pages=$1 mixes=$2 dir=$out/explain how_pages="" version extensions
   mkdir -p -- "$dir"
   logged explain-reset "$lt/stack.sh" reset "$out/explain-dispatch.log" || fail "stack.sh reset before the forms' EXPLAIN failed (explain-reset.log)"
 
@@ -1441,6 +1507,48 @@ explain_forms() {
   printf 'version: %s\nextensions:\n  %s\n' "$version" "${extensions//$'\n'/$'\n  '}" >"$out/database.txt"
   upload "$out/database.txt"
 
+  explain_pass "$dir" "$pages" "${@:3}"
+
+  jq -r -n --slurpfile forms "$dir/forms.jsonl" --slurpfile plans "$dir/plans.jsonl" '
+      def cell($f; $i; $p): ([$plans[] | select(.form == $f and .statement == $i and .plan == $p)] | .[0]) as $r
+        | if $r == null then "-" elif $r.error then "error: " + ($r.error | gsub("\\|"; "/")) else "\($r.execution_ms) ms, \($r.shared_hit + $r.shared_read) (\($r.shared_hit) + \($r.shared_read))" end;
+      "| Form | Status | Bytes | Statements | Fetches | Statement | Custom plan | Generic plan |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- |",
+      ($forms[] as $f
+        | ($f.statements | to_entries | map(select(.value.sql | test("^\\s*fetch\\s"; "i") | not))) as $st
+        | $f.fetches as $fetches
+        | "\($f.status)\(if $f.error_code != "" then " " + $f.error_code else "" end)" as $status
+        | if ($st | length) == 0 then "| \($f.form) | \($status) | \($f.bytes) | 0 | \($fetches) | - | - | - |"
+          else $st[] | "| \($f.form) | \($status) | \($f.bytes) | \($st | length) | \($fetches) | \(.value.sql | gsub("\\s+"; " ") | .[0:100] | gsub("\\|"; "/")) | \(cell($f.form; .key; "custom")) | \(cell($f.form; .key; "generic")) |"
+          end)' >"$dir/table.md" || fail "could not write the forms' table (explain/forms.jsonl, explain/plans.jsonl)"
+  {
+    if [ "$pages" = last ]; then
+      printf '# The forms'"'"' statements at their first and last pages, run %s\n\n' "$run"
+      how_pages=", and a second request of its last page where its first page is not its last, as a form of its own, <form>-last (offset= the last multiple of the page's limit below the first page's total, or, where the total is null, changed_after= the first page's changed_through)"
+    else
+      printf '# The forms'"'"' statements before the load, run %s\n\n' "$run"
+    fi
+    printf 'Dispatch %s (the %s), on a clone of the seeded template; %s.\n\n' "$dispatch_commit" "$side" "$version"
+    printf 'How: one request of each form of %s%s, one at a time, with the form'"'"'s identity, encoding and trees header. A form'"'"'s statements are the "execute" lines of database dispatch in the stack Postgres'"'"'s jsonlog (log_min_duration_statement = 0 for this phase alone) from the request'"'"'s start to 2 s after its answer that are reads (after leading whitespace and comments the text starts with select, with and no insert, update or delete in it, declare, or fetch) and name issues or fetch; less each whose text, without its parameters, the same filter read in a request-free window of 10 s before the forms (Dispatch'"'"'s own loops); each text with its parameters kept once (Fetches counts a stream'"'"'s fetches before that). Each but a cursor'"'"'s fetch (the declared cursor'"'"'s query stands for them) is prepared and run under EXPLAIN (ANALYZE, BUFFERS) with the logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, in a transaction rolled back. Shared buffers are the plan'"'"'s hit + read. A refused form sent no listing statement where its count is 0. A loop'"'"'s read that the request-free window missed and that ran in a form'"'"'s window is listed with that form.\n\n' "$mixes" "$how_pages"
+    cat -- "$dir/table.md"
+    printf '\n%s statement plans did not EXPLAIN.\n' "$explain_errors"
+  } >"$out/explain.md"
+  cp -- "$dir/forms.jsonl" "$out/explain-forms.jsonl"
+  cp -- "$dir/plans.jsonl" "$out/explain-plans.jsonl"
+  tar -C "$out" -czf "$out/explain.tgz" explain
+  upload "$out/explain.md" "$out/explain-forms.jsonl" "$out/explain-plans.jsonl" "$out/explain.tgz" "$out/explain-dispatch.log"
+}
+
+# explain_pass DIR PAGES FORMS...: on the stack's Dispatch as it runs, with the stack Postgres's
+# statement log on for the pass alone, the request-free window of Dispatch's own loops, one request
+# of each form of the files FORMS (explain_request), with PAGES last a second request of its last
+# page, and EXPLAIN (ANALYZE, BUFFERS) of each of their statements but a cursor's fetches, custom
+# and generic, into DIR: forms.jsonl, plans.jsonl and each request's and statement's files. The
+# plans that did not EXPLAIN are added to explain_errors.
+explain_pass() {
+  local dir=$1 pages=$2 rate form who path encoding trees before after last item sql args plan i n=0
+  shift 2
+  mkdir -p -- "$dir"
   stack_psql postgres -c "alter system set log_destination = 'stderr,jsonlog'" -c 'alter system set log_min_duration_statement = 0' \
     -c 'select pg_reload_conf()' >/dev/null || fail "could not turn on the stack Postgres's statement log"
   for _ in $(seq 1 40); do
@@ -1469,7 +1577,7 @@ explain_forms() {
     else
       note "explain: $form has no last page of its own: its first page is its last, or it answered no page"
     fi
-  done < <(jq -r '[.form, (.rate | tostring), .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$forms")
+  done < <(jq -r '[.form, (.rate | tostring), .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$@")
   stack_psql postgres -c 'alter system reset log_min_duration_statement' -c 'alter system reset log_destination' \
     -c 'select pg_reload_conf()' >/dev/null || fail "could not turn the stack Postgres's statement log off"
 
@@ -1477,7 +1585,7 @@ explain_forms() {
   jq -c '.form as $f | .statements | to_entries[] | select(.value.sql | test("^\\s*fetch\\s"; "i") | not)
     | {form: $f, i: .key, args: .value.args,
        sql: (.value.sql | sub("^\\s*declare\\s+\\S+\\s+no\\s+scroll\\s+cursor\\s+for\\s+"; ""; "i"))}' "$dir/forms.jsonl" >"$dir/todo.jsonl" ||
-    fail "could not list the forms' statements (explain/forms.jsonl)"
+    fail "could not list the forms' statements (${dir#"$out"/}/forms.jsonl)"
   : >"$dir/plans.jsonl"
   while IFS= read -r item; do
     form=$(jq -r .form <<<"$item") i=$(jq -r .i <<<"$item") args=$(jq -r .args <<<"$item") sql=$(jq -r .sql <<<"$item")
@@ -1496,11 +1604,11 @@ explain_forms() {
         printf 'rollback;\n'
       } >"$dir/$form.$i.$plan.sql"
       if stack_psql dispatch -f "$dir/$form.$i.$plan.sql" >"$dir/$form.$i.$plan.json" 2>"$dir/$form.$i.$plan.err"; then
-        jq -c --arg form "$form" --argjson i "$i" --arg plan "$plan" "$plan_terms"' .[0] | {form: $form, statement: $i, plan: $plan,
+        jq -c --arg form "$form" --argjson i "$i" --arg plan "$plan" --arg file "${dir#"$out"/}/$form.$i.$plan.json" "$plan_terms"' .[0] | {form: $form, statement: $i, plan: $plan,
           execution_ms: ."Execution Time", planning_ms: ."Planning Time",
           shared_hit: .Plan."Shared Hit Blocks", shared_read: .Plan."Shared Read Blocks",
           planning_shared_hit: (.Planning."Shared Hit Blocks" // 0), planning_shared_read: (.Planning."Shared Read Blocks" // 0),
-          rows: (.Plan."Actual Rows" * .Plan."Actual Loops"), terms: terms}' \
+          rows: (.Plan."Actual Rows" * .Plan."Actual Loops"), terms: terms, hashes: hashes, plan_file: $file}' \
           "$dir/$form.$i.$plan.json" >>"$dir/plans.jsonl" || fail "the EXPLAIN of $form's statement $i ($plan) printed no plan"
       else
         n=$((n + 1))
@@ -1514,36 +1622,7 @@ explain_forms() {
       fi
     done
   done <"$dir/todo.jsonl"
-  explain_errors=$n
-
-  jq -r -n --slurpfile forms "$dir/forms.jsonl" --slurpfile plans "$dir/plans.jsonl" '
-      def cell($f; $i; $p): ([$plans[] | select(.form == $f and .statement == $i and .plan == $p)] | .[0]) as $r
-        | if $r == null then "-" elif $r.error then "error: " + ($r.error | gsub("\\|"; "/")) else "\($r.execution_ms) ms, \($r.shared_hit + $r.shared_read) (\($r.shared_hit) + \($r.shared_read))" end;
-      "| Form | Status | Bytes | Statements | Fetches | Statement | Custom plan | Generic plan |",
-      "| --- | --- | --- | --- | --- | --- | --- | --- |",
-      ($forms[] as $f
-        | ($f.statements | to_entries | map(select(.value.sql | test("^\\s*fetch\\s"; "i") | not))) as $st
-        | $f.fetches as $fetches
-        | "\($f.status)\(if $f.error_code != "" then " " + $f.error_code else "" end)" as $status
-        | if ($st | length) == 0 then "| \($f.form) | \($status) | \($f.bytes) | 0 | \($fetches) | - | - | - |"
-          else $st[] | "| \($f.form) | \($status) | \($f.bytes) | \($st | length) | \($fetches) | \(.value.sql | gsub("\\s+"; " ") | .[0:100] | gsub("\\|"; "/")) | \(cell($f.form; .key; "custom")) | \(cell($f.form; .key; "generic")) |"
-          end)' >"$dir/table.md" || fail "could not write the forms' table (explain/forms.jsonl, explain/plans.jsonl)"
-  {
-    if [ "$pages" = last ]; then
-      printf '# The forms'"'"' statements at their first and last pages, run %s\n\n' "$run"
-      how_pages=", and a second request of its last page where its first page is not its last, as a form of its own, <form>-last (offset= the last multiple of the page's limit below the first page's total, or, where the total is null, changed_after= the first page's changed_through)"
-    else
-      printf '# The forms'"'"' statements before the load, run %s\n\n' "$run"
-    fi
-    printf 'Dispatch %s (the %s), on a clone of the seeded template; %s.\n\n' "$dispatch_commit" "$side" "$version"
-    printf 'How: one request of each form of %s%s, one at a time, with the form'"'"'s identity, encoding and trees header. A form'"'"'s statements are the "execute" lines of database dispatch in the stack Postgres'"'"'s jsonlog (log_min_duration_statement = 0 for this phase alone) from the request'"'"'s start to 2 s after its answer that are reads (after leading whitespace and comments the text starts with select, with and no insert, update or delete in it, declare, or fetch) and name issues or fetch; less each whose text, without its parameters, the same filter read in a request-free window of 10 s before the forms (Dispatch'"'"'s own loops); each text with its parameters kept once (Fetches counts a stream'"'"'s fetches before that). Each but a cursor'"'"'s fetch (the declared cursor'"'"'s query stands for them) is prepared and run under EXPLAIN (ANALYZE, BUFFERS) with the logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, in a transaction rolled back. Shared buffers are the plan'"'"'s hit + read. A refused form sent no listing statement where its count is 0. A loop'"'"'s read that the request-free window missed and that ran in a form'"'"'s window is listed with that form.\n\n' "$(basename -- "$mix")" "$how_pages"
-    cat -- "$dir/table.md"
-    printf '\n%s statement plans did not EXPLAIN.\n' "$explain_errors"
-  } >"$out/explain.md"
-  cp -- "$dir/forms.jsonl" "$out/explain-forms.jsonl"
-  cp -- "$dir/plans.jsonl" "$out/explain-plans.jsonl"
-  tar -C "$out" -czf "$out/explain.tgz" explain
-  upload "$out/explain.md" "$out/explain-forms.jsonl" "$out/explain-plans.jsonl" "$out/explain.tgz" "$out/explain-dispatch.log"
+  explain_errors=$((explain_errors + n))
 }
 
 # capture_fixture: the request lines of the step's dispatch.log that the judge's group test reads
@@ -1628,7 +1707,8 @@ load_setup() {
 
   # The step's request rate is the mix's rates summed (each form's weight is its rate a second),
   # which its header names as --requests, both to two decimals.
-  mix_forms
+  forms=$out/issue-list-forms.jsonl
+  mix_forms "$mix" "$forms"
   requests=$(jq -r .rate "$forms" | awk '{ s += $1 } END { printf "%.2f", s }')
   named=$(grep -oE -- '--requests [0-9.]+' "$mix" | awk '{ printf "%.2f", $2; exit }')
   [ "$requests" = "$named" ] || fail "the mix's rates sum to $requests a second, and its header names --requests $named"
@@ -1795,7 +1875,7 @@ run_load() {
   local -a judge
   load_setup routes-INFRA-7548.txt production
   fills_done "${fills_load[@]}"
-  explain_forms
+  explain_forms "" "$(basename -- "$mix")" "$forms"
   load_step
   capture_fixture
 
@@ -1839,16 +1919,121 @@ run_load() {
 # ---- v2-explain --------------------------------------------------------------------------------
 
 # v2_explain_how: how explain-v2.md and explain-v2.json read what they give, which both print.
-v2_explain_how="How: one request of each form of routes-INFRA-7548-v2-tenfold.txt at its first page, and one of its last page as a form of its own, <form>-last, where its first page is not its last (offset= the last multiple of the page's limit below the first page's total, or, where the total is null, changed_after= the first page's changed_through), one at a time, on a clone of the seeded template; each statement of a request (explain.md says which are its own) but a cursor's fetches prepared and run under EXPLAIN (ANALYZE, BUFFERS) with its logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, in a transaction rolled back. The server time is elapsed_ms, db_ms and db_calls of the request's line of Dispatch's log (explain-dispatch.log, by its User-Agent loadgen-issue-list/<form>). Shared hit and read are the top node's buffers, which count every node below it, and the rows the top node's actual rows times its loops. A statement's terms are each CTE, InitPlan and SubPlan that hangs off its main plan's tree, and the main plan: a term's time is its node's actual total time times its actual loops, and its share that time as a percentage of the statement's execution time. A node's time holds every node's below it, and PostgreSQL runs a CTE's plan where its CTE Scan first reads it, so a CTE's time is also inside the time of the term that scans it, the main plan or another CTE: each share is of the whole execution, and the shares do not add up to 100."
+v2_explain_how="How: one request of each form of routes-INFRA-7548-v2-tenfold.txt and of routes-INFRA-7548-v2-priority-gate.txt (a form both name once) at its first page, and one of its last page as a form of its own, <form>-last, where its first page is not its last (offset= the last multiple of the page's limit below the first page's total, or, where the total is null, changed_after= the first page's changed_through), one at a time, on a clone of the seeded template; then the forms of routes-INFRA-7548-v2-priority-gate.txt so again with the boot fills of priority_members and issue_resolved not done (The query-plan gate's priority forms, below); each statement of a request (explain.md says which are its own) but a cursor's fetches prepared and run under EXPLAIN (ANALYZE, BUFFERS) with its logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, in a transaction rolled back. The server time is elapsed_ms, db_ms and db_calls of the request's line of Dispatch's log (explain-dispatch.log, and explain-not-done-dispatch.log for the pass with the fills not done, by its User-Agent loadgen-issue-list/<form>). Shared hit and read are the top node's buffers, which count every node below it, and the rows the top node's actual rows times its loops. A statement's terms are each CTE, InitPlan and SubPlan that hangs off its main plan's tree, and the main plan: a term's time is its node's actual total time times its actual loops, and its share that time as a percentage of the statement's execution time. A node's time holds every node's below it, and PostgreSQL runs a CTE's plan where its CTE Scan first reads it, so a CTE's time is also inside the time of the term that scans it, the main plan or another CTE: each share is of the whole execution, and the shares do not add up to 100."
 
-# v2_explain_report: explain-v2.json and explain-v2.md from explain_forms' records
-# (explain/forms.jsonl and explain/plans.jsonl), the corpus the seed wrote and each request's line
-# of Dispatch's log (v2_explain_how): for each form and page its path, status, bytes and server
-# time; for each of its statements but a cursor's fetches, custom and generic, the execution and
-# planning time, the shared hit and read buffers, the rows and each top-level term's time and
-# share (plan_terms).
-v2_explain_report() {
-  local dir=$out/explain
+# v2_gate_mix is the route mix of the query-plan gate's priority forms (priority=none and every
+# priority level, as four readers), which v2-explain reads after the v2 mix: each of its forms is
+# read in explain_forms' pass with the boot fills of priority_members and issue_resolved done
+# (once, beside the v2 mix's forms, where that mix names it too), and in v2_gate_not_done's with
+# them not done. v2_gate_bound_ms is the gate's bound: the server time (the request line's
+# elapsed_ms) of one read at rest. v2_fill_hold is the application_name of the session that holds
+# the fills' progress rows for update through the pass with the fills not done, and
+# v2_fill_hold_pid its psql's pid.
+v2_gate_mix=routes-INFRA-7548-v2-priority-gate.txt
+v2_gate_bound_ms=300
+v2_fill_hold=issue-list-fill-hold
+v2_fill_hold_pid=""
+
+# v2_walk_reader_check: the walk reader the Tenfold seed wrote (issue-list-corpus.json's
+# largest_project_reader, issuelistseed.LargestProjectReader) is the person v2_gate_mix's
+# v2-walk-priority-none reads as, and in the seeded template a restricted member on the access
+# list of the corpus's largest project alone (walk-reader.txt); else the run fails, naming what it
+# found.
+v2_walk_reader_check() {
+  local reader largest named found
+  reader=$(jq -r '.largest_project_reader // ""' "$out/issue-list-corpus.json")
+  largest=$(jq -r '.largest_project // ""' "$out/issue-list-corpus.json")
+  named=$(jq -r 'select(.form == "v2-walk-priority-none") | .identity' "$gate_forms")
+  if [ -z "$reader" ] || [ "$named" != "person:$reader" ]; then
+    fail "the corpus names the walk reader '$reader', and $v2_gate_mix's v2-walk-priority-none reads as '$named'"
+  fi
+  found=$(stack_psql dispatch_seed -v reader="$reader" <<'SQL'
+select coalesce((select member_kind from people where email = :'reader'), 'no person') || ' on '
+  || coalesce((select string_agg(project_key, ',' order by project_key) from project_access
+    where principal_kind = 'person' and principal = :'reader'), 'no project')
+SQL
+  ) || fail "could not read the walk reader $reader in the seeded template"
+  [ "$found" = "restricted on $largest" ] ||
+    fail "the walk reader $reader is $found in the seeded template, not a restricted member on $largest alone"
+  printf 'The walk reader %s is a restricted member on the access list of %s alone in the seeded template.\n' "$reader" "$largest" >"$out/walk-reader.txt"
+}
+
+# v2_fill_states FILE WHEN: the cursor and done of each fill of fills_v2 that the stack's database
+# dispatch holds, a JSON line each ({when, table, cursor, done}) appended to FILE.
+v2_fill_states() {
+  local table present
+  for table in "${fills_v2[@]}"; do
+    present=$(stack_psql dispatch -c "select to_regclass('public.$table') is not null") || fail "could not read whether the stack's database holds $table"
+    [ "$present" = t ] || continue
+    stack_psql dispatch -c "select json_build_object('when', '$2', 'table', '$table', 'cursor', cursor, 'done', done) from $table" >>"$1" ||
+      fail "could not read $table in the stack's database"
+  done
+}
+
+# v2_gate_not_done: the pass of the gate's priority forms ($gate_forms, explain_pass: each at its
+# first and last pages, and their statements' EXPLAIN) with the boot fills of priority_members and
+# issue_resolved not done, into $out/explain-not-done/. A server keeps a fill's record read done for
+# the life of its process, and its boot runs each fill until the record reads done
+# (internal/dispatch/api's fillRecordRead and runUnleasedFill), so the pass needs a Dispatch booted
+# on records that read not done and a fill that cannot finish under it. It stops Dispatch, sets done
+# false on each fill's progress row (completed_at null, the cursor where the seed's fill left it),
+# and a session of its own (application_name v2_fill_hold) takes each row for update in one
+# transaction, which it holds through the pass: each batch of a fill locks its row for update after
+# the priority_members lock (store's CursorFill.batch), so the fill waits behind the session and
+# writes nothing, and every write that fires the projections' triggers waits behind the fill, which
+# a pass of reads alone never sends. A select of each row for update nowait, refused, shows the
+# session holds it. stack.sh start-dispatch then boots Dispatch on the same database, and each
+# fill's cursor and done are read after its boot and after the pass (explain-not-done/fills.jsonl):
+# every one done false and each cursor unmoved, or the run fails. The session is then ended
+# (pg_terminate_backend), which lets the fill go.
+v2_gate_not_done() {
+  local dir=$out/explain-not-done table present said held=0 try
+  local -a tables=() hold=()
+  mkdir -p -- "$dir"
+  for table in "${fills_v2[@]}"; do
+    present=$(stack_psql dispatch -c "select to_regclass('public.$table') is not null") || fail "could not read whether the stack's database holds $table"
+    [ "$present" != t ] || tables+=("$table")
+  done
+  ((${#tables[@]} > 0)) || fail "the stack's database holds none of ${fills_v2[*]}, so no fill can be held not done"
+  logged explain-not-done-stop "$lt/stack.sh" stop dispatch || fail "stack.sh stop dispatch before the pass with the fills not done failed (explain-not-done-stop.log)"
+  for table in "${tables[@]}"; do
+    stack_psql dispatch -c "update $table set done = false, completed_at = null" >/dev/null || fail "could not set $table not done"
+    hold+=(-c "select 1 from $table for update")
+  done
+  (PGAPPNAME=$v2_fill_hold stack_psql dispatch -c begin "${hold[@]}" -c 'select pg_sleep(86400)' >/dev/null 2>"$dir/hold.err") &
+  v2_fill_hold_pid=$!
+  for ((try = 1; try <= 40; try++)); do
+    held=$(stack_psql postgres -c "select count(*) from pg_stat_activity where application_name = '$v2_fill_hold' and query like 'select pg_sleep%'") ||
+      fail "could not read whether the session that holds the fills' progress rows took them"
+    [ "$held" != 1 ] || break
+    sleep 0.25
+  done
+  [ "$held" = 1 ] || fail "the session that holds the fills' progress rows for update did not take them (explain-not-done/hold.err)"
+  for table in "${tables[@]}"; do
+    said=$(stack_psql dispatch -c begin -c "select 1 from $table for update nowait" -c rollback 2>&1) &&
+      fail "a select of $table for update nowait took its row, so the session does not hold it"
+    [[ $said == *"could not obtain lock"* ]] || fail "a select of $table for update nowait failed with '$said', not on the session's lock"
+  done
+  logged explain-not-done-start "$lt/stack.sh" start-dispatch "$out/explain-not-done-dispatch.log" ||
+    fail "stack.sh start-dispatch for the pass with the fills not done failed (explain-not-done-start.log)"
+  : >"$dir/fills.jsonl"
+  v2_fill_states "$dir/fills.jsonl" "after Dispatch's boot"
+  explain_pass "$dir" last "$gate_forms"
+  v2_fill_states "$dir/fills.jsonl" "after the pass"
+  stack_psql postgres -c "select pg_terminate_backend(pid) from pg_stat_activity where application_name = '$v2_fill_hold'" >/dev/null ||
+    fail "could not end the session that holds the fills' progress rows"
+  wait "$v2_fill_hold_pid" || true
+  jq -s -e --argjson n "${#tables[@]}" 'length == 2 * $n and (group_by(.table) | all(.[]; length == 2 and all(.[]; .done == false) and .[0].cursor == .[1].cursor))' \
+    "$dir/fills.jsonl" >/dev/null ||
+    fail "a fill held not done did not read done false with its cursor unmoved after Dispatch's boot and after the pass (explain-not-done/fills.jsonl)"
+  tar -C "$out" -czf "$out/explain-not-done.tgz" explain-not-done
+  upload "$out/explain-not-done.tgz" "$out/explain-not-done-dispatch.log"
+}
+
+# v2_server_lines LOG FILE: the server time of each request line of a form in Dispatch's log LOG
+# (elapsed_ms, db_ms and db_calls, by its User-Agent loadgen-issue-list/<form>), a JSON line each,
+# into FILE.
+v2_server_lines() {
   awk 'index($0, "msg=\"dispatch: request\"") && index($0, " user_agent=loadgen-issue-list/") {
       form = elapsed = db = calls = ""
       for (i = 1; i <= NF; i++) {
@@ -1858,54 +2043,115 @@ v2_explain_report() {
         else if (index($i, "db_calls=") == 1) calls = substr($i, 10)
       }
       print form "\t" elapsed "\t" db "\t" calls
-    }' "$out/explain-dispatch.log" |
+    }' "$1" |
     jq -R -c 'split("\t") | {form: .[0], elapsed_ms: (.[1] | tonumber? // null), db_ms: (.[2] | tonumber? // null), db_calls: (.[3] | tonumber? // null)}' \
-      >"$dir/server.jsonl" || fail "could not read the forms' request lines from Dispatch's log (explain-dispatch.log)"
-  jq -n --slurpfile forms "$dir/forms.jsonl" --slurpfile plans "$dir/plans.jsonl" --slurpfile server "$dir/server.jsonl" \
+      >"$2" || fail "could not read the forms' request lines from Dispatch's log ($(basename -- "$1"))"
+}
+
+# v2_explain_report: explain-v2.json and explain-v2.md from the two passes' records
+# (explain/ and explain-not-done/: forms.jsonl and plans.jsonl), the fills' readings, the corpus the
+# seed wrote and each request's line of Dispatch's logs (v2_explain_how): for each form and page of
+# each pass its path, status, bytes and server time; for each of its statements but a cursor's
+# fetches, custom and generic, the execution and planning time, the shared hit and read buffers, the
+# rows, each top-level term's time and share and each hash node's buckets, batches and memory
+# (plan_terms), and the file of its whole plan in explain.tgz or explain-not-done.tgz (plan_file);
+# and the gate's priority forms' reads, each as its reader and with the fills done and not done,
+# beside v2_gate_bound_ms, with the gate's verdict: a pass where every read answered 200 within the
+# bound and each form's first page was read in both passes.
+v2_explain_report() {
+  v2_server_lines "$out/explain-dispatch.log" "$out/explain/server.jsonl"
+  v2_server_lines "$out/explain-not-done-dispatch.log" "$out/explain-not-done/server.jsonl"
+  jq -n --slurpfile forms "$out/explain/forms.jsonl" --slurpfile plans "$out/explain/plans.jsonl" --slurpfile server "$out/explain/server.jsonl" \
+    --slurpfile nforms "$out/explain-not-done/forms.jsonl" --slurpfile nplans "$out/explain-not-done/plans.jsonl" \
+    --slurpfile nserver "$out/explain-not-done/server.jsonl" --slurpfile gate "$gate_forms" \
+    --slurpfile donefills "$out/explain-done-fills.jsonl" --slurpfile heldfills "$out/explain-not-done/fills.jsonl" \
     --slurpfile corpus "$out/issue-list-corpus.json" --arg run "$run" --arg side "$side" --arg dispatch "$dispatch_commit" \
     --arg harness "$head_commit" --arg postgres "$(sed -n 's/^version: //p' "$out/database.txt")" --arg mix "$(basename -- "$mix")" \
-    --arg how "$v2_explain_how" '
-    def plan($f; $i; $p): [$plans[] | select(.form == $f and .statement == $i and .plan == $p)] | .[0] | if . == null then null else del(.form, .statement, .plan) end;
-    {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, postgres: $postgres, mix: $mix,
-     corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues}),
-     how: $how,
-     forms: [$forms[] as $f | ([$server[] | select(.form == $f.form)] | last) as $s
-       | {form: $f.form, mix_form: $f.mix_form, page: $f.page, path: $f.path, status: $f.status, error_code: $f.error_code,
-          bytes: $f.bytes, client_total_s: $f.total_s, server: (if $s == null then null else $s | del(.form) end),
-          statements: [$f.statements | to_entries[] | select(.value.sql | test("^\\s*fetch\\s"; "i") | not)
-            | {statement: .key, sql: .value.sql, args: .value.args, custom: plan($f.form; .key; "custom"), generic: plan($f.form; .key; "generic")}]}]}' \
-    >"$out/explain-v2.json" || fail "could not write explain-v2.json (explain/forms.jsonl, explain/plans.jsonl, explain/server.jsonl)"
+    --arg gatemix "$v2_gate_mix" --argjson bound "$v2_gate_bound_ms" --arg how "$v2_explain_how" '
+    def plan($plans; $f; $i; $p): [$plans[] | select(.form == $f and .statement == $i and .plan == $p)] | .[0] | if . == null then null else del(.form, .statement, .plan) end;
+    def entries($forms; $plans; $server): [$forms[] as $f | ([$server[] | select(.form == $f.form)] | last) as $s
+      | {form: $f.form, mix_form: $f.mix_form, page: $f.page, path: $f.path, identity: $f.identity, status: $f.status, error_code: $f.error_code,
+         bytes: $f.bytes, client_total_s: $f.total_s, server: (if $s == null then null else $s | del(.form) end),
+         statements: [$f.statements | to_entries[] | select(.value.sql | test("^\\s*fetch\\s"; "i") | not)
+           | {statement: .key, sql: .value.sql, args: .value.args, custom: plan($plans; $f.form; .key; "custom"), generic: plan($plans; $f.form; .key; "generic")}]}];
+    [$gate[] | .form] as $gateForms
+    | entries($forms; $plans; $server) as $done
+    | entries($nforms; $nplans; $nserver) as $notDone
+    | [($done[] | select(.mix_form | IN($gateForms[])) | {fills: "done"} + .), ($notDone[] | {fills: "not done"} + .)]
+    | map({form: .mix_form, page, fills, reader: .identity, path, status, error_code, server,
+        within: (.status == 200 and (.server.elapsed_ms | type) == "number" and .server.elapsed_ms <= $bound)}) as $reads
+    | [$gateForms[] as $f | ("done", "not done") as $state
+        | select(any($reads[]; .form == $f and .fills == $state and .page == "first") | not) | "\($f) with the fills \($state)"] as $missing
+    | {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, postgres: $postgres, mix: $mix,
+       corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues, largest_project_reader}),
+       how: $how, forms: $done, forms_fills_not_done: $notDone,
+       fills: {done: $donefills, not_done: $heldfills},
+       priority_gate: {mix: $gatemix, bound_ms: $bound, reads: $reads, missing: $missing,
+         verdict: (if all($reads[]; .within) and $missing == [] then "pass" else "fail" end),
+         said: ("\([$reads[] | select(.within)] | length) of \($reads | length) reads of the priority forms answered 200 within \($bound) ms of server time"
+           + (if $missing == [] then "" else "; no first page read of \($missing | join(", "))" end))}}' \
+    >"$out/explain-v2.json" || fail "could not write explain-v2.json (explain/ and explain-not-done/: forms.jsonl, plans.jsonl, server.jsonl, fills)"
   {
     printf '# R7: the /api/v2 issue list at ten times the data, run %s, the %s\n\n' "$run" "$side"
-    jq -r '"Dispatch \(.dispatch_commit) (the \(.side)), harness \(.harness_commit); \(.postgres). The corpus \(.corpus.profile): \(.corpus.issues) issues (\(.corpus.open) open) and \(.corpus.events) events, the largest project \(.corpus.largest_project) of \(.corpus.largest_project_issues). The mix \(.mix).\n\n\(.how)\n"' "$out/explain-v2.json"
+    jq -r '"Dispatch \(.dispatch_commit) (the \(.side)), harness \(.harness_commit); \(.postgres). The corpus \(.corpus.profile): \(.corpus.issues) issues (\(.corpus.open) open) and \(.corpus.events) events, the largest project \(.corpus.largest_project) of \(.corpus.largest_project_issues), its walk reader \(.corpus.largest_project_reader). The mixes \(.mix) and \(.priority_gate.mix).\n\n\(.how)\n"' "$out/explain-v2.json"
+    printf '## The query-plan gate'"'"'s priority forms\n\n'
+    jq -r '"The query-plan gate'"'"'s bound: \(.priority_gate.bound_ms) ms of server time (the request line'"'"'s elapsed_ms) on one read at rest. Each form of \(.priority_gate.mix) (priority=none, every priority level: priority=0, 1, 2, 3 and none, and advances=none) at its first page and at its last, as its reader: with the boot fills of priority_members and issue_resolved done, in the pass of every form on a reset of the seeded template (\(.fills.done | map("\(.table) done \(.done) \(.when)") | join("; "))); and with them not done, on a Dispatch booted on progress rows set done false, which a session of the harness held for update from before that boot until after the pass, so no batch of the fills moved them (\(.fills.not_done | map("\(.table) done \(.done), cursor \(.cursor), \(.when)") | join("; "))).\n",
+      "| Form | Reader | Page | Fills | Status | Server ms | db ms | db calls | Within \(.priority_gate.bound_ms) ms |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      (.priority_gate.reads[] | "| \(.form) | \(.reader) | \(.page) | \(.fills) | \(.status)\(if .error_code != "" then " " + .error_code else "" end) | \(.server.elapsed_ms // "-") | \(.server.db_ms // "-") | \(.server.db_calls // "-") | \(if .within then "yes" else "NO" end) |"),
+      "\n\(if .priority_gate.verdict == "pass" then "PASS" else "FAIL" end): \(.priority_gate.said).\n"' "$out/explain-v2.json"
     printf '## Each form and page\n\n'
-    jq -r '"| Form | Page | Status | Bytes | Server ms | db ms | db calls | Statements | Path |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-      (.forms[] | "| \(.mix_form) | \(.page) | \(.status)\(if .error_code != "" then " " + .error_code else "" end) | \(.bytes) | \(.server.elapsed_ms // "-") | \(.server.db_ms // "-") | \(.server.db_calls // "-") | \(.statements | length) | \(.path | if length > 160 then .[0:160] + "…" else . end | gsub("\\|"; "/")) |")' "$out/explain-v2.json"
+    jq -r '"| Form | Page | Fills | Status | Bytes | Server ms | db ms | db calls | Statements | Path |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      ((.forms[] | {fills: "done"} + .), (.forms_fills_not_done[] | {fills: "not done"} + .)
+        | "| \(.mix_form) | \(.page) | \(.fills) | \(.status)\(if .error_code != "" then " " + .error_code else "" end) | \(.bytes) | \(.server.elapsed_ms // "-") | \(.server.db_ms // "-") | \(.server.db_calls // "-") | \(.statements | length) | \(.path | if length > 160 then .[0:160] + "…" else . end | gsub("\\|"; "/")) |")' "$out/explain-v2.json"
     printf '\n## Each statement\n\n'
     jq -r 'def terms: [.terms[]? | select(.share != null)] | sort_by(-.share) | map("\(.term) \(.share)%") | join("; ");
-      "| Form | Page | Statement | Plan | Execution ms | Planning ms | Shared hit | Shared read | Rows | Terms: share of the execution time |",
-      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-      (.forms[] as $f | $f.statements[] as $s | ["custom", "generic"][] as $p | $s[$p] as $r
-        | "| \($f.mix_form) | \($f.page) | \($s.statement): \($s.sql | gsub("\\s+"; " ") | .[0:80] | gsub("\\|"; "/")) | \($p) | "
+      "| Form | Page | Fills | Statement | Plan | Execution ms | Planning ms | Shared hit | Shared read | Rows | Terms: share of the execution time |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      ((.forms[] | {fills: "done"} + .), (.forms_fills_not_done[] | {fills: "not done"} + .)) as $f | $f.statements[] as $s | ["custom", "generic"][] as $p | $s[$p] as $r
+        | "| \($f.mix_form) | \($f.page) | \($f.fills) | \($s.statement): \($s.sql | gsub("\\s+"; " ") | .[0:80] | gsub("\\|"; "/")) | \($p) | "
           + (if $r == null then "- | - | - | - | - | - |"
              elif $r.error then "error: \($r.error | gsub("\\|"; "/")) | - | - | - | - | - |"
-             else "\($r.execution_ms) | \($r.planning_ms) | \($r.shared_hit) | \($r.shared_read) | \($r.rows) | \($r | terms | gsub("\\|"; "/")) |" end))' "$out/explain-v2.json"
+             else "\($r.execution_ms) | \($r.planning_ms) | \($r.shared_hit) | \($r.shared_read) | \($r.rows) | \($r | terms | gsub("\\|"; "/")) |" end)' "$out/explain-v2.json"
+    printf '\n## Each hash node\n\n'
+    jq -r 'def n: if . == null then "-" else tostring end;
+      "Every hash node of each statement'"'"'s plan, largest peak memory first, as EXPLAIN ANALYZE gives it (a hashed SubPlan'"'"'s memory it does not give); the whole plan is the file Plan file names in explain.tgz (fills done) or explain-not-done.tgz (fills not done).\n",
+      "| Form | Page | Fills | Statement | Plan | Node | Buckets (planned) | Batches (planned) | Planned partitions | Peak memory kB | Disk kB | Rows | Loops | Plan file |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      ([((.forms[] | {fills: "done"} + .), (.forms_fills_not_done[] | {fills: "not done"} + .)) as $f | $f.statements[] as $s | ["custom", "generic"][] as $p
+          | $s[$p] | select(. != null and .error == null) as $r | $r.hashes[]?
+          | {f: $f, s: $s.statement, p: $p, file: $r.plan_file, h: .}] | sort_by(-(.h.peak_memory_kb // -1))[]
+        | "| \(.f.mix_form) | \(.f.page) | \(.f.fills) | \(.s) | \(.p) | \(.h.node)\(if .h.subplan then " (" + .h.subplan + ")" else "" end) | \(.h.buckets | n) (\(.h.original_buckets | n)) | \(.h.batches | n) (\(.h.original_batches | n)) | \(.h.planned_partitions | n) | \(.h.peak_memory_kb | n) | \(.h.disk_kb | n) | \(.h.rows | n) | \(.h.loops | n) | \(.file) |")' "$out/explain-v2.json"
     printf '\n%s statement plans did not EXPLAIN.\n' "$explain_errors"
   } >"$out/explain-v2.md" || fail "could not write explain-v2.md (explain-v2.json)"
 }
 
 # run_v2_explain: v2-explain (the header): load's setup with the v2 mix over the corpus at ten
-# times the data, the forms' EXPLAIN at their first and last pages, and explain-v2.md and
-# explain-v2.json, uploaded beside explain_forms' plans (explain.tgz, explain-plans.jsonl).
+# times the data, the forms of v2_gate_mix and its walk reader (v2_walk_reader_check), the EXPLAIN
+# of every form of both mixes at its first and last pages with the boot fills done, each form the
+# two mixes name read once (the gate's form files less the v2 mix's names), the gate's pass with
+# them not done (v2_gate_not_done), and explain-v2.md and explain-v2.json, uploaded beside
+# explain_forms' plans (explain.tgz, explain-plans.jsonl). It fails (4) where a statement did not
+# EXPLAIN, and else (3) where the gate fails: a read of its forms over v2_gate_bound_ms of server
+# time or answered other than 200, or a form's first page not read in a pass.
 run_v2_explain() {
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
   fills_done "${fills_v2[@]}"
-  explain_forms last
+  gate_forms=$out/issue-list-gate-forms.jsonl
+  mix_forms "$lt/$v2_gate_mix" "$gate_forms"
+  v2_walk_reader_check
+  jq -c --slurpfile v2 "$forms" 'select(.form as $f | any($v2[]; .form == $f) | not)' "$gate_forms" >"$out/issue-list-gate-only-forms.jsonl" ||
+    fail "could not leave the v2 mix's forms out of the gate's ($gate_forms)"
+  explain_forms last "$(basename -- "$mix") and $v2_gate_mix" "$forms" "$out/issue-list-gate-only-forms.jsonl"
+  : >"$out/explain-done-fills.jsonl"
+  v2_fill_states "$out/explain-done-fills.jsonl" "after the pass"
+  v2_gate_not_done
   v2_explain_report
-  upload "$out/explain-v2.md" "$out/explain-v2.json"
+  upload "$out/explain-v2.md" "$out/explain-v2.json" "$out/walk-reader.txt" "$out/explain-done-fills.jsonl"
   printf '\n========== explain-v2.md ==========\n' >&2
   cat -- "$out/explain-v2.md" >&2
   ((explain_errors == 0)) || finish 4 "$explain_errors statement plans did not EXPLAIN (explain-v2.md)"
+  [ "$(jq -r .priority_gate.verdict "$out/explain-v2.json")" = pass ] || finish 3 "the query-plan gate: $(jq -r .priority_gate.said "$out/explain-v2.json") (explain-v2.md)"
   finish 0
 }
 
@@ -2089,24 +2335,31 @@ v2_totals() {
 }
 
 # v2_judge_rows_def: the jq definition judge_rows, the rows of loadgen accesslog's issue list
-# report (writeIssueListRows' tables in report.log) as objects: each row's table, its name, its
-# offered and completed counts, the p50, p95 and p99 of its judged server time and of its db_ms,
-# its 5xx, 4xx and 499 counts and its verdict, over the whole window; and, where the row's line
-# goes on with the same row over the window's last 5 minutes (-v2-forms' last span), last_5_minutes,
-# its completed count, judged server time, db_ms, 5xx and 4xx counts and verdict there.
+# report (writeIssueListRows' tables in report.log) as objects, each cell read by its table's
+# header (the line that starts "| row |"), since the forms' table holds the pager's columns that the
+# routes' does not: each row's table, its name, its offered and completed counts, the p50, p95 and
+# p99 of its judged server time and of its db_ms, its 5xx, 4xx and 499 counts and its verdict, over
+# the whole window; where its table gives the pager (-summary), pager, its pages, last pages and
+# faults; and, where the row's line goes on over the window's last 5 minutes (-v2-forms' last
+# span), last_5_minutes, its completed count, judged server time, db_ms, 5xx and 4xx counts and
+# verdict there.
 # shellcheck disable=SC2016 # jq's definition, whose $-words are its own
 v2_judge_rows_def='def judge_rows:
-  def ms($cell): if $cell == "-" then null else ($cell | split(" / ") | map(tonumber) | {p50: .[0], p95: .[1], p99: .[2]}) end;
+  def ms($cell): if $cell == null or $cell == "-" then null else ($cell | split(" / ") | map(tonumber) | {p50: .[0], p95: .[1], p99: .[2]}) end;
   def count($cell): $cell | tonumber? // null;
-  reduce (split("\n")[]) as $line ({table: null, rows: []};
+  def cells: ltrimstr("| ") | rtrimstr(" |") | split(" | ");
+  reduce (split("\n")[]) as $line ({table: null, head: [], rows: []};
     if ($line | startswith("## ")) then .table = ($line | ltrimstr("## "))
+    elif ($line | startswith("| row | ")) then .head = ($line | cells)
     elif ($line | startswith("| `")) then
-      ($line | ltrimstr("| ") | rtrimstr(" |") | split(" | ")) as $c
-      | .rows += [{table: .table, row: ($c[0] | ltrimstr("`") | rtrimstr("`")), offered: count($c[1]), completed: count($c[2]),
-          server_ms: ms($c[3]), db_ms: ms($c[6]), faults_5xx: count($c[9]), refused_4xx: count($c[10]),
-          client_left_499: count($c[11]), verdict: $c[12]}
-        + if ($c | length) > 13 then {last_5_minutes: {completed: count($c[13]), server_ms: ms($c[14]), db_ms: ms($c[15]),
-            faults_5xx: count($c[16]), refused_4xx: count($c[17]), verdict: $c[18]}} else {} end]
+      ([.head, ($line | cells)] | transpose | map({key: .[0], value: .[1]}) | from_entries) as $c
+      | .rows += [{table: .table, row: ($c.row | ltrimstr("`") | rtrimstr("`")), offered: count($c.offered), completed: count($c.completed),
+          server_ms: ms($c["judged ms p50 / p95 / p99"]), db_ms: ms($c["db_ms p50 / p95 / p99"]), faults_5xx: count($c["5xx"]),
+          refused_4xx: count($c["4xx"]), client_left_499: count($c["499"]), verdict: $c.verdict}
+        + if $c | has("pages") then {pager: {pages: count($c.pages), last_pages: count($c["last pages"]), faults: count($c["pager faults"])}} else {} end
+        + if $c | has("last 5 minutes: completed") then {last_5_minutes: {completed: count($c["last 5 minutes: completed"]),
+            server_ms: ms($c["last 5 minutes: judged ms p50 / p95 / p99"]), db_ms: ms($c["last 5 minutes: db_ms p50 / p95 / p99"]),
+            faults_5xx: count($c["last 5 minutes: 5xx"]), refused_4xx: count($c["last 5 minutes: 4xx"]), verdict: $c["last 5 minutes: verdict"]}} else {} end]
     else . end)
   | .rows;'
 
@@ -2183,6 +2436,10 @@ v2_start_pages_of_five=3
 # v2_start_not_visible: the share of the heap pages of issues, in percent, that c-v2-tenfold's start
 # holds not all-visible at least, judged on the reading right after the updates.
 v2_start_not_visible=50
+# v2_start_skipped: the name of the reading v2_start_state takes in place of the start state's
+# updates under ISSUE_LIST_V2_START_STATE=skip, which loadgen accesslog -visibility reads as a start
+# state skipped (visibilitySkipped in accesslog_issuelist.go) and judges no recovery of.
+v2_start_skipped="start state skipped"
 
 # v2_start_stats: issues' autovacuum and vacuum counts and dead rows in pg_stat_user_tables, its
 # reltuples in pg_class, and autovacuum's trigger without the table's own settings (the server's
@@ -2237,17 +2494,36 @@ SQL
 # issues ran between the counts before the updates and the reading after them, the dead rows at
 # that reading reached autovacuum's trigger without the table's settings, fewer than
 # v2_start_not_visible percent of the heap pages were then not all-visible, or the storage
-# parameters of issues did not come back to those it found.
+# parameters of issues did not come back to those it found. With ISSUE_LIST_V2_START_STATE=skip it
+# makes no update and refuses nothing: it takes the reading alone, named v2_start_skipped, into
+# STEP_DIR/visibility-start.jsonl, and writes STEP_DIR/start-state.json as that reading and
+# skipped true; any other value but empty is refused (status 2).
 v2_start_state() {
   local dir=${1:-} options back rc=0 why
   if [ ! -d "$dir" ]; then
     note "v2-start-state: no step directory '$dir'"
     return 2
   fi
+  if [[ ! ${ISSUE_LIST_V2_START_STATE:-} =~ ^(skip)?$ ]]; then
+    note "v2-start-state: ISSUE_LIST_V2_START_STATE='${ISSUE_LIST_V2_START_STATE}' is neither skip nor empty"
+    return 2
+  fi
   pg_port=$(jq -er .ports.postgres "$LOADTEST_ROOT/stack.json") || {
     note "v2-start-state: $LOADTEST_ROOT/stack.json records no Postgres port"
     return 1
   }
+  if [ "${ISSUE_LIST_V2_START_STATE:-}" = skip ]; then
+    v2_visibility_reading "$dir/visibility-start.jsonl" "$v2_start_skipped" || {
+      note "v2-start-state: the reading where the start state was skipped failed (above)"
+      return 1
+    }
+    jq -c '{skipped: true, reading: .}' "$dir/visibility-start.jsonl" >"$dir/start-state.json" || {
+      note "v2-start-state: could not write start-state.json"
+      return 1
+    }
+    note "v2-start-state: skipped (ISSUE_LIST_V2_START_STATE=skip), no update of issues: $(jq -r '"\(.reading.relallvisible) of its \(.reading.relpages) heap pages all-visible, autovacuum_count \(.reading.autovacuum_count)"' "$dir/start-state.json")"
+    return 0
+  fi
   options=$(stack_psql dispatch -c "$v2_start_options") || {
     note "v2-start-state: could not read the storage parameters of issues"
     return 1
@@ -2302,13 +2578,16 @@ v2_start_state() {
 }
 
 # run_v2_tenfold: v2-tenfold (the header): v2-explain's setup and seed with no EXPLAIN, load's step
-# behind the start state of issues (job/v2-tenfold-start-state.sh, v2_start_state) with the reader
-# of the all-visible share of issues beside it (v2_visibility_reader), the judge of each /api/v2
-# route, filter and form (-v2-forms) over the whole window and over its last 5 minutes, with the
-# readings after the updates and at the window's start and end in its report (-visibility), the
-# totals after the window (v2_totals), and report.md and v2-tenfold.json; it passes only when
-# every row meets the read limits over both spans and every page of every form answered its form's
-# count.
+# behind the start state of issues (job/v2-tenfold-start-state.sh, v2_start_state, which
+# ISSUE_LIST_V2_START_STATE=skip makes a reading alone) with the reader of the all-visible share of
+# issues beside it (v2_visibility_reader), the judge of each /api/v2 route, filter and form
+# (-v2-forms) over the whole window and over its last 5 minutes, of each form's pager over the
+# window and of the visibility recovery of issues, with the readings after the updates and at the
+# window's start and end in its report (-visibility), the totals after the window (v2_totals), and
+# report.md and v2-tenfold.json; it passes only when the judge passes (every row within the read
+# limits over both spans, each form's pager at a last page in the window, and the visibility
+# recovered where the start state made its updates) and every page of every form answered its
+# form's count.
 run_v2_tenfold() {
   local from to verdict=0 judged totals_failed why="" reader
   local -a judge
@@ -2331,7 +2610,7 @@ run_v2_tenfold() {
   logged report "$lt/stack.sh" loadgen accesslog "${judge[@]}" || verdict=$?
   if grep -qE '^PASS: every one of [0-9]+ rows of the /api/v2 issue list meets the read limits' "$out/report.log" && ((verdict == 0)); then
     judged=pass
-  elif grep -q 'rows of the /api/v2 issue list fail the read limits' "$out/report.log"; then
+  elif grep -qE 'rows of the /api/v2 issue list fail the read limits|forms of the /api/v2 issue list reached no last page|the visibility of issues did not recover before the window' "$out/report.log"; then
     judged=fail
   else
     fail "loadgen accesslog -judge -v2-forms gave no verdict (report.log)"
@@ -2344,7 +2623,8 @@ run_v2_tenfold() {
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
     printf 'The boot fills its reads depend on: %s\n\n' "$(paste -sd ';' "$out/fills.txt" | sed 's/;/; /g')"
     # shellcheck disable=SC2016 # jq's string interpolation and Markdown's code spans
-    jq -r '"The start state of issues (v2-start-state, after the step'"'"'s reset and before its probe and warm-up): \(.updated) rows updated with no value moved, one on each heap page whose number modulo 5 is below \(.pages_of_five) (the hash of all \(.rows_after) rows the same before and after); \(.not_all_visible_percent * 100 | round / 100)% of the \(.reading.relpages) heap pages not all-visible right after the updates, at least \(.bound_percent)%; autovacuum_count \(.before.autovacuum_count) and vacuum_count \(.before.vacuum_count) before the updates and \(.after.autovacuum_count) and \(.after.vacuum_count) at that reading, with autovacuum off on issues between them; \(.after.n_dead_tup) dead rows then, below autovacuum'"'"'s trigger without the table'"'"'s settings, \(.after.trigger | floor); the storage parameters of issues `\(.reloptions_before)` before and `\(.reloptions_after)` after.\n"' "$out/start-state.json"
+    jq -r 'if .skipped then "The start state of issues was skipped (ISSUE_LIST_V2_START_STATE=skip): no update of issues and no refusal; at its moment, after the step'"'"'s reset and before its probe and warm-up, \(.reading.relallvisible) of the \(.reading.relpages) heap pages of issues all-visible, autovacuum_count \(.reading.autovacuum_count); visibility recovery not judged.\n"
+      else "The start state of issues (v2-start-state, after the step'"'"'s reset and before its probe and warm-up): \(.updated) rows updated with no value moved, one on each heap page whose number modulo 5 is below \(.pages_of_five) (the hash of all \(.rows_after) rows the same before and after); \(.not_all_visible_percent * 100 | round / 100)% of the \(.reading.relpages) heap pages not all-visible right after the updates, at least \(.bound_percent)%; autovacuum_count \(.before.autovacuum_count) and vacuum_count \(.before.vacuum_count) before the updates and \(.after.autovacuum_count) and \(.after.vacuum_count) at that reading, with autovacuum off on issues between them; \(.after.n_dead_tup) dead rows then, below autovacuum'"'"'s trigger without the table'"'"'s settings, \(.after.trigger | floor); the storage parameters of issues `\(.reloptions_before)` before and `\(.reloptions_after)` after.\n" end' "$out/start-state.json"
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
     printf '`loadgen accesslog %s`\n\n' "${judge[*]}"
     cat -- "$out/report.log"
@@ -2371,9 +2651,10 @@ run_v2_tenfold() {
   if [ "$judged" = pass ] && ((totals_failed == 0)); then
     finish 0
   fi
-  # The judge's error names each span whose rows fail: the whole window, the window's last 5
-  # minutes, or both, joined by "; ".
-  [ "$judged" = pass ] || why="$(grep -oE '[0-9]+ of [0-9]+ rows of the /api/v2 issue list fail the read limits over (the whole window|the window.s last [^;]*)' "$out/report.log" | paste -sd ';' | sed 's/;/; /g') (report.md)"
+  # The judge's error, the line main prints after its report, joins by "; " each verdict that
+  # fails: the rows over the whole window, over its last 5 minutes, the forms' pagers and the
+  # visibility recovery.
+  [ "$judged" = pass ] || why="$(sed -n 's/^loadgen accesslog: //p' "$out/report.log" | sed -n '$p') (report.md)"
   ((totals_failed == 0)) || why="${why:+$why; }$totals_failed forms' totals are not their count by SQL (report.md)"
   finish 3 "$why"
 }
@@ -3113,18 +3394,21 @@ run_heap_only() {
 
 # heap_only_judge RUN RUN RUN RUN: c-heap-only's verdict (the header) over the heap-only.json of two
 # base runs and then two head runs, read from ISSUE_LIST_BUCKET with gcloud storage cat: the four
-# runs' tables (heap_only_tables); a note for a run whose side is not its place's; a line for each
-# term, with what the base runs give and each head run's value against it; and the last line,
-# `heap-only-judge: pass` (status 0) or `heap-only-judge: fail:` and each term that fails with its
-# head runs (status 1). The terms are c-heap-only's (a) to (d): the HOT share, the sizes, the
-# indexes of issues, and the row counts per write of each kind of the kinds phase, which need no
-# pg_walinspect. No term judges WAL: each kind's records by resource manager, record type and
-# relation, the measured maintenance counters and the mixed-window breakdown are reported only.
-# Runs it cannot read or judge are refused (status 2): a run with no write request or no update of
-# issues, a run without the kinds phase (no kinds object, as in any run before the phase), a run
-# without the row counts of a kind (any run before those readings), a kind whose counts were not
-# read at least 10 s after its driver stopped and again with the two readings equal, and a head
-# run whose snapshots hold no definition of an index the base lacks.
+# runs' tables (heap_only_tables); a line for each term, with what the base runs give and each head
+# run's value against it; and the last line, `heap-only-judge: pass` (status 0) or
+# `heap-only-judge: fail:` and each term that fails with its head runs (status 1). The terms are
+# c-heap-only's (a) to (d): the HOT share, the sizes, the indexes of issues, and the row counts per
+# write of each kind of the kinds phase, which need no pg_walinspect. No term judges WAL: each
+# kind's records by resource manager, record type and relation, the measured maintenance counters
+# and the mixed-window breakdown are reported only. Runs it cannot read or judge are refused
+# (status 2): a run whose side is not its place's; two base runs that name two dispatch_commits,
+# two head runs that do, head runs that name the base runs' or a run that names none, since the
+# terms compare one build with another; a run with no write request or no update of issues, a run
+# without the kinds phase (no kinds object, as in any run before the phase), a run without the row
+# counts of a kind (any run before those readings), a kind whose counts were not read at least
+# 10 s after its driver stopped and again with the two readings equal, a head run whose snapshots
+# hold no definition of an index the base lacks, and a run with no size at its first snapshot of
+# the heap of issues or of an index of issues the base has, which term (b) would read as 0.
 heap_only_judge() {
   local r doc runs="" unjudged verdict
   if (($# != 4)); then
@@ -3150,6 +3434,22 @@ heap_only_judge() {
     printf 'issue-list-run: heap-only-judge: the four heap-only.json are not each one JSON object\n' >&2
     return 2
   }
+  unjudged=$(jq -r '[to_entries[] | (if .key < 2 then "base" else "head" end) as $place | select(.value.side != $place)
+      | "\(.value.run) is a run of the \(.value.side), given in the place of a \($place) run"] | join("; ")' <<<"$runs")
+  if [ -n "$unjudged" ]; then
+    printf 'issue-list-run: heap-only-judge: %s; give two base runs and then two head runs\n' "$unjudged" >&2
+    return 2
+  fi
+  unjudged=$(jq -r 'map(.dispatch_commit) as [$b1, $b2, $h1, $h2]
+    | if any(.[]; (.dispatch_commit | type) != "string" or .dispatch_commit == "") then "\(map(select((.dispatch_commit | type) != "string" or .dispatch_commit == "") | .run) | join(" and ")) name no dispatch_commit"
+      elif $b1 != $b2 then "the two base runs name the dispatch_commit \($b1) and \($b2), and must name one"
+      elif $h1 != $h2 then "the two head runs name the dispatch_commit \($h1) and \($h2), and must name one"
+      elif $h1 == $b1 then "the head runs name the base runs'"'"' dispatch_commit \($b1), and must name another"
+      else empty end' <<<"$runs")
+  if [ -n "$unjudged" ]; then
+    printf 'issue-list-run: heap-only-judge: %s, as the terms compare the base'"'"'s build with the head'"'"'s\n' "$unjudged" >&2
+    return 2
+  fi
   unjudged=$(jq -r '.[] | select((.issues.updates // 0) <= 0 or (.write_requests // 0) <= 0) | .run' <<<"$runs")
   if [ -n "$unjudged" ]; then
     printf 'issue-list-run: heap-only-judge: no update of issues or no write request to judge in %s\n' "$(paste -sd ' ' <<<"$unjudged")" >&2
@@ -3184,6 +3484,14 @@ heap_only_judge() {
     printf 'issue-list-run: heap-only-judge: no definition of an index of issues that the base lacks, whose columns the judge reads, in %s (its snapshots were taken before run-step.sh read pg_get_indexdef)\n' "$unjudged" >&2
     return 2
   fi
+  unjudged=$(jq -r '([.[0:2][] | .issues.indexes // {} | keys[]] | unique) as $based
+    | [.[] | .run as $r | .issues as $t
+       | (select(($t.heap_bytes[0]? | type) != "number") | "\($r)'"'"'s heap of issues"),
+         ($based[] | select(($t.indexes[.][0]? | type) != "number") | "\($r)'"'"'s index \(.) of issues")] | join(", ")' <<<"$runs")
+  if [ -n "$unjudged" ]; then
+    printf 'issue-list-run: heap-only-judge: no size at the first snapshot of %s, which term (b) judges\n' "$unjudged" >&2
+    return 2
+  fi
   heap_only_tables <<<"$runs"
   printf '\n'
   verdict=$(jq -r --arg kinds "${kinds[*]}" --arg columns "$heap_only_append_columns" --arg added "$heap_only_added_indexes" "$heap_only_formats$heap_only_walstats"'
@@ -3197,11 +3505,11 @@ heap_only_judge() {
     # size(name; f): the term of a size at the first snapshot: at most the larger base value plus
     # the larger of the difference of the two base values and one 8 KiB page (8,192 bytes), since
     # a relation grows by whole pages and two equal base runs would otherwise allow a head not one
-    # page more; a size a run has not counted 0.
-    def size($name; f): spread(f // 0) as $s | ([$s.diff, 8192] | max) as $allow | ($s.high + $allow) as $bound
+    # page more. Every run holds the size (the refusal above).
+    def size($name; f): spread(f) as $s | ([$s.diff, 8192] | max) as $allow | ($s.high + $allow) as $bound
       | {name: $name,
          said: "the base runs \($s.values | map(num + " bytes") | join(" and ")), so at most \($bound | num) bytes, the larger base value plus \(if $s.diff >= 8192 then "the difference of the two, \($allow | num) bytes, which is at least one 8 KiB page" else "one 8 KiB page, 8,192 bytes, as the difference of the two, \($s.diff | num) bytes, is less" end)",
-         heads: [$head[] | {run, value: (((f // 0) | num) + " bytes"), pass: ((f // 0) <= $bound)}]};
+         heads: [$head[] | {run, value: ((f | num) + " bytes"), pass: (f <= $bound)}]};
     # lacked: the indexes of issues of the run on its input that no base run has.
     def lacked: [(.issues.indexes // {}) | keys[] | select(. as $i | any($based[]; . == $i) | not)];
     # named($d): the columns of the append that the index definition $d names after its USING (its
@@ -3214,8 +3522,6 @@ heap_only_judge() {
       | {name: $name,
          said: "pg_stat_user_tables read at least 10 s after the driver of the kind stopped and again, the two readings equal; the base runs \($s.values | map(dec2) | join(" and ")), so at most \($bound | dec2), the higher base value plus \(if $s.diff >= 0.5 then "the difference of the two, \($allow | dec2)" else "0.5, as the difference of the two, \($s.diff | dec2), is less" end)",
          heads: [$head[] | {run, value: (f | dec2), pass: (f <= $bound)}]};
-    (to_entries[] | (if .key < 2 then "base" else "head" end) as $place | select(.value.side != $place)
-      | "heap-only-judge: note: \(.value.run) is a run of the \(.value.side), given in the place of a \($place) run"),
     # (a) The HOT share passes within the spread of the base runs, above it, or below the lower base
     # share by at most 0.02 percentage point: six base runs spanned 0.0115 point, and the widest of
     # their 225 pairings needs 0.0084 (INFRA-7172 review of Verification v45).
@@ -3309,6 +3615,7 @@ base_commit=${ISSUE_LIST_BASE_COMMIT:-}
 side=${ISSUE_LIST_SIDE:-}
 run=${ISSUE_LIST_RUN:-}
 quality=${ISSUE_LIST_QUALITY_REPORT:-}
+v2_start=${ISSUE_LIST_V2_START_STATE:-}
 cpus=${ISSUE_LIST_CPUS:-}
 work=${ISSUE_LIST_WORK:-/scratch}
 # v1-same's go test reads its whole matrix, which outlasts 2 h (render_mode's row has the run that
@@ -3352,6 +3659,10 @@ case $mode in
   load | heap-only | v2-explain | v2-tenfold) [[ $side =~ ^(base|head)$ ]] || fail "ISSUE_LIST_SIDE='$side' is neither base nor head, which $mode needs" ;;
 esac
 [[ $quality =~ ^1?$ ]] || fail "ISSUE_LIST_QUALITY_REPORT='$quality' is neither 1 nor empty"
+case $mode in
+  v2-tenfold) [[ $v2_start =~ ^(skip)?$ ]] || fail "ISSUE_LIST_V2_START_STATE='$v2_start' is neither skip nor empty" ;;
+  *) [ -z "$v2_start" ] || fail "ISSUE_LIST_V2_START_STATE is v2-tenfold's alone, and $mode was given '$v2_start'" ;;
+esac
 [[ $kind_writes =~ ^[1-9][0-9]*$ ]] || fail "ISSUE_LIST_KIND_WRITES='$kind_writes' is not a whole number of writes above 0"
 src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's directory $job_dir is in no git tree"
 [ "$(git -C "$src" rev-parse HEAD)" = "$head_commit" ] || fail "the tree $src is at $(git -C "$src" rev-parse HEAD), not $head_commit"
@@ -3359,8 +3670,8 @@ if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image 
 command -v gcloud >/dev/null || fail "the image has no gcloud, which copies the results to $bucket"
 
 note "run $run: $mode at $head_commit${base_commit:+, base $base_commit}${side:+, the $side}, $cpus CPUs, results to $bucket"
-printf 'run=%s\nmode=%s\nhead_commit=%s\nbase_commit=%s\nside=%s\nquality_report=%s\nstarted=%s\n%s\n' \
-  "$run" "$mode" "$head_commit" "$base_commit" "$side" "$quality" "$(date -u +%FT%TZ)" "$(cgroup_reading)" >"$out/run.txt"
+printf 'run=%s\nmode=%s\nhead_commit=%s\nbase_commit=%s\nside=%s\nquality_report=%s\nv2_start_state=%s\nstarted=%s\n%s\n' \
+  "$run" "$mode" "$head_commit" "$base_commit" "$side" "$quality" "$v2_start" "$(date -u +%FT%TZ)" "$(cgroup_reading)" >"$out/run.txt"
 upload "$out/run.txt"
 
 case $mode in

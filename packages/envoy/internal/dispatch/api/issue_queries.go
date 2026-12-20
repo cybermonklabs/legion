@@ -503,12 +503,13 @@ const issueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority
 // resolves nothing per row. The page and the count both read them. The priority filter matches
 // the priority each issue resolves to (refs.IssuePriorityTerms), not its own alone: a level of $7
 // matches each issue whose own priority it is and each one `priority_inherited` holds at it
-// (issuePriorityFilterTerms), and none ($8) each issue with no priority of its own that
-// `priority_inherited` does not hold. The `advances` filter reads issueAdvancesFilterTerms. Its
-// named ids ($11) and the work under any ($13) are one test of membership in `advancing`. The
-// work under none ($12) is every issue `advancing` does not hold. `?own=true` ($15) reads the
-// arms over `advances_originating` instead: the ids named and any, one test of membership over
-// the issues that state a matched priority no issue above them carries, and none over nothing.
+// (issuePriorityFilterTerms), and none ($8) each issue `priority_none` holds: those with no
+// priority of their own that `priority_inherited` does not hold (issueListPriorityFilter). The
+// `advances` filter reads issueAdvancesFilterTerms. Its named ids ($11) and the work under any
+// ($13) are one test of membership in `advancing`. The work under none ($12) is every issue
+// `advancing` does not hold. `?own=true` ($15) reads the arms over `advances_originating` instead:
+// the ids named and any, one test of membership over the issues that state a matched priority no
+// issue above them carries, and none over nothing.
 //
 // Each test is an `in` or a `not in` over a term, never a join to it. Postgres plans an
 // uncorrelated `in` as a hashed subplan whenever the term's estimated rows fit in hash_mem: the
@@ -557,12 +558,19 @@ const issueListFilterTermsAfterLabel = `
 
 // issueListPriorityFilter is the priority arm ($7 the levels, $8 none) over the issue's own
 // priority and the terms that resolve the ones it inherits, and issueListAdvancesFilter the
-// advances arm ($11 to $13, $15 own) over the terms of the issues that advance a priority.
+// advances arm ($11 to $13, $15 own) over the terms of the issues that advance a priority. None is
+// a test of membership in `priority_none`, which one anti-join collects, rather than a `not in`
+// over `priority_inherited`: Postgres hashes either subplan only while its term's estimated rows
+// fit in hash_mem, and it estimates a walk as ten steps, whatever depth its chains reach, so a
+// walk's estimate outgrows the issues it can hold, where `priority_none`'s is at most the issues
+// it scans. On Production's corpus a reader of its largest project alone estimated the descent's
+// `priority_inherited` at 31,734 rows of the 4,295 it held, past hash_mem at ten times the data,
+// where the `not in` scanned it again for each issue with no priority of its own.
 const (
 	issueListPriorityFilter = `((cardinality($7::smallint[]) = 0 and not $8::boolean)
 		       or i.priority = any($7::smallint[])
 		       or i.key in (select key from priority_inherited where priority = any($7::smallint[]))
-		       or ($8::boolean and i.priority is null and i.key not in (select key from priority_inherited)))`
+		       or i.key in (select key from priority_none))`
 	issueListAdvancesFilter = `((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
 		       or (not $15::boolean and (i.key in (select key from advancing where named or $13::boolean)
 		           or ($12::boolean and i.key not in (select key from advancing))))
@@ -1043,14 +1051,19 @@ func advancesOriginTerms(relations, keys string, seen func(alias string) string)
 // and a listing that names none climbs from no issue and pays for no walk of the filter.
 // `priority_inherited` is refs.IssuePriorityTermsOver those candidates, the one rule every issue
 // read resolves a priority by: a row for each candidate that takes a priority from an issue above
-// it, with that priority, and none for a candidate that resolves none. /api/v2's terms are
+// it, with that priority, and none for a candidate that resolves none. `priority_none` is the
+// candidates `priority_inherited` does not hold, where the request asks for none ($8), by one
+// anti-join, which the filter's none arm tests (issueListPriorityFilter). /api/v2's terms are
 // issuePriorityFilterTermsV2WithAccess, which descend from the priorities named.
 func issuePriorityFilterTermsOver(projectFilter string) string {
 	return `priority_candidates as (
 		select i.key from issues i
 		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
 		  and ` + projectFilter + ` and ` + issueListOpenFilter + `
-	), ` + refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited")
+	), ` + refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited") + `, priority_none as (
+		select s.key from priority_candidates s
+		where $8::boolean and not exists (select 1 from priority_inherited p where p.key = s.key)
+	)`
 }
 
 // issuePriorityFilterTerms are the priority filter's terms of /api/v1's listing.

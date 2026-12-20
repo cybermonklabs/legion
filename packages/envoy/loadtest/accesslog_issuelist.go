@@ -25,9 +25,11 @@ import (
 // the percentiles of its lines' first_byte_ms, elapsed_ms and db_ms. Under -v2-forms, for a mix of
 // /api/v2 forms alone (routes-INFRA-7548-v2-tenfold.txt, c-v2-tenfold), the report holds the /api/v2
 // routes, the filters and the forms, and judges each form on the read limits (keepV2Forms), over the
-// whole window and over its last 5 minutes alone, beside it (withLastSpan); with -visibility it also
-// gives the all-visible share of issues after the start state's updates and at the window's start
-// and end (withVisibility).
+// whole window and over its last 5 minutes alone, beside it (withLastSpan); with a summary.json, what
+// each form's pager did over the window, failing a form that reached no last page (withPagers); and
+// with -visibility the all-visible share of issues after the start state's updates and at the
+// window's start and end (withVisibility), judging the visibility recovery of issues as a verdict of
+// its own (recovery).
 
 // The issue list's routes as the report keys them (accessLine.routeKey), and the row of the list
 // of one priority, GET /api/v1/issues?advances=<id>, which the spec names a route of its own.
@@ -244,13 +246,15 @@ func (p percentiles) cell() string {
 // a size class or a form, with a route's figures of its lines (routeReport) and, beside them, the
 // percentiles of the first_byte_ms its lines carry, whose count is the lines judged to their first
 // byte, the others being judged to their last, of their elapsed_ms and of their db_ms. Streamed
-// says some line of it is a streamed answer (stream_fetches).
+// says some line of it is a streamed answer (stream_fetches). Pager is what a form's answers did to
+// its pager over the window (withPagers), nil where not known or where summary.json holds none.
 type issueListRow struct {
 	routeReport
 	FirstByteMs percentiles
 	ElapsedMs   percentiles
 	DBMs        percentiles
 	Streamed    bool
+	Pager       *cursorSummary
 }
 
 // issueListRowOf is the row named name of its lines, offered what the generator offered it (-1
@@ -375,21 +379,26 @@ func readSamples(path string) ([]sample, error) {
 // window's last lastSpan alone, from LastFrom to LastTo (withLastSpan), which the verdict judges
 // and writes beside the whole window's; nil in every other report. Visibility is the all-visible
 // share of issues right after the start state's updates, at the window's start and at its end
-// (withVisibility), which the report gives; nil where no readings were given.
+// (withVisibility), which the report gives; nil where no readings were given. StartSkipped says
+// the first reading is where the start state skipped its updates (visibilitySkipped), whose
+// recovery is not judged. PagersKnown says each form's Pager was read from a summary.json
+// (withPagers), which the /api/v2 forms' report then gives and judges.
 type issueListReport struct {
-	Requests   int
-	ClassLines []int
-	Routes     []issueListRow
-	Classes    []issueListRow
-	Forms      []issueListRow
-	Holds      streamHolds
-	Cores      *postgresCores
-	CoresWhy   string
-	V2Forms    bool
-	Last       *issueListReport
-	LastFrom   time.Time
-	LastTo     time.Time
-	Visibility []visibilityReading
+	Requests     int
+	ClassLines   []int
+	Routes       []issueListRow
+	Classes      []issueListRow
+	Forms        []issueListRow
+	Holds        streamHolds
+	Cores        *postgresCores
+	CoresWhy     string
+	V2Forms      bool
+	Last         *issueListReport
+	LastFrom     time.Time
+	LastTo       time.Time
+	Visibility   []visibilityReading
+	StartSkipped bool
+	PagersKnown  bool
 }
 
 // issueListReportOf is the report of the lines of the issue list's routes, by the mix's forms where
@@ -615,8 +624,62 @@ type visibilityReading struct {
 // (job/issue-list-run.sh's v2-start-state mode), then the window's start and its end.
 var visibilityMoments = []string{"after the updates", "window start", "window end"}
 
+// visibilitySkipped is the first reading's moment where job/issue-list-run.sh's
+// ISSUE_LIST_V2_START_STATE=skip skipped the start state's updates: taken where they would have
+// been made, after the step's reset and before its probe and warm-up, in the place of the reading
+// after the updates. No update dirtied the pages of issues then, so no recovery from it is judged.
+const visibilitySkipped = "start state skipped"
+
+// The visibility recovery of issues that c-v2-tenfold holds its start state to: from the reading
+// after the updates to the window's start, at least recoveryAutovacuums autovacuums of issues
+// complete, and at the window's start at least recoveryAllVisiblePercent percent of its heap pages
+// are all-visible.
+const (
+	recoveryAutovacuums       = 1
+	recoveryAllVisiblePercent = 90
+)
+
+// withPagers sets on each form of the /api/v2 forms' report what its line's answers did to its
+// pager over the whole window (pagers, by the mix's route names: summaryOffered), nil for a form
+// whose line summary.json holds no cursor of, and makes the pagers known: the report then gives
+// each beside its form and judges it (judgePagers).
+func (rep *issueListReport) withPagers(mix *routeMix, pagers map[string]*cursorSummary) {
+	byForm := make(map[string]*cursorSummary, len(mix.Routes))
+	for _, rt := range mix.Routes {
+		if rt.form != nil {
+			byForm[rt.Caller] = pagers[rt.Name]
+		}
+	}
+	for i := range rep.Forms {
+		rep.Forms[i].Pager = byForm[rep.Forms[i].Route]
+	}
+	rep.PagersKnown = true
+}
+
+// judgePagers fails each form whose pager reached no last page in the window, its line holding no
+// cursor or no last page, adding the failure to the form's row, and answers their names in the
+// mix's order. summary.json counts the whole window alone, so no span of it is judged, and a
+// pager's faults are not judged: the 5xx limit judges those.
+func (rep *issueListReport) judgePagers() []string {
+	var unpaged []string
+	for i := range rep.Forms {
+		r := &rep.Forms[i]
+		switch {
+		case r.Pager == nil:
+			r.Failures = append(r.Failures, "its pager reached no last page in the window: summary.json holds no cursor of it")
+		case r.Pager.LastPages == 0:
+			r.Failures = append(r.Failures, fmt.Sprintf("its pager reached no last page in the window: %d pages and 0 last pages", r.Pager.Pages))
+		default:
+			continue
+		}
+		unpaged = append(unpaged, r.Route)
+	}
+	return unpaged
+}
+
 // withVisibility sets the report's Visibility from the readings of the file at path, one JSON line
-// a reading, which must be one at each of visibilityMoments and none at another moment.
+// a reading, which must be one at each of visibilityMoments, or at visibilitySkipped in the place of
+// the first, which sets StartSkipped, and none at another moment.
 func (rep *issueListReport) withVisibility(path string) error {
 	readings, err := jsonLines[visibilityReading](path)
 	if err != nil {
@@ -624,12 +687,20 @@ func (rep *issueListReport) withVisibility(path string) error {
 	}
 	at := map[string]visibilityReading{}
 	for _, r := range readings {
-		if !slices.Contains(visibilityMoments, r.Reading) {
-			return fmt.Errorf("%s: a reading %q, which is none of %q", path, r.Reading, visibilityMoments)
+		if !slices.Contains(visibilityMoments, r.Reading) && r.Reading != visibilitySkipped {
+			return fmt.Errorf("%s: a reading %q, which is none of %q nor %q", path, r.Reading, visibilityMoments, visibilitySkipped)
 		}
 		at[r.Reading] = r
 	}
-	for _, m := range visibilityMoments {
+	moments := visibilityMoments
+	if _, skipped := at[visibilitySkipped]; skipped {
+		if _, updated := at[visibilityMoments[0]]; updated {
+			return fmt.Errorf("%s: a reading %q beside %q: the start state either made its updates or skipped them", path, visibilitySkipped, visibilityMoments[0])
+		}
+		moments = append([]string{visibilitySkipped}, visibilityMoments[1:]...)
+		rep.StartSkipped = true
+	}
+	for _, m := range moments {
 		r, ok := at[m]
 		if !ok {
 			return fmt.Errorf("%s: no reading %q", path, m)
@@ -639,24 +710,55 @@ func (rep *issueListReport) withVisibility(path string) error {
 	return nil
 }
 
+// allVisibleShare is the share of the heap pages of issues that the reading r holds all-visible, as
+// a cell of the report, "-" for a reading of no page.
+func allVisibleShare(r visibilityReading) string {
+	if r.RelPages <= 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%.2f%%", 100*float64(r.RelAllVisible)/float64(r.RelPages))
+}
+
 // writeVisibility writes the all-visible share of issues at each reading, and the autovacuum runs
-// on issues from the reading after the updates to the window's start and in the window.
+// on issues from the first reading to the window's start and in the window.
 func (rep *issueListReport) writeVisibility(md *markdown) {
 	md.line("\n## The all-visible share of issues\n")
-	md.line("Right after the start state's updates of `issues` and before any autovacuum, at the window's start and at its end, the share of the heap pages of `issues` that the visibility map holds all-visible (`relallvisible` over `relpages` of `pg_class`, each read just after an analyze of `issues`), and the autovacuum runs on `issues` from the first reading to the window's start and in the window (`autovacuum_count` of `pg_stat_user_tables`).\n")
+	first, where := "the reading after the updates", "after the updates"
+	if rep.StartSkipped {
+		first, where = "the reading where the start state was skipped", "where the start state was skipped"
+		md.line("The start state's updates of `issues` were skipped (ISSUE_LIST_V2_START_STATE=skip), so the first reading is where they would have been made, after the step's reset and before its probe and warm-up. At it, at the window's start and at its end, the share of the heap pages of `issues` that the visibility map holds all-visible (`relallvisible` over `relpages` of `pg_class`, each read just after an analyze of `issues`), and the autovacuum runs on `issues` from the first reading to the window's start and in the window (`autovacuum_count` of `pg_stat_user_tables`).\n")
+	} else {
+		md.line("Right after the start state's updates of `issues` and before any autovacuum, at the window's start and at its end, the share of the heap pages of `issues` that the visibility map holds all-visible (`relallvisible` over `relpages` of `pg_class`, each read just after an analyze of `issues`), and the autovacuum runs on `issues` from the first reading to the window's start and in the window (`autovacuum_count` of `pg_stat_user_tables`).\n")
+	}
 	md.header("reading", "at", "all-visible pages", "heap pages", "share")
 	for _, r := range rep.Visibility {
-		share := "-"
-		if r.RelPages > 0 {
-			share = fmt.Sprintf("%.2f%%", 100*float64(r.RelAllVisible)/float64(r.RelPages))
-		}
-		md.row(r.Reading, r.At.UTC().Format(time.RFC3339Nano), strconv.FormatInt(r.RelAllVisible, 10), strconv.FormatInt(r.RelPages, 10), share)
+		md.row(r.Reading, r.At.UTC().Format(time.RFC3339Nano), strconv.FormatInt(r.RelAllVisible, 10), strconv.FormatInt(r.RelPages, 10), allVisibleShare(r))
 	}
 	updated, start, end := rep.Visibility[0], rep.Visibility[1], rep.Visibility[2]
-	md.line("\nAutovacuum runs on `issues` from the reading after the updates to the window's start: %d (its autovacuum_count %d after the updates and %d at the window's start).",
-		start.AutovacuumCount-updated.AutovacuumCount, updated.AutovacuumCount, start.AutovacuumCount)
+	md.line("\nAutovacuum runs on `issues` from %s to the window's start: %d (its autovacuum_count %d %s and %d at the window's start).",
+		first, start.AutovacuumCount-updated.AutovacuumCount, updated.AutovacuumCount, where, start.AutovacuumCount)
 	md.line("Autovacuum runs on `issues` in the window: %d (its autovacuum_count %d at the window's start and %d at its end).",
 		end.AutovacuumCount-start.AutovacuumCount, start.AutovacuumCount, end.AutovacuumCount)
+}
+
+// recovery judges the visibility recovery of issues on the readings after the updates and at the
+// window's start (Visibility's first two) against recoveryAutovacuums and
+// recoveryAllVisiblePercent, and answers whether it holds and the words that give both readings
+// beside their bounds. A window's start that read no heap page holds no share, and fails.
+func (rep *issueListReport) recovery() (bool, string) {
+	updated, start := rep.Visibility[0], rep.Visibility[1]
+	runs := start.AutovacuumCount - updated.AutovacuumCount
+	ran := runs >= recoveryAutovacuums
+	visible := start.RelPages > 0 && 100*start.RelAllVisible >= recoveryAllVisiblePercent*start.RelPages
+	bound := func(holds bool) string {
+		if holds {
+			return "at least"
+		}
+		return "under"
+	}
+	return ran && visible, fmt.Sprintf("autovacuum runs of issues from the reading after the updates to the window's start: %d (its autovacuum_count %d and then %d), %s %d; the share of its heap pages all-visible at the window's start: %s (%d of %d), %s %d%%",
+		runs, updated.AutovacuumCount, start.AutovacuumCount, bound(ran), recoveryAutovacuums,
+		allVisibleShare(start), start.RelAllVisible, start.RelPages, bound(visible), recoveryAllVisiblePercent)
 }
 
 // judgeRows sets each row's failures and answers how many rows failed. A route, the list of one
@@ -720,14 +822,18 @@ func (rep *issueListReport) writeShares(md *markdown) {
 }
 
 // writeIssueListRows writes one table of rows under its title and what it holds, with each row's
-// verdict when judged. Where last holds the rows of the /api/v2 forms' last span (withLastSpan
-// makes them of the same mix, so the same rows in the same order), each row's figures over that
-// span, and their verdict when judged, follow its own on its line, so the two spans stand side by
-// side.
-func writeIssueListRows(md *markdown, title, about string, rows, last []issueListRow, judged bool) {
+// verdict when judged. With pagers, each row's pages, last pages and pager faults (its Pager, "-"
+// where summary.json holds none) come before its verdict. Where last holds the rows of the /api/v2
+// forms' last span (withLastSpan makes them of the same mix, so the same rows in the same order),
+// each row's figures over that span, and their verdict when judged, follow its own on its line, so
+// the two spans stand side by side.
+func writeIssueListRows(md *markdown, title, about string, rows, last []issueListRow, judged, pagers bool) {
 	md.line("\n## %s\n", title)
 	md.line("%s\n", about)
 	head := []string{"row", "offered", "completed", "judged ms p50 / p95 / p99", "first_byte_ms p50 / p95 / p99", "elapsed_ms p50 / p95 / p99", "db_ms p50 / p95 / p99", "to first byte / last byte", "≥ 1 s", "5xx", "4xx", "499"}
+	if pagers {
+		head = append(head, "pages", "last pages", "pager faults")
+	}
 	if judged {
 		head = append(head, "verdict")
 	}
@@ -743,6 +849,12 @@ func writeIssueListRows(md *markdown, title, about string, rows, last []issueLis
 		judgedMs := percentiles{N: r.Completed, P50: r.P50Ms, P95: r.P95Ms, P99: r.P99Ms}
 		cells := []string{"`" + r.Route + "`", r.offeredCell(), strconv.Itoa(r.Completed), judgedMs.cell(), r.FirstByteMs.cell(), r.ElapsedMs.cell(), r.DBMs.cell(),
 			fmt.Sprintf("%d / %d", r.FirstByteMs.N, r.Completed-r.FirstByteMs.N), strconv.Itoa(r.Slow), strconv.Itoa(r.Faults), strconv.Itoa(r.Refused), strconv.Itoa(r.Left)}
+		switch {
+		case pagers && r.Pager != nil:
+			cells = append(cells, strconv.Itoa(r.Pager.Pages), strconv.Itoa(r.Pager.LastPages), strconv.Itoa(r.Pager.Faults))
+		case pagers:
+			cells = append(cells, "-", "-", "-")
+		}
 		if judged {
 			cells = append(cells, r.verdict())
 		}
@@ -785,7 +897,10 @@ func (rep *issueListReport) writeStreams(md *markdown) {
 // each row is judged (judgeRows, head the run's build), and the error names how many rows failed.
 // The /api/v2 forms' report (V2Forms) has no size class, so it gives no shares and refuses none;
 // with its last span (Last, withLastSpan) each row is judged over that span too, its figures
-// written beside the whole window's, and the error names each span in which rows failed.
+// written beside the whole window's, and the error names each span in which rows failed. Beside
+// the read limits it judges, each as a verdict of its own with a PASS or FAIL line, each form's
+// pager where known (judgePagers), and the visibility recovery of issues where readings were given
+// and the start state made its updates (recovery); the error joins every verdict that failed.
 // offersKnown says whether a summary.json was read.
 func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnown bool) error {
 	var md markdown
@@ -800,10 +915,14 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 		}
 	}
 	failed, lastFailed := 0, 0
+	var unpaged []string
 	if judge {
 		failed = rep.judgeRows(head)
 		if rep.Last != nil {
 			lastFailed = rep.Last.judgeRows(head)
+		}
+		if rep.V2Forms && rep.PagersKnown {
+			unpaged = rep.judgePagers()
 		}
 	}
 	subject := "the issue list"
@@ -815,13 +934,17 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 			lastRoutes, lastForms = rep.Last.Routes, rep.Last.Forms
 			span = fmt.Sprintf(" The columns of the last %g minutes are the row's lines over %s alone, judged on the same read limits but for the share of the offered requests served, which summary.json counts over the whole window alone; a row with no line there fails there as unmeasured.", lastSpan.Minutes(), rep.lastSpanWords())
 		}
-		writeIssueListRows(&md, "The /api/v2 issue list's routes and filters", "Each /api/v2 route of the issue list, and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`."+span, rep.Routes, lastRoutes, judge)
-		writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, judged on the read limits as a route is: p95 at most 300 ms and p99 at most 1,000 ms of its judged time, at most one 5xx in 1,000, no 4xx, and at least 95% of what it was offered served."+span, rep.Forms, lastForms, judge)
+		writeIssueListRows(&md, "The /api/v2 issue list's routes and filters", "Each /api/v2 route of the issue list, and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`."+span, rep.Routes, lastRoutes, judge, false)
+		pagers := ""
+		if rep.PagersKnown {
+			pagers = " `pages`, `last pages` and `pager faults` are what the form's answers did to its pager over the whole window (summary.json's cursor of its line): the pages it read on from, the last pages, after each of which it read its answer from its first page again, and its faults; a form whose pager reached no last page in the window fails, and its faults are not judged here, since the 5xx limit judges them."
+		}
+		writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, judged on the read limits as a route is: p95 at most 300 ms and p99 at most 1,000 ms of its judged time, at most one 5xx in 1,000, no 4xx, and at least 95% of what it was offered served."+pagers+span, rep.Forms, lastForms, judge, rep.PagersKnown)
 	} else {
-		writeIssueListRows(&md, "The issue list's routes and filters", "Each route of the issue list; the list of one priority, `GET /api/v1/issues` whose advances filter names one priority id (a form of the mix by its template, any other line by `advances_form=one`); and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, nil, judge)
-		writeIssueListRows(&md, "The size classes", "Each size class of `GET /api/v1/issues` by its lines' `bytes`, judged on the read limits as a route is, each line to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise, so a class of streamed answers is judged to its first byte; its offered count is each form's offered count spread over the classes of that form's lines.", rep.Classes, nil, judge)
+		writeIssueListRows(&md, "The issue list's routes and filters", "Each route of the issue list; the list of one priority, `GET /api/v1/issues` whose advances filter names one priority id (a form of the mix by its template, any other line by `advances_form=one`); and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, nil, judge, false)
+		writeIssueListRows(&md, "The size classes", "Each size class of `GET /api/v1/issues` by its lines' `bytes`, judged on the read limits as a route is, each line to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise, so a class of streamed answers is judged to its first byte; its offered count is each form's offered count spread over the classes of that form's lines.", rep.Classes, nil, judge, false)
 		if len(rep.Forms) > 0 {
-			writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, at the base and at the head alike. A form is reported and fails only when unmeasured or, at the head, on a `499` of a form whose answers streamed.", rep.Forms, nil, judge)
+			writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, at the base and at the head alike. A form is reported and fails only when unmeasured or, at the head, on a `499` of a form whose answers streamed.", rep.Forms, nil, judge, false)
 		}
 	}
 	rep.writeStreams(&md)
@@ -839,20 +962,43 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 			whole = " over the whole window"
 			both = " over the whole window, and over " + rep.lastSpanWords() + ", judged alone"
 		}
-		var spans []string
+		var fails []string
 		if failed > 0 {
-			spans = append(spans, fmt.Sprintf("%d of %d rows of %s fail the read limits%s", failed, rep.rows(), subject, whole))
+			fails = append(fails, fmt.Sprintf("%d of %d rows of %s fail the read limits%s", failed, rep.rows(), subject, whole))
 		}
 		if lastFailed > 0 {
-			spans = append(spans, fmt.Sprintf("%d of %d rows of %s fail the read limits over %s", lastFailed, rep.Last.rows(), subject, rep.lastSpanWords()))
+			fails = append(fails, fmt.Sprintf("%d of %d rows of %s fail the read limits over %s", lastFailed, rep.Last.rows(), subject, rep.lastSpanWords()))
 		}
 		switch {
-		case len(spans) > 0:
-			verdict = errors.New(strings.Join(spans, "; "))
+		case len(fails) > 0:
 		case rep.V2Forms:
 			md.line("\nPASS: every one of %d rows of the /api/v2 issue list meets the read limits%s (each /api/v2 route, each filter and each form of the mix, a line judged to its first byte where it carries one)", rep.rows(), both)
 		default:
 			md.line("\nPASS: every one of %d rows of the issue list meets the read limits (each route, the list of one priority, each filter and each size class within them, a line judged to its first byte where it carries one; each form measured, and at the head a streamed form with no 499), and the run's shares of GET /api/v1/issues's size classes are within production's", rep.rows())
+		}
+		switch {
+		case len(unpaged) > 0:
+			said := fmt.Sprintf("%d forms of the /api/v2 issue list reached no last page of their answer in the window: %s", len(unpaged), strings.Join(unpaged, ", "))
+			md.line("\nFAIL: %s.", said)
+			fails = append(fails, said)
+		case rep.V2Forms && rep.PagersKnown:
+			md.line("\nPASS: every one of %d forms of the /api/v2 issue list reached a last page of its answer in the window, its pager having read its whole answer.", len(rep.Forms))
+		}
+		switch {
+		case !rep.V2Forms || rep.Visibility == nil:
+		case rep.StartSkipped:
+			md.line("\nVisibility recovery is not judged: the start state's updates were skipped, so no update dirtied the pages of `issues` before the window.")
+		default:
+			recovered, said := rep.recovery()
+			if recovered {
+				md.line("\nPASS: the visibility of issues recovered before the window: %s.", said)
+			} else {
+				md.line("\nFAIL: the visibility of issues did not recover before the window: %s.", said)
+				fails = append(fails, "the visibility of issues did not recover before the window: "+said)
+			}
+		}
+		if len(fails) > 0 {
+			verdict = errors.New(strings.Join(fails, "; "))
 		}
 	}
 	_, err := io.WriteString(w, md.String())

@@ -304,7 +304,7 @@ func TestTheAccessLogJudgeFailsAnUnderDrivenRoute(t *testing.T) {
 		"cli GET /api/v2/issues/LS-1/comments?offset=9950":{"count":50}}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	offered, err := summaryOffered(summary)
+	offered, _, err := summaryOffered(summary)
 	if err != nil {
 		t.Fatal(err)
 	}
