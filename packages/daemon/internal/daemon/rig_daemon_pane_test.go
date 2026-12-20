@@ -49,7 +49,6 @@ type rigWorldFile struct {
 	RootIssue    string           `json:"rootIssue"`
 	RootPhase    phase.Phase      `json:"rootPhase"`
 	Child        *rigWorldChild   `json:"child"`
-	MoveBack     *rigMoveBack     `json:"moveBack"`
 	MergeHolds   bool             `json:"mergeHolds"`
 	Evidence     rigWorldEvidence `json:"evidence"`
 	Case         *rigWorldCase    `json:"case"`
@@ -143,13 +142,8 @@ type rigWorldChild struct {
 	Comment string `json:"comment"`
 }
 
-type rigMoveBack struct {
-	From   phase.Phase `json:"from"`
-	Reason string      `json:"reason"`
-}
-
 func (w rigWorldFile) paneStartsFirst() bool {
-	return w.Moment == "merging" || w.Moment == "reviewing" || (w.Moment == "implementing" && w.MoveBack == nil)
+	return w.Moment == "merging" || w.Moment == "reviewing" || w.Moment == "implementing"
 }
 
 func (w rigWorldFile) watchesPushes() bool {

@@ -332,8 +332,6 @@ func readRigWorld(dir string) (rigWorldFile, error) {
 		return rigWorldFile{}, fmt.Errorf("%s names no pull request number or no title", path)
 	case world.Issue == "" || len(world.Steps) == 0:
 		return rigWorldFile{}, fmt.Errorf("%s names no issue or no steps", path)
-	case world.MoveBack != nil && (world.Moment != "implementing" || world.MoveBack.From != phase.Merging || strings.TrimSpace(world.MoveBack.Reason) == ""):
-		return rigWorldFile{}, fmt.Errorf("%s must give an implementing moveBack from merging with a reason", path)
 	case world.Phase != "" && (world.Moment != "notice" || (world.Phase != phase.Retro && world.Phase != phase.Merging)):
 		return rigWorldFile{}, fmt.Errorf("%s may only set phase to retro or merging for a notice", path)
 	case (world.Moment == "retro-closed" || world.Moment == "retro-merged") && world.Parent == "":
