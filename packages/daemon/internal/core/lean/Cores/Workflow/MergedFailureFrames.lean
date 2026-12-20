@@ -1665,7 +1665,7 @@ theorem namedFailed_congr {s1 s2 : State} (ha : s1.attests = s2.attests) (hv : s
   have hin : attestedInputs s1 t t.«at» = attestedInputs s2 t t.«at» := by
     unfold attestedInputs
     rw [ha, implementationInputs_mview hv.symm t]
-  unfold namedFailed rowSendsBack reportFails
+  unfold namedFailed rowSendsBack reportFails verdictOf
   rw [hin]
   simp only [githubDecides_mview hv]
 

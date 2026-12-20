@@ -312,7 +312,7 @@ theorem namedFailed_state {X Y : State} (ha : X.attests = Y.attests)
   have hg : ∀ ids, githubDecides X T ids = githubDecides Y T ids := fun ids => by
     unfold githubDecides
     rw [onMainFailure_state hids hm]
-  unfold namedFailed rowSendsBack reportFails
+  unfold namedFailed rowSendsBack reportFails verdictOf
   rw [DoneOnly.attestedInputs_shape ha hsh rfl]
   simp only [hg]
 
