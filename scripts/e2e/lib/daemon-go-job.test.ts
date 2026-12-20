@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
@@ -698,7 +698,7 @@ test("the client builds an absent snapshot once and reuses the shared copy", () 
   const uploads = readFileSync(first.calls, "utf8");
   expect(uploads.trim().split("\n")).toHaveLength(1);
   expect(uploads).toContain(`--if-generation-match=0 --custom-metadata=sha256=${sha}`);
-  expect(uploads).toContain(`/legion-snapshot/${ref}.history.pack`);
+  expect(uploads).toContain(`/legion-snapshot/${ref}.trees.pack`);
   expect(readFileSync(first.packCalls, "utf8").trim().split("\n")).toHaveLength(2);
   const second = packClient(dir, repo, ref, "second");
   expect(readFileSync(second.calls, "utf8")).toBe(uploads);
@@ -706,6 +706,101 @@ test("the client builds an absent snapshot once and reuses the shared copy", () 
   const { pod, config, ...ran } = podCheckout(dir, ref, ref, second);
   expect(ran).toMatchObject({ code: 0 });
   expectCheckout(repo, pod, config, ref, ref, ref);
+});
+
+/** A commit of `path` = `body` in `repo` committed at `date`, which fixtureGit cannot set: its
+ *  environment drops every GIT_ name. Returns the commit. */
+function commitAt(repo: string, path: string, body: string, date: string): string {
+  writeFileSync(join(repo, path), body);
+  fixtureGit(repo, ["add", path]);
+  const result = Bun.spawnSync(
+    ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", `${path} ${body.trim()}`],
+    { cwd: repo, env: { ...gitEnvironment(), GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }, stdout: "pipe", stderr: "pipe" }
+  );
+  if (result.exitCode !== 0) throw new Error(`git commit: ${result.stderr.toString()}`);
+  return fixtureGit(repo, ["rev-parse", "HEAD"]);
+}
+
+test("two refs whose merge bases share a six-hour window share one snapshot", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  // The anchor of both is the commit before 12:00Z: each later commit is in the window that opens then.
+  const anchor = commitAt(repo, "lines.txt", "v1\n", "2026-12-20T11:30:00Z");
+  const first = commitAt(repo, "lines.txt", "v2\n", "2026-12-20T13:00:00Z");
+  const second = commitAt(repo, "other.txt", "main moved\n", "2026-12-20T14:00:00Z");
+  fixtureGit(repo, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  const one = packClient(dir, repo, first, "first");
+  const uploads = readFileSync(one.calls, "utf8");
+  expect(uploads.trim().split("\n")).toHaveLength(1);
+  expect(uploads).toContain(`/legion-snapshot/${anchor}.trees.pack`);
+  const two = packClient(dir, repo, second, "second");
+  expect(readFileSync(two.calls, "utf8")).toBe(uploads);
+  for (const [ref, packs] of [[first, one], [second, two]] as const) {
+    rmSync(join(dir, "pod"), { recursive: true, force: true });
+    const { pod, config, ...ran } = podCheckout(dir, ref, second, packs);
+    expect(ran).toMatchObject({ code: 0 });
+    expectCheckout(repo, pod, config, ref, second, ref);
+  }
+});
+
+test("a history walk limited to a path reads no object from GitHub", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const [v1, v2, main] = mainHistory(repo);
+  const packs = packClient(dir, repo, main);
+  const { pod, config, ...ran } = podCheckout(dir, main, main, packs);
+  expect(ran).toMatchObject({ code: 0 });
+  const walked = Bun.spawnSync(
+    ["git", "rev-list", "--first-parent", "refs/remotes/origin/main", "--", "lines.txt"],
+    { cwd: pod, env: { ...gitEnvironment(config), GIT_NO_LAZY_FETCH: "1" }, stdout: "pipe", stderr: "pipe" }
+  );
+  expect({ code: walked.exitCode, stderr: walked.stderr.toString() }).toEqual({ code: 0, stderr: "" });
+  expect(walked.stdout.toString().trim().split("\n")).toEqual([v2, v1]);
+});
+
+test("the client reads the nats-server digest as ci-tools.sh reads it, quoted and below a comment", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const manifest = join(repo, ".github/ci-tools.yaml");
+  const text = readFileSync(manifest, "utf8");
+  const row = /\n  - name: nats-server\n((?:    .*\n)*?)    digest: ([0-9a-f]{64})\n/.exec(text);
+  if (!row) throw new Error("the manifest has no nats-server row with a digest");
+  const digest = row[2];
+  writeFileSync(
+    manifest,
+    text.replace(row[0], `\n  - # the daemon Job's server\n    name: nats-server\n${row[1]}    digest: "${digest}"\n`)
+  );
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const calls = join(dir, "calls");
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+printf '%s\\n' "$*" >> "$CALLS"
+case "$*" in
+  *"objects describe"*"/nats-server/"*|*"objects describe"*"/legion-snapshot/"*) printf '7\\t%s\\n' ${"c".repeat(64)}; exit 0;;
+  *"storage cp"*"/legion.pack"*) exit 1;;
+esac
+${straceAnswers}
+`,
+    { mode: 0o755 }
+  );
+  const result = client(
+    repo,
+    [
+      "--ref", "HEAD", "--step", "packages/daemon:./internal/intake:TestExample",
+      "--session", "abc", "--session-title", "fixture", "--out", join(dir, "out"),
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir), CALLS: calls, PATH: `${bin}:${process.env.PATH}` }
+  );
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({ code: 3 });
+  const described = readFileSync(calls, "utf8").split("\n").filter((line) => line.includes("/nats-server/"));
+  expect(described).toHaveLength(1);
+  expect(described[0]).toContain(`objects describe gs://`);
+  expect(described[0]).toContain(`/nats-server/${digest}/nats-server `);
+  const config = JSON.parse(readFileSync(join(dir, "out/config.json"), "utf8"));
+  expect(config.nats_server).toMatchObject({ generation: "7", sha256: "c".repeat(64) });
+  expect(config.nats_server.object).toEndWith(`/nats-server/${digest}/nats-server`);
 });
 
 function runSharedCopy(regionalContents: string, clientContents: string) {

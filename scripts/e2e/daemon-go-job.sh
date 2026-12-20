@@ -158,10 +158,10 @@ daemon_go_shared() {
   [[ $read =~ ^[0-9]+[[:space:]]+[0-9a-f]{64}$ ]] || { echo "$object records no generation and sha256: $read" >&2; return 1; }
   printf '%s\n' "$read"
 }
-# daemon_go_snapshot <commit> <file>: the pack of <commit>, every object of its tree, and the commit
-# objects of its history, without their trees.
+# daemon_go_snapshot <commit> <file>: the pack of <commit>, every object of its tree, and the commits
+# and trees of its history, without their files.
 # shellcheck disable=SC2329 # run by daemon_go_shared
-daemon_go_snapshot() { { git -C "$root" rev-list --objects --no-walk "$1"; git -C "$root" rev-list "$1"; } | git -C "$root" pack-objects --stdout -q > "$2"; }
+daemon_go_snapshot() { { git -C "$root" rev-list --objects --no-walk "$1"; git -C "$root" rev-list --objects --filter=blob:none "$1"; } | git -C "$root" pack-objects --stdout -q > "$2"; }
 # daemon_go_modules <file>: the tar of a Go module download cache (cache/download) holding each
 # module the steps' go commands read, made from the tested tree's go.work and go.mod files alone.
 # What this machine's own module cache lacks comes through this machine's GOPROXY.
@@ -221,7 +221,9 @@ if [ "$dry" = false ]; then
   # fetch-ci-tool.sh holds to the row's digest; the bucket keeps one copy per digest.
   if [ "$nats" = true ]; then
     [ "$(uname -m)" = x86_64 ] || refuse "the build nodes are x86_64, and this $(uname -m) machine would fetch another nats-server"
-    nats_digest=$(awk '$1 == "-" && $2 == "name:" { row = $3 } row == "nats-server" && $1 == "digest:" { print $2; exit }' "$root/.github/ci-tools.yaml")
+    # ci-tools.sh reads the row as every reader of the manifest does, in a shell of its own so its
+    # functions stay out of this one.
+    nats_digest=$(CI_TOOLS_MANIFEST="$root/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_digest nats-server' "$root/.github/scripts/ci-tools.sh")
     [[ $nats_digest =~ ^[0-9a-f]{64}$ ]] || refuse '.github/ci-tools.yaml names no nats-server digest'
     nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_digest/nats-server"
     nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" env CI_TOOLS_MANIFEST="$root/.github/ci-tools.yaml" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
@@ -240,10 +242,11 @@ main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapsh
 patch_gen=none tools_gen=none tools_sha=none config_gen=none
 if [ "$dry" = false ]; then
   # The Job's checkout comes from the bucket, never from GitHub: a snapshot pack of an anchor commit
-  # of main with its whole tree and the commit objects of its history, which every run of that anchor
-  # shares, and this run's pack of the commit objects of REF's and origin/main's history that the
-  # anchor's lacks, without their trees, as a clone filtered by tree:0 holds them, with every object
-  # REF's tree adds to the anchor's. The anchor is the newest
+  # of main with its whole tree and the commits and trees of its history, which every run of that
+  # anchor shares, and this run's pack of the commits and trees of REF's and origin/main's history
+  # that the anchor's lacks, with every file REF's tree adds to the anchor's. The two hold what a
+  # clone filtered by blob:none holds, so a history walk limited to a path reads no object from
+  # GitHub. The anchor is the newest
   # first-parent ancestor of REF's merge base with origin/main that was committed before the start of
   # the base's six-hour UTC window, so one snapshot serves six hours of main.
   main=$(git -C "$root" rev-parse --verify 'origin/main^{commit}') || refuse 'this checkout has no origin/main'
@@ -251,14 +254,14 @@ if [ "$dry" = false ]; then
   window=$(( $(git -C "$root" log -1 --format=%ct "$base") / 21600 * 21600 ))
   anchor=$(git -C "$root" rev-list -1 --first-parent --before="@$window" "$base")
   anchor=${anchor:-$base}
-  snapshot="gs://$bucket/out/builds/$project/legion-snapshot/$anchor.history.pack"
+  snapshot="gs://$bucket/out/builds/$project/legion-snapshot/$anchor.trees.pack"
   snapshot_copy=$(daemon_go_shared "$snapshot" "$work/snapshot.pack" daemon_go_snapshot "$anchor") || refuse "no snapshot of $anchor at $snapshot"
   read -r snapshot_gen snapshot_sha <<<"$snapshot_copy"
   # The objects REF's tree adds are those of its tree that the anchor's tree lacks, read tree against
   # tree: a walk of REF --not the anchor would also drop an object an older commit's tree holds, which
   # the snapshot does not.
   git -C "$root" rev-list --objects --no-walk "$anchor" | cut -d ' ' -f1 | LC_ALL=C sort > "$work/anchor.objects"
-  { git -C "$root" rev-list "$ref" "$main" --not "$anchor"
+  { git -C "$root" rev-list --objects --filter=blob:none "$ref" "$main" --not "$anchor"
     git -C "$root" rev-list --objects --no-walk "$ref" | LC_ALL=C sort -k1,1 | LC_ALL=C join -v1 - "$work/anchor.objects"; } |
     git -C "$root" pack-objects --stdout -q > "$work/legion.pack"
   source_sha=$(sha256sum "$work/legion.pack" | cut -d ' ' -f1)
