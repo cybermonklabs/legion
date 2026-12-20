@@ -91,7 +91,7 @@ var designGateChangesStatement = `
 // identity is refused before the query is read, and a missing day or one that is no date is 400
 // INVALID_QUERY. It writes nothing.
 func (s *server) getDesignGateChanges(w http.ResponseWriter, r *http.Request) {
-	changes, ok := readVisibleDay[designGateChangeV2](s, w, r, func() string { return v2Query[designGateChangesQuery](r).Day }, designGateChangesStatement)
+	changes, ok := readVisibleDay[designGateChangeV2](s, w, r, v2Query[designGateChangesQuery](r).Day, designGateChangesStatement)
 	if !ok {
 		return
 	}
@@ -101,18 +101,17 @@ func (s *server) getDesignGateChanges(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, designGateChangesV2{Changes: changes})
 }
 
-// readVisibleDay answers statement's rows of the UTC day dayOf reads from the query, each a T in
-// column order, oldest first as statement orders them: statement reads [$1, $2) of the issues whose
-// project the viewer bound at $3 sees. A caller with no identity is refused before the query is
-// read, a missing day or one that is no date is 400 INVALID_QUERY, and a failed read answers its
-// error; each is written to w, and ok is false.
-func readVisibleDay[T any](s *server, w http.ResponseWriter, r *http.Request, dayOf func() string, statement string) (rows []T, ok bool) {
+// readVisibleDay answers statement's rows of the UTC day dayText, each a T in column order, oldest
+// first as statement orders them: statement reads [$1, $2) of the issues whose project the viewer
+// bound at $3 sees. A caller with no identity is refused before the day is parsed, a missing day
+// or one that is no date is 400 INVALID_QUERY, and a failed read answers its error; each is
+// written to w, and ok is false.
+func readVisibleDay[T any](s *server, w http.ResponseWriter, r *http.Request, dayText, statement string) (rows []T, ok bool) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return nil, false
 	}
-	dayText := dayOf()
 	day, err := time.Parse(time.DateOnly, dayText)
 	if err != nil {
 		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", dayText))

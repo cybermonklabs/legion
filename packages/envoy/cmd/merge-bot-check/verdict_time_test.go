@@ -159,12 +159,16 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 			write(map[string]any{"key": strings.TrimPrefix(path, "/api/v2/issues/")})
 		case strings.HasPrefix(path, "/api/v1/issues/"):
 			key := strings.TrimPrefix(path, "/api/v1/issues/")
-			// Members encode in key order, as the real answer's do in its type's order: the key, the
-			// progress, the pull request where the issue has one, and a later member.
-			answer := map[string]any{"key": key, "progress": map[string]any{}, "referenced_by_count": 0}
-			if pull := fixture["issue_pulls"].(map[string]any)[key]; pull != nil {
-				answer["pull_request"] = pull
-			}
+			// The members come in the real answer's order, with a member between progress and
+			// the pull request, which comes only where the issue has one, then the artifacts.
+			answer := struct {
+				Key          string         `json:"key"`
+				Progress     map[string]any `json:"progress"`
+				ReviewState  string         `json:"review_state"`
+				PullRequest  any            `json:"pull_request,omitempty"`
+				CommentCount int            `json:"comment_count"`
+				Artifacts    []any          `json:"artifacts"`
+			}{Key: key, Progress: map[string]any{}, ReviewState: "open", PullRequest: fixture["issue_pulls"].(map[string]any)[key], CommentCount: 2, Artifacts: []any{}}
 			write(answer)
 		case path == "/repos/acme/widgets/rules/branches/main":
 			rules := []any{}
@@ -464,18 +468,19 @@ func labelEvent(kind string, at time.Time, app int64) issueEvent {
 }
 
 // TestReadIssuePullReadsOnlyAsFarAsThePullRequest holds the issue read to the start of the v1
-// answer: each case's member after the point where the read must stop is no JSON, so a read that
+// answer: each case's text after the point where the read must stop is no JSON, so a read that
 // went on would fail.
 func TestReadIssuePullReadsOnlyAsFarAsThePullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, answer, pull, err string
 	}{
-		{"a pull request", `{"key":"ACME-1","progress":{"done":1},"pull_request":{"repo":"acme/widgets","number":7,"state":"open"},"artifacts":[nope`, "acme/widgets#7", ""},
-		{"none, and a later member", `{"key":"ACME-1","progress":{},"comment_count":3,"artifacts":[nope`, "", ""},
-		{"none, and nothing after the progress", `{"key":"ACME-1","progress":{}}`, "", ""},
-		{"another issue's answer", `{"key":"ACME-2","progress":{},"comment_count":3,nope`, "", `the answer is of issue "ACME-2"`},
-		{"no progress", `{"key":"ACME-1","comment_count":3}`, "", "the answer holds no progress"},
+		{"a pull request", `{"key":"ACME-1","progress":{"done":1},"pull_request":{"repo":"acme/widgets","number":7,"state":"open"},nope`, "acme/widgets#7", ""},
+		{"members between progress and the pull request", `{"key":"ACME-1","progress":{},"review_state":"x","approval_gate":[1],"pull_request":{"repo":"acme/widgets","number":7},nope`, "acme/widgets#7", ""},
+		{"none before the artifacts", `{"key":"ACME-1","progress":{},"comment_count":3,"artifacts":[nope`, "", ""},
+		{"none, and no artifacts", `{"key":"ACME-1","progress":{},"comment_count":3}`, "", ""},
+		{"another issue's answer", `{"key":"ACME-2","progress":{},"artifacts":[nope`, "", `the answer is of issue "ACME-2"`},
+		{"no key", `{"progress":{},"artifacts":[nope`, "", `the answer is of issue ""`},
 		{"no object", `[`, "", "invalid JSON"},
 	} {
 		pull, err := readIssuePull(json.NewDecoder(strings.NewReader(tc.answer)), "ACME-1")
@@ -485,6 +490,29 @@ func TestReadIssuePullReadsOnlyAsFarAsThePullRequest(t *testing.T) {
 		}
 		if got != tc.pull || errorText(err) != tc.err {
 			t.Errorf("%s: pull %q, error %q; want %q, %q", tc.name, got, errorText(err), tc.pull, tc.err)
+		}
+	}
+}
+
+// TestVerdictTimeReadsUnknownWhereTheRecordCannotSay holds the check to UNKNOWN, not a verdict, on
+// the pass fixture with one reading taken away: an issue's pull request that was not read, and a
+// ruleset version that holds no state.
+func TestVerdictTimeReadsUnknownWhereTheRecordCannotSay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, unknown string
+		edit          func(*verdictTimeRecord)
+	}{
+		{"an issue's pull request unread", "the pull request of ACME-12 unread", func(r *verdictTimeRecord) { delete(r.IssuePulls, "ACME-12") }},
+		{"a ruleset version with no state", "ruleset 12331919 version 1 holds no state", func(r *verdictTimeRecord) { r.Rulesets[0].Versions[0].State = nil }},
+	} {
+		r := readFixture[verdictTimeRecord](t, "verdict-time", "pass")
+		if out := checkVerdictTime(&r, options{}); len(out.unknown) != 0 || len(out.failures) != 0 {
+			t.Fatalf("the pass fixture reads %v, %v; want a pass", out.unknown, out.failures)
+		}
+		tc.edit(&r)
+		if out := checkVerdictTime(&r, options{}); !slices.Contains(out.unknown, tc.unknown) || len(out.failures) != 0 {
+			t.Errorf("%s: unknown %q, failures %q; want UNKNOWN naming %q and no failure", tc.name, out.unknown, out.failures, tc.unknown)
 		}
 	}
 }

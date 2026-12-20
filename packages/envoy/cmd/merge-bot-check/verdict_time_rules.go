@@ -205,3 +205,24 @@ func (c nameCondition) takes(name, alias string) (bool, error) {
 	out, err := match(c.Exclude)
 	return !out, err
 }
+
+// requiredSet is the checks the branch's rules require, each from its integration, or from any App
+// where the rule names none.
+type requiredSet []requiredCheck
+
+func requiredChecks(rules []branchRule) requiredSet {
+	var required requiredSet
+	for _, rule := range rules {
+		if rule.Type == "required_status_checks" {
+			required = append(required, rule.Parameters.RequiredChecks...)
+		}
+	}
+	return required
+}
+
+// holds is whether run is of a required check that is a fact of a verdict.
+func (required requiredSet) holds(run verdictCheckRun) bool {
+	return !slices.Contains(windowChecks, run.Name) && slices.ContainsFunc(required, func(check requiredCheck) bool {
+		return check.Context == run.Name && (check.IntegrationID == nil || *check.IntegrationID == run.App.ID)
+	})
+}

@@ -47,7 +47,7 @@ var workflowChangesStatement = `
 // identity is refused before the query is read, and a missing day or one that is no date is 400
 // INVALID_QUERY. It writes nothing.
 func (s *server) getWorkflowChanges(w http.ResponseWriter, r *http.Request) {
-	changes, ok := readVisibleDay[workflowChangeV2](s, w, r, func() string { return v2Query[workflowChangesQuery](r).Day }, workflowChangesStatement)
+	changes, ok := readVisibleDay[workflowChangeV2](s, w, r, v2Query[workflowChangesQuery](r).Day, workflowChangesStatement)
 	if !ok {
 		return
 	}
