@@ -9,6 +9,7 @@ go_test(
         "model_test.go",
         "recovery_test.go",
         "rig_test.go",
+        "smoke_test.go",
         "turn_test.go",
     ],
     # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
@@ -17,7 +18,8 @@ go_test(
         "//packages/daemon/internal/agentsession/e2e/historyfixture",
         "//packages/daemon/internal/agentsession/e2e/mockmodel",
     ],  # keep
-    deadline = 2400,  # keep
+    # TestStepOverhead's 1,200 model steps each start a tool under legion harness toolwrap.
+    deadline = 3600,  # keep
     env = {
         "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
         "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",

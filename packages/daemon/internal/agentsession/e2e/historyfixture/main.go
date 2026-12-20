@@ -37,15 +37,22 @@ import (
 )
 
 func main() {
-	dsnFile := flag.String("dsn-file", "", "the file holding the DSN of the harness's log database")
+	var o options
+	flag.StringVar(&o.dsnFile, "dsn-file", "", "the file holding the DSN of the harness's log database")
 	mib := flag.Int("mib", 20, "MiB of history to write: event bodies, raw provider output and tool output chunks")
-	agent := flag.String("agent", "worker", "the agent definition the session runs")
+	flag.StringVar(&o.agent, "agent", "worker", "the agent definition the session runs")
 	every := flag.Int("checkpoint-mib", 2, "write a soft checkpoint after each this many MiB of history")
-	seed := flag.Uint64("seed", 1, "the seed of the text and bytes written")
+	flag.Uint64Var(&o.seed, "seed", 1, "the seed of the text and bytes written")
+	executorID := flag.String("executor-id", "", "the executor of the session's workspace; with none the session has no workspace")
+	dir := flag.String("dir", "", "the session's workspace directory on --executor-id")
 	flag.Parse()
+	o.target, o.every = int64(*mib)<<20, int64(*every)<<20
+	if *executorID != "" {
+		o.workspace = &event.WorkspaceRef{ExecutorID: *executorID, Dir: *dir}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	sid, err := run(ctx, *dsnFile, *agent, int64(*mib)<<20, int64(*every)<<20, *seed)
+	sid, err := run(ctx, o)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "historyfixture:", err)
 		os.Exit(1)
@@ -53,14 +60,23 @@ func main() {
 	fmt.Println(sid)
 }
 
-func run(ctx context.Context, dsnFile, agent string, target, every int64, seed uint64) (uuid.UUID, error) {
-	if dsnFile == "" {
+// options are the session the fixture writes: its agent and workspace, its history's size in
+// bytes, how many bytes of history each checkpoint follows, and the seed of what it writes.
+type options struct {
+	dsnFile, agent string
+	workspace      *event.WorkspaceRef
+	target, every  int64
+	seed           uint64
+}
+
+func run(ctx context.Context, o options) (uuid.UUID, error) {
+	if o.dsnFile == "" {
 		return uuid.Nil, errors.New("--dsn-file names no file")
 	}
-	if target <= 0 || every <= 0 {
+	if o.target <= 0 || o.every <= 0 {
 		return uuid.Nil, errors.New("--mib and --checkpoint-mib must be positive")
 	}
-	raw, err := os.ReadFile(dsnFile)
+	raw, err := os.ReadFile(o.dsnFile)
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -72,7 +88,7 @@ func run(ctx context.Context, dsnFile, agent string, target, every int64, seed u
 	if _, err := log.Migrate(ctx); err != nil {
 		return uuid.Nil, err
 	}
-	sid, err := log.Create(ctx, sessionlog.SessionSpec{Agent: agent})
+	sid, err := log.Create(ctx, sessionlog.SessionSpec{Agent: o.agent, Workspace: o.workspace})
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -80,19 +96,19 @@ func run(ctx context.Context, dsnFile, agent string, target, every int64, seed u
 	if err != nil {
 		return uuid.Nil, err
 	}
-	w := &writer{ctx: ctx, log: log, sid: sid, epoch: epoch, rng: rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))}
+	w := &writer{ctx: ctx, log: log, sid: sid, epoch: epoch, rng: rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))}
 	w.fillPools()
 	w.state, _ = core.Step(core.State{}, core.Opened{})
 	started := time.Now()
 	var sinceCheckpoint int64
 	checkpoints := 0
-	for w.bytes < target {
+	for w.bytes < o.target {
 		before := w.bytes
 		if err := w.turn(); err != nil {
 			return uuid.Nil, err
 		}
 		sinceCheckpoint += w.bytes - before
-		if sinceCheckpoint >= every || w.bytes >= target {
+		if sinceCheckpoint >= o.every || w.bytes >= o.target {
 			if err := w.checkpoint(); err != nil {
 				return uuid.Nil, err
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ func (r *rig) connect(ctx context.Context) (*client, error) {
 	}
 	c := &client{ctx: ctx, nc: nc}
 	c.conn = acp.NewClientSideConnection(c, nc, nc)
+	c.conn.SetLogger(slog.New(slog.DiscardHandler))
 	init := acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}
 	if err := init.ClientCapabilities.Meta.Set(legionacp.KeyExtensions, map[string]int{"version": legionacp.Version}); err != nil {
 		nc.Close()

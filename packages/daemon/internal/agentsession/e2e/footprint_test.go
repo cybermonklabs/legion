@@ -47,19 +47,11 @@ func TestDriverMemory(t *testing.T) {
 		r.idleSessions(950)
 		at1000 := r.idleMemory(driver)
 		t.Logf("%s: the idle driver holds %s anonymous after 50 sessions and %s after 1,000 (target %s)", m, mib(at50), mib(at1000), mib(driverIdleTarget))
-		if at1000 > driverIdleTarget {
-			t.Logf("REPORT: over target: the idle driver holds %s, above %s", mib(at1000), mib(driverIdleTarget))
-		}
-		if grew := at1000 - at50; grew > 16<<20 {
-			t.Errorf("the idle driver's memory grew by %s over 950 sessions it served and left; an idle session must cost it nothing", mib(grew))
-		}
+		// The Go runtime gives freed memory back to the kernel over minutes, so the least idle
+		// reading from here on is the one that tells what the 1,000 sessions left behind.
+		settled := at1000
 
 		busy := r.busyMemory(driver, 8)
-		perTurn := (busy - at1000) / 8
-		t.Logf("%s: with 8 turns running the driver holds %s, %s a turn (target %s)", m, mib(busy), mib(perTurn), mib(driverPerTurnTarget))
-		if perTurn > driverPerTurnTarget {
-			t.Logf("REPORT: over target: a running turn costs the driver %s, above %s", mib(perTurn), mib(driverPerTurnTarget))
-		}
 		if m == apart {
 			exec := anonMemory(t, r.proc("executor").pid())
 			t.Logf("%s: the idle executor holds %s anonymous (target %s)", m, mib(exec), mib(executorIdleTarget))
@@ -84,7 +76,20 @@ func TestDriverMemory(t *testing.T) {
 				t.Fatalf("the turn on the %d MiB history ended %s", size, end.Code)
 			}
 			after := r.idleMemory(driver)
+			settled = min(settled, after)
 			t.Logf("%s: a turn on %s of history read %s from Postgres; the idle driver then holds %s", m, mib(bytes), mib(read[size]), mib(after))
+		}
+
+		perTurn := (busy - settled) / 8
+		t.Logf("%s: with 8 turns running the driver held %s, %s a turn over its settled idle %s (target %s)", m, mib(busy), mib(perTurn), mib(settled), mib(driverPerTurnTarget))
+		if perTurn > driverPerTurnTarget {
+			t.Logf("REPORT: over target: a running turn costs the driver %s, above %s", mib(perTurn), mib(driverPerTurnTarget))
+		}
+		if settled > driverIdleTarget {
+			t.Logf("REPORT: over target: the idle driver holds %s, above %s", mib(settled), mib(driverIdleTarget))
+		}
+		if grew := settled - at50; grew > 16<<20 {
+			t.Errorf("the idle driver's memory grew by %s over 950 sessions it served and left; an idle session must cost it nothing", mib(grew))
 		}
 		if read[200] > 2*read[20]+1<<20 || read[200]*20 > history[200] {
 			t.Errorf("resuming 200 MiB of history read %s, against %s for 20 MiB: the bytes a resume reads must not grow with the history", mib(read[200]), mib(read[20]))
@@ -92,48 +97,48 @@ func TestDriverMemory(t *testing.T) {
 	})
 }
 
-// TestStepOverhead (c-footprint): 1,000 model steps of one turn against a mock model that
-// answers at once, each step calling a tool that ends at once, then 200 steps on a session with
-// 200 MiB of history. It reports the harness's time between the end of one model answer and the
-// next model request at p50 and p99, and the bytes the driver reads from Postgres per step.
+// TestStepOverhead (c-footprint), in the split mode as the check names it: 1,000 model steps of
+// one turn against a mock model that answers at once, each step calling a tool that ends at once,
+// then 200 steps on a session with 200 MiB of history. It reports the harness's time between the
+// end of one model answer and the next model request at p50 and p99, how much of it starting the
+// tool's process takes (tool_planned to tool_started), and the bytes the driver reads from
+// Postgres per step.
 //
 // It fails when a step on the long history reads more or takes longer than one on a new session
 // (control: a driver that reads the whole log at each step).
 func TestStepOverhead(t *testing.T) {
-	forEachMode(t, func(t *testing.T, m mode) {
-		r := newRig(t, m)
-		r.startAll()
-		c := r.dial()
-		fresh := r.steps(c, r.session(c), "e2e-steps", "steps", 1000)
-		t.Logf("%s: 1,000 steps on a new session: %s", m, fresh)
-		long, _ := r.fixture(200)
-		c.load(t, long, r.workDir)
-		deep := r.steps(c, long, "e2e-short-steps", "short-steps", 200)
-		t.Logf("%s: 200 steps on 200 MiB of history: %s", m, deep)
-		for _, s := range []stepStats{fresh, deep} {
-			if s.p99 > stepP99Target {
-				t.Logf("REPORT: over target: p99 step overhead %s, above %s", s.p99, stepP99Target)
-			}
+	r := newRig(t, apart)
+	r.startAll()
+	c := r.dial()
+	fresh := r.steps(c, r.session(c), "e2e-steps", "steps", 1000)
+	t.Logf("1,000 steps on a new session: %s", fresh)
+	long, _ := r.fixture(200)
+	c.load(t, long, r.workDir)
+	deep := r.steps(c, long, "e2e-short-steps", "short-steps", 200)
+	t.Logf("200 steps on 200 MiB of history: %s", deep)
+	for _, s := range []stepStats{fresh, deep} {
+		if s.p99 > stepP99Target {
+			t.Logf("REPORT: over target: p99 step overhead %s, above %s", s.p99, stepP99Target)
 		}
-		if deep.bytesPerStep > 2*fresh.bytesPerStep+64<<10 {
-			t.Errorf("a step on 200 MiB of history read %d bytes, against %d on a new session: a step must read no more as the history grows", deep.bytesPerStep, fresh.bytesPerStep)
-		}
-		if deep.p50 > 2*fresh.p50+10*time.Millisecond {
-			t.Errorf("a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.p50, fresh.p50)
-		}
-	})
+	}
+	if deep.bytesPerStep > 2*fresh.bytesPerStep+64<<10 {
+		t.Errorf("a step on 200 MiB of history read %d bytes, against %d on a new session: a step must read no more as the history grows", deep.bytesPerStep, fresh.bytesPerStep)
+	}
+	if deep.p50 > 2*fresh.p50+10*time.Millisecond {
+		t.Errorf("a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.p50, fresh.p50)
+	}
 }
 
 type stepStats struct {
-	steps        int
-	p50, p99     time.Duration
-	toolP50      time.Duration
-	bytesPerStep int64
+	steps             int
+	p50, p99          time.Duration
+	startP50, toolP50 time.Duration
+	bytesPerStep      int64
 }
 
 func (s stepStats) String() string {
-	return fmt.Sprintf("%d steps, overhead p50 %s p99 %s (target p99 %s), of which the tool's process p50 %s, %d bytes read from Postgres a step",
-		s.steps, s.p50, s.p99, stepP99Target, s.toolP50, s.bytesPerStep)
+	return fmt.Sprintf("%d steps, overhead p50 %s p99 %s (target p99 %s); starting the tool's process p50 %s, the tool's process p50 %s; %d bytes read from Postgres a step",
+		s.steps, s.p50, s.p99, stepP99Target, s.startP50, s.toolP50, s.bytesPerStep)
 }
 
 // steps runs prompt's turn on sid, whose model steps the mock model's rule answers, and measures
@@ -143,7 +148,7 @@ func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) ste
 	t := r.t
 	t.Helper()
 	before := r.proxy.sent.Load()
-	end := c.prompt(sid, prompt+": step until the scenario ends.", "").wait(t, 20*time.Minute)
+	end := c.prompt(sid, prompt+": step until the scenario ends.", "").wait(t, time.Hour)
 	read := r.proxy.sent.Load() - before
 	if end.Code != string(event.CodeDone) {
 		t.Fatalf("the steps' turn ended %s", end.Code)
@@ -154,11 +159,18 @@ func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) ste
 	}
 	slices.SortFunc(reqs, func(a, b modelRequest) int { return a.Step - b.Step })
 	evs := r.events(sid)
-	started := map[string]time.Time{}
-	for _, ev := range ofKind(evs, event.KindToolStarted) {
-		started[decode[event.ToolStarted](t, ev).CallID] = ev.At
+	planned, started := map[string]time.Time{}, map[string]time.Time{}
+	for _, ev := range ofKind(evs, event.KindToolPlanned) {
+		planned[decode[event.ToolPlanned](t, ev).CallID] = ev.At
 	}
-	var tool []time.Duration
+	var start, tool []time.Duration
+	for _, ev := range ofKind(evs, event.KindToolStarted) {
+		call := decode[event.ToolStarted](t, ev).CallID
+		started[call] = ev.At
+		if at, ok := planned[call]; ok {
+			start = append(start, ev.At.Sub(at))
+		}
+	}
 	for _, ev := range ofKind(evs, event.KindToolResult) {
 		if at, ok := started[decode[event.ToolResult](t, ev).CallID]; ok {
 			tool = append(tool, ev.At.Sub(at))
@@ -169,8 +181,8 @@ func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) ste
 		gaps = append(gaps, reqs[i+1].Received.Sub(reqs[i].Answered))
 	}
 	return stepStats{
-		steps: len(reqs), p50: percentile(gaps, 50), p99: percentile(gaps, 99), toolP50: percentile(tool, 50),
-		bytesPerStep: read / int64(len(reqs)),
+		steps: len(reqs), p50: percentile(gaps, 50), p99: percentile(gaps, 99),
+		startP50: percentile(start, 50), toolP50: percentile(tool, 50), bytesPerStep: read / int64(len(reqs)),
 	}
 }
 
@@ -255,7 +267,8 @@ func (r *rig) idleMemory(p *proc) int64 {
 }
 
 // busyMemory starts n turns at once, each holding a tool for seconds, reads the driver's anonymous
-// memory while every one of them runs, and waits for them to end.
+// memory while every one of them runs (the most of a few readings over two seconds), and waits
+// for them to end.
 func (r *rig) busyMemory(p *proc, n int) int64 {
 	t := r.t
 	t.Helper()
@@ -270,11 +283,15 @@ func (r *rig) busyMemory(p *proc, n int) int64 {
 	for _, sid := range sids {
 		r.waitEvent(sid, "a busy turn's tool to start", event.KindToolStarted, nil)
 	}
-	held := anonMemory(t, p.pid())
+	var most int64
+	for range 5 {
+		most = max(most, anonMemory(t, p.pid()))
+		time.Sleep(500 * time.Millisecond)
+	}
 	for _, turn := range turns {
 		turn.wait(t, 2*time.Minute)
 	}
-	return held
+	return most
 }
 
 // fixture writes a session with size MiB of history with the historyfixture command, and answers
@@ -283,7 +300,8 @@ func (r *rig) fixture(size int) (uuid.UUID, int64) {
 	t := r.t
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(r.ctx, binary(t, "historyfixture"), "--dsn-file", r.dsnFile, "--mib", strconv.Itoa(size))
+	cmd := exec.CommandContext(r.ctx, binary(t, "historyfixture"), "--dsn-file", r.dsnFile, "--mib", strconv.Itoa(size),
+		"--executor-id", executorID, "--dir", r.workDir)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("historyfixture --mib %d: %v\n%s", size, err, stderr.String())
@@ -292,16 +310,17 @@ func (r *rig) fixture(size int) (uuid.UUID, int64) {
 	if err != nil {
 		t.Fatalf("historyfixture printed %q, not a session id", stdout.String())
 	}
+	said := stderr.String()
 	var written int64
-	scan := bufio.NewScanner(&stderr)
+	scan := bufio.NewScanner(strings.NewReader(said))
 	for scan.Scan() {
 		if _, rest, ok := strings.Cut(scan.Text(), sid.String()+": "); ok {
 			written, _ = strconv.ParseInt(strings.Fields(rest)[0], 10, 64)
 		}
 	}
 	if written < int64(size)<<20 {
-		t.Fatalf("historyfixture wrote %d bytes of history, want %d MiB: %s", written, size, stderr.String())
+		t.Fatalf("historyfixture wrote %d bytes of history, want %d MiB: %s", written, size, said)
 	}
-	t.Logf("%s", strings.TrimSpace(stderr.String()))
+	t.Logf("%s", strings.TrimSpace(said))
 	return sid, written
 }
