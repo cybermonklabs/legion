@@ -72,7 +72,7 @@ func TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWhole(t *testing.
 		}
 	}
 	for _, key := range seeded.fixture.Keys {
-		alone, _, err := computeKeys(t.Context(), pool, project, []string{key}, nil, seeded.now)
+		alone, _, err := computeKeys(t.Context(), pool, project, []string{key}, nil, seeded.now, nil)
 		if err != nil {
 			t.Fatalf("compute %s on its own: %v", key, err)
 		}

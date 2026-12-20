@@ -14,8 +14,8 @@ import (
 // the highest entry the role holds and writes the entry facts on the run it inserts
 // (RunStart.Entry, workflow's enter). Every reader of a worker's entry reads it from the run of
 // the step it means. The numbering stays one count for each issue
-// and role, as deployed clients compare it (a claim's given and served entries, a review's footer,
-// a start's payload). The architect runs no step, and its entry stays on its own phases row
+// and role, as deployed clients compare it (a claim's given and served entries, a submitted
+// review's record, a start's payload). The architect runs no step, and its entry stays on its own phases row
 // (ArchitectRow). A worker's phases row keeps the entry columns a release before this one wrote
 // (PhaseRowsEntry, read by the raise and row-now selection). No write of this release changes
 // them (Postgres.PutPhase).
