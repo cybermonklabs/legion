@@ -958,7 +958,8 @@ theorem writeKeeps : WriteKeeps := by
     -- The lost role's stop of a ready task: its task is held, waiting for nothing, and carries that
     -- (`carried_held`); every other task stands as it stood.
     exact Writes.ledger_withTask hN rfl hi (fun y hy _ => hnil y hy)
-      (Writes.passedEnd_of_ne (by decide)) (Writes.heldOwn_of_ne (by decide))
+      (Writes.passedEnd_of_ne (fun hp => absurd (show (TaskHeld : TaskState) = TaskPassed from hp) (by decide)))
+      (Writes.heldOwn_of_ne (fun ha => absurd (show ("" : String) = WaitAgent from ha) (by decide)))
       (fun _ => Writes.carried_held rfl rfl) hL
   | keepLostStop i hi hs hw =>
     -- The kept stop of a lost role: the task stays held, waiting for nothing, and carries that (`carried_held`).
