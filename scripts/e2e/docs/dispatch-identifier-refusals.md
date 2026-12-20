@@ -1186,6 +1186,7 @@ It follows the harness log again from the last line's timestamp when the stream 
 Neither upload replaces an object.
 The run passes only when both `TestIdentifierRefusalsRecoveryLive` and the no-live-input `TestIdentifierRecoveryOraclesRejectCorruption` print `--- PASS` with no `FAIL` or `SKIP`, all 79 original recovery-record bindings, full state evidence and the startup state validate, the Job completes, the running image is bound, and both uploads succeed.
 With `--role rehearsal` it also needs `TestIdentifierRefusalsRehearsalLive` and its controls to print `--- PASS` with no `FAIL` or `SKIP`, `rehearsal-report.json` to bind the run's image, history and every inventory refusal row with no problem, each image process to have run the image's executable, and the `rehearsal` container's `imageID` to bind.
+The record's kept-code census must also name the commits it searched (`B`, the enforcement commit and the image's source), the search it ran and a non-zero count of files it read in each tree, so an empty list of kept calls, which `B`'s own image standing in gives, still shows a census that ran; `lib/rehearsal-judge.ts` judges the record, and `lib/rehearsal-judge.test.ts` holds it to refuse an empty list without that proof.
 Its last line comes from [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
 With `--role rehearsal`, every line and both archives carry `recovery route rehearsed, not actual future image proved`, and the test labels its target `rehearsal`, never `W`, `R` or `T`.
 

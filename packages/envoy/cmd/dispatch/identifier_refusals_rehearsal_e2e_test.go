@@ -280,11 +280,18 @@ type identifierRehearsalCensus struct {
 	BaseCommit      string                          `json:"b_commit"`
 	HeadCommit      string                          `json:"h_commit"`
 	ImageCommit     string                          `json:"image_commit"`
+	Search          string                          `json:"search"`
+	FilesRead       map[string]int                  `json:"files_read"`
 	Calls           []identifierRehearsalKept       `json:"kept_code"`
 	HeadConversions []identifierRehearsalSite       `json:"h_conversion_sites"`
 	LaterWrites     []identifierRehearsalLaterWrite `json:"later_writes"`
 	Problems        []string                        `json:"problems"`
 }
+
+// identifierRehearsalCensusSearch is the search the census runs over each tree
+// (identifierRehearsalSites), which its record names beside the commits it searched and the files
+// it read, so that an empty list of kept calls proves a census that ran.
+const identifierRehearsalCensusSearch = "each call of the lonecr package, each call of B's pmdoc lone-CR helpers and each SQL text that rewrites a lone CR, in the non-test Go files of the tree outside internal/lonecr"
 
 const (
 	identifierRehearsalReplaced  = "replaces-b-call"
@@ -302,10 +309,12 @@ var identifierRehearsalPmdocHelpers = []string{"LoneCRLineFeeds", "HoldsALoneCR"
 
 // identifierRehearsalSites lists each call of the lonecr package, each call of B's pmdoc lone-CR
 // helpers, and each SQL text that rewrites a lone CR, in files of a tree outside its tests and
-// the lonecr package itself. A site's signature is its file, function, helper (B's loneCRAt is
-// lonecr's At) and arguments, so a call moved from pmdoc to lonecr keeps its signature.
-func identifierRehearsalSites(files map[string][]byte) ([]identifierRehearsalSite, error) {
+// the lonecr package itself, and answers how many files it read. A site's signature is its file,
+// function, helper (B's loneCRAt is lonecr's At) and arguments, so a call moved from pmdoc to
+// lonecr keeps its signature.
+func identifierRehearsalSites(files map[string][]byte) ([]identifierRehearsalSite, int, error) {
 	var sites []identifierRehearsalSite
+	read := 0
 	for _, path := range slices.Sorted(maps.Keys(files)) {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || strings.Contains(path, "/internal/lonecr/") {
 			continue
@@ -313,8 +322,9 @@ func identifierRehearsalSites(files map[string][]byte) ([]identifierRehearsalSit
 		fset := token.NewFileSet()
 		file, err := parser.ParseFile(fset, path, files[path], 0)
 		if err != nil {
-			return nil, fmt.Errorf("parse %s: %w", path, err)
+			return nil, 0, fmt.Errorf("parse %s: %w", path, err)
 		}
+		read++
 		lines := strings.Split(string(files[path]), "\n")
 		lineOf := func(pos token.Pos) (int, string) {
 			line := fset.Position(pos).Line
@@ -324,7 +334,7 @@ func identifierRehearsalSites(files map[string][]byte) ([]identifierRehearsalSit
 		for _, spec := range file.Imports {
 			value, err := strconv.Unquote(spec.Path.Value)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			for _, pkg := range []string{"lonecr", "pmdoc"} {
 				if strings.HasSuffix(value, "/"+pkg) {
@@ -390,7 +400,7 @@ func identifierRehearsalSites(files map[string][]byte) ([]identifierRehearsalSit
 			})
 		}
 	}
-	return sites, nil
+	return sites, read, nil
 }
 
 // identifierRehearsalJudgeCode lists the code the image keeps of H: each lonecr call and SQL
@@ -398,20 +408,20 @@ func identifierRehearsalSites(files map[string][]byte) ([]identifierRehearsalSit
 // with H's it keeps, which fails, or with neither, a later commit's.
 func identifierRehearsalJudgeCode(base, head, image map[string][]byte) (identifierRehearsalCensus, error) {
 	// An image that keeps no lonecr call, as B's own image standing in keeps none, still records its
-	// list: the launcher's judge reads an absent list as a missing census.
-	census := identifierRehearsalCensus{Calls: []identifierRehearsalKept{}}
-	b, err := identifierRehearsalSites(base)
-	if err != nil {
-		return census, err
+	// list, beside the proof that the search ran.
+	census := identifierRehearsalCensus{Search: identifierRehearsalCensusSearch, FilesRead: map[string]int{}, Calls: []identifierRehearsalKept{}}
+	var trees [3][]identifierRehearsalSite
+	for i, tree := range []struct {
+		name  string
+		files map[string][]byte
+	}{{"b", base}, {"h", head}, {"image", image}} {
+		sites, read, err := identifierRehearsalSites(tree.files)
+		if err != nil {
+			return census, err
+		}
+		trees[i], census.FilesRead[tree.name] = sites, read
 	}
-	h, err := identifierRehearsalSites(head)
-	if err != nil {
-		return census, err
-	}
-	target, err := identifierRehearsalSites(image)
-	if err != nil {
-		return census, err
-	}
+	b, h, target := trees[0], trees[1], trees[2]
 	index := func(sites []identifierRehearsalSite) map[string][]identifierRehearsalSite {
 		bySignature := map[string][]identifierRehearsalSite{}
 		for _, site := range sites {
@@ -873,10 +883,18 @@ func TestIdentifierRehearsalCodeCensusNamesEachKeptCall(t *testing.T) {
 	const path = "packages/envoy/internal/dispatch/architecture/importer.go"
 	base := map[string][]byte{path: []byte("package architecture\nimport \"example/pmdoc\"\nfunc prepare(title, prose string) { prose = pmdoc.LoneCRLineFeeds(prose) }\n")}
 	head := map[string][]byte{path: []byte("package architecture\nimport \"example/lonecr\"\nfunc prepare(title, prose string) {\n\ttitle = lonecr.LoneCRLineFeeds(title)\n\tprose = lonecr.LoneCRLineFeeds(prose)\n}\n")}
-	moved := map[string][]byte{path: []byte("package architecture\nimport scalar \"example/lonecr\"\nfunc prepare(title, prose string) {\n\tprose = scalar.LoneCRLineFeeds(prose)\n}\n")}
+	moved := map[string][]byte{
+		path: []byte("package architecture\nimport scalar \"example/lonecr\"\nfunc prepare(title, prose string) {\n\tprose = scalar.LoneCRLineFeeds(prose)\n}\n"),
+		"packages/envoy/internal/dispatch/architecture/importer_test.go": []byte("package architecture\nimport \"example/lonecr\"\nfunc check() { _ = lonecr.LoneCRLineFeeds(\"\") }\n"),
+		"packages/envoy/internal/lonecr/lonecr.go":                       []byte("package lonecr\nfunc LoneCRLineFeeds(text string) string { return text }\n"),
+		"packages/envoy/internal/dispatch/architecture/README.md":        []byte("lonecr.LoneCRLineFeeds(title)\n"),
+	}
 	census, err := identifierRehearsalJudgeCode(base, head, moved)
 	if err != nil || len(census.Problems) != 0 || len(census.Calls) != 1 || census.Calls[0].Verdict != identifierRehearsalReplaced || census.Calls[0].BaseCall.Line != 3 || census.Calls[0].Site.Line != 4 {
 		t.Fatalf("B's moved prose conversion is not listed beside B's call: %+v %v", census, err)
+	}
+	if want := map[string]int{"b": 1, "h": 1, "image": 1}; !maps.Equal(census.FilesRead, want) {
+		t.Fatalf("the census read %v files, want %v: a test file, the lonecr package and a file that is not Go are not searched", census.FilesRead, want)
 	}
 	census, err = identifierRehearsalJudgeCode(base, head, head)
 	if err != nil || len(census.Problems) != 1 || !strings.Contains(census.Problems[0], "LoneCRLineFeeds(title)") || len(census.HeadConversions) != 1 {

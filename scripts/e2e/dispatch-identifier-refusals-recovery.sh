@@ -279,31 +279,8 @@ rehearse() {
     say "rehearsal: the drive printed a FAIL or SKIP line"
     exit 1
   fi
-  bun -e '
-    const report = await Bun.file("/work/rehearsal/out/rehearsal-report.json").json();
-    const inventory = await Bun.file("/work/head/packages/envoy/internal/dispatch/api/testdata/identifier-inventory.json").json();
-    const e = process.env;
-    const rows = inventory.entries.filter(entry => entry.class === "refuses" && !entry.unreachable);
-    const image = report.image ?? {};
-    const problems = [];
-    if (report.passed !== true || report.source_only !== false || report.role !== "Rehearsal") problems.push("the report did not pass as the image role");
-    if (image.image !== e.RECOVERY_IMAGE || image.platform_digest !== e.RECOVERY_IMAGE.split("@")[1] ||
-        image.index_digest !== e.RECOVERY_INDEX_DIGEST || image.source_commit !== e.RECOVERY_COMMIT ||
-        image.container !== "rehearsal" || image.pod_uid !== e.POD_UID) problems.push("the image binding does not name this run");
-    if (report.history?.b_commit !== e.BASE_COMMIT || report.history?.image_commit !== e.RECOVERY_COMMIT) problems.push("the history does not name this run");
-    if (report.rows?.length !== rows.length || report.rows.some(row => row.verdict !== "pass")) problems.push("a refusal row did not run or pass");
-    if (!Array.isArray(report.kept_code?.kept_code) || !Array.isArray(report.kept_code?.later_writes)) problems.push("the kept-code record is missing");
-    if ((report.problems ?? []).length !== 0) problems.push("the report names problems");
-    const glob = new Bun.Glob("processes/*.json");
-    let processes = 0;
-    for await (const name of glob.scan("/work/rehearsal/out")) {
-      const record = await Bun.file(`/work/rehearsal/out/${name}`).json();
-      if (record.executable !== "/usr/local/bin/envoy-dispatch" || !/^[0-9a-f]{64}$/.test(record.executable_sha256)) problems.push(`${name} ran another executable`);
-      processes++;
-    }
-    if (processes === 0) problems.push("no image process was recorded");
-    if (problems.length) throw new Error(problems.join("; "));
-  '
+  bun /work/head/scripts/e2e/lib/rehearsal-judge.ts /work/rehearsal/out \
+    /work/head/packages/envoy/internal/dispatch/api/testdata/identifier-inventory.json
   say "rehearsal: every drive assertion passed in the image's container; the launcher binds its imageID"
 }
 
