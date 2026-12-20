@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/requests/scope_tokens.go
 +++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
-@@ -105,7 +105,9 @@
+@@ -106,7 +106,9 @@
  		permissions = append(permissions, permission+":"+level)
  	}
  	slices.Sort(permissions)
