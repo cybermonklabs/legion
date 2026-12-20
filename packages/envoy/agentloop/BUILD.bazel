@@ -35,6 +35,7 @@ go_test(
     name = "agentloop_test",
     srcs = [
         "cache_test.go",
+        "call_test.go",
         "convert_test.go",
         "decide_test.go",
         "kinds_test.go",
