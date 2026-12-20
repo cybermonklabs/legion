@@ -71,11 +71,11 @@ func groupStands(t *testing.T) (iam, directory *httptest.Server) {
 func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 	t.Parallel()
 	iam, directory := groupStands(t)
-	cfg := config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), DirectoryURL: directory.URL, DirectoryAccount: wiredReader}
+	cfg := config.Config{PolicyConfiguration: policy.Configuration{Prefix: policytest.Prefix}, Secrets: awsSecretsConfig(t, policytest.Prefix), DirectoryURL: directory.URL, DirectoryAccount: wiredReader}
 	reader := newGroupReader(cfg, iam.URL, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer}))
 
 	local := memory.New(policytest.Secret("TEAM_TOKEN", record.GroupPrefix+wiredGroup, policy.TierAgent, "team-v1"))
-	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, local, policy.Profiles{}, metrics.New(), reader, secrets.GitHubApp{}), reader, metrics.New(), firstGroupReadsWait)
+	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, policy.Profiles{}, metrics.New(), reader, secrets.GitHubApp{}), reader, metrics.New(), firstGroupReadsWait)
 	if err != nil {
 		t.Fatalf("loadFirstPolicy: %v", err)
 	}
@@ -146,6 +146,7 @@ func TestTheRosterGroupsAreReadAsMainWiresThem(t *testing.T) {
 		PersonRosters: map[string]string{"engineering": wiredRoster}, PersonPodIssuer: "central", PersonPodAPI: "https://central.cluster.example",
 		PersonPodAccount: "pod-reader@example-project.iam.gserviceaccount.com", PersonDomain: "example.com",
 	}
+	cfg.PolicyConfiguration = policy.Configuration{Prefix: policytest.Prefix}
 	own := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer})
 	reader := newGroupReader(cfg, iam.URL, own)
 	persons := newPersons(cfg, iam.URL, own, reader)
@@ -154,7 +155,7 @@ func TestTheRosterGroupsAreReadAsMainWiresThem(t *testing.T) {
 	}
 	const account = "system:serviceaccount:engineering:agent-session"
 	local := memory.New(policytest.Secret("DEEL_API_KEY", "ada@example.com", policy.TierAgent, "v1"))
-	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, local, policy.Profiles{}, metrics.New(), reader, secrets.GitHubApp{}), reader, metrics.New(), firstGroupReadsWait)
+	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, policy.Profiles{}, metrics.New(), reader, secrets.GitHubApp{}), reader, metrics.New(), firstGroupReadsWait)
 	if err != nil {
 		t.Fatalf("loadFirstPolicy: %v", err)
 	}
