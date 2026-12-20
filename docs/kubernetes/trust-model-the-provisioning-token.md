@@ -1,7 +1,7 @@
 # Trust model: the provisioning token
 
 The provisioning token is the implement App's installation token narrowed to reading — contents, metadata, pull requests, issues, Actions, checks, commit statuses and attestations at read (`readPermissions`, `internal/appauth/permissions.go`, and `ReadToken`, `internal/appauth/appauth.go`) — nothing a clone, a fetch or a repository cache could write with.
-It is minted naming no repository, so it reaches every repository of the owner's installation and a plant that reaches it reads every one of them; what it still cannot do there is push, open or merge a pull request, or change a repository or its settings.
+It is minted naming the one repository the pod fetches (`implementTokens`, `internal/daemon/kubernetes.go`), so it reaches that repository alone, and a plant that reaches it reads that repository; what it still cannot do there is push, open or merge a pull request, or change the repository or its settings.
 The narrowing makes that risk smaller and does not end it.
 Every agent of an issue can write the issue's volume
 — its own issue's alone, since no other issue's pod mounts it:
@@ -76,7 +76,7 @@ The worker image's jj is 0.46; on the tmux runtime, which runs the host's jj thr
 The rules above concern the provisioning token alone.
 Since LEGION-631 each role holds its own App's tokens in the gh bundle its `LEGION_GH_OWNERS_DIR` names, which only its own namespaces bind ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)):
 an implement role (the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of the issue's plan of the type implementation) holds the implement App's tokens, and a review role (every other role, among them the architect, planner, tester, reviewer, each other role of `roles` and each role of the issue's plan of another type or of none) the review App's.
-Every directory of the bundle holds that owner's installation lease at the role's own permissions: the implement App's write set, or the review App's review set.
+Every directory of the bundle holds a lease of its owner's installation at the role's own permissions, the implement App's write set or the review App's review set, naming the claim's repositories of that owner and no other.
 No directory holds a reading lease of another owner.
 The provisioning token is the implement App's token on the issue owner's installation narrowed to reading.
 That is what makes it and an implement role's own token two different leases.
