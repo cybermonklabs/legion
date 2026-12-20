@@ -12,7 +12,10 @@ body: |-
   launcher `--workspace`, and every role's `LEGION_WORKSPACE` is
   `/vws/workspaces/<owner>/<repo>/<issue>`. A change of the block applies to each issue's next pod:
   a role started in a live pod is told the workspace that pod was built with. A pod volume named
-  `vws` or `vws-disk`, or a pod mount at `/vws`, is now refused. Daemon API contract entry
+  `vws` or `vws-disk`, or a pod mount at `/vws`, is now refused, and so is a `state_dir` at `/vws` or
+  under it. The block is refused beside `microvm.keep_volume: true`: a virtual pod's edits jj has not
+  snapshotted are on `vws-disk`, which goes with the pod, until vwsd adopts a workspace's upper
+  layer again on a kept disk and Legion keeps `vws-disk` with the issue's Sandbox. Daemon API contract entry
   20261219182905 (`virtual-workspace-pod`). The block's `store` chooses where a virtual pod reads
   its repository: `repository-cache` (the default), or `git-cache`, the cluster's git cache at
   `git+https://git-cache.git-cache.svc.cluster.local/<owner>/<repo>`, the one form the cluster's

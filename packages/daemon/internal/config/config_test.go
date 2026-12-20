@@ -200,6 +200,22 @@ func TestRelativeStateDirResolvesAgainstTheConfigsDirectory(t *testing.T) {
 	}
 }
 
+// A state directory at /vws or under it is refused: a workspace under /vws/workspaces is read
+// everywhere as a virtual-mode pod's, so /vws as a state directory would lay every ordinary
+// checkout out as a virtual one. The control is a state directory beside it, /vwsx, which loads.
+func TestAStateDirUnderTheVirtualMountIsRefused(t *testing.T) {
+	for _, dir := range []string{"/vws", "/vws/workspaces/acme"} {
+		_, err := Load(writeConfigFile(t, strings.Replace(minimalFile, "state_dir: /var/lib/legion", "state_dir: "+dir, 1)), noEnv)
+		if want := "state_dir is /vws or under it, where a virtual-mode pod mounts its vws volume: a workspace under /vws/workspaces is read as a virtual one"; err == nil || err.Error() != want {
+			t.Errorf("state_dir %s: Load = %v, want %q", dir, err, want)
+		}
+	}
+	cfg, err := Load(writeConfigFile(t, strings.Replace(minimalFile, "state_dir: /var/lib/legion", "state_dir: /vwsx", 1)), noEnv)
+	if err != nil || cfg.StateDir != "/vwsx" {
+		t.Fatalf("the control, state_dir /vwsx: Load = %q, %v; want it loaded", cfg.StateDir, err)
+	}
+}
+
 func TestAbsoluteStateDirIsTakenAsItIs(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
 	if err != nil {

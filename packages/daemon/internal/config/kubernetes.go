@@ -1354,6 +1354,13 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", virtualKey)
 	}
+	// A virtual pod's edits that jj has not yet snapshotted are in vwsd's upper layer on vws-disk,
+	// a claim the pod's end deletes, while a kept volume tells the issue's next pod it finds the
+	// work the last one left. Until vwsd adopts a workspace's upper layer again on a kept disk and
+	// the pod keeps vws-disk with the Sandbox, the two are not set together.
+	if sandbox.MicroVM != nil && sandbox.MicroVM.KeepVolume {
+		return nil, fmt.Errorf("%s cannot be set while %s.keep_volume is true: a virtual pod's edits that jj has not snapshotted are on vws-disk, which goes with the pod, so a kept volume would not keep them; this lifts once vwsd adopts a workspace's upper layer again on a kept disk and Legion keeps vws-disk with the issue's Sandbox", virtualKey, microVMKey)
+	}
 	fields, err := describedMembers(value, virtualKey, virtualKey)
 	if err != nil {
 		return nil, err

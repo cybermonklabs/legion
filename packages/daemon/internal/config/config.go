@@ -1657,6 +1657,12 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if strings.ContainsAny(absolute, "\n\r") {
 		return Config{}, errors.New("state_dir, as the daemon resolves it, holds a line break, which a state directory may not hold: under tmux the working copy line every phase task opens with names a workspace directory under it and ends at its line break")
 	}
+	// /vws is where a virtual-mode pod mounts its vws volume, and a workspace under
+	// workspace.VirtualRoot is read everywhere as a virtual one (its clone under /legion, the shim's
+	// --session-id), so a state directory there would lay ordinary checkouts out as virtual ones.
+	if vws := filepath.Dir(workspace.VirtualRoot); absolute == vws || strings.HasPrefix(absolute, vws+string(filepath.Separator)) {
+		return Config{}, fmt.Errorf("state_dir is %s or under it, where a virtual-mode pod mounts its vws volume: a workspace under %s is read as a virtual one", vws, workspace.VirtualRoot)
+	}
 	cfg.StateDir = absolute
 
 	cfg.PostgresDSN = env("LEGION_POSTGRES_DSN")
