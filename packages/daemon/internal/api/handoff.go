@@ -440,6 +440,20 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_GENERATION", staleCompletion(grant.Issue, issue.Generation, serving, c.Pending))
 		return
 	}
+	// A late completion whose role works no step of the completing task — a task a plan version left
+	// without the role's step — reaches the workflow core on that task's own run (workflow's
+	// ownRunOn), which takes it on that run's row. Where the role meanwhile works a newer run of
+	// another task (completing, record.RoleEntryRun, above the entry the claim serves) and runs no
+	// step at the phase the task stands in (record.Issue.RunsAt), the completion is of a phase the
+	// role no longer works. It is refused here, before the fact, as the released daemon does
+	// (legion-v30.25.4's intake.EntryFence, which INFRA-3570 p-daemon moved into the core for the
+	// run the core reads), so nothing is recorded and the key is left for the task's own turn. A
+	// completion behind its own task's entry (the role runs at that phase) keeps the stale-entry
+	// rule the workflow core owns (HANDOFF_STALE_ENTRY).
+	if works && record.EntriesDiffer(entry, completing.Entry.Entry) && !issue.RunsAt(stands, role) {
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE", notRunningPhaseCompletion(role, stands, grant.Issue))
+		return
+	}
 	// The rating of the plan is held here to its form alone (planRatingOf), which no state of the
 	// issue changes; which completion ends the retro, and so carries a rating or must, is the
 	// workflow core's to judge (PlanRatingContract). It is read before the report is written to
@@ -1564,6 +1578,14 @@ func finishedTaskCompletion(role claim.Role, issue, task string, state record.Ta
 	}
 	return &intake.Refusal{Status: http.StatusConflict, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
 		"task %s of %s %s, so the %s runs no phase of it; this completion changed nothing", task, issue, stands, role)}
+}
+
+// notRunningPhaseCompletion is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of role's late completion
+// of a phase p of issue the role no longer works, in the words the released daemon gives it
+// (legion-v30.25.4's intake.NotCurrentPhase, which its EntryFence answers a completion whose entry
+// differs from the role's newest and whose phase no running step of the role works).
+func notRunningPhaseCompletion(role claim.Role, p phase.Phase, issue string) string {
+	return fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)
 }
 
 // agentRole is the name of the agent agent's claim token ends in (claim.Token.Cut), as a refusal
