@@ -626,11 +626,12 @@ describe("buildFanoutMarkerHeader", () => {
 
   // The largest legal context_unknown marker, built with the real builder: the longest session
   // mailbox subject, a fence partition and sequence at 20 digits, a re-store nonce, the longest
-  // mailbox stream identity, and Envoy-Gap-Context and Envoy-Gap-Loss at their 64 characters. Its
-  // header block keeps the copy header bound of the smallest context cap, so with any body up to
-  // the least source limit it fits ENVOY_MAILBOXES' max_msg_size as mailboxMaxMsgSize states it;
-  // republished, and in a catch-up frame that carries both of its headers, it keeps those frames'
-  // bounds too.
+  // mailbox stream identity, and Envoy-Gap-Context and Envoy-Gap-Loss at their 64 characters,
+  // stored with the Envoy-Mailbox-Predecessor line at its longest that fan-out writes beside the
+  // builder's lines. Its header block keeps the copy header bound of the smallest context cap, so
+  // with any body up to the least source limit it fits ENVOY_MAILBOXES' max_msg_size as
+  // mailboxMaxMsgSize states it; republished, and in a catch-up frame that carries both of its
+  // headers, it keeps those frames' bounds too.
   test("the largest context_unknown marker fits ENVOY_MAILBOXES' max_msg_size with both its headers", () => {
     const mailboxSubject = sessionMailboxSubject(
       "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES),
@@ -651,7 +652,17 @@ describe("buildFanoutMarkerHeader", () => {
       ["Envoy-Gap-Context", "e".repeat(64)],
       ["Envoy-Gap-Loss", "d".repeat(64)],
     ]);
-    const bytes = headerBlockBytes(headers);
+    const stored = [
+      ...headers,
+      [
+        MAILBOX_PREDECESSOR_HEADER,
+        formatMailboxPredecessor({
+          seq: SEQUENCE_MAX - 1n,
+          unixMs: BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS),
+        }),
+      ],
+    ] as const;
+    const bytes = headerBlockBytes(stored);
     const sourceLimit = NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES;
     expect(bytes).toBeLessThanOrEqual(copyHeaderMaxBytes(1));
     expect(bytes + sourceLimit).toBeLessThanOrEqual(mailboxMaxMsgSize(sourceLimit, 1));
@@ -659,7 +670,7 @@ describe("buildFanoutMarkerHeader", () => {
     const sequence = SEQUENCE_MAX;
     const storedAtNs = 2n ** 63n - 1n;
     const republished = [
-      ...headers,
+      ...stored,
       ["Nats-Stream", "ENVOY_MAILBOXES"],
       ["Nats-Subject", mailboxSubject],
       ["Nats-Sequence", sequence.toString()],
@@ -677,7 +688,7 @@ describe("buildFanoutMarkerHeader", () => {
     );
     const frame = buildServiceFrame({
       kind: "catchup",
-      stored: { subject: mailboxSubject, sequence, storedAtNs, headers },
+      stored: { subject: mailboxSubject, sequence, storedAtNs, headers: stored },
       readStreamId: "s".repeat(64),
       requestId: "b".repeat(32),
       lastSequence: sequence - 1n,

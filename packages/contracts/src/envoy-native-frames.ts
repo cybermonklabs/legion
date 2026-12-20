@@ -428,10 +428,12 @@ const ROLE_COPY_ENVOY_BYTES =
  * `Envoy-Session-Contexts` line, each line at its longest: `Nats-TTL: 72h`; `Nats-Msg-Id` with the
  * copy id and a retry nonce; the mailbox fence's expected last sequence (a sequence of at most 20
  * digits) and its subject (the fence prefix and a partition of at most 20 digits); the mailbox
- * stream identity at STREAM_ID_MAX_BYTES; and the session copy's `Envoy-` lines at their longest:
+ * stream identity at STREAM_ID_MAX_BYTES; the session copy's `Envoy-` lines at their longest:
  * `Envoy-Publication-Digest` (64 hex), `Envoy-Origin-Subject` at SUBJECT_MAX_BYTES,
  * `Envoy-Origin-Project` at PROJECT_KEY_MAX_BYTES, the source stream identity at
- * STREAM_ID_MAX_BYTES and the source sequence at 20 digits.
+ * STREAM_ID_MAX_BYTES and the source sequence at 20 digits; and `Envoy-Mailbox-Predecessor` at
+ * its longest, a 20-digit sequence and the latest write time, which fan-out writes beside the
+ * builder's lines on every copy and marker that follows another message on its mailbox subject.
  */
 export const FANOUT_COPY_HEADER_BASE_BYTES =
   HEADER_PREAMBLE.length +
@@ -448,6 +450,10 @@ export const FANOUT_COPY_HEADER_BASE_BYTES =
   ) +
   headerLineBytes(MAILBOX_STREAM_ID_HEADER, STREAM_ID_MAX_BYTES) +
   SESSION_COPY_ENVOY_BYTES +
+  headerLineBytes(
+    MAILBOX_PREDECESSOR_HEADER,
+    DIGITS_U64 + 1 + String(MAILBOX_PREDECESSOR_TIME_MAX_MS).length
+  ) +
   LINE_END.length;
 
 /**

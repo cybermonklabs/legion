@@ -10,6 +10,7 @@ import {
   type PublicationIdKind,
   positionPublicationId,
   publicationDigest,
+  SEQUENCE_MAX,
 } from "./envoy-native-digest";
 import {
   buildFanoutCopyHeader,
@@ -18,7 +19,10 @@ import {
   FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
   fanoutCopyHeaderMaxBytes,
+  formatMailboxPredecessor,
   headerBlockBytes,
+  MAILBOX_PREDECESSOR_HEADER,
+  MAILBOX_PREDECESSOR_TIME_MAX_MS,
   NATS_TTL_HEADER,
   type NativeHeaders,
   parseSessionContextsHeader,
@@ -287,15 +291,25 @@ describe("the copy header", () => {
 
   // The largest copy header at each context cap is exactly its bound: every line but
   // Envoy-Session-Contexts at its longest, and that line's name, `: `, 64 hex characters for each
-  // id with a comma between two, and `\r\n`. One byte over fails.
+  // id with a comma between two, and `\r\n`, with the Envoy-Mailbox-Predecessor line at its longest
+  // that fan-out writes beside the builder's lines. One byte over fails.
   for (const vector of fixture.copy_headers.filter((candidate) => candidate.at_bound)) {
     test(`${vector.name} is exactly its writer's stated bound`, () => {
       const headers = buildCopyHeader(vector);
-      const size = headerBlockBytes(headers);
       if (vector.writer === "role") {
-        expect(size).toBe(ROLE_COPY_HEADER_MAX_BYTES);
+        expect(headerBlockBytes(headers)).toBe(ROLE_COPY_HEADER_MAX_BYTES);
         return;
       }
+      const size = headerBlockBytes([
+        ...headers,
+        [
+          MAILBOX_PREDECESSOR_HEADER,
+          formatMailboxPredecessor({
+            seq: SEQUENCE_MAX,
+            unixMs: BigInt(MAILBOX_PREDECESSOR_TIME_MAX_MS),
+          }),
+        ],
+      ]);
       const cap = vector.input.context_cap as number;
       expect(headers).toContainEqual([NATS_TTL_HEADER, FANOUT_COPY_TTL]);
       expect(vector.input.session_contexts?.length).toBe(cap);
