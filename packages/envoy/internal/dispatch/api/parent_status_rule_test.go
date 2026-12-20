@@ -579,18 +579,9 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		handler, pid := oneConnectionHandler(t, rig.deps)
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() { answered <- dispatchRequest(t, handler, write.method, write.path, write.body, "alice") }()
-		testwait.Eventually(t, write.String()+" to wait on the test's transaction", func() bool {
-			select {
-			case response := <-answered:
-				t.Fatalf("%s answered %d before it waited on the test's transaction: %s", write, response.Code, response.Body.String())
-			default:
-			}
-			queued, err := storetest.QueuedBehind(ctx, hold, pid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return queued
-		})
+		if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
+			t.Fatalf("%s answered %d before it waited on the test's transaction: %s", write, response.Code, response.Body.String())
+		}
 		if err := hold.Commit(ctx); err != nil {
 			t.Fatalf("commit the test's transaction: %v", err)
 		}
@@ -658,12 +649,12 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 // then holds an issue's row holds it against the write it sends, not against a settlement.
 func awaitNoSettlementOwed(t *testing.T, database *store.Store) {
 	t.Helper()
-	testwait.Eventually(t, "every document to settle", func() bool {
-		var owed bool
-		if err := database.Pool.QueryRow(context.Background(), `select exists (select 1 from doc_settlements_pending)`).Scan(&owed); err != nil {
+	testwait.Until(t, "every document to settle (the settlements owed)", func() (int, bool) {
+		var owed int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_settlements_pending`).Scan(&owed); err != nil {
 			t.Fatalf("read the settlements owed: %v", err)
 		}
-		return !owed
+		return owed, owed == 0
 	})
 }
 

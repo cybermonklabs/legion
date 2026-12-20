@@ -3435,6 +3435,111 @@ func TestMemoryGuardCountsAGrowerWhoseStepsAreWiderThanTheWindowAsGrownSinceTheK
 	h.requireKilled(302, 301)
 }
 
+// LINUX-3929's issue pod on 2026-12-19 from 11:24:50Z to 11:25:12Z, replayed from the guard's
+// lines (dispatch://INFRA-9312; the case is its comment
+// dispatch://INFRA-9312/comment/610a8661-3c8f-41a7-ae62-840d4ce88909): a gVisor pod of 16 GiB at
+// the issue pod's defaults, its mark at 75% of the limit and its urgent share at 87.5%. The two
+// role agents, protected, hold 4.0 and 1.1 GiB; the implementer's python3.14, pid 58895, grows; and
+// the implementer starts a small new command, 1.1 to 35 MB, between each two of the guard's
+// readings: git 6 times, legion 7, python3.14 4, lean 3, and dash, bash, gnucp and git-remote-http
+// once each. The guard ended 24 of those commands by rule=new while its reading rose from
+// 13,001,326,592 to 14,989,762,560 bytes, below the urgent share, and the grower, at 10,651,459,584
+// bytes, only at its 25th decision, by rule=grew-since-kill, 1.6 s before the kernel ended the
+// container: by INFRA-3531 R1 every process new to the stay with memory of its own ranked before
+// every process that grew since the stay's first kill, whatever their sizes.
+//
+// The replay takes one reading at each of the guard's decisions, about 0.9 s apart as its ended
+// lines are, so no reading's 300 ms window holds an earlier read of any process: the grower steps
+// 84,427 KiB between each two readings and never ranks by growth over the window, as at the pod,
+// where its line names grew-since-kill. The band's readings hold it flat, so the first kill is the
+// one at the mark, of the command the search finds started since the band's last reading, as the
+// pod's first ended line reads (`sizes=search new_read=1:1`). The readings rise as the pod's did,
+// and the 25th, which at the pod was above the urgent share, stays below it, so that each decision
+// ends one process. Ranked with the processes new to the stay by memory added during the stay (the
+// decision of 2026-12-19 11:39Z on dispatch://INFRA-9312), the grower, which has added one step
+// since the first kill, more than any of the commands holds, ends at the second decision, by
+// rule=grew-since-kill.
+func TestMemoryGuardEndsAGrowerAtTheSecondKillWhileARoleStartsSmallNewCommands(t *testing.T) {
+	const (
+		limit            = 16 * gib
+		implementerAgent = 100
+		architectAgent   = 200
+		grower           = 58895
+		// The guard's readings at its first and its 24th kill, by its ended lines.
+		firstReading = 13001326592
+		lastReading  = 14989762560
+		// The grower's size at its end, by its ended line, and its step between two readings.
+		growerEnd  = 10651459584
+		growerStep = 84427 * kib
+	)
+	// The commands, in the order the implementer starts them, and their sizes in KiB.
+	commands := []struct {
+		name string
+		kib  uint64
+	}{
+		{"legion", 34180}, {"git", 8496}, {"lean", 22784}, {"legion", 31744}, {"python3.14", 13312},
+		{"git", 4784}, {"bash", 1088}, {"legion", 30208}, {"lean", 18432}, {"git", 6144},
+		{"python3.14", 12800}, {"legion", 33792}, {"dash", 1100}, {"git", 5120}, {"gnucp", 2048},
+		{"legion", 29696}, {"lean", 20480}, {"python3.14", 14336}, {"git-remote-http", 9216},
+		{"legion", 32768}, {"git", 7168}, {"python3.14", 13824}, {"legion", 31232}, {"git", 4096},
+	}
+	pod := newFakePod(t)
+	pod.setLimit(strconv.FormatUint(limit, 10))
+	python := fakeProcess{pid: grower, ppid: implementerAgent, args: []string{"python3.14", "-m", "work"},
+		anon: growerEnd - uint64(len(commands))*growerStep}
+	pod.add(agent(4*gib), fakeProcess{pid: architectAgent, ppid: 1, name: "omp", args: []string{"omp", "--mode", "rpc"}, anon: 1126 * mib}, python)
+	mark := share(limit, Defaults().ActPercent)
+	urgent := urgentShare(limit, Defaults().ActPercent)
+	pod.setAnon(mark - 600*mib)
+	h := newHarnessWith(t, pod, protect("implementer", implementerAgent, architectAgent), Config{Start: Defaults(), IssuePod: true})
+	h.signal.onKill = exitFreeing(pod, 0)
+	h.run()
+	for _, below := range []uint64{400, 200} {
+		pod.setAnon(mark - below*mib)
+		h.tick()
+	}
+	if kills := h.signal.kills(); len(kills) != 0 {
+		t.Fatalf("in the band the guard killed %v, want nothing; the log:\n%s", kills, strings.Join(h.log.all(), "\n"))
+	}
+	names := map[int]string{grower: "python3.14"}
+	for i := 0; i <= len(commands) && !slices.Contains(h.signal.kills(), grower); i++ {
+		if i < len(commands) {
+			pid := 59001 + i
+			names[pid] = commands[i].name
+			pod.add(fakeProcess{pid: pid, ppid: implementerAgent, args: []string{commands[i].name}, anon: commands[i].kib * kib})
+		}
+		if i == 0 {
+			pod.setAnon(firstReading)
+			h.tick()
+			continue
+		}
+		pod.resize(&python, python.anon+growerStep)
+		if i < len(commands) {
+			pod.setAnon(firstReading + uint64(i)*(lastReading-firstReading)/uint64(len(commands)-1))
+		} else {
+			pod.setAnon(lastReading + (urgent-lastReading)/2)
+		}
+		h.tickAfter(900*time.Millisecond - Defaults().Interval)
+	}
+	// The first kill, at the mark, is the command the search finds; the second is the grower, by its
+	// growth since that kill, and by no other rule.
+	want := []endedChoice{{59001, ruleNew, sizesSearch, 0}, {grower, ruleGrewSinceKill, sizesReading, 0}}
+	ended := endedChoices(h)
+	if len(ended) >= 2 && slices.Equal(ended[:2], want) {
+		return
+	}
+	at := "at no decision"
+	if i := slices.IndexFunc(ended, func(c endedChoice) bool { return c.pid == grower }); i >= 0 {
+		at = fmt.Sprintf("at decision %d", i+1)
+	}
+	decisions := make([]string, len(ended))
+	for i, c := range ended {
+		decisions[i] = fmt.Sprintf("%d. pid %d (%s) by rule=%s sizes=%s", i+1, c.pid, names[c.pid], c.rule, c.sizes)
+	}
+	t.Fatalf("the guard ended the grower, pid %d (python3.14), %s; want its first two decisions to end pid 59001 (legion) by rule=new sizes=search and then the grower by rule=grew-since-kill sizes=reading; its decisions ended:\n%s\nthe log:\n%s",
+		grower, at, strings.Join(decisions, "\n"), strings.Join(h.log.all(), "\n"))
+}
+
 // The tester's latepool probe of 2026-11-17 under gVisor at 4 GiB, replayed with its recorded
 // readings (dispatch://INFRA-3531/artifact/tester-evidence-e3a1923c-2026-11-17-tar-gz, logs4,
 // infra-3531-t-adv-4g-latepool-gk8ht): a parent and three children it forked share a block of 56%

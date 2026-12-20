@@ -440,6 +440,7 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 		publish := renderedPublish(t, fileOf(t, doc, "/etc/nats/nats-server.conf"), keyD)
 		require.Contains(t, publish.Allow, "notifications.>")
 		require.Contains(t, publish.Allow, "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS", "the webhook listener's user creates the CI events stream when it is absent")
+		require.Contains(t, publish.Allow, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>", "the webhook listener's user creates ClickHouse's durable when it is absent")
 		require.NotContains(t, publish.Allow, "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS", "the webhook listener's user changes nothing of the CI events stream")
 		require.Equal(t, []string{"notifications.dispatch.>"}, publish.Deny,
 			"the webhook listener's user may publish notifications.github.> and notifications.ci.>, and not Dispatch's lane")

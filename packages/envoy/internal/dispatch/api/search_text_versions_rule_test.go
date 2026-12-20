@@ -668,7 +668,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 			var nodes int
 			var lexemes bool
 			if err := w.database.Pool.QueryRow(ctx,
-				"select numnode(websearch_to_tsquery('english', $1)), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
+				"select numnode(websearch_to_tsquery('english', "+searchWebsearchText+")), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
 				text, parameters.queryReading().words).Scan(&nodes, &lexemes); err != nil {
 				t.Fatalf("read the nodes of %q: %v", text, err)
 			}

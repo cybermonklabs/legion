@@ -134,7 +134,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("seed the released implementer: %v", err)
 		}
 		runner := &outbox{pool: pool, records: record.NewStore(), project: project, dispatchProject: "CAPTURE", trees: st,
-			log: quietLogger(), backstop: time.Hour, now: time.Now}
+			log: quietLogger(), backstop: time.Hour, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 		armed := func() int {
 			t.Helper()
 			var open int

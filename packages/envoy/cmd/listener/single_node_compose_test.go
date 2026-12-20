@@ -84,7 +84,7 @@ func TestTheSingleNodeComposeFileMakesItsListenersBucketsBeforeItStarts(t *testi
 	github := slices.Contains(strings.Split(listener.Environment["ENVOY_WEBHOOKS"], ","), "github")
 	want := slices.Sorted(slices.Values(listenerCopiedBuckets(github)))
 	if !slices.Equal(made, want) {
-		t.Errorf("%s: the one-shot %q creates %v, want %v, the buckets the file's listener copies (listenerCopiedBuckets(%t)): a bucket left out holds the start, and one more puts a writer the listener does not run into the proof", singleNodeComposePath, makers[0], made, want, github)
+		t.Errorf("%s: the one-shot %q creates %v, want %v, the buckets the file's listener copies (listenerCopiedBuckets(%t)): a bucket left out holds the start, and one more makes a bucket the file's listener never uses", singleNodeComposePath, makers[0], made, want, github)
 	}
 	if nats == "" || nats != listener.Environment["NATS_URLS"] {
 		t.Errorf("%s: the one-shot %q makes the buckets on --nats=%q, want the listener's NATS_URLS %q", singleNodeComposePath, makers[0], nats, listener.Environment["NATS_URLS"])

@@ -154,8 +154,8 @@ export interface PhaseHookEndpoint {
   readonly updateAnswered: () => void
   readonly news: (deliveryKey?: string) => Promise<void>
   readonly waitDeclared: (id: string) => void
-  /** Drops the armed timer, so a 15-minute WAITING wait never holds a shutting-down server
-   * open (the server's own `stop`). */
+  /** Drops the armed timer, so a reminder's wait never holds a shutting-down server open (the
+   * server's own `stop`). */
   readonly stop: () => void
 }
 

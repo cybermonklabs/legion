@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A write of a pull request the daemon recorded as merged that does not say merged now changes
+  nothing. GitHub merges a pull request once, so such a write comes from a read made before the
+  merge; before this change it moved the record back to open.
+time: 2026-12-18T06:39:04Z
+custom:
+    Issue: pr10386
