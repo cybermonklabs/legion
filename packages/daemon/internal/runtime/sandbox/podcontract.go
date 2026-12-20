@@ -221,10 +221,12 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 // and PodLacksReviewCommits against the capability whose role-init prepares a review role's recorded
 // review commits (Contracts.ReviewRolesGap).
 // live is false where the Sandbox holds no pod a launch
-// would keep, by the one reading relaunch keeps a pod by (podLiveness): no Sandbox, a suspended
+// would keep, by the reading relaunch keeps a pod by (podLiveness): no Sandbox, a suspended
 // one, no pod of its own, a pod that ended, whose init
 // container failed, or that its node has not started past its start bound, the longer one of a
-// Sandbox that owns a kept volume (startBoundFor). A launch then makes a fresh pod, which records
+// Sandbox that owns a kept volume (startBoundFor). A pod still before its launchers that fills
+// another repository than a launch's, which that launch replaces too, reads live here, since no
+// launch's repository is known here. A launch then makes a fresh pod, which records
 // this daemon's contract. It is the informer's store and no decode (storedObject), as IssuePod is.
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 	name, err := issueSandboxName(r.project, issue)

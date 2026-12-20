@@ -114,7 +114,7 @@ func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 	}
 	slices.Sort(want)
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
-		log: quietLogger(), backstop: time.Hour, now: time.Now}
+		log: quietLogger(), backstop: time.Hour, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	released, err := runner.issue(ctx, issue.Key)
 	if err != nil {
 		t.Fatalf("read %s as the teardown does: %v", issue.Key, err)
@@ -183,7 +183,7 @@ func TestABackstopUsesTheServingRoleEntryOfAKeyedClaim(t *testing.T) {
 			c.RoleEntries = supervise.RoleEntries{claim.RoleReviewer: {Given: tc.entry, Served: tc.entry}}
 			r.putClaim(c)
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-				backstop: time.Hour, now: time.Now, log: quietLogger()}
+				backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			current, err := runner.issue(r.ctx, pauseIssue)
 			if err != nil {
 				t.Fatal(err)
@@ -290,7 +290,7 @@ func TestABackstopOfAOneTaskPlanReadsItsOwnStepsRow(t *testing.T) {
 	c.Token, c.GivenEntry, c.ServedEntry = token, 3, 3
 	r.putClaim(c)
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion",
-		backstop: time.Hour, now: time.Now, log: quietLogger()}
+		backstop: time.Hour, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	current, err := runner.issue(r.ctx, pauseIssue)
 	if err != nil {
 		t.Fatal(err)
