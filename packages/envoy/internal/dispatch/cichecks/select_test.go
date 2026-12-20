@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const (
@@ -39,6 +41,13 @@ func ran(id int64, name string, suite int64, conclusion string, start int) Run {
 	}
 }
 
+// ranUntil is ran that completed at minute end.
+func ranUntil(id int64, name string, suite int64, conclusion string, start, end int) Run {
+	run := ran(id, name, suite, conclusion, start)
+	run.CompletedAt = minute(end)
+	return run
+}
+
 // running is a check run of GitHub Actions named name in suite, which started at minute start
 // and has not completed.
 func running(id int64, name string, suite int64, start int) Run {
@@ -51,6 +60,19 @@ func running(id int64, name string, suite int64, start int) Run {
 // byApp is run as the App app, whose slug is slug, made it.
 func byApp(app int64, slug string, run Run) Run {
 	run.AppID, run.AppSlug = app, slug
+	return run
+}
+
+// inZone is run with its start and end written in a zone an hour east of UTC.
+func inZone(run Run) Run {
+	zone := time.FixedZone("UTC+1", 3600)
+	run.StartedAt, run.CompletedAt = run.StartedAt.In(zone), run.CompletedAt.In(zone)
+	return run
+}
+
+// unended is run with no end.
+func unended(run Run) Run {
+	run.CompletedAt = time.Time{}
 	return run
 }
 
@@ -96,6 +118,7 @@ type answerWant struct {
 	unrecorded bool
 	says       []string
 	saysNot    []string
+	saysOnce   []string
 }
 
 type selectRow struct {
@@ -146,6 +169,14 @@ func checkRows(t *testing.T, rows []selectRow) {
 					t.Errorf("the detail names %q: %s", part, got.Detail)
 				}
 			}
+			for _, part := range row.want.saysOnce {
+				if count := strings.Count(got.Detail, part); count != 1 {
+					t.Errorf("the detail names %q %d times, want once: %s", part, count, got.Detail)
+				}
+			}
+			if strings.Contains(got.Detail, "  ") || strings.HasSuffix(got.Detail, " ") {
+				t.Errorf("the detail holds two spaces together or ends in one: %q", got.Detail)
+			}
 		})
 	}
 }
@@ -162,6 +193,11 @@ func TestASameNamedRunOfAnotherAppProvesNoCICheck(t *testing.T) {
 			want: answerWant{ciCase: CaseAbsent, says: []string{"App 15368", "App 57789 (github-advanced-security)"}},
 		},
 		{
+			name: "another App with no slug is named by its id alone, once for its two runs",
+			head: openHead(t, "", nil, byApp(codeQLApp, "", ran(20, selectName, 900, "success", 0)), byApp(codeQLApp, "", ran(21, selectName, 901, "success", 1))),
+			want: answerWant{ciCase: CaseAbsent, says: []string{"App 15368"}, saysOnce: []string{"App 57789"}, saysNot: []string{"()"}},
+		},
+		{
 			name: "a newer pass of another App leaves GitHub Actions' fail to decide",
 			head: openHead(t, "", pr, ran(10, selectName, 100, "failure", 0), byApp(codeQLApp, codeQLSlug, ran(20, selectName, 900, "success", 2))),
 			want: answerWant{runs: []int64{10}, conclusion: "failure"},
@@ -170,6 +206,12 @@ func TestASameNamedRunOfAnotherAppProvesNoCICheck(t *testing.T) {
 			name: "a mapped name whose only run is another App's reads absent, naming that App",
 			head: openHead(t, "checks:\n  test:\n    - go / unit\n", nil, byApp(codeQLApp, codeQLSlug, ran(20, "go / unit", 900, "success", 0))),
 			want: answerWant{ciCase: CaseAbsent, mapped: true, says: []string{"go / unit", "App 57789 (github-advanced-security)"}},
+		},
+		{
+			name: "a run GitHub does not count beside another App's run reads absent, naming both",
+			head: openHead(t, "", map[int64]Suite{300: facts(handWorkflow, "workflow_dispatch", 3003, attempt(1, 0))},
+				ran(30, selectName, 300, "success", 0), byApp(codeQLApp, codeQLSlug, ran(20, selectName, 900, "success", 1))),
+			want: answerWant{ciCase: CaseAbsent, says: []string{id(30), "workflow_dispatch", "App 57789 (github-advanced-security)"}},
 		},
 	})
 }
@@ -322,7 +364,7 @@ func TestARunGitHubDoesNotCountNeverDecidesWithoutAnEntry(t *testing.T) {
 		100: facts(prWorkflow, "pull_request", 1001, attempt(1, 0)),
 		300: facts(handWorkflow, "workflow_dispatch", 3003, attempt(1, 0)),
 	}
-	checkRows(t, []selectRow{
+	rows := []selectRow{
 		{
 			name: "LINUX-3358 with no entry passes from the pull request's run",
 			ask:  linuxName,
@@ -388,7 +430,46 @@ func TestARunGitHubDoesNotCountNeverDecidesWithoutAnEntry(t *testing.T) {
 			head: closedHead(t, "", shareSuites(), shareRuns()...),
 			want: answerWant{runs: []int64{shareSkippedRun}, conclusion: "skipped"},
 		},
-	})
+	}
+	noFile := func(event string, workflowRun int64) Suite { return facts("", event, workflowRun, attempt(1, 0)) }
+	rows = append(rows,
+		selectRow{
+			name: "at a closed head, one run not completed of a suite the record lacks needs no facts",
+			head: closedHead(t, "", nil, running(30, selectName, 300, 0)),
+			want: answerWant{runs: []int64{30}},
+		},
+		selectRow{
+			name: "at a closed head, two runs not completed of a suite the record lacks need its facts",
+			head: closedHead(t, "", nil, running(30, selectName, 300, 0), running(31, selectName, 300, 1)),
+			want: answerWant{ciCase: CaseReadFailed, missing: []int64{300}},
+		},
+		selectRow{
+			name: "a run of a suite whose facts hold no workflow file, of an event GitHub does not count, reads absent",
+			head: openHead(t, "", map[int64]Suite{300: noFile("workflow_dispatch", 3003)}, ran(30, selectName, 300, "success", 0)),
+			want: answerWant{ciCase: CaseAbsent, says: []string{"check run 30 of a workflow not known, event workflow_dispatch"}},
+		},
+		selectRow{
+			name: "runs of two suites whose facts hold no workflow file are of two files",
+			head: openHead(t, "", map[int64]Suite{100: noFile("pull_request", 1001), 200: noFile("pull_request", 2002)},
+				ran(10, selectName, 100, "success", 1), ran(20, selectName, 200, "failure", 2)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{"of 2 workflow files", "check run 10 of a workflow not known (success", "check run 20 of a workflow not known (failure"}},
+		},
+		selectRow{
+			name: "a run not completed of a suite whose facts hold no workflow file is named so",
+			head: openHead(t, "", map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)), 200: noFile("pull_request", 2002)},
+				ran(10, selectName, 100, "success", 1), running(20, selectName, 200, 2)),
+			want: answerWant{ciCase: CaseNotCompleted, says: []string{"check run 20 of a workflow not known, in_progress since"}},
+		},
+	)
+	for index, event := range []string{"push", "pull_request", "pull_request_review", "pull_request_target", "deployment", "deployment_status"} {
+		suite, run := int64(400+index), int64(40+index)
+		rows = append(rows, selectRow{
+			name: "a run of a " + event + " suite alone decides",
+			head: openHead(t, "", map[int64]Suite{suite: facts(ciWorkflow, event, 4000+suite, attempt(1, 0))}, ran(run, selectName, suite, "success", 0)),
+			want: answerWant{runs: []int64{run}, conclusion: "success"},
+		})
+	}
+	checkRows(t, rows)
 }
 
 func TestAWorkflowsEntrySelectsItsRunsWhateverTheirEvent(t *testing.T) {
@@ -472,9 +553,24 @@ func TestAnUnknownWorkflowNeverProvesASelectedCheck(t *testing.T) {
 			want: answerWant{ciCase: CaseReadFailed, missing: []int64{300}, says: []string{id(300), "not known"}},
 		},
 		{
+			name: "a run whose suite's facts hold no workflow file reads unread",
+			head: openHead(t, entry, map[int64]Suite{300: facts("", "pull_request", 3003, attempt(1, 0))}, ran(30, selectName, 300, "success", 0)),
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(30), "not known"}},
+		},
+		{
 			name: "a run of another App, which has no workflow, reads unread",
 			head: openHead(t, ossEntry, nil, byApp(ossApp, ossSlug, ran(30, selectName, 900, "success", 0))),
 			want: answerWant{ciCase: CaseReadFailed, says: []string{id(30), "not known"}},
+		},
+		{
+			name: "the detail of suites the record lacks names the runs of each",
+			head: openHead(t, "", nil, ran(30, selectName, 300, "success", 0), ran(31, selectName, 300, "failure", 1), ran(40, selectName, 400, "success", 2)),
+			want: answerWant{ciCase: CaseReadFailed, missing: []int64{300, 400}, says: []string{"check suite 300 (check runs 30 and 31)", "check suite 400 (check run 40)"}},
+		},
+		{
+			name: "a run with no check suite is named in the detail",
+			head: openHead(t, "", nil, ran(50, selectName, 0, "success", 0)),
+			want: answerWant{ciCase: CaseReadFailed, missing: []int64{0}, says: []string{"the check suite of check run 50, which is not known"}},
 		},
 		{
 			name: "a skipped run of another App holds nothing",
@@ -484,7 +580,7 @@ func TestAnUnknownWorkflowNeverProvesASelectedCheck(t *testing.T) {
 	})
 }
 
-func TestTheSuiteOfTheLatestRunOfOneWorkflowDecides(t *testing.T) {
+func TestTheNewestSuiteAndTheLatestRunOfOneWorkflowDecideWhereTheyAgree(t *testing.T) {
 	t.Parallel()
 	suites := map[int64]Suite{
 		100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
@@ -513,9 +609,96 @@ func TestTheSuiteOfTheLatestRunOfOneWorkflowDecides(t *testing.T) {
 			want: answerWant{runs: []int64{10}, conclusion: "failure"},
 		},
 		{
-			name: "the older suite holds the run of the higher id",
-			head: openHead(t, "", suites, ran(40, selectName, 100, "success", 0), ran(20, selectName, 200, "failure", 1)),
+			name: "an older suite whose re-run holds the run of the higher id gives the newer suite's outcome too",
+			head: openHead(t, "", suites, ran(40, selectName, 100, "success", 0), ran(20, selectName, 200, "success", 1)),
 			want: answerWant{runs: []int64{40}, conclusion: "success"},
+		},
+		{
+			name: "a newer suite whose one run was skipped is neither reading",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
+				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
+				300: facts(ciWorkflow, "pull_request", 3003, attempt(1, 10)),
+			}, ran(10, selectName, 100, "failure", 0), ran(20, selectName, 200, "success", 6), ran(30, selectName, 300, "skipped", 11)),
+			want: answerWant{runs: []int64{20}, conclusion: "success"},
+		},
+		{
+			name: "a newest suite that holds the latest run and is ambiguous itself gives its own detail",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
+				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
+			}, ran(10, selectName, 100, "success", 1), ran(20, selectName, 200, "failure", 6), ran(21, selectName, 200, "success", 7)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{"distinct names"}, saysNot: []string{"two outcomes", "do not give one outcome", "newest suite"}},
+		},
+		{
+			name: "a newer workflow_dispatch suite of the file is no newest suite",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
+				300: facts(ciWorkflow, "workflow_dispatch", 3003, attempt(1, 5)),
+			}, ran(10, selectName, 100, "failure", 0), ran(30, selectName, 300, "success", 6)),
+			want: answerWant{runs: []int64{10}, conclusion: "failure"},
+		},
+	})
+}
+
+func TestTwoSuitesOfOneWorkflowWhoseReadingsDisagreeAreAmbiguous(t *testing.T) {
+	t.Parallel()
+	suites := map[int64]Suite{
+		100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0), attempt(2, 10)),
+		200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
+	}
+	recovery := "Re-run the job in the newest workflow run, or push a new head."
+	noOne := "do not give one outcome"
+	checkRows(t, []selectRow{
+		{
+			name: "an older suite whose re-run holds the run of the higher id and another outcome",
+			head: openHead(t, "", suites, ran(10, selectName, 100, "failure", 1), ran(20, selectName, 200, "failure", 6), ran(40, selectName, 100, "success", 11)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{
+				"The newest suite is workflow run 2002 (check suite 200), which gives check run 20 (failure",
+				"The suite of the latest run is workflow run 1001 (check suite 100), which gives check run 40 (success",
+				ciWorkflow, recovery,
+			}},
+		},
+		{
+			name: "an older suite whose copy of its fail, from a partial re-run of another job, is the latest run",
+			head: openHead(t, "", suites, ranUntil(10, selectName, 100, "failure", 1, 5), ran(20, selectName, 200, "success", 6), ranUntil(30, selectName, 100, "failure", 1, 5)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{
+				"The newest suite is workflow run 2002 (check suite 200), which gives check run 20 (success",
+				"The suite of the latest run is workflow run 1001 (check suite 100), which gives check run 10 (failure",
+				recovery,
+			}},
+		},
+		{
+			name: "a newest suite that is ambiguous itself beside the latest run's pass",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
+				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
+			}, ran(20, selectName, 200, "failure", 6), ran(21, selectName, 200, "success", 7), ran(30, selectName, 100, "success", 8)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "check run 30 (success", noOne}, saysNot: []string{"two outcomes", recovery}},
+		},
+		{
+			name: "a newest suite whose runs no recorded attempt places, beside the latest run's pass",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
+				200: facts(ciWorkflow, "pull_request", 2002, attempt(2, 10)),
+			}, ran(20, selectName, 200, "failure", 11), ran(21, selectName, 200, "success", 12), ran(30, selectName, 100, "success", 13)),
+			want: answerWant{ciCase: CaseAmbiguous, unrecorded: true, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "check run 30 (success", noOne}, saysNot: []string{recovery}},
+		},
+		{
+			name: "the latest run's suite whose runs no recorded attempt places, beside the newest suite's pass",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(2, 10)),
+				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
+			}, ran(20, selectName, 200, "success", 6), ran(30, selectName, 100, "failure", 11), ran(31, selectName, 100, "success", 12)),
+			want: answerWant{ciCase: CaseAmbiguous, unrecorded: true, says: []string{"check run 20 (success", "workflow run 1001 (check suite 100), which reads ambiguous", noOne}, saysNot: []string{recovery}},
+		},
+		{
+			name: "two suites that are each ambiguous themselves",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
+				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
+			}, ran(20, selectName, 200, "failure", 6), ran(21, selectName, 200, "success", 7), ran(30, selectName, 100, "failure", 1), ran(31, selectName, 100, "success", 2)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "workflow run 1001 (check suite 100), which reads ambiguous", noOne}, saysNot: []string{"two outcomes", recovery, "..", ".;"}},
 		},
 	})
 }
@@ -617,7 +800,9 @@ func TestACopyOfAJobThatAPartialReRunDidNotRunCountsForNothing(t *testing.T) {
 		return captured(checkRun, "superfans-scanners / test", 124668340223, "success", "2026-11-27T23:30:03Z", "2026-11-27T23:33:03Z",
 			fmt.Sprintf("https://github.com/acme/infra/actions/runs/46082747771/job/%d", checkRun))
 	}
+	two := map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0), attempt(2, 10))}
 	three := map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0), attempt(2, 10), attempt(3, 20))}
+	twoJobs := []string{"check run 10 (failure, attempt 1", "check run 11 (failure, attempt 1", "distinct names", "new head"}
 	checkRows(t, []selectRow{
 		{
 			name: "the partial re-run of suite 124668340223 passes from the run it copied",
@@ -630,6 +815,117 @@ func TestACopyOfAJobThatAPartialReRunDidNotRunCountsForNothing(t *testing.T) {
 			head: openHead(t, "", three, ran(10, selectName, 100, "failure", 1), ran(11, selectName, 100, "success", 11), ran(12, selectName, 100, "success", 11)),
 			want: answerWant{runs: []int64{11}, conclusion: "success"},
 		},
+		{
+			name: "a copy whose times GitHub wrote in another zone is still a copy",
+			head: openHead(t, "", three, ran(10, selectName, 100, "failure", 1), ran(11, selectName, 100, "success", 11), inZone(ran(12, selectName, 100, "success", 11))),
+			want: answerWant{runs: []int64{11}, conclusion: "success"},
+		},
+		{
+			name: "a fail with the start and end of an earlier pass of its name is no copy of it",
+			head: openHead(t, "", three, ran(10, selectName, 100, "success", 1), ran(11, selectName, 100, "failure", 1)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{id(10), id(11), "attempt 1"}},
+		},
+		{
+			name: "a second job's fail that shares a fail's start but not its end is no copy of it",
+			head: openHead(t, "", three, ranUntil(10, selectName, 100, "failure", 1, 5), ranUntil(11, selectName, 100, "failure", 1, 9),
+				ranUntil(12, selectName, 100, "success", 21, 25)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{id(10), id(11), "attempt 1"}},
+		},
+		{
+			name: "a second job's fail that shares a fail's end but not its start is no copy of it",
+			head: openHead(t, "", three, ranUntil(10, selectName, 100, "failure", 1, 9), ranUntil(11, selectName, 100, "failure", 2, 9),
+				ranUntil(12, selectName, 100, "success", 21, 25)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{id(10), id(11), "attempt 1"}},
+		},
+		{
+			name: "two jobs that failed in one second, one re-run to a pass and the other copied, read ambiguous",
+			head: openHead(t, "", two, ranUntil(10, selectName, 100, "failure", 1, 5), ranUntil(11, selectName, 100, "failure", 1, 5),
+				ranUntil(12, selectName, 100, "success", 11, 15), ranUntil(13, selectName, 100, "failure", 1, 5)),
+			want: answerWant{ciCase: CaseAmbiguous, says: twoJobs},
+		},
+		{
+			name: "two jobs that failed in one second, one re-run to a fail and then the other to a pass, each re-run copying the other, read ambiguous",
+			head: openHead(t, "", three, ranUntil(10, selectName, 100, "failure", 1, 5), ranUntil(11, selectName, 100, "failure", 1, 5),
+				ranUntil(12, selectName, 100, "failure", 11, 15), ranUntil(13, selectName, 100, "failure", 1, 5),
+				ranUntil(14, selectName, 100, "success", 21, 25), ranUntil(15, selectName, 100, "failure", 11, 15)),
+			want: answerWant{ciCase: CaseAmbiguous, says: twoJobs},
+		},
+		{
+			name: "a skipped run in the attempt a copy would come in makes two runs that share a start, end and conclusion two jobs",
+			head: openHead(t, "", three, ranUntil(10, selectName, 100, "failure", 1, 5), ranUntil(11, selectName, 100, "failure", 1, 5),
+				ranUntil(12, selectName, 100, "skipped", 11, 12), ranUntil(13, selectName, 100, "success", 21, 25)),
+			want: answerWant{ciCase: CaseAmbiguous, says: twoJobs},
+		},
+		{
+			name: "runs that share a start before the oldest recorded attempt are no copies, so the detail names each",
+			head: openHead(t, "", map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 3), attempt(2, 10))},
+				ranUntil(10, selectName, 100, "failure", 1, 5), ranUntil(11, selectName, 100, "failure", 1, 5), ranUntil(12, selectName, 100, "success", 11, 15)),
+			want: answerWant{ciCase: CaseAmbiguous, unrecorded: true, says: []string{"check run 10 (failure, no recorded attempt", "check run 11 (failure, no recorded attempt", "check run 12 (success, attempt 2"}},
+		},
+		{
+			name: "a job's own re-run after the attempt its copy came in leaves the copy a copy",
+			head: openHead(t, "", three, ranUntil(10, selectName, 100, "failure", 1, 5), ranUntil(11, selectName, 100, "failure", 1, 5),
+				ranUntil(12, selectName, 100, "success", 21, 25)),
+			want: answerWant{runs: []int64{12}, conclusion: "success"},
+		},
+		{
+			name: "runs with no end are no copies, though they share a start and a conclusion",
+			head: openHead(t, "", two, unended(ran(10, selectName, 100, "failure", 1)), unended(ran(11, selectName, 100, "failure", 1))),
+			want: answerWant{runs: []int64{11}, conclusion: "failure"},
+		},
+		{
+			name: "two jobs that passed, each copied by a later partial re-run of another job, pass from their own runs",
+			head: openHead(t, "", two, ranUntil(10, selectName, 100, "success", 1, 5), ranUntil(11, selectName, 100, "success", 2, 6),
+				ranUntil(12, selectName, 100, "success", 1, 5), ranUntil(13, selectName, 100, "success", 2, 6)),
+			want: answerWant{runs: []int64{11}, conclusion: "success"},
+		},
+	})
+}
+
+// ciOKEnd is the minute of the selection's fixtures that is contracts.CIOKEvidenceEnd.
+const ciOKEnd = 8*24*60 + 3*60
+
+func TestARunOfCIOKThatStartedFromTheEvidenceEndProvesNothing(t *testing.T) {
+	t.Parallel()
+	const ciOK, ciOKDraft = "ci-ok", "ci-ok (draft)"
+	if !minute(ciOKEnd).Equal(contracts.CIOKEvidenceEnd) {
+		t.Fatalf("minute(ciOKEnd) is %s, want contracts.CIOKEvidenceEnd %s", minute(ciOKEnd), contracts.CIOKEvidenceEnd)
+	}
+	suites := map[int64]Suite{
+		100: facts(ciWorkflow, "pull_request", 1001, attempt(1, ciOKEnd-30)),
+		200: facts(ciWorkflow, "pull_request", 2002, attempt(1, ciOKEnd-10)),
+	}
+	checkRows(t, []selectRow{
+		{
+			name: "a run that started at the end reads absent, naming its start",
+			ask:  ciOK,
+			head: openHead(t, "", suites, ran(10, ciOK, 100, "success", ciOKEnd)),
+			want: answerWant{ciCase: CaseAbsent, says: []string{"CI run ci-ok", "started at " + minute(ciOKEnd).Format(time.RFC3339), "proves no check"}},
+		},
+		{
+			name: "the run that started before the end decides, whatever later run of the name the head holds",
+			ask:  ciOK,
+			head: openHead(t, "", suites, ran(10, ciOK, 100, "failure", ciOKEnd-1), ran(20, ciOK, 200, "success", ciOKEnd)),
+			want: answerWant{runs: []int64{10}, conclusion: "failure"},
+		},
+		{
+			name: "a run with no start reads absent, saying it holds none",
+			ask:  ciOK,
+			head: openHead(t, "", suites, unstarted(ran(10, ciOK, 100, "success", ciOKEnd))),
+			want: answerWant{ciCase: CaseAbsent, says: []string{"CI run ci-ok", "holds no start", "proves no check"}},
+		},
+	})
+	t.Run("each name's newest run is named, though the head lists the runs newest first", func(t *testing.T) {
+		t.Parallel()
+		head := openHead(t, "", suites, ran(11, ciOK, 100, "success", ciOKEnd+20), ran(10, ciOK, 100, "success", ciOKEnd+10),
+			ran(21, ciOKDraft, 200, "success", ciOKEnd+40), ran(20, ciOKDraft, 200, "success", ciOKEnd+30))
+		answers := Select(head, []string{ciOK, ciOKDraft})
+		for name, start := range map[string]int{ciOK: ciOKEnd + 20, ciOKDraft: ciOKEnd + 40} {
+			got := answers[name]
+			if got.Case != CaseAbsent || !strings.Contains(got.Detail, "started at "+minute(start).Format(time.RFC3339)) {
+				t.Errorf("%s reads case %q, detail %q; want absent, naming the start of its newest run, %s", name, got.Case, got.Detail, minute(start).Format(time.RFC3339))
+			}
+		}
 	})
 }
 
@@ -646,6 +942,40 @@ func TestTheLatestRunOfASuiteOfAnotherAppDecides(t *testing.T) {
 			name: "a pass followed by a fail fails",
 			head: openHead(t, ossMap, nil, byApp(ossApp, ossSlug, ran(10, selectName, 900, "success", 0)), byApp(ossApp, ossSlug, ran(11, selectName, 900, "failure", 5))),
 			want: answerWant{runs: []int64{11}, conclusion: "failure"},
+		},
+		{
+			name: "a fail followed by a pass in another of its suites passes",
+			head: openHead(t, ossMap, nil, byApp(ossApp, ossSlug, ran(10, selectName, 900, "failure", 0)), byApp(ossApp, ossSlug, ran(11, selectName, 901, "success", 5))),
+			want: answerWant{runs: []int64{11}, conclusion: "success"},
+		},
+		{
+			name: "a run not completed beside its pass names the App",
+			head: openHead(t, ossMap, nil, byApp(ossApp, ossSlug, ran(10, selectName, 900, "success", 0)), byApp(ossApp, ossSlug, running(11, selectName, 901, 5))),
+			want: answerWant{ciCase: CaseNotCompleted, says: []string{"check run 11 by App 5447700 (oss-ci), in_progress since"}},
+		},
+	})
+}
+
+// Rule 5's two readings are GitHub Actions' alone: suites of another App, which hold no workflow
+// run, are decided by the name's latest counting run across them, whichever suite is the newest.
+func TestSuitesOfAnotherAppAreDecidedByTheirLatestRun(t *testing.T) {
+	t.Parallel()
+	ossMap := "apps:\n  test: 5447700\n"
+	checkRows(t, []selectRow{
+		{
+			name: "the newer suite's fail before the older suite's later pass passes",
+			head: openHead(t, ossMap, nil, byApp(ossApp, ossSlug, ran(10, selectName, 901, "failure", 0)), byApp(ossApp, ossSlug, ran(11, selectName, 900, "success", 5))),
+			want: answerWant{runs: []int64{11}, conclusion: "success"},
+		},
+		{
+			name: "the newer suite's pass before the older suite's later fail fails",
+			head: openHead(t, ossMap, nil, byApp(ossApp, ossSlug, ran(10, selectName, 901, "success", 0)), byApp(ossApp, ossSlug, ran(11, selectName, 900, "failure", 5))),
+			want: answerWant{runs: []int64{11}, conclusion: "failure"},
+		},
+		{
+			name: "a skipped later run leaves the latest counting run deciding",
+			head: openHead(t, ossMap, nil, byApp(ossApp, ossSlug, ran(10, selectName, 901, "failure", 0)), byApp(ossApp, ossSlug, ran(11, selectName, 900, "success", 5)), byApp(ossApp, ossSlug, ran(12, selectName, 902, "skipped", 6))),
+			want: answerWant{runs: []int64{11}, conclusion: "success"},
 		},
 	})
 }
@@ -703,6 +1033,24 @@ func TestAttemptsTellAReRunFromASecondJobOfOneName(t *testing.T) {
 			name: "a skipped re-run keeps the first attempt's pass",
 			head: openHead(t, "", two, ran(10, selectName, 100, "success", 1), ran(11, selectName, 100, "skipped", 11)),
 			want: answerWant{runs: []int64{10}, conclusion: "success"},
+		},
+		{
+			name: "a skipped re-run after a fail and its passing re-run keeps that pass",
+			head: openHead(t, "", map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0), attempt(2, 10), attempt(3, 20))},
+				ran(10, selectName, 100, "failure", 1), ran(11, selectName, 100, "success", 11), ran(12, selectName, 100, "skipped", 21)),
+			want: answerWant{runs: []int64{11}, conclusion: "success"},
+		},
+		{
+			name: "attempts the record holds out of order still tell the re-run",
+			head: openHead(t, "", map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(2, 10), attempt(1, 0))},
+				ran(10, selectName, 100, "failure", 1), ran(11, selectName, 100, "success", 11)),
+			want: answerWant{runs: []int64{11}, conclusion: "success"},
+		},
+		{
+			name: "an attempt with no start tells no re-run",
+			head: openHead(t, "", map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0), Attempt{Number: 2})},
+				ran(10, selectName, 100, "failure", 1), ran(11, selectName, 100, "success", 11)),
+			want: answerWant{ciCase: CaseAmbiguous, unrecorded: true, says: []string{"no recorded attempt", "a new head decides"}},
 		},
 	})
 }
@@ -901,7 +1249,31 @@ func TestAMappedNameWithRunsOfTwoWorkflowsMakesItsCheckAmbiguous(t *testing.T) {
 			name: "a name not completed precedes one with no run",
 			ask:  old,
 			head: at(unitRunning),
-			want: answerWant{ciCase: CaseNotCompleted, mapped: true},
+			want: answerWant{ciCase: CaseNotCompleted, mapped: true, says: []string{"go / unit (in_progress, not concluded) and go / race (no run)"}},
+		},
+		{
+			name: "a mapped name whose only run does not count is named so, with that run, beside a pass",
+			ask:  old,
+			head: at(ran(30, "go / unit", 300, "success", 0), racePass),
+			want: answerWant{ciCase: CaseAbsent, mapped: true, says: []string{"the CI checks map of", "go / unit (no run that counts) and go / race (concluded success)", "check run 30", "workflow_dispatch"}},
+		},
+		{
+			name: "a check whose own run does not count resolves through the map, saying so",
+			ask:  old,
+			head: at(ran(40, old, 300, "success", 0), unitPass, racePass),
+			want: answerWant{runs: []int64{12, 11}, conclusion: "success", mapped: true, says: []string{"named test / test that counts"}},
+		},
+		{
+			name: "a mapped name ambiguous for unrecorded attempts keeps them beside a name ambiguous for two jobs",
+			ask:  old,
+			head: at(append(unrecordedUnit, ran(31, "go / race", 100, "success", 0), ran(32, "go / race", 100, "failure", 2))...),
+			want: answerWant{ciCase: CaseAmbiguous, mapped: true, unrecorded: true},
+		},
+		{
+			name: "a mapped name whose run not completed stands beside its pass names that run",
+			ask:  old,
+			head: at(unitPass, running(22, "go / unit", 200, 3), racePass),
+			want: answerWant{ciCase: CaseNotCompleted, mapped: true, says: []string{id(22), ciWorkflow, minute(3).Format(time.RFC3339)}},
 		},
 		{
 			name: "a name with no run reads absent, naming it",

@@ -197,10 +197,11 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	listed, branchListed := h.listingsAt(issueHeads), h.listingsAt([]string{head(gateBranchGap), head(gateBranchOverflow)})
 	// A gate read creates its consumer before it writes its line, so the consumers counted between
 	// two reads of the log are at least those of the lines of the first and at most those of the
-	// lines of the second, which comes after a later step of the bot has ended every read it made.
+	// lines of the second, which comes after a step of the bot that ended after the count has ended
+	// every read it made.
 	before := h.process.Output.String()
 	created := creates.read(t)
-	stepsBefore := len(groupCancelLines(before, runtimeResultsLine))
+	stepsBefore := len(groupCancelLines(h.process.Output.String(), runtimeResultsLine))
 	testwait.Until(t, "a step of the bot after the count of the bucket's consumers", func() (withOutput[int], bool) {
 		steps := len(groupCancelLines(h.process.Output.String(), runtimeResultsLine))
 		return readWith(steps, h.process.Output), steps > stepsBefore
