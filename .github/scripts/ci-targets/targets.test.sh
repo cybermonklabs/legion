@@ -1109,12 +1109,14 @@ class WorkThatRuns(unittest.TestCase):
     after the other. The time limits still cover every test of the leg running uncached."""
 
     def test_cheap_external_tests_do_not_add_legs(self):
+        # A merge group runs every external test (a pull request leaves them out), so it shows
+        # their cost: thirteen one-second ones add no leg.
         external = [f"//c:e{n:02d}_test" for n in range(13)]
         plain = [f"//c:p{n:02d}_test" for n in range(21)]
         fixture = {label: {"kind": "sh_test", "tags": ["external"]} for label in external}
         fixture.update({label: {"kind": "sh_test"} for label in plain})
         graph = Graph(graph=fixture, table={"targets": {label: {"uncached_seconds": 1} for label in fixture}})
-        self.assertEqual(graph.select("pull_request", impacted=external + plain).returncode, 0, graph.stderr)
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
         self.assertEqual(graph.leg_numbers()["test-arm64"], [1])
         self.assertCountEqual(graph.labels("test-arm64"), external + plain)
 
