@@ -907,8 +907,9 @@ jobs:
         run: echo "platforms=$(bazel/cache-fill.sh platforms)" >> "$GITHUB_OUTPUT"
 
   # One shared repository cache per OS and architecture, analysed with --nobuild over //... and
-  # over the class population of each test job on that platform, then kept to what this fill used
-  # and saved under this commit (bazel/cache-fill.sh says how).
+  # over the class population of each test job on that platform, and the module graph
+  # bazel-diff reads, then kept to what this fill used and saved under this commit
+  # (bazel/cache-fill.sh says how).
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
     needs: bazel-platforms

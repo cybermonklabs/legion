@@ -11,13 +11,15 @@
 # scan's result.
 #
 # On a pull request the gate's decision comes first (gate.py, dispatch://INFRA-7964/spec#b-r-ci-gate).
-# A pull request's run starts no test job, so its plain ci-ok judges gate, targets and pr-title:
-# the gate's `check` decision. A run of any other decision posts a plain ci-ok only to fail it,
-# where the gate names the check ci-ok: for an older head, and for a hold over a head whose ci-ok
-# passed or could still pass, so that pass does not admit the head to the queue while held; the
-# failure's title and line give why. Every other such run posts its verdict under the gate's name
-# of its own for it (CHECK, such as `ci-ok (not tested: a draft)`), which passes and says why: the
-# head then has no failed ci-ok for a check that never ran.
+# A run the gate decided `check` runs the cheap checks, and its plain ci-ok judges every one: gate,
+# targets, pr-title with its lint, build and each test job's legs over the reached fast tests. None
+# of build, test-arm64, test-x86_64 and test-browser may be skipped there, since on that decision
+# each one's own if: starts it. A run of any other decision starts no build and no test, and posts
+# a plain ci-ok only to fail it, where the gate names the check ci-ok: for an older head, and for a
+# hold over a head whose ci-ok passed or could still pass, so that pass does not admit the head to
+# the queue while held; the failure's title and line give why. Every other such run posts its
+# verdict under the gate's name of its own for it (CHECK, such as `ci-ok (not tested: a draft)`),
+# which passes and says why: the head then has no failed ci-ok for a check that never ran.
 #
 # Env: NEEDS (toJSON(needs)), UNTOUCHED (the untouched step's verdict, empty where it did not run),
 # DECISION, CHECK and WHY (the gate's outputs, empty off a pull request), GITHUB_EVENT_NAME and
@@ -57,6 +59,13 @@ failed=$(jq -r --argjson admitted "$admitted" '.targets.result as $targets | to_
   | select(.value.result != "success" and (.value.result != "skipped" or $targets != "success"))
   | select((.value.result == "failure" and (.key as $job | $admitted | index($job) != null)) | not)
   | .key' <<< "$NEEDS")
+if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ "${DECISION:-}" = check ]; then
+  skipped=$(jq -r 'to_entries[] | select((.key == "build" or (.key | startswith("test-"))) and .value.result == "skipped") | .key' <<< "$NEEDS")
+  if [ -n "$skipped" ]; then
+    echo "::error::ci-ok fails: $(echo "$skipped" | paste -sd, -) skipped on a pull request whose gate decided check, so its cheap checks did not run"
+    exit 1
+  fi
+fi
 if [ -n "$failed" ]; then
   echo "::error::ci-ok fails: $(echo "$failed" | paste -sd, -) did not succeed, and was not skipped by its own if: while targets succeeded"
   exit 1

@@ -784,7 +784,7 @@ downloads them on main when the entry is missing, and the key is the SHA-256 of
 file to its pin as it holds a downloaded one, and refuses one with other bytes. Only an exact hit
 is read: a restore that fails part way reports a miss, and the action removes what it left.
 
-Where the entry is missing, as in a merge group that changes a pin, the leg downloads the
+Where the entry is missing, as on a pull request that changes a pin, the leg downloads the
 packages. Each source has `ci_tools_curl`'s retry ladder (`.github/scripts/ci-tools.sh`), with
 20 seconds an attempt. Where ports.ubuntu.com does not serve a package, the leg reads it from
 Launchpad (`launchpad.net/ubuntu/+archive/primary/+files/<file>`), which serves the same files,
@@ -805,8 +805,8 @@ zsh stays on every leg, not only on the legs whose tests read it: it is on PATH,
 
 ## The entry the targets job restores
 
-On every route but a pull request's, `targets` restores the shared Bazel repository cache and starts the remote cache, as the test legs do: its selection runs `ci-executed` and the graph checks through `bazel run`, and without the cache it built them and the Go builder from nothing on every run, 43 s of a 145 s job in run 49183301731, while every leg waited on it.
-A pull request's run of `targets` selects no test, so it sets up no Bazel and restores nothing ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)); no route stores a selection between runs.
+`targets` restores the shared Bazel repository cache and starts the remote cache, as the test legs do: its selection runs `ci-executed` and the graph checks through `bazel run`, and without the cache it built them and the Go builder from nothing on every run, 43 s of a 145 s job in run 49183301731, while every leg waited on it.
+`.github/scripts/ci-targets/impacted.sh` runs bazel-diff between base and head on the pull_request route and stores no diff result between runs; the other routes select every test.
 
 ## The Bazel caches
 
@@ -815,17 +815,17 @@ Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-b
 `.github/workflows/ci-caches.yaml` fills it on every push to main (and on a workflow_dispatch with `only: all` or `only: bazel`) in three jobs: `bazel-platforms`, `bazel-repository` and `bazel-superseded`.
 
 No job sets, restores or saves a Bazel disk cache.
-The remote cache in R2 ([The remote cache](#the-remote-cache)) holds the builds and test results a job reuses, for main, merge groups and trains alike, so no job of ci.yaml saves a Bazel entry in the Actions cache.
+The remote cache in R2 ([The remote cache](#the-remote-cache)) holds the builds and test results a job reuses, for main, merge groups, trains and pull requests alike, so no job of ci.yaml saves a Bazel entry in the Actions cache.
 Rule 14's `check_no_bazel_disk_cache`, which `check_cache_round_trip` calls, refuses an `actions/cache` step of any workflow or local action that names a Bazel disk cache: a key of the bazel-disk family, or the path `/tmp/legion-bazel/disk-cache`.
 It reads the key and the path as written, and with each `${{ inputs.<name> }}` replaced by the input's default or by the value a call gives it.
 
 The repository cache is shared per OS and architecture, one entry per platform (`bazel-repository-<os>-<arch>-<sha>`, restored with prefix `bazel-repository-<os>-<arch>-`).
 Every job on a platform resolves its external repositories from the same `MODULE.bazel` and `MODULE.bazel.lock` (the Go SDK, Go modules, Bun binary and workspace packages, `rules_go` and `gazelle`), so one repository cache per OS and architecture serves them all.
 A job whose build needs an external repository the shared entry lacks downloads it.
-The repository cache is restore-only outside the fill: merge groups, schedules and dispatches restore it and save nothing.
+The repository cache is restore-only outside the fill: merge groups, pull requests, schedules and dispatches restore it and save nothing.
 
 `bazel-platforms` runs `bazel/cache-fill.sh platforms`, which follows ci.yaml's jobs and locally called workflows for one `(os, arch, runner)` leg per distinct OS and architecture of a job whose setup-bazel step restores the cache.
-`bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild //...`, then `--nobuild` over that platform's class population (the tests of each class whose test job runs there, without those tagged ci-inner), then prunes `$REPOSITORY_CACHE` to entries touched or written during that fill.
+`bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild //...`, then, on the platform the `targets` job runs on, `bazel mod graph --output=json` (the module graph bazel-diff reads in `targets`, whose module archives, rules_jvm_external's among them, no `--nobuild` analysis fetches), and then `--nobuild` over that platform's class population (the tests of each class whose test job runs there, without those tagged ci-inner), then prunes `$REPOSITORY_CACHE` to entries touched or written during that fill.
 `--nobuild` executes zero build actions, resolves every toolchain and `select()` branch for the host platform, and updates repository cache mtimes so the working-set prune keeps what these commands read.
 `bazel-superseded` needs `bazel-platforms` and `bazel-repository`, and runs `.github/scripts/cache-superseded.sh commit` once for each platform's base (`bazel-repository-<os>-<arch>`), keeping that base followed by `-<sha>`.
 The `-` after a base separates architectures, so one platform's run deletes none of the other's entries.
@@ -844,10 +844,13 @@ A URL that fails logs `Download from <url> failed`, one that serves other bytes 
 A repository cache entry is keyed by that SHA-256, so an entry the mirror filled is the entry GitHub would have filled.
 
 The path is absolute because Bazel resolves a relative `--downloader_config` against each command's workspace.
-Bazel 8.9.0 resolves it against the workspace root before it reads the file (`UrlRewriter.getDownloaderUrlRewriter`), so a command run outside any workspace, with this line in `~/.bazelrc`, exits 37 ([bazelbuild/bazel#32462](https://github.com/bazelbuild/bazel/issues/32462)); every Bazel command of CI runs in a workspace.
-`common` reaches `query` and every other command, with or without `--config=ci`, and the config changes no module or lock file.
+Bazel 8.9.0 resolves it against the workspace root before it reads the file (`UrlRewriter.getDownloaderUrlRewriter`), so a command run outside any workspace, with this line in `~/.bazelrc`, exits 37 ([bazelbuild/bazel#32462](https://github.com/bazelbuild/bazel/issues/32462)); every Bazel command of CI runs in a checkout or a worktree.
+`.github/scripts/ci-targets/impacted.sh` hashes the base commit with bazel-diff in a detached worktree of its own, and bazel-diff, which it runs without `--noBazelrc`, starts Bazel there in the job's environment, so Bazel reads `~/.bazelrc` there as it does in the checkout.
+`common` reaches `mod`, `query` and every other command in both, with or without `--config=ci`, and no module or lock file of either commit changes.
 
-A change that makes the graph select another version of `rules_jvm_external` moves the two rules to that version's URL where GitHub refuses that URL too, and otherwise removes them.
+When a change makes the graph select another version of `rules_jvm_external` and GitHub refuses that version's URL too, add the two rules for that URL beside the 6.3 rules, and neither move nor replace the 6.3 rules.
+`impacted.sh` hashes a commit of `main` as the base with the head's setup, so while `main`'s graph selects 6.3 the base still fetches the 6.3 archive, and a head without the 6.3 rules sends that fetch back to GitHub, which can fail its own `targets` job.
+Remove the 6.3 rules once `main`'s graph no longer selects 6.3.
 GitHub refuses the 6.3 URL often but not every time, so a fetch that GitHub serves does not show that the refusals ended.
 
 `.github/actions/setup-bazel/downloader-config.test.sh`, a harness the `test-arm64` legs run after their `setup-bazel` step, holds the routing and the integrity above with the pinned Bazel.
@@ -1015,8 +1018,9 @@ The scheduled run is held to no time bar, as no change waits on it.
 ### The sandbox
 
 Each CI job that builds or tests runs Bazel's sandboxed actions under linux-sandbox: `.github/actions/setup-bazel` allows the unprivileged user namespaces it needs, which Ubuntu 24.04's AppArmor refuses until `kernel.apparmor_restrict_unprivileged_userns=0`, and once it has one it adds the option lines of its `sandbox.bazelrc` to `~/.bazelrc` (`build --spawn_strategy=worker,linux-sandbox,local` and the socket blocks below).
-Each Bazel command a later step of the job runs reads `~/.bazelrc`, since none passes `--nohome_rc` or `--ignore_all_rc_files`: a leg's tests and builds, `bazel run` steps and `.github/scripts/ci-targets/targets.py`'s queries.
-They are plain option lines, not a config of the checkout's `.bazelrc`: a developer runs `--config=ci` too (`docs/testing/running-tests-with-bazel.md`), on machines with no linux-sandbox, where the pin would stop every command at its start.
+Each Bazel command a later step of the job runs reads `~/.bazelrc`, since none passes `--nohome_rc` or `--ignore_all_rc_files`: a leg's tests and builds, the `build` job's build, `bazel run` steps, `.github/scripts/ci-targets/targets.py`'s queries, and bazel-diff's `info`, `query` and `mod` in `.github/scripts/ci-targets/impacted.sh`'s worktree of the base commit.
+The base commit's commands read the lines harmlessly: a Bazel over any tree accepts plain options, and those commands run no sandboxed action (the case `test_base_hashes_with_head_home_rc_and_refuses_an_undefined_config` of `.github/scripts/ci-targets/targets.test.sh` hashes, through `impacted.sh`, a base that defines none of the head's lines under the job's home rc).
+They are plain option lines, not a config of the checkout's `.bazelrc`, for two readers: a developer runs `--config=ci` too (`docs/testing/running-tests-with-bazel.md`), on machines with no linux-sandbox, where the pin would stop every command at its start; and a CI job runs Bazel over older trees too (`impacted.sh`'s hashing of its base, an older commit's build), whose `.bazelrc` defines no config of this change, and a `--config` that names an undefined config stops Bazel there.
 `.bazelrc` disables network access by default for sandboxed build and test actions. Under linux-sandbox, an untagged action and one tagged `block-network` each get a network namespace whose one interface is its own loopback.
 Such an action reaches no address outside the runner, nor a server a job runs on the runner's loopback, such as the job's Postgres on 127.0.0.1:5432, and each port its own servers take is free whatever else runs on the runner. An action that must read the network is tagged `requires-network`; a Go service owner that names `job_services` gets that tag automatically and remains `external`.
 An action tagged `no-sandbox` or `local` runs under `local`.
@@ -1043,10 +1047,10 @@ Their container options in `.github/workflows/dispatch-browser.yaml` add three, 
 `//tools/testservices/sandboxcanary:sandboxcanary_test` is tagged `block-network` and fails where its action shares a network namespace or reaches a socket of the host. `//tools/testservices/sandboxcanary:default_network_canary_test` runs the same checks without `block-network`, so it checks the sandbox's default.
 Each fails when an interface other than loopback is up, when it reaches an address or a resolver outside the runner, when one of those sockets accepts a connection, and when 127.0.0.1:5432 answers before it listens there itself; that last row can fail only in a job that runs a Postgres on the runner's loopback.
 Both are tagged `external`, since what they observe is the runner, which no key holds, and `manual`, so that no wildcard of `bazel test` runs them on a machine whose Bazel runs no linux-sandbox, where they fail with nothing wrong.
-CI's selection, a query of `tests(//...)`, keeps manual tests (`.github/scripts/ci-targets/targets.test.sh` selects an independent manual test on the scheduled full route), so a test leg runs both on every merge group, train and daily run.
+CI's selection, a query of `tests(//...)`, keeps manual tests (`.github/scripts/ci-targets/targets.test.sh` selects an independent manual test on the scheduled full route), so a test leg runs both on every merge group, train and daily run; a pull request leaves them out, as it leaves out every `external` test ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
 
 A test tagged `requires-docker` (`bazel/sh/defs.bzl`, `docs/testing/running-tests-with-bazel.md#tests-that-start-containers`) runs in the sandbox with `requires-network`, so it shares the runner's network namespace, where a Docker daemon answers and publishes its containers' ports; it is cached, since the images it starts are `oci_load` targets in its data.
-In a test leg whose part holds a requires-docker test (targets.py's `docker` fact, which `ci-leg.sh restores` puts out as `docker`, and `setup-bazel`'s `test-docker` input reads), `setup-bazel` runs `.github/actions/setup-bazel/test-docker.sh start` beside the sandbox lines, and that script makes the rest of its key true on the runner. Targets also gives the fact to one leg of the canary's class wherever the route keeps the canary (a change that reaches it) and no leg of that class has the fact already, so a change to the canary alone still runs it, on an empty leg if need be. Every other leg and job, the `targets` job among them, starts no second daemon.
+In a test leg whose part holds a requires-docker test (targets.py's `docker` fact, which `ci-leg.sh restores` puts out as `docker`, and `setup-bazel`'s `test-docker` input reads), `setup-bazel` runs `.github/actions/setup-bazel/test-docker.sh start` beside the sandbox lines, and that script makes the rest of its key true on the runner. Targets also gives the fact to one leg of the canary's class wherever the route keeps the canary and no leg of that class has the fact already, so the canary runs, on an empty leg if need be; a pull request leaves the canary out, as it is `external`, and runs it only as the step of a leg whose part holds a requires-docker test. Every other leg and job, the `targets` job among them, starts no second daemon.
 
 - A Docker of its own, with its own containerd, data root and configurations (a `daemon.json` that sets only the cgroupfs driver and the containers' cgroup, below, and a containerd `config.toml` with the CRI plugin off), at `$RUNNER_TEMP/legion-test-docker/docker.sock`. The job's own Docker, its image builds and its `services:` are untouched, and this daemon's image store holds only what the job's requires-docker tests loaded, which they all share; `docker_refusal` refuses a test whose `images` name a loader outside `bazel/images/tags.bzl`, or whose `env` names the tag of a loader its `images` do not.
 - No pull: the daemon runs in a cgroup under the job's own, and an `iptables` and an `ip6tables` rule reject every packet that cgroup's subtree sends but on loopback and to the daemon's own networks (`10.210.0.0/15`), so an image no `oci_load` gave it cannot start.
@@ -1333,7 +1337,7 @@ The shorter platform field keeps the existing `cache-superseded.sh hash` mode fr
 The fill's `lookup-only: true` restore has no `restore-keys`.
 Only an exact miss runs the shared installer and saves its complete output directory under the lookup's `cache-primary-key`.
 The action also has no `restore-keys` and saves nothing on a pull request or merge group.
-A miss builds from the single verified Launchpad archive, including in a merge group or a train before main has filled the key.
+A miss builds from the single verified Launchpad archive, including on a pull request, a merge group or a train before main has filled the key.
 A hit verifies the recorded inputs, platform and actual binary hash and fails on a mismatch.
 Version `6.8` alone is insufficient.
 Each image rollout builds from source until main fills that image's key.

@@ -59,8 +59,9 @@ _PINS = [
 ]
 
 # The install a target runs on: its key (//:bun_install_key, whose srcs are the install's inputs,
-# so bazel/test-inventory.sh finds them reaching the target), and the install's workspace list,
-# which the runner finds node_modules beside and whose bytes change only when the workspaces do.
+# so bazel-diff selects the target when one changes and bazel/test-inventory.sh finds them reaching
+# it), and the install's workspace list, which the runner finds node_modules beside and whose
+# bytes change only when the workspaces do.
 _INSTALL = [
     "@bun_deps//:workspaces.txt",
     "//:bun_install_key",

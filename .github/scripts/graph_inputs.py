@@ -24,8 +24,11 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  over directories, where ** matches any number of them.
   pin-inputs                     .bazelversion is an input of every test target, and .bun-version
                                  of every Bun test target; .bazelrc's option lines enter the runtime
-                                 identity. Each shell-only pin named by an executed file is an input
-                                 of some test target.
+                                 identity and widen pull-request selection when changed. Each shell-only pin
+                                 named by an executed file is an input of some test target; bazel-diff's
+                                 answer for a change to go.work's go
+                                 line (bazel/testdata/f1/go-work-go-line.txt) names the tests its
+                                 expect lines list.
   every-test-target-placed       some CI unit runs each test target: the full route as targets.py
                                  selects it, or what that route leaves the test to instead.
   tree-aggregates-complete       bazel/tree_aggregates.py's nested() gives each row of NESTED, and
@@ -57,6 +60,7 @@ BUN_RUNNER = "//bazel/bun:runner.sh"
 # Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
 # runner, deadline.sh before it, or with-tools.sh.
 BUN_TAG = "bun-runner"
+F1 = Path("bazel/testdata/f1")
 TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$|(^|/)test_[^/]*\.py$")
 # The tests that read a directory whole, which steps of deleted jobs read before the cut, and the
 # directories each must hold: architecture-check judges every note under .dispatch/architecture
@@ -150,6 +154,27 @@ def held_by(rules, paths, universe, what):
             problems.append(f"{target}: {label} is no input of it, and {what} must hold it")
 
 
+def f1(name):
+    """bazel-diff's answer in F1/<name> names each test its expect lines list."""
+    path = F1 / name
+    if not path.is_file():
+        problems.append(f"{path}: no such fixture (bazel-diff's answer for a scratch change)")
+        return
+    lines = path.read_text().splitlines()
+    changed = next((line.split(":", 1)[1].strip() for line in lines if line.startswith("# changed:")), None)
+    if not changed:
+        problems.append(f"{path}: no '# changed: <path>' line says which file its change edits")
+        return
+    if changed not in tracked:
+        problems.append(f"{path}: its change edits {changed}, which git tracks no more: capture it again over a file that is")
+    expected = {line.split(":", 1)[1].strip() for line in lines if line.startswith("# expect:")}
+    answered = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
+    if not expected:
+        problems.append(f"{path}: no '# expect: <label>' line names a test the change to {changed} must reach, which tests nothing")
+    for target in sorted(expected - answered):
+        problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
+
+
 def every_step_file_declared(execution):
     _entries, patterns = ignored_patterns()
     named = sorted(set(execution.get("Files") or []) | set(execution.get("Data") or []))
@@ -241,6 +266,7 @@ def pin_inputs(execution):
                 problems.append(f"{pins[label]}: a file a run of ci.yaml executes reads this pin, and no test target "
                                 "holds it, so a change to it starts no test: put it in the data of the target that "
                                 "runs that step's work")
+    f1("go-work-go-line.txt")
 
 
 @functools.cache
@@ -332,7 +358,7 @@ def every_test_target_placed():
     # A graph check and an image build run no Bazel test, so no test they hold runs.
     run, unrun, images = set(), {}, []
     for name in tests - held - set(collectors):
-        reason = targets.left_out(rules.values(name, "tags"), "full")
+        reason = targets.left_out(rules.values(name, "tags"), "full", event="schedule")
         if reason is None:
             run.add(name)
         elif reason == targets.SHARED_IMAGE_TAG:

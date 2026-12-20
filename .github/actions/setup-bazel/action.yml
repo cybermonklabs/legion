@@ -1,15 +1,16 @@
 name: Set up Bazel
 description: >-
   Installs bazelisk as `bazel` on PATH, with the Bazel that .bazelversion names already in
-  bazelisk's cache, so bazelisk downloads nothing.
-  Each binary is the row of .github/ci-tools.yaml for the runner's machine (`bazelisk` and
-  `bazel`, or their `-aarch64` rows on an arm64 runner), fetched with
+  bazelisk's cache, so bazelisk downloads nothing; and, where a job asks for it, bazel-diff.
+  Each binary is the row of .github/ci-tools.yaml for the runner's machine (`bazelisk`, `bazel`
+  and `bazel-diff`, or their `-aarch64` rows on an arm64 runner), fetched with
   .github/scripts/ci-tools.sh and held to the row's one digest, from the release asset or, where
   that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
 
   It then writes ~/.bazelrc, which each Bazel command a later step of the job runs reads, since
   none passes --nohome_rc or --ignore_all_rc_files: a test leg's tests and builds, `bazel run`
-  steps and .github/scripts/ci-targets/targets.py's queries. Its first line
+  steps, .github/scripts/ci-targets/targets.py's queries, and bazel-diff's `info`, `query` and
+  `mod` in .github/scripts/ci-targets/impacted.sh's worktree of the base commit. Its first line
   holds a repository cache at
   /tmp/legion-bazel/repository-cache: one fixed path outside the runner's work directory, which a
   `container:` job's steps see as the same string as a bare job's, so a container job restores
@@ -44,7 +45,9 @@ description: >-
   In a job that builds or tests, it allows unprivileged user namespaces, fails where the job gets
   none, a container job's included, and otherwise adds the option lines of its `sandbox.bazelrc`
   to ~/.bazelrc, so the sandboxed actions of those commands run under linux-sandbox, with a digest
-  of the lines in each test's key (`LEGION_TEST_SANDBOX`).
+  of the lines in each test's key (`LEGION_TEST_SANDBOX`). bazel-diff's commands over the base
+  commit read them too, harmlessly: they are plain options that a Bazel over any tree accepts, and
+  `info`, `query` and `mod` run no sandboxed action.
 
   In a job whose `test-docker` input is 'true' (a job that runs requires-docker tests), it also
   starts the Docker those tests get, with the network around it closed
@@ -97,6 +100,11 @@ inputs:
       cache decision and the cache's start receive it.
     required: false
     default: ""
+  bazel-diff:
+    description: >-
+      'true' to install bazel-diff on PATH as well, for `.github/scripts/ci-targets/impacted.sh`.
+    required: false
+    default: "false"
   export-go-env:
     description: >-
       'true' to export GOCACHE, GOMODCACHE and GOROOT from the host `go env` into $GITHUB_ENV
@@ -158,6 +166,7 @@ runs:
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
+        WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
         EXPORT_GO_ENV: ${{ inputs.export-go-env }}
       run: |
         set -euo pipefail
@@ -170,11 +179,13 @@ runs:
           x86_64)
             bazelisk_row=bazelisk
             bazel_row=bazel
+            bazel_diff_row=bazel-diff
             bazel_machine=x86_64
             ;;
           aarch64 | arm64)
             bazelisk_row=bazelisk-aarch64
             bazel_row=bazel-aarch64
+            bazel_diff_row=bazel-diff-aarch64
             bazel_machine=arm64
             ;;
           *)
@@ -219,9 +230,13 @@ runs:
             echo "GOROOT=$(go env GOROOT)"
           } >> "$GITHUB_ENV"
         fi
+        if [ "$WITH_BAZEL_DIFF" = true ]; then
+          ci_tools_fetch "$bazel_diff_row" "$bin/bazel-diff"
+          chmod +x "$bin/bazel-diff"
+        fi
         echo "$bin" >> "$GITHUB_PATH"
         # ~/.bazelrc: the repository cache and the downloader config every Bazel command of this
-        # job reads.
+        # job reads, bazel-diff's in the detached base worktree among them.
         # why: .github/ci-notes/ci-caches.md#the-downloader-config
         downloader_config=$(bash "$GITHUB_ACTION_PATH/home-rc.sh")
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"

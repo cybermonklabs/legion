@@ -1119,9 +1119,9 @@ test("gh pr edit and review record the pull after leading flags", () => {
   ]);
   const head = "a".repeat(40);
   writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
-  expect(
-    ask(run, "pr", "edit", "--add-label", "needs-docs", "--remove-milestone", "42").code
-  ).toBe(0);
+  expect(ask(run, "pr", "edit", "--add-label", "needs-docs", "--remove-milestone", "42").code).toBe(
+    0
+  );
   expect(
     ask(run, "pr", "review", "--request-changes", "-b", "Inspect src/list.ts.", "42").code
   ).toBe(0);

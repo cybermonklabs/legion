@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Harness for bazel/test-inventory.sh over a scratch checkout and a stand-in Bazel. The checkout
 # holds one shell harness and what the lock checks read: a root package.json with one workspace
-# whose manifest installs a file: tarball, bun.lock and a patch, beside a copy of
+# whose manifest installs a file: tarball, bun.lock, a patch, and the two bazel-diff answers of
+# bazel/testdata/f1 for the lock files (each over a file the checkout tracks), beside a copy of
 # bazel/bazel_patterns.py. The stand-in Bazel answers the one query the script asks
 # (--output=streamed_jsonproto) with the case's rules, each a line as Bazel prints it, cut to the
 # attributes the script asks for, and two rules of its own: a test that holds the case's held
@@ -60,7 +61,10 @@
 #                         inner alone, and fails, naming it, with the tag on its public test;
 #   lock input held       a Bun test target that holds the lock inputs through a filegroup, and
 #     through others      bun.lock through the output file of a rule that reads it, passes;
-#   no Bun test target    a graph with no Bun test target fails, saying so.
+#   no Bun test target    a graph with no Bun test target fails, saying so;
+#   answer lost a test    a bazel-diff answer for a lock file that no longer names a test its
+#                         expect line lists fails, naming the fixture and the test, and one whose
+#                         changed file git tracks no more fails too.
 #
 # Run from anywhere: bash bazel/test-inventory.test.sh
 set -euo pipefail
@@ -76,7 +80,7 @@ trap 'rm -rf "$work"' EXIT
 # make_tree <dir>: a scratch checkout under <dir>, its files tracked by git.
 make_tree() {
   local tree=$1
-  mkdir -p "$tree/bazel" "$tree/pkg" "$tree/web" "$tree/vendor" "$tree/patches"
+  mkdir -p "$tree/bazel/testdata/f1" "$tree/pkg" "$tree/web" "$tree/vendor" "$tree/patches"
   cp "$script_dir/test-inventory.sh" "$script_dir/bazel_patterns.py" "$tree/bazel/"
   touch "$tree/pkg/BUILD.bazel"
   printf '#!/usr/bin/env bash\n' > "$tree/pkg/a.test.sh"
@@ -85,6 +89,14 @@ make_tree() {
   echo sdk > "$tree/vendor/sdk.tgz"
   echo lock > "$tree/bun.lock"
   echo patch > "$tree/patches/one.patch"
+  echo sum > "$tree/pkg/go.sum"
+  echo lock > "$tree/MODULE.bazel.lock"
+  local fixture changed
+  for fixture in go-sum:pkg/go.sum module-bazel-lock:MODULE.bazel.lock; do
+    changed=${fixture#*:}
+    printf '# changed: %s\n# expect: //pkg:x_test\n//pkg:x_test\n//pkg:other_test\n' "$changed" \
+      > "$tree/bazel/testdata/f1/${fixture%%:*}.txt"
+  done
   git -C "$tree" init -q
   git -C "$tree" add -A
 }
@@ -682,4 +694,17 @@ run nobun
 check "it fails" "$(is "$(cat "$work/nobun.status")" 1)"
 check "it says no target carries the Bun macros' tag" \
   "$(contains "$(cat "$work/nobun.out")" "::error::no test target carries the tag bun-runner, which bazel/bun/defs.bzl gives each that runs //bazel/bun:runner.sh, so no Bun test target exists")"
-summary "test-inventory.sh holds every test file to a target, each ci-inner test to its wrapper, and the lock inputs to the Bun tests that read them"
+
+echo "answer lost a test"
+make_tree "$work/tree-f1"
+printf '# changed: pkg/go.sum\n# expect: //pkg:x_test\n//pkg:other_test\n' > "$work/tree-f1/bazel/testdata/f1/go-sum.txt"
+printf '# changed: gone/MODULE.bazel.lock\n# expect: //pkg:x_test\n//pkg:x_test\n' > "$work/tree-f1/bazel/testdata/f1/module-bazel-lock.txt"
+pair > "$(case_dir f1)/rules.jsonl"
+run f1 "$work/tree-f1"
+check "it fails" "$(is "$(cat "$work/f1.status")" 1)"
+check "it names the fixture and the test its answer lost" \
+  "$(contains "$(cat "$work/f1.out")" "::error::bazel/testdata/f1/go-sum.txt: bazel-diff's answer for the change to pkg/go.sum does not name //pkg:x_test")"
+check "it names a fixture whose changed file git tracks no more" \
+  "$(contains "$(cat "$work/f1.out")" "::error::bazel/testdata/f1/module-bazel-lock.txt: its change edits gone/MODULE.bazel.lock, which git tracks no more")"
+check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/f1.out")" 2)"
+summary "test-inventory.sh holds every test file to a target, each ci-inner test to its wrapper, and the lock inputs and bazel-diff's lock answers to the tests that read them"

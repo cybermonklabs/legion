@@ -854,6 +854,12 @@ cmd_ordinary() {
     '' | false) ;;
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
+  # A pull request's legs run the reached fast tests alone: targets.py's pull_request route leaves
+  # out each test whose timeout is long or eternal and each external one, and these filters hold
+  # Bazel to the same rule, so the merge group or the train runs those once.
+  # why: .github/ci-notes/ci-job-targets.md#the-pull-request-selection
+  local fast=()
+  [ "$(field route)" != pull_request ] || fast=(--test_timeout_filters=short,moderate --test_tag_filters=-external)
   mkdir -p "$legdir/ordinary"
   # The leg's own deadline, CI_LEG_DEADLINE_MARGIN_SECONDS (60) before the step's limit, from this
   # shell's start (SECONDS), which is the step's: the step runs this script with exec. In a job
@@ -887,7 +893,7 @@ cmd_ordinary() {
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
   # A subshell's exec starts the client with this shell's own dispositions, where a background
   # simple command would start it with SIGINT ignored.
-  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
+  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
     --nozip_undeclared_test_outputs --target_pattern_file="$part") &
   pid=$!

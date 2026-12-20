@@ -42,10 +42,10 @@ module and that `e2e/browser-reads.bzl` does not list (an acceptance inventory, 
 helper under `e2e/__tests__/`) is no input of any closure. A file that `e2e/browser-reads.bzl`
 lists is an input of every group's closure action, except `e2e/shard-weights.json`, which only the
 split groups take; a group whose modules do not read the file writes the same directory and keeps
-its key. A change to a module runs every group's action again, since Bazel keys an action by its
-inputs and not its outputs; a group whose directory comes out the same
-keeps its key, so its result comes from the cache wherever an earlier run stored one for those
-inputs. The real-stack groups are the lists of
+its key. A change to a module runs every group's action again, and a pull request's selection
+(bazel-diff) reaches every group's target, since both hash inputs and not outputs; a group whose
+directory comes out the same keeps its key, so its result comes from the cache wherever an earlier
+run stored one for those inputs. The real-stack groups are the lists of
 `packages/dispatch/browser-groups.bzl`, packed by each spec's measured full-lane time so each group
 runs about six minutes of tests; a spec those lists do not name joins the group its path hashes
 to, so a pull request that adds a spec changes one group and edits no list of them. A group added
@@ -426,8 +426,8 @@ Use Playwright's `--list` with the three `-alone` projects for their current row
 ## Where the leg count is written, and how it was chosen
 
 ci.yaml's planner (`.github/scripts/ci-targets/targets.py`) places the group targets it selects
-on at most seven `test-browser` legs (`JOBS`), by their measured times; a pull request's run starts
-no test job. The nightly's shard job runs six legs, one suite each
+on at most seven `test-browser` legs (`JOBS`), by their measured times; a pull request leaves the
+group targets out, as their timeout is long. The nightly's shard job runs six legs, one suite each
 (`e2e_full_leg_<n>`). Each group target runs its spec files with one Playwright process, the
 whole group as `--shard=1/1`; the concurrent-edit witness alone runs as two targets, `--split 1/2`
 and `2/2`, which partition its rows. The row readers check each group's selection against what
@@ -1190,7 +1190,7 @@ The project sets `retries: 0`.
 No file store runs, and no stack gets a bucket (`packages/dispatch/e2e/harness-pool.ts#stackBucket`).
 The script names its blob report `report-alone-chromium-layout.zip` and its row count `rows/alone-chromium-layout.txt`, the files ci-ok's browser row accounting owes a project target (`packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts`).
 
-In ci.yaml every merge group, train, daily run and named `test-browser` dispatch selects the target ([routes and events](ci-job-targets.md#routes-and-events)); a pull request's run starts no test job ([tags and placements](ci-job-targets.md#tags-and-placements)).
+In ci.yaml every merge group, train, daily run and named `test-browser` dispatch selects the target ([routes and events](ci-job-targets.md#routes-and-events)); a pull request leaves it out, as its timeout is long ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
 `.github/ci/test-times.json` holds [its reading](#layout-budget) as the target's `uncached_seconds`, so the packing weighs its leg by it rather than by the job's 90th percentile.
 `exclusive` runs it alone in its `test-browser` leg, and a failed or missing record of it fails ci-ok ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
 
@@ -1201,9 +1201,9 @@ The merge job needs it and its verdict reads its result; it carries no `continue
 ## Layout budget
 
 The budget follows this file's rule, from the one completed reading of the target on CI's runners.
-The reading is pull-request run 50108911372 at 06f0e5898d00, from before pull requests' runs stopped testing: in its `test-browser (2)` leg (job 154504851854), on the browser image `ci@sha256:16a42335` that ci.yaml then pinned, the BEP records `testAttemptDurationMillis` 681251 for `//packages/dispatch:e2e_layout`, one attempt of 681.251 s (17:21:24Z to 17:32:46Z), 46 rows passed and 2 failed.
+The reading is pull-request run 50108911372 at 06f0e5898d00, from before its deadline took the target off pull requests: in its `test-browser (2)` leg (job 154504851854), on the browser image `ci@sha256:16a42335` that ci.yaml then pinned, the BEP records `testAttemptDurationMillis` 681251 for `//packages/dispatch:e2e_layout`, one attempt of 681.251 s (17:21:24Z to 17:32:46Z), 46 rows passed and 2 failed.
 The two failed rows are the shallow parts that met two corpus documents the server refuses; they ran every other document of their parts, and the refused documents are left out of every run, so the reading holds the work a passing run does.
-681.251 x 1.15 = 783.4 s, rounded up to 14 minutes: the target's `deadline` is 840 s, which takes Bazel's `long` timeout of 900 s.
+681.251 x 1.15 = 783.4 s, rounded up to 14 minutes: the target's `deadline` is 840 s, which takes Bazel's `long` timeout of 900 s, so a pull request leaves the target out.
 The nightly step's bound also holds Bazel's start before the attempt: in the same leg (job 154504851854), the step "Run this leg's ordinary bazel test" began at 17:19:31Z and its first test attempt, a spec group's, at 17:20:33Z, 62 s later.
 Those 62 s also built or fetched the leg's data, which the nightly job builds in an earlier step, so they can only over-state the nightly step's start.
 So the step's longest is read as 62 + 681.251 = 743.3 s, and 743.3 x 1.15 = 854.7 s, rounded up to 15 minutes.
@@ -1556,7 +1556,7 @@ The target lists each selection with `--list` before it executes that selection.
 
 Where the target runs.
 In ci.yaml it is a `test-x86_64` test the graph selects, with the tags of //packages/dispatch:e2e_multiprocess: `x86_64`, `exclusive`, `leg-prepare:dispatch-host`, `no-sandbox` and `requires-network`.
-The group, full and named `test-x86_64` routes run it; a pull request's run, which starts no test job, does not.
+The group, full and named `test-x86_64` routes run it; a pull request leaves it out, as it is `external` and its timeout is long ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
 Its data are :e2e_data, the run identity script, `_BUILT_DATA` (:web_dist, the built-inputs script and //packages/envoy:dispatch_e2e_binaries) and //packages/envoy:dispatch_e2e_verified_github_binaries, which Bazel builds from the listener, fixturebuckets and cmd/dispatch's Go test binary, //packages/envoy/cmd/dispatch:dispatch_test_inner, which `dispatch_test`'s deadline wraps (its test files, iap_fixture_entry_test.go among them, and every package they import).
 Only this target names those binaries, so a change to cmd/listener, internal/testnats/cmd/fixturebuckets or cmd/dispatch's tests reaches it and none of the shard, alone, multiprocess, embedder or visual targets.
 In this file's nightly run the verified-github job runs it by name, and the merge job's verdict reads that job's result ([Verdict](#verdict)).
@@ -1660,7 +1660,7 @@ This job runs on the full lane alone, as the multiprocess job does, and needs no
 How the file is held to this job.
 e2e/playwright.config.ts runs the file only in a run that names it, `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, `DISPATCH_E2E_WITNESS=1` (`packages/dispatch/e2e/playwright.config.ts#namesTwoProcessWitness`), as it runs the two-builds spec only where a B is named.
 //packages/dispatch:e2e_multiprocess_witness sets the first and names the file (`bun run e2e:multiprocess:run -- concurrent-witness.multiprocess`); //packages/dispatch:e2e_multiprocess names neither, so the multiprocess job leaves the file out.
-In ci.yaml the target is a `test-x86_64` test the graph selects on the group, full and named `test-x86_64` routes; a pull request's run, which starts no test job, does not run it.
+In ci.yaml the target is a `test-x86_64` test the graph selects on the group, full and named `test-x86_64` routes; a pull request leaves it out, as its timeout is eternal ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
 In this file's nightly run the job runs it by name, with the 21-minute browser-step bound inside its 37-minute ceiling.
 The witness collection runs `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1` with `--project=chromium`, the one project two-process mode declares, and so takes the file with no second variable.
 

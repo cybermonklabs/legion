@@ -9,16 +9,19 @@
 # every job's `if:` with .github/scripts/workflow_expressions.py.
 #
 # The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py):
-#   pull_request  a pull_request event: nothing, since a pull request's run starts no test job;
-#                 gate, pr-title and ci-ok start, and `targets` too unless the pull request is a
-#                 draft. The merge group or the train tests the head before it lands.
+#   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base whose
+#                 timeout is short or moderate and that are not tagged external, and the reached
+#                 targets `build` builds. gate, pr-title and ci-ok start; targets, build and every
+#                 test job too unless the pull request is a draft, build and the test jobs only
+#                 where the gate decided check. The merge group or the train runs the rest.
 #   group         a merge_group event; a push of a refs/heads/automation/merge-bot/ branch, the
 #                 merge bot's staging, which ci.yaml's push trigger admits alone; or a
 #                 workflow_dispatch of a refs/heads/force-march/ ref that sjawhar or
 #                 sjawhar-agent[bot] started (the train); first attempt or re-run: every required
-#                 test; Bazel's test cache answers the tests the change did not touch (root R6).
-#                 Every job starts. A merge group's or the bot's staging's re-run attempt starts
-#                 them too, and ci-ok fails it: such a run is tested once.
+#                 test, without the targets tagged merge-group-excluded; Bazel's test
+#                 cache answers the tests the change did not touch (root R6). Every job starts. A
+#                 merge group's or the bot's staging's re-run attempt starts them too, and ci-ok
+#                 fails it: such a run is tested once.
 #   full          a schedule event, or a workflow_dispatch of refs/heads/main naming neither a job
 #                 nor two-builds-previous (the dispatch main-bypass-check.yaml makes): every test.
 #                 Every job starts.

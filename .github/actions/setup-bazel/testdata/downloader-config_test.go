@@ -23,8 +23,10 @@ import (
 )
 
 // The repository's pinned Bazel fetches modules of a fixture registry with the ~/.bazelrc and the
-// downloader config that home-rc.sh writes, in a fixture repository's checkout. Each case has a
-// repository cache and an output base of its own, so every byte is downloaded in that case.
+// downloader config that home-rc.sh writes, in a fixture repository's checkout and in a detached
+// worktree of its older commit, as .github/scripts/ci-targets/impacted.sh hashes the base. Each
+// case has a repository cache and an output base of its own, so every byte is downloaded in that
+// case.
 //
 // The registry names each archive by an http URL, so Bazel sends that URL, and each rewrite of it,
 // to the stand-in proxy that http_proxy names (Bazel's ProxyHelper), which plays mirror.bazel.build
@@ -208,6 +210,19 @@ func write(t *testing.T, path, body string) {
 	}
 }
 
+// git runs in dir; downloader-config.test.sh takes every GIT_* variable out of the environment
+// first, since an inherited GIT_DIR would name another repository whatever the directory.
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // addModule writes one module of the fixture registry, its source at url.
 func addModule(t *testing.T, registry, name, version, url, prefix string, a archive) {
 	t.Helper()
@@ -231,7 +246,7 @@ func cachedBody(caseDir, sha string) (string, bool) {
 	return readFile(filepath.Join(caseDir, "repository-cache", "content_addressable", "sha256", sha, "file"))
 }
 
-func TestTheJobsDownloaderConfig(t *testing.T) {
+func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 	versionFile := os.Getenv("BAZEL_VERSION_FILE")
 	pinned, err := os.ReadFile(versionFile)
 	if err != nil {
@@ -299,16 +314,28 @@ func TestTheJobsDownloaderConfig(t *testing.T) {
 	defer server.Close()
 	f.proxy = server.URL
 
-	// The fixture repository, whose MODULE.bazel depends on the registry's three modules.
-	checkout := filepath.Join(work, "repository")
-	write(t, filepath.Join(checkout, ".bazelversion"), version+"\n")
-	write(t, filepath.Join(checkout, "BUILD.bazel"), "")
-	write(t, filepath.Join(checkout, "MODULE.bazel"), `module(name = "fixture")
+	// The fixture repository: an older commit with no downloader config of its own, as the real
+	// base has none, and a newer one; the base is checked out as impacted.sh checks it out.
+	head := filepath.Join(work, "repository")
+	write(t, filepath.Join(head, ".bazelversion"), version+"\n")
+	write(t, filepath.Join(head, "BUILD.bazel"), "")
+	write(t, filepath.Join(head, "MODULE.bazel"), `module(name = "fixture")
 
 bazel_dep(name = "fixture_rje", version = "6.3")
 bazel_dep(name = "fixture_rje_older", version = "6.2")
 bazel_dep(name = "fixture_unrelated", version = "1.0")
 `)
+	git(t, head, "init", "--quiet")
+	git(t, head, "add", "-A")
+	git(t, head, "commit", "--quiet", "-m", "base")
+	base := git(t, head, "rev-parse", "HEAD")
+	write(t, filepath.Join(head, "BUILD.bazel"), "# The head's change.\n")
+	git(t, head, "commit", "--quiet", "-am", "head")
+	worktree := filepath.Join(work, "scratch", "base")
+	git(t, head, "worktree", "add", "--quiet", "--detach", worktree, base)
+	if got := git(t, worktree, "rev-parse", "HEAD"); got != base {
+		t.Fatalf("the base worktree is at %s, want %s", got, base)
+	}
 
 	// Each case fetches fixture_rje, whose archive is the 6.3 URL the config rewrites.
 	cases := []struct {
@@ -352,13 +379,13 @@ bazel_dep(name = "fixture_unrelated", version = "1.0")
 		},
 	}
 
-	// fetchIn fetches repos in the checkout with the case's own caches, the proxy answering from
+	// fetchIn fetches repos in workspace with the case's own caches, the proxy answering from
 	// routes, and requires that the options reached Bazel from the fixture home's ~/.bazelrc as
 	// home-rc.sh wrote it.
-	fetchIn := func(t *testing.T, caseDir string, routes map[string]answer, repos ...string) (string, error) {
+	fetchIn := func(t *testing.T, workspace, caseDir string, routes map[string]answer, repos ...string) (string, error) {
 		t.Helper()
 		proxy.reset(routes)
-		out, err := f.fetch(checkout, caseDir, repos...)
+		out, err := f.fetch(workspace, caseDir, repos...)
 		for _, want := range []string{
 			"Reading rc options for 'fetch' from " + filepath.Join(f.home, ".bazelrc"),
 			"--downloader_config=" + f.config,
@@ -370,70 +397,74 @@ bazel_dep(name = "fixture_unrelated", version = "1.0")
 		return out, err
 	}
 
-	// Bazelisk writes its own progress, a download among it, to stderr.
-	versionCmd := exec.Command(f.bazel, "--version")
-	versionCmd.Dir, versionCmd.Env = checkout, f.env()
-	var versionErr bytes.Buffer
-	versionCmd.Stderr = &versionErr
-	out, err := versionCmd.Output()
-	if err != nil || strings.TrimSpace(string(out)) != "bazel "+version {
-		t.Fatalf("bazel --version in %s: %v\n%s%s\nwant bazel %s, the repository's pin", checkout, err, out, versionErr.String(), version)
-	}
-	for i, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			caseDir := filepath.Join(work, "cases", strconv.Itoa(i))
-			out, err := fetchIn(t, caseDir, c.routes, "fixture_rje")
-			if c.fetched && err != nil {
-				t.Fatalf("bazel fetch failed: %v\n%s", err, out)
+	for _, workspace := range []struct{ name, dir string }{{"the head checkout", head}, {"the detached base worktree", worktree}} {
+		t.Run(workspace.name, func(t *testing.T) {
+			// Bazelisk writes its own progress, a download among it, to stderr.
+			versionCmd := exec.Command(f.bazel, "--version")
+			versionCmd.Dir, versionCmd.Env = workspace.dir, f.env()
+			var versionErr bytes.Buffer
+			versionCmd.Stderr = &versionErr
+			out, err := versionCmd.Output()
+			if err != nil || strings.TrimSpace(string(out)) != "bazel "+version {
+				t.Fatalf("bazel --version in %s: %v\n%s%s\nwant bazel %s, the repository's pin", workspace.dir, err, out, versionErr.String(), version)
 			}
-			if !c.fetched && err == nil {
-				t.Fatalf("bazel fetch passed:\n%s", out)
+			for i, c := range cases {
+				t.Run(c.name, func(t *testing.T) {
+					caseDir := filepath.Join(work, "cases", strconv.Itoa(i)+"-"+filepath.Base(workspace.dir))
+					out, err := fetchIn(t, workspace.dir, caseDir, c.routes, "fixture_rje")
+					if c.fetched && err != nil {
+						t.Fatalf("bazel fetch failed: %v\n%s", err, out)
+					}
+					if !c.fetched && err == nil {
+						t.Fatalf("bazel fetch passed:\n%s", out)
+					}
+					if asked := proxy.firstAsked(); !slices.Equal(asked, c.asked) {
+						t.Errorf("the proxy was asked %q, want %q\n%s", asked, c.asked, out)
+					}
+					for _, want := range c.output {
+						if !strings.Contains(out, want) {
+							t.Errorf("bazel fetch printed no %q:\n%s", want, out)
+						}
+					}
+					marker, extracted := readFile(filepath.Join(caseDir, "output-base", "external", "fixture_rje+", "marker.txt"))
+					cached, inCache := cachedBody(caseDir, good.sha256)
+					if _, otherCached := cachedBody(caseDir, other.sha256); otherCached {
+						t.Errorf("the repository cache holds the other bytes")
+					}
+					if c.fetched {
+						if marker != goodMarker {
+							t.Errorf("fixture_rje holds marker %q, not the archive's", marker)
+						}
+						if !inCache || cached != string(good.body) {
+							t.Errorf("the repository cache holds no entry of the archive's bytes under its digest")
+						}
+					} else if extracted || inCache {
+						t.Errorf("a failed fetch left the archive extracted (%t) or cached (%t)", extracted, inCache)
+					}
+				})
 			}
-			if asked := proxy.firstAsked(); !slices.Equal(asked, c.asked) {
-				t.Errorf("the proxy was asked %q, want %q\n%s", asked, c.asked, out)
-			}
-			for _, want := range c.output {
-				if !strings.Contains(out, want) {
-					t.Errorf("bazel fetch printed no %q:\n%s", want, out)
+			t.Run("every other URL keeps its own source, though the mirror could serve it", func(t *testing.T) {
+				caseDir := filepath.Join(work, "cases", "other-"+filepath.Base(workspace.dir))
+				out, err := fetchIn(t, workspace.dir, caseDir, map[string]answer{
+					olderURL: serve(older), olderMirror: serve(older),
+					otherURL: serve(unrelated), otherMirror: serve(unrelated),
+				}, "fixture_rje_older", "fixture_unrelated")
+				if err != nil {
+					t.Fatalf("bazel fetch failed: %v\n%s", err, out)
 				}
-			}
-			marker, extracted := readFile(filepath.Join(caseDir, "output-base", "external", "fixture_rje+", "marker.txt"))
-			cached, inCache := cachedBody(caseDir, good.sha256)
-			if _, otherCached := cachedBody(caseDir, other.sha256); otherCached {
-				t.Errorf("the repository cache holds the other bytes")
-			}
-			if c.fetched {
-				if marker != goodMarker {
-					t.Errorf("fixture_rje holds marker %q, not the archive's", marker)
+				// Bazel fetches the two repositories side by side, in no fixed order.
+				asked, want := proxy.firstAsked(), []string{olderURL, otherURL}
+				slices.Sort(asked)
+				slices.Sort(want)
+				if !slices.Equal(asked, want) {
+					t.Errorf("the proxy was asked %q, want %q\n%s", asked, want, out)
 				}
-				if !inCache || cached != string(good.body) {
-					t.Errorf("the repository cache holds no entry of the archive's bytes under its digest")
+				for repo, a := range map[string]archive{"fixture_rje_older": older, "fixture_unrelated": unrelated} {
+					if _, ok := cachedBody(caseDir, a.sha256); !ok {
+						t.Errorf("the repository cache holds no entry for %s's archive", repo)
+					}
 				}
-			} else if extracted || inCache {
-				t.Errorf("a failed fetch left the archive extracted (%t) or cached (%t)", extracted, inCache)
-			}
+			})
 		})
 	}
-	t.Run("every other URL keeps its own source, though the mirror could serve it", func(t *testing.T) {
-		caseDir := filepath.Join(work, "cases", "other")
-		out, err := fetchIn(t, caseDir, map[string]answer{
-			olderURL: serve(older), olderMirror: serve(older),
-			otherURL: serve(unrelated), otherMirror: serve(unrelated),
-		}, "fixture_rje_older", "fixture_unrelated")
-		if err != nil {
-			t.Fatalf("bazel fetch failed: %v\n%s", err, out)
-		}
-		// Bazel fetches the two repositories side by side, in no fixed order.
-		asked, want := proxy.firstAsked(), []string{olderURL, otherURL}
-		slices.Sort(asked)
-		slices.Sort(want)
-		if !slices.Equal(asked, want) {
-			t.Errorf("the proxy was asked %q, want %q\n%s", asked, want, out)
-		}
-		for repo, a := range map[string]archive{"fixture_rje_older": older, "fixture_unrelated": unrelated} {
-			if _, ok := cachedBody(caseDir, a.sha256); !ok {
-				t.Errorf("the repository cache holds no entry for %s's archive", repo)
-			}
-		}
-	})
 }

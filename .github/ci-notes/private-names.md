@@ -60,7 +60,7 @@ The job's check run is named `private-names`, and rule 9 of
 .github/scripts/check-workflow-files.sh refuses every other job that can carry that name, plainly
 or as a literal of its name expression, but ci.yaml's merge-group job (a job of a workflow that
 runs only when another calls it posts its check under the caller job's name, so it carries none),
-and that check fails the pull request's `workflow-files` check (.github/workflows/workflow-files.yaml) and a merge group's ci-ok. The rule holds in a pull request that leaves rule 9
+and that check fails a pull request's ci-ok and its `workflow-files` check (.github/workflows/workflow-files.yaml), and a merge group's ci-ok. The rule holds in a pull request that leaves rule 9
 as main has it: a pull request runs its own copy of the rule, and a name built another way (a
 `format()` call, a matrix value) is not read, so the review of a pull request's workflow files
 holds back a hostile one.

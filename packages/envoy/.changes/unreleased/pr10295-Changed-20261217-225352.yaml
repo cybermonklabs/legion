@@ -8,7 +8,7 @@ body: |-
   decision `APPROVED` at the head). The window's complete pass records the rules in
   `merge_window_repositories` and, for such a repository, reads the CODEOWNERS file at the base's
   head and each pull request's changed files, which the refresh that confirms an approval also
-  reads; each read of a pull request records its review decision (migration `20261217222839`). A
+  reads; each read of a pull request records its review decision (migration `20261219115016`). A
   file or file list it cannot read, review rules not yet read, and `require_last_push_approval`,
   `required_review_thread_resolution` or `required_reviewers` turned on leave readiness unread; a
   failed required check answers first. The head checks also leave out `Legion merge order`, the

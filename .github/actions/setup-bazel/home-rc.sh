@@ -8,8 +8,8 @@
 set -euo pipefail
 
 config="${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the job}/bazel-downloader.cfg"
-# Bazel resolves a relative --downloader_config against each command's workspace, not against the
-# directory this script wrote the config in.
+# Bazel resolves a relative --downloader_config against each command's workspace, and
+# .github/scripts/ci-targets/impacted.sh hashes the base commit in a worktree of its own.
 case "$config" in
   /*) ;;
   *)

@@ -18,7 +18,7 @@ Other legs do not resolve or restore those builds.
 A release dispatch names `two-builds-previous` and starts `targets` and `test-x86_64`.
 Only `release-comparison` targets run, with the input inherited as `TWO_BUILDS_PREVIOUS`.
 The same-build scenario has no release-comparison tag and is not selected by this route.
-A merge group, train or daily run, and a dispatch of `main` or of `test-x86_64`, runs the two-build work where the graph reaches it; a pull request's run starts no test job.
+A merge group, train or daily run, and a dispatch of `main` or of `test-x86_64`, runs the two-build work where the graph reaches it; a pull request leaves it out, as its targets are `external` ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
 The [release workflow notes](release-envoy-listener.md#why-release_publish-dispatches-the-release-comparison-at-the-tag-it-pushed) explain why the explicit previous release is necessary.
 
 ## Why the legs restore go-envoy-test after go-daemon
@@ -51,6 +51,7 @@ The image leg's prepare step (.github/scripts/ci-leg.sh) builds the listener ima
 It then reads each image back with `docker image inspect` and fails the leg unless Docker holds it under its tag on linux/amd64.
 Both image targets carry `ci-shared-image`, so no route selects either as a test: the held-port target inherits both image variables, and selected, it would be built in prepare for itself and again in the ordinary run. A part that holds either fails prepare by name. The readers hold the image targets in their data, so a change to an image's inputs reaches them.
 No other leg builds the image, and no job waits for it. With no reader selected, the job has no image leg.
+A pull request leaves every reader out ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)), so its run has no image leg.
 A reader outside the x86_64 class refuses the selection, as the image is linux/amd64.
 
 A `smoke-image` job built the image before: after `targets`, and before any x86_64 or browser leg could start, since both jobs needed it for its artifact.
@@ -59,5 +60,5 @@ No browser target reads the image.
 
 ## Other image builds
 
-The worker image target builds where the graph reaches it in a merge group, train or daily run, and on a dispatch of `main` or of `test-x86_64` ([where CI builds it](ci-job-worker-image.md#where-ci-builds-the-worker-image)); a pull request's run, which starts no test job, builds no image.
+The worker image target builds where the graph reaches it in a merge group, train or daily run, and on a dispatch of `main` or of `test-x86_64` ([where CI builds it](ci-job-worker-image.md#where-ci-builds-the-worker-image)); a pull request leaves it out, as it is `external` and its timeout is eternal, so a pull request's run builds no image.
 CI builds and probes without publishing; the release workflows own publication and attestation.

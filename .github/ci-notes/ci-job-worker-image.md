@@ -12,7 +12,7 @@ CI builds packages/daemon/docker/worker.Dockerfile through its Bazel target,
 `//packages/daemon:worker_image`, which builds that file with `docker buildx build` for linux/amd64 with the
 four build arguments and no push, tagged `x86_64`.
 It is also tagged `requires-network` (and `no-sandbox`), which makes it `external`, so Bazel never serves its result from the cache.
-A `test-x86_64` leg builds it in every merge group, train and daily run, and on a dispatch of `main` or of `test-x86_64`, whatever the change, and never on a pull request, whose run of ci.yaml starts no test job.
+A `test-x86_64` leg builds it in every merge group, train and daily run, and on a dispatch of `main` or of `test-x86_64`, whatever the change, and never on a pull request, which leaves out every `external` test ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
 The Dockerfile's last step runs `legion probe-image` on the image it built, so a build that ends is a probed image.
 ci.yaml no longer calls worker-image.yaml: that workflow is the publishing build, which
 `release.yaml` calls on a push to main and a dispatch of worker-image.yaml runs on any branch, and
@@ -46,7 +46,7 @@ The worker Dockerfile's go stage builds `./cmd/legion`, Envoy's `./cmd/cipher` a
 On 2026-12-05 `go list -deps` read the closure of each Go binary an image of the root context then built, and listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files.
 The closures were 1,462 packages for the worker image's `./cmd/legion`, 646 for `./cmd/cipher`, which the worker and Envoy images both build, 1,079 for the Envoy image's `./cmd/listener`, `./cmd/dispatch` and `./cmd/cipherd` together, and 207 for the merge-window image's `./cmd/merge-window`.
 That read covers the embed patterns and the imports of those closures; it is no survey of every file of the repository.
-`.github/scripts/check-image-build-inputs.sh`, the Bazel test `//.github/scripts:check_image_build_inputs`, which a test leg runs on every change, fails a Bun build of an image stage that imports a file the root `.dockerignore` drops, the worker image's plugin stage and the Envoy image's web stage among them; it does not read a file a build opens by path at run time.
+`.github/scripts/check-image-build-inputs.sh`, the Bazel test `//.github/scripts:check_image_build_inputs`, which a test leg runs in every merge group, train and daily run (a pull request leaves it out, as it is `external` and its timeout is long), fails a Bun build of an image stage that imports a file the root `.dockerignore` drops, the worker image's plugin stage and the Envoy image's web stage among them; it does not read a file a build opens by path at run time.
 The Envoy and merge-window builds share the root `.dockerignore`, so the `**/testdata/**` line narrows their context too.
 Their image targets are built in a test leg on the tree a merge group lands.
 

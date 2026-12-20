@@ -1,7 +1,7 @@
 # Notes for the checks the lint job ran
 
 The lint job and its workflow are gone: each of its checks is a Bazel test, which a test leg of
-`.github/workflows/ci.yaml` runs wherever a change reaches it, or a step of the `targets` job of
+`.github/workflows/ci.yaml` runs wherever the run's selection holds it, or a step of the `targets` job of
 ci.yaml where it asks Bazel about the whole graph
 ([whole-graph checks](ci-job-targets.md#whole-graph-checks-and-other-targets-steps)).
 The quality report runs in `pr-title`; the sections here describe checks that outlived the lint job.
@@ -9,11 +9,24 @@ The quality report runs in `pr-title`; the sections here describe checks that ou
 ## Where each check runs now
 
 Each lint check is a Bazel test selected by the build graph.
-A pull request's run starts no test job, so it runs no check; a merge group requests every check, and Bazel's cache answers each one whose inputs did not change.
+On a pull request the legs run the reached checks that are sandboxed and whose timeout is short or moderate, and `pr-title` runs Biome and ShellCheck itself ([lint that decides](#lint-that-decides)); a merge group requests every check, and Bazel's cache answers each one whose inputs did not change.
 The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), changed-file ShellCheck (`//.github/scripts:shellcheck_changed`), whole-tree Biome (`//.github/scripts:check_biome_tree`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
 Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
 The code rules of `packages/envoy/internal/lint` run as `//packages/envoy:code_rules_vet` ([the code-rule vet](#the-code-rule-vet)).
 The test inventory is a whole-graph check in the `targets` job or a test leg.
+
+## Lint that decides
+
+On a pull request that is not a draft, lint decides `ci-ok` in two places.
+`pr-title` runs two steps after its text check, and each fails the job, and so `ci-ok`: "Check the whole tree with Biome" (`.github/scripts/check-biome-tree.sh`, the Biome that `bun.lock` pins over the whole tree) and "Check the changed shell files with ShellCheck" (`.github/scripts/shellcheck-changed.sh` through `.github/scripts/with-legion-base.sh`, over each shell file the change adds or edits since `base.txt`'s commit, at error severity).
+A draft's `pr-title` runs neither.
+Their Bazel targets, `//.github/scripts:check_biome_tree` and `//.github/scripts:shellcheck_changed`, are `external`, and the second has a long timeout, so a pull request's legs leave them out ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)) and the merge group or the train runs them.
+
+The legs run each lint target the change reaches that is sandboxed and whose timeout is short or moderate, as they run any reached test: `//:gazelle_test`, the `gofmt` targets, the tree checks of `_TREE_CHECKS` in `.github/scripts/families/tree_checks.bzl` such as `//.github/scripts:quality_class_census`, `//.github/scripts:check_azure_cli_lock`, and the analyzers' own `go_analysis_test` targets.
+The lint targets that are `external` or whose timeout is long run in the merge group or the train alone: `//.github/scripts:check_daemon_api_contract` (external), `//packages/envoy:code_rules_vet`, `//.github/scripts:go_release_notices` and `//.github/scripts:dispatch_boundary` (each with a long timeout).
+
+golangci-lint's full rule set and knip run in no CI job and decide nothing until main passes them, since a check of either would fail every pull request: measured on 2026-12-20 from the base commits of main's quality reports, knip found 789 issues at main, and golangci-lint 4,169 findings in the 132 packages those changes touched.
+The quality report decides nothing ([the quality report](#the-quality-report)), and the repository variable `QUALITY_REPORT` is `off`, so `pr-title` builds and runs no report.
 
 ## The code-rule vet
 
@@ -100,7 +113,7 @@ The report compares that base with a worktree of the checked-out merge head, usi
 The worktree keeps the tools' installs and build outputs out of the checkout holding the report binary and scripts.
 All eight tools and the base/head original/twin comparisons are unchanged.
 The pool retains its 15-minute bound and the report its 14-minute deadline; its wait, provenance and upload stay together in `pr-title`.
-The repository variable `QUALITY_REPORT=off` disables the build and report; deleting it enables them.
+The repository variable `QUALITY_REPORT=off` disables the build and report, and `pr-title` then uploads no `quality-report` artifact, so quality-report-post.yaml posts no check; deleting the variable enables them.
 
 The job has a provisional 35-minute ceiling, also passed as `JOB_TIMEOUT_MINUTES`.
 The known bounds total 30 minutes: the old title/checkout allowance of 10, the base writer's 3, the report's 14-minute deadline and the 3 minutes the report leaves for the steps after it.

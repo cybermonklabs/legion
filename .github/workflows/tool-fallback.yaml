@@ -274,12 +274,13 @@ jobs:
       - timeout-minutes: 11
         uses: ./.github/actions/install-helm
 
-      # The bazelisk and bazel rows, whose primaries are GitHub release assets the
+      # The bazelisk, bazel and bazel-diff rows, whose primaries are GitHub release assets the
       # fault refuses, so each is read from its copy. This job runs no Bazel build or test, so it
       # skips restoring Bazel caches (and ci-caches.yaml fills none for it).
       - timeout-minutes: 11
         uses: ./.github/actions/setup-bazel
         with:
+          bazel-diff: "true"
           restore-cache: "false"
       - name: Check every tool is the version its row pins
         run: .github/scripts/tool-fallback-installed-versions.sh "${{ steps.docker-plugin.outputs.tarball }}"
@@ -662,7 +663,7 @@ jobs:
     # fault before any install meets it is already in the Bun halves' 15. The rest of these
     # cases, the readings, the stand-in and the removals, took 2 s in run 44073112404 and 1 s in
     # the every-job run 46131305951 at 8cc4da41 (1). That is 25, and with the Bun halves' 15 it
-    # is 40, so the limit is the next minute up, 41. setup-bazel's two arm64 rows are the job
+    # is 40, so the limit is the next minute up, 41. setup-bazel's three arm64 rows are the job
     # below's, for the reason its comment gives.
     # A lower limit can end a run that would pass during that outage. A job its own limit cuts
     # off reports `cancelled`, which reads as a failed proof on exactly the day the copies are
@@ -873,26 +874,26 @@ jobs:
         if: always()
         run: .github/scripts/ci-tools-proof.sh stop-fault
 
-  # setup-bazel's two arm64 rows (bazelisk-aarch64, bazel-aarch64),
+  # setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64, bazel-diff-aarch64),
   # proved as the job above proves its other rows: once from their release assets and once more
   # under the fault, from their ghcr copies. A job of its own because the job above's budget is
   # 40 of its 41 minutes (no change raises a job's ceiling), and
-  # these four fetches would add 8.3 minutes to it.
+  # these six fetches would add 12.4 minutes to it.
   # The budget, added up as the job above adds up its own, from the slowest run that still
   # passes: the checkout and the runner's download of the actions (1); one whole ladder per fetch
   # that can be slow and still be served, at the 124 s a ladder takes against a host that hangs,
-  # the two release assets of the healthy install and the two ghcr copies of the faulted one,
-  # whose primaries the fault refuses and the stand-in cuts to about a second: 4 × 124 s, 8.3
-  # minutes (9); the two probes, each two requests bounded at 15 s (1); the readings, the fault's
+  # the three release assets of the healthy install and the three ghcr copies of the faulted one,
+  # whose primaries the fault refuses and the stand-in cuts to about a second: 6 × 124 s, 12.4
+  # minutes (13); the two probes, each two requests bounded at 15 s (1); the readings, the fault's
   # start and stop and the stand-in, seconds in the job above, where setup-bazel restores no cache
-  # (restore-cache: "false") (1). That is 12, and a job its own limit cuts off reports
-  # `cancelled`, which reads as a failed proof, so the limit is the next minute up, 13. Each install step
+  # (restore-cache: "false") (1). That is 16, and a job its own limit cuts off reports
+  # `cancelled`, which reads as a failed proof, so the limit is the next minute up, 17. Each install step
   # declares `timeout-minutes: 11`, for the reason the job above gives.
   tool-fallback-arm-bazel:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 13
+    timeout-minutes: 17
     env:
-      JOB_TIMEOUT_MINUTES: 13 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -903,8 +904,9 @@ jobs:
       - timeout-minutes: 11
         uses: ./.github/actions/setup-bazel
         with:
+          bazel-diff: "true"
           restore-cache: "false"
-      - name: Read the bazelisk and Bazel the release assets served
+      - name: Read the bazelisk, Bazel and bazel-diff the release assets served
         run: |
           set -euo pipefail
           # shellcheck source=.github/scripts/ci-tools.sh
@@ -915,6 +917,7 @@ jobs:
           # server behind it, so its reading is the digest of the binary on PATH, as jj's is.
           ci_tools_verify bazelisk-aarch64 "$(command -v bazel)" "the bazelisk on this runner's PATH" || wrong="$wrong bazelisk-aarch64"
           "$proof" version-answers bazel-aarch64 "$(bazel --version)" || wrong="$wrong bazel-aarch64"
+          "$proof" version-answers bazel-diff-aarch64 "$(bazel-diff --version)" || wrong="$wrong bazel-diff-aarch64"
           if [ -n "$wrong" ]; then
             echo "::error::these arm64 installs answer something other than the row they were held to:$wrong" >&2
             exit 1
@@ -933,13 +936,14 @@ jobs:
       - name: Mark the fault's log before the faulted setup-bazel install
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
-      # setup-bazel fetches its two rows on every run, whatever it finds, so nothing is taken
+      # setup-bazel fetches its three rows on every run, whatever it finds, so nothing is taken
       # away here: the binaries the healthy half left are overwritten by the ones the copies serve.
       - timeout-minutes: 11
         uses: ./.github/actions/setup-bazel
         with:
+          bazel-diff: "true"
           restore-cache: "false"
-      - name: Read the bazelisk and Bazel the copies served
+      - name: Read the bazelisk, Bazel and bazel-diff the copies served
         run: |
           set -euo pipefail
           # shellcheck source=.github/scripts/ci-tools.sh
@@ -948,6 +952,7 @@ jobs:
           wrong=""
           ci_tools_verify bazelisk-aarch64 "$(command -v bazel)" "the bazelisk on this runner's PATH" || wrong="$wrong bazelisk-aarch64"
           "$proof" version-answers bazel-aarch64 "$(bazel --version)" || wrong="$wrong bazel-aarch64"
+          "$proof" version-answers bazel-diff-aarch64 "$(bazel-diff --version)" || wrong="$wrong bazel-diff-aarch64"
           if [ -n "$wrong" ]; then
             echo "::error::these faulted installs answer something other than the row they were held to:$wrong" >&2
             exit 1

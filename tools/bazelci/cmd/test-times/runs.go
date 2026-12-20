@@ -22,6 +22,16 @@ const workflowPath = ".github/workflows/ci.yaml"
 
 var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// gateDecisions is the closed set of decisions a pull request's gate record may hold:
+// .github/scripts/ci-targets/gate.py's DECISIONS, then the decisions an earlier gate wrote, which a
+// run recorded before it still holds (leg_selection.py's GATE_DECISIONS).
+var gateDecisions = []string{"check", "draft", "stale", "held", "test", "tested-before", "testing-now", "unapproved"}
+
+// gateTested is the decisions of a run that started its selection's legs: the gate's `check`, and
+// `test`, the earlier gate's (leg_selection.py's GATE_TESTED). A run of any other decision started
+// no test job.
+var gateTested = []string{"check", "test"}
+
 // runInfo is the part of a run's API object the table reads.
 type runInfo struct {
 	ID      int64  `json:"id"`
@@ -187,12 +197,66 @@ func (l leg) unreported(results map[string]bool) []string {
 	return missing
 }
 
-// startedLegs is every leg the run started, and the one line to print where it had to read an
-// older manifest. The legs are legs.<job>.<leg> of the jobs <dir>/ci-targets/selection.json names
+// gateDecision is the decision of the run's pull-request gate, from the newest attempt's
+// <dir>/ci-gate-<attempt>/gate.json (.github/scripts/ci-targets/gate.py; GitHub keeps the newest attempt's),
+// or "" where the download holds no gate record: every route but a pull request's has none. A run
+// whose gate decided anything but gateTested's started no test job, whatever its selection's
+// `started` says, since targets selects beside the gate (.github/scripts/leg_selection.py holds the
+// same rule). A record that is missing from its artifact, is not JSON, is another run's, names
+// another attempt than its artifact, or holds a decision outside gateDecisions is an error: no
+// record and an unreadable one are different answers (.github/scripts/leg_selection.py holds the
+// same contract for the Python readers).
+func gateDecision(dir, id string) (string, error) {
+	dirs, err := filepath.Glob(filepath.Join(dir, "ci-gate-*"))
+	if err != nil {
+		return "", err
+	}
+	newest, name := 0, ""
+	for _, d := range dirs {
+		attempt, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(d), "ci-gate-"))
+		if err == nil && attempt > newest {
+			newest, name = attempt, filepath.Base(d)
+		}
+	}
+	if name == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(filepath.Join(dir, name, "gate.json"))
+	if err != nil {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json: %w", id, name, err)
+	}
+	var gate struct {
+		RunID      json.Number `json:"run_id"`
+		RunAttempt json.Number `json:"run_attempt"`
+		Decision   *string     `json:"decision"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&gate); err != nil {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json: %w", id, name, err)
+	}
+	if gate.RunID.String() != id || gate.Decision == nil {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json is no gate record of run %s", id, name, id)
+	}
+	if gate.RunAttempt.String() != strconv.Itoa(newest) {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json names attempt %s, not the %d its artifact does",
+			id, name, gate.RunAttempt.String(), newest)
+	}
+	if !slices.Contains(gateDecisions, *gate.Decision) {
+		return "", fmt.Errorf("run %s: UNKNOWN: %s/gate.json holds the decision %q, which no gate writes",
+			id, name, *gate.Decision)
+	}
+	return *gate.Decision, nil
+}
+
+// startedLegs is every leg the run started (none where its pull-request gate decided that it tests
+// nothing: gateDecision), and the one line to print where it had to read an older manifest or the
+// gate decided so. The legs are legs.<job>.<leg> of the jobs <dir>/ci-targets/selection.json names
 // in `started`: the targets job's manifest, which every leg validates before it runs and which
-// `gh run download <run> -p ci-targets -D <artifacts>/<run>` puts there. A named dispatch starts
-// one test job and the release route test-x86_64 alone, while every job keeps its partition
-// entry, so `started` is what says which legs owe evidence
+// `gh run download <run> -p ci-targets -D <artifacts>/<run>` puts there (a pull request's run adds
+// -p 'ci-gate-*' for its gate's records). A named dispatch starts one test job, the release route
+// test-x86_64 alone and every other route all three, a pull request's among them, while every job
+// keeps its partition entry, so `started` is what says which legs owe evidence
 // (.github/scripts/ci-targets/targets.py, and .github/scripts/leg_selection.py, which holds this
 // contract for the two Python readers). A manifest from before `started` existed cannot say, so
 // the jobs that kept an artifact are read as the jobs that started and the reason is returned to
@@ -233,6 +297,14 @@ func startedLegs(dir, id string) ([]leg, string, error) {
 		}
 	}
 	started, older := selection.Started, ""
+	decision, err := gateDecision(dir, id)
+	if err != nil {
+		return nil, "", err
+	}
+	if decision != "" && !slices.Contains(gateTested, decision) {
+		started = []string{}
+		older = fmt.Sprintf("run %s's pull-request gate decided %s, so it started no test job", id, decision)
+	}
 	if started == nil {
 		for job, byLeg := range selection.Legs {
 			for number := range byLeg {

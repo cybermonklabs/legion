@@ -591,6 +591,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
+	"core_outage_effects.operation": {meets: "core_outage_effects_operation_check", literal: "'join'"},
 	"definitions": {
 		meets: "definitions_one_subject, document subjects; the second row's artifact named here since the seed leaves nullable columns null",
 		rows: []map[string]string{
@@ -676,6 +677,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"action": "'checks_requested'", "decided_at": "null", "outcome": "null"},
 			{"action": "'destroyed'", "decided_at": "'2026-01-03 00:00:00+00'", "outcome": "'seed outcome'"},
 		},
+	},
+	"merge_window_decisions": {
+		meets: "merge_window_decisions_verdict_check, a verdict of held, free or unread",
+		rows:  []map[string]string{{"verdict": "'held'"}, {"verdict": "'free'"}},
 	},
 	"merge_window_stack_lending": {
 		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +

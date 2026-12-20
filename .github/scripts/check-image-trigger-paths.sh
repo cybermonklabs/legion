@@ -94,16 +94,19 @@
 #     build with (bazel/sh/checkout.sh, which deadline_test puts in the data of a step with a
 #     deadline), and neither is the data of another image target in its data: that is a build on
 #     its image (the held-port image's on the smoke image's), whose own data that target answers
-#     for. A merge group, the train and the daily run request every test. A test that holds an
-#     image target in its data, such as //packages/envoy/internal/smoke:smoke_test (the listener
-#     image's), which reads the network and so is `external`, runs on each of them whatever the
-#     change, but its data still decides which change reaches it: when it fails, its leg's
-#     failed-target file (.github/ci-notes/ci-job-test-arm64.md#the-failed-targets) names it with
-#     the files it reads, and the merge bot removes the members of the group whose change reaches
-#     them. So the two directions are what make a change to the files an image build reads name
-#     the tests of that image, and keep a change to any other file from doing so through it. The
-#     worker image's target is an x86_64 test like any other: merge groups, trains, the daily run
-#     and test-x86_64 dispatches run it, and no pull request does. A target whose args this check
+#     for. On a pull request, bazel-diff reaches a test that holds an image target in its data
+#     (//packages/envoy/internal/smoke:smoke_test holds the listener image's) exactly when a change
+#     reaches that target's data, and the pull request leaves that test out and names it
+#     (.github/scripts/ci-targets/targets.py leaves out each reader of the listener image, and each
+#     test whose timeout is long or eternal), so the image job keeps its merge-group and daily
+#     placement. A merge group, the train and the daily run request every test, and the image leg
+#     builds the image for its readers; when such a test fails, its leg's failed-target file
+#     (.github/ci-notes/ci-job-test-arm64.md#the-failed-targets) names it with the files it reads,
+#     and the merge bot removes the members of the group whose change reaches them. So the two
+#     directions are what make a change to the files an image build reads reach the tests of that
+#     image, and keep a change to any other file from doing so through it. The worker image's
+#     target is an x86_64 test whose timeout is eternal: merge groups, trains, the daily run and
+#     test-x86_64 dispatches run it, and no pull request does. A target whose args this check
 #     cannot read, a query that fails, and no image target at all are refused, naming them.
 #   * A build in a `run:` step is DETECTED, and EVERY detection is refused - there is no
 #     pattern that can excuse one. The detector judges ONE COMMAND at a time and is drawn

@@ -15,7 +15,7 @@ UTC, 56 minutes before ci.yaml's daily cron at 16:37, and on a dispatch of any b
 (`gh workflow run tool-fallback.yaml --ref <branch>`). GitHub can start either scheduled run hours
 late, so the order of the two runs is not certain. No pull request waits for it: the proof
 runs composite actions behind a fault proxy on the runner, which no Bazel target can do, and a
-broken install still fails a merge group at once, through the install actions every test leg of
+broken install still fails a pull request at once, through the install actions every test leg of
 ci.yaml runs. A change to an install action's fallback is proven by the next scheduled run, or by
 a dispatch of its branch.
 
@@ -132,9 +132,9 @@ changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, e
 from its release asset and once under the fault, where each must read its ghcr copy and each
 install's own 504 is read after a probe of its own (the workflow's comments say how).
 `setup-bazel`'s arm64 rows are proved the same way by a third job, `tool-fallback-arm-bazel`.
-They have a job of their own because the arm job's budget is 40 of its 41 minutes (a job's
-ceiling only goes down), and their fetches would add 8.3 minutes;
-the workflow's comment on that job adds up its 13.
+They have a job of their own because the arm job's `timeout-minutes` ceiling is 44 of the 45
+minutes it may have (a job's ceiling only goes down), and their fetches would add 12.4 minutes;
+the workflow's comment on that job adds up its 17.
 
 ## The job's budget, and the bound every install step carries
 
@@ -155,7 +155,7 @@ ladder: the kept case's own fetch at 63 s, the probe's reserved control name, an
 honest fetches of the package, npm, PyPI, get.pulumi.com and the local origin, none of
 which took more than a second (1), the bytes the installs and the twenty cases move,
 over npm, PyPI, get.pulumi.com, the package and loopback, the two 107 MB Bun tarballs
-and the Bazel rows' 73 MB (below) among them (4), and the readings, the `ladder-report`
+and the Bazel rows' 89 MB (below) among them (4), and the readings, the `ladder-report`
 step, the stop-fault step and the report (1).
 That is 13, and a job its own limit cuts off reports `cancelled`, which reads as a failed proof,
 so the limit of 22 carries nine minutes over the sum.
@@ -195,9 +195,10 @@ corrupted-payload cases. Its tarball is 2,622,918 bytes: `stage`, the faulted in
 and the two corrupted cases move about 10.5 MB in all. The arranged network failures
 use the shortened ladder. The extra work fits the same budget and its 22-minute limit.
 
-The bazelisk and bazel rows add one faulted install, the head's own
-`setup-bazel`, which fetches both: bazelisk's binary of about 7.8 MB and Bazel's of about
-65 MB (the x86-64 builds of the rows' versions), about 73 MB from the package, under the fault.
+The bazelisk, bazel and bazel-diff rows add one faulted install, the head's own
+`setup-bazel`, which fetches all three: bazelisk's binary of about 7.8 MB, Bazel's of about
+65 MB and bazel-diff's of about 16 MB (the x86-64 builds of the rows'
+versions), about 89 MB from the package, under the fault.
 Each primary is a GitHub release asset the fault refuses and the stand-in shortens, so the
 cost is those bytes, less than one of the two Bun tarballs: with them the bytes item is 4
 minutes and the sum 13.

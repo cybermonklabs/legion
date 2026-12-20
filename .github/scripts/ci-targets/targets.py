@@ -1,25 +1,38 @@
 #!/usr/bin/env python3
 """What each test leg of .github/workflows/ci.yaml runs, read from the Bazel graph alone.
 
-The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route,
-on every route but a pull request's: a pull request's run starts no test job, so it selects
-nothing, and select refuses that route as it refuses any route ROUTES does not name. Its one
-command:
+The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
+and .github/scripts/edited-migrations-base.sh its base. Its one command:
 
-select --route <route> [--job <job>] --out <dir>
-  1. The population: `tests(//...)` without the tests tagged ci-inner, the inner tests of the
+select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
+  1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
      wrappers, which only their wrapper runs, without the tests tagged ci-step, which a leg runs
      as a step of its own and never in its part (the test Docker's canary, ci.yaml's "Check the
-     test Docker's contract"; the ci-step tests of //... are read apart, for step 5), without the
-     test executables a rig_binaries collector (packages/daemon/rig_binaries.bzl) holds, which the
-     skill-scenario rig runs with its own -test.run selection, and without the tests tagged
-     graph-audit, the graph audits that .github/scripts/graph-checks.sh runs itself once on each
-     admitted route that starts test-arm64 or is a release: last in test-arm64 leg 1 on group,
-     full and named test-arm64 dispatches, or in targets on release and other named dispatches.
-     This placement changes no test population. The repository-cache fill still fetches the
-     audits. Every route reads the whole graph: group (a merge group, the train or the merge bot's
-     push) requests every required test, as full does, and Bazel's test cache answers the ones the
-     change did not touch (root R6).
+     test Docker's contract"; the ci-step tests of the same universe are read apart, for step 5),
+     without the test executables a rig_binaries collector (packages/daemon/rig_binaries.bzl)
+     holds, which the skill-scenario rig runs with its own -test.run selection, and without the
+     tests tagged graph-audit, the graph
+     audits that .github/scripts/graph-checks.sh runs itself exactly once per admitted route:
+     last in test-arm64 leg 1 on pull_request, group, full and named test-arm64 dispatches, or in
+     targets on release and other named dispatches. This placement changes no test population.
+     The repository-cache fill still fetches the audits. The universe is the impacted targets
+     .github/scripts/ci-targets/impacted.sh wrote on the pull_request route (all of them, //...,
+     where it wrote that pattern), and //... on every other route: group (a merge group, the
+     train or the merge bot's push) requests every required test, and Bazel's test cache
+     answers the ones the change did not touch (root R6), so bazel-diff serves pull requests alone.
+     On the pull_request route an empty answer is a fault, not a pass: every tracked file is data
+     of a //:tree check, so a change always reaches a test. The route refuses, as UNKNOWN, an
+     impacted file whose lines name no target of this repository, and a change between --base and
+     HEAD whose impacted targets hold no test; an empty change selects nothing and passes.
+     The widening rules, on the pull_request route: a change between --base and HEAD to a file a
+     run of ci.yaml executes selects //..., every test the run can select, and Bazel's test cache
+     then decides what executes. Those files are no input of any test, so the graph cannot reach the
+     tests from them. --execution is the JSON that `bazel run //tools/bazelci/cmd/ci-executed`
+     prints from repositoryinputs.ExecutedByCI: its Files and Data, plus the source and BUILD
+     files of the Bazel tools it runs (`deps(set(<Tools>))`). Another workflow, action or script
+     reaches only the targets that declare it. So does a change that adds, removes or edits a line
+     of .bazelrc that sets an option, which can change what any test runs while no test's data
+     holds the file; a change to a comment or a blank line alone widens nothing.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
      image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
@@ -30,10 +43,21 @@ select --route <route> [--job <job>] --out <dir>
      test-x86_64 leg starts the test Docker and checks its contract: a test-browser leg runs in a
      container image with no dockerd, and its job has no canary step.
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
-     image targets the image leg's preparation builds (step 4); group and full keep every other
-     test; release keeps only the tests tagged release-comparison, which must all be x86_64, since
-     the route starts test-x86_64 alone; named keeps only the named job's class. A ci-step test is
-     kept or left out by the same rules, by its own tags.
+     image targets the image leg's preparation builds (step 4); pull_request leaves out each
+     reached test whose effective timeout is long or eternal, and each tagged external: its
+     timeout attribute, else its size's (small short, medium moderate, large long, enormous
+     eternal; no size is medium), Bazel's own rule for --test_timeout_filters. ci-leg.sh runs a
+     pull request's legs with --test_timeout_filters=short,moderate and
+     --test_tag_filters=-external, so a part that held such a test would leave it unrun; the merge
+     group or the train runs it once. It also leaves out each reached reader of the listener image
+     (step 2), so a pull request has no image leg: the image job keeps its merge-group and daily
+     placement. One `select:` line names each such test and why, and pr-left-out.json records
+     them; group, and full when a
+     workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
+     the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
+     release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
+     keeps only the named job's class. A ci-step test is kept or left out by the same rules, by its
+     own tags and attributes.
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
      test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
@@ -65,7 +89,9 @@ select --route <route> [--job <job>] --out <dir>
      each ci-step test the route keeps whose tags name it (requires-docker), on one leg of that
      test's class where no leg of it has the fact already: the leg with the least estimated test
      work, which is the class's one empty leg where it selected no test. The canary is such a test,
-     in no part, so a selection that holds no requires-docker test still runs it. And
+     in no part, so a selection that holds no requires-docker test still runs it where the route
+     keeps it (it is tagged external, so a pull request leaves it out: there it runs only on a leg a
+     selected requires-docker test gives docker). And
      env_inherit, every variable its public tests, or a rule their data reaches (a wrapper's inner,
      a timed service test's service), declare in env_inherit, sorted, from which ci-leg.sh restores
      decides which tools the leg installs. The leg's preparation (.github/scripts/ci-leg.sh,
@@ -92,10 +118,20 @@ select --route <route> [--job <job>] --out <dir>
   leg validates before it runs (.github/scripts/ci-leg.sh validate), whose `started` names the
   test jobs the route starts (started_jobs): every job keeps its partition entry, so it is the one
   record of which legs run and owe a reader of the run's evidence an artifact
-  (.github/scripts/leg_selection.py); and browser-expected.json,
+  (.github/scripts/leg_selection.py); browser-expected.json,
   each selected browser test's identity from its tags (e2e-lane and e2e-shard, or e2e-project),
-  which ci-ok's browser row accounting reads. A browser test with neither identity, or both,
-  refuses the selection. It appends to $GITHUB_OUTPUT the four outputs ci.yaml reads:
+  which ci-ok's browser row accounting reads (a browser test with neither identity, or both,
+  refuses the selection); pr-left-out.json, each reached test the pull_request route leaves out
+  for its timeout, the external tag or the listener image (step 3), by label, with its reason,
+  "timeout long", "timeout eternal", "external" or "listener image" (`{}` on every other route);
+  and build.txt, what ci.yaml's `build` job builds on a pull request (bazel build
+  --target_pattern_file), one label or pattern a line: the rules of this repository among the
+  impacted targets, those tagged manual left out, and each test the selection puts in a part left
+  out too, as its leg builds it and fails on a build failure (a reached test the route leaves out
+  stays, as no leg builds it), sorted; where the universe is all of //... (impacted.sh wrote it,
+  or a widening rule of step 1 holds), the pattern //... and then a `-<label>` line for each test
+  the selection puts in a part, sorted, which Bazel subtracts from it; empty for an empty change,
+  and on every other route. It appends to $GITHUB_OUTPUT the four outputs ci.yaml reads:
   `legs=<JSON>`, each test job's leg numbers, from which the job builds its matrix;
   `timeouts=<JSON>`, each leg's time limit by `<job>-<leg>`, which its timeout-minutes reads;
   `ordinary-timeouts=<JSON>`, each leg's test step limit by `<job>-<leg>`, which that step's
@@ -104,8 +140,9 @@ select --route <route> [--job <job>] --out <dir>
   not run), which that step's timeout-minutes reads. No job's or step's `if:` reads any of them.
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
-GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and GITHUB_SHA from the environment, as Actions sets them, and
-CI_DAILY_PAIR. A refusal prints an ::error:: line and exits 1.
+GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
+Actions sets them, and CI_DAILY_PAIR. A refusal prints an
+::error:: line and exits 1.
 """
 
 import argparse
@@ -135,7 +172,7 @@ IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
 # holds every such reader and nothing else, so ci-leg.sh prepare builds the image there once.
 IMAGE_JOB = "test-x86_64"
-ROUTES = ("group", "full", "release", "named")
+ROUTES = ("pull_request", "group", "full", "release", "named")
 # The tag of the graph audits that .github/scripts/graph-checks.sh runs itself, once per admitted
 # route in arm64 leg 1 or targets: no route selects them, so no leg's part holds one.
 AUDIT_TAG = "graph-audit"
@@ -149,6 +186,11 @@ TIMES = Path(".github/ci/test-times.json")
 # The leg allows unprivileged user namespaces before running tests with this tag.
 USERNS_TAG = "requires-userns"
 EXTERNAL_TAG = "external"
+# Bazel's own rule for --test_timeout_filters: a test's timeout is its timeout attribute, else its
+# size's, and a test that sets no size is medium. A pull request's legs run only the reached tests
+# whose timeout is one of PULL_REQUEST_TIMEOUTS, and no test tagged external (ci-leg.sh).
+TIMEOUT_OF_SIZE = {"small": "short", "medium": "moderate", "large": "long", "enormous": "eternal"}
+PULL_REQUEST_TIMEOUTS = ("short", "moderate")
 PREPARED_VARIABLES = (*IMAGE_VARIABLES, "LEGION_ENVOY_STACK_BIN")
 # The tag of a test that runs on the test Docker (bazel/sh/defs.bzl): its leg starts that Docker
 # (setup-bazel's test-docker input) and runs the Docker's canary first. Only a test-arm64 or
@@ -229,18 +271,18 @@ def quoted_set(labels):
     return "set(" + " ".join(f'"{label}"' for label in sorted(labels)) + ")"
 
 
-def run_query(expression):
-    """`bazel query --keep_going` over expression, through --query_file, since the data walk's set
-    can hold thousands of labels, answering as XML without default values. With --keep_going,
-    Bazel reports every missing label and broken package of the query, not only the first, and
-    exits 3 where errors left the result partial (QueryEnvironmentBasedCommand, Bazel 8.9.0);
-    every caller refuses that partial result."""
+def run_query(expression, output=("--output=xml", "--noxml:default_values")):
+    """`bazel query --keep_going` over expression, through --query_file, since an impacted set can
+    hold thousands of labels, answering as output says (XML without default values, unless asked
+    otherwise). With --keep_going, Bazel reports every missing label and broken package of the query,
+    not only the first, and exits 3 where errors left the result partial
+    (QueryEnvironmentBasedCommand, Bazel 8.9.0); every caller refuses that partial result."""
     with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
         handle.write(expression + "\n")
         path = handle.name
     try:
-        return subprocess.run([bazel(), "query", "--keep_going", "--output=xml", "--noxml:default_values",
-                               f"--query_file={path}"], capture_output=True, text=True)
+        return subprocess.run([bazel(), "query", "--keep_going", *output, f"--query_file={path}"],
+                              capture_output=True, text=True)
     finally:
         os.unlink(path)
 
@@ -302,7 +344,9 @@ def query_failure(result, expression, what="bazel query"):
 
 
 def query_xml(expression):
-    """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
+    """The rules `bazel query` answers for expression, by label: kind, tags, data, env_inherit, and
+    size and timeout, each None where the rule sets none (--noxml:default_values prints no attribute
+    its BUILD file leaves at its default, so an absent one is the default).
     A filegroup's data holds its srcs too: they reach a test's runfiles as its data does, and
     //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone. Another rule's
     srcs are its own sources (a test's script, a binary's code), which data_reach does not follow.
@@ -321,8 +365,10 @@ def query_xml(expression):
             data += [value.get("value") for value in lists["srcs"].findall("label")]
         env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
                        if "env_inherit" in lists else [])
+        strings = {item.get("name"): item.get("value") for item in element.findall("string")}
         rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
-                                      "env_inherit": env_inherit}
+                                      "env_inherit": env_inherit, "size": strings.get("size"),
+                                      "timeout": strings.get("timeout")}
     return rules
 
 
@@ -331,22 +377,28 @@ def one_line(text, limit=200):
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def population():
-    """The tests of //..., without generated inners, without a test tagged ci-step, which a leg
-    runs as a step of its own rather than in its selection (step_tests reads those), and without
-    the rig's test executables (a rig_binaries collector's binaries), which the skill-scenario rig
-    runs with its own selection, so no leg runs them whole."""
+def population(universe):
+    """The tests of universe (a list of labels, or None for //...), without generated inners,
+    without a test tagged ci-step, which a leg runs as a step of its own rather than in its
+    selection (step_tests reads those), and without the rig's test executables (a rig_binaries
+    collector's binaries), which the skill-scenario rig runs with its own selection, so no leg
+    runs them whole."""
+    if universe is not None and not universe:
+        return {}
+    pattern = "//..." if universe is None else quoted_set(universe)
     held = "".join(f'except attr(tags, "\\b{tag}\\b", $t) ' for tag in HELD_TAGS)
-    return query_xml(f'let t = tests(//...) in $t {held}'
+    return query_xml(f'let t = tests({pattern}) in $t {held}'
                      'except attr(tags, "\\bci-step\\b", $t) '
                      f'except labels(binaries, kind("^{RIG_RULE} rule$", //...))')
 
 
-def left_out(tags, route, job=""):
+def left_out(tags, route, job="", event=None):
     """Why the route leaves out a test with these tags, or None where it selects it."""
     for tag in (AUDIT_TAG, SHARED_IMAGE_TAG):
         if tag in tags:
             return tag
+    if (route == "group" or (route == "full" and event == "workflow_dispatch")) and "merge-group-excluded" in tags:
+        return "merge-group-excluded"
     if route == "release" and "release-comparison" not in tags:
         return "no release-comparison tag"
     if route == "named" and class_job(class_of(tags)) != job:
@@ -354,11 +406,14 @@ def left_out(tags, route, job=""):
     return None
 
 
-def step_tests():
-    """The tests of //... tagged ci-step, which population leaves out: each runs as a step of a leg
-    of its class (the test Docker's canary, .github/workflows/ci.yaml), on the leg fact its tags
-    name (STEP_FACTS), so the selection gives that fact to a leg wherever the graph holds it."""
-    return query_xml('attr(tags, "\\bci-step\\b", tests(//...))')
+def step_tests(universe):
+    """The tests of universe tagged ci-step, which population leaves out: each runs as a step of a
+    leg of its class (the test Docker's canary, .github/workflows/ci.yaml), on the leg fact its
+    tags name (STEP_FACTS), so the selection gives that fact to a leg wherever universe holds it."""
+    if universe is not None and not universe:
+        return {}
+    pattern = "//..." if universe is None else quoted_set(universe)
+    return query_xml(f'attr(tags, "\\bci-step\\b", tests({pattern}))')
 
 
 def main_repository_label(label):
@@ -366,6 +421,120 @@ def main_repository_label(label):
         if label.startswith(prefix):
             return label[len(prefix) - 2:]
     return label if label.startswith("//") else None
+
+
+def pull_request_left_out(rule):
+    """Why a pull request's legs may not run this reached test, or None where they may: its
+    timeout (TIMEOUT_OF_SIZE) is long or eternal, it is tagged external, or it reads the listener
+    image. ci-leg.sh holds those legs to the first two (--test_timeout_filters=short,moderate
+    --test_tag_filters=-external), so a part that held such a test would leave it unrun; a reader
+    of the image would start the image leg, whose image job keeps its merge-group and daily
+    placement. The merge group or the train runs each such test once."""
+    timeout = rule["timeout"] or TIMEOUT_OF_SIZE[rule["size"] or "medium"]
+    if timeout not in PULL_REQUEST_TIMEOUTS:
+        return f"timeout {timeout}"
+    if EXTERNAL_TAG in rule["tags"]:
+        return EXTERNAL_TAG
+    if any(variable in rule["env_inherit"] for variable in IMAGE_VARIABLES):
+        return "listener image"
+    return None
+
+
+def build_targets(universe, selected):
+    """What a pull request's `build` job builds (build.txt): the rules of universe (a list of labels
+    of this repository) that are not tagged manual, as a wildcard builds no manual target either (an
+    impacted source or generated file is no rule), less each test selected into a part, whose leg
+    builds it and fails on a build failure. A reached test the route leaves out stays: no leg builds
+    it. Where universe is the whole graph, //... and a `-<label>` line for each selected test, which
+    Bazel subtracts from it in a pattern file. A failed query, a partial result among them, refuses
+    (query_failure)."""
+    if universe is None:
+        return ["//...", *sorted(f"-{label}" for label in selected)]
+    if not universe:
+        return []
+    expression = f'let r = kind(rule, {quoted_set(universe)}) in $r except attr(tags, "\\bmanual\\b", $r)'
+    result = run_query(expression, output=("--output=label",))
+    if result.returncode != 0:
+        raise query_failure(result, expression, what="cannot read the rules the change reaches: bazel query")
+    rules = {label for label in map(main_repository_label, result.stdout.split()) if label is not None}
+    return sorted(rules - set(selected))
+
+
+def read_impacted(path):
+    """The universe the impacted file names: None where it holds //..., else its labels of this
+    repository (bazel-diff also hashes external repositories' targets, which hold no test of ours).
+    A file whose lines name targets, none of them this repository's, refuses as UNKNOWN: a change
+    bazel-diff saw reaches some target of ours, so such an answer is one the selection cannot read."""
+    labels, others = set(), []
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line == "//...":
+            return None
+        label = main_repository_label(line)
+        if label is not None:
+            labels.add(label)
+        else:
+            others.append(line)
+    if others and not labels:
+        raise Refusal(f"UNKNOWN: {path} names {len(others)} impacted target(s), none of them this repository's "
+                      f"({', '.join(others[:5])}{' and more' if len(others) > 5 else ''}), so which tests the change "
+                      f"reaches is unknown, not none")
+    return sorted(labels)
+
+
+def execution_inputs(path):
+    """The shared Go closure's files/data and the source/build files of its Bazel-run tools."""
+    try:
+        execution = json.loads(Path(path).read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise Refusal(f"cannot read CI execution inputs from {path}: {error}") from error
+    if not isinstance(execution, dict) or any(
+            not isinstance(execution.get(field), list)
+            or not all(isinstance(item, str) for item in execution[field])
+            for field in ("Files", "Data", "Tools")) or not execution["Files"]:
+        raise Refusal(f"{path}: want Files, Data and Tools string lists, with nonempty Files")
+    paths = set(execution["Files"]) | set(execution["Data"])
+    if execution["Tools"]:
+        dependencies = f'deps({quoted_set(execution["Tools"])})'
+        expression = f'kind("source file", {dependencies}) + buildfiles({dependencies})'
+        result = run_query(expression, output=("--output=label",))
+        if result.returncode != 0:
+            raise query_failure(result, expression, what="cannot read CI tool dependencies: bazel query")
+        for item in result.stdout.splitlines():
+            label = main_repository_label(item)
+            if label is not None:
+                paths.add(label[2:].replace(":", "/", 1).lstrip("/"))
+    return paths
+
+
+def changed_files(base):
+    """The repository paths that differ between base and HEAD, deleted and renamed ones included."""
+    result = subprocess.run(["git", "diff", "--name-only", "--no-renames", base, "HEAD"],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        raise Refusal(f"git diff {base} HEAD failed, so whether the change touches what the run executes is "
+                      f"unknown: {one_line(result.stderr)}")
+    return set(result.stdout.split())
+
+
+def bazelrc_options_changed(base):
+    """Whether a line of .bazelrc that sets an option differs between base and HEAD: one added,
+    removed or edited. Such a line can change what any test runs, and no test's data holds the
+    file, so the graph reaches no test from it. A comment or a blank line sets nothing."""
+    result = subprocess.run(["git", "diff", "--no-ext-diff", "--no-color", "--unified=0", base, "HEAD", "--", ".bazelrc"],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        raise Refusal(f"git diff {base} HEAD -- .bazelrc failed, so whether the change sets another option is "
+                      f"unknown: {one_line(result.stderr)}")
+    in_hunk = False
+    for line in result.stdout.splitlines():
+        if line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line[:1] in ("+", "-") and line[1:].strip() and not line[1:].lstrip().startswith("#"):
+            return True
+    return False
 
 
 def class_of(tags):
@@ -552,16 +721,43 @@ def select(args):
     daily_pair = os.environ.get("CI_DAILY_PAIR", "")
     if daily_pair not in ("", "true", "false"):
         raise Refusal(f"CI_DAILY_PAIR is {daily_pair!r}; want true, false or empty")
-    # group (a merge group, the train or the merge bot's push) requests every required test, as
-    # full does, and Bazel's test cache answers the ones the change did not touch: root R6.
-    tests = population()
-    steps = step_tests()
+    changed = set()
+    if args.route == "pull_request":
+        if not args.impacted or not args.base:
+            raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted and --base")
+        universe = read_impacted(args.impacted)
+        changed = changed_files(args.base)
+        widening = sorted(changed & execution_inputs(args.execution))
+        if widening and universe is not None:
+            print(f"select: the change touches what a run of ci.yaml executes ({', '.join(widening[:10])}"
+                  f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so every test is selected",
+                  file=sys.stderr)
+            universe = None
+        if universe is not None and bazelrc_options_changed(args.base):
+            print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
+                  "any test runs, so every test is selected", file=sys.stderr)
+            universe = None
+    else:
+        # group (a merge group, the train or the merge bot's push) requests every required
+        # test, as full does, and Bazel's test cache answers the ones the change did not touch: root R6.
+        universe = None
+    tests = population(universe)
+    steps = step_tests(universe)
+    if args.route == "pull_request" and not tests and changed:
+        # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
+        # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
+        # the change, and a green verdict over it would test nothing.
+        names = sorted(changed)
+        raise Refusal(f"UNKNOWN: the change touches {len(names)} file(s) ({', '.join(names[:10])}"
+                      f"{f' and {len(names) - 10} more' if len(names) > 10 else ''}) and the impacted targets in "
+                      f"{args.impacted} hold no test, so which tests it reaches is unknown, not none")
     table = read_table()
 
     chosen = {job: [] for job in JOBS}
     stepped = {job: [] for job in JOBS}
     readers = []
     expected = []
+    pr_left_out = {}
     rules = {**tests, **steps}
     for label in sorted(rules):
         tags = rules[label]["tags"]
@@ -579,8 +775,13 @@ def select(args):
                           f"test-browser leg runs in a container image with no dockerd, and its job has no canary "
                           f"step), so its leg would run it with no Docker: take the browser tag off, or the "
                           f"{DOCKER_TAG} tag")
-        if left_out(tags, args.route, args.job):
+        if left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME")):
             continue
+        if args.route == "pull_request":
+            reason = pull_request_left_out(rules[label])
+            if reason:
+                pr_left_out[label] = reason
+                continue
         if args.route == "release" and klass != "x86_64":
             raise Refusal(f"{label} is tagged release-comparison and runs in the {klass} class, but the release "
                           f"route starts test-x86_64 alone: tag it x86_64 or take the tag off")
@@ -600,7 +801,15 @@ def select(args):
         if klass == "browser":
             expected.append(browser_identity(label, tags))
 
+    if pr_left_out:
+        print(f"select: the pull_request route leaves out {len(pr_left_out)} reached test(s) that its legs do not "
+              f"run (a long or eternal timeout, the external tag, or the listener image), which the merge group or "
+              f"the train runs: "
+              f"{', '.join(f'{label} ({reason})' for label, reason in sorted(pr_left_out.items()))}", file=sys.stderr)
+
     selected = [label for labels in chosen.values() for label in labels]
+    # What the pull request's `build` job builds; no other route's run has that job.
+    build = build_targets(universe, selected) if args.route == "pull_request" else []
     reach, inherited = data_reach(selected, tests)
     pair = daily_pair == "true"
 
@@ -714,6 +923,8 @@ def select(args):
     }
     (out / "selection.json").write_text(json.dumps(selection, indent=2, sort_keys=True) + "\n")
     (out / "browser-expected.json").write_text(json.dumps({"targets": expected}, indent=2) + "\n")
+    (out / "pr-left-out.json").write_text(json.dumps(pr_left_out, indent=2, sort_keys=True) + "\n")
+    (out / "build.txt").write_text("".join(f"{label}\n" for label in build))
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         numbers = {job: [int(number) for number in legs[job]] for job in JOBS}
@@ -740,6 +951,9 @@ def main(argv):
     chooser = commands.add_parser("select")
     chooser.add_argument("--route", required=True)
     chooser.add_argument("--job", default="")
+    chooser.add_argument("--impacted")
+    chooser.add_argument("--base", help="the change's base, on the pull_request route")
+    chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)
     args = parser.parse_args(argv)

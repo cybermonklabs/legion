@@ -275,16 +275,21 @@ def ci_run_targets():
         ],
     )
 
-    # The targets job's selection: each route's population, the classes, the graph-audit and
-    # ci-shared-image exclusions, the release population, the refusal of a pull request's route,
-    # the bootstrap's dealt partition and the times table's packed one, each leg's flags and time
-    # limit, and the manifest and the browser rows it writes, over a fixture graph a fake `bazel
-    # query` answers.
+    # The targets job's selection: each route's population, the classes, the merge-group-excluded,
+    # graph-audit and ci-shared-image exclusions, a pull request's impacted tests, its leaving out
+    # of each test whose timeout is long or eternal, that is external or that reads the listener
+    # image, and its build list, the release population, the bootstrap's dealt partition and the
+    # times table's packed one, each leg's flags and time limit, the manifest and the browser rows
+    # it writes, and bazel-diff's invocation, over a fixture graph a fake `bazel query` answers and
+    # a fake bazel-diff over a scratch git repository.
     harness_test(
         name = "ci_targets_test",
         src = "ci-targets/targets.test.sh",
         data = [
+            "ci-targets/impacted.sh",
             "ci-targets/targets.py",
+            "//:.bazelrc",
+            "//.github/actions/setup-bazel:home_rc",
         ],
     )
 

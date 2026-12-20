@@ -27,9 +27,11 @@ Extends docs/solutions/legion/the-private-names-check-reads-each-events-frozen-b
 - To re-run CI with the corrected text when there is nothing to push, add a label that means
   nothing, such as `ci-refresh`, then remove it (`gh pr edit <number> --add-label ci-refresh`,
   then `gh pr edit <number> --remove-label ci-refresh`). On a pull request that is not a draft,
-  each labeled and unlabeled event runs ci.yaml's `gate`, `targets`, `pr-title` and `ci-ok` at the
-  same head, and `check-pr-text.sh` reads the title and body as the pull request has them when it
-  runs, not the event's copy.
+  each labeled and unlabeled event runs ci.yaml's cheap checks at the same head as a push does
+  (`gate`, `targets`, `pr-title`, and `build` and the test legs where the gate decides `check`) and
+  `ci-ok`, and `check-pr-text.sh` reads the title and body as the pull request has them when it
+  runs, not the event's copy. Bazel's remote cache answers the builds and the passed tests of the
+  push's run.
 - Do not close and reopen the pull request or mark it a draft to re-run CI: Legion reads a close as
   closed unmerged, and Legion's mergers read the draft state.
 - A re-run of a failed job replays the old event and its merge commit, so it also cannot pick up a

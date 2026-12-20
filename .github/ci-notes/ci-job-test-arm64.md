@@ -119,7 +119,7 @@ The file is compact JSON within the bot's 32 MiB (`FailedTargetsLimit`); past it
 
 ci-ok reads these files to tell a failure the group did not cause from one it did ([a failure the group did not cause](ci-job-targets.md#a-failure-the-group-did-not-cause)); the merge bot reads the same artifact. Only a merge group lands on that pass: the bot still splits a staging group whose run concluded failure.
 The leg stays failed either way: the step changes no verdict.
-A train, a dispatch other than the merge bot's staging run, and a leg whose verdict passed skip the step; a pull request's run starts no leg.
+A pull request's run, a train, a dispatch other than the merge bot's staging run, and a leg whose verdict passed skip the step.
 
 ## Memory: what Bazel reserves for the largest actions
 

@@ -78,8 +78,9 @@ harness_test(
 # A non-test direct dependent of an inner is included only when a test reaches it, as rdeps()'s
 # transitive universe requires, and a test tagged manual alone that only a filegroup holds is no
 # leak; a missing Bun file's repair lists every direct test reader of its neighboring file.
-# The lock checks: a Bun test target without each lock input and no Bun test target each fail by
-# name; a target that holds the inputs through a filegroup and a rule's output passes.
+# The lock checks: a Bun test target without each lock input, no Bun test target, and a lock file's
+# bazel-diff answer that lost a test or whose changed file is gone each fail by name; a target that
+# holds the inputs through a filegroup and a rule's output passes.
 harness_test(
     name = "test_inventory_test",
     src = "test-inventory.test.sh",

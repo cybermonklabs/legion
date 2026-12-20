@@ -9,8 +9,8 @@
 # at a cut, so a merge base or an ancestry read in it could be wrong, and a fetch here would make a
 # developer's whole clone shallow or hide a job that skipped the history step.
 # The `targets` job of .github/workflows/ci.yaml runs it, on every route, and writes what it prints
-# to base.txt: on a pull request the changelog-fragment warning compares the head with it, and on
-# every other route the test legs give it to the tests that read history as LEGION_BASE_SHA
+# to base.txt: .github/scripts/ci-targets/impacted.sh hands it to bazel-diff as the base it compares
+# the head with, and the test legs give it to the tests that read history as LEGION_BASE_SHA
 # (.github/scripts/with-legion-base.sh;
 # .github/ci-notes/ci-job-targets.md#the-comparison-base). Each test leg checks in
 # `ci-leg.sh validate` that its own checkout holds that commit as an ancestor of HEAD. The pr-title

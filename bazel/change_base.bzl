@@ -10,8 +10,8 @@ Bazel fetches the repository again whenever either variable changes.
 
 A change_base repository holds:
   state      one line: `base`; `none`, the no-base fact; or `unset`, neither variable, as in a
-             local run that names no base or a job that runs no test (the targets job, the
-             repository-cache fill);
+             local run that names no base or a job that runs no test (the targets job's
+             bazel-diff, the repository-cache fill);
   paths      the paths it reads, one a line: a file's, or a directory's, which ends in /;
   files/<p>  under `base`, the bytes the base holds at each path p that it holds as a file, and at
              each file below a directory's path, which bazel/change-base.sh reads from the

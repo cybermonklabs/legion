@@ -139,9 +139,11 @@ type pullRequestInput struct {
 	BaseRef string `json:"base_ref"`
 }
 
-// suiteInput is a suite the consumer's check needs.
+// suiteInput is a suite the consumer's check needs, with the class the consumer declares for it:
+// a slow suite is held back from pull requests. The class is declared, not read from ci.yaml.
 type suiteInput struct {
 	Suite string `json:"suite"`
+	Slow  bool   `json:"slow"`
 }
 
 // inputException names reports whose base and head runs may differ in the named dispatch inputs.
@@ -319,7 +321,7 @@ func (m *proofManifest) validate() error {
 		suites := make(map[string]bool)
 		for _, s := range m.Suites {
 			if s.Suite == "" || strings.Contains(s.Suite, " / ") || suites[s.Suite] {
-				return fmt.Errorf("suite %q must be named once, as a report's job name before \" / \": a ci.yaml caller job or the whole name of a job that calls none", s.Suite)
+				return fmt.Errorf("suite %q must be named once, as a ci.yaml caller job", s.Suite)
 			}
 			suites[s.Suite] = true
 		}

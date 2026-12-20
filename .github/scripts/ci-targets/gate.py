@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """What a pull request's run of .github/workflows/ci.yaml decides, and the name its ci-ok posts under.
 
-A pull request's run starts no test job: the merge queue or a train tests the head
-(dispatch://INFRA-6469/ask/b2cd254b-6b29-4fc0-a624-058720bb4d12). The `gate` job of ci.yaml runs
+A pull request's run whose gate decides `check` runs the cheap checks: targets' selection, pr-title,
+build of the reached targets and the reached fast tests; every other decision starts no build and no
+test (dispatch://INFRA-6469/spec, R4). The `gate` job of ci.yaml runs
 .github/scripts/ci-targets/gate.sh: it reads the pull request (pr-state.sh), runs `decide` here,
 and cancels the runs that decision replaces (cancel-runs.sh).
 Why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
@@ -154,8 +155,8 @@ def could_pass(head_runs):
 def decide_run(event_head, draft, state, head_runs):
     """The gate's decision, (decision, check, head, run, why): the first row that matches of the
     table in .github/ci-notes/ci-job-targets.md#the-pull-request-gate, which keeps the hold of
-    dispatch://INFRA-7964/spec ("The CI gate") and starts no test job on any row
-    (dispatch://INFRA-6469/ask/b2cd254b-6b29-4fc0-a624-058720bb4d12), with a draft's run first.
+    dispatch://INFRA-7964/spec ("The CI gate"): `check` alone starts build and the test jobs, so a hold
+    starts no test (dispatch://INFRA-6469/spec, R4), with a draft's run first.
     check is the name ci-ok posts its verdict under: the plain ci-ok where the run checks its head,
     or where it must fail it (an older head; a hold over a head whose ci-ok passed or could still
     pass); else a name of its own, so no failed ci-ok stands for a head that was not checked. head
@@ -182,8 +183,8 @@ def decide_run(event_head, draft, state, head_runs):
                     "admit it to the queue while held; the merge-window check run names the holder")
         return ("held", NOT_TESTED["held"], head, None, f"the merge window holds this pull request (label {HELD_LABEL}); "
                 "the merge-window check run names the holder")
-    return ("check", CHECK, head, None, f"{head} is the pull request's head and no hold stands: ci-ok judges targets and "
-            "pr-title, and no test job starts, since the merge queue or a train tests the head")
+    return ("check", CHECK, head, None, f"{head} is the pull request's head and no hold stands: this run's cheap checks "
+            "(targets, pr-title, build and the reached fast tests) decide its ci-ok")
 
 
 def decide(args):

@@ -15,6 +15,7 @@
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import atexit
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,9 @@ NOT_TESTED = {
     "draft": "ci-ok (not tested: a draft)",
     "held": "ci-ok (not tested: the merge window holds this pull request)",
 }
+# Every directory this run makes lies under one of its own, removed when the run ends.
+tempfile.tempdir = tempfile.mkdtemp(prefix="gate-test-")
+atexit.register(shutil.rmtree, tempfile.tempdir, ignore_errors=True)
 
 
 def event(action="synchronize", label=None, copied=(), draft=False):

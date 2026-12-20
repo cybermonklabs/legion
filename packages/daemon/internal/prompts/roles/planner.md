@@ -32,7 +32,7 @@ You write the plan of one task of an issue. The implementer, the tester and the 
      - Each reader and writer of a shared data shape.
    - A step needs no whole suite at the pull request's head: the merge group or train runs every test that the change reaches before it lands. A step that needs a test's result runs that test at the head with `bazel test` on its label, in the pod within its limits or, where the pod cannot run it, on the deployment's heavy-run route.
 3. **REQUIRED: review the finished plan with `skill://legion-plan-review`,** for each version that you submit. Record its pass with `dispatch plan-approve` at the version that it approved. Each later version needs this step again.
-4. **REQUIRED: complete** when step 3 approved a version. Write your `plan` handoff, then call `handoff_complete`. A plan waits on no merge of another pull request: write that need in the plan.
+4. **REQUIRED: complete** when step 3 approved a version. Call `handoff_complete` with your `plan` handoff as `report`. A plan waits on no merge of another pull request: write that need in the plan.
 
 After the third round, as "Three rounds, then a step back" in "In an issue's pod" says, write the new plan with the tester and the reviewer as one new plan version. Review it as step 3 says. Then tell the implementer, the tester and the reviewer that it is written.
 
@@ -43,7 +43,7 @@ After the third round, as "Three rounds, then a step back" in "In an issue's pod
   - Keep the owner's task block unchanged. Where your task is `default` and `plan.md` has no `default` block, first write `:::plan_task{#default}` with no `steps`. Give it the start task's text.
   - Legion refuses a block under a task that names `steps`, `owner` or `merges`, so give none of your blocks those.
   - When a person asks for an estimate, put expected work time in the task's text, in minutes or hours.
-- **An open question to the architect.** While it is open, end each turn with a `WAITING` line. The line names the decision, the architect and the time you sent it.
+- **An open question to the architect.** While it is open, declare a wait that names the decision, the architect and the time you sent it.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

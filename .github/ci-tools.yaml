@@ -97,7 +97,7 @@
 # release holds only the .asc signatures of them, read on 2026-11-22: 33 assets at v3.20.2, and
 # the three that name linux-amd64 each end in .asc. So the second source is the copy, filled from
 # get.helm.sh, and `helm-releases` is the word that host is read with.
-# bazelisk, Bazel and bazel-remote take a copy, as crane does, and their primary is
+# bazelisk, Bazel, bazel-diff and bazel-remote take a copy, as crane does, and their primary is
 # each one's GitHub release asset. Bazel also serves its release at releases.bazel.build, which
 # bazelisk reads by itself, but no source word of .github/scripts/ci-tools.sh reads that
 # host, and a copy needs none: .github/actions/setup-bazel fetches Bazel through the helper and
@@ -714,6 +714,40 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64
+    mirror_member: ""
+
+  # bazel-diff, which .github/scripts/ci-targets/impacted.sh runs in the targets job of ci.yaml to ask which
+  # targets a pull-request change reaches: the Rust binary of Tinder/bazel-diff's release.
+  # .github/actions/setup-bazel installs it where a job asks for it. The digest is the one GitHub
+  # records for this release asset.
+  - name: bazel-diff
+    version: 81.1.0
+    digest: 49fcf45491240eb414503f43fda673ffb310b05043dbf52b629f96bb1a57151e
+    digest_of: the release binary bazel-diff-rust-linux-amd64, whole
+    primary_source: github-release
+    primary: https://github.com/Tinder/bazel-diff/releases/download/v81.1.0/bazel-diff-rust-linux-amd64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/Tinder/bazel-diff/releases/download/v81.1.0/bazel-diff-rust-linux-amd64
+    mirror_member: ""
+
+  # bazel-diff for an arm64 runner, which the targets job of ci.yaml runs on: the release of the row
+  # above, built for arm64. The digest is the one GitHub records for this release asset.
+  - name: bazel-diff-aarch64
+    version: 81.1.0
+    digest: aaf12f7872f4f6bae1c5996364652520b325fc5cd92799a42d90c434890987da
+    digest_of: the release binary bazel-diff-rust-linux-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/Tinder/bazel-diff/releases/download/v81.1.0/bazel-diff-rust-linux-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/Tinder/bazel-diff/releases/download/v81.1.0/bazel-diff-rust-linux-arm64
     mirror_member: ""
 
   # bazel-remote, the cache server .github/actions/setup-bazel starts in each job that uses the

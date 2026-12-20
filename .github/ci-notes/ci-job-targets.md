@@ -1,17 +1,17 @@
 # Notes for the targets job
 
-The `targets` job of `.github/workflows/ci.yaml` validates the route, selects tests from the Bazel graph and uploads `ci-targets` for the test legs and the verdict.
+The `targets` job of `.github/workflows/ci.yaml` validates the route, selects tests from the Bazel graph and uploads `ci-targets` for the test legs, `build` and the verdict.
 It does not choose jobs through outputs: each job reads the event and dispatch inputs directly in its `if:`.
 A refusal fails `targets`, so jobs that need it cannot start and `ci-ok` fails.
 The validator exposes its already-written route as a step output for `targets`' own graph-check condition; no job admission condition reads it.
 
 ## What a run tests, and where
 
-What a run tests, and where, is the Bazel graph's. `targets` validates the run's route (`.github/scripts/ci-route.sh`), finds the commit the change is measured against, and, on every route but a pull request's, selects the tests of `//...` that the route keeps, finds each test's machine class, and splits each class across the legs of its test job (`.github/scripts/ci-targets/targets.py`), which writes each job's leg numbers: as many as its selection needs, at least one, so each test job builds its matrix from that output.
+What a run tests, and where, is the Bazel graph's. `targets` validates the run's route (`.github/scripts/ci-route.sh`), finds the commit the change is measured against, the tests the change reaches and each test's machine class, and splits each class across the legs of its test job (`.github/scripts/ci-targets/targets.py`), which writes each job's leg numbers: as many as its selection needs, at least one, so each test job builds its matrix from that output.
 Each leg runs `bazel test` over its part (`.github/scripts/ci-leg.sh`), and ci-ok is the verdict over every job.
-Every job's `if:` reads the event alone (the event, the ref, the actor and the dispatch's inputs), never a job's output; `ci-route.test.sh` holds those conditions to the routes `ci-route.sh` admits.
+Every job's `if:` reads the event (the event, the ref, the actor and the dispatch's inputs), and on a pull request `build` and the test jobs also read the gate's decision; no condition reads the selection, and `ci-route.test.sh` holds those conditions to the routes `ci-route.sh` admits.
 ALL stands for the condition below, which each job writes out in full: every run but a dispatch that names a job or a release.
-The test jobs write it behind `github.event_name != 'pull_request' &&`, since a pull request's run starts no test job ([the gate](#the-pull-request-gate)).
+The test jobs write it after `!cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') &&`, so on a pull request they start only where [the gate](#the-pull-request-gate) decided `check`.
 
 ```
 github.event_name != 'workflow_dispatch'
@@ -20,17 +20,17 @@ github.event_name != 'workflow_dispatch'
     && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
 ```
 
-The graph checks run once on each admitted route but a pull request's: last in `test-arm64` leg 1 wherever that job runs; otherwise in `targets`, on release and named non-arm64 routes ([the graph checks](#the-graph-checks)).
+The graph checks run exactly once per admitted route: last in `test-arm64` leg 1 wherever that job runs; otherwise in `targets`, on release and named non-arm64 routes ([the graph checks](#the-graph-checks)).
 The latter placement reads the validator's route step output, not another event selector, and changes no population.
-A pull request's run runs none, as it starts no test job.
+A pull request's run whose gate did not decide `check` runs none, as it starts no test job.
 
 ## The job layout
 
-The workflow has nine job definitions.
+The workflow has ten job definitions.
 The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 7 ([legs from the selection](#legs-from-the-selection)).
-The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `private-names`, `daily-report` and `ci-ok`.
+The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `build` (a pull request's alone: [the pull-request selection](#the-pull-request-selection)), `private-names`, `daily-report` and `ci-ok`.
 No job builds the listener image: `test-x86_64`'s image leg builds it for the tests that read it ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
-`pr-title` holds the pull-request quality report as well as the text check; `targets` neither produces nor waits for that report.
+`pr-title` holds the text check, the lint steps that decide a pull request ([lint that decides](ci-job-lint.md#lint-that-decides)) and the quality report; `targets` neither produces nor waits for any of them.
 
 A new test joins CI through its Bazel target and declared inputs, not a job catalog, configuration manifest, path filter or label.
 The [test guide](../../docs/solutions/github/join-a-job-to-the-ci-router.md) gives the required declarations.
@@ -42,20 +42,20 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIX` declarati
 
 | Route | Trigger | Selected population |
 | --- | --- | --- |
-| `pull_request` | Pull request that is not a draft, on every event, a label's too; it starts no test job ([the gate](#the-pull-request-gate)) | None: `targets` checks the route and selects nothing |
-| `group` | Merge group, authorized train dispatch, or the merge bot's staging push | Every required test; the test cache answers the tests the change did not touch |
-| `full` | Schedule or unnamed dispatch of main | Every eligible test |
+| `pull_request` | Pull request that is not a draft, on every event, a label's too; `build` and the test jobs start only where [the gate](#the-pull-request-gate) decides `check` | Impacted tests whose timeout is short or moderate, that are not tagged `external` and that read no listener image ([the pull-request selection](#the-pull-request-selection)) |
+| `group` | Merge group, authorized train dispatch, or the merge bot's staging push | Every required test, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
+| `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
 | `named` | Dispatch naming a work job | That class's whole eligible population |
 
 No route selects `ci-inner` tests directly: their wrappers run them.
 
 There are no workflow-level path filters: every change starts the workflow and the graph selects its tests.
-A draft pull request runs `gate`, which cancels its older heads' runs and decides `draft`, `pr-title`, which runs the quality report alone, and `ci-ok`, and skips `targets`; `ci-ok` posts `ci-ok (not tested: a draft)`, so no draft leaves a check named `ci-ok`. A label added to or removed from a draft starts the same run as a draft's push: one group holds every run of a head, so a label run that skipped its jobs would cancel the push run and post skipped checks that GitHub counts as passes.
-A pull request that is not a draft runs `gate`, `targets` and `pr-title` on each push and on each label added or removed, and no test job: the merge queue or a train tests the head ([the gate](#the-pull-request-gate)).
+A draft pull request runs `gate`, which cancels its older heads' runs and decides `draft`, `pr-title`, which checks no text and runs no lint that decides, and `ci-ok`, and skips `targets`, `build` and the test jobs; `ci-ok` posts `ci-ok (not tested: a draft)`, so no draft leaves a check named `ci-ok`. A label added to or removed from a draft starts the same run as a draft's push: one group holds every run of a head, so a label run that skipped its jobs would cancel the push run and post skipped checks that GitHub counts as passes.
+A pull request that is not a draft runs the cheap checks on each push and on each label added or removed: `gate`, `targets` and `pr-title`, and `build` and the test jobs where [the gate](#the-pull-request-gate) decides `check`; the merge queue or a train runs every required test again before the merge.
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
 The push trigger names the merge bot's branches alone (below): the merge queue or the bot's staging tests a tree before it merges, so a push to main starts no run.
-The bypass checker dispatches main with `migration-base` when a push's head has no passing merge-group verdict, ends no passing train group's landing, and is not the squash commit of a pull request whose head carries the merge bot's passing `merge-bot` check (`.github/scripts/main-bypass-check.sh`).
+The bypass checker dispatches main with `migration-base` when a push's head has no passing merge-group verdict, ends no passing train group's landing, is not the squash commit of a pull request whose head carries the merge bot's passing `merge-bot` check, and is not a member's squash whose `Train-Run: <run id>` and `Train-Member: #<pull request> <member head sha>` trailers name a passing group-route run of `ci.yaml` that merged that member head (`.github/scripts/main-bypass-check.sh`).
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
@@ -71,10 +71,11 @@ Release and named runs are evidence for that workload, not full CI passes; runni
 
 ## The pull-request gate
 
-A pull request's run of ci.yaml starts no test job: the merge queue or a train tests the head once, before it merges (dispatch://INFRA-6469/ask/b2cd254b-6b29-4fc0-a624-058720bb4d12).
-Its `ci-ok` judges `gate`, `targets` and `pr-title` (which checks the title and also runs the quality report, whose result decides nothing), and the merge window's hold; `private-names` runs on no pull_request run, and `.github/workflows/private-names.yaml` scans a pull request's head instead ([private names](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request)).
-So a test failure shows in the merge group or the train, not on the pull request.
-The merge window's hold is dispatch://INFRA-7964/spec#b-r-ci-gate, whose label `merge-window:held` Dispatch writes and whose switch it holds.
+A pull request's run of ci.yaml runs the cheap checks on every event of a head that is not a draft, and no approval starts or holds any of them: `gate`, `targets` ([the pull-request selection](#the-pull-request-selection)), `pr-title` with its text check and [the lint that decides](ci-job-lint.md#lint-that-decides), `build` of the targets the change reaches, and the reached fast tests in the `test-arm64`, `test-x86_64` and `test-browser` legs, all under the shared [remote cache](ci-caches.md#the-remote-cache).
+Its `ci-ok` passes only where each of them passed.
+The merge group or the train runs every required test once more on the tree it lands, among them the slow and external tests the pull request left out, so a failure of one of those shows there first.
+`private-names` runs on no pull_request run, and `.github/workflows/private-names.yaml` scans a pull request's head instead ([private names](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request)).
+The merge window's hold is dispatch://INFRA-7964/spec#b-r-ci-gate, whose label `merge-window:held` Dispatch writes and whose switch it holds: while it stands, a run starts no build and no test and posts no passing plain `ci-ok`.
 
 The `gate` job runs on each pull_request run, a draft's too, and on no other route, beside `targets`, which does not wait for it.
 It holds the run's only `actions: write`, so `targets` keeps `contents: read` on every route.
@@ -83,22 +84,22 @@ Its one step, `.github/scripts/ci-targets/gate.sh`, reads the pull request as Gi
 
 | The run | Decision | `ci-ok` posts | What it does |
 | --- | --- | --- | --- |
-| The pull request was a draft when its event came | `draft` | `ci-ok (not tested: a draft)`, passing | Judges nothing: `targets` skips a draft. |
+| The pull request was a draft when its event came | `draft` | `ci-ok (not tested: a draft)`, passing | Judges nothing: `targets`, and so `build` and every test job, skip a draft. |
 | The state could not be read | `check` | `ci-ok`, judging its jobs | Checks the head as if there were no gate, and cancels nothing: a fact that cannot be read leaves the run's checks as they would be with no gate, as INFRA-7964's R13 says. |
-| Its head is no longer the pull request's | `stale` | `ci-ok`, failing: a newer head exists | Cancels nothing. |
-| `merge-window:held` stands, over a head whose `ci-ok` passed | `held` | `ci-ok`, failing, naming that pass | Cancels the head's older runs. |
-| `merge-window:held` stands, over a head another of whose runs could still post a plain pass | `held` | `ci-ok`, failing, naming that run | Cancels the head's older runs: that run's pass could still come, before or despite its cancel. Such a run is one that has not ended and decided `check`, or whose decision is unknown: no record yet, one that could not be read, or one an earlier version of this gate wrote, such as `test`. A run that decided `draft`, `held` or `stale` posts no plain pass, so a hold over it needs no failing `ci-ok` of its own. A failure the hold does post is no red job for a Legion role, whether or not the hold still stands. Its check run's `output.title` is empty, so the judge starts its error message with the title too: the failed job's log and its annotation both read "Not tested: the merge window holds this pull request. ci-ok fails, gate decision held: …"; `reviewer.md`, `implementer.md` and `pod.md` read it as a hold, not a test failure, so it holds no review, pass or handoff; the run that the hold's end starts replaces it. |
-| `merge-window:held` stands, over a head whose verdicts could not be read | `held` | `ci-ok`, failing | Cancels the head's older runs: a pass it could not read may stand. |
-| `merge-window:held` stands, over a head with no pass | `held` | `ci-ok (not tested: the merge window holds this pull request)`, passing | Cancels the head's older runs. |
-| Any other, the hold's end among them | `check` | `ci-ok`, judging its jobs | Judges `targets` and `pr-title`. |
+| Its head is no longer the pull request's | `stale` | `ci-ok`, failing: a newer head exists | Starts no build and no test, cancels nothing. |
+| `merge-window:held` stands, over a head whose `ci-ok` passed | `held` | `ci-ok`, failing, naming that pass | Starts no build and no test, cancels the head's older runs. |
+| `merge-window:held` stands, over a head another of whose runs could still post a plain pass | `held` | `ci-ok`, failing, naming that run | Starts no build and no test, cancels the head's older runs: that run's pass could still come, before or despite its cancel. Such a run is one that has not ended and decided `check`, or whose decision is unknown: no record yet, one that could not be read, or one an earlier version of this gate wrote, such as `test`. A run that decided `draft`, `held` or `stale` posts no plain pass, so a hold over it needs no failing `ci-ok` of its own. A failure the hold does post is no red job for a Legion role, whether or not the hold still stands. Its check run's `output.title` is empty, so the judge starts its error message with the title too: the failed job's log and its annotation both read "Not tested: the merge window holds this pull request. ci-ok fails, gate decision held: …"; `reviewer.md`, `implementer.md` and `pod.md` read it as a hold, not a test failure, so it holds no review, pass or handoff; the run that the hold's end starts replaces it. |
+| `merge-window:held` stands, over a head whose verdicts could not be read | `held` | `ci-ok`, failing | Starts no build and no test, cancels the head's older runs: a pass it could not read may stand. |
+| `merge-window:held` stands, over a head with no pass | `held` | `ci-ok (not tested: the merge window holds this pull request)`, passing | Starts no build and no test, cancels the head's older runs. |
+| Any other, the hold's end among them | `check` | `ci-ok`, judging its jobs | Judges `targets`, `pr-title`, `build` and each test job's legs: the cheap checks. |
 
-No decision starts a test job: each test job needs `targets` alone, and its `if:` leaves out every pull_request run, so a pull request's run starts `gate`, `targets`, `pr-title` and `ci-ok` alone, no leg, no Postgres or NATS service and no graph check.
-Off a pull request the gate is skipped, and GitHub's implicit `success()` over a test job's one need starts it once `targets` succeeded; a test job that needed the gate again would start on no route, since the skipped gate fails that `success()`.
-`targets` checks the route on a pull request, warns about changelog fragments, and selects nothing: it sets up no Go and no Bazel and keeps no selection, so a pull request's run holds no `ci-targets` artifact for a reader of a run's legs.
-`ci-ok`'s browser accounting skips a pull request's run, which ran no browser leg, and `ci-ok` accepts a test job its own `if:` skipped while `targets` succeeded.
+Only `check` starts the cheap checks that build and test: `build`, `test-arm64`, `test-x86_64` and `test-browser` need `gate` and `targets`, and on a pull request each one's `if:` admits only the gate's decision `check`, so a held, stale or draft run starts no build, no leg, no Postgres or NATS service and no graph check.
+Off a pull request the gate is skipped, and GitHub's implicit `success()` reads every job up the needs chain, so each such job's `if:` begins with `!cancelled() && needs.targets.result == 'success'`, its own status function.
+`targets` selects on a pull request as the [pull-request selection](#the-pull-request-selection) says, beside the gate, not after it, so a held run's `ci-targets` still holds the graph's selection; `ci-ok`'s browser accounting reads it only on a run whose gate decided `check`, and `ci-ok` accepts a test job its own `if:` skipped only where the gate decided something else.
 
 A run that does not check its head never passes a plain `ci-ok`: it posts one only to fail it, for an older head and for a hold over a pass, so that pass does not admit the head to the queue while held.
-Every other such run posts under a name of its own, which passes, because it did not fail: main's ruleset and the merge queue read a missing required check as no pass ("Expected"), while a failed `ci-ok` would read as a failure everywhere a failure is read, and a Legion reviewer holds its approval on a red required check. R4 (dispatch://INFRA-6469/spec) has Dispatch derive no result from a pull request's `ci-ok` that started at or after its results-read cutover, so a pull request's `ci-ok`, which tests nothing, reads as no passed or failed test there; that Dispatch change deploys before this workflow merges.
+Every other such run posts under a name of its own, which passes, because it did not fail: main's ruleset and the merge queue read a missing required check as no pass ("Expected"), while a failed `ci-ok` would read as a failure everywhere a failure is read, and a Legion reviewer holds its approval on a red required check.
+Dispatch derives no result for a Verification check from a `ci-ok` run that started at or after 2026-12-19T02:00:00Z (`CIOKEvidenceEnd` in `packages/envoy/internal/contracts/ci_ok.go`): a check names the job or target that proves it.
 GitHub keeps the newest run of each check name, workflow and event on a head ([the evidence](../../docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md)), so a draft's run or a run cancelled before its gate would otherwise leave a failed `ci-ok` that no later run replaces; a run whose gate gave no decision (cancelled before it, or failed) posts `ci-ok (not decided: the gate gave no decision)`.
 
 A head's standing verdict is the newest plain `ci-ok` of this pull request's runs at the head, one for each run, the newest attempt's (`filter=latest`), leaving out each one the gate failed itself (`held`, `stale`).
@@ -115,10 +116,51 @@ A run of any label's labeled or unlabeled event checks its head again as a push 
 Its API calls, all with the run's own token: a push run's `gate` makes two reads (the pull request, the branch's runs of ci.yaml) and one cancel for each older run it replaces; a run under a hold makes one more read (the head's `ci-ok` check runs) and one artifact download for each other run of the head.
 Where the read of the pull request fails, the run checks its head as with no gate and cancels nothing.
 
+## The pull-request selection
+
+On the pull_request route `targets`' Bazel setup also installs bazel-diff (`setup-bazel`'s `bazel-diff` input), and `.github/scripts/ci-targets/impacted.sh` writes the targets the change impacts: bazel-diff hashes the base, `base.txt`'s commit, in a worktree of its own, and the head in the checkout, both in this run, and no hash of another run takes part.
+Where the base holds no `MODULE.bazel` or names another Bazel version in `.bazelversion`, the two cannot be compared, and impacted.sh writes the one pattern `//...`.
+`targets.py select --impacted <file> --base <sha>` then queries the tests of that universe.
+
+Two kinds of change widen the universe to `//...`, every test the run can select, and Bazel's test cache then decides what executes:
+
+- a change to a file a run of ci.yaml executes.
+  Those files are no input of any test, so graph reach cannot select from them.
+  `bazel run //tools/bazelci/cmd/ci-executed` prints them from `tools/bazelci/repositoryinputs/executed.go#ExecutedByCI`: ci.yaml's local calls and the scripts those steps execute, transitively, the files those steps read, and the Bazel tools they run; comments, messages and step names do not count.
+  `targets.py#execution_inputs` adds the source and BUILD files of those tools, from the deps of their labels.
+  Another workflow, action or script selects only the tests whose inputs declare it.
+
+- a change that adds, removes or edits a line of `.bazelrc` that sets an option, which can change what any test runs while no test's data holds the file; a comment or a blank line alone widens nothing.
+
+An empty answer is UNKNOWN, not green: every tracked file is data of a `//:tree` check, so a change always reaches a test.
+The selector refuses, as UNKNOWN, an impacted file whose lines name no target of this repository, and a change between the base and the head whose impacted targets hold no test; a pull request with no change selects nothing and passes.
+
+The route then leaves out each reached test that a pull request's legs do not run, and the merge group or the train runs it:
+
+- a test whose timeout is long or eternal: its `timeout`, or else the one its `size` implies (small is short, medium moderate, large long and enormous eternal, and a test with neither is medium);
+
+- a test tagged `external`, whose result Bazel never takes from its cache: `requires-network` adds the tag, and so does `no-sandbox` or `local` without `cacheable` (`bazel/sh/defs.bzl`);
+
+- a test that reads the listener image (`ENVOY_SMOKE_IMAGE` or `ENVOY_SMOKE_HELD_PORT_IMAGE` in its `env_inherit`), so a pull request starts no image leg of `test-x86_64` ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
+
+A test is left out for the first of those that holds it, in that order.
+`pr-left-out.json` in `ci-targets` maps each such label to its reason, `timeout long`, `timeout eternal`, `external` or `listener image`, and the `targets` log names each one; on every other route the file is `{}`.
+`ci-leg.sh ordinary` gives a pull request's `bazel test` `--test_timeout_filters=short,moderate --test_tag_filters=-external`, the first two rules in Bazel's own words, so a part that held such a test would leave it unrun, and the leg's evidence would refuse it.
+As on every route, the pull request also leaves out the `ci-shared-image` and `graph-audit` tests; it keeps a test tagged `merge-group-excluded` ([tags and placements](#tags-and-placements)) and a manual test.
+
+`targets` writes `build.txt` into `ci-targets` on every route, one pattern a line, for the targets no leg builds: on a pull request, the rules of this repository among the impacted targets, less those tagged `manual` and less the tests the selection puts in a part, since each leg builds its own part and fails on a build failure; where the universe is `//...`, the pattern `//...` and then a `-<label>` line for each test in a part, which Bazel subtracts; and nothing for an empty change or on any other route.
+The `build` job runs on a pull request alone, after `gate` and `targets`, and only where the gate decided `check`.
+It downloads the selection, sets up Bazel with the shared remote cache, and runs `bazel build --config=ci --keep_going --skip_incompatible_explicit_targets --target_pattern_file=<ci-targets>/build.txt`.
+It fails where `build.txt` is missing, since what the change reaches is then unknown, and passes at once where the file is empty.
+So a change that breaks the build of a target it reaches fails the pull request, a test the route leaves out included: `--keep_going` names every target that fails, and a target incompatible with the job's arm64 runner, such as an x86_64-only image, is skipped, not failed.
+The remote cache serves what one job built to the others.
+
+Only the gate's decision `check` starts `build` and the test jobs ([the gate](#the-pull-request-gate)): a draft, an older head and a run under `merge-window:held` start no build and no test.
+
 ## Graph selection and partitioning
 
-`.github/scripts/ci-targets/targets.py#select` queries the tests of `//...` on every route that selects: a pull request's run selects nothing.
-A merge group, the train and the merge bot's staging push request every required test, and Bazel's test cache answers the tests the change did not touch (root R6).
+`.github/scripts/ci-targets/targets.py#select` queries the tests of the impacted universe on a pull request ([the pull-request selection](#the-pull-request-selection)), and of `//...` on every other route.
+A merge group, the train and the merge bot's staging push request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
 Bazel's test cache decides whether a selected test executes.
 
 Tags choose machine classes: `browser` first, then `x86_64` without `browser`, otherwise arm64.
@@ -159,21 +201,25 @@ A class that selected nothing still takes one leg: GitHub fails a job whose matr
 That leg's part is empty: `ci-leg.sh restores`, its first step after the download, writes `empty=true`, and every restore, install and setup step of the leg skips on that step output, so the leg runs only its checkout, its download, `ci-leg.sh`'s validate and verdict, which pass a validated empty part, and its upload.
 An empty leg whose entry says `docker` is the exception: targets gave it the test Docker's canary, a `ci-step` test in no part, because the route kept the canary and its class selected no requires-docker test, so `restores` writes `empty=false`, and the leg sets up, runs the canary's step, and passes its empty part in validate and verdict.
 On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph checks, which run there.
-A pull request's run starts 4 jobs whatever its selection: `gate`, `targets`, `pr-title` and `ci-ok`; a tiny merge group starts 7: `targets`, `pr-title`, `private-names`, one leg a class and `ci-ok`.
-`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (4 on a pull request and 38 on a merge group's first attempt), so a change that starts more jobs is seen.
+A tiny pull request whose gate decided `check` starts 8 jobs: `gate`, `targets`, `pr-title`, `build`, one leg a class and `ci-ok`; a tiny merge group starts 7: `targets`, `pr-title`, `private-names`, one leg a class and `ci-ok`.
+`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (39 on a pull request, with its gate and `build`, and 38 on a merge group's first attempt), so a change that starts more jobs is seen.
 
 ## Tags and placements
 
-No tag keeps a test off a route that tests: a pull request's run tests nothing, and every merge group, train and daily run requests every required test.
-A slow test is made fast at its cause; the merge group still runs it.
+A pull request leaves out the reached tests whose timeout is long or eternal, the `external` ones and the listener image's readers ([the pull-request selection](#the-pull-request-selection)); no tag of its own places a test off pull requests, and every merge group, train and daily run requests every required test.
+A test that must run on pull requests is made fast at its cause, with a short or moderate timeout that covers it and inputs Bazel can key.
+
+`merge-group-excluded` keeps a test out of merge groups, the train, the merge bot's staging push and a full run that a dispatch starts (a manual dispatch of main, or `main-bypass-check.yaml`'s); the schedule, pull requests and a named dispatch of its class keep it.
+The Lean deep runs carry it with `external` and `manual` (`DEEP_TAGS` in `packages/daemon/internal/core/lean/cores.bzl`), so the daily schedule runs them and no merge group or pull request does.
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
 
 ## The check-state targets
 
-A check that needs a check-state target's result runs it with `bazel test` on its label, at the head; in a merge group or train, a reader finds the target in the run's selection (artifact `ci-targets`) and its result in its leg (artifact `bazel-bep-<job>-<leg>`).
-Dispatch reads no such artifact.
+A check-state target is proved where it ran: a reader finds the target in the run's selection (artifact `ci-targets`) and its result in its leg (artifact `bazel-bep-<job>-<leg>`).
+A Verification check names the job that runs it, never `ci-ok`, which Dispatch refuses in a new check and reads as no run from 2026-12-19T02:00:00Z on.
+Dispatch reads the check run, not those artifacts.
 Each check-state target holds `//packages/contracts:check_state_contract` in its data, the `check.state_changed` contract: its payload's schema and CI-case lists (`packages/contracts/src/dispatch-api-issues.ts`) and the golden payload (`packages/contracts/fixtures/dispatch-events/check-state-changed.json`).
 So a change to the contract reaches each of them through the graph, with no rule of the selector's own.
 The targets are `//packages/daemon/internal/record:record_check_states_test`, `//packages/daemon/internal/intake:intake_check_states_test`, `//packages/envoy/cicase:cicase_check_states_test`, `//packages/envoy/internal/dispatch/model:model_check_states_test` and `//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test`.
@@ -185,8 +231,8 @@ Each check-state test runs once in a run.
 ## The graph checks
 
 Every admitted route runs `.github/scripts/graph-checks.sh` exactly once, using the same command and arguments.
-The last step of `test-arm64` leg 1 runs it on `group` and `full` routes, plus a dispatch naming `test-arm64`; every such route starts leg 1, since each class takes at least one leg, and an empty leg 1 sets up Go and Bazel for the checks first.
-A pull request's run starts no test job, and so runs no graph check.
+The last step of `test-arm64` leg 1 runs it on `pull_request`, `group` and `full` routes, plus a dispatch naming `test-arm64`; every such route starts leg 1, since each class takes at least one leg, and an empty leg 1 sets up Go and Bazel for the checks first.
+On a pull request whose gate did not decide `check`, no test job starts, and so no graph check runs.
 That placement runs after the leg's tests, beside the other legs, so the graph checks do not hold every leg back.
 On `release` and dispatches naming `test-x86_64` or `test-browser`, no arm64 leg is admitted, so `targets` runs the command after selection instead.
 The `targets` step reads the validator's route output and `inputs.job`, not another event selector.
@@ -201,7 +247,7 @@ The command runs three checks, each to its end and each under its own ceiling, a
 - the test inventory, `bazel/test-inventory.sh`, 360 seconds: every test file in a target, each wrapper's inner, and the lock inputs of the Bun tests;
 - the graph-input audit, 600 seconds for `.github/scripts/graph_inputs.py` and then `.github/scripts/go_name_lists.py`.
 
-`graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, never from a catalog.
+`graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, the same list the pull-request selection widens on, never from a catalog.
 Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, and each pin an executed file names is an input of some test; some CI unit runs each test target; and the tree aggregates are whole.
 No CI step names a `.bazelrc` configuration other than `ci`, so no case holds the tag configurations to a reader.
 A ceiling is a bound, not a measured time: a check past it is stopped and fails as incomplete, never given more time, and the command prints each check's seconds.
@@ -305,6 +351,7 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 ## The selection and the verdict
 
 The verdict is success only where every job `ci-ok` needs succeeded, or was skipped while `targets` succeeded, so that its skip came from its own `if:`; `private-names` is judged on the merge bot's staging push alone (below).
+On a pull request whose gate decided `check`, a skipped `build` or test job fails it too: that decision starts each of them, so a skip there means a cheap check did not run (`.github/scripts/ci-ok-judge.sh`).
 It runs on every route that starts every job, and on no dispatch that names a job or a release.
 A re-run attempt of a merge group, the queue's or the merge bot's, fails it: a failed-only re-run keeps the jobs attempt 1 passed, so without the refusal attempt 2 could pass a group the queue already dropped.
 On a pull request the gate names it ([the pull-request gate](#the-pull-request-gate)), and it starts only while the run is not cancelled (`!cancelled()`), so a run that a newer head or a hold cancelled posts no `ci-ok`: a job that `always()` starts after the cancel reads `cancelled()` false in its steps, so no step of it could fail such a run. Every other route does the same, except a merge group, which keeps `always()` (below).
@@ -322,7 +369,7 @@ A skipped work job is accepted only with successful `targets`, so the skip came 
 Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's staging push: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.
 Before it judges, a run whose group the queue no longer holds gets no verdict: ci-ok force-cancels the run, so its check run concludes cancelled ([the withheld verdict](group-held.md#the-withheld-verdict)).
 
-Off a pull request, before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts; a pull request's run keeps no selection and runs no browser leg.
+Before judging job results, ci-ok downloads `ci-targets` and the `bazel-bep-test-browser-<leg>` artifacts on every run but a pull request's whose gate did not decide `check`, which ran no browser leg.
 Its browser row accounting matches `browser-expected.json` to the selected browser labels and requires exactly one record per expected target, with every owed blob and row list.
 Missing, duplicate or unexpected records fail by name.
 The final verdict, `.github/scripts/ci-ok-judge.sh`, runs under `!cancelled()` (under `always()` on a merge group, as its job), so a row-accounting failure is reported alongside job failures.

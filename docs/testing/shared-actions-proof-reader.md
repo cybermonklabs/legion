@@ -204,8 +204,7 @@ Top-level fields:
 
 - `pull_request`: required for `runs-recorded-v1` and refused elsewhere; `{"number", "base_ref"}` names the candidate pull request and the branch it merges into.
 
-- `suites`: required for `runs-recorded-v1` and refused elsewhere; each is `{"suite"}`, a suite the consumer's check needs, described below.
-  A suite is a report's job name before ` / `: a `ci.yaml` caller job, or the whole name of a job that calls no reusable workflow, such as the matrix leg `test-x86_64 (3)`.
+- `suites`: required for `runs-recorded-v1` and refused elsewhere; each is `{"suite", "slow"}`, a `ci.yaml` caller job the consumer's check needs and the class the consumer declares for it, described below.
 
 - `input_exceptions`: optional for `runs-recorded-v1` and refused elsewhere; each is `{"reports", "keys"}`, described below.
 
@@ -460,45 +459,38 @@ A proof reads the pull request with its job token: its current head and the bran
 A diagnostic reads the same from the local repository: `refs/pull/<number>/head`, `refs/remotes/origin/<base_ref>` as a fetch left them, and their `git merge-base`.
 `CANDIDATE pr=<number> base_ref=<branch> head=<commit> merge_base=<commit>` is `ok` only when the pull request merges into `base_ref`, `head_sha` is its current head and `base_sha` is the actual merge base, so an older head or another base fails the invocation.
 
-`suites` names each suite the consumer's check needs.
+`suites` names each suite the consumer's check needs, with the class the consumer declares for it.
+The class is declared, not read from `ci.yaml`: the `SUITES` line prints each suite with its class and says so, and the consumer's reviewer checks each class against `ci.yaml` at the run's creation commit.
 A report from a suite outside `suites` fails its row.
 
 Each run needs one source whose artifact is named `event-fields`, with member `event-fields.json`; without it the row fails.
-Before #9174 `ci.yaml` recorded it for every run.
-From #9174 it recorded only a train dispatch's inputs, with no event or commit, which fails the source.
-Since INFRA-6469's R4 change it records the shape before #9174 again, for a train dispatch and for every dispatch that names a `job`, and still for no pull-request run.
-The provider does not read the pull request's labels: no rule asks for one, so no shape of them fails the source.
+Its pull request's labels may be GitHub's label objects, each with its name, which `ci.yaml` records since #8936, or the label names alone, which the producer before it recorded; the provider keeps the names alone.
+Any other shape, a mix of the two, or a label with no name fails the source, naming the field.
 
 The provider names each run's selection from its event fields alone.
 A pull request's own run is a `pull_request` event with a pull request that has a number and `selects_as_pull_request` true.
 A selected dispatch is a `workflow_dispatch` with a pull request that has no number, its labels the ones the dispatch was given, and `selects_as_pull_request` true, which only the producer before #8936 recorded.
-An ordinary dispatch is a `workflow_dispatch` with no pull request, `selects_as_pull_request` false and no `job` input, which since #8936 requests the full eligible population.
-A single-job dispatch is a `workflow_dispatch` with no pull request, `selects_as_pull_request` false and a nonempty `job` input, which since #9174 runs that one job of `ci.yaml` alone.
+An ordinary dispatch is a `workflow_dispatch` with no pull request and `selects_as_pull_request` false, which since #8936 requests the full eligible population.
 An ordinary dispatch fails as a head, base or measurement run, its reason naming that route, and a selection of any other shape fails.
-A head run is the pull request's own run, whose event fields name `pull_request.number` and whose commit has the head's tree, or a single-job dispatch of the head itself.
-A base or measurement run is a selected dispatch or a single-job dispatch of that commit.
-A single-job dispatch, in any route, supplies only the suites its job ran: each of its reports' suites must be the job its `job` input names, or a leg of that job's matrix, `<job> (<leg>)`, as GitHub names a matrix leg's job; any other suite fails the row.
+A head run is the pull request's own run, whose event fields name `pull_request.number` and whose commit has the head's tree, or a selected dispatch of the head itself.
+A base or measurement run is a selected dispatch of that commit.
 A merge-group run, an every-job dispatch and any other event fail.
-An every-job dispatch is ci.yaml's own: a dispatch that names no `job`, with the `every-job` input, or of `refs/heads/main` or of a ref that is not a branch, unless it is a `two-builds-previous` or `formal-models-deep` dispatch, which runs its job alone.
-A dispatch that names a `job` runs that job alone on any ref, `refs/heads/main` and tags included, so it is a single-job dispatch, not an every-job one.
+An every-job dispatch is ci.yaml's own: one with the `every-job` input, or a dispatch of `refs/heads/main` or of a ref that is not a branch, unless it is a `two-builds-previous` or `formal-models-deep` dispatch, which runs its job alone.
 The provider reads the ref from the event fields for this rule only.
 A proof also compares the event fields' event with the live run's and requires a run of `.github/workflows/ci.yaml`.
 
-A head report comes from either of two routes.
-One is the pull request's own `pull_request` run, for runs recorded before INFRA-6469's R4 change, since after it a pull-request run starts no test job.
-A pull-request run since #9174 records no event fields, so only one recorded before #9174 can take this route.
-The other is the single-job route: a single-job dispatch of `.github/workflows/ci.yaml` whose event fields name the head commit, whose counted jobs' checkouts show the head's tree, whose `job` input names the job that ran the suite, and which is no every-job dispatch.
+Each head report takes its suite's route.
+A fast suite's head report comes from the pull request's own `pull_request` run.
+A slow suite's head report comes from a dispatch whose event-fields labels are exactly the lane labels (`lane:<suite with - as _>`) of the declared slow suites, which refuses a dispatch that also selects an unneeded slow suite or selects every suite.
 No rule fails an executed job outside the declared suites, because every pull-request run and dispatch also runs jobs outside them.
 A proof keeps every job of the attempt in `runs.json`, and the `RUN` line prints `executed_jobs=<n>`, the jobs that did not conclude `skipped`; a diagnostic has no job listing and prints `executed_jobs=unread`.
-A single-job dispatch's executed jobs outside the declared suites, such as `targets` and its job's other matrix legs, fail no rule either, and the effective-inputs rule below applies to its head report as to any head report.
+The consumer's single-job route, a dispatch of `ci.yaml`'s `job` input, has no rule here either.
+Since #8936, `ci.yaml` no longer declares `as-pull-request-labels`, so only a run recorded before #8936 can take the slow-suite route above.
+The provider adds no new route for a slow-suite proof; each consumer's Verification document names the route that replaces it.
 
 Each run's effective inputs are the `on.workflow_dispatch.inputs` that `ci.yaml` declares at the run's creation commit, each with its declared default (empty where it declares none), overridden by the dispatch inputs its event fields record.
 The creation commit is the commit the event fields name: a dispatch's own commit, or a pull-request run's merge commit, whose `ci.yaml` that run read; a pull-request run records no dispatch inputs and runs with the defaults.
-A head run, a pull-request run or a dispatch, and a base dispatch that supply reports of one `ci.yaml` job need equal effective inputs.
-A report's job is its suite's job: for a matrix leg, `<job> (<leg>)`, that job, and otherwise the suite itself.
-So a test that runs in leg 3 of a job at the base and in leg 5 at the head is still compared, and for a single-job dispatch the job is its `job` input.
-A single-job head run therefore pairs only with a base or measurement run whose `job` input is the same; a selected dispatch, recorded before `ci.yaml` declared `job`, ran with none.
-The comparison leaves out `request_id`, which `legion gh` sets anew on each dispatch it sends so that it can find the run (docs/deployment.md): it names the run and changes nothing the run tests.
+A head run, a pull-request run or a dispatch, and a base dispatch that supply reports of one suite need equal effective inputs.
 A row whose `ci.yaml` inputs cannot be read fails.
 A difference stands only in the keys an `input_exceptions` entry names for a report.
 Those keys may be only `as-pull-request-labels` and `migration-base`, and the report must be a native leg report of a run recorded before every Go test ran in the test legs, `<suite> / <job> (leg <n>)`, whose suite `nativeLeg` in `tools/bazelci/cmd/ci-test-results/runs.go` names.
@@ -512,9 +504,9 @@ Every report is executed evidence, as the report rules above require: a reused B
 A measurement run's commit must have `base_sha` as its only parent, its diff must have no `other` file, as above, and the binding must name `base_sha` as its original base and sole parent.
 A proof row also keeps the run's path, event and creation time.
 `report.txt` prints the `CANDIDATE` line, the `SUITES` line and one `RUN` line for each row, `ok` or `FAIL` with its reasons, and last `RUNS-RECORDED runs=<n> failed=<n>`, counting the candidate and each row that failed; the exit status is 0 only when nothing failed.
-`runs.json` keeps the candidate, the declared suites and each row with its selection: event, commit, pull request number, `selects_as_pull_request` and inputs, but not the ref, which can name a private branch; and its creation commit as `inputs_commit` and its `effective_inputs`.
+`runs.json` keeps the candidate, the declared suites and each row with its selection: event, commit, pull request number, labels, `selects_as_pull_request` and inputs, but not the ref, which can name a private branch; and its creation commit as `inputs_commit` and its `effective_inputs`.
 
-The profile does not read the run's title: that is a metadata read the consumer makes itself, and a title can hold a private identifier.
+The profile does not read the suite classes `ci.yaml` gives or the run's title: those are source and metadata reads the consumer makes itself, and a title can hold a private identifier.
 
 ## Outputs and failures
 
