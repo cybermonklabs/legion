@@ -74,7 +74,7 @@ func laterVersionDropsC(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) erro
 	if err != nil {
 		return err
 	}
-	if err := rig.records.StopTask(ctx, tx, task, "task d of LEGION-208 was stopped by its owner"); err != nil {
+	if err := rig.records.StopTask(ctx, tx, task, "task d of LEGION-208 was stopped by its owner", record.StopOwner); err != nil {
 		return err
 	}
 	if err := rig.records.PutPlan(ctx, tx, v2, rows, steps); err != nil {

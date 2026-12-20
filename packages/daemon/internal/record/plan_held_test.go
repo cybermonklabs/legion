@@ -115,10 +115,24 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 			t.Fatalf("task a released reads %s at %+v for %q, want running at %+v for none", a.State, a.Place, a.HoldReason, second)
 		}
 		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldForChildren))
-		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "the owner stopped it"))
-		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskStopped || a.Place != second || a.HoldReason != "" || a.StoppedReason != "the owner stopped it" {
-			t.Fatalf("held task a stopped reads %s at %+v for %q, stopped for %q; want stopped at %+v, no hold reason, for the stop's reason",
-				a.State, a.Place, a.HoldReason, a.StoppedReason, second)
+		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "the owner stopped it", StopOwner))
+		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskStopped || a.Place != second || a.HoldReason != "" || a.StoppedReason != "the owner stopped it" ||
+			a.StopCause != StopOwner {
+			t.Fatalf("held task a stopped reads %s at %+v for %q, stopped for %q by %q; want stopped at %+v, no hold reason, for the stop's reason, by its owner",
+				a.State, a.Place, a.HoldReason, a.StoppedReason, a.StopCause, second)
+		}
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, second, TaskRunning))
+		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskRunning || a.StopCause != "" {
+			t.Fatalf("stopped task a moved reads %s by %q, want running with no stop cause", a.State, a.StopCause)
+		}
+		// The reason names no lost role, so only the cause StopTask was given reads the stop as one.
+		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "the deployment lost the auditor", StopLostRole))
+		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskStopped || a.StopCause != StopLostRole {
+			t.Fatalf("task a stopped for a lost role reads %s by %q, want stopped by %q", a.State, a.StopCause, StopLostRole)
+		}
+		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "task a was stopped by its owner", StopLostRole))
+		if a := taskOf(t, tx, planIssue, 1, "a"); a.StopCause != StopLostRole {
+			t.Fatalf("the re-stop reads cause %q, want the explicit cause %q", a.StopCause, StopLostRole)
 		}
 
 		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldForChildren))
@@ -217,7 +231,7 @@ func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 		}
 
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAgent, &t0))
-		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, "the owner stopped it"))
+		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, "the owner stopped it", StopOwner))
 		waits(tx, "c", StepWaitNone, nil)
 	})
 }
@@ -284,7 +298,7 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		next(tx, "k", "")
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "v", StepWaitAgent, &t0))
-		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "v").ID, "the owner stopped it"))
+		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "v").ID, "the owner stopped it", StopOwner))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "m", StepWaitAgent, &t0))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "x", StepWaitAgent, &t2))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "y", StepWaitAgent, &t1))

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -61,7 +62,7 @@ func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
 				t.Fatalf("paused first-message row %d is due", row.ID)
 			}
 		}
-		return r.records.StopTask(ctx, tx, storedTaskID(t, tx, r.records, stopped, 1, "p"), "stopped during the proof")
+		return r.records.StopTask(ctx, tx, storedTaskID(t, tx, r.records, stopped, 1, "p"), "stopped during the proof", record.StopOwner)
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -80,10 +80,6 @@ func behindClause(recordBacked bool, commit, head string, movedBack bool) string
 	return clause
 }
 
-func lingeringWords(tree, role string, reported Phase, issue string) string {
-	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the %s's completion of phase %s of %s changed nothing", tree, role, reported, issue)
-}
-
 func returnNoPlanWords(n int64, issue string) string {
 	return fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing",
 		n, issue)

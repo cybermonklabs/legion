@@ -23,7 +23,7 @@ import (
 //
 // The stop itself: the end of the step the task stands in is named as end says (nameEnd), which
 // the fact's settle writes, since the stopped task stands in no step (standingStep reads its plan's
-// hold), and the task becomes stopped with why (record.Store.StopTask), which holds it for its stop
+// hold), and the task becomes stopped with why, by cause (record.Store.StopTask), which holds it for its stop
 // (record.HoldTaskStopped) from the phase it stands at (TaskScope.standsAt); the issue is written
 // where its tasks then put it (putScope): held for the stop only while no other task runs, so the
 // stop of one task of several holds the tasks that need it, which wait for it (startReady), and
@@ -44,7 +44,7 @@ import (
 // issue's wait on its open children held (held): no worker of its step runs, and its role's claim
 // may work another task's step. The task's state is the caller's to have read: a task done or left
 // is no task to stop (StopTask refuses it).
-func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd, held bool) (*intake.Refusal, error) {
+func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, cause record.StopCause, end StepEnd, held bool) (*intake.Refusal, error) {
 	if refusal := stopRefusal(s); refusal != nil {
 		return refusal, nil
 	}
@@ -90,7 +90,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
-	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
+	if err := e.store.StopTask(ctx, tx, s.taskID, why, cause); err != nil {
 		return nil, err
 	}
 	// Where the issue stood before the stop, which holdBegan reads: the copy the one writer last
@@ -344,7 +344,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if disposes {
 		why += fmt.Sprintf(", which ends the wait of its start of %s on the open Dispatch children of %s and starts no other task in its place", from, issue.Key)
 	}
-	refusal, err := e.stopTask(ctx, tx, target, why, why, stepStopped, disposes)
+	refusal, err := e.stopTask(ctx, tx, target, why, why, record.StopOwner, stepStopped, disposes)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}

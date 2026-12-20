@@ -998,8 +998,8 @@ func TestABootThatStillLacksTheRoleStopsATaskWhoseStartWasRefused(t *testing.T) 
 	for boot := int64(1); boot <= 2; boot++ {
 		rebooted(t, pool)
 		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
-		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.Place != stepPlace(2) {
-			t.Fatalf("task a after boot %d = %s (%q) at %+v, want stopped at step 2 with %q", boot, task.State, task.StoppedReason, task.Place, why)
+		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.StopCause != record.StopLostRole || task.Place != stepPlace(2) {
+			t.Fatalf("task a after boot %d = %s (%q, by %q) at %+v, want stopped at step 2 with %q by a lost role", boot, task.State, task.StoppedReason, task.StopCause, task.Place, why)
 		}
 		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !record.HeldFor(issue, record.HoldTaskStopped) {
 			t.Fatalf("%s after boot %d stands in %s with hold %+v, want held for its stopped task", root.Key, boot, issue.Phase, issue.Hold)
@@ -1063,9 +1063,9 @@ func TestAMoveBackOutOfMergingOntoALostStepEndsTheRetroBesideTheMergeAsAReturn(t
 		t.Fatalf("the merger's move back started the checker %+v, want no new start: the deployment no longer defines it", starts[checkers:])
 	}
 	const why = "step 2 names the role checker, which the deployment no longer defines"
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why ||
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.StopCause != record.StopLostRole ||
 		task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
-		t.Fatalf("task a after the move back = %s (%q) at %+v, want stopped at its merge with %q", task.State, task.StoppedReason, task.Place, why)
+		t.Fatalf("task a after the move back = %s (%q, by %q) at %+v, want stopped at its merge with %q by a lost role", task.State, task.StoppedReason, task.StopCause, task.Place, why)
 	}
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !record.HeldFor(issue, record.HoldTaskStopped) || issue.Hold.From != phase.Merging {
 		t.Fatalf("%s after the move back stands in %s with hold %+v, want held from merging for its stopped task", root.Key, issue.Phase, issue.Hold)
@@ -1090,8 +1090,8 @@ func TestABootStopsATaskWhoseRoleTheDeploymentLost(t *testing.T) {
 	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
 
 	const why = "step 2 names the role checker, which the deployment no longer defines"
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {
-		t.Fatalf("task a after the boot = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.StopCause != record.StopLostRole {
+		t.Fatalf("task a after the boot = %s stopped with %q by %q, want stopped with %q by a lost role", task.State, task.StoppedReason, task.StopCause, why)
 	}
 	if stops := superviseRequests(t, pool, "step_stop"); stops[root.Key+"/checker"] != 1 {
 		t.Fatalf("step_stop rows %v, want one for the running checker", stops)
@@ -1131,9 +1131,10 @@ func TestABootStopsATaskAFailedClaimHoldsAtAStepWhoseRoleTheDeploymentLost(t *te
 	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
 
 	const why = "step 2 names the role checker, which the deployment no longer defines"
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.HoldReason != "" || task.Place != stepPlace(2) {
-		t.Fatalf("task a after the boot = %s (%q, hold reason %q) at %+v, want stopped at step 2 with %q and no hold reason",
-			task.State, task.StoppedReason, task.HoldReason, task.Place, why)
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.StopCause != record.StopLostRole ||
+		task.HoldReason != "" || task.Place != stepPlace(2) {
+		t.Fatalf("task a after the boot = %s (%q by %q, hold reason %q) at %+v, want stopped at step 2 with %q by a lost role and no hold reason",
+			task.State, task.StoppedReason, task.StopCause, task.HoldReason, task.Place, why)
 	}
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !record.HeldFor(issue, record.HoldTaskStopped) || issue.Hold.From != phase.Step {
 		t.Fatalf("%s after the boot stands in %s with hold %+v, want held from step for its stopped task", root.Key, issue.Phase, issue.Hold)
@@ -1148,8 +1149,8 @@ func TestABootStopsATaskAFailedClaimHoldsAtAStepWhoseRoleTheDeploymentLost(t *te
 	if starts := roleStartsOf(t, pool, root.Key, deploymentChecker); len(starts) != 0 {
 		t.Fatalf("the todo started the checker %+v, want none: the deployment no longer defines it", starts)
 	}
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {
-		t.Fatalf("task a after the todo = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.StopCause != record.StopLostRole {
+		t.Fatalf("task a after the todo = %s stopped with %q by %q, want stopped with %q by a lost role", task.State, task.StoppedReason, task.StopCause, why)
 	}
 }
 
@@ -1203,8 +1204,8 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 		}
 	}
 	const why = "step 2 names the role checker, which the deployment no longer defines"
-	if task := taskOf(t, pool, engine, cwParent); task.State != record.TaskStopped || task.StoppedReason != why || task.Place != stepPlace(2) {
-		t.Fatalf("task a after the return = %s (%q) at %+v, want stopped at step 2 with %q", task.State, task.StoppedReason, task.Place, why)
+	if task := taskOf(t, pool, engine, cwParent); task.State != record.TaskStopped || task.StoppedReason != why || task.StopCause != record.StopLostRole || task.Place != stepPlace(2) {
+		t.Fatalf("task a after the return = %s (%q, by %q) at %+v, want stopped at step 2 with %q by a lost role", task.State, task.StoppedReason, task.StopCause, task.Place, why)
 	}
 	want := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
 	if issue := issueOf(t, pool, engine, cwParent); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, want) || issue.ChildrenWait != nil {
@@ -1302,26 +1303,28 @@ func TestAChildWhoseFirstStepsRoleTheDeploymentLostIsToldNoStart(t *testing.T) {
 }
 
 // A person's todo on a root held for its stopped task starts nothing while a step of the task names
-// a role the deployment no longer defines: the task stays stopped, its reason now the lost step's,
-// the issue stays held as it was, the status the record keeps is written back over the todo with
-// that reason, and the owner is told again in a task-stopped notice that names the role. It holds
-// for a task the boot stopped for the lost role, for one its owner stopped before the role was lost
-// (which the boot leaves as it stands), and for one stopped before its first step went out.
+// a role the deployment no longer defines: the task stays stopped, its reason and cause now the lost
+// step's, the issue stays held as it was, the status the record keeps is written back over the todo
+// with that reason, and the owner is told again in a task-stopped notice that names the role. It
+// holds for a task the boot stopped for the lost role, for one its owner stopped before the role was
+// lost (which the boot leaves as it stands, stopped by its owner), and for one stopped before its
+// first step went out.
 func TestATodoStartsNoRoleTheDeploymentLost(t *testing.T) {
 	t.Parallel()
 	const why = "step 1 names the role checker, which the deployment no longer defines"
 	for _, tc := range []struct {
 		name string
+		was  record.StopCause
 		stop func(t *testing.T, pool *pgxpool.Pool) record.Issue
 	}{
-		{"a task the boot stopped", func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+		{"a task the boot stopped", record.StopLostRole, func(t *testing.T, pool *pgxpool.Pool) record.Issue {
 			root := stepRoot(t, pool, phase.Step)
 			seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing"}, "checker", "implementer")
 			seedTreeLifecycle(t, pool, root.Key)
 			applyRefusingNothing(t, pool, lostChecker(), intake.DaemonBooted{Boot: 1})
 			return root
 		}},
-		{"a task its owner stopped before the role was lost", func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+		{"a task its owner stopped before the role was lost", record.StopOwner, func(t *testing.T, pool *pgxpool.Pool) record.Issue {
 			root := stepRoot(t, pool, phase.Step)
 			seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing"}, "checker", "implementer")
 			if result := applyFacts(t, pool, deploymentEngine())("stop", ownersStop(t, root, "a")); result.Refusal != nil {
@@ -1331,7 +1334,7 @@ func TestATodoStartsNoRoleTheDeploymentLost(t *testing.T) {
 			applyRefusingNothing(t, pool, lostChecker(), intake.DaemonBooted{Boot: 1})
 			return root
 		}},
-		{"a task stopped before its first step", func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+		{"a task stopped before its first step", record.StopOwner, func(t *testing.T, pool *pgxpool.Pool) record.Issue {
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "checker", "implementer")
 			if result := applyFacts(t, pool, deploymentEngine())("stop", ownersStop(t, root, "a")); result.Refusal != nil {
@@ -1349,6 +1352,9 @@ func TestATodoStartsNoRoleTheDeploymentLost(t *testing.T) {
 				t.Fatalf("%s before the todo stands in %s with hold %+v, want held for its stopped task", root.Key, held.Phase, held.Hold)
 			}
 			told := len(noticesOf(t, pool, root.Key, "task-stopped"))
+			if before := taskOf(t, pool, engine, root.Key); before.State != record.TaskStopped || before.StopCause != tc.was {
+				t.Fatalf("task a before the todo = %s stopped by %q, want stopped by %q", before.State, before.StopCause, tc.was)
+			}
 
 			if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
 				t.Fatalf("the todo was refused: %+v", result.Refusal)
@@ -1365,8 +1371,8 @@ func TestATodoStartsNoRoleTheDeploymentLost(t *testing.T) {
 				t.Fatalf("%s after the todo has status %q, Dispatch at %q and sequence %d, want %q kept, todo and 2 recorded",
 					root.Key, issue.Status, issue.DispatchStatus, issue.LastDispatchSeq, held.Status)
 			}
-			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {
-				t.Fatalf("task a after the todo = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
+			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.StopCause != record.StopLostRole {
+				t.Fatalf("task a after the todo = %s stopped with %q by %q, want stopped with %q by a lost role", task.State, task.StoppedReason, task.StopCause, why)
 			}
 			said := "task a of LEGION-208 was stopped: " + why
 			stopped := noticesOf(t, pool, root.Key, "task-stopped")

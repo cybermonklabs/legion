@@ -241,7 +241,7 @@ func TestTheRetroDescriptorSurvivesAClaimWithNoTaskOfItsPlan(t *testing.T) {
 	ranStep(t, h, worker.issue, "a", 1, worker.token, false)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, worker.issue, 1, "a"), "task replaced"); err != nil {
+		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, worker.issue, 1, "a"), "task replaced", record.StopOwner); err != nil {
 			return err
 		}
 		if err := records.DeleteTasks(ctx, tx, worker.issue, 1, []string{"a"}); err != nil {

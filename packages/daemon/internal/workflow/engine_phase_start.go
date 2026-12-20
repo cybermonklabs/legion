@@ -454,7 +454,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // for it), so a refusal of the stop is an error.
 func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, end StepEnd) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
-	refusal, err := e.stopTask(ctx, tx, s, why, told.Reason, end, false)
+	refusal, err := e.stopTask(ctx, tx, s, why, told.Reason, record.StopLostRole, end, false)
 	if err != nil {
 		return err
 	}
@@ -481,7 +481,7 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
 	changed := s.walk.StoppedReason != why
-	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
+	if err := e.store.StopTask(ctx, tx, s.taskID, why, record.StopLostRole); err != nil {
 		return err
 	}
 	kept := s.issue.Status

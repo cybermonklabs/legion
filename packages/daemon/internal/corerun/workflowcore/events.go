@@ -55,8 +55,8 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 
 // Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's
 // transaction: the core's settle (workflow.NewSettle: the attestation settle, the end of the
-// issue's own runs that are over, the release of its own retro held for its children, the join of
-// its own carried join waits). The hand-on of each agent the fact freed is AgentAvailable, which
+// issue's own runs that are over, the join of its own carried join waits, and the return of each
+// task whose own head's read lacks an input). The hand-on of each agent the fact freed is AgentAvailable, which
 // the engine raises once the starts this settle made are given (the engine's SettleFact). An issue
 // the record does not hold has nothing to settle, and neither has a record key that is no issue
 // key: it records no step (the engine's recordsSteps), and the core loads no state of it, whose

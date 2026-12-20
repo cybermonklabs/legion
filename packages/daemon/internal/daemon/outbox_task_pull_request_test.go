@@ -172,7 +172,7 @@ func TestAnObsoleteJoinRowOpensNoPullRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	asAFact(t, rig, "stop e", func(ctx context.Context, tx pgx.Tx) error {
-		return rig.records.StopTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, taskBranchIssue.Generation, "e"), "task e of LEGION-208 was stopped by its owner")
+		return rig.records.StopTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, taskBranchIssue.Generation, "e"), "task e of LEGION-208 was stopped by its owner", record.StopOwner)
 	})
 
 	if err := rig.runner.execute(context.Background(), stale); err != nil {
