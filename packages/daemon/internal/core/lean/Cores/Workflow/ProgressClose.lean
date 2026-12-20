@@ -206,6 +206,22 @@ instance (s : State) : Decidable (HeadsRecorded s) :=
         (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ "")
     ⟨fun h t hO => h t hO.1 hO, fun h t _ hO => h t hO⟩
 
+/-- The rulings of LEGION (2026-12-20 12:01:17Z to 13:02:12Z) this branch has yet to carry out, each excluded until it
+does: (0) the loader's facts on runs M3's report path reads (`RunsLoaded`), Contract clauses once their preservation
+lands; (1) the implementer's report while the issue's pull request closed moves by M7, its close notice widened to
+every phase (`ImplementationPullStall`); (3) an attester whose input has not passed moves by M6, widened
+(`AttestingInputStall`); (4) a recorded approval names its head, a Contract clause (`ApprovalHeadlessStall`). No field
+of this structure survives the branch. -/
+structure PendingRulings (s : State) : Prop where
+  loaded : RunsLoaded s
+  implementationPull : NoImplementationPullStall s
+  attestingInput : NoAttestingInputStall s
+  approvalHeadless : NoApprovalHeadlessStall s
+
+instance (s : State) : Decidable (PendingRulings s) :=
+  decidable_of_iff (RunsLoaded s ∧ NoImplementationPullStall s ∧ NoAttestingInputStall s ∧ NoApprovalHeadlessStall s)
+    ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩⟩
+
 /-- The exclusions this part needs of the close's result: the findings, each a configuration the copy leaves with no
 next move (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean` and `ProgressCloseCx3.lean` build each). The settle's
 fixpoint (`settle_fixpoint`, LEGION 2026-12-18 01:41Z) with the done-attester rerun first in each pass (15:08Z) and the
@@ -231,20 +247,6 @@ structure Excluded (s : State) : Prop where
   nothingToMerge : NoNothingToMerge s
   onMain : NoReviewOnMainRefused s ∧ NoReviewInputsOnMainStall s
   pending : PendingRulings s
-
-/-- The rulings of LEGION (2026-12-20 13:02:12Z) on the states of a refused report that this branch has yet to carry
-out, each excluded until it does: (1) the implementer's report while the issue's pull request closed moves by M7, its
-close notice widened to every phase (`ImplementationPullStall`); (3) an attester whose input has not passed moves by M6,
-widened (`AttestingInputStall`); (4) a recorded approval names its head, a Contract clause (`ApprovalHeadlessStall`).
-No field of this structure survives the branch. -/
-structure PendingRulings (s : State) : Prop where
-  implementationPull : NoImplementationPullStall s
-  attestingInput : NoAttestingInputStall s
-  approvalHeadless : NoApprovalHeadlessStall s
-
-instance (s : State) : Decidable (PendingRulings s) :=
-  decidable_of_iff (NoImplementationPullStall s ∧ NoAttestingInputStall s ∧ NoApprovalHeadlessStall s)
-    ⟨fun ⟨a, b, c⟩ => ⟨a, b, c⟩, fun ⟨a, b, c⟩ => ⟨a, b, c⟩⟩
 
 /-- **The exclusions the guarantee states** (`ProgressStated.lean`): `Excluded` without the four fields the invariants
 of the evidence and the plan give on a state that keeps them (`KeptAll`, `ProgressKeptAll.excluded_of_stated`):
@@ -342,7 +344,7 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
       · exact NextMove.notice _ (NoticeOwed.acceptance hi hacc) (hR _ _ (NoticeOwed.acceptance hi hacc))
       have hs : (stepAt t t.«at»).2 = true := (hstp hi.1).resolve_right fun h => hu ⟨hi.1, hi.2, h.1⟩
       exact NextMove.report hi hu (report_open (nodup_of_inv hI) hI.2.1.1 ht hi hs hso hacc hr h1 h2 h3 hc
-        (runsLoaded_of_inv hI) ⟨hC.nothingToMerge, hC.onMain.1, hC.pending.implementationPull, hC.onMain.2,
+        hC.pending.loaded ⟨hC.nothingToMerge, hC.onMain.1, hC.pending.implementationPull, hC.onMain.2,
           hC.pending.attestingInput, hC.pending.approvalHeadless⟩)
     · have hc0 : (rowAt s.rows t.id t.«at» r.role).completed ≠ 0 := fun h => hc (Or.inl h)
       have hw : WaitsAfterReport t := Classical.byContradiction fun h => hc (Or.inr h)

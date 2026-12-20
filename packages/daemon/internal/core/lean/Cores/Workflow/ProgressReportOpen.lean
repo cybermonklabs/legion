@@ -690,6 +690,29 @@ instance (s : State) : Decidable (NoAttestingInputStall s) := by
 instance (s : State) : Decidable (NoApprovalHeadlessStall s) := by
   unfold NoApprovalHeadlessStall ApprovalHeadlessStall; infer_instance
 
+instance (s : State) : Decidable (NamedTasks s) := by unfold NamedTasks; infer_instance
+instance (s : State) : Decidable (RunPhases s) := by unfold RunPhases; infer_instance
+
+/-- `OpenRunCurrent` read through `entryRun`'s found flag, which decides. -/
+theorem openRunCurrent_iff (s : State) : OpenRunCurrent s ↔
+    ∀ o ∈ s.openRuns, o.generation = s.generation → ∀ t ∈ s.tasks, t.id = o.task → t.«at» = o.place → Idle t →
+      ¬ StartOwed s t → phaseAt t ≠ Accepting →
+        0 < o.entry ∧ (entryRun s.runs o.task o.place o.role).2 = true ∧
+          (entryRun s.runs o.task o.place o.role).1.entry = o.entry ∧
+          (entryRun s.runs o.task o.place o.role).1.claim = o.claim := by
+  unfold OpenRunCurrent
+  constructor
+  · intro h o ho hg t ht h1 h2 hi hso hacc
+    obtain ⟨hp, u, hu, he, hc⟩ := h o ho hg t ht h1 h2 hi hso hacc
+    rw [hu]
+    exact ⟨hp, rfl, he, hc⟩
+  · intro h o ho hg t ht h1 h2 hi hso hacc
+    obtain ⟨hp, hf, he, hc⟩ := h o ho hg t ht h1 h2 hi hso hacc
+    refine ⟨hp, (entryRun s.runs o.task o.place o.role).1, ?_, he, hc⟩
+    rw [← hf]
+
+instance (s : State) : Decidable (OpenRunCurrent s) := decidable_of_iff _ (openRunCurrent_iff s).symm
+
 /-- The exclusions M3's report path reads: the named stall `NothingToMerge`, the temporary `ReviewOnMainRefused`, and
 the four findings with LEGION. -/
 structure ReportExcluded (s : State) : Prop where
@@ -708,6 +731,11 @@ structure RunsLoaded (s : State) : Prop where
   current : OpenRunCurrent s
   named : NamedTasks s
   phases : RunPhases s
+
+instance (s : State) : Decidable (RunsLoaded s) :=
+  decidable_of_iff (RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunCurrent s ∧ NamedTasks s ∧
+      RunPhases s)
+    ⟨fun ⟨a, b, c, d, e, f⟩ => ⟨a, b, c, d, e, f⟩, fun ⟨a, b, c, d, e, f⟩ => ⟨a, b, c, d, e, f⟩⟩
 
 /-- **M3's report path is open** (INFRA-6532 (i)): an owed report of the open run of a task idle at a step, started,
 owed no start and not accepting, is ended by a completion its run can send (`ReportOpen`), outside the excluded states. -/
