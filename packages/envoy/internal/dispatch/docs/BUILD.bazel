@@ -200,6 +200,7 @@ _NORACE_TESTS = [
 # keep
 _EDIT_REBUILD_TESTS = [
     "TestAPreparedEditsRebuildAsksTheOtherProcessesOutsideItsTransaction",
+    "TestARebuildAheadFinishesWhileAWriterAppendsThroughout",
     "TestAnEditPastTheDecodeCapRebuildsTheDocument",
     "TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait",
     "TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess",

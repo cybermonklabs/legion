@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -44,8 +45,11 @@ import (
 // longer counts as live hiding a live process that is no member. A fork the write read warm is
 // refused first: a room stood when the write read, which roomHeld finds too unless it has closed
 // since, so the cold check is a second guard. Asking the other processes waits up to
-// roomQueryWait for their answers, so a write its route prepared (WithPrepared), and the decisions
-// step's, asks before its transaction begins (rebuildHold).
+// roomQueryWait for their answers, and loading, decoding and encoding the history is CRDT work
+// that grows with it, so a write its route prepared (WithPrepared), and the decisions step's, asks
+// before its transaction begins and has its document rebuilt as it is stored, ahead of the
+// write's next attempt and outside its transaction (rebuildHold, rebuildAhead). The rebuild in
+// this transaction is a write's that neither prepared, and a dry run's of the step.
 //
 // The transaction also stores every client of the replaced history as the document's retired
 // clients (doc_retired_clients), outside the document, where no browser writes; the clients of an
@@ -129,8 +133,9 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 // and a write of the decisions step's restore (withStepRebuilds), takes up what was readied for its
 // rebuild outside every transaction (adoptRebuild); where nothing is readied it records the need
 // and answers ErrPreparationStale, or errStepRebuildUnasked for the step, so its caller rolls the
-// transaction back, readies the rebuild (readyRebuild) and writes again. A write neither prepared
-// asks the other processes inside its transaction.
+// transaction back, readies the rebuild (readyRebuild), which rebuilds the document ahead of the
+// write where no room of it may be open, and writes again. A write neither prepared asks the other
+// processes inside its transaction.
 func (s *Service) rebuildHold(ctx context.Context, tx pgx.Tx, artifactID string) (string, error) {
 	if prepared := preparedDocumentFor(ctx, artifactID); prepared != nil {
 		if prepared.rebuild == nil || !prepared.rebuild.ready {
@@ -168,29 +173,47 @@ func withStepRebuilds(ctx context.Context, rebuilds stepRebuilds) context.Contex
 // and is made again.
 var errStepRebuildUnasked = errors.New("the decisions step's rebuild has not yet asked the other processes whether they hold its room")
 
-// readyStepRebuilds readies again, with no transaction open, every rebuild a restore's attempts
-// recorded (readyRebuild), so the next attempt's transaction waits for no process's answer.
+// readyStepRebuilds readies again, with no transaction open, every rebuild a dry run's restore
+// recorded (readyRebuild), so the next attempt's transaction waits for no process's answer. It
+// rebuilds nothing ahead, since a rebuild ahead commits: the attempt rebuilds inside the
+// transaction it rolls back.
 func (s *Service) readyStepRebuilds(ctx context.Context, rebuilds stepRebuilds) error {
 	for artifactID, r := range rebuilds {
-		s.readyRebuild(ctx, r, artifactID)
+		s.readyRebuild(ctx, r, artifactID, false)
 	}
 	return ctx.Err()
 }
 
 // readyRebuild readies the rebuild of artifactID outside every transaction (preparedRebuild),
 // reading through the pool whether a room of it may be open in this process or another
-// (roomOpenForRebuild). It marks nothing: the write's next attempt reads its fork before its
-// rebuild takes the answer up, and a mark would refuse that read (refuseIfRebuilding).
-func (s *Service) readyRebuild(ctx context.Context, r *preparedRebuild, artifactID string) {
+// (roomOpenForRebuild), and, where none may and ahead asks, rebuilding the document as it is
+// stored before the write's next attempt begins (rebuildAhead), so that attempt writes on the
+// one-row history. It leaves no mark: the write's next attempt reads its fork before its rebuild
+// takes the answer up, and a mark would refuse that read (refuseIfRebuilding). A rebuild that has
+// committed is not readied again.
+func (s *Service) readyRebuild(ctx context.Context, r *preparedRebuild, artifactID string, ahead bool) {
+	if r.rebuilt != nil {
+		return
+	}
 	r.ready = true
 	r.cause, r.err = s.roomOpenForRebuild(ctx, s.queryFrom(ctx), artifactID, s.roomHeld, true)
+	if r.cause != "" || r.err != nil || !ahead {
+		return
+	}
+	r.cause, r.rebuilt, r.err = s.rebuildAhead(ctx, artifactID)
 }
 
 // adoptRebuild takes up what a preparation read for the rebuild of artifactID (readyRebuild): it
 // marks the document as rebuilding for the transaction ctx joined, as holdRoomForRebuild does, and
 // asks this process again, since a room may have begun to load here after the preparation asked;
-// the other processes' answers stand as the preparation read them.
+// the other processes' answers stand as the preparation read them. A write that still passes the
+// decode cap once its document was rebuilt ahead of it passes it on any history of that document,
+// and is too large.
 func (s *Service) adoptRebuild(ctx context.Context, r *preparedRebuild, artifactID string) (string, error) {
+	if r.rebuilt != nil {
+		return "", fmt.Errorf("%w: this write would leave document %s past the %d items ygo decodes in one update even on the history rebuilt just before it, which holds only the document's present items",
+			ErrDocumentTooLarge, artifactID, maxUpdateItems)
+	}
 	if err := s.markRebuilding(artifactID); err != nil {
 		return "", err
 	}
@@ -199,6 +222,97 @@ func (s *Service) adoptRebuild(ctx context.Context, r *preparedRebuild, artifact
 		return roomOpenHere, nil
 	}
 	return r.cause, r.err
+}
+
+// rebuildAheadLockWait bounds rebuildAhead's wait for the document's room lock: every writer of
+// the document holds it only for its own write, each within 5 s, so a wait past that is a writer
+// that does not end, and the rebuild leaves the write to fail on its own rather than queue behind
+// it.
+const rebuildAheadLockWait = 5 * time.Second
+
+// rebuildAhead rebuilds artifactID's document as it is stored, ahead of the write that found it
+// past the decode cap (readyRebuild), and answers the rebuild's report, or the cause a room of it
+// may be open (holdRoomForRebuild's causes). It marks the document as rebuilding in this process,
+// so no room of it loads here meanwhile, and holds the document's room lock at session level on a
+// connection of its own, waited for within rebuildAheadLockWait, before any transaction begins:
+// the lock every writer of the document's history holds outside its transaction, so writers queue
+// at their own holds and none appends from the read to the commit. With that lock held and no
+// transaction open it loads and decodes the stored document (LoadDocument) and encodes the seed of
+// its tree, marks and margin records, the rebuild's CRDT work. Only then does it begin, on the
+// held connection: the transaction takes the room's lock at transaction level, granted at once,
+// and RebuildTx checks the head is the one the load read and writes the seed above it and the
+// floor, with the replaced history's clients (doc_retired_clients). Neither write reads a replaced
+// row, so the transaction stays short whatever the history's size. Rows below the floor go to the
+// deleter once it commits (deleteSupersededLater).
+func (s *Service) rebuildAhead(ctx context.Context, artifactID string) (string, *RebuiltDocument, error) {
+	if err := s.markRebuilding(artifactID); err != nil {
+		return roomRebuilding, nil, nil
+	}
+	defer s.rebuilding.Delete(artifactID)
+	if s.roomHeld(artifactID) {
+		return roomOpenHere, nil, nil
+	}
+	conn, err := s.store.Pool.Acquire(ctx)
+	if err != nil {
+		return "", nil, fmt.Errorf("acquire the rebuild's connection: %w", err)
+	}
+	defer conn.Release()
+	key := store.RoomKey(artifactID)
+	waitCtx, cancel := context.WithTimeout(ctx, rebuildAheadLockWait)
+	held, err := store.WaitForSessionLock(waitCtx, conn, key.Session, key.Unlock, key.Args...)
+	cancel()
+	if err != nil {
+		if held {
+			freeRoomLock(s.log(), conn, artifactID)
+		}
+		return "", nil, fmt.Errorf("hold the room lock of document %s for its rebuild: %w", artifactID, err)
+	}
+	defer freeRoomLock(s.log(), conn, artifactID)
+	loaded, err := s.persistence.LoadDocument(ctx, artifactID)
+	if err != nil {
+		return "", nil, err
+	}
+	if loaded.Doc == nil {
+		return "", nil, fmt.Errorf("document %s holds no stored update to rebuild", artifactID)
+	}
+	current, err := s.readForkTree(loaded.Doc)
+	if err != nil {
+		return "", nil, err
+	}
+	retired := loaded.Doc.StateVector()
+	seed, err := encodeDocumentTreeHolding(current.Node(), current.Node(), loaded.Doc.GetMap(marksMapName).Entries())
+	if err != nil {
+		return "", nil, fmt.Errorf("seed rebuilt document tree: %w", err)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return "", nil, fmt.Errorf("begin the rebuild of document %s: %w", artifactID, err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		return "", nil, err
+	}
+	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(loaded.Stamp.Version), seed)
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into doc_retired_clients (artifact_id, client)
+		select $1, unnest($2::bigint[])
+		on conflict do nothing
+	`, artifactID, retiredColumn(retired)); err != nil {
+		return "", nil, fmt.Errorf("store the clients of the replaced document history: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", nil, fmt.Errorf("commit the rebuild of document %s: %w", artifactID, err)
+	}
+	s.deleteSupersededLater()
+	rebuilt := &RebuiltDocument{Artifact: artifactID, RemovedUpdates: report.RemovedUpdates,
+		RemovedSnapshots: report.RemovedSnapshots, Head: report.Head, ReplacedHistoryClients: len(retired)}
+	s.log().Info("dispatch: a write past the decode cap rebuilt its document's history ahead of it",
+		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
+		"head", report.Head, "replaced_history_clients", len(retired))
+	return "", rebuilt, nil
 }
 
 // capRebuildWords is what capRebuildRefused says in the words of the write it refuses, and the

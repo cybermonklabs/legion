@@ -138,7 +138,7 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 		t.Fatalf("read rebuilt document: %q (%v), want latest version markdown", text, err)
 	}
 	var updates, versions int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&updates); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1 and version >= `+historyFloor, artifactID).Scan(&updates); err != nil {
 		t.Fatalf("count rebuilt updates: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from artifact_versions where artifact_id = $1`, artifactID).Scan(&versions); err != nil {

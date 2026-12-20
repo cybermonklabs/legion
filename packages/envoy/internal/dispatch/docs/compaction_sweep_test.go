@@ -257,8 +257,9 @@ func TestDeleteAndRebuildTakeTheDocumentOffTheSweepsList(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the rebuild: %v", err)
 	}
-	if got := storedRows(t, database, rebuilt); len(got) != 1 {
-		t.Fatalf("the rebuilt document holds rows %v, want its seed alone", rowVersions(got))
+	var readable int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1 and version >= `+historyFloor, rebuilt).Scan(&readable); err != nil || readable != 1 {
+		t.Fatalf("the rebuilt document reads %d rows at or above its floor (%v), want its seed alone", readable, err)
 	}
 	requireOwed(t, database, "nothing after the delete and the rebuild")
 

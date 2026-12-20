@@ -33,12 +33,22 @@ const (
 	supersededHistoryBatchRows  = 1000
 )
 
-// supersededDocumentsStatement lists every document with stored rows below its floor, and the
-// floor: the documents whose superseded history the deleter has not yet deleted whole.
+// supersededDocumentsPage bounds a page of supersededDocumentsStatement: its floors' rows and one
+// index probe of doc_updates each, about 1,000 pages cold at most, 0.7 s charged at 687 us a page,
+// since a floor stays once its document's superseded rows are gone and the table grows with every
+// document ever rebuilt.
+const supersededDocumentsPage = 1000
+
+// supersededDocumentsStatement is the page of the floors after the document $1, in document
+// order, at most $2 of them, each with whether its document still has stored rows below it: the
+// documents whose superseded history the deleter has not yet deleted whole.
 const supersededDocumentsStatement = `
-	select f.artifact_id::text, f.floor from doc_history_floors f
-	where exists (select 1 from doc_updates u where u.artifact_id = f.artifact_id and u.version < f.floor)
-	order by f.artifact_id`
+	select f.artifact_id::text, f.floor,
+		exists (select 1 from doc_updates u where u.artifact_id = f.artifact_id and u.version < f.floor)
+	from doc_history_floors f
+	where f.artifact_id > $1::uuid
+	order by f.artifact_id
+	limit $2`
 
 // deleteSupersededBatchStatement deletes one batch of the rows of the document $1 below the floor
 // $2: of its at most $4 lowest such rows, the first and as many more as keep the batch within $3
@@ -107,38 +117,60 @@ func (s *Service) deleteSupersededHistory(ctx context.Context) (int64, int64, er
 // deleteSuperseded is deleteSupersededHistory on pool, with batches of budget bytes, until stop
 // answers true.
 func deleteSuperseded(ctx context.Context, pool *pgxpool.Pool, budget int64, stop func() bool) (int64, int64, error) {
-	var documents []supersededDocument
-	rows, err := pool.Query(ctx, supersededDocumentsStatement)
-	if err != nil {
-		return 0, 0, fmt.Errorf("list the documents with superseded history: %w", err)
+	var deletedRows, deletedBytes int64
+	after := "00000000-0000-0000-0000-000000000000"
+	for {
+		documents, read, err := supersededDocuments(ctx, pool, after)
+		if err != nil {
+			return deletedRows, deletedBytes, err
+		}
+		for _, document := range documents {
+			for !stop() && ctx.Err() == nil {
+				batchRows, batchBytes, err := deleteSupersededBatch(ctx, pool, document.artifactID, document.floor, budget)
+				if err != nil {
+					return deletedRows, deletedBytes, err
+				}
+				if batchRows == 0 {
+					break
+				}
+				deletedRows += batchRows
+				deletedBytes += batchBytes
+			}
+		}
+		if read < supersededDocumentsPage || stop() || ctx.Err() != nil {
+			return deletedRows, deletedBytes, ctx.Err()
+		}
+		after = documents[len(documents)-1].artifactID
 	}
+}
+
+// supersededDocuments reads the page of floors after the document after
+// (supersededDocumentsStatement), and answers the documents of that page with rows below their
+// floor, the page's last document always among them so the next page reads on from it, and how
+// many floors the page read.
+func supersededDocuments(ctx context.Context, pool *pgxpool.Pool, after string) ([]supersededDocument, int, error) {
+	rows, err := pool.Query(ctx, supersededDocumentsStatement, after, supersededDocumentsPage)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list the documents with superseded history: %w", err)
+	}
+	defer rows.Close()
+	var documents []supersededDocument
+	read := 0
 	for rows.Next() {
 		var document supersededDocument
-		if err := rows.Scan(&document.artifactID, &document.floor); err != nil {
-			rows.Close()
-			return 0, 0, fmt.Errorf("read a document with superseded history: %w", err)
+		var superseded bool
+		if err := rows.Scan(&document.artifactID, &document.floor, &superseded); err != nil {
+			return nil, 0, fmt.Errorf("read a document with superseded history: %w", err)
 		}
-		documents = append(documents, document)
+		read++
+		if superseded || read == supersededDocumentsPage {
+			documents = append(documents, document)
+		}
 	}
-	rows.Close()
 	if err := rows.Err(); err != nil {
-		return 0, 0, fmt.Errorf("list the documents with superseded history: %w", err)
+		return nil, 0, fmt.Errorf("list the documents with superseded history: %w", err)
 	}
-	var deletedRows, deletedBytes int64
-	for _, document := range documents {
-		for !stop() && ctx.Err() == nil {
-			batchRows, batchBytes, err := deleteSupersededBatch(ctx, pool, document.artifactID, document.floor, budget)
-			if err != nil {
-				return deletedRows, deletedBytes, err
-			}
-			if batchRows == 0 {
-				break
-			}
-			deletedRows += batchRows
-			deletedBytes += batchBytes
-		}
-	}
-	return deletedRows, deletedBytes, ctx.Err()
+	return documents, read, nil
 }
 
 // DrainHistoryFloors deletes every row below a document's floor on pool, batch after batch, until

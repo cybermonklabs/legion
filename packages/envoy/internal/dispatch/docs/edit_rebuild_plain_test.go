@@ -13,10 +13,14 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -343,9 +347,7 @@ func watchRoomQueries(t *testing.T, service *Service, room string) func() []bool
 
 func requireRebuiltEditHistory(t *testing.T, service *Service, artifactID string, history historyCount) {
 	t.Helper()
-	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
-		t.Fatalf("the edit left the stored history %+v, want one update at head %d", after, history.head+1)
-	}
+	requireRebuiltAhead(t, service, artifactID, history, "the edit")
 	retired, err := readRetiredClients(t.Context(), service.store.Pool, artifactID)
 	if err != nil {
 		t.Fatalf("read the document's retired clients: %v", err)
@@ -390,14 +392,14 @@ func TestAnEditsRebuildLeavesTheReplacedHistoryToBatchesAfterItsCommit(t *testin
 	if superseded := historyRowsWhere(t, service, `artifact_id = $1 and version < $2`, artifactID, seed); superseded != replaced {
 		t.Fatalf("after the edit committed, %+v stands below the floor, want the replaced history's %+v: the edit deleted the history it replaced inside its transaction", superseded, replaced)
 	}
-	requireReadsTheRebuiltDocument(t, service, artifactID, "between the edit's commit and the deletion", seed)
+	requireReadsTheRebuiltDocument(t, service, artifactID, "between the edit's commit and the deletion", seed, seed+1)
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: editKept, With: "Kept again."}}, alice, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("edit the rebuilt document: %v", err)
 	}
-	requireReadsTheRebuiltDocument(t, service, artifactID, "beside a later edit's row", seed, seed+1)
+	requireReadsTheRebuiltDocument(t, service, artifactID, "beside a later edit's row", seed, seed+1, seed+2)
 
 	pool, err := service.store.Pool.Compaction()
 	if err != nil {
@@ -420,7 +422,7 @@ func TestAnEditsRebuildLeavesTheReplacedHistoryToBatchesAfterItsCommit(t *testin
 	if rows, bytes, err = deleteSupersededBatch(ctx, pool, artifactID, seed, 1); err != nil || rows != 1 {
 		t.Fatalf("one batch of one byte's bound deleted %d rows (%v), want one row, which passes the bound alone", rows, err)
 	}
-	requireReadsTheRebuiltDocument(t, service, artifactID, "between two batches of the deletion", seed, seed+1)
+	requireReadsTheRebuiltDocument(t, service, artifactID, "between two batches of the deletion", seed, seed+1, seed+2)
 	left, leftBytes, err := service.deleteSupersededHistory(ctx)
 	if err != nil || left != replaced.rows-1 || leftBytes+bytes != replaced.bytes {
 		t.Fatalf("the resumed deletion deleted %d rows of %d bytes (%v), want the %d rows of %d bytes the first batch left", left, leftBytes, err, replaced.rows-1, replaced.bytes-bytes)
@@ -428,10 +430,88 @@ func TestAnEditsRebuildLeavesTheReplacedHistoryToBatchesAfterItsCommit(t *testin
 	if superseded := historyRowsWhere(t, service, `artifact_id = $1 and version < $2`, artifactID, seed); superseded.rows != 0 {
 		t.Fatalf("after the resumed deletion %+v stands below the floor, want none", superseded)
 	}
-	if after := historyRowsWhere(t, service, `artifact_id = $1`, artifactID); after.rows != 2 {
-		t.Fatalf("after the deletion the document stores %+v, want the seed and the later edit's row alone", after)
+	if after := historyRowsWhere(t, service, `artifact_id = $1`, artifactID); after.rows != 3 {
+		t.Fatalf("after the deletion the document stores %+v, want the seed, the edit's row and the later edit's row alone", after)
 	}
-	requireReadsTheRebuiltDocument(t, service, artifactID, "after the deletion", seed, seed+1)
+	requireReadsTheRebuiltDocument(t, service, artifactID, "after the deletion", seed, seed+1, seed+2)
+}
+
+// rebuildAheadBound is how long TestARebuildAheadFinishesWhileAWriterAppendsThroughout lets the
+// rebuild ahead of a write run beside a writer that never pauses: far more than the load, encode
+// and commit of its document take alone, so only a rebuild that the writer's appends hold off,
+// or that a moved head refuses, passes it.
+const rebuildAheadBound = 10 * time.Second
+
+// A rebuild ahead of a write (rebuildAhead) holds the document's room lock at session level from
+// its read of the stored history through its transaction's commit, so a writer that appends
+// without a pause the whole time waits at its own hold of that lock, moves no head between the
+// rebuild's read and its write, and the rebuild commits within its bound; the writer's appends go
+// on above the floor once it has.
+func TestARebuildAheadFinishesWhileAWriterAppendsThroughout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, artifactID := newTestService(t)
+	service.holdSupersededDeletes = true
+	versioned := NewPgVersioned(service.store)
+	tree, err := pmdoc.Parse(strings.Repeat("A paragraph the rebuild loads, decodes and encodes again.\n\n", 2000))
+	if err != nil {
+		t.Fatalf("parse the document: %v", err)
+	}
+	document := crdt.New(forkOptions(crdt.NewClientID())...)
+	if err := document.TransactE(func(txn *crdt.Transaction) error {
+		return pmdoc.Update(txn, document.GetXmlFragment(fragmentName), tree)
+	}); err != nil {
+		t.Fatalf("write the document: %v", err)
+	}
+	if _, err := versioned.AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(document, nil)); err != nil {
+		t.Fatalf("store the document: %v", err)
+	}
+	var appended atomic.Int64
+	stop := make(chan struct{})
+	written := make(chan error, 1)
+	go func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				written <- nil
+				return
+			default:
+			}
+			// A fresh client each time, under a key of its own, so each append depends on no item
+			// the seed leaves out.
+			writer := crdt.New(forkOptions(crdt.NewClientID())...)
+			probe := writer.GetMap("liveness")
+			writer.Transact(func(txn *crdt.Transaction) { probe.Set(txn, strconv.Itoa(i), "x") })
+			if _, err := versioned.AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(writer, nil)); err != nil {
+				written <- err
+				return
+			}
+			appended.Add(1)
+		}
+	}()
+	testwait.Until(t, "the writer to append", func() (int64, bool) {
+		n := appended.Load()
+		return n, n >= 5
+	})
+	before := appended.Load()
+	began := time.Now()
+	cause, rebuilt, err := service.rebuildAhead(ctx, artifactID)
+	held := time.Since(began)
+	testwait.Until(t, "the writer to append after the rebuild", func() (int64, bool) {
+		n := appended.Load()
+		return n, n >= before+5
+	})
+	close(stop)
+	if err != nil || cause != "" || rebuilt == nil || held > rebuildAheadBound {
+		t.Fatalf("the rebuild ahead beside a writer appending throughout answered cause %q, report %+v and error %v after %s, want it committed within %s", cause, rebuilt, err, held, rebuildAheadBound)
+	}
+	if err := <-written; err != nil {
+		t.Fatalf("the writer's append failed: %v", err)
+	}
+	t.Logf("the rebuild ahead held the room lock for %s while the writer appended %d rows in all", held, appended.Load())
+	if after := historyCountOf(t, service, artifactID); after.head <= rebuilt.Head || after.rows < 2 {
+		t.Fatalf("after the rebuild the history read above its floor is %+v, want the seed at %d and the writer's later appends after it", after, rebuilt.Head)
+	}
 }
 
 // historyRows is how many doc_updates rows a predicate selects and their bytes.

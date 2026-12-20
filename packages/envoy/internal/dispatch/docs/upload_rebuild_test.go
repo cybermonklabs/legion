@@ -78,9 +78,7 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	if err := attemptUploadRebuild(service, artifactID, func() {}); err != nil {
 		t.Fatalf("with no room anywhere the rebuild answered %v, want it stored", err)
 	}
-	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
-		t.Fatalf("the rebuild left the stored history %+v, want one update at head %d", after, history.head+1)
-	}
+	requireRebuiltAhead(t, service, artifactID, history, "the upload")
 	retired, err := readRetiredClients(ctx, service.store.Pool, artifactID)
 	if err != nil {
 		t.Fatalf("read the document's retired clients: %v", err)
@@ -313,6 +311,25 @@ func historyCountOf(t *testing.T, service *Service, artifactID string) historyCo
 		t.Fatalf("read the stored history: %v", err)
 	}
 	return history
+}
+
+// requireRebuiltAhead fails unless artifactID was rebuilt ahead of what's write (rebuildAhead):
+// its floor at the version after before's head, which holds the seed, and that write stored after
+// it, the last row of a history read at or above the floor.
+func requireRebuiltAhead(t *testing.T, service *Service, artifactID string, before historyCount, what string) {
+	t.Helper()
+	var floor int64
+	var seed bool
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select `+historyFloor+`, exists(select 1 from doc_updates where artifact_id = $1 and version = `+historyFloor+`)
+	`, artifactID).Scan(&floor, &seed); err != nil {
+		t.Fatalf("read the document's floor: %v", err)
+	}
+	after := historyCountOf(t, service, artifactID)
+	if floor != before.head+1 || !seed || after.rows < 2 || after.head <= floor {
+		t.Fatalf("%s left the floor at %d (seed stored %t) and the history read above it %+v, want the seed at %d and %s stored after it",
+			what, floor, seed, after, before.head+1, what)
+	}
 }
 
 // holdsMark reports whether tree's text carries a mark of kind whose id is id.

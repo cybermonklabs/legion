@@ -955,7 +955,10 @@ func rebuildSupersedes(ctx context.Context, tx pgx.Tx, room string, head int64, 
 }
 
 // Delete removes all persisted Yjs data for a document room, and announces the change in the same
-// transaction (announceDocumentChange).
+// transaction (announceDocumentChange). No route of the server and no part of ygo's provider calls
+// it: ygo's persistence interface asks for it, and its conformance suite runs it and reads the room
+// at version 0 after it, which a floor above the deleted head would not give, so it deletes every
+// row in one statement rather than raise a floor.
 func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 	return p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
 		tx, err := conn.Begin(ctx)

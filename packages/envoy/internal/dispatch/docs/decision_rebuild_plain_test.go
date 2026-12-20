@@ -295,10 +295,8 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 			t.Errorf("saved decisions version %d exists %v and reads %.400q, want unchanged %.400q", number, exists, got, want)
 		}
 	}
+	requireRebuiltAhead(t, service, issue.spec, historyBefore, "the decisions step's write")
 	history := historyCountOf(t, service, issue.spec)
-	if history.rows != 1 || history.head != historyBefore.head+1 {
-		t.Fatalf("the rebuilt spec history is %+v, want one seed at the old head %d plus one", history, historyBefore.head)
-	}
 	var cursor int64
 	if err := issue.database.Pool.QueryRow(ctx, `select doc_update_version from artifact_versions where artifact_id = $1 and number = $2`, issue.spec, result.SpecVersion).Scan(&cursor); err != nil || cursor != history.head {
 		t.Fatalf("the conversion's spec version stands at update %d (%v), want the rebuilt head %d", cursor, err, history.head)

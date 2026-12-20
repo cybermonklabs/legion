@@ -22,6 +22,7 @@ var databaseURLReaders = []string{
 	"lens-kind-add",
 	"premortem-convert",
 	"keyword-versions-restore",
+	"history-floor-drain",
 	"stored-order",
 	"delivery-audit",
 	"project-owner",

@@ -910,12 +910,15 @@ type preparedMark struct {
 // preparedRebuild is a decode-cap rebuild a write of the transaction found it needs
 // (rebuildUpload), which each next preparation readies outside every transaction (readyRebuild):
 // the answer of this process and of every other live one to whether a room of the document may be
-// open (cause, err), so the write's transaction waits for no process's answer. The rebuild that
-// takes it up marks the document as rebuilding for its transaction (adoptRebuild).
+// open (cause, err), so the write's transaction waits for no process's answer, and, where none
+// may, the rebuild itself, committed before the write's next attempt begins (rebuildAhead), whose
+// report rebuilt holds. The rebuild that takes it up marks the document as rebuilding for its
+// transaction (adoptRebuild).
 type preparedRebuild struct {
-	ready bool
-	cause string
-	err   error
+	ready   bool
+	cause   string
+	err     error
+	rebuilt *RebuiltDocument
 }
 
 type preparationContextKey struct{}
@@ -1090,7 +1093,7 @@ func (p *Preparation) Again(ctx context.Context) error {
 			}
 		}
 		if d.rebuild != nil {
-			s.readyRebuild(ctx, d.rebuild, artifactID)
+			s.readyRebuild(ctx, d.rebuild, artifactID, true)
 			if err := ctx.Err(); err != nil {
 				return err
 			}
