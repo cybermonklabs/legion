@@ -399,7 +399,8 @@ func nodeTestProxyTarget(t *testing.T) (string, <-chan string) {
 
 // A NATS server's supervisor starts the route delay proxy its proxy file names with the server's
 // first start, so a peer's route that dials the proxy reaches the server's cluster port at the
-// file's round trip. A route speaks no client protocol, so the proxy keeps no request.
+// file's round trip. A route speaks no client protocol, so the proxy keeps no request; a read of
+// the container answers how long the proxy spun holding the route's bytes.
 func TestANATSServersSupervisorRelaysItsRoutesThroughItsDelayProxy(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -439,6 +440,9 @@ func TestANATSServersSupervisorRelaysItsRoutesThroughItsDelayProxy(t *testing.T)
 	}
 	if taken, _ := s.do(ctx, "take-requests", nil); taken.Error != "" || len(taken.Requests) != 0 {
 		t.Errorf("take-requests answers %s, want no request of a route", workloadRaw(taken))
+	}
+	if read, _ := s.do(ctx, "read-cgroup", nil); read.ProxySpinNS == nil || *read.ProxySpinNS == 0 {
+		t.Errorf("read-cgroup answers %s, want how long the route proxy spun", workloadRaw(read))
 	}
 }
 

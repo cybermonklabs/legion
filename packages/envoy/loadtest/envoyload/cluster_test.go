@@ -3,6 +3,8 @@ package envoyload
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -44,8 +46,10 @@ func clusterTestWorkload(t *testing.T, workDir string, rtt *ProductionRouteRTT) 
 // advertises a port where nothing listens, so no route a server learns from gossip skips a proxy.
 // Three servers so configured form their cluster with every route at least its link's round trip,
 // as nats-server measures it, and the record keeps each server's routes as its /routez read them,
-// beside production's reading of each link and the delay to fan-out. A run on the listener dials
-// its peers' cluster ports directly.
+// each with the link it crosses, from the server that dialed it, that link's reading and how far
+// above it the route measured, beside production's reading of each link and the delay to fan-out.
+// The gate fails naming each route more than 0.15 ms above its link's reading, and no other. A run
+// on the listener dials its peers' cluster ports directly.
 func TestTheNativeClusterRoutesCrossEachLinksRouteDelay(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -139,18 +143,35 @@ func TestTheNativeClusterRoutesCrossEachLinksRouteDelay(t *testing.T) {
 			}
 		}
 	}
-	if err := w.readRoutes(ctx); err != nil {
-		t.Fatal(err)
-	}
+	routesErr := w.readRoutes(ctx)
 	w.recordMu.Lock()
 	record := w.nativeJobsRecord(nil)
 	w.recordMu.Unlock()
-	read := map[string]bool{}
+	read, over := map[string]bool{}, false
+	var excess []float64
 	for _, route := range record.Routes {
-		if route.RTTMS < float64(least(route.Server, route.Remote))/float64(time.Millisecond) || route.ReadAt.IsZero() {
-			t.Errorf("the record's route %+v has less than its link's round trip", route)
+		link, _ := reading.link(route.From, route.To)
+		crosses := (route.From == route.Server && route.To == route.Remote) || (route.From == route.Remote && route.To == route.Server)
+		if !crosses || route.SetMS != link.RoundTripMS || route.RTTMS < route.SetMS ||
+			math.Abs(route.OverMS-(route.RTTMS-route.SetMS)) > 1e-9 || route.ReadAt.IsZero() {
+			t.Errorf("the record's route %+v does not carry its link's reading and its round trip's excess over it", route)
 		}
+		named := routesErr != nil && strings.Contains(routesErr.Error(), fmt.Sprintf("%s's route to %s read %s,", route.Server, route.Remote, route.RTT))
+		if past := route.OverMS > 0.15; past != named {
+			t.Errorf("the gate names %s's route to %s %t (%v), more than 0.15 ms above its link %t: %+v", route.Server, route.Remote, named, routesErr, past, route)
+		}
+		over = over || route.OverMS > 0.15
+		excess = append(excess, route.OverMS)
 		read[route.Server+" "+route.Remote] = true
+	}
+	if over != (routesErr != nil) {
+		t.Errorf("the gate answers %v, want a failure exactly where a route is more than 0.15 ms above its link", routesErr)
+	}
+	// A link's reading and its reverse's differ by 8 ms or more, so routes given the reverse of the
+	// link they cross read 8 ms or more above it; a loaded pod delays some routes' pings by as much,
+	// but not most.
+	if slices.Sort(excess); len(excess) == 0 || excess[(len(excess)-1)/2] >= 4 {
+		t.Errorf("the record's routes read %v ms above their links' readings, want a median under 4 ms of routes each given the link it crosses", excess)
 	}
 	for _, server := range jobServers {
 		for _, peer := range jobServers {

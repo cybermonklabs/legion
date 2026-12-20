@@ -2,12 +2,19 @@ package envoyload
 
 import (
 	"bufio"
+	"fmt"
 	"io"
+	"maps"
 	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // delayProxyTestServer accepts one connection on a loopback port and hands it to serve.
@@ -96,6 +103,91 @@ func TestTheDelayProxyAddsItsRoundTripAndKeepsOrder(t *testing.T) {
 	if took := time.Since(burst); took > 50*roundTrip {
 		t.Errorf("the burst of 51 writes took %s to cross, want each held about half of %s in parallel", took, roundTrip)
 	}
+}
+
+// A route through the delay proxy runs at the round trip the proxy is set to, as nats-server
+// measures it with its route pings. Two servers whose routes cross a proxy set to production's
+// lowest link reading, 0.505 ms, read every round trip at least that; and the median of the least
+// each of their routes read is at most 0.15 ms above a twin pair's, whose routes cross a proxy
+// set to nothing, plus 0.505 ms. The twin carries what the pod's own loopback and the relay cost,
+// which under gVisor is above 0.15 ms by itself; a quarter millisecond held on Go's timer, which
+// wakes on whole milliseconds, put the median a millisecond or more above it.
+func TestARouteThroughTheDelayProxyRunsAtItsSetRoundTrip(t *testing.T) {
+	t.Parallel()
+	const roundTrip, above = 505 * time.Microsecond, 150 * time.Microsecond
+	twin, delayed := delayProxyRouteLeast(t, "twin", 0), delayProxyRouteLeast(t, "delayed", roundTrip)
+	twinMedian, delayedMedian := medianDuration(twin), medianDuration(delayed)
+	if delayedMedian > twinMedian+roundTrip+above {
+		t.Errorf("the routes through the proxy at %s read %v at the least, median %s; want at most %s above the twin's %s (%v) plus %s",
+			roundTrip, delayed, delayedMedian, above, twinMedian, twin, roundTrip)
+	}
+}
+
+// delayProxyRouteLeast starts two in-process servers named for pair, the second routing to the
+// first through a route delay proxy of roundTrip, and answers the least round trip each route of
+// either server read in its first ten distinct readings, a route pinging every 20 ms. A reading
+// below roundTrip fails t.
+func delayProxyRouteLeast(t *testing.T, pair string, roundTrip time.Duration) []time.Duration {
+	t.Helper()
+	const readings = 10
+	start := func(name string, routes []*url.URL) *natsserver.Server {
+		t.Helper()
+		srv, err := natsserver.NewServer(&natsserver.Options{ServerName: name, Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoSigs: true, NoLog: true,
+			Cluster: natsserver.ClusterOpts{Name: pair, Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoAdvertise: true, PingInterval: 20 * time.Millisecond},
+			Routes:  routes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go srv.Start()
+		t.Cleanup(srv.Shutdown)
+		if !srv.ReadyForConnections(10 * time.Second) {
+			t.Fatalf("server %s did not start", name)
+		}
+		return srv
+	}
+	b := start(pair+"-b", nil)
+	proxy, err := startRouteDelayProxy("127.0.0.1:0", b.ClusterAddr().String(), roundTrip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = proxy.Close() })
+	a := start(pair+"-a", []*url.URL{{Scheme: "nats", Host: proxy.Addr()}})
+
+	type route struct {
+		server string
+		rid    uint64
+	}
+	last, read, least := map[route]string{}, map[route]int{}, map[route]time.Duration{}
+	testwait.Eventually(t, fmt.Sprintf("each route of %s to read %d round trips", pair, readings), func() bool {
+		enough := true
+		for _, srv := range []*natsserver.Server{a, b} {
+			routez, err := srv.Routez(&natsserver.RoutezOptions{})
+			if err != nil || len(routez.Routes) == 0 {
+				return false
+			}
+			for _, r := range routez.Routes {
+				key := route{srv.Name(), r.Rid}
+				if rtt, err := time.ParseDuration(r.RTT); err == nil && rtt > 0 && r.RTT != last[key] && read[key] < readings {
+					last[key], read[key] = r.RTT, read[key]+1
+					if rtt < roundTrip {
+						t.Errorf("%s's route %d read a round trip of %s, below the proxy's %s", key.server, key.rid, rtt, roundTrip)
+					}
+					if l, ok := least[key]; !ok || rtt < l {
+						least[key] = rtt
+					}
+				}
+				enough = enough && read[key] >= readings
+			}
+		}
+		return enough
+	})
+	return slices.Collect(maps.Values(least))
+}
+
+// medianDuration is the median of ds, the lower middle one of an even count.
+func medianDuration(ds []time.Duration) time.Duration {
+	sorted := slices.Sorted(slices.Values(ds))
+	return sorted[(len(sorted)-1)/2]
 }
 
 // Once it records, the delay proxy keeps each publish fan-out sends through it, PUB or HPUB, with

@@ -1504,14 +1504,19 @@ type R3Process struct {
 // NATSContainer is a NATS server's container as its node's last read-cgroup answer read it
 // (results-v1.schema.json, nats_container): its cgroup's memory.current, memory.max (max for no
 // limit), memory.events and cpu.max, and the GOMEMLIMIT of its server process's environment (""
-// where it holds none), each nil where that answer did not read it. LostAt is when its node
-// answered no read within WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's.
+// where it holds none), each nil where that answer did not read it. CPUUsageUsec is its cgroup's
+// cpu.stat usage_usec, the CPU of every process in it, and ProxySpinNS how long the route delay
+// proxies its node runs had spun by then (DelayProxy.Spun), CPU in that usage that is neither the
+// server's nor the node's own work. LostAt is when its node answered no read within
+// WorkloadRuntimeOptions.NodeLostAfter; the values stay the last answer's.
 type NATSContainer struct {
 	ReadAt        *time.Time        `json:"read_at"`
 	MemoryCurrent *uint64           `json:"memory_current"`
 	MemoryMax     *string           `json:"memory_max"`
 	MemoryEvents  map[string]uint64 `json:"memory_events"`
 	CPUMax        *CPUMax           `json:"cpu_max"`
+	CPUUsageUsec  *uint64           `json:"cpu_usage_usec"`
+	ProxySpinNS   *uint64           `json:"proxy_spin_ns"`
 	GoMemLimit    *string           `json:"gomemlimit"`
 	LostAt        *time.Time        `json:"lost_at"`
 }

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"net"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,13 +32,19 @@ const delayProxyMaxLine = 4096
 // A proxy of a client's connections reads the NATS client protocol. Once it records (Record), it
 // keeps each publish a client sends through it, PUB or HPUB, with its subject and the time it read
 // it, and the time it read the server's first message to the publish's reply subject, which is the
-// request's answer, with that answer's header status; Take hands them over. A proxy of routes reads
-// no protocol and keeps nothing.
+// request's answer, with that answer's header status; Take hands them over. It holds each chunk on
+// Go's timer, whose millisecond late is small beside fan-out's 45 ms.
+//
+// A proxy of routes reads no protocol and keeps nothing. Production's route links run at about half
+// a millisecond, which Go's timer cannot hold, so it holds each chunk with a shortSleeper and counts
+// the time that spent spinning (Spun), CPU of the NATS container it runs in that is not the
+// server's.
 type DelayProxy struct {
 	listener net.Listener
 	target   string
 	delay    time.Duration
-	reads    bool
+	route    bool
+	spun     atomic.Int64
 
 	mu        sync.Mutex
 	recording bool
@@ -65,15 +73,15 @@ type ProxyRequest struct {
 // StartDelayProxy listens on listen and relays each connection to target with roundTrip added,
 // reading the NATS client protocol of each.
 func StartDelayProxy(listen, target string, roundTrip time.Duration) (*DelayProxy, error) {
-	return startDelayProxy(listen, target, roundTrip, true)
+	return startDelayProxy(listen, target, roundTrip, false)
 }
 
 // startRouteDelayProxy is StartDelayProxy for NATS routes, whose protocol it does not read.
 func startRouteDelayProxy(listen, target string, roundTrip time.Duration) (*DelayProxy, error) {
-	return startDelayProxy(listen, target, roundTrip, false)
+	return startDelayProxy(listen, target, roundTrip, true)
 }
 
-func startDelayProxy(listen, target string, roundTrip time.Duration, reads bool) (*DelayProxy, error) {
+func startDelayProxy(listen, target string, roundTrip time.Duration, route bool) (*DelayProxy, error) {
 	if roundTrip < 0 {
 		return nil, errors.New("delay proxy: the round trip is negative")
 	}
@@ -81,7 +89,7 @@ func startDelayProxy(listen, target string, roundTrip time.Duration, reads bool)
 	if err != nil {
 		return nil, err
 	}
-	p := &DelayProxy{listener: listener, target: target, delay: roundTrip / 2, reads: reads, pending: map[string]int{}, conns: map[net.Conn]struct{}{}}
+	p := &DelayProxy{listener: listener, target: target, delay: roundTrip / 2, route: route, pending: map[string]int{}, conns: map[net.Conn]struct{}{}}
 	p.wg.Add(1)
 	go p.accept()
 	return p, nil
@@ -89,6 +97,9 @@ func startDelayProxy(listen, target string, roundTrip time.Duration, reads bool)
 
 // Addr is the address the proxy listens on.
 func (p *DelayProxy) Addr() string { return p.listener.Addr().String() }
+
+// Spun is how long the proxy has spun waiting for its chunks' times, nothing for a client's proxy.
+func (p *DelayProxy) Spun() time.Duration { return time.Duration(p.spun.Load()) }
 
 // proxyAnswerWait is how long Take holds back a request whose answer has not come, so a request
 // taken while its answer is on its way still has it.
@@ -187,8 +198,45 @@ type delayChunk struct {
 	due  time.Time
 }
 
+// fineTimerLateAtFirst is how late a shortSleeper expects its timer to end a sleep before it has
+// slept once: about as late as Go's timer wakes, so its first waits spin rather than run late.
+const fineTimerLateAtFirst = 2 * time.Millisecond
+
+// shortSleeper waits for one direction's chunks of a route proxy: it sleeps on its fineTimer for
+// the part of each wait that such a sleep is expected to end within, and spins the rest, so a chunk
+// leaves within microseconds of its time and never before. late is that expectation: it rises at
+// once to a sleep that ended later, and eases by a sixteenth toward each that ended sooner, and
+// toward nothing on each wait too short to sleep, so a stall raises it for a few chunks rather than
+// for good. On a node's kernel a short sleep ends within tens of microseconds and most of each wait
+// sleeps; under gVisor one often ends a millisecond late and most waits spin.
+type shortSleeper struct {
+	timer *fineTimer
+	late  time.Duration
+}
+
+// wait returns at due, never before, and answers how long it spun.
+func (s *shortSleeper) wait(due time.Time) time.Duration {
+	if sleep := time.Until(due) - s.late; sleep > 0 {
+		start := time.Now()
+		s.timer.sleep(sleep)
+		if over := time.Since(start) - sleep; over > s.late {
+			s.late = over
+		} else {
+			s.late -= (s.late - over) / 16
+		}
+	} else {
+		s.late -= s.late / 16
+	}
+	spin := time.Now()
+	for now := spin; now.Before(due); now = time.Now() {
+		runtime.Gosched()
+	}
+	return time.Since(spin)
+}
+
 // relay reads src and writes each chunk to dst at its due time. Once src ends, the chunks read are
-// written, and dst's write side is closed, so a peer that ends its writes is seen to end.
+// written, and dst's write side is closed, so a peer that ends its writes is seen to end. A route
+// proxy that cannot make its direction's timer relays nothing and closes src.
 func (p *DelayProxy) relay(src, dst net.Conn, fromServer bool) {
 	defer p.wg.Done()
 	chunks := make(chan delayChunk, delayProxyQueue)
@@ -196,11 +244,24 @@ func (p *DelayProxy) relay(src, dst net.Conn, fromServer bool) {
 	go func() {
 		defer close(written)
 		failed := false
+		var short *shortSleeper
+		if p.route {
+			timer, err := newFineTimer()
+			if err != nil {
+				failed = true
+				_ = src.Close()
+			} else {
+				defer timer.close()
+				short = &shortSleeper{timer: timer, late: fineTimerLateAtFirst}
+			}
+		}
 		for chunk := range chunks {
 			if failed {
 				continue
 			}
-			if wait := time.Until(chunk.due); wait > 0 {
+			if short != nil {
+				p.spun.Add(int64(short.wait(chunk.due)))
+			} else if wait := time.Until(chunk.due); wait > 0 {
 				time.Sleep(wait)
 			}
 			if _, err := dst.Write(chunk.data); err != nil {
@@ -210,7 +271,7 @@ func (p *DelayProxy) relay(src, dst net.Conn, fromServer bool) {
 		}
 	}()
 	var parser *natsLines
-	if p.reads {
+	if !p.route {
 		parser = &natsLines{server: fromServer}
 	}
 	buffer := make([]byte, 32<<10)

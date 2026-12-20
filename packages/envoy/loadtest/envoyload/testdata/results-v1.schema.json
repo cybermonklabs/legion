@@ -963,6 +963,7 @@
         "routes": {
           "type": "array",
           "items": {
+            "$comment": "One route as its server's /routez read it, with the link it crosses, from the server that dialed it (from) to the one whose route delay proxy it crosses (to), production's reading of that link, which that proxy adds (set_ms), and how far the measured round trip is above it (over_ms); the gate fails a route more than 0.15 ms above. from, to, set_ms and over_ms are not required, since an earlier record holds no such keys.",
             "type": "object",
             "required": ["server", "remote", "rtt", "rtt_ms", "read_at"],
             "properties": {
@@ -970,7 +971,11 @@
               "remote": { "type": "string" },
               "rtt": { "type": "string" },
               "rtt_ms": { "type": "number", "minimum": 0 },
-              "read_at": { "$ref": "#/$defs/time" }
+              "read_at": { "$ref": "#/$defs/time" },
+              "from": { "type": "string", "minLength": 1 },
+              "to": { "type": "string", "minLength": 1 },
+              "set_ms": { "type": "number", "exclusiveMinimum": 0 },
+              "over_ms": { "type": "number" }
             }
           }
         },
@@ -1595,7 +1600,7 @@
       }
     },
     "nats_container": {
-      "$comment": "A NATS server's container as its node's last read-cgroup answer read it: its cgroup's memory.current, memory.max (max for no limit) and memory.events, and the GOMEMLIMIT of its server process's environment (\"\" where it holds none). A value that answer did not read is null. An oom_kill above 0 in memory.events failed the run. lost_at is when its node answered no read-cgroup within its bound, which failed the run; the values stay the last answer's. cpu_max is its cgroup's cpu.max; it is not required, since an earlier record holds no such key.",
+      "$comment": "A NATS server's container as its node's last read-cgroup answer read it: its cgroup's memory.current, memory.max (max for no limit) and memory.events, and the GOMEMLIMIT of its server process's environment (\"\" where it holds none). A value that answer did not read is null. An oom_kill above 0 in memory.events failed the run. lost_at is when its node answered no read-cgroup within its bound, which failed the run; the values stay the last answer's. cpu_max is its cgroup's cpu.max; cpu_usage_usec is its cgroup's cpu.stat usage_usec, the CPU of every process in it; proxy_spin_ns is how long the route delay proxies its node runs had spun by then, CPU in that usage that is neither the server's nor the node's own work. None of the three is required, since an earlier record holds no such key.",
       "type": "object",
       "required": ["read_at", "memory_current", "memory_max", "memory_events", "gomemlimit", "lost_at"],
       "properties": {
@@ -1604,6 +1609,8 @@
         "memory_max": { "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^([0-9]+|max)$" }] },
         "memory_events": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
         "cpu_max": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/cpu_max" }] },
+        "cpu_usage_usec": { "$ref": "#/$defs/nullable_count" },
+        "proxy_spin_ns": { "$ref": "#/$defs/nullable_count" },
         "gomemlimit": { "type": ["string", "null"] },
         "lost_at": { "$ref": "#/$defs/nullable_time" }
       }

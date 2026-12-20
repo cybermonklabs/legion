@@ -366,6 +366,19 @@ func (s *NodeSupervisor) closeProxies() {
 	}
 }
 
+// proxiesSpun is how long proxies have spun in all, in nanoseconds (DelayProxy.Spun), nil where
+// there are none.
+func proxiesSpun(proxies []replicaProxy) *uint64 {
+	if len(proxies) == 0 {
+		return nil
+	}
+	var spun time.Duration
+	for _, p := range proxies {
+		spun += p.proxy.Spun()
+	}
+	return new(uint64(spun))
+}
+
 // PID is the running server's pid, or 0.
 func (s *NodeSupervisor) PID() int {
 	if p := s.current(); p != nil && !p.exited() {
@@ -544,7 +557,8 @@ func (p *nodeProcess) exit() *WaitResult {
 
 // nodeAnswer is the answer to one control request, the <tag>.done file. Exit is how the current
 // process ended, where it has; Requests is what a replica's delay proxies kept (take-requests);
-// Reach is each reach of a reach request.
+// Reach is each reach of a reach request; ProxySpinNS is how long the supervisor's delay proxies
+// have spun, in nanoseconds (DelayProxy.Spun), on a read-cgroup of a supervisor that runs any.
 type nodeAnswer struct {
 	Command     string          `json:"command"`
 	At          time.Time       `json:"at"`
@@ -556,6 +570,7 @@ type nodeAnswer struct {
 	Error       string          `json:"error,omitempty"`
 	Cgroup      *CgroupSnapshot `json:"cgroup,omitempty"`
 	Proc        *ProcSnapshot   `json:"proc,omitempty"`
+	ProxySpinNS *uint64         `json:"proxy_spin_ns,omitempty"`
 	Requests    []ProxyRequest  `json:"requests,omitempty"`
 	Reach       []NATSReach     `json:"reach,omitempty"`
 }
@@ -736,6 +751,7 @@ func (s *NodeSupervisor) do(ctx context.Context, command string, body []byte) (a
 		proc, procErr := s.ReadProc()
 		s.mu.Lock()
 		planned := s.plannedDown
+		a.ProxySpinNS = proxiesSpun(s.proxies)
 		s.mu.Unlock()
 		if planned && errors.Is(procErr, errNodeNotRunning) {
 			a.PlannedDown = true

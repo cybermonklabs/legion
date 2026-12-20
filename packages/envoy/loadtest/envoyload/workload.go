@@ -1898,10 +1898,11 @@ func (w *loadWorkload) recordContainer(name string, answer nodeAnswer, lost bool
 	if answer.At.IsZero() {
 		return nil
 	}
-	container := &NATSContainer{ReadAt: new(answer.At)}
+	container := &NATSContainer{ReadAt: new(answer.At), ProxySpinNS: answer.ProxySpinNS}
 	if answer.Cgroup != nil {
 		container.MemoryCurrent = new(answer.Cgroup.MemoryCurrent)
 		container.MemoryMax, container.MemoryEvents, container.CPUMax = answer.Cgroup.MemoryMax, answer.Cgroup.MemoryEvents, answer.Cgroup.CPUMax
+		container.CPUUsageUsec = answer.Cgroup.CPUUsageUsec
 	}
 	if answer.Proc != nil {
 		container.GoMemLimit = answer.Proc.GoMemLimit

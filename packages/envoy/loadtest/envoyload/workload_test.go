@@ -4361,12 +4361,15 @@ func TestServerSamplesRejectUnexpectedDeathAndLiveCorruption(t *testing.T) {
 }
 
 // natsContainerAnswer is a node's read-cgroup answer of a live server whose container reads give
-// memory.max, memory.events counting oomKills, cpu.max of five cores, and GOMEMLIMIT.
+// memory.max, memory.events counting oomKills, cpu.max of five cores, the cgroup's CPU use, its
+// route proxies' spin and GOMEMLIMIT.
 func natsContainerAnswer(command string, at time.Time, oomKills uint64) nodeAnswer {
 	return nodeAnswer{Command: command, At: at, PID: 41, Running: true,
 		Cgroup: &CgroupSnapshot{MemoryCurrent: 9 << 30, MemoryMax: new("10737418240"),
-			MemoryEvents: map[string]uint64{"high": 0, "max": 37, "oom": oomKills, "oom_kill": oomKills}, CPUMax: &CPUMax{QuotaUsec: new(uint64(500000)), PeriodUsec: 100000}},
-		Proc: &ProcSnapshot{Status: ProcStatus{Pid: 41}, Stat: ProcStat{Pid: 41, StartTime: 100, UTime: 10}, GoMemLimit: new("8192MiB")}}
+			MemoryEvents: map[string]uint64{"high": 0, "max": 37, "oom": oomKills, "oom_kill": oomKills}, CPUMax: &CPUMax{QuotaUsec: new(uint64(500000)), PeriodUsec: 100000},
+			CPUUsageUsec: new(uint64(73000000))},
+		ProxySpinNS: new(uint64(1250000000)),
+		Proc:        &ProcSnapshot{Status: ProcStatus{Pid: 41}, Stat: ProcStat{Pid: 41, StartTime: 100, UTime: 10}, GoMemLimit: new("8192MiB")}}
 }
 
 // natsContainerWorkload is a workload whose servers' nodes answer each request with answers[i].
@@ -4383,8 +4386,9 @@ func natsContainerWorkload(t *testing.T, ctx context.Context, serving *sync.Wait
 	return w
 }
 
-// A process sample keeps each NATS container's memory.max, memory.events, cpu.max and GOMEMLIMIT
-// from its node's answer, and a value the node did not read as null, never as a value.
+// A process sample keeps each NATS container's memory.max, memory.events, cpu.max, CPU use, its
+// route proxies' spin and GOMEMLIMIT from its node's answer, and a value the node did not read as
+// null, never as a value.
 func TestAProcessSampleKeepsEachNATSContainersMemoryAndGoMemLimit(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -4396,15 +4400,15 @@ func TestAProcessSampleKeepsEachNATSContainersMemoryAndGoMemLimit(t *testing.T) 
 		func(command string) nodeAnswer { return natsContainerAnswer(command, at, 0) },
 		func(command string) nodeAnswer {
 			a := natsContainerAnswer(command, at, 0)
-			a.Cgroup.MemoryMax, a.Cgroup.MemoryEvents, a.Cgroup.CPUMax, a.Proc.GoMemLimit = nil, nil, nil, nil
+			a.Cgroup.MemoryMax, a.Cgroup.MemoryEvents, a.Cgroup.CPUMax, a.Cgroup.CPUUsageUsec, a.ProxySpinNS, a.Proc.GoMemLimit = nil, nil, nil, nil, nil, nil
 			return a
 		})
 	if err := w.sampleProcesses(ctx); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"nats-0": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":"10737418240","memory_events":{"high":0,"max":37,"oom":0,"oom_kill":0},"cpu_max":{"quota_usec":500000,"period_usec":100000},"gomemlimit":"8192MiB","lost_at":null}`,
-		"nats-1": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":null,"memory_events":null,"cpu_max":null,"gomemlimit":null,"lost_at":null}`,
+		"nats-0": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":"10737418240","memory_events":{"high":0,"max":37,"oom":0,"oom_kill":0},"cpu_max":{"quota_usec":500000,"period_usec":100000},"cpu_usage_usec":73000000,"proxy_spin_ns":1250000000,"gomemlimit":"8192MiB","lost_at":null}`,
+		"nats-1": `{"read_at":"2026-12-14T07:00:00Z","memory_current":9663676416,"memory_max":null,"memory_events":null,"cpu_max":null,"cpu_usage_usec":null,"proxy_spin_ns":null,"gomemlimit":null,"lost_at":null}`,
 	}
 	schema := resultsSchema(t, "#/$defs/process_resources")
 	for name, want := range want {
