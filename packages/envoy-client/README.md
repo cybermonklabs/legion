@@ -450,16 +450,12 @@ go build -o <dir>/agent-secrets ./cmd/cipher
 `//packages/envoy:envoy_stack_binaries` is all of the commands above, built by Bazel. A Bazel
 target that starts a stack holds it as data and sets
 `LEGION_ENVOY_STACK_BIN = "$(rlocationpath //packages/envoy:envoy_stack_binaries)"` in its `env`,
-so its stacks start the binaries of its own runfiles and run no `go`. One whose stacks read no
-server of the job runs in the sandbox, as the session-stall suites and the broker credential suite
-do; the fixture CI job's suite (`:bun_test_ci_report`) sets the variable the same way but runs
-outside the sandbox, as it reads the leg's Postgres service (this package's `BUILD.bazel`). Each
-keeps the bundle out of its own copy of the tree with a `BUN_RUNNER_RUNFILE_ONLY_` entry
-(`bazel/bun/runner.sh`), since it reads the binaries under `TEST_SRCDIR` and never in that copy.
-The other live suites of a real Dispatch, which also read the leg's Postgres service, inherit the
-variable instead: a CI leg whose part holds a test that inherits it builds the bundle, copies it
-into the leg's runtime directory before testing, and exports `LEGION_ENVOY_STACK_BIN`, that
-absolute directory (`.github/scripts/ci-leg.sh prepare`). The
+so its stacks start the binaries of its own runfiles and run no `go`, in the sandbox with the
+network blocked. The live suites of a real Dispatch also start the Postgres server their
+`postgres_bun` service gives them, where the Dispatch stack and the CI results stack make their
+databases (this package's `BUILD.bazel`). Each keeps the bundle out of its own copy of the tree
+with a `BUN_RUNNER_RUNFILE_ONLY_` entry (`bazel/bun/runner.sh`), since it reads the binaries under
+`TEST_SRCDIR` and never in that copy. The
 commands the TypeScript stack helpers start are `STACK_COMMANDS` in `test/envoy-stack.ts`: a
 helper asked for a command the list does not name fails at once, set or not
 (`packages/pi-envoy/scripts/smoke-role-takeover.sh` reads the directory itself, the same way, for

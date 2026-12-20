@@ -292,17 +292,23 @@ go_test(
         # TestThePushStepsStopBoundIsTheStepsOwnBound reads the step's bound from it.
         "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
+        "//packages/daemon:legion_go_srcs",  # keep
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":legion_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    # Its builds of legion, which link values chosen at run time with -X, and its go list of
+    # legion's packages for each release target run the declared go and module proxy in the tree of
+    # the files declared here (source_tree, testcheckout): legion's sources (legion_go_srcs) and the
+    # workspace and module files (the go tool's //:go_work). Its database tests use a Postgres
+    # server of the target's own (services).
+    services = ["postgres"],
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",

@@ -13,9 +13,7 @@ import { z } from "zod";
 // set), a runfiles path that the stack reads under TEST_SRCDIR. Each Bazel target that starts a
 // stack holds //packages/envoy:envoy_stack_binaries in its data and sets the variable to that
 // bundle's rlocationpath, so the stack starts the binaries Bazel built into the test's own runfiles
-// and no suite compiles them beside rows that read real clocks. A target that still inherits the
-// variable from a CI leg gets an absolute copy of the same bundle (.github/scripts/ci-leg.sh
-// prepare).
+// and no suite compiles them beside rows that read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN, TEST_SRCDIR } = process.env;
 
 /**
