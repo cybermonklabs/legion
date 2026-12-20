@@ -1214,6 +1214,31 @@ func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
 	}
 }
 
+// nextStepOf is the next prompt any agent of the issue is given that tells a step want accepts,
+// taken (take), with its agent. Each prompt before it that tells another step is held back for the
+// walk (queue), in the order given, and each that tells no step is passed over (passOver). Two
+// steps the daemon gives at once, such as the retro beside the merge, reach the walk in either
+// order, so a test that waits for one of them names it here rather than taking the first.
+func (r *tasksRig) nextStepOf(what string, want func(taskStep) bool) (*stepClaimant, taskStep) {
+	r.t.Helper()
+	var held []takenPrompt
+	defer func() { r.queue = append(held, r.queue...) }()
+	for {
+		c, prompt := r.nextPrompt(what)
+		step, ok := taskStepOf(prompt)
+		if !ok {
+			r.passOver(c, prompt)
+			continue
+		}
+		if !want(step) {
+			held = append(held, takenPrompt{agent: c, prompt: prompt})
+			continue
+		}
+		r.take(c, prompt, step)
+		return c, step
+	}
+}
+
 // workStep is c's agent working step, a step of a task it took, as the step's phase does: a review
 // requests changes while the walk is to ask for some of its task (changesAsked), and approves
 // otherwise. afterStep then runs, where a test set it.

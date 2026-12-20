@@ -152,13 +152,14 @@ func TestAJoinThatConflictsIsRepairedByTheFirstStep(t *testing.T) {
 // with a rating of the plan, the daemon takes that completion (retroOf holds it to 200), and the
 // issue goes on to its merge and reaches done. Before that completion, the owner's session asks
 // what its claim owes (`POST /legion/v1/claims/owed`) and is told it owes work, with no architect
-// above it named.
+// above it named. The retro starts beside the merge, so the walk waits for e's retro by name
+// (nextStepOf) and holds the merger's prompt, which may reach it first, for the rest of the walk.
 //
 // Its control, the rule before this release: in enter (internal/workflow/effects_handoffs.go)
 // `place.Kind == record.PlaceRetro && ownersRetro(s.walk)` read as
 // `place.Kind == record.PlaceRetro && false`, under which the retro's entry records, and its start
 // reaches, the implementer's own claim, A's implementer (`implementer`), which never worked e, and
-// the assertion of the retro's step fails. The owed answer's control: claimOwed answering every
+// the assertion of who did the retro fails. The owed answer's control: claimOwed answering every
 // claim that is no phase worker nothing (`!isPhaseWorker(c.Role) && !architect` read as
 // `!isPhaseWorker(c.Role)`), under which the owner is told it owes nothing.
 func TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep(t *testing.T) {
@@ -167,11 +168,9 @@ func TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep(t *testing.T) {
 	r.giveExamplePlan()
 	r.openGate(phase.Implementing)
 	r.walkOn(func() bool { return r.took("e", phase.Testing) == 1 })
-	owner, retro := r.nextStep("the retro of task e")
-	if retro.task != "e" || retro.phase != string(phase.Retro) {
-		t.Fatalf("after e's test the walk was given %s step %d of task %s, want the retro of e",
-			retro.phase, retro.place, retro.task)
-	}
+	owner, retro := r.nextStepOf("the retro of task e", func(s taskStep) bool {
+		return s.task == "e" && s.phase == string(phase.Retro)
+	})
 	owner.mu.Lock()
 	secret := owner.secret
 	owner.mu.Unlock()
