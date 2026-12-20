@@ -570,13 +570,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// workflow core (s.completions nil) judges nothing and writes the record first; every daemon
 	// that runs the workflow has one (daemon_api.go).
 	//
-	// Judge and the apply agree on take-or-refuse only while nothing the core's acceptance rule
-	// reads changes between them in a way that flips that decision. A later input the apply can see
-	// and the judge cannot — a check_states_serial Dispatch writes between the two for a states-path
-	// report (INFRA-7217), among them — must change only what a taken report does, never whether the
-	// core takes or refuses it (the acceptance at rule 14c, core/workflow's attestationOf): if it
-	// could flip that, the judgment would refuse while the apply takes, and a refused report would
-	// write no record while its apply advanced the issue, the defect this order exists to prevent.
+	// A later input that rule 14c reads and the judgment cannot see, such as a tester's states
+	// serial, may change only what a taken report does, never whether it is taken or refused:
+	// otherwise the judgment refuses and writes nothing while the apply takes it.
 	judged := recordBacked && s.completions != nil
 	ctx := r.Context()
 	if judged {
