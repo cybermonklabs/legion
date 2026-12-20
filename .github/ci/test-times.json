@@ -31,6 +31,7 @@
     "49982503409": "3a81ef065ec05aa7082722e722ae3334d2e2bcbd",
     "49982676857": "e3288c676d6403ea1f1861afdc3bcb462e433d7e",
     "50008656244": "779a2270a6a3d107d8564a4b6d5fd6c0e776955a",
+    "50108911372": "06f0e5898d0033ae678e777d5651579444154520",
     "50199392981": "dd11f66636251794321451b206cc683e5011b6a6"
   },
   "targets": {
@@ -341,10 +342,6 @@
     },
     "//.github/scripts:dispatch_browser_samples_test": {
       "uncached_seconds": 10.3,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/scripts:dispatch_browser_shard_record_test": {
-      "uncached_seconds": 0.1,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:dispatch_modules_mode_test": {
@@ -1319,6 +1316,10 @@
       "uncached_seconds": 548.1,
       "uncached_runs": ["49935263740", "49940964109", "49956005393"],
       "cores": 3.48
+    },
+    "//packages/dispatch:e2e_layout": {
+      "uncached_seconds": 681.3,
+      "uncached_runs": ["50108911372"]
     },
     "//packages/dispatch:e2e_multiprocess": {
       "uncached_seconds": 260.7,

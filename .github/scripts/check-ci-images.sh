@@ -469,6 +469,7 @@ REACH = (
     "packages/envoy/internal/testnats/nats.go",
     "packages/envoy/internal/testpg/testpg.go",
     "packages/envoy/internal/tests3/seaweedfs.go",
+    "packages/envoy/internal/eventstoreimage/main.go",
     "packages/envoy-client/test/nats-server.ts",
     ".github/actions/pull-test-images/pull.sh",
     ".github/scripts/dispatch-browser-visual-suite.sh",
@@ -482,7 +483,6 @@ REACH = (
     "scripts/e2e/lib/kind-sandbox.sh",
     "scripts/e2e/tar-pin.sh",
     "scripts/e2e/broker-boot-recovery.sh",
-    "scripts/e2e/controller-exchange.sh",
     # The quality report's two image constants, ShellCheckImage and SqruffImage, which the report
     # runs with docker.
     "tools/quality/internal/tools/shellcheck.go",
@@ -519,12 +519,6 @@ IMAGE_FROM = {
         "the reference in it"
     ),
     ("scripts/e2e/automatic-upgrade-kind.sh", "image"): (
-        "the worker image of the checkout under test: LEGION_E2E_IMAGE, else "
-        "kind_sandbox_worker_image of scripts/e2e/lib/kind-sandbox.sh, which resolves "
-        "ghcr.io/cybermonklabs/legion-worker:sha-<head> to its digest; worker-image.yaml builds it "
-        "from that commit, and .github/ci-images.yaml pins no copy of it to compare"
-    ),
-    ("scripts/e2e/controller-exchange.sh", "image"): (
         "the worker image of the checkout under test: LEGION_E2E_IMAGE, else "
         "kind_sandbox_worker_image of scripts/e2e/lib/kind-sandbox.sh, which resolves "
         "ghcr.io/cybermonklabs/legion-worker:sha-<head> to its digest; worker-image.yaml builds it "

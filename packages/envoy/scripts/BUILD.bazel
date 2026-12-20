@@ -1,6 +1,6 @@
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
@@ -114,6 +114,14 @@ tool_harness_test(
     src = "build-dispatch-build.test.sh",
     data = [":files"],
     tools = ["tar"],
+)
+
+# Job test-arm64: dispatch-build-prepare.sh's ref check and release-base choice in fixture checkouts
+# (CI-pinned, shallow, by-sha, stale and current), against a file:// origin (no network, no build).
+harness_test(
+    name = "dispatch_build_prepare_test",
+    src = "dispatch-build-prepare.test.sh",
+    data = [":files"],
 )
 
 # Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
@@ -333,6 +341,23 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# The isolation test for telemetry-rig.sh (a stub go; no container and no network).
+harness_test(
+    name = "telemetry_rig_test",
+    src = "telemetry-rig.test.sh",
+    data = [":files"],
+)
+
+# Job test-x86_64: the judge and argument test for clickhouse-identity-rig.sh (recorded publisher
+# and store files; no NATS server, ClickHouse or network).
+harness_test(
+    name = "clickhouse_identity_rig_test",
+    src = "clickhouse-identity-rig.test.sh",
+    data = [":files"],
+    deadline = 900,
+    tags = ["x86_64"],
+)
+
 # The no-database API skip check, exercised against passing, skipped and unreadable reports.
 harness_test(
     name = "api_no_database_skips_test",
@@ -409,36 +434,32 @@ go_srcs(
     ],
 )
 
-# Job test-arm64: the local acceptance step, on the listener, natsd and fixturebuckets of
-# :e2e_local_binaries (e2e-local.sh --binaries): it builds nothing. It runs from the tree of its
-# declared files (source_tree), with the declared bun and the node_modules bun_checkout publishes
-# into that tree, so it installs nothing; the tree is its own, so out/e2e is too. natsd claims a
-# loopback address of its own and the listener takes port 0, in the network namespace of the
-# test's own sandbox; every other program it runs (curl, flock, jq, openssl and the shell's
-# utilities) is the platform's, which LEGION_PLATFORM keys (.github/scripts/platform-identity.sh).
-# The wrapper saves the acceptance evidence on success or failure.
+# Job test-arm64: the same local acceptance path, with a pinned Bun install and static Go
+# binaries. The source tree contains only declared files, and block-network leaves the NATS and
+# listener processes their own loopback without reaching a host service. curl, flock, openssl and
+# mkfifo, and the python3 bun-checkout.sh runs, are the runner's, keyed by LEGION_RUNNER_TOOLS.
+sh_binary(
+    name = "e2e_local_runner",
+    srcs = ["e2e-local-bazel.sh"],
+)
+
 with_tools_test(
     name = "e2e_local",
     timeout = "long",
-    args = [
-        "--",
-        "bash",
-        "packages/envoy/scripts/e2e-local-bazel.sh",
-        "$(rootpath :e2e_local_binaries)",
-    ],
+    args = ["$(rootpath :e2e_local_binaries)"],
     data = [
         "e2e-local.sh",
-        "e2e-local-bazel.sh",
         ":e2e_local_binaries",
         ":files_fixtures_github_any",
-        "//:bazel_pins",
         "//packages/envoy-client:srcs",
         "//scripts/e2e/lib:all_files",
     ],
-    test = "//bazel/sh:checkout.sh",
+    tags = ["block-network"],
+    test = ":e2e_local_runner",
     tools = [
         "bun",
         "bun_checkout",
+        "jq",
         "source_tree",
     ],
 )
@@ -458,11 +479,12 @@ static_binaries(
 # Job test-arm64: e2e-refill.sh, every scenario of the proof, in the sandbox, on the binaries of
 # :e2e_refill_binaries (--binaries): it builds nothing. It sources lib/nats-host.sh, which claims
 # the NATS server's loopback address with that loopbackhost, and lib/listener-rig.sh, which starts
-# and stops NATS and the listener on fixed ports, in the network namespace of the test's own
-# sandbox. Every other program it runs (curl, flock, jq, setsid and the shell's utilities) is a
-# program of the runner image that no declared tool answers to, on the system directories of its
-# PATH under --config=ci (.bazelrc), and keys no test. Its evidence directory is in the target's
-# undeclared outputs (TEST_UNDECLARED_OUTPUTS_DIR), which the job's step uploads.
+# and stops NATS and the listener in the network namespace of the test's own sandbox. Two shards
+# run the refusal scenario beside the other scenarios; their listener ports differ. Every other
+# program it runs (curl, flock, jq, setsid and the shell's utilities) is a program of the runner
+# image that no declared tool answers to, on the system directories of its PATH under --config=ci
+# (.bazelrc), and keys no test. Its evidence directory is in each shard's undeclared outputs
+# (TEST_UNDECLARED_OUTPUTS_DIR).
 # keep
 harness_test(
     name = "e2e_refill",
@@ -477,6 +499,10 @@ harness_test(
         ":e2e_refill_binaries",
     ],
     deadline = 3600,
+    shard_count = 2,
+    # Linux only: the script needs setsid and flock, and on Linux each shard's NATS has its own
+    # loopback address.
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 # The programs e2e-refill.sh runs, in one directory under the names it runs them by: the refill
@@ -567,6 +593,7 @@ filegroup(
     srcs = glob(["fixtures/github/*"]),
     visibility = [
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
     ],
 )
@@ -578,6 +605,7 @@ filegroup(
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
         "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
     ],
@@ -588,7 +616,10 @@ filegroup(
 filegroup(
     name = "files_fixtures_slack_any",
     srcs = glob(["fixtures/slack/*"]),
-    visibility = ["//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/intake/receiver:__pkg__",
+        "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
+    ],
 )
 
 # The paths the model manifest names (tools/models/internal/manifest), and the formal-model targets
@@ -835,7 +866,7 @@ static_binaries(
 # What the count-filters HTTP driver (count-filters/) reads: its files, the Dispatch stack
 # launcher of envoy-client's test support (count-filters/run.ts starts startDispatchStack), the
 # dashboard's sources whose count rules count-filters/count-filters.ts imports, with what they
-# import, and the contracts' Dispatch API modules, which GEN_API writes in the copy first.
+# import, and the contracts' Dispatch API modules, which the copy holds (API_GENERATED).
 _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
     "//packages/contracts:api_documents",
     "//packages/contracts:srcs",
@@ -850,7 +881,6 @@ _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
 # declared node), within the 900 s main's executor gave it (--test_timeout=900).
 bun_script_test(
     name = "count_filters_typecheck",
-    before = GEN_API,
     command = [
         "bun",
         "x",
@@ -862,6 +892,7 @@ bun_script_test(
     data = _COUNT_FILTERS_DATA,
     deadline = 900,
     directory = "",
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 
@@ -875,7 +906,6 @@ bun_script_test(
 # (bazel/bun/runner.sh).
 bun_script_test(
     name = "count_filters",
-    before = GEN_API,
     command = [
         "bun",
         "packages/envoy/scripts/count-filters/run.ts",
@@ -887,6 +917,7 @@ bun_script_test(
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
         "LEGION_ENVOY_STACK_BIN": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
     },
+    overlay = API_GENERATED,
     services = ["postgres_bun"],
 )
 
@@ -983,12 +1014,16 @@ sh_binary(
     for build, inherit in [
         (
             "first-rollout",
-            ["DISPATCH_BUILD_CACHE"],
+            [
+                "DISPATCH_BUILD_CACHE",
+                "LEGION_BASE_SHA",
+            ],
         ),
         (
             "previous",
             [
                 "DISPATCH_BUILD_CACHE",
+                "LEGION_BASE_SHA",
                 "TWO_BUILDS_PREVIOUS",
             ],
         ),

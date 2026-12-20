@@ -133,8 +133,8 @@ def dispatch_build_test(
         label, or a pair of a label of a directory and a path in it. The runner exports each as
         its absolute path in the runfiles.
       args: the inner's arguments after the filter.
-      env_inherit: variables the tests read from the leg, beyond the two the preparation reads
-        (DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release).
+      env_inherit: variables the tests read from the leg, beyond the ones the preparation reads
+        (LEGION_BASE_SHA, DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release).
       services: the servers the target starts before the tests (bazel/go/services.bzl).
       tags: the target's tags; no-sandbox among them where the runner prepares a build.
       **kwargs: passed to sh_test (timeout, size and env among them).
@@ -186,6 +186,8 @@ def dispatch_build_test(
     runner_args += ["$(rootpath %s)" % inner] + inner_args + list(args)
 
     inherited = list(env_inherit)
+    if "LEGION_BASE_SHA" not in inherited:
+        inherited.append("LEGION_BASE_SHA")
     if prepared:
         inherited += ["DISPATCH_BUILD_CACHE", "TWO_BUILDS_PREVIOUS"]
 

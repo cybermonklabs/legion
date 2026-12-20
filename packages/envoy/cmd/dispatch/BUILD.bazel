@@ -1,6 +1,7 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 
@@ -35,14 +36,27 @@ CHECKOUT_BUILDS = [
     "TestLegionObservationsProcess",
 ]
 
-# The whole-process staging proof (merge_bot_runtime_test.go): it builds the server and the merge
-# window worker with -overlay in the checkout, stamps the server with the checkout's HEAD, and runs
-# the checkout's dispatch command under bun and its merge-group script; its next-poll recovery case
-# runs the same harness alone (not parallel). dispatch_merge_bot_runtime_test runs both.
+# The whole-process merge bot proofs (merge_bot_runtime_test.go, merge_bot_results_runtime_test.go,
+# and the person-order proof that runs the staging harness, merge_bot_person_order_runtime_test.go):
+# each builds the server and the merge window worker with -overlay in the checkout, stamps the
+# server with the checkout's HEAD, and runs the checkout's dispatch command under bun; the staging
+# proof's next-poll recovery case runs the same harness alone (not parallel).
+# dispatch_merge_bot_runtime_test runs them all.
 # keep
 MERGE_BOT_RUNTIME = [
+    "TestMergeBotResultsReadsRuntime",
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
+    "TestMergeBotPersonOrderRuntime",
+]
+
+# The event store's tests in this package (event_store_boot_test.go, event_store_repositories_test.go):
+# Dispatch, or its Postgres, on the store's ClickHouse, NATS server and reader, each in a container
+# of the test's own. They need Docker, so event_store_containers_test runs them.
+# keep
+EVENT_STORE = [
+    "TestDispatchAppliesTheEventStoreAtBoot",
+    "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
 ]
 
 # The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
@@ -128,6 +142,7 @@ go_library(
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
@@ -135,7 +150,9 @@ go_library(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
@@ -156,6 +173,7 @@ go_library(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/hnswfreeze",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/issuerecords",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/legionfacts",
@@ -184,6 +202,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/projectowners",
+        "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
@@ -285,54 +304,60 @@ go_binary(
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_nats_down"][1]},
 )
 
+# dispatch_test's data, which event_store_containers_test takes too, beside the store image
+# helper: a part given data takes none of its base's (go_test_part).
+_DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
+    ":dispatch_test_c1",
+    ":dispatch_test_c2",
+    ":dispatch_test_facts_c1",
+    ":dispatch_test_facts_c2",
+    ":dispatch_test_merge_group_cancel",
+    ":dispatch_test_nats_down",
+    ":dispatch_test_plain",
+    # The merge bot runtime's GitHub stand-in admits the dispatch inputs it declares
+    # (merge_bot_runtime_inputs_test.go), and a staging control mutates it
+    # (merge_bot_runtime_control_anchors_test.go).
+    "//:.github/workflows/ci.yaml",
+    "//packages/envoy/cmd/github-native-cost",
+    "//packages/envoy/githubrate:all_files",
+    "//packages/envoy/infra/gcp:dispatch.go",
+    "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",
+    # merge_bot_runtime_control_anchors_test.go reads merge_bot_tell.go of
+    # internal/dispatch/api.
+    "//packages/envoy/internal/dispatch/api:go_files",
+    "//packages/envoy/internal/dispatch/docs:all_files",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
+    # merge_bot_runtime_control_anchors_test.go: the files the staging controls mutate.
+    "//packages/envoy/internal/dispatch/asks:go_files",
+    "//packages/envoy/internal/dispatch/mergebot:go_files",
+    "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",
+    "//packages/envoy/internal/dispatch/mergewindow/conflicts:go_files",
+    "//packages/envoy/internal/dispatch/pmdoc:all_files",
+    "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    # event_store_boot_test.go's cases of the event store.
+    "//packages/envoy/internal/dispatch/telemetry:testdata",
+    "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+    "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+]
+
 go_test(
     name = "dispatch_test",
     timeout = "eternal",  # keep
     # Every _test.go file of the directory: a test file added later is in dispatch_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
-    # The skip takes the rows dispatch_alone_test, dispatch_checkout_builds_test and
-    # dispatch_merge_bot_runtime_test run, all untagged, so a tagged run's --test_filter still
-    # selects its tag's rows.
+    # The skip takes the rows dispatch_alone_test, dispatch_checkout_builds_test,
+    # dispatch_merge_bot_runtime_test and event_store_containers_test run, all untagged, so a
+    # tagged run's --test_filter still selects its tag's rows.
     args = [
         "-test.skip",
-        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME),
+        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + EVENT_STORE),
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        ":dispatch_test_c1",  # keep
-        ":dispatch_test_c2",  # keep
-        ":dispatch_test_facts_c1",  # keep
-        ":dispatch_test_facts_c2",  # keep
-        ":dispatch_test_merge_group_cancel",  # keep
-        ":dispatch_test_nats_down",  # keep
-        ":dispatch_test_plain",  # keep
-        # The merge bot runtime's GitHub stand-in admits the dispatch inputs it declares
-        # (merge_bot_runtime_inputs_test.go), and a staging control mutates it
-        # (merge_bot_runtime_control_anchors_test.go).
-        "//:.github/workflows/ci.yaml",  # keep
-        "//packages/envoy/cmd/github-native-cost",  # keep
-        "//packages/envoy/githubrate:all_files",  # keep
-        "//packages/envoy/infra/gcp:dispatch.go",  # keep
-        "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
-        # document_gone_test.go's apiFunctions parses every non-test Go file of
-        # internal/dispatch/api, whatever its build constraint, and
-        # merge_bot_runtime_control_anchors_test.go reads merge_bot_tell.go there.
-        "//packages/envoy/internal/dispatch/api:go_files",  # keep
-        "//packages/envoy/internal/dispatch/docs:all_files",  # keep
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",  # keep
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",  # keep
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",  # keep
-        # merge_bot_runtime_control_anchors_test.go: the files the staging controls mutate.
-        "//packages/envoy/internal/dispatch/mergebot:go_files",  # keep
-        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",  # keep
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts:go_files",  # keep
-        "//packages/envoy/internal/dispatch/pmdoc:all_files",  # keep
-        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",  # keep
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
-        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
-    ],
+    data = _DISPATCH_TEST_DATA,  # keep
     deadline = 3600,  # keep
     embed = [":dispatch_lib"],
     # Every build of a command its tests ask cmdtest for is a declared binary (_TEST_BINARIES), so
@@ -354,6 +379,7 @@ go_test(
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cipherclient/accountsessiontest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cistore",
@@ -361,6 +387,7 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apitest",
@@ -369,10 +396,12 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
@@ -425,6 +454,8 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/testlimits",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttrees",
@@ -445,7 +476,6 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
-        "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testbaseline",
@@ -551,8 +581,7 @@ go_test_part(
 # `git rev-parse HEAD`, in the tree of the files declared here made a git repository of one commit
 # (source_tree_git). It takes no declared binary (its env is empty) and runs on dispatch_test's
 # Postgres, in the sandbox. Its data is what it reads from the tree, the command's workspace
-# packages among it, and the scripts the staging check runs: merge-group-entries.sh, and the
-# edited-migrations-base.sh it calls.
+# packages among it.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
@@ -564,8 +593,6 @@ go_test_part(
     data = [
         ":commands_go_srcs",
         "//:.github/workflows/ci.yaml",
-        "//.github/scripts:edited-migrations-base.sh",
-        "//.github/scripts:merge-group-entries.sh",
         "//packages/cipher-client:tree",
         "//packages/contracts:srcs",
         "//packages/envoy-client:tree",
@@ -580,6 +607,40 @@ go_test_part(
         "go",
         "source_tree_git",
     ],
+)
+
+# EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader and the Postgres
+# Dispatch boots on, from the images of .github/ci-images.yaml loaded under the tags
+# bazel/images/tags.bzl gives them, through telemetrytest's image helper
+# (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER names; telemetrytest.EnvOptions,
+# DispatchDatabaseURL): so it takes no service of dispatch_test's, and dispatch_test's declared
+# binaries and data, with the helper.
+# keep
+go_test_part(
+    name = "event_store_containers_test",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(EVENT_STORE),
+    ],
+    data = _DISPATCH_TEST_DATA + ["//packages/envoy/internal/eventstoreimage"],
+    deadline = 1800,
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+        "LEGION_TEST_PG_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"],
+        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
+        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
+        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
+    },
+    images = [
+        "//bazel/images:ci_clickhouse_server",
+        "//bazel/images:ci_nats_2_15_4_alpine",
+        "//bazel/images:ci_pgvector_textsearch",
+        "//bazel/images:ci_redpanda_connect",
+    ],
+    services = [],
+    tags = ["requires-docker"],
 )
 
 # The runner resolves the checkout from the declared pin, and refuses missing or copied pins; a
@@ -892,6 +953,18 @@ dispatch_build_test(
     tags = [
         "merge-group-placement",
         "x86_64",
+    ],
+)
+
+# .github/scripts/workflow-expressions.test.sh holds the merge bot runtime stand-in's verdict jobs to
+# ci.yaml's job names.
+# keep
+exports_files(
+    [
+        "testdata/merge-bot-runtime/jobs.json",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
     ],
 )
 

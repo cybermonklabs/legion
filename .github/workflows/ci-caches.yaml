@@ -149,7 +149,7 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy build uses them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-working-set"
 
-      # The three binaries scripts/e2e-local.sh builds when it is run by hand.
+      # The stack binaries, as packages/envoy-client/test/envoy-stack.ts builds them.
       - name: Build the listener, natsd and fixturebuckets of the envoy module
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
@@ -257,6 +257,146 @@ jobs:
         env:
           KEY: ${{ steps.go-envoy-test.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
+
+  # go-envoy-race: the race build the host go of ci.yaml's test-arm64 legs reads (the forced-order
+  # targets' race builds), on ubuntu-24.04-arm. Bazel's own caches hold the race targets' objects.
+  # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
+  envoy-race:
+    if: (inputs.only || 'all') == 'all'
+    runs-on: ubuntu-24.04-arm
+    # Cold: the race build 143 s, modules 7 s (probe run 45779631560, of the broader package list
+    # the fill built before it took its readers' packages alone).
+    timeout-minutes: 20
+    outputs:
+      go-envoy-race-arm64: ${{ steps.saved.outputs.go-envoy-race-arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
+      - id: go-envoy-race
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+
+      - name: Mark the restored build cache's entries unused until the builds use them
+        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
+
+      # The race test binaries of the packages the readers build under -race, each built and started
+      # as go test starts it, running no test. They are the forced-order targets' packages, whose
+      # `go test -tags odatrace -race` forced-order.sh runs against a hooked copy of nats-server in a
+      # directory of its own (nats-server, what imports it and the odatrace files compile there), so
+      # those targets read the race standard library, the packages they share and their vet facts.
+      # A `go build -race` would leave no vet facts, so the fill runs `go test`.
+      - name: Build the race test binaries
+        run: ../../.github/scripts/go-envoy-race-fill-build.sh
+        working-directory: packages/envoy
+
+      - name: Delete the build cache's entries the builds did not use, and the module zips
+        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-race-working-set"
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+
+      - name: Name the key this job saved by its architecture
+        id: saved
+        env:
+          KEY: ${{ steps.go-envoy-race.outputs.cache-primary-key }}-${{ github.sha }}
+        run: echo "go-envoy-race-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
+
+  # go-envoy-darwin-vet: the build cache of //packages/envoy:go_vet_darwin alone, in a directory of
+  # its own, on ubuntu-24.04, the runner of the test-x86_64 legs that run that vet.
+  # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds
+  envoy-darwin-vet:
+    if: (inputs.only || 'all') == 'all'
+    runs-on: ubuntu-24.04
+    # Cold, from an empty darwin build cache: the vet 519 s, the job 578 s (scratch run 49633076529).
+    timeout-minutes: 30
+    outputs:
+      go-envoy-darwin-vet-x64: ${{ steps.saved.outputs.go-envoy-darwin-vet-x64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # go-envoy's module cache, to which the envoy job's x64 leg adds every darwin tag set's module
+      # sources. Before any step that runs go: Go's module files are read-only, so a restore after one misses.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+
+      # The newest entry of the family, which the vet below compiles on.
+      - id: go-envoy-darwin-vet
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-darwin
+          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+
+      - name: Mark the restored darwin build cache's entries unused until the vet uses them
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin
+        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-darwin-vet-working-set"
+
+      # The command of //packages/envoy:go_vet_darwin (bazel/go/defs.bzl, go_vet_darwin), on the
+      # GOCACHE that the leg's LEGION_DARWIN_VET_GOCACHE names.
+      - name: Vet the envoy module for darwin, as //packages/envoy:go_vet_darwin does
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin
+        run: |
+          tool=$(go env GOTOOLDIR)/vet status=0
+          flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
+          while IFS= read -r flag; do
+            echo "Vetting for darwin/arm64 with $flag"
+            GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./... || status=1
+          done <<< "$flags"
+          exit "$status"
+        working-directory: packages/envoy
+
+      - name: Delete the darwin build cache's entries the vet did not use
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin
+        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-darwin-vet-working-set"
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-darwin
+          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+
+      - name: Name the key this job saved by its architecture
+        id: saved
+        env:
+          KEY: ${{ steps.go-envoy-darwin-vet.outputs.cache-primary-key }}-${{ github.sha }}
+        run: echo "go-envoy-darwin-vet-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
   # The entries of each refilled family that the fills above replaced, deleted once each fill has
   # saved its new one.

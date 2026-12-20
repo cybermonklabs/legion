@@ -26,13 +26,13 @@ _CI_IMAGES_REACH = [
     "//packages/envoy:docker/merge-window.Dockerfile",
     "//packages/envoy-client:test/nats-server.ts",
     "//packages/envoy/infra/host/heldportwrapper:Dockerfile",
+    "//packages/envoy/internal/eventstoreimage:main.go",
     "//packages/envoy/internal/testnats:nats.go",
     "//packages/envoy/internal/testpg:testpg.go",
     "//packages/envoy/internal/tests3:seaweedfs.go",
     "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
     "//scripts:e2e/automatic-upgrade-kind.sh",
     "//scripts:e2e/broker-boot-recovery.sh",
-    "//scripts:e2e/controller-exchange.sh",
     "//scripts:e2e/issue-pod-start-kind.sh",
     "//scripts:e2e/role-profile-kind.sh",
     "//scripts:e2e/stage1-skeleton.sh",
@@ -307,7 +307,8 @@ def images_targets():
     # Job test-arm64: e2e.yaml's head-worker-image job, which dispatches the worker image's build of
     # the run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
     # captured answers under testdata/dispatch-worker-image. The script sources gh-read.sh and
-    # includes workflow-run-pages.jq.
+    # includes workflow-run-pages.jq; the harness titles its probe and release runs from
+    # worker-image.yaml's run-name, read with workflow_expressions.py.
     harness_test(
         name = "dispatch_worker_image_test",
         src = "dispatch-worker-image.test.sh",
@@ -316,11 +317,13 @@ def images_targets():
             "gh-read.sh",
             "test-lib.sh",
             "workflow-run-pages.jq",
+            "workflow_expressions.py",
             "testdata/gh-read/api-401.stderr",
             "testdata/gh-read/api-403.stderr",
             "testdata/gh-read/api-404.stderr",
             "testdata/gh-read/api-410.stderr",
             "testdata/gh-read/api-502.stderr",
+            "//:github_workflows",
         ],
     )
 
@@ -339,34 +342,44 @@ def images_targets():
     )
 
     # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The declared
-    # go, the one go.work selects, fetches from a file:// proxy of the harness's own.
+    # go, the one go.work selects, fetches from a file:// proxy of the harness's own. Each fixture
+    # holds the check's two Python readers, as the checkout does.
     tool_harness_test(
         name = "check_go_work_sum_test",
         src = "check-go-work-sum.test.sh",
         data = [
             "check-go-work-sum.sh",
+            "shell_commands.py",
             "test-lib.sh",
+            "workflow_paths.py",
             "//packages/daemon:go.mod",
         ],
         tools = ["go"],
     )
 
     # Job test-arm64: the check that every checksum a root workspace download needs is committed,
-    # that go work sync changes no go.mod of the modules go.work uses, and that go mod tidy with no
-    # workspace changes nothing in each of those modules that commits a go.sum. Not a harness: the
-    # check itself, over a copy of the root workspace's go.work, go.work.sum and the go.mod and
-    # go.sum of each module go.work uses (//:go_work), with the other files of those modules linked
-    # in, since go work sync and go mod tidy read their packages: each module's tree
-    # (//packages/envoy:tree holds packages/envoy/infra), so a new import reaches the check too. It
-    # runs in the checkout, so no runner copies those trees. The host go downloads every module, and
-    # the go.mod of each version a module's own graph names, from the proxy into the job's module
-    # cache: no-sandbox, requires-network.
+    # and every checksum a download in the worker image's workspace needs (go.work less the modules
+    # the `go work edit -dropuse` flags of the go-modules stage of
+    # packages/daemon/docker/worker.Dockerfile drop, which the check reads there with
+    # workflow_paths.py and shell_commands.py, so all three are data), that go work sync changes no
+    # go.mod of the modules go.work uses, and that go mod tidy with no workspace changes nothing in
+    # each of those modules that commits a go.sum. Not a harness: the check itself, over a copy of
+    # the root workspace's go.work, go.work.sum and the go.mod and go.sum of each module go.work
+    # uses (//:go_work), with the other files of those modules linked in, since go work sync and go
+    # mod tidy read their packages: each module's tree (//packages/envoy:tree holds
+    # packages/envoy/infra), so a new import reaches the check too. It runs in the checkout, so no
+    # runner copies those trees. The host go downloads every module, and the go.mod of each version
+    # a module's own graph names, from the proxy into the job's module cache: no-sandbox,
+    # requires-network.
     harness_test(
         name = "check_go_work_sum",
         src = "check-go-work-sum.sh",
         checkout = True,
         data = [
+            "shell_commands.py",
+            "workflow_paths.py",
             "//:go_work",
+            "//packages/daemon:docker/worker.Dockerfile",
             "//packages/daemon:tree",
             "//packages/envoy:tree",
             "//tools:tree",

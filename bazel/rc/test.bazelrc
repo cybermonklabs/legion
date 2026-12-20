@@ -17,4 +17,9 @@ test --test_env=LEGION_GH_PATH
 # runner's HOME passes --test_env=HOME on its own command line; a target that runs outside the
 # sandbox and needs it whoever runs it inherits it (env_inherit).
 test --test_env=HOME=
+# Every test runs under bazel/sh/test-path.sh, which takes each directory of mise shims off that
+# PATH before the test starts: under the HOME above, from below the output base, a shim refuses the
+# caller's own mise config as untrusted, so a test on a developer's machine would fail where CI's,
+# whose PATH holds the real programs, passes. A PATH with no shims reaches the test as it is.
+test --run_under=//bazel/sh:test_path
 test --test_output=errors

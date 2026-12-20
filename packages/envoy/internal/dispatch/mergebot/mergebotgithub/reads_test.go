@@ -101,7 +101,7 @@ var failedRuns = map[int64][]fixtureJob{
 	52: {{7001, "test-arm64 (2)", "failure", []step{ran("Set up job", "success"), ran("Download this run's selection", "success"), ran("Run this leg's ordinary bazel test", "success"), ran("Keep the ordinary run's evidence", "success"), ran("Judge this leg", "failure")}, true}},
 	53: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure"), ran("Check the Playwright consumers left the shared store as they found it", "failure")}, true}},
 	54: {{7001, "test-arm64 (2)", "failure", []step{ran("Run this leg's ordinary bazel test", "failure")}, true}},
-	55: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok (staging)", "failure", []step{ran("Check every job", "failure")}, false}},
+	55: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok (dispatch)", "failure", []step{ran("Check every job", "failure")}, false}},
 	56: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok", "failure", []step{ran("Check every job", "failure")}, false}},
 }
 
@@ -182,6 +182,15 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			"head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"}})
 	case path == "/repos/"+repo+"/pulls/8":
 		g.encode(w, map[string]any{"number": 8, "state": "open", "changed_files": 2, "head": map[string]any{"sha": other}, "base": map[string]any{"ref": "main"}})
+	case path == "/repos/"+repo+"/pulls/6":
+		g.encode(w, map[string]any{"number": 6, "state": "open", "changed_files": 1, "head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"}})
+	case path == "/repos/"+repo+"/pulls/6/files":
+		_, _ = w.Write([]byte(`[{"filename":"big.txt","status":"modified","patch":"` + strings.Repeat("a", githubapp.PollResponseLimit) + `"}]`))
+	case path == "/repos/"+repo+"/pulls/5":
+		g.encode(w, map[string]any{"number": 5, "state": "open", "changed_files": 1, "head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"}})
+	case path == "/repos/"+repo+"/pulls/5/files":
+		w.WriteHeader(http.StatusForbidden)
+		g.encode(w, map[string]any{"message": "Resource not accessible by integration"})
 	case path == "/repos/"+repo+"/pulls/9":
 		g.encode(w, map[string]any{"number": 9, "state": "open", "changed_files": 3, "head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"}})
 	case path == "/repos/"+repo+"/pulls/7/files":
@@ -287,10 +296,12 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 // The bot's reads through the App decode what GitHub answers. A pull request's change takes each
 // file by its status: a modified file in Files; an added or a copied one in Files and Added; a
 // removed one in Removed; a renamed one's new path in Files and Added and its old path in Removed;
-// and a list shorter than GitHub's changed_files is Truncated, while a pull request whose head
-// moved is Truncated with no file and no read of its files. A merged pull request reads its head
-// and when it merged. A merge group's runs read each run's attempt, whether it completed, its
-// conclusion and when. A decode that drops a status or a field fails its case.
+// and a list shorter than GitHub's changed_files is Truncated, as is one whose page passes the
+// bound a page is read within even 10 to a page, while a list GitHub refuses is an error, never a
+// truncated change, and a pull request whose head moved is Truncated with no file and no read of
+// its files. A pull request reads its head and base, and a merged one when it merged. A merge
+// group's runs read each run's attempt, whether it completed, its conclusion and when. A decode
+// that drops a status or a field fails its case.
 func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	t.Parallel()
 	reads, g := newReads(t)
@@ -311,13 +322,16 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	if change, err := reads.Changes(ctx, repo, 8, head); err != nil || !change.Truncated || change.Files != nil || g.files8 != 0 {
 		t.Errorf("the change of #8, whose head moved, is %+v, %v after %d reads of its files; want Truncated, no file, no read", change, err, g.files8)
 	}
+	if change, err := reads.Changes(ctx, repo, 6, head); err != nil || !change.Truncated || change.Files != nil {
+		t.Errorf("the change of #6, whose one file passes the page bound, is %+v, %v; want Truncated, no file, no error", change, err)
+	}
 
 	pr, err := reads.PullRequest(ctx, repo, 7)
-	if wantPR := (mergebot.PullRequestState{Head: head, Merged: true, Closed: true, MergedAt: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}); err != nil || pr != wantPR {
+	if wantPR := (mergebot.PullRequestState{Head: head, Base: "main", Merged: true, Closed: true, MergedAt: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}); err != nil || pr != wantPR {
 		t.Errorf("#7 reads %+v, %v; want %+v", pr, err, wantPR)
 	}
-	if open, err := reads.PullRequest(ctx, repo, 8); err != nil || open != (mergebot.PullRequestState{Head: other, Closed: false}) {
-		t.Errorf("open #8 reads %+v, %v; want its current head and Closed false", open, err)
+	if open, err := reads.PullRequest(ctx, repo, 8); err != nil || open != (mergebot.PullRequestState{Head: other, Base: "main", Closed: false}) {
+		t.Errorf("open #8 reads %+v, %v; want its current head, its base and Closed false", open, err)
 	}
 
 	runs, err := reads.MergeGroupRuns(ctx, repo, group)
@@ -328,6 +342,11 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	}
 	if err != nil || !reflect.DeepEqual(runs, wantRuns) {
 		t.Errorf("the merge group's runs read %+v, %v; want %+v", runs, err, wantRuns)
+	}
+	// Last, since a refusal can hold the installation's later reads: a refused list is a failed
+	// read, never a truncated change.
+	if change, err := reads.Changes(ctx, repo, 5, head); err == nil {
+		t.Errorf("the change of #5, whose files GitHub refuses, is %+v with no error; want the refusal, never a truncated change", change)
 	}
 }
 
@@ -371,7 +390,7 @@ func TestStagingFailedTargetsDropsTheStagingVerdictAlone(t *testing.T) {
 	for _, tc := range []struct {
 		run   int64
 		count int
-	}{{55, 1}, {56, 2}} {
+	}{{55, 2}, {56, 1}} {
 		reads, _ := newReads(t)
 		result, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: tc.run, Attempt: 1})
 		if err != nil || len(result.Jobs) != tc.count {

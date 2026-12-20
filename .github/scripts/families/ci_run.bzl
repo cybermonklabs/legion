@@ -39,17 +39,17 @@ def ci_run_targets():
     )
 
     # Job test-arm64: the evidence a leg keeps beside a run's BEP (leg-evidence.sh), over the
-    # captured cold and flaky shapes. leg-evidence.sh converts each Go test log with the declared
-    # go's `go tool test2json`.
-    tool_harness_test(
+    # captured cold and flaky shapes, its Go results converted with the Go SDK's test2json.
+    harness_test(
         name = "leg_evidence_test",
         src = "leg-evidence.test.sh",
         data = [
             "leg-evidence.sh",
             "test-lib.sh",
+            "//bazel/go:test2json",
             "//tools:bazelci_testdata_leg",
         ],
-        tools = ["go"],
+        env = {"LEG_EVIDENCE_TEST_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
     )
 
     harness_test(
@@ -119,6 +119,17 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: the check that a leg's Postgres service allows the connections a Dispatch
+    # test lane needs, the number Bazel's build of the connections program prints.
+    harness_test(
+        name = "pg_connection_ceiling_test",
+        src = "pg-connection-ceiling.test.sh",
+        data = [
+            "pg-connection-ceiling.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the e2e proof selector. Cases read this repository's proof list and the proofs
     # under scripts/e2e.
     harness_test(
@@ -132,13 +143,17 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: go_build_tags.py's cross-platform tag sets, with the declared go.
+    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
+    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set, with the declared
+    # go.
     tool_harness_test(
         name = "go_build_tags_test",
         src = "go-build-tags.test.sh",
         data = [
+            "go-vet-tool.sh",
             "go_build_tags.py",
             "test-lib.sh",
+            "//bazel/go:defs.bzl",
         ],
         tools = ["go"],
     )
@@ -279,24 +294,30 @@ def ci_run_targets():
     )
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
-    # remote).
+    # remote). Its verdict-name case reads the merge bot's verdict names (ready.go),
+    # merge-bot-check's staging verdict and the merge bot runtime stand-in's job list.
     harness_test(
         name = "workflow_expressions_test",
         src = "workflow-expressions.test.sh",
         data = [
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
-            "workflow_expression_unit_cases.py",
             "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",
+            "//packages/envoy/cmd/dispatch:testdata/merge-bot-runtime/jobs.json",
+            "//packages/envoy/cmd/merge-bot-check:staging.go",
+            "//packages/envoy/internal/dispatch/mergebot:ready.go",
         ],
     )
 
     # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the
     # script and through each job condition of ci.yaml with the shared evaluator, the broken copies
     # that must disagree, ci-ok's verdict over fixtures of its needs, the jobs each route starts
-    # with each test job at its most legs (targets.py's JOBS), the steps an empty leg runs, and the
-    # gate's outputs, from gate.sh over the stand-in GitHub, through ci.yaml's wiring.
+    # with each test job at its most legs (targets.py's JOBS), the steps an empty leg runs, every
+    # step and composite-action step a merge group runs that the merge bot's staging push runs too,
+    # each step that push runs, the runner's own included, placed as setup (mergebot's
+    # stagingSetupSteps) or as work, and the gate's outputs, from gate.sh over the stand-in GitHub,
+    # through ci.yaml's wiring.
     harness_test(
         name = "ci_route_test",
         src = "ci-route.test.sh",
@@ -312,7 +333,9 @@ def ci_run_targets():
             "ci-targets/targets.py",
             "gh-read.sh",
             "workflow_expressions.py",
+            "//.github/actions:tree",
             "//:github_workflows",
+            "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
         ],
     )
 

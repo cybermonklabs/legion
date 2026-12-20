@@ -105,8 +105,10 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // target the reader may not see is answered gone, as a target nothing addresses is
 // (refs.TargetNames), and a short id is resolved among the items the reader may see alone
 // (refs.ResolvePrefixes), so an item the reader may not see makes no short id ambiguous and names
-// none. A document, or a block of one, of a project the request's credential does not read now is
-// answered gone too, as a document no row holds is (hiddenDocumentRefs).
+// none. A target of a project the request's credential does not read now is answered gone too,
+// as a target no row holds is, whatever its kind: a document, or a block of one, before anything
+// of it is read (hiddenDocumentRefs), and an issue, an ask, a comment, a message, a block of any
+// of them and every other node once its node is read (unreadProjectTargets).
 //
 // A caller that sent `Dispatch-Trees: 1` is given each block's whole text as its text_tree
 // (blockTrees). The trees are resolved before the ETag is made, because the ETag hashes them: a
@@ -150,10 +152,12 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 //
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under, and caller the request's credential as optionalActor resolves it, whose
-// projects, read once for the request and only where it needs them (withRequestViewer), decide
-// which documents the read names (hiddenDocumentRefs) and which items its short ids name
-// (wholeReferences): a document of a project it does not read is looked up as nothing and answered
-// gone, and never ambiguous. trees is the request's own reader, nil for a caller that asked for no
+// projects, read once for every request (withRequestViewer, requestViewer), decide
+// which documents the read names (hiddenDocumentRefs), which items its short ids name
+// (wholeReferences) and which targets it answers at all (unreadProjectTargets): a document of a
+// project it does not read is looked up as nothing and answered gone, and never ambiguous, and a
+// target of any other kind of such a project is answered gone, with no name, status, author,
+// document name or mark. trees is the request's own reader, nil for a caller that asked for no
 // tree, which then reads no block's text at all.
 //
 // Each reference names its target itself, so a recorded result one names is resolved as one
@@ -175,6 +179,14 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		parsed[index] = ref
 	}
 	ctx = withRequestViewer(ctx, caller)
+	// The caller's projects are read here, whatever the references name, so whether the read of
+	// them runs does not depend on whether a record exists: neither the document check
+	// (hiddenDocumentRefs) nor the project check of every other target (unreadProjectTargets)
+	// reads them only where a record of some project is found.
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
 	hidden, err := s.hiddenDocumentRefs(ctx, parsed)
 	if err != nil {
 		return nil, err
@@ -203,9 +215,13 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	if err != nil {
 		return nil, err
 	}
+	unread := unreadProjectTargets(viewer, names)
 	var unresolved []refs.DocumentBlockAddress
 	var unresolvedAnswers []int
 	for index, target := range named {
+		if unread[target] {
+			continue
+		}
 		if name, found := names[target]; found {
 			answer := &answers[index]
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
@@ -230,6 +246,29 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	}
 	referenceTargetNameTrees(answers, trees != nil)
 	return answers, nil
+}
+
+// unreadProjectTargets is each target of names whose node belongs to a project viewer, the
+// projects the request's caller reads now (requestViewer), does not read (viewerReads), nil where
+// none does: the project rule, beside the node rule refs.TargetNames applies, for every kind it
+// names - an issue, an ask, a comment, a message, a block of any of them, a document, a
+// component, a result and every node the store holds - as readsProjectOf holds a route's own
+// object to it. referenceTargets answers such a target as a target no row holds, gone and
+// carrying nothing but its reference and its kind, so it reads neither the delete mark of a
+// document's block nor a block's text for it. A target of no project keeps its answer, as a
+// document of none does (documentsHiddenFrom).
+func unreadProjectTargets(viewer model.Viewer, names map[refs.Target]refs.TargetName) map[refs.Target]bool {
+	var unread map[refs.Target]bool
+	for target, name := range names {
+		if name.Project == "" || viewerReads(viewer, name.Project) {
+			continue
+		}
+		if unread == nil {
+			unread = map[refs.Target]bool{}
+		}
+		unread[target] = true
+	}
+	return unread
 }
 
 // nameTreeKinds are the kinds of node a reference names by the node's own id in the store (text's
@@ -270,8 +309,8 @@ func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool
 // distinct id once, in one statement per kind of item and two for the blocks of a document, so
 // a set with no short id costs no statement. The batch reads for who, so an item who may not see
 // is no candidate for any prefix, as GET /api/v1/references reads one prefix for its reader
-// (wholeReference), and for the projects of the caller ctx carries, read once the set writes a
-// short id (requestViewer, refs.Viewer.Projects).
+// (wholeReference), and for the projects of the caller ctx carries, which referenceTargets reads
+// for every request before it calls this (requestViewer, refs.Viewer.Projects).
 func (s *server) wholeReferences(ctx context.Context, who model.Actor, references []text.Ref) (ambiguous []bool, err error) {
 	short := make([]refs.ShortID, len(references))
 	var asked []refs.ShortID
