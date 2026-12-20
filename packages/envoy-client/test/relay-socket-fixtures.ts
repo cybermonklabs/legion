@@ -107,7 +107,7 @@ export function relaySocketFixtures(prefix: string) {
           },
           stale: (...args) => {
             if (heard.stales !== undefined) heard.stales.count += 1;
-            credential.stale?.(...args);
+            return credential.stale?.(...args) ?? false;
           },
         },
         outage: heard.outage ?? { refused: () => undefined },
