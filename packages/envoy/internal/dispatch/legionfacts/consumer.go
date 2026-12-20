@@ -97,7 +97,7 @@ const Freshness = time.Minute
 const PassRetry = 10 * time.Second
 
 // horizonRetry is how far on a pass whose safe horizon held an event back asks for the next, the
-// first time in a row: each such pass after it doubles the wait, up to PassRetry (heldBackoff). A
+// first time in a row: each such pass after it doubles the wait, up to Deps.retry (heldBackoff). A
 // hold that ends at once delays the event about a quarter second, and the doubling bounds what a
 // long hold costs to one pass per PassRetry once the waits have grown to it.
 const horizonRetry = 250 * time.Millisecond
@@ -293,7 +293,7 @@ type process struct {
 // computes its filed issue or its filer's issue (filingsToCompute), so its class, its filer's
 // phase and its root move with the inputs the rows move with.
 //
-// A pass that fails logs and leaves its cursors where they were, and asks for a pass PassRetry
+// A pass that fails logs and leaves its cursors where they were, and asks for a pass Deps.retry
 // later, which reads the same rows again unless a wake's pass has read them first (runPass).
 // Every pass is safe to run twice: a row whose values did not move is not rewritten (upsert), and
 // a cursor moves only in the transaction that wrote the rows it covers (passPage).
@@ -337,8 +337,8 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 
 // runPass is one pass as the loop runs it (pass), and the due time it answers the loop, on c, the
 // clock the loop's timer runs on (duty.WokenLoop.Clock), rather than sched's, which a test stands
-// still: PassRetry on for a pass that failed, as the suggestion outcomes retry theirs, held's next
-// wait on for a pass that ended holding an input back (PassRetry), and the zero time for every
+// still: Deps.retry on for a pass that failed, as the suggestion outcomes retry theirs, held's next
+// wait on for a pass that ended holding an input back (Deps.retry), and the zero time for every
 // other pass, which begins held's waits again. A failed pass left its cursors where they were, so
 // the event whose wake started it is still unread, and with no retry it would wait for an
 // unrelated wake. A pass whose context ended answers the zero time: the loop is stopping.

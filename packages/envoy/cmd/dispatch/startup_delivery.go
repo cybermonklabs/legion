@@ -86,13 +86,13 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
 		}
-		// Held duties with a woken settings cache.
 		stopIntakes := func() {}
 		if runner.allows(jobDeliveryIntakes) {
 			// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 			// lists, apart from the merge window's list, before it acknowledges the message, for the
 			// merge-group cancel (mergecancel.RecordEvent). The window's journal reads a check run's
 			// completed_at through the reader the window reconcile reads the CI records with.
+			// Held duties with a woken settings cache.
 			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
@@ -110,10 +110,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// name, a project's reads at least legion.ReadRetryAfter apart, and no recurring timer
 		// reads one. A connect that fails stops the delivery intakes before the exit, since they
 		// may hold their durables already.
-		// Held duty with a woken settings worker.
 		stopLegionIntake := func() {}
 		if runner.allows(jobLegionIntake) {
 			readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
+			// Held duty with a woken settings worker.
 			stop, err := legion.StartIntake(ctx, connectIntake, database.Pool, leases.legionIntake, legionSettingsWake, readers)
 			if err != nil {
 				slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)

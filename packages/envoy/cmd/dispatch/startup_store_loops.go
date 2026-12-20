@@ -119,6 +119,15 @@ func (startup *startupState) startStoreLoops() {
 	// a second process from building beside it, and it tries again every minute until every index
 	// is built, by this process or another, and then stops.
 	startup.startSearchIndexBuild()
+	// The indexes this release retires (store.RetiredIndexes), dropped concurrently once the
+	// process serves and never before, so a drop that waits behind maintenance of its table holds
+	// neither the boot nor readiness (api.RunIndexRetirement). It takes no lease: its own advisory
+	// key keeps a second process from dropping beside it, and it tries again every minute until
+	// nothing retired stands, dropped by this process or another, and then stops.
+	// Boot pass with retries.
+	runner.startJob(jobIndexRetirement, func() {
+		api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
+	})
 	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
 	// `advances` membership projection kept by deferred constraint triggers. The fill populates
 	// rows written before the triggers existed, once, in the background on the shared pool with no
@@ -158,7 +167,8 @@ func (startup *startupState) startStoreLoops() {
 	// The merge window's decision journal and the Dispatch changes its evaluator journals are
 	// pruned in `worker`, whether or not its window runs, so a repository the window stopped
 	// reading, or a stack whose window never runs, keeps no row for ever (mergewindow.PruneJournal).
-	// Two processes delete the same rows, so it takes no lease.
+	// A second worker's delete finds the rows already gone, so it takes no lease.
+	// Timer that stays.
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).

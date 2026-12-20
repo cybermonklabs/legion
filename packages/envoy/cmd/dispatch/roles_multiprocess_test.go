@@ -239,14 +239,14 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 func rolesBootJobs(set roles.Set) []string {
 	var want []string
 	for id, job := range jobs {
-		// This boot supplies no profiler, NATS, OIDC issuers, GitHub App, merge-window list or
-		// merge-group cancel list, and its search table is small enough for the boot to build the
-		// search indexes before it serves.
+		// This boot supplies no profiler, NATS, OIDC issuers, GitHub App, merge-window list,
+		// merge-group cancel list or ClickHouse, and its search table is small enough for the
+		// boot to build the search indexes before it serves.
 		switch jobID(id) {
 		case jobPprof, jobNATSStreamPresence, jobSignIn, jobServiceTokens, jobGitHubRateReading,
 			jobGitHubSnippetEvictions, jobOutboxPublisher, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
-			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobSearchIndexBuild:
+			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobSearchIndexBuild, jobEventStoreMigrations:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -1942,6 +1942,8 @@ var workerAloneWork = []workerAloneRow{
 			where c.issue_key = 'ACME-1' and c.body = 'Term statistics input zqxpl.')`)},
 	// This rig's search table is small, so its boot builds the indexes and starts no build.
 	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
+	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
+		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobPriorityMembersFill, seed: (*workerAloneRig).seedPriorityMembersFill, check: workerAloneSQL(`select
 		(select done from priority_members_fill)
 		and exists (select from priority_members where priority_id = 'alone-priority' and issue_key = 'ACME-1' and own)`)},
@@ -2026,6 +2028,12 @@ var workerAloneWork = []workerAloneRow{
 		and not exists (select from dpop_proofs where jti = 'worker-alone-expired')`)},
 	{job: jobDeliveryResume, wait: 2 * time.Second, seed: (*workerAloneRig).seedResume, check: (*workerAloneRig).checkResume},
 	{job: jobRegistryPrune, wait: 2 * time.Second, seed: (*workerAloneRig).seedRegistry, check: (*workerAloneRig).checkRegistry},
+	// This rig configures no ClickHouse, so the job does not start here.
+	{job: jobEventStoreMigrations, unitTests: []string{
+		"TestDispatchAppliesTheEventStoreAtBoot",
+		"TestRunTriesAgainUntilARunAppliesEveryMigration",
+		"TestRunStoresTheBootSnapshotAfterTheMigrations",
+	}},
 }
 
 func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {
@@ -2264,6 +2272,14 @@ func (r *workerAloneRig) seedSearchFill() {
 	r.exec(`delete from search_items`)
 	r.exec(`delete from search_items_queue`)
 	r.exec(`update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
+}
+
+// seedRetiredIndexes builds the indexes this release retires again, as a database of the release
+// before holds them.
+func (r *workerAloneRig) seedRetiredIndexes() {
+	for _, statement := range store.RetiredIndexRebuildsForTest() {
+		r.exec(statement)
+	}
 }
 
 // seedPriorityMembersFill leaves the stored membership empty under one advances tuple and the
@@ -3226,7 +3242,8 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 	}
 	// The handler's ERROR line carries the failure's SQLSTATE and not its text, so each branch of
 	// the trigger raises a code of its own. The handler writes that line after its answer
-	// (handler_errors.go), so the test waits for the line every 500 writes, whatever its cause.
+	// (handler_errors.go), so the test waits for the line that each 500 answer writes, whatever its
+	// cause.
 	if first := post(); first.status != http.StatusInternalServerError {
 		t.Fatalf("A answered %v, want a 500 from the deferred constraint", first)
 	}

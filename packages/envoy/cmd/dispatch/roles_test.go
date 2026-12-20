@@ -16,11 +16,16 @@ var nonemptyRoleSets = []roles.Set{
 }
 
 // The merge bot's landing borrows the merge window's lease caller (startGitHubLoops), which a
-// process holds only where it runs the merge window.
+// process holds only where it runs the merge window, and the reconcile's gate starts the bot's
+// writer, the bot and the evaluator together.
 func TestTheMergeBotRunsInTheRolesOfTheMergeWindow(t *testing.T) {
 	t.Parallel()
-	if bot, window := jobs[jobMergeBot].roles, jobs[jobMergeWindow].roles; bot != window {
+	window := jobs[jobMergeWindow].roles
+	if bot := jobs[jobMergeBot].roles; bot != window {
 		t.Fatalf("the merge bot runs in %s and the merge window, whose caller it borrows, in %s", bot, window)
+	}
+	if reconcile := jobs[jobMergeWindowReconcile].roles; reconcile != window {
+		t.Fatalf("the merge window reconcile, whose gate starts the merge window, runs in %s and the merge window in %s", reconcile, window)
 	}
 }
 
@@ -35,7 +40,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	rate := []string{"GitHub rate reading"}
 	worker := []string{
 		"outbox publisher", "embedding queue", "embedding project-key fill", "meaning vectors fill",
-		"meaning vector index build", "search items worker", "search items fill", "search index build",
+		"meaning vector index build", "search items worker", "search items fill", "search index build", "index retirement",
 		"priority members fill", "priority members fields fill", "priority members order fill",
 		"merge window journal prune", "issue_resolved fill",
 		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
@@ -44,7 +49,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"CI verify", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
 		"delivery reconcile", "deploy fan-out", "delivery intakes", "Legion state intake", "search coverage counts",
 		"suggestion outcome sweep", "check states settler", "Legion facts", "maintenance sweep", "delivery resume",
-		"registry prune",
+		"registry prune", "event store migrations",
 	}
 	for _, tc := range []struct {
 		set  roles.Set
