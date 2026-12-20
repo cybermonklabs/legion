@@ -14,11 +14,21 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
-// lineField is one field of a logged line as text, "" where the line has none.
+// lineField is one field of a logged line, nil where the line has none.
 func lineField(line logLine, name string) any {
 	return line.fields[name]
+}
+
+// callLineRules binds the rig's one name to the bound host in Authorization with no allow rule,
+// so every GitHub path a row sends is carried (testRules' kind allows one path alone).
+func callLineRules() proxyrules.Rules {
+	return proxyrules.Rules{
+		Kinds: []proxyrules.Kind{swapKind("github", []string{boundHost}, "authorization")},
+		Names: []proxyrules.Binding{swapBinding(workerName, "github")},
+	}
 }
 
 // TestCallLineNamesCallerAccountRouteAndRateHeaders: a GET of a run's jobs on the GitHub API
@@ -29,7 +39,7 @@ func lineField(line logLine, name string) any {
 // enrollment's session is every session of its box. The named revert:
 // proxy-call-line-session-from-grant.
 func TestCallLineNamesCallerAccountRouteAndRateHeaders(t *testing.T) {
-	r := newRig(t, Options{GitHubAPIHost: boundHost})
+	r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
 	const session, machine, invocation = "01a27705-325e-7510-9ec9-632176d63b37", "sami-devbox", "0123456789abcdef"
 	if session == testSession {
 		t.Fatal("the row's session is the grant's own, so it could not tell the two apart")
@@ -60,7 +70,7 @@ func TestCallLineNamesCallerAccountRouteAndRateHeaders(t *testing.T) {
 // no session, machine or invocation, rather than an empty one or the grant's. Its route and rate
 // headers are named all the same.
 func TestOldUserStillWorks(t *testing.T) {
-	r := newRig(t, Options{GitHubAPIHost: boundHost})
+	r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost})
 	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"X-Ratelimit-Resource": {"core"}}, `{}`))
 	for i, user := range []string{cipheraddr.AirlockProxyUser, "agent", "agent-secrets+only-one-part"} {
 		client := r.clientAs(r.addr, user, workerPlaceholder)
