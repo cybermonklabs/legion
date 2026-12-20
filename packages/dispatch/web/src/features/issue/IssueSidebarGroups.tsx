@@ -10,7 +10,6 @@ import {
 } from "react";
 import { Link, useLocation } from "react-router-dom";
 
-import { apiErrorMessage } from "../../api/client";
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type { Artifact, ExternalLink, IssueDetails } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
@@ -49,7 +48,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { focusOnDocument } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, } from "../writes/keyed-write";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { BlockedByControl, IssueKeyList } from "./BlockedByControl";
@@ -70,6 +69,7 @@ import {
 } from "./IssueSidebar";
 import { RepoControl, type RepoControlFailure } from "./RepoControl";
 import { SHARED_PROGRESS_NOUNS, SHARED_PROPERTY_LABELS } from "./shared-page-words";
+import { closedStoppedNote, routeFailureNote } from "./stopped-notes";
 import type { SidebarBlockedBy } from "./useIssueBlockedBy";
 import type { IssueDrafts } from "./useIssueDrafts";
 
@@ -234,22 +234,6 @@ const NO_FIELD_SAVE = {
   submittedAt: 0,
   variables: undefined,
 } as const;
-
-/** What the line of a write the reader stopped says on a closed issue, whose row draws no Retry
- *  and no control that would save `field` again, since Dispatch refuses that field of a closed
- *  issue (`ISSUE_CLOSED`); `undefined` where the issue is open or the write was not stopped, so
- *  the line says its own words instead. `what` is what Dispatch has not confirmed. */
-function closedStoppedNote(
-  write: { readonly isClosed: boolean; readonly stopped: boolean },
-  what: string,
-  field: string
-): string | undefined {
-  return write.isClosed && write.stopped
-    ? stoppedWriteNote(what, "saved", {
-        anew: `The issue is closed, so the ${field} cannot be saved again.`,
-      })
-    : undefined;
-}
 
 /** The issue's documents and files: the count, as the control that opens them, and the list it
  *  opens (the design's 11.2, Code; step 9's review, fix 29). The control's words are the count,
@@ -915,18 +899,7 @@ export function IssueSidebarGroups({
             <DetailsErrorLine
               error={fieldFailure.error}
               failure={fieldFailure.count}
-              message={
-                closedStoppedNote(
-                  { isClosed, stopped: routeStopped },
-                  "this change to the issue",
-                  "route"
-                ) ??
-                (routeStopped
-                  ? stoppedWriteNote("this change to the issue", "saved", {
-                      anew: "Retry sends what the field holds now as a new write.",
-                    })
-                  : apiErrorMessage(fieldFailure.error, "Could not update this issue."))
-              }
+              message={routeFailureNote(fieldFailure.error, { isClosed, stopped: routeStopped })}
               onRetry={isClosed ? undefined : drafts.retry}
               refused={fieldSave?.updateIssue.isPending === true}
               {...routeRetry}

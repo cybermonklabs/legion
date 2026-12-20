@@ -1,15 +1,13 @@
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { Link } from "react-router-dom";
 
 import { StatusGlyph } from "../../components/list/status";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { buildIssuePath } from "../refs/page-routes";
+import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
-import { ROW_LINK } from "./row-references";
 import type { MarginSections } from "./useMarginSections";
 
 /** How many entries a list of unbounded length in Details draws at first, and how many more each
@@ -31,28 +29,6 @@ const SECTION_ROWS: Readonly<Record<MarginSection, readonly DetailsRow[]>> = {
   people: ["collaborators"],
   references: [],
 };
-
-/** One issue of a list: its key in bold as a link, then its title. */
-function IssueLine({
-  issueKey,
-  title,
-}: {
-  issueKey: string;
-  title: string | undefined;
-}): ReactNode {
-  return (
-    <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
-      <Link
-        className={`dispatch-inline-link mr-1.5 font-semibold ${ROW_LINK} ${pageInkText}`}
-        to={buildIssuePath({ key: issueKey, kind: "issue" })}
-        {...authorText}
-      >
-        {issueKey}
-      </Link>
-      {title === undefined || title === "" ? null : <span {...authorText}>{title}</span>}
-    </span>
-  );
-}
 
 /** The issues of a list of them, each its key as a link and its title, where it has one, beside
  *  it, drawn 20 at a time (`useListPages`). */

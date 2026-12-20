@@ -2,7 +2,7 @@ import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tans
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api, apiErrorMessage } from "../../api/client";
+import { api, } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
@@ -11,7 +11,6 @@ import { pageAvatar, pageFailedText, pageHeaderControl, pageRowHoverBg } from ".
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
-import { BlockedByControl } from "../issue/BlockedByControl";
 import { DueDateControl, type DueDateControlFailure } from "../issue/DueDateControl";
 import { GitHubLink } from "../issue/GitHubLink";
 import { gatedStepEntries, STEP_LABELS } from "../issue/gated-steps";
@@ -24,6 +23,7 @@ import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
 import { stateForIssue } from "../issue/pins";
 import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
+import { closedStoppedNote, routeFailureNote } from "../issue/stopped-notes";
 import { useIssueBlockedBy } from "../issue/useIssueBlockedBy";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
@@ -32,7 +32,8 @@ import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
 import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, } from "../writes/keyed-write";
+import { BlockedByControl } from "./BlockedByControl";
 import {
   DetailsErrorLine,
   retryRead,
@@ -81,22 +82,6 @@ import { usePriorityHandOffs } from "./usePriorityHandOffs";
 
 /** The id of the Parent row's line that says why Dispatch refused a parent. */
 export const PARENT_ERROR_ID = "issue-parent-error";
-
-/** What the line of a write the reader stopped says on a closed issue, whose row of Details draws
- *  no Retry and no control that would save `field` again, since Dispatch refuses that field of a
- *  closed issue (`ISSUE_CLOSED`); `undefined` where the issue is open or the write was not
- *  stopped, so the line says its own words instead. `what` is what Dispatch has not confirmed. */
-function closedStoppedNote(
-  write: { readonly isClosed: boolean; readonly stopped: boolean },
-  what: string,
-  field: string
-): string | undefined {
-  return write.isClosed && write.stopped
-    ? stoppedWriteNote(what, "saved", {
-        anew: `The issue is closed, so the ${field} cannot be saved again.`,
-      })
-    : undefined;
-}
 
 /** What a row of Details says where a names read of the issues it lists failed, as it draws those
  *  issues by their keys alone: Blocked by's and Blocks' alike. */
@@ -650,10 +635,11 @@ export function IssueMarginPanel({
           <BlockedByControl
             draft={blockedByDraft}
             editing={blockedByEditing}
-            listMax={10}
+            focusFallback={developmentHeading}
             issue={issue}
             onDraft={setBlockedByDraft}
             onEditing={setBlockedByEditing}
+            titleOf={titleOf}
             write={blockedByWrite}
           />
           {/* The blockers are drawn by their keys where their titles could not be read, and the
@@ -796,18 +782,7 @@ export function IssueMarginPanel({
             <DetailsErrorLine
               error={fieldFailure.error}
               failure={fieldFailure.count}
-              message={
-                closedStoppedNote(
-                  { isClosed, stopped: routeStopped },
-                  "this change to the issue",
-                  "route"
-                ) ??
-                (routeStopped
-                  ? stoppedWriteNote("this change to the issue", "saved", {
-                      anew: "Retry sends what the field holds now as a new write.",
-                    })
-                  : apiErrorMessage(fieldFailure.error, "Could not update this issue."))
-              }
+              message={routeFailureNote(fieldFailure.error, { isClosed, stopped: routeStopped })}
               onRetry={isClosed ? undefined : writes.drafts.retry}
               refused={writes.updateIssue.isPending}
               {...routeRetry}

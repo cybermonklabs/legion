@@ -1,5 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
@@ -37,6 +37,66 @@ function issueKeysIn(value: string): readonly string[] {
     .map((key) => key.toUpperCase())
     .filter((key) => key !== "");
   return [...new Set(keys)];
+}
+
+/**
+ * The blocked-by editor's state and acts, as both issue pages' controls draw it: the sidebar's
+ * (`BlockedByControl`) and the new page's Details (`issue-page/BlockedByControl.tsx`).
+ *
+ * Opening forgets the last refusal, puts the issue's own list in the box and focuses the box.
+ * The reader's own act closes the editor - Cancel, Escape, or a save of theirs that lands - and
+ * the focus goes back to the row's control where it was inside the editor as it closed, or after
+ * a press of the reader's in the editor (`useFormFocusHandOff`); a live removal of another
+ * control grants no landing. The hand-on passes over a control that takes no press
+ * (`firstUsable`), read once the close is drawn: on a closed issue the row draws no control, so
+ * the focus goes to the first issue the row waits on, and where it waits on none, to `fallback`.
+ * The save holds the editor open: the refusal it may bring is drawn in its form and nowhere
+ * else, so a close taken meanwhile would throw it away.
+ */
+export function useBlockedByEditor({
+  draft,
+  editing,
+  fallback,
+  issue,
+  onDraft,
+  onEditing,
+  write,
+}: {
+  draft: string;
+  editing: boolean;
+  fallback?: RefObject<HTMLElement | null>;
+  issue: IssueDetails;
+  onDraft: (draft: string) => void;
+  onEditing: (editing: boolean) => void;
+  write: BlockedByWrite;
+}) {
+  const blockers = issue.blocked_by ?? [];
+  const input = useRef<HTMLInputElement>(null);
+  const control = useRef<HTMLButtonElement>(null);
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (editing) input.current?.focus();
+  }, [editing]);
+  const editorLeft = useFormFocusHandOff(() =>
+    firstUsable(
+      control.current,
+      row.current?.querySelector<HTMLElement>("a[href]"),
+      fallback?.current
+    )
+  );
+  const open = () => {
+    write.forgetRefusal();
+    onDraft(blockers.join(" "));
+    onEditing(true);
+  };
+  const close = () => {
+    if (!write.pending) onEditing(false);
+  };
+  const save = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    write.save(issueKeysIn(draft));
+  };
+  return { blockers, close, control, editorLeft, input, open, row, save };
 }
 
 /**
@@ -195,37 +255,19 @@ export function BlockedByControl({
   /** The write that saves the list (`useIssueBlockedBy`), which closes the editor on a landing. */
   write: BlockedByWrite;
 }): ReactNode {
-  const blockers = issue.blocked_by ?? [];
   // Inside `NoTooltips` each text carries one of the page's two marks (R21): the help line, the
   // page's sentences and the page's own lines are the page's words, and Dispatch's message and
   // the key a sentence names are the author's.
   const page = usePageWords();
-  const input = useRef<HTMLInputElement>(null);
-  const control = useRef<HTMLButtonElement>(null);
-  const row = useRef<HTMLDivElement>(null);
   const isClosed = issue.closed_at !== null;
-  // Opening focuses the box. Closing answers only the reader's still-live editor press,
-  // including Safari's ancestor focus; a live removal of another control grants no landing.
-  useEffect(() => {
-    if (editing) input.current?.focus();
-  }, [editing]);
-  const editorLeft = useFormFocusHandOff(() =>
-    firstUsable(control.current, row.current?.querySelector<HTMLElement>("a[href]"))
-  );
-  const open = () => {
-    write.forgetRefusal();
-    onDraft(blockers.join(" "));
-    onEditing(true);
-  };
-  // The save holds the editor open: the refusal it may bring is drawn in this form and nowhere
-  // else, so a close taken meanwhile would throw it away.
-  const close = () => {
-    if (!write.pending) onEditing(false);
-  };
-  const save = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    write.save(issueKeysIn(draft));
-  };
+  const { blockers, close, control, editorLeft, input, open, row, save } = useBlockedByEditor({
+    draft,
+    editing,
+    issue,
+    onDraft,
+    onEditing,
+    write,
+  });
   return (
     <div className="flex w-full min-w-0 flex-col gap-1 text-sm" ref={row}>
       <div className="flex min-w-0 flex-col items-start gap-1">
