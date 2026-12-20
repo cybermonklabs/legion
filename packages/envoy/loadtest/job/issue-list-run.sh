@@ -5,8 +5,11 @@
 #
 # Modes (the first argument):
 #   load          c-limits. stack.sh setup with LOADTEST_DISPATCH_COMMIT at the side's commit
-#                 (ISSUE_LIST_SIDE: base or head) and LOADTEST_PG_BINDIR at the image's PostgreSQL
-#                 18, start, and seed --corpus issue-lists. Then each boot fill its reads take the
+#                 (ISSUE_LIST_SIDE: base or head), LOADTEST_PG_BINDIR at the image's PostgreSQL
+#                 18 and LOADTEST_PG_LOCALE=en_US.UTF-8, production's collation, start, and seed
+#                 --corpus issue-lists; the run fails unless the seeded template is in libc
+#                 en_US.UTF-8 (locale.txt, which also gives 'a' < 'B' in it, true there and false
+#                 under C), and each report names its locale. Then each boot fill its reads take the
 #                 stored path by (fills_load: priority_members', its fields', its order's and
 #                 issue_resolved's) must read done in the seeded template, which every reset clones,
 #                 or the run fails naming the fill (fills_done, fills.txt; v2-explain and v2-tenfold
@@ -1516,10 +1519,12 @@ capture_fixture() {
 # load_setup MIX PROFILE: load's, heap-only's, v2-explain's and v2-tenfold's part before the step.
 # It builds Dispatch at the side's commit (dispatch_commit: the base commit on the base side, which
 # it fetches, with this tree's harness) with stack.sh setup on the image's PostgreSQL 18 (pg, its
-# version), starts the stack (pg_port, dispatch_port) and seeds it with --corpus issue-lists at the
+# version), its cluster in libc en_US.UTF-8 (LOADTEST_PG_LOCALE), the collation of production's
+# database, starts the stack (pg_port, dispatch_port) and seeds it with --corpus issue-lists at the
 # issue list's profile PROFILE (LOADTEST_ISSUE_LIST_PROFILE, which stack.sh hands loadgen
-# seed-issue-lists), each checked by what it says, and reads the forms of the route mix MIX, a file
-# of loadtest/ (mix_forms), and its rate (requests, the forms' rates summed).
+# seed-issue-lists), each checked by what it says, reads the locale of the seeded template every
+# reset clones (pg_locale, locale.txt), and reads the forms of the route mix MIX, a file of
+# loadtest/ (mix_forms), and its rate (requests, the forms' rates summed).
 load_setup() {
   local named built
   # The head side reads the base commit's hash alone, which report.md names.
@@ -1535,7 +1540,7 @@ load_setup() {
   fi
 
   export LOADTEST_ROOT=$work/root LOADTEST_SRC=$src LOADTEST_DISPATCH_COMMIT=$dispatch_commit LOADTEST_ISSUE_LIST_PROFILE=$2
-  export LOADTEST_PG_BINDIR=$pg_bin LOADTEST_GOMAXPROCS=$cpus
+  export LOADTEST_PG_BINDIR=$pg_bin LOADTEST_GOMAXPROCS=$cpus LOADTEST_PG_LOCALE=en_US.UTF-8
   export LOADTEST_MAX_BUSY_BEFORE=${LOADTEST_MAX_BUSY_BEFORE:-1}
   unset LOADTEST_SERVER_CPUS LOADTEST_GENERATOR_CPUS LOADTEST_DISPATCH_ENV LOADTEST_ENVOY_RTT LOADTEST_DISPATCH_SRC LOADTEST_STATS_SNAPSHOT
   stack_json=$LOADTEST_ROOT/stack.json
@@ -1562,6 +1567,12 @@ load_setup() {
   cp -- "$LOADTEST_ROOT/issue-list-corpus.json" "$out/issue-list-corpus.json"
   cp -- "$LOADTEST_ROOT/logs/seed-issue-lists.log" "$out/seed-issue-lists.log"
   upload "$out/seed.log" "$out/seed.meta.json" "$out/issue-list-corpus.json" "$out/seed-issue-lists.log"
+  pg_locale=$(stack_psql postgres -c "select 'datlocprovider=' || datlocprovider::text || ' datcollate=' || datcollate || ' datctype=' || datctype from pg_database where datname = 'dispatch_seed'") ||
+    fail "the stack's Postgres names no locale of the seeded template dispatch_seed"
+  printf '%s\n%s\n' "$pg_locale" "'a' < 'B' in its collation: $(stack_psql dispatch_seed -c "select 'a' < 'B'")" >"$out/locale.txt"
+  upload "$out/locale.txt"
+  [ "$pg_locale" = "datlocprovider=c datcollate=en_US.UTF-8 datctype=en_US.UTF-8" ] ||
+    fail "the seeded template is in $pg_locale, not libc en_US.UTF-8 (locale.txt)"
 
   # The step's request rate is the mix's rates summed (each form's weight is its rate a second),
   # which its header names as --requests, both to two decimals.
@@ -1720,12 +1731,12 @@ disk_report() {
 }
 
 # report_head CHECK WINDOW_NOTE: the first two lines of a run's report: its title, the check CHECK,
-# the run and its side, and the harness, the commits, the build, the PostgreSQL version and the
-# load, whose window WINDOW_NOTE follows (its bounds, or nothing).
+# the run and its side, and the harness, the commits, the build, the PostgreSQL version and its
+# template's locale and the load, whose window WINDOW_NOTE follows (its bounds, or nothing).
 report_head() {
   printf '# %s run %s, the %s\n\n' "$1" "$run" "$side"
-  printf 'Harness %s; base %s, head %s; Dispatch built at %s (the %s); %s; %s sessions, %s writes/s and %s requests/s, %s warm-up and %s window%s.\n\n' \
-    "$head_commit" "$base_commit" "$head_commit" "$dispatch_commit" "$side" "$pg" "$sessions" "$events" "$requests" "$warmup" "$duration" "$2"
+  printf 'Harness %s; base %s, head %s; Dispatch built at %s (the %s); %s, its seeded template %s; %s sessions, %s writes/s and %s requests/s, %s warm-up and %s window%s.\n\n' \
+    "$head_commit" "$base_commit" "$head_commit" "$dispatch_commit" "$side" "$pg" "$pg_locale" "$sessions" "$events" "$requests" "$warmup" "$duration" "$2"
 }
 
 run_load() {
@@ -1928,7 +1939,7 @@ v2_explain_report() {
     --slurpfile nserver "$out/explain-not-done/server.jsonl" --slurpfile gate "$gate_forms" \
     --slurpfile donefills "$out/explain-done-fills.jsonl" --slurpfile heldfills "$out/explain-not-done/fills.jsonl" \
     --slurpfile corpus "$out/issue-list-corpus.json" --arg run "$run" --arg side "$side" --arg dispatch "$dispatch_commit" \
-    --arg harness "$head_commit" --arg postgres "$(sed -n 's/^version: //p' "$out/database.txt")" --arg mix "$(basename -- "$mix")" \
+    --arg harness "$head_commit" --arg postgres "$(sed -n 's/^version: //p' "$out/database.txt")" --arg locale "$pg_locale" --arg mix "$(basename -- "$mix")" \
     --arg gatemix "$v2_gate_mix" --argjson bound "$v2_gate_bound_ms" --arg how "$v2_explain_how" '
     def plan($plans; $f; $i; $p): [$plans[] | select(.form == $f and .statement == $i and .plan == $p)] | .[0] | if . == null then null else del(.form, .statement, .plan) end;
     def entries($forms; $plans; $server): [$forms[] as $f | ([$server[] | select(.form == $f.form)] | last) as $s
@@ -1944,7 +1955,7 @@ v2_explain_report() {
         within: (.status == 200 and (.server.elapsed_ms | type) == "number" and .server.elapsed_ms <= $bound)}) as $reads
     | [$gateForms[] as $f | ("done", "not done") as $state
         | select(any($reads[]; .form == $f and .fills == $state and .page == "first") | not) | "\($f) with the fills \($state)"] as $missing
-    | {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, postgres: $postgres, mix: $mix,
+    | {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, postgres: $postgres, locale: $locale, mix: $mix,
        corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues, largest_project_reader}),
        how: $how, forms: $done, forms_fills_not_done: $notDone,
        fills: {done: $donefills, not_done: $heldfills},
@@ -1956,7 +1967,7 @@ v2_explain_report() {
     >"$out/explain-v2.json" || fail "could not write explain-v2.json (explain/ and explain-not-done/: forms.jsonl, plans.jsonl, server.jsonl, fills)"
   {
     printf '# R7: the /api/v2 issue list at ten times the data, run %s, the %s\n\n' "$run" "$side"
-    jq -r '"Dispatch \(.dispatch_commit) (the \(.side)), harness \(.harness_commit); \(.postgres). The corpus \(.corpus.profile): \(.corpus.issues) issues (\(.corpus.open) open) and \(.corpus.events) events, the largest project \(.corpus.largest_project) of \(.corpus.largest_project_issues), its walk reader \(.corpus.largest_project_reader). The mixes \(.mix) and \(.priority_gate.mix).\n\n\(.how)\n"' "$out/explain-v2.json"
+    jq -r '"Dispatch \(.dispatch_commit) (the \(.side)), harness \(.harness_commit); \(.postgres), its seeded template \(.locale). The corpus \(.corpus.profile): \(.corpus.issues) issues (\(.corpus.open) open) and \(.corpus.events) events, the largest project \(.corpus.largest_project) of \(.corpus.largest_project_issues), its walk reader \(.corpus.largest_project_reader). The mixes \(.mix) and \(.priority_gate.mix).\n\n\(.how)\n"' "$out/explain-v2.json"
     printf '## The query-plan gate'"'"'s priority forms\n\n'
     jq -r '"The query-plan gate'"'"'s bound: \(.priority_gate.bound_ms) ms of server time (the request line'"'"'s elapsed_ms) on one read at rest. Each form of \(.priority_gate.mix) (priority=none; every priority level: priority=0, 1, 2, 3 and none; the four levels without none: priority=0, 1, 2 and 3; priority=3; and advances=none) at its first page and at its last, as its reader: with the boot fills of priority_members and issue_resolved done, in the pass of every form on a reset of the seeded template (\(.fills.done | map("\(.table) done \(.done) \(.when)") | join("; "))), which the gate judges; and with them not done, on a Dispatch booted on progress rows set done false, which a session of the harness held for update from before that boot until after the pass, so no batch of the fills moved them (\(.fills.not_done | map("\(.table) done \(.done), cursor \(.cursor), \(.when)") | join("; "))), which the gate reports and does not judge.\n",
       "| Form | Reader | Page | Fills | Status | Server ms | db ms | db calls | Within \(.priority_gate.bound_ms) ms |",
@@ -2497,10 +2508,10 @@ run_v2_tenfold() {
     cat -- "$out/totals.md"
   } >"$out/report.md"
   jq -n --arg run "$run" --arg side "$side" --arg dispatch "$dispatch_commit" --arg harness "$head_commit" --arg base "$base_commit" \
-    --arg postgres "$pg" --arg mix "$(basename -- "$mix")" --arg from "$from" --arg to "$to" --arg command "loadgen accesslog ${judge[*]}" \
+    --arg postgres "$pg" --arg locale "$pg_locale" --arg mix "$(basename -- "$mix")" --arg from "$from" --arg to "$to" --arg command "loadgen accesslog ${judge[*]}" \
     --arg judged "$judged" --arg how "$v2_totals_how" --rawfile report "$out/report.log" --slurpfile corpus "$out/issue-list-corpus.json" \
     --slurpfile totals "$out/totals.json" --slurpfile visibility "$out/visibility/readings.jsonl" --slurpfile start "$out/start-state.json" "$v2_judge_rows_def"'
-    {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, base_commit: $base, postgres: $postgres, mix: $mix,
+    {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, base_commit: $base, postgres: $postgres, locale: $locale, mix: $mix,
      corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues, private_project}),
      window: {from: $from, to: $to}, start_state: $start[0], visibility: $visibility,
      judge: {command: $command, verdict: $judged, rows: ($report | judge_rows)},
