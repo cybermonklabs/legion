@@ -1,0 +1,8 @@
+{
+  "id": 50559890508,
+  "run_attempt": 1,
+  "event": "push",
+  "head_branch": "automation/merge-bot/01a290dd-8d07-7a03-ab00-02db0f8dd6f3/1",
+  "head_sha": "057974090f5dacdac1c9442dc72f1bfed344bbde",
+  "conclusion": "failure"
+}

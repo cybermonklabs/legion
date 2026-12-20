@@ -281,7 +281,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     await plannerToggle.click();
     await page.mouse.move(0, 0);
     await expect(plannerCard.getByRole("form", { name: "Comment composer" })).toBeVisible();
-    // Until something is typed the hint's line says why Send waits; then it says how to send.
+    // Until something is typed the line under Send says why Send waits.
     await expect(plannerCard).toContainText(COMPOSER_WORDS.refusals.empty);
     const body = "Please inspect the current implementation.";
     const sentBody = `${body}\n`;
@@ -293,7 +293,6 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     );
     const composer = plannerCard.getByRole("textbox", { name: "Comment" });
     await composer.fill(`/btw ${body}`);
-    await expect(plannerCard).toContainText("Ctrl/Cmd+Enter to send · Enter for a new line");
     await composer.press("Enter");
     await expect(composer).toHaveValue(`/btw ${sentBody}`);
     await composer.press("Control+Enter");
