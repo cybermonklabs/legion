@@ -40,6 +40,9 @@ type Settings struct {
 	ExcludeTags []string
 	// RunBound ends a run that has not ended, unavailable: run_bound.
 	RunBound time.Duration
+	// DetectBound is how long after its request a run whose executor shows no start of its work
+	// ends unavailable: executor_stalled.
+	DetectBound time.Duration
 	// Bazel is the path of the Bazel client (Bazelisk).
 	Bazel string
 	// Path is the PATH the runner's commands run with, after the directory of its Bazel wrapper.
@@ -94,8 +97,8 @@ func Open(s Settings) (*Runner, error) {
 		return nil, fmt.Errorf("the workdir %q is not an absolute path without a quote", s.Workdir)
 	case s.Arch != "x86_64" && s.Arch != "arm64":
 		return nil, fmt.Errorf("the architecture %q is neither x86_64 nor arm64", s.Arch)
-	case s.RunBound <= 0:
-		return nil, errors.New("the run bound is not positive")
+	case s.RunBound <= 0 || s.DetectBound <= 0:
+		return nil, errors.New("the run bound and the detection bound must be positive")
 	case !filepath.IsAbs(s.Bazel) || strings.ContainsRune(s.Bazel, '\''):
 		return nil, fmt.Errorf("the Bazel client %q is not an absolute path without a quote", s.Bazel)
 	case strings.ContainsRune(s.Bazelrc, '\''):
@@ -294,9 +297,13 @@ func (r *Runner) Cancel(run string) (Result, error) {
 	return result, nil
 }
 
-// Health is the runner's architecture and the tags it leaves out.
-func (r *Runner) Health(context.Context) Health {
-	return Health{Arch: r.s.Arch, ExcludeTags: append([]string{}, r.s.ExcludeTags...), Probes: map[string]string{}}
+// healthWait is how long the health waits for each set's probe to show a worker start it.
+const healthWait = 20 * time.Second
+
+// Health is the runner's architecture, the tags it leaves out, and the state of a probe of each
+// property set its checkout owes, after at most healthWait.
+func (r *Runner) Health(ctx context.Context) Health {
+	return Health{Arch: r.s.Arch, ExcludeTags: append([]string{}, r.s.ExcludeTags...), Probes: r.healthProbes(ctx, healthWait)}
 }
 
 // Close stops the run in flight, which ends unavailable: runner_lost, as a run this runner held
@@ -352,9 +359,13 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 	r.mu.Unlock()
 	bounded, stop := context.WithTimeoutCause(ctx, r.s.RunBound, errRunBound)
 	defer stop()
+	watched, stopRun := context.WithCancelCause(bounded)
 	p := r.newPass(rec)
+	p.stopRun = stopRun
 	before := p.serverPID()
-	p.execute(bounded)
+	p.execute(watched)
+	// The steps' end ends the watch: a stall it finds later judges no work of the run.
+	stopRun(nil)
 	after := p.serverPID()
 	// A run cut before its verdict step, the reader of its test command's results, still keeps
 	// each result its test command wrote: a failure it saw stays recorded.
@@ -367,7 +378,11 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 	}
 	p.leaveMain()
 	// A cut run failed where it was cut: the cut is its reason, not the failure the cut caused.
-	switch context.Cause(bounded) {
+	var stalled *noExecutor
+	if errors.As(context.Cause(watched), &stalled) {
+		p.reason, p.reasonDetail = stalled.reason, stalled.detail
+	}
+	switch context.Cause(watched) {
 	case errCancelled:
 		p.reason, p.reasonDetail = "cancelled", "the bot cancelled the run"
 	case errStopped:
@@ -433,6 +448,10 @@ type pass struct {
 	exits        map[string]int
 	reason       string
 	reasonDetail string
+	// requestedAt is the run's request, from which the start signal's bound counts, and stopRun
+	// ends the run with the start signal's cause.
+	requestedAt time.Time
+	stopRun     context.CancelCauseFunc
 }
 
 func (r *Runner) newPass(rec *record) *pass {
@@ -441,6 +460,7 @@ func (r *Runner) newPass(rec *record) *pass {
 		r: r, req: rec.Request, job: "test-" + r.s.Arch, temp: temp,
 		checkout: &checkout{dir: r.checkoutDir(), home: r.archDir("home"), url: strings.TrimRight(r.s.Origin, "/") + "/" + r.s.Repo + ".git", access: rec.access, path: r.s.Path},
 		checks:   map[string]Outcome{}, details: map[string]string{}, targets: []TargetResult{}, exits: map[string]int{},
+		requestedAt: rec.Result.RequestedAt,
 	}
 }
 
@@ -470,7 +490,11 @@ func (p *pass) execute(ctx context.Context) {
 		p.unavailable("runner_setup", "the run's working directory: "+err.Error())
 		return
 	}
-	if !p.history(ctx) || ctx.Err() != nil || !p.downloader(ctx) || !p.choose(ctx) {
+	if !p.history(ctx) || ctx.Err() != nil {
+		return
+	}
+	p.watchStart(ctx, p.stopRun)
+	if !p.downloader(ctx) || !p.choose(ctx) {
 		return
 	}
 	for _, step := range []func(context.Context){p.ciStep, p.serviceSettings, p.validate, p.service, p.tests, p.evidence, p.judge, p.failedTargets, p.graphChecks, p.browserRows, p.untouched} {
@@ -634,7 +658,9 @@ func (p *pass) choose(ctx context.Context) bool {
 		return false
 	}
 	executed := filepath.Join(targets, "ci-executed.json")
-	exit, stdout, detail := p.bazel(ctx, "selection", append(append([]string{"run"}, p.build()...), "//tools/bazelci/cmd/ci-executed", "--", "--workspace", p.checkout.dir)...)
+	exit, stdout, detail := p.bazel(ctx, "selection", append(append([]string{"run"}, p.build()...),
+		"--build_event_json_file="+filepath.Join(p.temp, "selection", "bep.json"), "--nobuild_event_json_file_path_conversion",
+		"//tools/bazelci/cmd/ci-executed", "--", "--workspace", p.checkout.dir)...)
 	if exit != 0 {
 		p.record("selection", Failed, fmt.Sprintf("bazel run //tools/bazelci/cmd/ci-executed exited %d: %s", exit, detail))
 		return false

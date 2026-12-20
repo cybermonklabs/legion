@@ -69,6 +69,8 @@ case "$cmd:$target" in
   run://packages/envoy/cmd/merge-bot-check)
     echo "untouched" >> "$rec/$arch.order" ;;
   test:*)
+    mkdir -p "$(dirname "$bep")"
+    : > "$bep"
     if [ -f "$rec/hang" ]; then
       trap 'kill $! 2>/dev/null; exit 8' INT
       echo "hang" >> "$rec/$arch.order"
@@ -78,6 +80,12 @@ case "$cmd:$target" in
     if [ -n "$patterns" ]; then
       echo "tests" >> "$rec/$arch.order"
       labels=$(cat "$patterns")
+      if [ -f "$rec/actions" ]; then
+        printf '{"id":{"actionCompleted":{"primaryOutput":"bazel-out/a","label":"//c:c_test"}},"action":{"success":true}}\n' >> "$bep"
+      fi
+      if [ -f "$rec/test-sleep" ]; then
+        sleep "$(cat "$rec/test-sleep")"
+      fi
       if [ -f "$rec/together" ]; then
         touch "$rec/$arch.testing"
         other=arm64; [ "$arch" = arm64 ] && other=x86_64
@@ -89,8 +97,6 @@ case "$cmd:$target" in
       echo "test $target" >> "$rec/$arch.order"
       labels=$target
     fi
-    mkdir -p "$(dirname "$bep")"
-    : > "$bep"
     exit=0
     for l in $labels; do
       s=$(status "$l"); [ "$s" = PASSED ] || exit=3
@@ -118,12 +124,16 @@ echo "@NAME@ $*" >> "$rec/$arch.order"
 
 const fakeTargets = fakeScript + `out=; prev=
 for a; do [ "$prev" = --out ] && out=$a; prev=$a; done
-cat > "$out/selection.json" <<EOF
+if [ -f "$rec/selection.json" ]; then
+  sed "s/@SHA@/$GITHUB_SHA/" "$rec/selection.json" > "$out/selection.json"
+else
+  cat > "$out/selection.json" <<EOF
 {"complete": true, "route": "group", "head_sha": "$GITHUB_SHA", "legs": {
   "test-arm64": {"1": {"labels": ["//a:a_test"], "docker": true}},
   "test-x86_64": {"1": {"labels": ["//b:b_test", "//b:b2_test"], "docker": false}},
   "test-browser": {"1": {"labels": ["//c:c_test"], "docker": false}}}}
 EOF
+fi
 echo '{"targets": [{"label": "//c:c_test", "lane": "full", "shard": 1}]}' > "$out/browser-expected.json"
 `
 
@@ -136,7 +146,7 @@ exit 0
 `
 
 // runFixture is an origin of fake scripts and the real base script, a fake bazel and a fake bun,
-// all recording into rec.
+// all recording into rec, and an operator's file that names a fake executor service.
 type runFixture struct {
 	origin origin
 	rec    string
@@ -166,15 +176,29 @@ func newRunFixture(t *testing.T) runFixture {
 	if err := testexec.WriteFile(filepath.Join(bin, "bun"), []byte(fill(fakeScript, "bun")), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return runFixture{origin: o, rec: rec, bazel: bazel, path: bin + ":" + os.Getenv("PATH")}
+	f := runFixture{origin: o, rec: rec, bazel: bazel, path: bin + ":" + os.Getenv("PATH")}
+	f.useREAPI(t, serveREAPI(t, healthyREAPI()))
+	return f
+}
+
+// useREAPI writes the operator's file the fixture's runners read: the executor service at
+// address, over plain gRPC, the executor's identities, and extra lines.
+func (f runFixture) useREAPI(t *testing.T, address string, extra ...string) {
+	t.Helper()
+	lines := append([]string{
+		"build:remote --remote_executor=grpc://" + address + " --remote_instance_name=legion",
+		"test:remote --test_env=LEGION_RUNNER_TOOLS=tools-1 --test_env=LEGION_SERVICE_IMAGES=images-1",
+	}, extra...)
+	if err := os.WriteFile(filepath.Join(f.rec, "operator.bazelrc"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (f runFixture) runner(t *testing.T, arch string, exclude ...string) *Runner {
 	t.Helper()
 	s := testSettings(t, f.origin, f.bazel)
-	s.Arch, s.Path, s.ExcludeTags = arch, f.path, exclude
-	r := openRunner(t, s)
-	return r
+	s.Arch, s.Path, s.ExcludeTags, s.Bazelrc = arch, f.path, exclude, filepath.Join(f.rec, "operator.bazelrc")
+	return openRunner(t, s)
 }
 
 func (f runFixture) read(t *testing.T, name string) []string {
