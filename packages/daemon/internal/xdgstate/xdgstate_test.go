@@ -22,3 +22,9 @@ func TestStateHomeIsTheXDGRule(t *testing.T) {
 		}
 	}
 }
+
+// TestPlantedFastFailure is a planted fault for #10768's acceptance: a fast test this change
+// reaches fails, so the pull request's ci-ok must fail. It never merges.
+func TestPlantedFastFailure(t *testing.T) {
+	t.Fatal("planted: a failing fast test that the change reaches")
+}
