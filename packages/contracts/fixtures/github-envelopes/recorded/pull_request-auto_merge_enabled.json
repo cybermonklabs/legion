@@ -1,0 +1,31 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.scrubbed-login-2.legion.pr.8893",
+      "payload_summary": "pr auto_merge_enabled: scrubbed-login-2/legion#8893 DO NOT MERGE - webhook delivery fixture",
+      "payload": {
+        "action": "auto_merge_enabled",
+        "author": "scrubbed-login-1[bot]",
+        "author_association": "CONTRIBUTOR",
+        "base_ref": "main",
+        "body": "## For the reviewer\n\n**Outcome:** This fixture-only PR records real public GitHub webhook deliveries. It must close unmerged.\n**Change:** One harmless marker file on a unique temporary branch. No production code, workflow, protection or check changes.\nRequest no reviews, approvals or labels. Do not merge or enqueue this PR.\nThe required pr-title failure and zero approvals are merge blocks, not checks to override.\nAuto-merge is enabled only by the reviewed ordered enable/disable/close procedure.\n**Checks:** Fixture capture and independent cleanup evidence only; no product verification claimed.\n**Threads:** none. **Fast-follow:** none. **Chain:** not stacked; base main.\n",
+        "draft": "false",
+        "head_ref": "fixture-intake-20261211T080425Z-9551a9c8-auto",
+        "head_repo": "scrubbed-login-2/legion",
+        "head_sha": "9cb64d4a91cf3b47e010266bba955b621e608ed8",
+        "kind": "pr",
+        "merge_commit_sha": "78cf4edaf684fde298e688400cb00842c6f522bb",
+        "merged": "false",
+        "number": "8893",
+        "repo": "scrubbed-login-2/legion",
+        "sender": "scrubbed-login-1[bot]",
+        "stack_read": "true",
+        "state": "open",
+        "title": "DO NOT MERGE - webhook delivery fixture",
+        "updated_at": "2026-12-11T08:29:22Z",
+        "url": "https://example.invalid/scrubbed-login-2/legion/pull/8893"
+      }
+    }
+  ],
+  "ci_observations": []
+}

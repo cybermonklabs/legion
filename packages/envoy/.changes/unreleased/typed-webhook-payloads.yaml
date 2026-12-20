@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  GitHub and Slack webhook normalization decodes typed bodies. Each GitHub event declares its
+  mapper independently, and normalized comment, review, issue and pull-request payloads include
+  the author's `author_association` in every fan-out copy. CI observations, timestamp text,
+  wildcard actions, mention ordering and default-branch workflow copies retain their behavior.
+  Recorded upstream examples replace the hand-written webhook corpus. The unused `sub_issues`
+  mapper and its exclusive fixtures are removed.

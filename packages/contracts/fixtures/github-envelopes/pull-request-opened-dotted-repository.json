@@ -4,6 +4,7 @@
   "payload": {
     "action": "opened",
     "author": "octocat",
+    "author_association": "OWNER",
     "base_ref": "main",
     "body": "Exercise the listener with public fixture data.",
     "draft": "false",

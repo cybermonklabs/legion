@@ -1,0 +1,15 @@
+{
+  "envelopes": [
+    {
+      "topic": "notifications.github.unknown.unknown.installation",
+      "payload_summary": "installation suspend: installation 1000001 of scrubbed-login-1",
+      "payload": {
+        "account": "scrubbed-login-1",
+        "action": "suspend",
+        "installation_id": "1000001",
+        "kind": "installation"
+      }
+    }
+  ],
+  "ci_observations": []
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -163,7 +164,7 @@ func (e groupCancelEvent) envelope(t *testing.T) contracts.Envelope {
 		body["reason"] = e.reason
 	}
 	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
-		Event: "merge_group", Delivery: e.delivery, EventID: "event-" + e.delivery, TraceID: "trace-" + e.delivery, Body: body,
+		Event: "merge_group", Delivery: e.delivery, EventID: "event-" + e.delivery, TraceID: "trace-" + e.delivery, Body: contractstest.Github(t, "merge_group", body),
 	}, "@legion")
 	if topic := contracts.GithubSubject(groupCancelOwner, groupCancelName, "merge_group"); len(envelopes) != 1 || envelopes[0].Topic != topic {
 		t.Fatalf("the merge group %s of %s published %+v, want one envelope on %s", e.action, e.delivery, envelopes, topic)
@@ -201,10 +202,10 @@ func (run groupCancelRun) envelope(t *testing.T) contracts.Envelope {
 	delivery := fmt.Sprintf("group-cancel-run-%d-%s", run.ID, action)
 	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "workflow_run", Delivery: delivery, EventID: "event-" + delivery, TraceID: "trace-" + delivery,
-		Body: map[string]any{
+		Body: contractstest.Github(t, "workflow_run", map[string]any{
 			"action": action, "workflow_run": workflowRun,
 			"repository": map[string]any{"full_name": groupCancelRepo, "name": groupCancelName, "owner": map[string]any{"login": groupCancelOwner}},
-		},
+		}),
 	}, "@legion")
 	topic := contracts.GithubSubject(groupCancelOwner, groupCancelName, "workflow."+contracts.SanitizeSubjectSegment(groupCancelWorkflow)+"."+action)
 	if len(envelopes) != 1 || envelopes[0].Topic != topic {

@@ -156,6 +156,9 @@ packages/envoy/scripts/scrub-github-fixture <body.json> >scrubbed.json
 
 Each `login` and `username` value becomes `scrubbed-login-<n>` (a `[bot]` suffix kept).
 Every word of another string that is such a login, in any letter case, becomes the same value, except in a URL's scheme or authority, in the `git@` user of a `git@<host>:<path>` address and in GitHub's fragment prefixes `#issuecomment-`, `#discussion_r` and `#pullrequestreview-`, which name no user; a login before `.git` (`<login>.git` in a clone URL) is such a word.
+A mention, `@<login>` as the corpus generator's scan reads one, makes its login such a login too, numbered after the `login` and `username` values and the emails' local parts, so one login in any letter case takes one value in a login field, in a mention and in every other word of it.
+The scrub reads a mention where the scan does (`mentionRE` in `loadtest/cmd/webhook-corpus/scan.go`), so the scan finds no mention the scrub did not map: outside a URL's scheme, host and userinfo and an email, an `@` at a text's start or after a character other than a letter, a digit, `_`, `.`, `@`, `/` or `-`, then a letter or digit and the letters, digits and `-` after it, with no `.` and letter or digit after those.
+So an email, a URL's userinfo, a git address's `git@`, an `@` glued to the word before it (`ci.yaml@main`) and an `@` before a dotted name, which the scan's host rule judges (`@api.github.com`), are no mentions and keep their own rules, and the `@biomejs` of `@biomejs/biome` is one.
 A URL's authority, after its userinfo, ends where the generator's scan ends one: at its path, query or fragment, at whitespace, a quote, an angle bracket, `[`, `]`, a backtick, `{`, `}`, `|`, `\` or `^`, or after an IPv6 address in brackets and an optional `:<port>`, so the `<login>` of `[https://github.com](<login>/repo)` is such a word.
 Each URL's host, and the host of each
 git address (`git@<host>:`, `ssh://git@<host>` and an organization's `org-<digits>@<host>:`), becomes
@@ -192,8 +195,10 @@ The scan converts the name with `golang.org/x/net/idna` before the public-suffix
 The scan reads a URL's path, query and fragment as it reads any other text, so the `notes.md` of `https://github.com/o/r/blob/main/notes.md` is refused.
 The scrub rewrites a host only where it stands as a URL's authority, an email's host or a git address's host, so the scan is the only guard against a host written inside a path, as in `https://example.invalid/redirect/evil.de/x`.
 A name that equals a file-name token of the scan's exemption list, whole and as written (`README.md`), is no host, and a file name that a recorded body needs, in a URL's path as in any other text, passes only as such a token; the rule and the list live in `loadtest/cmd/webhook-corpus/scan.go`, so one rule refuses a host in the scrub and in the generator.
+The list holds exact tokens alone, each with the committed payloads and fields that hold it: `README.md`, and the file names that the retained captures' texts name, such as `AGENTS.md`, `ci.md` and `cost.py`.
+No pattern or suffix is exempt, so `notes.md`, `docs.md` and `README.MD` stay hosts.
 A scan that cannot run (no Go, a build error, a scan that exits 2) refuses the body too, writing nothing: `could not run the generator's scan`, with the first line of its error.
-It also refuses a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), and an email in a text whose user, less a `<digits>+` prefix and a `[bot]` suffix, is made only of digits, printing no email: the scrub cannot tell such a word from a number.
+It also refuses a login made only of digits (a `login` or `username` value, less a `[bot]` suffix, or a mention's login), and an email in a text whose user, less a `<digits>+` prefix and a `[bot]` suffix, is made only of digits, printing no login and no email: the scrub cannot tell such a word from a number.
 Field paths match case-insensitively for
 ASCII letters, including strings nested in the number fields consumers stringify; the scrub refuses
 rather than change their nonidentity values. An input that is not one JSON object also exits 1, and
@@ -205,7 +210,8 @@ A URL glued to the character before it (`-https://user@host`) is refused for its
 
 `scrub-github-fixture.test.sh` puts a recorded `check_suite` body from octokit/webhooks'
 payload-examples through it and compares the output with the expected body byte for byte, reads the
-same body on standard input, checks a comment's text, and checks each refusal and exit status.
+same body on standard input, checks a comment's text and the mentions in a text, and checks each
+refusal and exit status.
 It needs jq 1.7 or later, and Go when `WEBHOOK_CORPUS` is unset: it builds nothing, so each scrub it runs takes the scrub's own `go run` of the generator.
 Its Bazel target, `scrub_github_fixture_test`, holds the generator binary in its data and sets `WEBHOOK_CORPUS` to it, so each scrub there runs that binary.
 The `test-x86_64` legs of `.github/workflows/ci.yaml` run that target wherever a change reaches it.
