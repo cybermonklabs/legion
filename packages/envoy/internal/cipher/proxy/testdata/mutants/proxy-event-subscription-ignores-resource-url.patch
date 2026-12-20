@@ -1,0 +1,19 @@
+# proxy-event-subscription-ignores-resource-url: the chooser does not read an Event Streams create's
+# resource_url, so a create names no repository and is refused, or goes by another name it holds.
+# must fail: TestAnEventSubscriptionByPullRequestURLGoesToItsOwnersInstallation
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index a4b7a6ec7d0..199338e31ef 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -421,7 +421,8 @@ func namedAccounts(r *http.Request, graphql githubGraphQL) ([]githubName, *accou
+ 		names.add(name)
+ 	}
+ 	// An Event Streams create names the pull request it subscribes to in its body's resource_url.
+-	if host != gitHubGitHost && r.Method == http.MethodPost && r.URL.Path == githubEventSubscriptionsPath {
++	// MUTANT: an Event Streams create's resource_url is not read.
++	if false && host != gitHubGitHost && r.Method == http.MethodPost && r.URL.Path == githubEventSubscriptionsPath {
+ 		name, refusal := resourceURLName(r)
+ 		if refusal != nil {
+ 			return nil, refusal

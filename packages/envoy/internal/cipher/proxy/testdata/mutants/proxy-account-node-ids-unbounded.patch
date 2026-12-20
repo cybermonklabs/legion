@@ -5,13 +5,13 @@
 # Applied with patch -p1 from a copy.
 
 diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
-index a0676fa4da3..485972b4248 100644
+index a4b7a6ec7d0..50626e85708 100644
 --- a/packages/envoy/internal/cipher/proxy/github_account.go
 +++ b/packages/envoy/internal/cipher/proxy/github_account.go
-@@ -275,7 +275,8 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graphql
- 		return githubAccount{}, refusal
- 	}
- 	if len(names) == 0 {
+@@ -321,7 +321,8 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
+ 		if only, one := onlyInstallation(routed); one && eventSubscriptionList(r) {
+ 			return only, nil
+ 		}
 -		if names = nodeIDNames(graphql); len(names) > maxNodeRepositories {
 +		// MUTANT: any number of node ids is looked up.
 +		if names = nodeIDNames(graphql); false && len(names) > maxNodeRepositories {

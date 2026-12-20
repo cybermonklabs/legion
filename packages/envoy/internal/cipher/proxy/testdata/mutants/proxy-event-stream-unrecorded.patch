@@ -1,0 +1,20 @@
+# proxy-event-stream-unrecorded: a call by a subscription's id never reads the broker's record of it,
+# so on a grant of two installations it is refused, or goes to another installation, where it
+# should go under the one that made the subscription.
+# must fail: TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_events.go b/packages/envoy/internal/cipher/proxy/github_events.go
+index 6c500bd29c5..23d252f630b 100644
+--- a/packages/envoy/internal/cipher/proxy/github_events.go
++++ b/packages/envoy/internal/cipher/proxy/github_events.go
+@@ -185,7 +185,8 @@ func onlyInstallation(routed []routedSecret) (githubAccount, bool) {
+ // GITHUB_SUBSCRIPTION_UNKNOWN naming the id, the grant's routed secrets and the installations
+ // they hold. A record that could not be read is the grant read's refusal (grantRefusal).
+ func (s *Server) chooseBySubscription(ctx context.Context, id string, routed []routedSecret) (githubAccount, *accountRefusal) {
+-	if recorder, ok := s.grants.(eventSubscriptionRecorder); ok {
++	// MUTANT: the record of the subscription is never read.
++	if recorder, ok := s.grants.(eventSubscriptionRecorder); false && ok {
+ 		record, found, err := recorder.EventSubscriptionOf(ctx, id)
+ 		if err != nil {
+ 			status, code, why := s.grantRefusal(ctx, "event subscription", err)
