@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -130,19 +133,27 @@ func newestVersionNumber(t *testing.T, database *store.Store, artifactID string)
 // document owed and logs; a settlement whose carry reads it (approvedVersion) writes no version and
 // leaves the document owed; the reopen's follow, which the ask repair runs after a reopen
 // (followVersion), refuses it as newer content, writing nothing; the edit notices
-// (serverStateOnly) send the notice of two versions that differ in server-owned attributes alone,
-// with its raw diff, since such a version is not judged; the stored-order check
+// (serverStateOnly), over the earlier version of the two or the later one, send the notice of two
+// versions that differ in server-owned attributes alone, with its raw diff, since such a version is
+// not judged; the stored-order check
 // (judgeRespelledVersions) keeps the version's mismatch in its report; the block index's dating of
 // a block's text across the versions one pass covers (refs' textSince) dates no text to it; the
 // decisions step's conversion (issueRestore.keptAcrossRenderers) carries no Keep of a section
-// across a renderer change at it; the decisions census (ReadDecisionsCensus) counts it as one
-// unconverted section; the block index's owed-document pass (indexOwedDocument), comparing the
-// version another renderer version stored with the live rendering (holdsRendering), leaves the
-// document owed; and the excerpt reconciliation's record (recordReconciledExcerpts), comparing that
-// version with its cut, answers a read mismatch and records nothing. Each differs from what the
-// same known elements get declaring nothing or this build's version, which each row asserts too,
-// so a row fails where the admission is taken out; an unknown element gets the same outcome by its
-// parse. The routes' branches are api's TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse.
+// across a renderer change at it; the decisions step's restore of an answered ask whose block left
+// the spec (readSpecRemoval), and its settlement of a retired decisions document's rollback edits,
+// whose version moves an approval request that names it (SettleVersion, changesAskAttributesAlone),
+// each fail the issue in the step's pass, writing nothing of it; the decisions census
+// (ReadDecisionsCensus) counts it as one unconverted section; the block index's owed-document pass
+// (indexOwedDocument), comparing the version another renderer version stored with the live
+// rendering (holdsRendering), leaves the document owed; the excerpt reconciliation's record
+// (recordReconciledExcerpts), comparing that version with its cut, answers a read mismatch and
+// records nothing; and the settlement's repair of a check's ci_check (reconcileCICheckBlocks), whose
+// baseline is the newest version written before ci-ok stopped proving checks (ciOKBaseline), leaves
+// a browser's ci-ok ci_check as it is, emits no block.invalid and logs that the baseline does not
+// read back. Each differs from what the same known elements get declaring nothing or this build's
+// version, which each row asserts too, so a row fails where the admission is taken out; an unknown
+// element gets the same outcome by its parse. The routes' branches are api's
+// TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse.
 func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testing.T) {
 	t.Parallel()
 	for _, pass := range []struct {
@@ -152,13 +163,17 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 		{"the block index's window pass (closedVersionBlocks)", declaredWindowPass},
 		{"a settlement whose carry reads the approved version (approvedVersion)", declaredSettlementCarry},
 		{"the reopen's follow (followVersion)", declaredClosedIssueFollow},
-		{"the edit notices (serverStateOnly)", declaredEditNotice},
+		{"the edit notices (serverStateOnly)", declaredEditNoticeOver(2)},
+		{"the edit notices' earlier version (serverStateOnly)", declaredEditNoticeOver(1)},
 		{"the stored-order check (judgeRespelledVersions)", declaredStoredOrder},
 		{"the block index's dating of a block's text (refs' textSince)", declaredBlockTextSince},
 		{"the decisions step's carry of a Keep across a renderer change (issueRestore.keptAcrossRenderers)", declaredKeptAcrossRenderers},
+		{"the decisions step's restore of an answered ask whose block left the spec (readSpecRemoval)", declaredSpecRemoval},
+		{"the decisions step's settlement of rollback edits under an approval request (SettleVersion, changesAskAttributesAlone)", declaredRollbackSettlement},
 		{"the decisions census (ReadDecisionsCensus)", declaredDecisionsCensus},
 		{"the block index's owed-document pass (indexOwedDocument)", declaredOwedDocumentIndex},
 		{"the excerpt reconciliation's record (recordReconciledExcerpts)", declaredExcerptRecord},
+		{"the settlement's repair of a check's ci_check (ciOKBaseline)", declaredCIOKBaseline},
 	} {
 		for _, v := range backgroundVariants() {
 			t.Run(pass.name+", "+v.name, func(t *testing.T) {
@@ -166,6 +181,51 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 				pass.walk(t, v)
 			})
 		}
+	}
+}
+
+// declaredCIOKBaseline is the settlement's repair of a check's ci_check (reconcileCICheckBlocks), as
+// TestSettlementRefusesACICheckNamingCIOKTheDocumentDidNotHoldBeforeTheEnd builds it: version 1 of
+// a document, holding check c1 with ci_check go-test, is written before contracts.CIOKEvidenceEnd,
+// and a browser's write gives c1 the ci_check ci-ok. The repair reads that version as its baseline
+// (ciOKBaseline). Over a version this build reads, the baseline shows the browser introduced ci-ok,
+// so settlement deletes it and emits one block.invalid of c1. Over a version this build cannot
+// read, settlement cannot tell a browser's ci-ok from one the document held: it leaves the
+// ci_check as it is, emits nothing and logs that the baseline does not read back.
+func declaredCIOKBaseline(t *testing.T, v backgroundVariant) {
+	// blockIndexService seeds the database the ci_check tests share; settlement runs on a service of
+	// the test's own, writing its lines to the test's own log (Deps.Logger).
+	database, _ := blockIndexService(t)
+	logs, logger := testLogger(slog.LevelWarn)
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
+	testcleanup.Add(t, func() {
+		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = service.Shutdown(stop)
+	})
+	document := writeIndexedDocument(t, database, service, "verification", ciCheckOf("c1", ciCheckKept))
+	tag, err := database.Pool.Exec(context.Background(),
+		`update artifact_versions set created_at = $2 where artifact_id = $1::uuid and number = 1`,
+		document, contracts.CIOKEvidenceEnd.Add(-24*time.Hour))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("date version 1 of %s before ci-ok stopped proving checks: %d rows, %v; want 1", document, tag.RowsAffected(), err)
+	}
+	declareVersion(t, database, document, 1, v)
+	browserReplaceText(t, service, document, ciCheckOf("c1", `negative_control="Break the build and watch the run fail." ci_check="ci-ok"`), model.Actor{Kind: "user", ID: "bob"})
+	settleBrowserWrite(t, service, document)
+	ciCheck := liveCIChecks(t, service, document)["c1"]
+	invalid := invalidChecks(t, database)
+	if v.newer {
+		if ciCheck != "ci-ok" || len(invalid) != 0 {
+			t.Errorf("settlement over a baseline of %s left c1's ci_check %q and emitted %+v; want ci-ok kept and nothing emitted", v.name, ciCheck, invalid)
+		}
+		if lines := logs.Lines("does not read back"); !strings.Contains(lines, document) {
+			t.Errorf("settlement over a baseline of %s logged no unreadable baseline of document %s:\n%s", v.name, document, logs.String())
+		}
+		return
+	}
+	if ciCheck != "" || len(invalid) != 1 || invalid[0].BlockID != "c1" || invalid[0].Reason != ciCheckRuleCIOK {
+		t.Errorf("settlement over a baseline of %s left c1's ci_check %q and emitted %+v; want it deleted and one block.invalid of c1 for %q", v.name, ciCheck, invalid, ciCheckRuleCIOK)
 	}
 }
 
@@ -325,18 +385,23 @@ func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredEditNotice is the edit notices' judgement of server state (serverStateOnly): a person's
-// version 2 differs from version 1 in the server-owned attributes of a decision block alone, and
-// its notice is due. The sweep drops such a notice as server state; over a version this build
-// cannot read it does not judge the change and sends the notice, artifact.human_edited with the
+// declaredEditNoticeOver is the edit notices' judgement of server state (serverStateOnly), over a
+// declaration on version number of the two it compares: a person's version 2 differs from version
+// 1 in the server-owned attributes of a decision block alone, and its notice is due. The sweep
+// drops such a notice as server state; over a version this build cannot read, the earlier one or
+// the later one, it does not judge the change and sends the notice, artifact.human_edited with the
 // two versions' raw diff.
-func declaredEditNotice(t *testing.T, v backgroundVariant) {
+func declaredEditNoticeOver(number int) func(t *testing.T, v backgroundVariant) {
+	return func(t *testing.T, v backgroundVariant) { declaredEditNotice(t, v, number) }
+}
+
+func declaredEditNotice(t *testing.T, v backgroundVariant, number int) {
 	service, _ := newTestService(t)
 	const block = ":::ask{#wave urgency=\"med\" multiple=\"false\"%s}\nHow many regions take the first wave?\n\n- Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n"
 	document := createIssueDocument(t, service.store, 7, "Intro.\n\n"+fmt.Sprintf(block, ""))
 	addPersonsVersion(t, service.store, document, 2, "Intro.\n\n"+fmt.Sprintf(block, ` state="answered" answered_by="alice@example.com"`),
 		model.Actor{Kind: "user", ID: "alice@example.com"})
-	declareVersion(t, service.store, document, 2, v)
+	declareVersion(t, service.store, document, number, v)
 	sent, err := service.sendDueEditNotices(context.Background())
 	if err != nil {
 		t.Fatalf("sweep the edit notices over %s: %v", v.name, err)
@@ -478,6 +543,101 @@ func declaredKeptAcrossRenderers(t *testing.T, v backgroundVariant) {
 	keptSum, err := graphstore.History(ctx, issue.database.Pool, refs.BlockNodeKind, address, refs.ValueKeptTextSum)
 	if err != nil || len(keptSum) != want {
 		t.Errorf("the decision %s over %s holds the kept_text_sum values %+v (%v), want %d", address, v.name, keptSum, err, want)
+	}
+}
+
+// declaredSpecRemoval is the decisions step's restore of an answered ask whose block left the spec
+// (readSpecRemoval), as TestTheRestoreAddsADecisionsPartToASpecThatHoldsNone builds it: alice
+// answers q-b, and the release before's agent writes the spec again without its block. The
+// restore reads the spec's versions newest first, through the reader the approval carry reads
+// (approvedVersion), for the one that left the block out, reads that version as no person's and
+// writes the block back in a version of the spec. Over a newest version this build cannot read the
+// issue fails in the step's pass on newer content, and its transaction writes nothing.
+func declaredSpecRemoval(t *testing.T, v backgroundVariant) {
+	const head = "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n"
+	issue := newRestoreIssue(t, head+"\n:::ask{#q-b urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
+	issue.answer(issue.spec, "q-b", "The base release.")
+	issue.replace(issue.spec, head)
+	dropped := latestVersionNumber(t, issue.service, issue.spec)
+	declareVersion(t, issue.database, issue.spec, dropped, v)
+
+	step := NewDecisionStep(issue.database, "", nil)
+	step.UseDocuments(issue.service)
+	pass, err := step.RestoreAndConvert(context.Background(), "DOC", false, false)
+	if err != nil {
+		t.Fatalf("the third phase over %s answered %v", v.name, err)
+	}
+	newest := latestVersionNumber(t, issue.service, issue.spec)
+	if v.newer {
+		if len(pass.Done) != 0 || len(pass.Failed) != 1 || pass.Failed[0].Issue != "DOC-1" ||
+			!errors.Is(pass.Failed[0].Err, ErrDocNewerContent) || newest != dropped {
+			t.Errorf("the restore over %s did %+v and failed %+v, and the spec's newest version is %d; want DOC-1 failed on newer content (%v) and the spec left at version %d",
+				v.name, pass.Done, pass.Failed, newest, ErrDocNewerContent, dropped)
+		}
+		return
+	}
+	if len(pass.Failed) != 0 || len(pass.Done) != 1 || pass.Done[0].Issue != "DOC-1" || len(pass.Done[0].Restored) != 1 ||
+		newest <= dropped || !strings.Contains(issue.latest(issue.spec), "#q-b urgency=") {
+		t.Errorf("the restore over %s did %+v and failed %+v, and the spec's newest version is %d; want DOC-1's ask written back in a version of the spec after version %d",
+			v.name, pass.Done, pass.Failed, newest, dropped)
+	}
+}
+
+// declaredRollbackSettlement is the decisions step's settlement of a retired decisions document's
+// rollback edits (SettleVersion), a version write that moves the open approval request naming the
+// document (moveApprovalAsk): the document holds an open ask block outside every section, whose row
+// names it, and a plain section, as TestEveryAskBlockOfADecisionsDocumentMovesAndTheSectionThatHeldItConverts
+// builds one; a request waits on the person over its latest version (openStoredApprovalAsk); the
+// document is retired, and the release before's agent then edits its section, writing no version.
+// The pass takes the document out of its retirement and settles the edit into a version whose ask
+// block agrees with its node, so the request's keep-turn rule (changesAskAttributesAlone) reads the
+// version the request names (approvedVersion); the request moves to the new version, and the pass
+// moves the ask block into the spec and retires the document again. Over a named version this
+// build cannot read the issue fails in the step's pass on newer content, and its transaction
+// writes nothing: the document stays retired at that version, and the request names it still.
+func declaredRollbackSettlement(t *testing.T, v backgroundVariant) {
+	ctx := context.Background()
+	const ask = ":::ask{#q-loose urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
+	const section = "\n## Files stay out of the corpus\n\nWe write no file beside the database"
+	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+	decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false, "decisions", "# Decisions\n\n"+ask+section+".\n")
+	named := latestVersionNumber(t, issue.service, decisions)
+	request := openStoredApprovalAsk(t, issue.database, decisions, named)
+	if err := pgx.BeginFunc(ctx, issue.database.Pool, func(tx pgx.Tx) error {
+		_, err := RetireDocument(ctx, tx, decisions, DecisionStepActor, "The test retires it.")
+		return err
+	}); err != nil {
+		t.Fatalf("retire the decisions document: %v", err)
+	}
+	issue.writeDuringRollback(decisions, "# Decisions\n\n"+ask+section+", nor any export of it.\n", false)
+	declareVersion(t, issue.database, decisions, named, v)
+	retirement := issue.retirement(decisions)
+
+	step := NewDecisionStep(issue.database, "", nil)
+	step.UseDocuments(issue.service)
+	pass, err := step.RestoreAndConvert(ctx, "DOC", true, false)
+	if err != nil {
+		t.Fatalf("the third phase over %s answered %v", v.name, err)
+	}
+	var requested int
+	if err := issue.database.Pool.QueryRow(ctx, `select (approval -> 'documents' -> 0 ->> 'version')::int from asks where id = $1`, request).Scan(&requested); err != nil {
+		t.Fatalf("read the approval request: %v", err)
+	}
+	if v.newer {
+		if len(pass.Done) != 0 || len(pass.Failed) != 1 || pass.Failed[0].Issue != "DOC-1" || !errors.Is(pass.Failed[0].Err, ErrDocNewerContent) {
+			t.Errorf("the settlement over %s did %+v and failed %+v, want DOC-1 failed on newer content (%v)",
+				v.name, pass.Done, pass.Failed, ErrDocNewerContent)
+		}
+		newest, after := latestVersionNumber(t, issue.service, decisions), issue.retirement(decisions)
+		if newest != named || requested != named || after != retirement {
+			t.Errorf("the failed pass over %s left the decisions document at version %d, the request at version %d and the retirement %+v; want version %d, the request there and the retirement %+v",
+				v.name, newest, requested, after, named, retirement)
+		}
+		return
+	}
+	if len(pass.Failed) != 0 || len(pass.Done) != 1 || pass.Done[0].Issue != "DOC-1" || !pass.Done[0].Retired || requested <= named {
+		t.Errorf("the settlement over %s did %+v and failed %+v, and the request names version %d; want DOC-1's decisions document retired again and the request moved past version %d",
+			v.name, pass.Done, pass.Failed, requested, named)
 	}
 }
 
