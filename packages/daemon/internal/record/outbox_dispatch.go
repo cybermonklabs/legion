@@ -317,11 +317,11 @@ func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
 // read, and Report the handoff its completion named, "" for none. Dispatch replaces the
 // attestation's fact with a write whose attempt and entry are not below the ones it holds, as
 // task_attestations does, and an equal pair replaces, so the outbox sends one attestation's rows in
-// the order they were made (outboxInOrder). The release before
-// holds the kind in no lane and leaves such a row alone, but it still writes task_attestations and
-// queues no record of them, so a row left in place would send Dispatch a stale fact at the roll
-// forward: the way back in docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md
-// deletes each queued row of the kind.
+// the order they were made (outboxInOrder). The release before holds the kind in no lane and
+// leaves such a row alone, but it still writes task_attestations and queues no record of them, so
+// a row left in place would send Dispatch a stale fact at the roll forward: the way back in
+// docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md deletes each
+// queued row of the kind.
 type AttestationRecord struct {
 	Generation uint64 `json:"generation"`
 	Task       string `json:"task"`
