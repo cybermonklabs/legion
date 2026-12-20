@@ -1245,7 +1245,17 @@ func actRowSeedEmptyIssueDoc(t *testing.T, env *identifierCaseEnv, issueKey, nam
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.Artifact.ID == "" {
 		t.Fatalf("%s decode seeded empty issue doc: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
-	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.ArtifactID = out.Artifact.ID })
+	// The upload appends artifact.created and then writes the document's graph node with that event
+	// as its cause (api/artifacts.go:1179-1209 at B 7e7470c1, :1190-1220 at H: graphstore.QueueCaused
+	// over LatestEvent, which graphstore/append.go:262 at B and H writes as the id the events
+	// sequence last drew), so the node's before image in the delete's window names this event on
+	// each side.
+	var eventID string
+	if err := env.Stack.Pool.QueryRow(context.Background(),
+		`SELECT id::text FROM events WHERE type = 'artifact.created' AND payload->'artifact'->>'id' = $1`, out.Artifact.ID).Scan(&eventID); err != nil {
+		t.Fatalf("%s read the artifact.created event of seeded empty issue doc %s: %v", env.Stack.Role, out.Artifact.ID, err)
+	}
+	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.ArtifactID, r.ArtifactEventID = out.Artifact.ID, eventID })
 	return out.Artifact.ID
 }
 

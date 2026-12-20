@@ -348,6 +348,20 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		issue := actRowSeedIssue(t, env, "Document owner")
 		var id string
 		if entry.Method == http.MethodDelete && strings.HasSuffix(pattern, "/artifacts/{id}") {
+			// The removal deletes the document's own search_term_queue row, the one its
+			// document_search insert queued (20261101182522_search_term_queue_triggers.up.sql:140-158 at
+			// B 7e7470c1 and H), in its window (artifact_removal.go:605 at B and H, :505 at W). The
+			// related-terms refresh the issue's related check started for the case's new project drops
+			// every queue row of the project its snapshot sees (searchTermStatsRebuild, related_terms.go
+			// :276-279 at W, B and H), so the document waits for that refresh to commit and its row
+			// stands at the request on every build.
+			served, err := env.Stack.servingSince()
+			if err != nil {
+				t.Fatalf("%s %s/%s: read when the serving process registered: %v", env.Stack.Role, entry.ID, form, err)
+			}
+			if err := identifierAwaitTermStatsRefresh(context.Background(), env.Stack.Pool, served, env.Project, r4WindowSettleBound); err != nil {
+				t.Fatalf("%s %s/%s: %v", env.Stack.Role, entry.ID, form, err)
+			}
 			id = actRowSeedEmptyIssueDoc(t, env, issue.Key, fmt.Sprintf("document-%d.md", env.Seq))
 		} else {
 			id, _ = actRowSeedIssueDoc(t, env, issue.Key, fmt.Sprintf("document-%d.md", env.Seq), "Original document.\n")
