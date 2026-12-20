@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -844,7 +845,9 @@ func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntr
 	var headers [2]http.Header
 	var credentials [2][]string
 	var viewers [2]*famMiscViewer
+	var personClause [2]func([]string) (map[string]bool, error)
 	resolves := slices.ContainsFunc(sites, func(s famMiscReadSite) bool { return s.Pos == famMiscResolvePos })
+	asksPersons := slices.ContainsFunc(sites, func(s famMiscReadSite) bool { return s.Pos == famMiscPersonClausePos })
 	for side, s := range stacks {
 		headers[side] = famMiscSentHeaders(t, s, reqs[side])
 		credentials[side] = famMiscCredentialValues(reqs[side].Credential)
@@ -857,6 +860,14 @@ func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntr
 				continue
 			}
 			viewers[side] = &v
+			if asksPersons {
+				pool, prior, viewer := s.Pool, priors[side], famMiscRequestViewer(p, v)
+				personClause[side] = func(logins []string) (map[string]bool, error) {
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer cancel()
+					return famMiscReadPersonClause(ctx, pool, prior, viewer, logins)
+				}
+			}
 		}
 	}
 	priorBinder := newIdentifierIDBinder()
@@ -866,7 +877,7 @@ func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntr
 	}
 	notComparable, selection := famMiscPriorState(famMiscPriorCase{
 		entry: entry.ID, hStart: hStart, sites: sites, census: m.census.BaseCommit,
-		prior: priors, reqs: reqs, headers: headers, credentials: credentials, seeds: seeds, viewers: viewers,
+		prior: priors, reqs: reqs, headers: headers, credentials: credentials, seeds: seeds, viewers: viewers, personClause: personClause,
 		identities: famMiscReadIdentities(t, own.stack), unique: famMiscReadUniqueSchema(t, own.stack),
 		factsAt: m.windows.factsAt([2]string{own.stack.DatabaseURL, shared.stack.DatabaseURL}), logf: t.Logf,
 	}, priorBinder)
@@ -1209,17 +1220,19 @@ var famMiscPriorSides = [2]string{"B-own", "B-shared"}
 // famMiscReadSite is one statement of B's code that reads a table, as the read census names it
 // (famMiscReadCensus): the table, the statement's file:line in B's tree, and its rule. A keyed site
 // (famMiscReadKeyed) names the key columns its constraints bind to parameters or to another table's
-// columns, and with Match the constants its constraints set other columns to; a matched site
-// (famMiscReadMatched) names only such constants; a conflict site (famMiscReadConflict), an INSERT's
-// ON CONFLICT with no target, names the value inserted into each column, which the check meets on
-// every unique index of the table; and any other read is of the whole table: one the census found
-// binding nothing (famMiscReadWhole), or one it could not rebuild and classify
+// columns, the Prefix columns it reads by a prefix of a value (an id prefix's range, uuidRange at
+// refs/prefix.go:619), and with Match the constants its constraints set other columns to; a matched
+// site (famMiscReadMatched) names only such constants; a conflict site (famMiscReadConflict), an
+// INSERT's ON CONFLICT with no target, names the value inserted into each column, which the check
+// meets on every unique index of the table; and any other read is of the whole table: one the
+// census found binding nothing (famMiscReadWhole), or one it could not rebuild and classify
 // (famMiscReadUnclassified), which is never taken for keyed.
 type famMiscReadSite struct {
 	Table    string                                  `json:"table"`
 	Pos      string                                  `json:"pos"`
 	Rule     string                                  `json:"rule"`
 	Keys     []string                                `json:"keys,omitempty"`
+	Prefix   []string                                `json:"prefix,omitempty"`
 	Match    map[string][]string                     `json:"match,omitempty"`
 	Inserted map[string]identifierMixedBuildInserted `json:"inserted,omitempty"`
 }
@@ -1233,8 +1246,8 @@ const (
 )
 
 // famMiscReadCensus is testdata/identifier-refusals/mixed-build-reads.json, which
-// testdata/identifier-read-census writes from B's tree: B's commit, every statement site it found,
-// and, by route ("PUT /api/v2/asks/{id}/state"), the sites the route's handler can reach.
+// packages/envoy/cmd/identifier-read-census writes from B's tree: B's commit, every statement site
+// it found, and, by route ("PUT /api/v2/asks/{id}/state"), the sites the route's handler can reach.
 type famMiscReadCensus struct {
 	BaseCommit string            `json:"base_commit"`
 	Sites      []famMiscReadSite `json:"sites"`
@@ -1268,7 +1281,7 @@ func famMiscLoadReadCensus(t *testing.T, base string) famMiscReadCensus {
 		t.Fatalf("mixed-build: read census %s: %v", famMiscReadCensusPath, famMiscCensusOnce.err)
 	}
 	if census := famMiscCensusOnce.census; census.BaseCommit != base {
-		t.Fatalf("mixed-build: the read census %s was taken at B %q, not at the run's tested main %q: regenerate it at the tested main (testdata/identifier-read-census)",
+		t.Fatalf("mixed-build: the read census %s was taken at B %q, not at the run's tested main %q: regenerate it at the tested main (go run ./cmd/identifier-read-census in packages/envoy)",
 			famMiscReadCensusPath, census.BaseCommit, base)
 	}
 	return famMiscCensusOnce.census
@@ -1279,17 +1292,17 @@ func (c famMiscReadCensus) validate() error {
 		return errors.New("no base_commit or no routes")
 	}
 	for i, s := range c.Sites {
-		keys, match, inserted := len(s.Keys) > 0, len(s.Match) > 0, len(s.Inserted) > 0
+		keys, prefix, match, inserted := len(s.Keys) > 0, len(s.Prefix) > 0, len(s.Match) > 0, len(s.Inserted) > 0
 		var ok bool
 		switch s.Rule {
 		case famMiscReadKeyed:
-			ok = keys && !inserted
+			ok = (keys || prefix) && !inserted
 		case famMiscReadMatched:
-			ok = !keys && match && !inserted
+			ok = !keys && !prefix && match && !inserted
 		case famMiscReadConflict:
-			ok = !keys && !match && inserted
+			ok = !keys && !prefix && !match && inserted
 		case famMiscReadWhole, famMiscReadUnclassified:
-			ok = !keys && !match && !inserted
+			ok = !keys && !prefix && !match && !inserted
 		}
 		for _, consts := range s.Match {
 			ok = ok && len(consts) > 0
@@ -1303,6 +1316,9 @@ func (c famMiscReadCensus) validate() error {
 	}
 	if !slices.ContainsFunc(c.Sites, func(s famMiscReadSite) bool { return s.Pos == famMiscResolvePos }) {
 		return fmt.Errorf("no site at %s, access.Resolve's read of VisibleProjectsSQL, whose viewer the check compares: move famMiscResolvePos to where the census finds that read", famMiscResolvePos)
+	}
+	if !slices.ContainsFunc(c.Sites, func(s famMiscReadSite) bool { return s.Pos == famMiscPersonClausePos }) {
+		return fmt.Errorf("no site at %s, access.PersonClause's statement, whose answers the check compares: move famMiscPersonClausePos to where the census finds it", famMiscPersonClausePos)
 	}
 	for route, ids := range c.Routes {
 		for _, id := range ids {
@@ -1567,9 +1583,12 @@ func famMiscSentHeaders(t *testing.T, s *identifierRoleStack, req identifierBuil
 // famMiscSelectPriorRows is the rows of snap, one side's prior state, the check holds
 // (famMiscSelection): its seed rows, by seed, the window of B's builder on that side; the rows its
 // own request's delta changed or deleted; and the rows sites read, keyed and conflict sites by the
-// values of requestValues (famMiscRequestValues) and of every row held, to a fixpoint, and keyed and
+// values of requestValues (famMiscRequestValues) and of every row held, to a fixpoint, keyed and
 // matched sites by their constants, a conflict site on every unique index unique names
-// (famMiscConflictPlan).
+// (famMiscConflictPlan). Each round, a value that parses as a uuid joins the values in its
+// canonical spelling too, as B canonicalizes a uuid it reads by (postgresUUID, api/id_prefix.go:186
+// at B 7e7470c1), and a block's address, owner#block, joins them as its owner too, as B reads the
+// document of a node's address by split_part(id, '#', 1) (StaleSQL, refs/reasoning_nodes.go:188).
 func famMiscSelectPriorRows(snap identifierEffectSnapshot, seed identifierXactWindow, delta *identifierRequestEffectDelta, sites []famMiscReadSite, requestValues []string, unique famMiscUniqueSchema) famMiscSelection {
 	sel := famMiscSelection{closure: map[string]bool{}}
 	values := sel.closure
@@ -1623,6 +1642,18 @@ func famMiscSelectPriorRows(snap identifierEffectSnapshot, seed identifierXactWi
 	for {
 		sel.rounds++
 		took := false
+		for v := range maps.Clone(values) {
+			if id, err := uuid.Parse(v); err == nil {
+				values[id.String()] = true
+			}
+			if owner, _, block := strings.Cut(v, "#"); block && owner != "" {
+				values[owner] = true
+			}
+		}
+		lowered := make(map[string]bool, len(values))
+		for v := range values {
+			lowered[strings.ToLower(v)] = true
+		}
 		for i, site := range sites {
 			got, ok := famMiscPriorTable(snap, site.Table)
 			if !ok {
@@ -1641,7 +1672,7 @@ func famMiscSelectPriorRows(snap identifierEffectSnapshot, seed identifierXactWi
 					var reads bool
 					switch site.Rule {
 					case famMiscReadKeyed:
-						reads = famMiscKeysHeld(row, site.Keys, values) && famMiscMatchHeld(row, site.Match)
+						reads = famMiscKeysHeld(row, site.Keys, values) && famMiscPrefixHeld(row, site.Prefix, lowered) && famMiscMatchHeld(row, site.Match)
 					case famMiscReadMatched:
 						reads = famMiscMatchHeld(row, site.Match)
 					case famMiscReadConflict:
@@ -1668,6 +1699,27 @@ func famMiscSelectPriorRows(snap identifierEffectSnapshot, seed identifierXactWi
 func famMiscKeysHeld(row map[string]string, keys []string, values map[string]bool) bool {
 	for _, col := range keys {
 		if v, ok := row[col]; !ok || !values[v] {
+			return false
+		}
+	}
+	return true
+}
+
+// famMiscPrefixHeld reports whether every one of cols, in a row whose scalars are row, starts,
+// lowercased, with a value of lowered, the closure's values lowercased: the rows an id prefix's
+// range reads (uuidRange lowercases its prefix, refs/prefix.go:619-651).
+func famMiscPrefixHeld(row map[string]string, cols []string, lowered map[string]bool) bool {
+	for _, col := range cols {
+		v, ok := row[col]
+		if !ok {
+			return false
+		}
+		v = strings.ToLower(v)
+		starts := false
+		for n := 1; n <= len(v) && !starts; n++ {
+			starts = lowered[v[:n]]
+		}
+		if !starts {
 			return false
 		}
 	}
@@ -2275,33 +2327,38 @@ type famMiscPriorDiff struct {
 // B-shared, the prior state its request's capture read, the request with its request-effect delta,
 // the headers it was sent with (famMiscSentHeaders) and the values its credential carries beyond
 // them (famMiscCredentialValues), the window of B's builder there (or W's, for a seeded request,
-// which the copy keeps), and the viewer B's code computes from its read of VisibleProjectsSQL
-// (famMiscReadViewer), nil where that read is none. identities and factsAt are famMiscPriorInput's,
-// and unique names the unique indexes a conflict site meets.
+// which the copy keeps), the viewer B's code computes from its read of VisibleProjectsSQL
+// (famMiscReadViewer), nil where that read is none, and how access.PersonClause answers each login
+// it is asked on that side's prior state (famMiscReadPersonClause), nil where the route's sites
+// hold no PersonClause or no viewer resolves. identities and factsAt are famMiscPriorInput's, and
+// unique names the unique indexes a conflict site meets.
 type famMiscPriorCase struct {
-	entry       string
-	hStart      string
-	sites       []famMiscReadSite
-	census      string
-	prior       [2]identifierEffectSnapshot
-	reqs        [2]identifierBuiltRequest
-	headers     [2]http.Header
-	credentials [2][]string
-	seeds       [2]identifierXactWindow
-	viewers     [2]*famMiscViewer
-	identities  famMiscIdentities
-	unique      famMiscUniqueSchema
-	factsAt     func(int, time.Time) ([]identifierFactsProcess, bool)
-	logf        func(string, ...any)
+	entry        string
+	hStart       string
+	sites        []famMiscReadSite
+	census       string
+	prior        [2]identifierEffectSnapshot
+	reqs         [2]identifierBuiltRequest
+	headers      [2]http.Header
+	credentials  [2][]string
+	seeds        [2]identifierXactWindow
+	viewers      [2]*famMiscViewer
+	personClause [2]func(logins []string) (map[string]bool, error)
+	identities   famMiscIdentities
+	unique       famMiscUniqueSchema
+	factsAt      func(int, time.Time) ([]identifierFactsProcess, bool)
+	logf         func(string, ...any)
 }
 
 // famMiscPriorState is c's not-comparable record, nil where the rows each side holds
 // (famMiscSelectPriorRows) pair under binder, refusal-build's B-to-H binders, the fixture tokens'
-// (bindFixtureTokenRows) and those the rows' own pairing makes (famMiscPriorStateDiffs), and the two
-// viewers agree (famMiscViewerFlagDiffs, famMiscViewerSeesDiffs), or where a capture read no prior
-// state; and the selection, which the case's record carries either way. With no sites, a route the
-// census does not hold, every table either capture read is held whole. Access.Resolve's read of
-// VisibleProjectsSQL selects no row: its viewers are compared in its place (ruling 834e1d1c).
+// (bindFixtureTokenRows) and those the rows' own pairing makes (famMiscPriorStateDiffs), the two
+// viewers agree (famMiscViewerFlagDiffs, famMiscViewerSeesDiffs) and so do PersonClause's answers
+// (famMiscPersonClauseDiffs), or where a capture read no prior state; and the selection, which the
+// case's record carries either way. With no sites, a route the census does not hold, every table
+// either capture read is held whole. Access.Resolve's read of VisibleProjectsSQL selects no row:
+// its viewers are compared in its place (ruling 834e1d1c). Neither does PersonClause's statement
+// where both sides answer it, whose answers are compared; elsewhere its sites hold its rows.
 func famMiscPriorState(c famMiscPriorCase, binder *identifierIDBinder) (*identifierMixedBuildRecord, *identifierMixedBuildSelection) {
 	var unread []string
 	for side, prior := range c.prior {
@@ -2319,7 +2376,10 @@ func famMiscPriorState(c famMiscPriorCase, binder *identifierIDBinder) (*identif
 			sites = append(sites, famMiscReadSite{Table: table, Pos: famMiscUnlistedRoute, Rule: famMiscReadUnclassified})
 		}
 	}
-	sites = slices.DeleteFunc(slices.Clone(sites), func(s famMiscReadSite) bool { return s.Pos == famMiscResolvePos })
+	asksPersons := c.personClause[0] != nil && c.personClause[1] != nil
+	sites = slices.DeleteFunc(slices.Clone(sites), func(s famMiscReadSite) bool {
+		return s.Pos == famMiscResolvePos || asksPersons && s.Pos == famMiscPersonClausePos
+	})
 	var kept [2]famMiscSelection
 	for side := range 2 {
 		values := append(famMiscRequestValues(c.reqs[side], c.headers[side]), c.credentials[side]...)
@@ -2333,12 +2393,62 @@ func famMiscPriorState(c famMiscPriorCase, binder *identifierIDBinder) (*identif
 		seesDiffs, seesKept = famMiscViewerSeesDiffs(viewers, [2]map[string]bool{kept[0].closure, kept[1].closure})
 		diffs = append(append(diffs, famMiscViewerFlagDiffs(viewers)...), seesDiffs...)
 	}
+	if asksPersons {
+		diffs = append(diffs, famMiscPersonClauseDiffs(c.personClause, [2]map[string]bool{kept[0].closure, kept[1].closure})...)
+	}
 	selection := famMiscSelectionRecord(c.census, sites, kept, c.viewers, seesKept)
 	if len(diffs) == 0 {
 		return nil, selection
 	}
 	rec := famMiscNotComparable(c.entry, diffs, nil, c.hStart, c.prior[1].XactEnd)
+	rec.RowsByHold = map[string]int{}
+	for _, d := range diffs {
+		rec.RowsByHold[famMiscHoldOf(d, sites)]++
+	}
 	return &rec, selection
+}
+
+// The holds famMiscHoldOf names, strongest first.
+const (
+	famMiscHoldOwn          = "own"
+	famMiscHoldKeyed        = "keyed"
+	famMiscHoldWhole        = "whole"
+	famMiscHoldUnclassified = "unclassified"
+)
+
+// famMiscHoldOf is the strongest of the reads that held d: the request's own seed or writes
+// (famMiscHoldOwn), a keyed, matched or conflict read or the viewer (famMiscHoldKeyed), a
+// classified whole-table read (famMiscHoldWhole), or a read the census could not classify, or of a
+// route it does not hold (famMiscHoldUnclassified).
+func famMiscHoldOf(d famMiscPriorDiff, sites []famMiscReadSite) string {
+	rank := map[string]int{famMiscHoldOwn: 4, famMiscHoldKeyed: 3, famMiscHoldWhole: 2, famMiscHoldUnclassified: 1}
+	best := famMiscHoldUnclassified
+	raise := func(hold string) {
+		if rank[hold] > rank[best] {
+			best = hold
+		}
+	}
+	if d.table == famMiscViewerTable || d.table == famMiscPersonClauseTable {
+		raise(famMiscHoldKeyed)
+	}
+	for _, reason := range d.reasons {
+		if reason == "seed" || reason == "request" {
+			raise(famMiscHoldOwn)
+			continue
+		}
+		for _, s := range sites {
+			if s.Table != d.table || "read "+s.Pos != reason {
+				continue
+			}
+			switch s.Rule {
+			case famMiscReadKeyed, famMiscReadMatched, famMiscReadConflict:
+				raise(famMiscHoldKeyed)
+			case famMiscReadWhole:
+				raise(famMiscHoldWhole)
+			}
+		}
+	}
+	return best
 }
 
 // famMiscSelectionRecord is kept as a case's record carries it: the sites, and by side its fixpoint,
@@ -2348,7 +2458,7 @@ func famMiscSelectionRecord(census string, sites []famMiscReadSite, kept [2]famM
 	sel := &identifierMixedBuildSelection{CensusBase: census}
 	whole := map[string]bool{}
 	for _, s := range sites {
-		sel.Sites = append(sel.Sites, identifierMixedBuildSite{Table: s.Table, Pos: s.Pos, Rule: s.Rule, Keys: s.Keys, Match: s.Match, Inserted: s.Inserted})
+		sel.Sites = append(sel.Sites, identifierMixedBuildSite{Table: s.Table, Pos: s.Pos, Rule: s.Rule, Keys: s.Keys, Prefix: s.Prefix, Match: s.Match, Inserted: s.Inserted})
 		if s.Rule == famMiscReadWhole || s.Rule == famMiscReadUnclassified {
 			whole[s.Table+"\x00read "+s.Pos] = true
 		}
@@ -2446,26 +2556,27 @@ type famMiscViewerBegin interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// famMiscReadViewer is famMiscViewer as VisibleProjectsSQL answers it with p against prior, a side's
-// prior state, on db, that side's database: in one transaction it rolls back, the rows prior holds
-// of each of famMiscViewerTables fill a temporary table of its name, which the statement reads in
-// place of the live one (its public.projects named as pg_temp.projects, every other table found
-// first in pg_temp on the search path). Each statement is described afresh, since a cached plan
-// would name a dropped table.
-func famMiscReadViewer(ctx context.Context, db famMiscViewerBegin, prior identifierEffectSnapshot, p famMiscViewerParams) (famMiscViewer, error) {
+// famMiscPriorTx begins a transaction on db, a side's database, in which the rows prior, that
+// side's prior state, holds of each of famMiscViewerTables fill a temporary table of its name, found
+// first on the search path, so a statement reads them in place of the live ones; the caller rolls
+// it back. Each statement runs in famMiscPriorTxMode, described afresh, since a cached plan would
+// name a dropped table.
+func famMiscPriorTx(ctx context.Context, db famMiscViewerBegin, prior identifierEffectSnapshot) (pgx.Tx, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
-		return famMiscViewer{}, err
+		return nil, err
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck // the transaction writes only temporary tables
-	mode := pgx.QueryExecModeDescribeExec
-	if _, err := tx.Exec(ctx, `SET LOCAL search_path = pg_temp, public`, mode); err != nil {
-		return famMiscViewer{}, err
+	fail := func(err error) (pgx.Tx, error) {
+		tx.Rollback(ctx) //nolint:errcheck // the transaction writes only temporary tables
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `SET LOCAL search_path = pg_temp, public`, famMiscPriorTxMode); err != nil {
+		return fail(err)
 	}
 	for _, table := range famMiscViewerTables {
 		got, ok := famMiscPriorTable(prior, table)
 		if !ok {
-			return famMiscViewer{}, fmt.Errorf("the prior state holds no %s", table)
+			return fail(fmt.Errorf("the prior state holds no %s", table))
 		}
 		rows := make([]map[string]json.RawMessage, 0, len(got.Rows))
 		for _, key := range slices.Sorted(maps.Keys(got.Rows)) {
@@ -2473,20 +2584,34 @@ func famMiscReadViewer(ctx context.Context, db famMiscViewerBegin, prior identif
 		}
 		raw, err := json.Marshal(rows)
 		if err != nil {
-			return famMiscViewer{}, err
+			return fail(err)
 		}
 		name := pgx.Identifier{table}.Sanitize()
-		if _, err := tx.Exec(ctx, fmt.Sprintf(`CREATE TEMP TABLE %s (LIKE public.%s) ON COMMIT DROP`, name, name), mode); err != nil {
-			return famMiscViewer{}, fmt.Errorf("copy %s: %w", table, err)
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`CREATE TEMP TABLE %s (LIKE public.%s) ON COMMIT DROP`, name, name), famMiscPriorTxMode); err != nil {
+			return fail(fmt.Errorf("copy %s: %w", table, err))
 		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO pg_temp.%s SELECT * FROM json_populate_recordset(null::pg_temp.%s, $1::json)`, name, name), mode, string(raw)); err != nil {
-			return famMiscViewer{}, fmt.Errorf("fill %s from the prior state: %w", table, err)
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO pg_temp.%s SELECT * FROM json_populate_recordset(null::pg_temp.%s, $1::json)`, name, name), famMiscPriorTxMode, string(raw)); err != nil {
+			return fail(fmt.Errorf("fill %s from the prior state: %w", table, err))
 		}
 	}
+	return tx, nil
+}
+
+const famMiscPriorTxMode = pgx.QueryExecModeDescribeExec
+
+// famMiscReadViewer is famMiscViewer as VisibleProjectsSQL answers it with p against prior, a side's
+// prior state, on db, that side's database (famMiscPriorTx), its public.projects named as
+// pg_temp.projects.
+func famMiscReadViewer(ctx context.Context, db famMiscViewerBegin, prior identifierEffectSnapshot, p famMiscViewerParams) (famMiscViewer, error) {
+	tx, err := famMiscPriorTx(ctx, db, prior)
+	if err != nil {
+		return famMiscViewer{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // the transaction writes only temporary tables
 	var v famMiscViewer
 	var sees []byte
 	statement := strings.ReplaceAll(access.VisibleProjectsSQL, "public.projects", "pg_temp.projects")
-	if err := tx.QueryRow(ctx, statement, mode, p.person, p.broker, p.agent, p.listed).Scan(&sees, &v.Restricted, &v.AnyPrivate, &v.Held); err != nil {
+	if err := tx.QueryRow(ctx, statement, famMiscPriorTxMode, p.person, p.broker, p.agent, p.listed).Scan(&sees, &v.Restricted, &v.AnyPrivate, &v.Held); err != nil {
 		return famMiscViewer{}, fmt.Errorf("evaluate VisibleProjectsSQL: %w", err)
 	}
 	if err := json.Unmarshal(sees, &v.Sees); err != nil {
@@ -2497,6 +2622,95 @@ func famMiscReadViewer(ctx context.Context, db famMiscViewerBegin, prior identif
 
 // famMiscViewerTable is the name a viewer difference takes in a record's rows.
 const famMiscViewerTable = "VisibleProjectsSQL"
+
+// famMiscPersonClausePos is access.PersonClause's statement (access/access.go:206 at B 7e7470c1
+// and the head), which passes a person, by login, to a viewer, as the read census names it. Its rows
+// are held by no site: the prior-state check compares its answers on each side in their place
+// (famMiscPersonClauseDiffs). The census must name it (validate), so a moved line fails rather
+// than leaving the read whole.
+const famMiscPersonClausePos = "internal/dispatch/access/access.go:206"
+
+// famMiscPersonClauseTable is the name a PersonClause difference takes in a record's rows.
+const famMiscPersonClauseTable = "PersonClause"
+
+// famMiscRequestViewer is the model.Viewer access.Resolve (access.go:529-560) answers from p and v,
+// its read of VisibleProjectsSQL: the person, what it sees, whether it is restricted and so not
+// open, whether any project is private, and the list it holds. PersonClause reads no session, so the
+// viewer names none.
+func famMiscRequestViewer(p famMiscViewerParams, v famMiscViewer) model.Viewer {
+	viewer := model.Viewer{Sees: v.Sees, Restricted: v.Restricted, Open: !v.Restricted, AnyPrivate: v.AnyPrivate}
+	if p.person != nil {
+		viewer.Person = *p.person
+	}
+	if v.Held {
+		viewer.Lists = p.listed
+	}
+	return viewer
+}
+
+// famMiscReadPersonClause is, by login, whether access.PersonClause passes each of logins for
+// viewer, bound as B binds it (access.VisibilityArgument), against prior, a side's prior state, on
+// db, that side's database (famMiscPriorTx).
+func famMiscReadPersonClause(ctx context.Context, db famMiscViewerBegin, prior identifierEffectSnapshot, viewer model.Viewer, logins []string) (map[string]bool, error) {
+	tx, err := famMiscPriorTx(ctx, db, prior)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // the transaction writes only temporary tables
+	rows, err := tx.Query(ctx, `select asked.login, `+access.PersonClause("asked.login", "$1")+` from unnest($2::text[]) as asked(login)`,
+		famMiscPriorTxMode, access.VisibilityArgument(viewer), logins)
+	if err != nil {
+		return nil, fmt.Errorf("evaluate PersonClause: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]bool, len(logins))
+	for rows.Next() {
+		var login string
+		var passes bool
+		if err := rows.Scan(&login, &passes); err != nil {
+			return nil, fmt.Errorf("read PersonClause's answer: %w", err)
+		}
+		out[login] = passes
+	}
+	return out, rows.Err()
+}
+
+// famMiscPersonClauseDiffs is each login that the request, its seed rows, its request rows and the
+// rows read from them carry on either side (closures, each side's at its fixpoint) and that
+// PersonClause, asked on each side (asks), passes on one and not the other, named on the side that
+// passes it; an answer a side could not give is a difference named by its error. A login neither
+// closure names stays out, as the rows of another person do.
+func famMiscPersonClauseDiffs(asks [2]func([]string) (map[string]bool, error), closures [2]map[string]bool) []famMiscPriorDiff {
+	union := map[string]bool{}
+	maps.Copy(union, closures[0])
+	maps.Copy(union, closures[1])
+	logins := slices.Sorted(maps.Keys(union))
+	reasons := []string{"read " + famMiscPersonClausePos}
+	var answers [2]map[string]bool
+	var diffs []famMiscPriorDiff
+	for side, ask := range asks {
+		got, err := ask(logins)
+		if err != nil {
+			diffs = append(diffs, famMiscPriorDiff{table: famMiscPersonClauseTable, key: "error=" + err.Error(), side: side, reasons: reasons})
+			continue
+		}
+		answers[side] = got
+	}
+	if len(diffs) > 0 {
+		return diffs
+	}
+	for _, login := range logins {
+		if answers[0][login] == answers[1][login] {
+			continue
+		}
+		side := 0
+		if answers[1][login] {
+			side = 1
+		}
+		diffs = append(diffs, famMiscPriorDiff{table: famMiscPersonClauseTable, key: "passes=" + login, side: side, reasons: reasons})
+	}
+	return diffs
+}
 
 // famMiscViewerFlagDiffs is each of Restricted, AnyPrivate and Held the two viewers give differently,
 // named by its value on each side: B's code takes each exactly.
@@ -2672,8 +2886,8 @@ func famMiscJudgePriorState(t famMiscJudgeT, entry string, notComparable *identi
 	for _, row := range rec.Rows {
 		named = append(named, fmt.Sprintf("%s[sha256=%s] on %s (%s; held for %s)", row.Table, row.KeySHA256, row.Side, row.Class, strings.Join(row.Reasons, ", ")))
 	}
-	msg := fmt.Sprintf("mixed-build/%s: not comparable (class %s): rows the prior-state check holds differ on the two databases B answers on before B's requests, so B's two answers were not compared; rows by class %v, sides unread %v, first rows: %s",
-		entry, rec.Class, rec.RowsByClass, rec.Unread, strings.Join(named, "; "))
+	msg := fmt.Sprintf("mixed-build/%s: not comparable (class %s): rows the prior-state check holds differ on the two databases B answers on before B's requests, so B's two answers were not compared; rows by class %v, rows by hold %v, sides unread %v, first rows: %s",
+		entry, rec.Class, rec.RowsByClass, rec.RowsByHold, rec.Unread, strings.Join(named, "; "))
 	if collect {
 		t.Logf("%s", msg)
 	} else {
@@ -3058,7 +3272,8 @@ func TestMixedBuildPriorStateHoldsTheTwoDatabasesAlike(t *testing.T) {
 	}
 
 	resolve := famMiscTestSite("projects", famMiscResolvePos)
-	census := famMiscReadCensus{BaseCommit: "7e7470c1", Sites: []famMiscReadSite{issues, famMiscTestSite("asks", "asks.go:2", "id"), resolve}, Routes: map[string][]int{"PUT /api/v2/asks/{id}/state": {0, 1, 2}}}
+	person := famMiscTestSite("people", famMiscPersonClausePos)
+	census := famMiscReadCensus{BaseCommit: "7e7470c1", Sites: []famMiscReadSite{issues, famMiscTestSite("asks", "asks.go:2", "id"), resolve, person}, Routes: map[string][]int{"PUT /api/v2/asks/{id}/state": {0, 1, 2}}}
 	if err := census.validate(); err != nil {
 		t.Fatalf("a census of known rules and listed sites must be taken: %v", err)
 	}
@@ -3066,23 +3281,24 @@ func TestMixedBuildPriorStateHoldsTheTwoDatabasesAlike(t *testing.T) {
 		t.Errorf("the route's sites must read issues, asks and projects: %v", got)
 	}
 	broken := func(sites ...famMiscReadSite) famMiscReadCensus {
-		return famMiscReadCensus{BaseCommit: "b", Sites: append(sites, resolve), Routes: map[string][]int{"GET /x": {0}}}
+		return famMiscReadCensus{BaseCommit: "b", Sites: append(sites, resolve, person), Routes: map[string][]int{"GET /x": {0}}}
 	}
 	lacking := broken(issues)
-	lacking.Routes = map[string][]int{"GET /x": {2}}
+	lacking.Routes = map[string][]int{"GET /x": {3}}
 	noCommit := broken(issues)
 	noCommit.BaseCommit = ""
 	for name, census := range map[string]famMiscReadCensus{
-		"a site keyed by no column":         broken(famMiscReadSite{Table: "asks", Pos: "a.go:1", Rule: famMiscReadKeyed}),
-		"a whole site with keys":            broken(famMiscReadSite{Table: "asks", Pos: "a.go:1", Rule: famMiscReadWhole, Keys: []string{"id"}}),
-		"a whole site with constants":       broken(famMiscReadSite{Table: "projects", Pos: "a.go:1", Rule: famMiscReadWhole, Match: map[string][]string{"visibility": {"private"}}}),
-		"a matched site with no constant":   broken(famMiscReadSite{Table: "projects", Pos: "a.go:1", Rule: famMiscReadMatched, Match: map[string][]string{"visibility": {}}}),
-		"a conflict site inserting nothing": broken(famMiscReadSite{Table: "request_keys", Pos: "a.go:1", Rule: famMiscReadConflict}),
-		"an unknown rule":                   broken(famMiscReadSite{Table: "asks", Pos: "a.go:1", Rule: "guessed"}),
-		"a route naming a site it lacks":    lacking,
-		"no commit":                         noCommit,
-		"a site with no table":              broken(famMiscReadSite{Pos: "a.go:1", Rule: famMiscReadWhole}),
-		"no site at access.Resolve's read":  {BaseCommit: "b", Sites: []famMiscReadSite{issues}, Routes: map[string][]int{"GET /x": {0}}},
+		"a site keyed by no column":           broken(famMiscReadSite{Table: "asks", Pos: "a.go:1", Rule: famMiscReadKeyed}),
+		"a whole site with keys":              broken(famMiscReadSite{Table: "asks", Pos: "a.go:1", Rule: famMiscReadWhole, Keys: []string{"id"}}),
+		"a whole site with constants":         broken(famMiscReadSite{Table: "projects", Pos: "a.go:1", Rule: famMiscReadWhole, Match: map[string][]string{"visibility": {"private"}}}),
+		"a matched site with no constant":     broken(famMiscReadSite{Table: "projects", Pos: "a.go:1", Rule: famMiscReadMatched, Match: map[string][]string{"visibility": {}}}),
+		"a conflict site inserting nothing":   broken(famMiscReadSite{Table: "request_keys", Pos: "a.go:1", Rule: famMiscReadConflict}),
+		"an unknown rule":                     broken(famMiscReadSite{Table: "asks", Pos: "a.go:1", Rule: "guessed"}),
+		"a route naming a site it lacks":      lacking,
+		"no commit":                           noCommit,
+		"a site with no table":                broken(famMiscReadSite{Pos: "a.go:1", Rule: famMiscReadWhole}),
+		"no site at access.Resolve's read":    {BaseCommit: "b", Sites: []famMiscReadSite{issues, person}, Routes: map[string][]int{"GET /x": {0}}},
+		"no site at PersonClause's statement": {BaseCommit: "b", Sites: []famMiscReadSite{issues, resolve}, Routes: map[string][]int{"GET /x": {0}}},
 	} {
 		if err := census.validate(); err == nil {
 			t.Errorf("a census with %s must be refused", name)
@@ -3718,6 +3934,99 @@ func TestMixedBuildPriorStateFollowsTheRuling(t *testing.T) {
 		notComparable(t, "an index on a column inserted as an expression", run(own, shared, unknown, primary, secondary),
 			row("request_keys", "login=ada,idempotency_key=k-other", "B-shared", famMiscPriorHWrites, "read keys.go:1168"))
 	})
+
+	t.Run("d-id-prefix-and-canonical-id", func(t *testing.T) {
+		t.Parallel()
+		ask := func(id, question, xmin string) famMiscTestRow {
+			return famMiscTestRow{key: "id=" + id, xmin: xmin, cols: map[string]any{"id": id, "question": question}}
+		}
+		asks := func(rows ...famMiscTestRow) identifierEffectSnapshot {
+			return famMiscTestSnapshot(t, map[string]famMiscTestTable{"asks": {pk: []string{"id"}, rows: rows}})
+		}
+		prefixed := famMiscReadSite{Table: "asks", Pos: "prefix.go:288", Rule: famMiscReadKeyed, Prefix: []string{"id"}}
+		run := func(path string, own, shared identifierEffectSnapshot, site famMiscReadSite) *identifierMixedBuildRecord {
+			c := famMiscTestCase(own, shared, site)
+			req := identifierBuiltRequest{Method: http.MethodPost, Path: path}
+			c.reqs = [2]identifierBuiltRequest{req, req}
+			rec, _ := check(c, nil)
+			return rec
+		}
+		own := asks(ask(uuid(0xa1), "Q", "1100"))
+		shared := asks(ask(uuid(0xb1), "Q", "950"), ask("0195d1a1-3242-7000-8000-0000000000b2", "H's", "900"))
+		const prefix = "/api/v1/asks/0195D1A0-3242/answers"
+		comparable(t, "the asks an id prefix the request writes names, alike, beside another ask the shared database holds", run(prefix, own, shared, prefixed))
+		whole := run(prefix, own, shared, famMiscTestSite("asks", "prefix.go:288"))
+		notComparable(t, "the same read taken whole", whole, row("asks", "id=0195d1a1-3242-7000-8000-0000000000b2", "B-shared", famMiscPriorHWrites, "read prefix.go:288"))
+		unclassified := run(prefix, own, shared, famMiscReadSite{Table: "asks", Pos: "prefix.go:288", Rule: famMiscReadUnclassified})
+		changed := asks(ask(uuid(0xb1), "Q, changed", "950"), ask("0195d1a1-3242-7000-8000-0000000000b2", "H's", "900"))
+		keyed := run(prefix, own, changed, prefixed)
+		notComparable(t, "an ask the prefix names, changed on B-shared", keyed, row("asks", "id="+uuid(0xb1), "B-shared", famMiscPriorHWrites, "read prefix.go:288"))
+		for _, c := range []struct {
+			name string
+			rec  *identifierMixedBuildRecord
+			want map[string]int
+		}{
+			{"a classified whole read", whole, map[string]int{famMiscHoldWhole: 1}},
+			{"a read the census could not classify", unclassified, map[string]int{famMiscHoldUnclassified: 1}},
+			{"a keyed read", keyed, map[string]int{famMiscHoldKeyed: 2}},
+		} {
+			if c.rec == nil || !maps.Equal(c.rec.RowsByHold, c.want) {
+				t.Errorf("rows held by %s must be counted so: %+v", c.name, c.rec)
+			}
+		}
+
+		doc := func(name, xmin string) identifierEffectSnapshot {
+			return famMiscTestSnapshot(t, map[string]famMiscTestTable{"artifacts": {pk: []string{"id"}, rows: []famMiscTestRow{{key: "id=" + uuid(0xc1), xmin: xmin, cols: map[string]any{"id": uuid(0xc1), "name": name}}}}})
+		}
+		byID := famMiscTestSite("artifacts", "id_prefix.go:325", "id")
+		spelled := "/api/v1/artifacts/" + strings.ToUpper(strings.ReplaceAll(uuid(0xc1), "-", ""))
+		notComparable(t, "a document the request names by its id in another spelling, changed on B-shared", run(spelled, doc("handbook", "700"), doc("handbook, renamed", "905"), byID),
+			row("artifacts", "id="+uuid(0xc1), "B-shared", famMiscPriorHWrites, "read id_prefix.go:325"))
+		comparable(t, "the same change where the request names no document", run("/api/v1/artifacts/handbook", doc("handbook", "700"), doc("handbook, renamed", "905"), byID))
+	})
+
+	t.Run("e-part-of-walk", func(t *testing.T) {
+		t.Parallel()
+		tuple := func(id int, fromKind, fromID, toKind, toID, xmin string) famMiscTestRow {
+			return famMiscTestRow{key: "id=" + strconv.Itoa(id), xmin: xmin, cols: map[string]any{"id": id, "from_kind": fromKind, "from_id": fromID, "kind": "part_of", "to_kind": toKind, "to_id": toID}}
+		}
+		snap := func(xmin, lensArtifact, docName string, extra ...famMiscTestRow) identifierEffectSnapshot {
+			return famMiscTestSnapshot(t, map[string]famMiscTestTable{
+				"graph_tuples": {pk: []string{"id"}, rows: append([]famMiscTestRow{
+					tuple(1, "finding", "n0", "lens", "n1", xmin),
+					tuple(2, "lens", "n1", "lens", "n2", xmin),
+					tuple(3, "lens", "n2", "block", "doc#b1", xmin),
+				}, extra...)},
+				"graph_nodes": {pk: []string{"kind", "id"}, rows: []famMiscTestRow{
+					{key: "kind=lens,id=n2", xmin: xmin, cols: map[string]any{"kind": "lens", "id": "n2", "attributes": map[string]any{"artifact_id": lensArtifact}}},
+				}},
+				"artifacts": {pk: []string{"id"}, rows: []famMiscTestRow{
+					{key: "id=A", xmin: xmin, cols: map[string]any{"id": "A", "ref_key": "doc", "name": docName}},
+				}},
+			})
+		}
+		sites := []famMiscReadSite{
+			{Table: "graph_tuples", Pos: "reasoning_nodes.go:132", Rule: famMiscReadKeyed, Keys: []string{"from_id"}},
+			{Table: "graph_nodes", Pos: "reasoning_nodes.go:178", Rule: famMiscReadKeyed, Keys: []string{"id"}, Match: map[string][]string{"kind": {"lens"}}},
+			{Table: "artifacts", Pos: "reasoning_nodes.go:178", Rule: famMiscReadKeyed, Keys: []string{"ref_key"}},
+		}
+		run := func(path string, own, shared identifierEffectSnapshot) *identifierMixedBuildRecord {
+			c := famMiscTestCase(own, shared, sites...)
+			req := identifierBuiltRequest{Method: http.MethodPost, Path: path}
+			c.reqs = [2]identifierBuiltRequest{req, req}
+			rec, _ := check(c, nil)
+			return rec
+		}
+		const start = "/api/v1/findings/n0/settle"
+		own := snap("1100", "A", "handbook")
+		comparable(t, "a walk alike on both sides, beside a tuple out of a node it never reaches that the shared database holds",
+			run(start, own, snap("950", "A", "handbook", tuple(9, "lens", "elsewhere", "lens", "n9", "900"))))
+		notComparable(t, "a lens two steps into the walk, changed on B-shared", run(start, own, snap("950", "B", "handbook")),
+			row("graph_nodes", "kind=lens,id=n2", "B-shared", famMiscPriorHWrites, "read reasoning_nodes.go:178"))
+		notComparable(t, "the document of the foot's address, owner#block, changed on B-shared", run(start, own, snap("950", "A", "handbook, renamed")),
+			row("artifacts", "id=A", "B-shared", famMiscPriorHWrites, "read reasoning_nodes.go:178"))
+		comparable(t, "the same lens changed where the request carries no node of the walk", run("/api/v1/findings/n7/settle", own, snap("950", "B", "handbook")))
+	})
 }
 
 // TestMixedBuildPriorStateComparesTheResolvedViewer holds the prior-state check's reading of
@@ -3772,15 +4081,70 @@ func TestMixedBuildPriorStateComparesTheResolvedViewer(t *testing.T) {
 	}
 }
 
+// TestMixedBuildPriorStateComparesPersonClauseAnswers holds the prior-state check's reading of
+// access.PersonClause to comparing its answers on each side, for the logins the closure carries, in
+// place of its rows: the request's own person passing on one side alone fails by name, a person no
+// closure names leaves the case comparable, and a side that cannot answer fails naming its error.
+// Without the comparison its sites alone would hold rows that are alike, and the case would be
+// compared.
+func TestMixedBuildPriorStateComparesPersonClauseAnswers(t *testing.T) {
+	t.Parallel()
+	person := func(email string) famMiscTestRow {
+		return famMiscTestRow{key: "email=" + email, xmin: "700", cols: map[string]any{"email": email, "member_kind": "full"}}
+	}
+	snap := famMiscTestSnapshot(t, map[string]famMiscTestTable{"people": {pk: []string{"email"}, rows: []famMiscTestRow{person(idRefPersonEmail)}}})
+	req := identifierBuiltRequest{Method: http.MethodGet, Path: "/api/v1/people"}
+	answers := func(passes map[string]bool, err error) func([]string) (map[string]bool, error) {
+		return func([]string) (map[string]bool, error) { return passes, err }
+	}
+	run := func(own, shared func([]string) (map[string]bool, error)) *identifierMixedBuildRecord {
+		c := famMiscTestCase(snap, snap, famMiscTestSite("people", famMiscPersonClausePos))
+		c.reqs = [2]identifierBuiltRequest{req, req}
+		if own != nil && shared != nil {
+			c.personClause = [2]func([]string) (map[string]bool, error){own, shared}
+		}
+		rec, _ := famMiscPriorState(c, newIdentifierIDBinder())
+		return rec
+	}
+	named := func(t *testing.T, what string, rec *identifierMixedBuildRecord, key, side string) {
+		t.Helper()
+		want := identifierMixedBuildRow{Table: famMiscPersonClauseTable, KeySHA256: sha256HexString(key)[:16], Side: side, Class: famMiscPriorOther, Reasons: []string{"read " + famMiscPersonClausePos}}
+		if rec == nil || !slices.ContainsFunc(rec.Rows, func(r identifierMixedBuildRow) bool { return famMiscRowsEqual(r, want) }) {
+			t.Errorf("%s must make the case not comparable naming %s on %s: %+v", what, key, side, rec)
+			return
+		}
+		t.Logf("must-fail control %s: rows %+v", what, rec.Rows)
+	}
+	const other = "zed@example.test"
+	if rec := run(answers(map[string]bool{idRefPersonEmail: true, other: true}, nil), answers(map[string]bool{idRefPersonEmail: true}, nil)); rec != nil {
+		t.Errorf("answers alike for every login the closure carries, apart for a person no closure names, must leave the case comparable: %+v", *rec)
+	}
+	differing := [2]func([]string) (map[string]bool, error){answers(map[string]bool{idRefPersonEmail: true}, nil), answers(map[string]bool{}, nil)}
+	named(t, "the request's own person missing from B-shared's answers", run(differing[0], differing[1]), "passes="+idRefPersonEmail, "B-own")
+	failed := errors.New("evaluate PersonClause: relation \"projects\" does not exist")
+	named(t, "a side that cannot answer", run(differing[0], answers(nil, failed)), "error="+failed.Error(), "B-shared")
+	if rec := run(nil, nil); rec != nil {
+		t.Errorf("with no answers to compare, its sites hold rows alike: %+v", *rec)
+	} else {
+		t.Logf("must-fail control the PersonClause comparison removed: the case would be compared while the request's own person passes on B-own alone")
+	}
+}
+
 // TestMixedBuildReadsTheViewerFromThePriorState holds famMiscReadViewer to answering
 // VisibleProjectsSQL over a side's prior state, not its live tables: a project the prior state
 // lacks is not seen, a private project counts in AnyPrivate and is seen only where the credential
 // lists it, which holds the list; and a prior state lacking one of the tables it reads fails by
-// name.
+// name. It holds famMiscReadPersonClause alike: for a restricted viewer, PersonClause passes its
+// own person and a full member who sees a project it sees, no one else, and not a member the prior
+// state lacks.
 func TestMixedBuildReadsTheViewerFromThePriorState(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
 	ctx := context.Background()
+	const member, nobody = "zed@example.test", "nobody@example.test"
+	if _, err := st.Pool.Exec(ctx, `INSERT INTO people (email, member_kind) VALUES ($1, 'full')`, member); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := st.Pool.Exec(ctx, `INSERT INTO projects (key, name, default_assignee) VALUES ('FMXB', 'B', $1), ('FMXP', 'P', $1)`, idRefPersonEmail); err != nil {
 		t.Fatal(err)
 	}
@@ -3832,6 +4196,22 @@ func TestMixedBuildReadsTheViewerFromThePriorState(t *testing.T) {
 	lacking.Rows["projects"] = projects
 	if v, err := famMiscReadViewer(ctx, st.Pool, lacking, broker()); err != nil || slices.Contains(v.Sees, "FMXB") {
 		t.Errorf("a project the prior state lacks must not be seen, though the live table holds it: %+v %v", v, err)
+	}
+	restricted := famMiscRequestViewer(broker(), famMiscViewer{Sees: []string{"FMXB"}, Restricted: true})
+	asked := []string{idRefPersonEmail, member, nobody}
+	if got, err := famMiscReadPersonClause(ctx, st.Pool, prior, restricted, asked); err != nil || !got[idRefPersonEmail] || !got[member] || got[nobody] {
+		t.Errorf("PersonClause for a restricted viewer must pass its own person and a full member who sees the public project it sees, and no one else: %v %v", got, err)
+	}
+	withoutMember := identifierEffectSnapshot{Rows: maps.Clone(prior.Rows)}
+	people := identifierSnapshotTable{Rows: map[string]map[string]json.RawMessage{}}
+	for key, row := range prior.Rows["people"].Rows {
+		if string(row["email"]) != `"`+member+`"` {
+			people.Rows[key] = row
+		}
+	}
+	withoutMember.Rows["people"] = people
+	if got, err := famMiscReadPersonClause(ctx, st.Pool, withoutMember, restricted, asked); err != nil || got[member] {
+		t.Errorf("a full member the prior state lacks must not pass, though the live table holds them: %v %v", got, err)
 	}
 	delete(lacking.Rows, "people")
 	if _, err := famMiscReadViewer(ctx, st.Pool, lacking, broker()); err == nil || !strings.Contains(err.Error(), "people") {
