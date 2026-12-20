@@ -71,6 +71,7 @@ import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { TextAskCard } from "./features/refs/markdown-cards";
+import * as markdownEngine from "./features/refs/markdown-engine";
 import {
   buildPersonPath,
   buildProjectPath,
@@ -167,19 +168,22 @@ import {
   textTransparent,
 } from "./theme/shell-classes";
 
-type ScreenHandle = { screen: BrowserScreen };
+type RouteHandle = { screen?: BrowserScreen; markdown?: true };
 
 /**
  * The router's routes, drawn from `ROUTES` (`route-data.ts`): one route for each path of each
  * entry, drawing the entry's component (`ROUTE_COMPONENTS`, `route-table.tsx`) with the entry as
  * `route`. The same route objects give the shell its page and give timing the route's name and,
- * where the entry names one, the screen it times the visit as (`handle`).
+ * where the entry names one, the screen it times the visit as, and say whether the route's first
+ * screen draws Markdown (`handle`).
  */
 export const DASHBOARD_ROUTES = createRoutesFromElements(
   ROUTES.flatMap((route) => {
     const Page = ROUTE_COMPONENTS[route.id];
-    const handle =
-      "screen" in route ? ({ screen: route.screen } satisfies ScreenHandle) : undefined;
+    const handle: RouteHandle = {
+      ...("screen" in route ? { screen: route.screen } : {}),
+      ...("markdown" in route ? { markdown: route.markdown } : {}),
+    };
     return route.paths.map((path) => (
       <Route element={<Page route={route} />} handle={handle} key={path} path={path} />
     ));
@@ -727,6 +731,19 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       replaced
     );
   }, [pathname, replaced]);
+  // A route whose first screen draws Markdown starts the engine's load after its first paint, in
+  // parallel with its reads, so its first body draws as its data arrives; a route that draws none
+  // downloads none of the engine (dispatch://INFRA-5939's page-weight report: 358,109 bytes of each
+  // such route's first load). A move to such a route starts it as a load of one does.
+  const drawsMarkdown =
+    matchRoutes(DASHBOARD_ROUTES, pathname)?.[0]?.route.handle?.markdown === true;
+  useEffect(() => {
+    if (!drawsMarkdown) return;
+    const timer = window.setTimeout(() => {
+      void markdownEngine.warmMarkdownRenderer().catch(() => undefined);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [drawsMarkdown]);
   // The pins were this browser's until INFRA-812 made them the person's. At the first load
   // after the change each id the old key holds is written as a pin, so this runs once per
   // browser and Dispatch ends up holding the union of what each of the person's browsers had

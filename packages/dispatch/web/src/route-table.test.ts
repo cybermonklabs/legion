@@ -343,3 +343,19 @@ void ({
   component: "X",
   load: "lazy",
 } satisfies RouteEntry);
+
+// The shell starts the Markdown engine's load on these routes alone (`app.tsx`), whose first screen
+// draws Markdown; every other route downloads none of it (dispatch://INFRA-5939's page-weight
+// report: 358,109 bytes of each such route's first load).
+test("T14: the entries whose first screen draws Markdown are exactly the eight that say so", () => {
+  expect(entries.filter((entry) => entry.markdown === true).map((entry) => entry.id)).toEqual([
+    "inbox",
+    "broadcasts",
+    "broadcast",
+    "agent-live",
+    "issue",
+    "priorities",
+    "project-document",
+    "person",
+  ]);
+});

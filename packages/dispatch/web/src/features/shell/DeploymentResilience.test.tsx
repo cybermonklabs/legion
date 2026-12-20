@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { nextFrame } from "../../__tests__/frames";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
 import { api, REQUEST_DEADLINE_MS } from "../../api/client";
@@ -80,12 +81,21 @@ function storedChunkReloads(): unknown {
 
 const minute = 60_000;
 
-test("warms the headless Markdown renderer once after the first paint", async () => {
+// A tab whose build a deploy retired reloads on the first chunk it can no longer fetch
+// (`installChunkFailureRecovery`), so this component loads nothing ahead of a deploy: the shell
+// starts the Markdown engine's load only on a route whose first screen draws Markdown (`app.tsx`),
+// and a page that draws none downloads none of it (dispatch://INFRA-5939's page-weight report:
+// 358,109 bytes of each such route's first load).
+test("starts no Markdown engine load at startup", async () => {
   const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined);
   const view = render(<DeploymentResilience />);
 
   try {
-    await waitFor(() => expect(warm).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await nextFrame();
+      await nextFrame();
+    });
+    expect(warm).not.toHaveBeenCalled();
   } finally {
     warm.mockRestore();
     view.unmount();
