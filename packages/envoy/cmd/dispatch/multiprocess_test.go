@@ -964,10 +964,26 @@ func (r healthReport) String() string {
 	return fmt.Sprintf("outbox_publisher %v", *r.OutboxPublisher)
 }
 
-// readHealthReport reads the process's /healthz, whose body a 503 carries too, under ctx: the
-// shared wait's context (testwait.Context), so a process a loaded machine answers late is read
-// late rather than failed, and one that never answers fails the read where every wait gives up. A
-// caller that reads it at every attempt of a wait makes ctx once, before the wait.
+// readingContext is the context a wait's readings run under. testwait.Until asks once more after
+// the moment it gives up and prints that last reading, so a reading under testwait.Context, whose
+// deadline is that moment, fails in the one attempt the give-up prints; this one ends a share of the
+// margin later (testwait.CleanupShare), still before the binary's own alarm, and bounds no wait.
+func readingContext(t *testing.T) context.Context {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return testwait.Context(t)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end.Add(testwait.CleanupShare))
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// readHealthReport reads the process's /healthz, whose body a 503 carries too, under ctx, a context
+// of the shared wait (testwait.Context, or readingContext for a wait that prints its last reading),
+// so a process a loaded machine answers late is read late rather than failed, and one that never
+// answers fails the read once ctx ends. A caller that reads it at every attempt of a wait makes ctx
+// once, before the wait.
 func (p *dispatchProcess) readHealthReport(ctx context.Context) (healthReport, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
 	if err != nil {
@@ -1030,7 +1046,7 @@ func publisherRound(ctx context.Context, pair *dispatchPair) (*dispatchProcess, 
 // promise is how soon there is one calls waitForPublisherWithin.
 func waitForPublisher(t *testing.T, pair *dispatchPair) (*dispatchProcess, time.Time) {
 	t.Helper()
-	reading := testwait.Context(t)
+	reading := readingContext(t)
 	var publisher *dispatchProcess
 	var issued time.Time
 	testwait.Until(t, "exactly one process of the pair to report outbox_publisher true", func() (string, bool) {
@@ -2566,7 +2582,7 @@ func TestAPublisherCutFromNATSHandsOverWithin10Seconds(t *testing.T) {
 	t.Run("silent cut", func(t *testing.T) {
 		publisher, _ := waitForPublisher(t, pair)
 		standby := pair.other(publisher)
-		reading := testwait.Context(t)
+		reading := readingContext(t)
 		testwait.Until(t, "the standby reconnecting to NATS", func() (string, bool) {
 			return standby.natsReading(reading)
 		})
@@ -3762,7 +3778,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	}
 
 	proxy.Restore()
-	reading := testwait.Context(t)
+	reading := readingContext(t)
 	testwait.Until(t, "the cut process's NATS connection to come back", func() (string, bool) {
 		if hasExited(holder) {
 			t.Fatalf("%s exited while waiting for its NATS connection to come back:\n%s", pair.name(holder), pair.buffers())
@@ -4059,10 +4075,10 @@ func readDurableBinding(t *testing.T, ctx context.Context, pair *dispatchPair, j
 // rather than from what a process logged: a second process delivering from a durable is a second
 // connection here, and a second subscription on one connection, which hands each message out twice
 // as well, is a second entry, whatever either process wrote.
-// It reads under ctx, the shared wait's context (testwait.Context), so a monitor a loaded machine
-// answers late is read late rather than failed, and it answers what kept it from reading rather
-// than failing the test, as readHealthReport does. A caller that reads it at every attempt of a
-// wait makes ctx once, before the wait.
+// It reads under ctx, a context of the shared wait as readHealthReport does, so a monitor a loaded
+// machine answers late is read late rather than failed, and it answers what kept it from reading
+// rather than failing the test. A caller that reads it at every attempt of a wait makes ctx once,
+// before the wait.
 func natsSubscribers(ctx context.Context, server *testnats.Server, subject string) ([]string, error) {
 	endpoint := server.MonitorURL() + "/connz?subs=detail&limit=4096"
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -4162,7 +4178,7 @@ func waitForDurableBinder(t *testing.T, pair *dispatchPair, js natsgo.JetStreamC
 	t.Helper()
 	var binding durableBinding
 	var holder *dispatchProcess
-	reading := testwait.Context(t)
+	reading := readingContext(t)
 	testwait.Until(t, durable+" to be one process's to deliver from", func() (withOutput[string], bool) {
 		// Whether each has exited is read before the servers and the logs, since Exited closes
 		// only once the output is whole: what is read after that flag is that process's last
