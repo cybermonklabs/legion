@@ -3,7 +3,7 @@
 // outbox keeps for its own sends (planChains in internal/dispatch/outbox), asked by the two roads
 // a copy takes outside the outbox's chains - the API's own send of the mention
 // (internal/dispatch/api) and the outbox's fallback pass (decideFallbackCopy) - so both call
-// Holder, and nothing else reads the rule (TestOnlyHolderReadsTheCopyRule).
+// Holder, and nothing else reads the rule (the code-rule analyzer copyrule, internal/lint/copyrule).
 package copyrule
 
 import (
