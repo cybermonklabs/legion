@@ -1772,7 +1772,11 @@ The daemon queues no further turn-hold notice for that delivery while the task r
 The notice does not release the hold.
 After the holding turn or send ends, the daemon adopts and sends the task at its next decision, unless another hold remains.
 
-The daemon holds adoption while a live claim of the issue that may work in that copy reports background work running, and while the waiting claim itself reports it, in any copy.
+The daemon holds adoption while a live claim of the issue that may work in that copy, and that still works the issue's current run, reports background work running, and while the waiting claim itself reports it, in any copy.
+The architect always works its issue's current run, and any other role works it while it works an open step of that run.
+A worker whose step has ended, or that works no step of the issue's current run, holds no adoption with its background work, whatever its session reports.
+Its jobs are of work the issue has moved past, and a job such as a watcher can run for as long as its session lives, so its report would hold every later phase task of the issue with no end.
+Its turns still hold adoption, and the end of each of them lets the held task go.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.

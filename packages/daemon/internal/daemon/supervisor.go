@@ -180,6 +180,15 @@ func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, 
 // in the copy its agent works in, which the task's prompt would move, and the copy they run in
 // would then read as free to the next claim that adopts it.
 //
+// Another claim holds, too, only while it still works the issue's current run (worksCurrentRun):
+// the architect always, and a worker while it works an open step of that run. A worker whose step
+// has ended, or that works no step of the issue's run now, is passed over, whatever its report
+// says. Its jobs are of work the issue has moved past, and a session can keep a job running for
+// as long as it lives, such as a watcher that starts the agent's next turn each time it reports
+// and is then started again. That job would hold every later phase task of the issue with no
+// end. Its turns still hold, through claimInTurn, and each turn's end lets the held task go
+// (wakeIssue).
+//
 // With no running report, the first claim still owed its last turn's report (awaitsTurnReport)
 // holds from that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace
 // (RetryAt), where the waiting machine decides its adoption again (supervise's
@@ -199,13 +208,25 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise
 		if err != nil {
 			return supervise.AdoptionBackgroundHold{}, err
 		}
-		if held && report.Background {
+		running := held && report.Background
+		owed := !running && awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now)
+		if !running && !owed {
+			continue
+		}
+		if c.Token != adoption.Claim && s.worksCurrentRun != nil {
+			works, err := s.worksCurrentRun(ctx, c)
+			if err != nil {
+				return supervise.AdoptionBackgroundHold{}, err
+			}
+			if !works {
+				continue
+			}
+		}
+		if running {
 			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, nil
 		}
-		if awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now) {
-			awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
-				AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
-		}
+		awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
+			AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
 	}
 	return awaiting, nil
 }
