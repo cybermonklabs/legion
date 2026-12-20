@@ -693,6 +693,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Each process registers how it reads an issue's keyword vector in `server_process_issue_spec_search`, keyed by its instance (migration `20261220105300_issue_spec_search`):
   this build registers 1 (`processes.IssueSpecSearch`), a build that reads the issue's row joined with its spec row (`issue_search_effective`).
   A build with no row reads `issues.search` alone, so the issue spec pass sets its cutover, after which an issue's row holds its key and title alone, only while no such process has heartbeated within the owner lock's legacy window (`processes.EarlierIssueSpecSearch`).
+  Before a rollback past the cutover to a build that reads `issues.search` alone, run `envoy-dispatch issue-search-widen`, and roll back only once it exits 0: it refuses the cutover (`cut_refused_at`), so no process of this build narrows a row again, writes every narrowed issue row whole in batches that hold the issue's owner locks before they begin, and clears each project's term snapshot.
+  It resumes where its committed batches end when run again.
+  Before the cutover, an image rollback needs no step.
 
 - **Board moves between equal neighbours.**
   Each process registers its board rank lock order in `server_process_rank_lock_order`, keyed by its instance (migration `20261217112819_server_process_rank_lock_order`):

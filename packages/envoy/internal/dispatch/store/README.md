@@ -405,6 +405,18 @@ The fill stores the reach in each batch's transaction and never lowers it, and a
 `Store.TextVersionsReach` computes the reach again and answers the later of the computed reach and the stored reach.
 So a database whose fill is caught up and quiet is not refused a cut that the fill has reached.
 
+**An issue's spec lexemes live in a table of their own, and the issue row keeps its key and title alone once the cutover is set.**
+Migration [`20261220105300_issue_spec_search`](migrations/20261220105300_issue_spec_search.up.sql) creates `issue_spec_search` (one row for each issue with a spec, `on delete cascade` from `issues`, under its own GIN with `fastupdate` off), its state row `issue_spec_search_state`, the owed writes `issue_search_owed` and the process registration `server_process_issue_spec_search`.
+A reader of an issue's keyword vector reads `issue_search_effective(i.search, s.search)`: the stored vector where it still holds weight C, else the head joined with the spec row, which is byte for byte what `issue_search_vector` gives.
+A spec whose vector lies within 16 KiB of the tsvector limit has a spec row whose `search` is null, and its issue keeps its row whole.
+A version of a primary document writes no issues row: it records what it owes its issue in `issue_search_owed`, and `WriteOwedIssueSearch` writes it from the issue's current key, title and newest spec, in batches of at most `IssueSpecSearchLexemeBudget` spec lexemes, each holding its issues' owner locks before it begins (`Pool.RunHolding`).
+Before the cutover the owed write rewrites the issue row whole, so a process of the release before, which reads `issues.search` alone, finds the issue by its new spec once the batch has run; every reader lags the spec save by that batch, about two seconds.
+A title write rewrites no embeddings row that holds a vector: `embeddings_enqueue_issue` records the issue in `embeddings_issue_owed`, and the queue embeds it in its own transaction.
+`StepIssueSpecSearch` fills the spec rows of the issues stored before the migration (batches by the same lexeme budget, owners tried, held issues kept in a retry list), then sets `cut_at` once the fill is done, `cut_refused_at` is null and no process of an earlier build is in the fleet (`processes.EarlierIssueSpecSearch`), then narrows each whole row whose stored vector recomposes from its head and its spec row (batches of at most `IssueSpecSearchNarrowBudget` stored bytes).
+Each batch is one transaction that waits for no lock past 1 ms and ends at 5 s, so a batch that dies rolls back with its cursor and any process's next step resumes at the committed one.
+Before rolling back past the cutover to a build that reads `issues.search` alone, run `envoy-dispatch issue-search-widen`, and roll back only once it exits 0: it refuses the cutover, records each narrowed issue owed its whole vector (the state row's `widen_cursor`), lets the owed writes rewrite each whole, and clears each project's term snapshot so the next term pass counts it in full.
+The cutover stays refused until a release clears `cut_refused_at`.
+
 **The search table holds one row for every item that today's keyword arms search.**
 Migration `20261201082431_search_items` creates `search_items` and `search_items_fill`, and `20261201082432_search_items_queue` creates `search_items_queue` and its triggers, with no foreign key.
 `search_items` holds one row for each issue, each document of kind `doc` in a project whose latest version holds markdown, each comment, each ask and each message on an issue, keyed by its kind and the id that today's arm answers for it (`buildSearchKeywordLegs` in `../api/search.go`).

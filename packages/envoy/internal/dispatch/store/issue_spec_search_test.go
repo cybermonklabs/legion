@@ -350,3 +350,151 @@ func TestAWidenThatDiesMidBatchResumesAndLeavesEveryIssueWholeForTheBuildBefore(
 		t.Errorf("a step of the passes after the widen = %+v, %v; want it waiting on the refusal", got, err)
 	}
 }
+
+// seedUnfilledIssues seeds n issues with specs as issues stored before migration 20261220105300
+// are: each row whole, as a spec save wrote it then, no spec row and nothing owed, which the fill
+// finds. It answers the keys.
+func seedUnfilledIssues(t *testing.T, ctx context.Context, store *Store, n int) []string {
+	t.Helper()
+	var keys []string
+	for i := 1; i <= n; i++ {
+		keys = append(keys, seedSpecIssue(t, ctx, store, i, fmt.Sprintf("Plan %d", i), fmt.Sprintf("The zebrafish %d migrates north.", i)))
+	}
+	if _, err := store.Pool.Exec(ctx, `update issues set search = issue_search_vector(key, title, issue_embedding_spec(key))
+		where key = any($1)`, keys); err != nil {
+		t.Fatalf("write the rows whole: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `delete from issue_search_owed`); err != nil {
+		t.Fatalf("clear the owed rows: %v", err)
+	}
+	return keys
+}
+
+// stallWrites makes every write of table that fires its row trigger for key sleep 6 s, past the
+// passes' 5 s transaction_timeout, which ends the batch's session: a process killed inside the
+// batch. It answers the drop of the trigger.
+func stallWrites(t *testing.T, ctx context.Context, store *Store, table, event, key string) func() {
+	t.Helper()
+	if _, err := store.Pool.Exec(ctx, `create or replace function pass_test_stall() returns trigger language plpgsql as $$
+		begin perform pg_sleep(6); return new; end $$`); err != nil {
+		t.Fatalf("create the stall: %v", err)
+	}
+	keyColumn := map[string]string{"issues": "key", "issue_spec_search": "issue_key"}[table]
+	if _, err := store.Pool.Exec(ctx, `create trigger pass_test_stall before `+event+` on `+table+` for each row
+		when (new.`+keyColumn+` = '`+key+`') execute function pass_test_stall()`); err != nil {
+		t.Fatalf("install the stall on %s: %v", table, err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := store.Pool.Exec(ctx, `drop trigger pass_test_stall on `+table); err != nil {
+			t.Fatalf("drop the stall on %s: %v", table, err)
+		}
+	}
+}
+
+// A fill batch and a narrowing batch that die inside their transaction (stallWrites) roll back with
+// their cursor: no spec row and no narrowed row of the batch is left, and the cursor is where it
+// stood. The next steps, as another process's would, resume at the committed cursor, and leave every
+// spec row its issue's spec vector and every row narrowed with its effective vector whole.
+func TestTheFillAndTheNarrowingThatDieMidBatchResumeAtTheirCommittedCursors(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	keys := seedUnfilledIssues(t, ctx, store, 3)
+	cursors := func() (fill, narrow string, specRows, narrowed int) {
+		t.Helper()
+		if err := store.Pool.QueryRow(ctx, `select fill_cursor, narrow_cursor, (select count(*) from issue_spec_search),
+			(select count(*) from issues where not issue_search_whole(search)) from issue_spec_search_state`).Scan(&fill, &narrow, &specRows, &narrowed); err != nil {
+			t.Fatalf("read the cursors: %v", err)
+		}
+		return
+	}
+	unstall := stallWrites(t, ctx, store, "issue_spec_search", "insert", keys[1])
+	if got, err := store.StepIssueSpecSearch(ctx, noEarlierBuild); err == nil {
+		t.Fatalf("the stalled fill batch answered %+v; want it ended at the 5 s transaction_timeout", got)
+	}
+	if fill, _, specRows, _ := cursors(); fill != "" || specRows != 0 {
+		t.Fatalf("after the fill batch died the fill cursor is %q and %d spec rows stand; want the cursor unmoved and none", fill, specRows)
+	}
+	unstall()
+	for step := 0; ; step++ {
+		got, err := store.StepIssueSpecSearch(ctx, noEarlierBuild)
+		if err != nil {
+			t.Fatalf("resume the fill: %v", err)
+		}
+		if got.Cut {
+			break
+		}
+		if step > 100 {
+			t.Fatal("the resumed fill never reached the cutover")
+		}
+	}
+	var equal int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from issue_spec_search s
+		where s.search = issue_spec_vector(issue_embedding_spec(s.issue_key))`).Scan(&equal); err != nil {
+		t.Fatalf("compare the spec rows: %v", err)
+	}
+	if fill, _, specRows, _ := cursors(); fill != keys[len(keys)-1] || specRows != len(keys) || equal != len(keys) {
+		t.Fatalf("after the resumed fill the cursor is %q with %d spec rows, %d equal to their spec vector; want %q and %d of each",
+			fill, specRows, equal, keys[len(keys)-1], len(keys))
+	}
+	unstall = stallWrites(t, ctx, store, "issues", "update of search", keys[1])
+	if got, err := store.StepIssueSpecSearch(ctx, noEarlierBuild); err == nil {
+		t.Fatalf("the stalled narrowing batch answered %+v; want it ended at the 5 s transaction_timeout", got)
+	}
+	if _, narrow, _, narrowed := cursors(); narrow != "" || narrowed != 0 {
+		t.Fatalf("after the narrowing batch died the narrowing cursor is %q and %d rows are narrowed; want the cursor unmoved and none", narrow, narrowed)
+	}
+	unstall()
+	stepIssueSpecSearchToDone(t, ctx, store)
+	var effective int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from issues i join issue_spec_search s on s.issue_key = i.key
+		where issue_search_effective(i.search, s.search) = issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))`).Scan(&effective); err != nil {
+		t.Fatalf("compare the effective vectors: %v", err)
+	}
+	if _, narrow, _, narrowed := cursors(); narrow != keys[len(keys)-1] || narrowed != len(keys) || effective != len(keys) {
+		t.Fatalf("after the resumed narrowing the cursor is %q with %d rows narrowed, %d whole in effect; want %q and %d of each",
+			narrow, narrowed, effective, keys[len(keys)-1], len(keys))
+	}
+}
+
+// A fill batch tries each issue's owner lock and never waits: an issue whose owner a writer holds
+// (here a transaction holding it as a spec save holds it, store.TryLockOwners) is left in the fill's
+// retry list while the batch writes the rest, and the next batch once the writer lets go writes it
+// first.
+func TestAFillBatchLeavesAnIssueAWriterHoldsInItsRetryList(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	keys := seedUnfilledIssues(t, ctx, store, 3)
+	writer, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the writer: %v", err)
+	}
+	defer writer.Rollback(ctx)
+	if taken, err := TryLockOwners(ctx, writer, IssueOwner(keys[1])); err != nil || len(taken) != 1 {
+		t.Fatalf("hold %s's owner: %v, %v", keys[1], taken, err)
+	}
+	got, err := store.StepIssueSpecSearch(ctx, noEarlierBuild)
+	if err != nil || got.Filled != 2 || got.Skipped != 1 {
+		t.Fatalf("the fill batch beside the held owner = %+v, %v; want 2 filled and %s skipped", got, err, keys[1])
+	}
+	var retry []string
+	if err := store.Pool.QueryRow(ctx, `select fill_retry from issue_spec_search_state`).Scan(&retry); err != nil {
+		t.Fatalf("read the retry list: %v", err)
+	}
+	if len(retry) != 1 || retry[0] != keys[1] {
+		t.Fatalf("the fill's retry list is %v; want [%s]", retry, keys[1])
+	}
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatalf("release the owner: %v", err)
+	}
+	got, err = store.StepIssueSpecSearch(ctx, noEarlierBuild)
+	if err != nil || got.Filled != 1 || got.Skipped != 0 {
+		t.Fatalf("the fill batch once the owner was free = %+v, %v; want %s filled", got, err, keys[1])
+	}
+	var specRows int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from issue_spec_search`).Scan(&specRows); err != nil || specRows != len(keys) {
+		t.Fatalf("%d spec rows stand (%v); want %d", specRows, err, len(keys))
+	}
+}
