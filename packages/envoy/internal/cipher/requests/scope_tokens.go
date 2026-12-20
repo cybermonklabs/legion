@@ -1,18 +1,21 @@
 // packages/envoy/internal/cipher/requests/scope_tokens.go
 // The scope tokens: the one GitHub installation token this broker process holds for each scope a
 // release of an airlock name of a value-token profile mints for, which it serves to every such
-// release of the scope while the token lives. Every release still runs its grant's own checks
-// (checkRelease), reads the stored value and writes its own grant.used row; only the mint is
-// served from here, so many grants of one scope, and many releases of one grant, cost GitHub one
-// token request rather than one each, and the proxy's calls of those grants carry one token, whose
-// conditional reads GitHub answers 304 whichever grant made them.
+// release of the scope while the token lives, and to each account's part of a routed App
+// profile's release (mintRouted), which is such a scope of that account alone. Every release still
+// runs its grant's own checks (checkRelease), reads the stored value and writes its own grant.used
+// row; only the mint is served from here, so many grants of one scope, and many releases of one
+// grant, cost GitHub one token request rather than one each, and the proxy's calls of those grants
+// carry one token, whose conditional reads GitHub answers 304 whichever grant made them.
 package requests
 
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -78,7 +81,9 @@ type scopeKey struct {
 // the stored secret source, and false for a release no scope token serves: one of a type other
 // than github-app or github-app-kms (a github-installations release mints nothing), of no GitHub
 // scope, of a value form other than a value token (the installations form holds a token for each
-// account, and an App's JSON Web Token is the App's own), or of other than one account.
+// account, and an App's JSON Web Token is the App's own), or of other than one account. A routed
+// App profile's release, of the installations form, is served one such scope for each account
+// (accountPart), each keyed here.
 func scopeKeyOf(secretType, source, value string, scope *secrets.GitHubScope) (scopeKey, bool) {
 	if !policy.ActsAsGitHubApp(secretType) || scope == nil || scope.Value != githubname.ValueToken || len(scope.Accounts) != 1 {
 		return scopeKey{}, false
@@ -101,6 +106,159 @@ func scopeKeyOf(secretType, source, value string, scope *secrets.GitHubScope) (s
 	}
 	slices.Sort(permissions)
 	return scopeKey{value: sha256.Sum256([]byte(value)), source: source, account: strings.ToLower(scope.Accounts[0]), repositories: repositories, permissions: strings.Join(permissions, " ")}, true
+}
+
+// routedRelease reports whether a release of secretType, served as served and minting scope, is a
+// routed App profile's: a github-app or github-app-kms profile of the installations form whose
+// policy names the repositories it serves (policy.Profile.Serves). Released behind the airlock, its
+// value is composed of one value-token part for each account (mintRouted).
+func routedRelease(secretType string, served policy.Secret, scope *secrets.GitHubScope) bool {
+	return policy.ActsAsGitHubApp(secretType) && scope != nil && scope.Value == githubname.ValueInstallations &&
+		served.Profile != nil && len(served.Profile.Serves) > 0
+}
+
+// accountPart is the part of scope, an installations scope, of account alone: the value-token
+// scope of that one account, with scope's permissions and its repositories of account, nil where
+// scope names none. It is the scope a value-token profile of the same source, permissions and
+// repositories releases for account (gitHubScope of an account target), so the two share one
+// scope token. Where scope names repositories and none of account, the part names an empty list,
+// which the minter refuses (secrets.GitHubScope's refusal) rather than mint a token of every
+// repository the installation reaches.
+func accountPart(scope *secrets.GitHubScope, account string) *secrets.GitHubScope {
+	part := &secrets.GitHubScope{Accounts: []string{account}, Permissions: scope.Permissions, Value: githubname.ValueToken}
+	if scope.Repositories != nil {
+		part.Repositories = []string{}
+		for _, entry := range scope.Repositories {
+			if owner, _, _ := githubname.SplitEntry(entry); owner == account {
+				part.Repositories = append(part.Repositories, entry)
+			}
+		}
+	}
+	return part
+}
+
+// mintRouted is a routed App profile's release behind the airlock (routedRelease): for each
+// account of scope, in order, the token of that account's part (accountPart) served from the scope
+// tokens under its key (scopeKeyOf), as a release of a value-token profile of that scope is
+// (scopeTokens.serve), minted with mint from the stored value spend; then the installations value
+// composed of the parts (composeInstallations), which the airlock splits into one slot per
+// account as it splits an installations mint's. parts says how each account's part came by its
+// token: served (another release minted it), minted (this release minted it, and other releases
+// hold it), or unused (this release's alone, which a give-back takes as the bare token it is).
+// An account the App is not installed on is left out, as an installations mint leaves it out, and
+// none installed is refused as such a mint refuses it (secrets.ErrMintNoInstallation); any other
+// refusal of a part refuses the release, which first gives back each part minted before it that is
+// its alone, as an installations mint gives back what it minted before a failure.
+func (m *Machine) mintRouted(ctx context.Context, g requestedSecret, served policy.Secret, secretType, spend string, scope *secrets.GitHubScope, mint Minter) (_ secrets.Minted, parts map[string]scopeUse, err error) {
+	source := mintSource(g.name, served)
+	names := []string{g.name, source}
+	minted := make(map[string]secrets.Minted, len(scope.Accounts))
+	parts = make(map[string]scopeUse, len(scope.Accounts))
+	defer func() {
+		if err == nil {
+			return
+		}
+		var alone []releasedName
+		for _, account := range slices.Sorted(maps.Keys(parts)) {
+			if parts[account] == scopeUnused {
+				alone = append(alone, releasedName{name: g.name, value: minted[account].Value, secretType: secretType, gitHubValue: githubname.ValueToken})
+			}
+		}
+		m.giveBack(ctx, alone)
+	}()
+	var uninstalled []error
+	for _, account := range scope.Accounts {
+		part := accountPart(scope, account)
+		key, _ := scopeKeyOf(secretType, source, spend, part)
+		request := mintRequest(g.name, secretType, served, spend, part)
+		token, taken, shared, err := m.scopeTokens.serve(ctx, key, names, m.clock().Now, func(minting context.Context) (secrets.Minted, error) {
+			return mint(minting, request)
+		})
+		if errors.Is(err, secrets.ErrMintNoInstallation) {
+			uninstalled = append(uninstalled, err)
+			continue
+		}
+		if err != nil {
+			return secrets.Minted{}, parts, err
+		}
+		minted[account] = token
+		switch {
+		case taken:
+			parts[account] = scopeServed
+		case shared:
+			parts[account] = scopeMinted
+		default:
+			parts[account] = scopeUnused
+		}
+	}
+	if len(minted) == 0 {
+		return secrets.Minted{}, parts, errors.Join(uninstalled...)
+	}
+	return composeInstallations(minted), parts, nil
+}
+
+// routedUse is how a routed release's value came by its parts (mintRouted's parts), as one
+// scopeUse: served where another release minted every part, unused where every part is the
+// release's alone, and minted for every mix, a value other releases hold a part of, which no
+// give-back takes whole.
+func routedUse(parts map[string]scopeUse) scopeUse {
+	served, held := true, false
+	for _, part := range parts {
+		served = served && part == scopeServed
+		held = held || part != scopeUnused
+	}
+	switch {
+	case !held:
+		return scopeUnused
+	case served:
+		return scopeServed
+	}
+	return scopeMinted
+}
+
+// routedInstallation is one account's entry of a routed release's installations value
+// (composeInstallations): the fields an installations mint writes of each installation.
+type routedInstallation struct {
+	InstallationID int64     `json:"installation_id"`
+	Token          string    `json:"token"`
+	ExpiresAt      time.Time `json:"expires_at"`
+}
+
+// composeInstallations is the value of a routed release (mintRouted) composed of its parts, by
+// account: the JSON object an installations mint answers, {"installations": {account:
+// {"installation_id", "token", "expires_at"}}}, which githubAppSplit takes apart, each account's
+// entry its part's token, expiry and installation (Minted.Scopes); its expiry the earliest of the
+// parts'; and its Accounts, LeftOut and Scopes those of every part together.
+func composeInstallations(parts map[string]secrets.Minted) secrets.Minted {
+	var composed secrets.Minted
+	installations := make(map[string]routedInstallation, len(parts))
+	for account, part := range parts {
+		installations[account] = routedInstallation{InstallationID: part.Scopes[account].InstallationID, Token: part.Value, ExpiresAt: part.Expires}
+		if !part.Expires.IsZero() && (composed.Expires.IsZero() || part.Expires.Before(composed.Expires)) {
+			composed.Expires = part.Expires
+		}
+		composed.Accounts = append(composed.Accounts, part.Accounts...)
+		for left, entries := range part.LeftOut {
+			if composed.LeftOut == nil {
+				composed.LeftOut = map[string][]string{}
+			}
+			composed.LeftOut[left] = entries
+		}
+		for scoped, tokenScope := range part.Scopes {
+			if composed.Scopes == nil {
+				composed.Scopes = map[string]secrets.TokenScope{}
+			}
+			composed.Scopes[scoped] = tokenScope
+		}
+	}
+	slices.Sort(composed.Accounts)
+	composed.Accounts = slices.Compact(composed.Accounts)
+	// Marshalling a map of strings, numbers and times cannot fail.
+	encoded, _ := json.Marshal(struct {
+		Installations map[string]routedInstallation `json:"installations"`
+	}{installations})
+	composed.Value = string(encoded)
+	return composed
 }
 
 // scopeTokens is the tokens this broker holds, by scope, and the mint in flight for each scope no
