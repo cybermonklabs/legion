@@ -441,7 +441,10 @@ func pass(ctx context.Context, deps Deps, sched schedule) (changed []string, hel
 		return nil, false, err
 	}
 	changed = []string{}
-	idle, err := idlePass(ctx, deps, safe)
+	// The pass's moment, read once: an idle pass judges the change cursor's age by it (idlePass),
+	// and every page of a pass that reads one stamps the events cursor and the roll row with it.
+	ran := sched.now()
+	idle, err := idlePass(ctx, deps, safe, ran)
 	if err != nil {
 		return nil, false, err
 	}
@@ -449,7 +452,6 @@ func pass(ctx context.Context, deps Deps, sched schedule) (changed []string, hel
 		line.idle, line.cursor = true, idle.events
 		return changed, deps.Horizon.HeldBack(safe), nil
 	}
-	ran := sched.now()
 	page := nextPage{more: true, unfed: true}
 	for page.more {
 		var keys []string
@@ -514,7 +516,13 @@ type idleProbe struct {
 //     ended owes the whole read that takes a project's record again (legionProjects);
 //   - the heads of the other two feeds (readFeedHeads): the newest observation is the observations
 //     cursor's, and the newest change is the change cursor's, with the moment it was recorded, so
-//     the change cursor cannot read lost (delivery.CursorLost): the change it rests on is in the log;
+//     the change cursor cannot read lost (delivery.CursorLost) for a change that left the log;
+//   - the change cursor's read of the log to its end (its ReadAt) is newer than half the change
+//     log's retention, read on the pass's own clock (now): that rule reads a cursor lost where
+//     its reader has not read the log to its end for a whole retention, and an idle pass stamps
+//     nothing, so a deployment quiet for that long would wake to a pass that reads every project
+//     whole. A pass of the second half of the retention is not idle: it reads its page, finds the
+//     feeds empty and stamps the cursors, which is the one write an idle pass gives up;
 //   - the delivery outbox (readChangesPending) holds no change row a drain has not moved, since a
 //     pass that reads a page drains it after its write (writePass) and an idle pass writes nothing;
 //   - the Legion settings (readSettingsMark), whose write brings a project in with no row of any
@@ -530,7 +538,7 @@ type idleProbe struct {
 // recorded it in its own transaction, so a pass after it owes no whole read unless one of these
 // moved. What no probe sees, a hand edit of a project's record or of its stored rows, waits for the
 // next pass a feed's row starts, which is when a pass reads it today where no wake comes.
-func idlePass(ctx context.Context, deps Deps, safe int64) (idleProbe, error) {
+func idlePass(ctx context.Context, deps Deps, safe int64, now time.Time) (idleProbe, error) {
 	standing := deps.kept.standing
 	if !releaseCommit.MatchString(deps.Build) || standing == nil || !standing.settled || deps.Workflow.pending() {
 		return idleProbe{}, nil
@@ -541,7 +549,7 @@ func idlePass(ctx context.Context, deps Deps, safe int64) (idleProbe, error) {
 	}
 	probe := idleProbe{events: cursors.events}
 	if !committed || cursors.events < safe || cursors.observations.ahead > cursors.observations.through ||
-		!cursors.rollAt.Equal(standing.rollAt) {
+		!cursors.rollAt.Equal(standing.rollAt) || now.Sub(cursors.changes.ReadAt) > delivery.ChangeRetention/2 {
 		return probe, nil
 	}
 	heads, err := readFeedHeads(ctx, deps.Pool, safe, time.Time{})

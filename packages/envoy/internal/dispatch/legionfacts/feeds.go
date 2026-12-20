@@ -1125,8 +1125,10 @@ func readChangesPending(ctx context.Context, q store.Queryer) (bool, error) {
 // idle pass, which finds every feed at its head (idlePass), reads no page and stamps nothing, so in
 // a deployment where nothing is written the age grows with the clock while the stored facts lose
 // nothing: an open issue's facts are closed at the reader's clock (Row.At), and nothing a pass
-// reads has moved. A caller whose clock stands behind the writing process's reads a negative age,
-// as it would of any moment another process stamped.
+// reads has moved. It grows no further than half the change log's retention, after which no pass
+// is idle (idlePass) and the pass a wake earns stamps the cursors again. A caller whose clock
+// stands behind the writing process's reads a negative age, as it would of any moment another
+// process stamped.
 func CursorAge(ctx context.Context, q store.Queryer, now time.Time) (time.Duration, bool, error) {
 	var oldest *time.Time
 	if err := q.QueryRow(ctx, `select min(updated_at) from issue_facts_cursor`).Scan(&oldest); err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
@@ -1435,7 +1436,10 @@ func untilIdle(t *testing.T, run *consumer, what string) {
 //   - a change row waiting in the delivery outbox, which a pass that reads a page drains;
 //   - a Legion setting moved from one project to another in one transaction, at the moment the
 //     newest setting already held, so only the list of projects moved;
-//   - the compare a new listener connection owes (WorkflowSignals.connected), with no key.
+//   - the compare a new listener connection owes (WorkflowSignals.connected), with no key;
+//   - the clock moved past half the change log's retention since a page last read the log to its
+//     end, after which the change cursor would read lost (delivery.CursorLost) and every project
+//     be read whole; the page the pass then reads stamps the cursor again.
 func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 	seeded := seed(t, 2)
 	run := startConsumer(seeded, stampedTestBuild, seeded.now)
@@ -1526,6 +1530,14 @@ func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 	run.deps.Workflow.connected()
 	requireNotIdle(t, run, "with the compare a new listener connection owes")
 	untilIdle(t, run, "after the compare")
+
+	run.at = run.at.Add(delivery.ChangeRetention/2 + time.Minute)
+	requireNotIdle(t, run, "after half the change log's retention passed since a page read it to its end")
+	if stamped := run.cursors(t)[changesCursor].updatedAt; run.at.Sub(stamped) > delivery.ChangeRetention/2 {
+		t.Errorf("the pass left the change cursor's read of the log to its end at %s, %s before its own moment, over half the retention",
+			stamped.UTC(), run.at.Sub(stamped))
+	}
+	untilIdle(t, run, "after the change cursor was stamped again")
 }
 
 // TestAnIdlePassOfAnotherProcessLeavesTheHoldersInputsWarm: two processes of one release share the
