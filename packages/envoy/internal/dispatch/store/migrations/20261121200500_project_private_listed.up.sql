@@ -19,8 +19,9 @@
 -- access.TestTheMadePrivateTriggerIsTheBodyGoRenders fails while the function a migrated database
 -- holds differs from that text. It names every table by its schema and sets no search_path.
 --
--- This replaces a function. It neither reads, rewrites nor refuses any row, and the census
--- answers 0. Pairs the function it replaces wrote stay. The release before this one records the
+-- replaces: 20261121200500_project_private_listed.up.sql sha256:e610a346cd2578cfac81562be48005446943574f7bea36679bd68ecda7f8967f
+-- This replaces a function. It neither reads, rewrites nor refuses any row.
+-- Pairs the previous function wrote stay. The release before this one records the
 -- tied sessions' pairs too; rollback is an image rollback, which leaves this function in place,
 -- recording fewer pairs than that release would.
 create or replace function public.record_project_made_private() returns trigger language plpgsql as $$
