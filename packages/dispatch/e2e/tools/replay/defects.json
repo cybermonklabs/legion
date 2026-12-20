@@ -1,0 +1,2567 @@
+[
+ {
+  "number": 7417,
+  "run": 50022814088,
+  "sha": "91ac89e8acb27396f84fbbfa2e36bf30c235974e",
+  "subject": "merge-group change of #7417",
+  "files": [
+   {
+    "status": "M",
+    "path": "biome.json",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "docs/site/src/content/docs/dispatch/inbox-and-asks.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "docs/site/src/content/docs/dispatch/keyboard.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/.changes/unreleased/INFRA-8121-Added-20261206-013819.yaml",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/BUILD.bazel",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/fixtures/dispatch-api/my-answers-head-v2.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/fixtures/dispatch-api/my-answers-head.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/AnswerAgreement.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/AnswerAgreementInput.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/MyAgreementChange.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/MyAgreementRow.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/MyAgreementToken.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/MyAgreementsResponse.json",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/MyAnswerRow.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/MyAnswerToken.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fasks%2F%7Bid%7D%2Fagreement.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fme%2Fagreements.json",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/src/dispatch-reading-surfaces.ts",
+    "old": null
+   },
+   {
+    "status": "D",
+    "path": "packages/dispatch/e2e/__recordings__/stub-layout/layout-rule/answers-breaks-no-layout-rule-from-360-to-1920-px-pr.har",
+    "old": null
+   },
+   {
+    "status": "D",
+    "path": "packages/dispatch/e2e/__recordings__/stub-layout/layout-rule/answers-breaks-no-layout-rule-from-360-to-1920-px-pr.sockets.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/e2e/__recordings__/stub-layout/layout-rule/done-breaks-no-layout-rule-from-360-to-1920-px-pr.har",
+    "old": null
+   },
+   {
+    "status": "R",
+    "path": "packages/dispatch/e2e/__recordings__/stub-layout/layout-rule/done-breaks-no-layout-rule-from-360-to-1920-px-pr.scene.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/e2e/__recordings__/stub-layout/layout-rule/done-breaks-no-layout-rule-from-360-to-1920-px-pr.sockets.json",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/__recordings__/stub-layout/layout-rule/inbox-breaks-no-layout-rule-from-360-to-1920-px-pr.har",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/__recordings__/stub-layout/layout-rule/inbox-breaks-no-layout-rule-from-360-to-1920-px-pr.scene.json",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/__recordings__/stub-layout/layout-rule/inbox-breaks-no-layout-rule-from-360-to-1920-px-pr.sockets.json",
+    "old": null
+   },
+   {
+    "status": "D",
+    "path": "packages/dispatch/e2e/__screenshots__/visual/answers-dark.png",
+    "old": null
+   },
+   {
+    "status": "D",
+    "path": "packages/dispatch/e2e/__screenshots__/visual/answers-light.png",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/e2e/__screenshots__/visual/done-dark.png",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/e2e/__screenshots__/visual/done-light.png",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/__screenshots__/visual/inbox-dark.png",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/__screenshots__/visual/inbox-light.png",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/__tests__/two-builds-routes.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/answers.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/ask-body-today.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/ask-header-sweep.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/bare-references.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/e2e/done-seed.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/e2e/done.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/filters.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/inbox-cli.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/inbox-dismiss.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/inbox-dismissed-timing.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/inbox-dismissed-window.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/inbox-filter.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/inbox-pane.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/inbox-phone.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/inbox-range-select.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/e2e/inbox-window.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/layout-routes.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/layout-seed.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/markdown-table-places.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/parse-count.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/post-corrections.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/reading-answers.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/reference-surfaces.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/reference-titles.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/review-routes.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/table-controls-interactions.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/table-controls.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/table-controls.stub.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/table-controls.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/two-builds-routes.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/two-builds.multiprocess.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/scripts/jscpd-baseline.json",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/__tests__/event-feed.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/__tests__/network.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/__tests__/route-schema.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/__tests__/send-answers.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/api/__fixtures__/answers-read-v1-at-8added0b.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/api/__fixtures__/answers-read-v2-at-8added0b.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/api/answers-read-compat.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/api/client.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/api/corrected-post.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/api/event-refresh.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/api/my-agreements-query.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/api/queries.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/api/types.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/app.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/components/ControlRow.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/components/ControlRow.tsx",
+    "old": null
+   },
+   {
+    "status": "D",
+    "path": "packages/dispatch/web/src/features/answers/AnswersPage.test.tsx",
+    "old": null
+   },
+   {
+    "status": "D",
+    "path": "packages/dispatch/web/src/features/answers/AnswersPage.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/ask-body/AskCompletionCard.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/ask-body/DeclineControl.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/AskCard.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/DismissControl.tsx",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/inbox/DoneControls.test.tsx",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/inbox/DoneControls.tsx",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/inbox/DonePane.tsx",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/inbox/Inbox.done.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/Inbox.reading-view.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/Inbox.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/Inbox.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/PaneDocument.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/PhoneInboxBar.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/PhoneReadingView.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/ReadingPane.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/ReadingPaneHead.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/ThreadPane.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/ThreadRowCard.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/dismiss-fixture.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/dismiss.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/dismissed-window.tsx",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/inbox/done-fixture.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/inbox/done-words.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/inbox/done.test.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/inbox/done.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/draft-matrix.thread-box.coverage.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/grouping.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/grouping.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/inbox-page-fixture.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/inbox-route.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/inbox-route.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/inbox-search.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/inbox/inbox-window-fixture.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/list-row.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/list-row.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/mark-all.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/outstanding-answers.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/own-send-landing.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/inbox/sections.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/sections.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/useAskHandOn.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/useInboxDismiss.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/useInboxDismiss.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/useInboxSelection.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/useInboxSelection.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/useInboxThreadRows.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/useInboxThreadRows.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/issue-page/TreeRows.tsx",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/issue-page/row-depth-guides.test.tsx",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/issue-page/row-depth-guides.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/refs/routes.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/route-data.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/route-table.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/route-table.tsx",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/envoy/.changes/unreleased/INFRA-8121-Added-20261206-013819.yaml",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/BUILD.bazel",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/envoy/internal/dispatch/api/answer_agreements.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/envoy/internal/dispatch/api/answer_agreements_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/answers.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/answers_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/apicode/codes.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/delivery_live_diff_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/going_catalogue_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/id_prefix_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/one_expression_guard_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/openapi_tables.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/read_class_drive_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/envoy/internal/dispatch/api/route_api_v1_asks_{id}_agreement+put.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/envoy/internal/dispatch/api/route_api_v1_me_agreements+get.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/routes_shapes.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/routes_table_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/testdata/v1-awaiting-v2-routes.txt",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/testdata/v1-codes.txt",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/testdata/v1-only-routes.txt",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/testdata/visual-shot-reads.json",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/v2_me.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/visual_shot_reads_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/who_waits_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/displaymodel/my_answers.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/model/model.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/envoy/internal/dispatch/store/migrations/20261206012053_answer_agreements.up.sql",
+    "old": null
+   }
+  ],
+  "failing": [
+   {
+    "project": "chromium",
+    "spec": "packages/dispatch/e2e/ask-body-today.e2e.ts",
+    "title": "surfaces batch statement reads and defer Change reads until sending"
+   }
+  ]
+ },
+ {
+  "number": 6995,
+  "run": 49942479566,
+  "sha": "8026a228b6fb73f05ae8c8c6a0cedbd5b778d3b5",
+  "subject": "merge-group change of #6995",
+  "files": [
+   {
+    "status": "A",
+    "path": "packages/claude-envoy/.changes/unreleased/pr6995-Fixed-20261204-172233.yaml",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/claude-envoy/.changes/unreleased/pr6995-Fixed-20261206-235112.yaml",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/claude-envoy/.changes/unreleased/pr6995-Fixed-20261209-150000.yaml",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/BUILD.bazel",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/README.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/codex/README.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/hooks/mod-protocol.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/hooks/mod-writer.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/hooks/mod.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/agent-stream-claude.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/agent-stream-runner.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/bounded-set.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/claude-envoy/src/claude-placement.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/claude-rows.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/claude-envoy/src/claude-transcript-events.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/claude-transcript.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/claude-transcript.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/codex/codex-agent-stream.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/codex/codex-cli.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/codex/codex-delivery.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/claude-envoy/src/codex/codex-history.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/codex/codex-inbox.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/codex/codex-server.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/codex/codex-takes.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/codex/codex-transcript.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/codex/codex-user-turns.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/envoy-channel-server.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/legion-inbox.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/mod-session.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/taken-messages.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/user-turn-router.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/src/user-turn-state.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/agent-stream-claude.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/agent-stream-control.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/agent-stream-harness.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/agent-stream-history.test.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/claude-envoy/tests/codex-conversation-kinds.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/codex-delivery.test.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/claude-envoy/tests/codex-history.test.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/claude-envoy/tests/codex-kinds-host.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/codex-real.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/codex-session.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/codex-shared.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/codex-takes.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/codex-transcript.test.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/claude-envoy/tests/dispatch-frames.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/envoy-channel-server.test.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/claude-envoy/tests/fixtures/codex/rollout-kinds.jsonl",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/legion-claim.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/legion-inbox.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/mod.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/real-answers-harness.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/claude-envoy/tests/taken-messages.test.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/.changes/unreleased/pr6995-Added-20261204-172205.yaml",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/.changes/unreleased/pr6995-Added-20261209-005016.yaml",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/.changes/unreleased/pr6995-Fixed-20261205-050935.yaml",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/ARCHITECTURE.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/BUILD.bazel",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/contracts/fixtures/dispatch-event-body.json",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/schemas/dispatch-openapi-v2/components/schemas/AgentStreamHistoryResponse.json",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Fstream%2Fhistory.json",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/schemas/dispatch-openapi/components/schemas/AgentStreamHistoryResponse.json",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fagents%2F%7Bsession_id%7D%2Fstream%2Fhistory.json",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/scripts/gen-go.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/src/agent-stream.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/src/agent-stream.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/src/dispatch-api-limits.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/contracts/src/dispatch-reading-surfaces.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/BUILD.bazel",
+    "old": null
+   },
+   {
+    "status": "M",
+    "old": null,
+    "path": "packages/dispatch/README.md"
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/README.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/e2e/agent-codex-kinds.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/agent-view.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/browser-imports.bzl",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/browser-reads.bzl",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/markdown-table-places.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/reading-agents.e2e.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/__tests__/setup.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/api/client.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/components/DisclosureToggle.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/AgentThread.boundary.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/AgentThread.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/agent-history.model.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/agent-history.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/conversation.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/conversation.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/agent-view/renderable-frame.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/agent-view/send-takes.test.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/agent-view/send-takes.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/use-live-follow.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/use-live-follow.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/use-send-rows.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/use-send-rows.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/useAgentStream.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agent-view/useAgentStream.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/conversation/send-request.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/refs/MarkdownBody.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/refs/markdown-surfaces.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/refs/paint-inline-markdown.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/refs/surface-lists.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/envoy-client/.changes/unreleased/pr6995-Added-20261216-120000.yaml",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/envoy-client/.changes/unreleased/pr6995-Changed-20261216-130000.yaml",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy-client/src/__tests__/ask-reply-recipients.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy-client/src/__tests__/carried-body.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy-client/src/__tests__/delivery.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy-client/src/__tests__/inbound-card.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy-client/src/delivery.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy-client/src/dispatch-picture-tools.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy-client/src/inbound-card.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/envoy/.changes/unreleased/pr6995-Fixed-20261208-232619.yaml",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/cmd/dispatch/README.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/contracts/generated.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/agent_stream_history.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/agent_stream_history_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/apicode/conditions.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/route_api_v2_agents_{session_id}_stream_history+get.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/model/BUILD.bazel",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/model/event_body_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/pi-envoy/.changes/unreleased/pr6995-Fixed-20261204-172234.yaml",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/pi-envoy/.changes/unreleased/pr6995-Fixed-20261209-150000.yaml",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-envoy/README.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-envoy/extensions/agent-stream-history.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-envoy/extensions/consumer-delivery-cards.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-envoy/extensions/consumer-delivery.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-envoy/extensions/envoy.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-envoy/extensions/envoy.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-envoy/extensions/nats-broker-trade.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-envoy/extensions/session-surface-omp.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-envoy/scripts/role-takeover/codex-client.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-envoy/src/session-answers-context.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/pi-envoy/src/transcript-messages.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-envoy/src/transcript-messages.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/pi-legion/.changes/unreleased/pr6995-Changed-20261204-172236.yaml",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-legion/extensions/controller-start-omp.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-legion/src/controller-session.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-shared/src/agent-stream-history.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-shared/src/agent-stream-history.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-shared/src/agent-stream.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-shared/src/agent-stream.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-shared/src/dispatch-user-turn.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-shared/src/pi-types.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/pi-shared/src/startup-turn.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "scripts/e2e/README.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "scripts/e2e/docs/envoy-session-delivery.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "scripts/e2e/docs/lib/codex-host.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/lib/live-conversation-codex.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/lib/live-conversation-send-order.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/lib/live-conversation-sender-origin.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/lib/live-socket.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/live-conversation.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "scripts/e2e/envoy-session-delivery.sh",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "scripts/e2e/lib/BUILD.bazel",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "scripts/e2e/lib/dispatch-live-events.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-attachments.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-browser.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-check.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-claude/.claude-plugin/plugin.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-claude/hooks/hooks.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-claude/hooks/note.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-codex.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-copied-rows.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-native-codex.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-native-hook.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-native-inputs.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-native-lsp.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-native-mcp.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-native-mentions.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-native-pi.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-native-provider.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-native-sender.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-native-terminal.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-native.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-pi.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-realtime-backend.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-runtime.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-scenarios.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-send-order.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-sender-check.test.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-conversation-sender-origin.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/lib/live-socket.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "scripts/e2e/lib/start-settings.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "scripts/e2e/lib/tsconfig.json",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/live-conversation.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/testdata/send-order-case1-press-place.patch",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/testdata/send-order-case3-stored-time.patch",
+    "old": null
+   }
+  ],
+  "failing": [
+   {
+    "project": "iphone",
+    "spec": "packages/dispatch/e2e/task-comment-drawing.e2e.ts",
+    "title": null
+   },
+   {
+    "project": "chromium",
+    "spec": "packages/dispatch/e2e/task-comment-drawing.e2e.ts",
+    "title": null
+   }
+  ]
+ },
+ {
+  "number": 10029,
+  "run": 50040966273,
+  "sha": "58304aa4463a770c5de5f622244f7e7ebd5856a7",
+  "subject": "merge-group change of #10029",
+  "files": [
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/__tests__/stub-recording.test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/stub/recording.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/e2e/stub/stub-test.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/app.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/app.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/agents/pins.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/ask-body/AskBody.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/ask-body/AskBody.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/ask-body/useAnswerQuote.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/AskThread.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/ThreadBody.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/answer-drafts.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/draft-store.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/list-row.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/motion-hold.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/motion-hold.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/inbox/useInboxCount.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/refs/agent-registry-data.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/refs/agent-registry-store.ts",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/refs/agent-registry.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/refs/agent-registry.ts",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/dispatch/web/src/features/refs/project-keys.test.tsx",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/dispatch/web/src/features/refs/project-keys.ts",
+    "old": null
+   }
+  ],
+  "failing": [
+   {
+    "project": "iphone",
+    "spec": "packages/dispatch/e2e/phone-conversation.e2e.ts",
+    "title": "on a phone, a comment link to the newest conversation marks the issue read from its thread @phone"
+   },
+   {
+    "project": "chromium",
+    "spec": "packages/dispatch/e2e/phone-conversation.e2e.ts",
+    "title": "on a phone, a comment link to the newest conversation marks the issue read from its thread @phone"
+   }
+  ]
+ },
+ {
+  "number": 8874,
+  "run": 49908717289,
+  "sha": "c08ff76c3a30ac7531828bc825023aef59bbd016",
+  "subject": "merge-group change of #8874",
+  "files": [
+   {
+    "status": "M",
+    "path": ".github/e2e-scripts.json",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": ".github/scripts/select-e2e-proofs.test.sh",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": ".github/workflows/e2e.yaml",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "docs/rollbacks/sections/rolling-back-the-release-that-starts-a-role-on-its-first-message.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "docs/site/src/content/docs/legion/troubleshooting.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/.changes/unreleased/INFRA-8837-reviewer-wait.yaml",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/.changes/unreleased/pr8874-first-retained-role-message.yaml",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/claim/claim_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/claim/token.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/daemon/RIG.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/daemon/approved_version_news_transcript_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/daemon/daemon.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/daemon/daemon_configuration.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/daemon/daemon_supervision.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_completion_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_failed_keep_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_fence_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_identity_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_lifecycle_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_phase_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_pod_kind_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_removed_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_revalidate_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_reviewer_wait_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_scope_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_stopped_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_suspension_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_turn_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_unkept_live_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/first_message_wake_ack_live_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/daemon/idle_release_and_wake_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/live_issue_github_ref_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/daemon/outbox.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/reviewer_wait_pr_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/daemon/rig_live_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/daemon/rig_nats_live_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/daemon/rig_runtime_live_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/daemon/specs.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/daemon/specs_review_test.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/daemon/wake_report_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/intake/BUILD.bazel",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/intake/auth_service_grant_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/intake/consume.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/intake/consumer_lag_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/intake/decode.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/intake/facts.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/intake/first_message_wake_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/intake/giveup.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/intake/giveup_inventory_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/intake/intake_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/intake/no_transaction_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/intake/previous_consumers_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/intake/wake_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/record/BUILD.bazel",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/record/first_message_order_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/record/outbox_supervise.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/record/outbox_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/record/outbox_validate.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/record/record_claims.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/record/store.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/record/store_role_runs.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/store/first_message_way_back.sql",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/store/first_message_way_back_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/supervise/machine.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/testenvoy/listener.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/workflow/BUILD.bazel",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/workflow/first_message.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/daemon/internal/workflow/first_message_wake_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/daemon/internal/workflow/wake.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/envoy/.changes/unreleased/INFRA-8837-stale-dead-letter.yaml",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/envoy/.changes/unreleased/pr8874-retained-role-wake.yaml",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/cmd/listener/BUILD.bazel",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/cmd/listener/confirmed.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/envoy/cmd/listener/first_message_keep_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/cmd/listener/role_keep.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/cmd/listener/role_keep_hour_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/cmd/listener/send_role.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/cmd/listener/wake.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/cmd/listener/wake_copies_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/cmd/listener/wake_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/docs/architecture.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/BUILD.bazel",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/comment_create.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/comment_delivery.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/envoy_resolve.go",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "packages/envoy/internal/dispatch/api/first_message_mention_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/role_publish_delivery_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "packages/envoy/internal/dispatch/api/stopped_agent_delivery_test.go",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "scripts/e2e/README.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/first-message-completion.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/first-message-failed-keep.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/first-message-lifecycle.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/first-message-phase.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/first-message-pod-kind.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/first-message-receipt.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/first-message-removed.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/first-message-revalidate.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/first-message-reviewer-wait.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/first-message-scope.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/first-message-stopped.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/first-message-suspension.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/docs/first-message-unkept.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "scripts/e2e/docs/github-hosted-runner.md",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "scripts/e2e/docs/lib/live-rig.md",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/first-message-completion.sh",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/first-message-failed-keep.sh",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/first-message-lifecycle.sh",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/first-message-phase.sh",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/first-message-pod-kind.sh",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/first-message-receipt.sh",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/first-message-removed.sh",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/first-message-revalidate.sh",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/first-message-reviewer-wait.sh",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/first-message-scope.sh",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/first-message-stopped.sh",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/first-message-suspension.sh",
+    "old": null
+   },
+   {
+    "status": "A",
+    "path": "scripts/e2e/first-message-unkept.sh",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "scripts/e2e/lib/live-daemon-proof.sh",
+    "old": null
+   },
+   {
+    "status": "M",
+    "path": "scripts/e2e/lib/live-rig.sh",
+    "old": null
+   }
+  ],
+  "failing": [
+   {
+    "project": "chromium",
+    "spec": "packages/dispatch/e2e/collaborators.e2e.ts",
+    "title": "a stopped role's mention is stored as a link to the role and fails at once, with Retry"
+   }
+  ]
+ }
+]
