@@ -60,14 +60,6 @@ func signOffMarks(t *testing.T, pool *pgxpool.Pool, key, task string) int {
 	return n
 }
 
-// joinWaitFactAnswered applies fact under id as applyFactsRaw does, but answers its error rather
-// than failing the test on it.
-func joinWaitFactAnswered(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) (intake.Result, error) {
-	t.Helper()
-	bootBefore(t, pool, engine)
-	return intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
-}
-
 // acceptanceFirstWaiting gives X, whose one step is the owner's acceptance, at its acceptance,
 // running and waiting for the join of its need A, with no joined head, on a plan that attests or
 // not, as ClassifyJoinWait's test does. On a plan that does not attest, A is seeded done and X
@@ -140,7 +132,7 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 				return logLines(t, &logged, slog.LevelInfo, "refused a sign-off of a task that waits for the join of its needs")
 			}
 			fact := intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Task: "x"}
-			result, err := joinWaitFactAnswered(t, pool, engine, "sign-off-x", fact)
+			result, err := factAnswered(t, pool, engine, "sign-off-x", fact)
 			t.Logf("the sign-off: error %v; refusal %+v; unspent %t; sign-off marks of X %d", err, result.Refusal, result.Unspent, signOffMarks(t, pool, key, "x"))
 			joinWaitHeld(t, pool, engine, key, "x", stepPlace(1), before, "after the owner's sign-off before X's join")
 			if starts := taskStarts(t, pool, key, "x"); len(starts) != 0 {
@@ -183,7 +175,7 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 					joined.State, joined.Place, joined.StepWait)
 			}
 			by, generation, entry := treeArchitectsRead(t, pool, engine, key)
-			result, err := joinWaitFactAnswered(t, pool, engine, "sign-off-x", intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Task: "x"})
+			result, err := factAnswered(t, pool, engine, "sign-off-x", intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Task: "x"})
 			after := tasksOf(t, pool, engine, key)["x"]
 			marks := signOffMarks(t, pool, key, "x")
 			t.Logf("the sign-off after X's join: error %v; refusal %+v; issue in %s; X = state %s, place %+v, wait %q, passed head %q, joined head %q; sign-off marks of X %d",
