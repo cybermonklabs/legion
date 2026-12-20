@@ -119,17 +119,20 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 }
 
 // windowCheckResults is what the reduced view s says of each check name, as the merge window's
-// readiness reads them (mergewindow.PullRequest). failed holds each failed or cancelled check and
-// each failed status (cistore.Summary.FailedChecks). passed holds each name whose every check run
-// and commit status passed: a run whose conclusion is a pass or no result by the one table of
-// conclusion classes (cievidence.Conclusion.Class), success, neutral or skipped, and a status in
-// state success. running holds each name with a run whose conclusion has not completed (none,
-// pending or waiting) or a status still pending. A name in failed is in neither of the others,
-// whatever another run or status of it says. A concluded run that neither passed nor failed does
-// not put its name in passed or running, and neither of those holds a name s holds no run or
-// status of. strict holds each name whose every producer concluded success, independently of the
-// failed-list mask. Neutral and skipped runs can pass the window but never count as strict
-// success. Each list is sorted.
+// readiness reads them (mergewindow.PullRequest). failed holds each failed or cancelled check,
+// each run of a name by another App than its newest run's that failed or was cancelled by its own
+// conclusion, which no group names, and each failed status (cistore.Summary.FailedChecks). passed
+// holds each name whose every check run, the newest run of the name by each App (windowAppRuns),
+// and every commit status passed: a run whose conclusion is a pass or no result by the one table
+// of conclusion classes (cievidence.Conclusion.Class), success, neutral or skipped, and a status
+// in state success. running holds each name with such a run whose conclusion has not completed
+// (none, pending or waiting) or a status still pending. A name in failed is in neither of the
+// others, whatever another run or status of it says. A concluded run that neither passed nor
+// failed does not put its name in passed or running, and neither of those holds a name s holds no
+// run or status of. strict holds each name whose every producer concluded success, independently
+// of the failed-list mask. Neutral and skipped runs can pass the window but never count as strict
+// success. Each list is sorted. So a check that no rule pins to an App counts from every producer
+// of its name, each App's newest run and each status, and each must pass.
 func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []string) {
 	type result struct {
 		produced, failed, notPassed, notStrict, running bool
@@ -141,10 +144,17 @@ func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []st
 	for _, name := range s.Cancelled.Checks {
 		results[name] = result{failed: true}
 	}
+	newest := make(map[string]uint64, len(s.CheckRuns))
 	for _, run := range s.CheckRuns {
+		newest[run.Name] = run.ID
+	}
+	for _, run := range windowAppRuns(s) {
 		class := cievidence.Conclusion(run.Conclusion).Class()
 		r := results[run.Name]
 		r.produced = true
+		if id, found := newest[run.Name]; !found || id != run.ID {
+			r.failed = r.failed || class == cievidence.ClassFail || class == cievidence.ClassCancelled
+		}
 		r.notPassed = r.notPassed || !(class == cievidence.ClassPass || class == cievidence.ClassNoResult)
 		r.notStrict = r.notStrict || class != cievidence.ClassPass
 		r.running = r.running || class == cievidence.ClassNotCompleted
@@ -227,7 +237,8 @@ func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
 
 // mergeWindowAppRuns is held's runs by App with incoming's, the highest id of each name and App
 // kept, in the order of name and then App. At the same id the newer view's copy stands: incoming's
-// where incomingNewer says incoming is the newer view, held's otherwise.
+// where incomingNewer says incoming is the newer view, held's otherwise. A run one view names with
+// no App (AppID 0) and another with its App is one run, kept once, under its App.
 func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool) []cistore.CheckRunRef {
 	type key struct {
 		name string
@@ -242,6 +253,17 @@ func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool
 			runs[key{ref.Name, ref.AppID}] = ref
 		}
 	}
+	type run struct {
+		name string
+		id   uint64
+	}
+	named := make(map[run]bool, len(runs))
+	for k, ref := range runs {
+		if k.app != 0 {
+			named[run{ref.Name, ref.ID}] = true
+		}
+	}
+	maps.DeleteFunc(runs, func(k key, ref cistore.CheckRunRef) bool { return k.app == 0 && named[run{ref.Name, ref.ID}] })
 	if len(runs) == 0 {
 		return nil
 	}

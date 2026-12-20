@@ -124,7 +124,8 @@ window's last read recorded it): a commit status of that name, or a check run of
 App, counts for nothing, as GitHub's ruleset counts it. A newer run of the name by another App
 does not hide the run of the App the rules name, since the CI record and the window's view keep
 the newest run of each check name per App. A check that no rule pins to an App counts from every
-producer of its name, a commit status included, and each must succeed.
+producer of its name, the newest run of each App and each commit status, and each must succeed:
+an older run of another App that failed keeps the pull request out beside a newer run that passed.
 
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
