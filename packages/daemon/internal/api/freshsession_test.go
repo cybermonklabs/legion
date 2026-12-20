@@ -1093,8 +1093,9 @@ func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(
 				t.Fatal("the fresh session reported the claim started after the takeover")
 			}
 			assertRecoveryRefusal(t, refusal, http.StatusConflict, tc.code, tc.want(token))
-			if refusal.AfterStop != tc.afterStop {
-				t.Fatalf("refusal AfterStop = %v, want %v", refusal.AfterStop, tc.afterStop)
+			if refusal.AfterStop != tc.afterStop || refusal.SessionLeftBehind != "" {
+				t.Fatalf("refusal AfterStop = %v, SessionLeftBehind = %q; want %v and none: the agent kept its session",
+					refusal.AfterStop, refusal.SessionLeftBehind, tc.afterStop)
 			}
 			_, _, _, ok := s.serveFreshRecovery(recorder, request, m, token, result)
 
