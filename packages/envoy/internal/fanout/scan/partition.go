@@ -245,7 +245,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		clock: cfg.clock(), js: js, client: &bus.Client{Conn: conn}, routed: routed,
 		running: running, halt: halt, halted: make(chan struct{}),
 	}
-	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client}, cfg.ContextEpoch)
+	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client, Log: p.log}, cfg.ContextEpoch)
 	go func() {
 		<-running.Done()
 		p.runs.Wait()

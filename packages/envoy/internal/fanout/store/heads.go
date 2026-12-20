@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"sync"
@@ -56,6 +58,13 @@ const streamSourceHeader = "Nats-Stream-Source"
 // the core applies nothing of it, and a later read of the same bytes refuses it again.
 var ErrHeadRefused = errors.New("store: a sourced head the head codec refuses")
 
+// ErrKeyUnavailable is wrapped by the error of a read of a key whose stream's per-subject index
+// (STREAM.INFO with the key's subject as its filter) counts a message, while the key's read at the
+// stream's leader and one read again both answer no message: the stream holds the key and does not
+// hand it over. The step that needs the key stops and is taken again later; nothing is decided on
+// the key being absent.
+var ErrKeyUnavailable = errors.New("store: a key the stream's index lists reads as no message")
+
 // ContextBucket reads the values of envoy_context_records, and the prefix its heads are read under.
 type ContextBucket interface {
 	// Value is key's value and true, or false where the bucket holds none at revision, the
@@ -72,26 +81,41 @@ type ContextBucket interface {
 // ENVOY_NOTIFICATIONS' information at its leader (bus.Client.StreamStatus).
 type LeaderBucket struct {
 	Client *bus.Client
+	// Log takes the alert of a key the bucket's stream lists and does not hand over
+	// (ErrKeyUnavailable); nil is slog.Default.
+	Log *slog.Logger
 }
 
 // Value reads key's newest message at ContextRecordsStream's leader. A "no message" answer is no
-// proof of absence: a deposed leader's older store or a failed load gives it too. So the key is
-// absent only where the stream's information with the key's subject as its filter, which a stale
-// server gives only with an older last sequence, reaches revision and counts no message of it;
-// otherwise the read is an error, and the head waits for a read that decides it.
+// proof of absence: a deposed leader's older store or a failed load gives it too. So after one, the
+// stream's information with the key's subject as its filter decides. Where it counts a message of
+// the key, the key is read once more, and a second "no message" is ErrKeyUnavailable, logged as an
+// error. Where it counts none, the key is absent only where its last sequence, which a stale server
+// gives only older, reaches revision; otherwise the read is an error, and the head waits for a read
+// that decides it.
 func (b LeaderBucket) Value(ctx context.Context, key string, revision uint64) ([]byte, bool, error) {
 	subject := "$KV." + native.ContextRecordsBucket + "." + key
 	msg, err := b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
-	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		status, err := b.Client.StreamStatus(ctx, ContextRecordsStream, subject)
-		if err != nil {
+	if errors.Is(err, bus.ErrNoMessage) {
+		status, statusErr := b.Client.StreamStatus(ctx, ContextRecordsStream, subject)
+		stored := status.Subjects[subject]
+		switch {
+		case statusErr != nil:
+			return nil, false, statusErr
+		case stored == 0 && status.LastSequence >= revision:
+			return nil, false, nil
+		case stored == 0:
+			return nil, false, fmt.Errorf("store: %s answered no message for %s, and its information, at %d below the head's revision %d, does not show the key absent", ContextRecordsStream, key, status.LastSequence, revision)
+		}
+		msg, err = b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
+		if errors.Is(err, bus.ErrNoMessage) {
+			err = fmt.Errorf("%w: %s's index lists %s, for the head at revision %d, and two reads of it answered no message", ErrKeyUnavailable, ContextRecordsStream, key, revision)
+			cmp.Or(b.Log, slog.Default()).Error("a key of envoy_context_records that its stream lists answered no message twice; the head that needs it waits for a read that answers it",
+				"stream", ContextRecordsStream, "key", key, "revision", revision, "error", err)
 			return nil, false, err
 		}
-		if status.LastSequence < revision || status.Subjects[subject] > 0 {
-			return nil, false, fmt.Errorf("store: %s answered no message for %s, which its information, at %d of revision %d with %d messages of it, does not show absent", ContextRecordsStream, key, status.LastSequence, revision, status.Subjects[subject])
-		}
-		return nil, false, nil
+	}
+	switch {
 	case err != nil:
 		return nil, false, err
 	case nats.Header(msg.Header).Get(kvOperationHeader) != "":
@@ -213,8 +237,9 @@ func (h *HeadRecords) sourced(ctx context.Context, header map[string][]string) (
 // Record is the record src, a message on a context's head subject, holds, for the core; nil where
 // the message is no record. known is the core's state of the context, whose scope and topic texts
 // need not be read again, nil for a context no head has spoken for. An error wrapping
-// ErrHeadRefused is a head the codec refuses, which the core takes as no record; any other error
-// is a read the bucket did not answer, for which the caller holds src and reads again.
+// ErrHeadRefused is a head the codec refuses, which the core takes as no record; any other error,
+// one wrapping ErrKeyUnavailable among them, is a read the bucket did not answer, for which the
+// caller holds src and reads again.
 func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *protocol.ContextState) (*protocol.ContextRecord, error) {
 	cls := protocol.Classify(src.Subject)
 	if cls.Class != protocol.ClassContextRecord {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -488,4 +489,63 @@ func nonNil(touches []listenerwire.CatchupHeadTouch) []listenerwire.CatchupHeadT
 		return []listenerwire.CatchupHeadTouch{}
 	}
 	return touches
+}
+
+// TopicKey is the key of session sid's context ctx's text of topic in envoy_context_records.
+func TopicKey(t testing.TB, sid, ctx, topic string) string {
+	t.Helper()
+	digest, err := native.TopicDigest(topic)
+	if err != nil {
+		t.Fatalf("the digest of %s: %v", topic, err)
+	}
+	key, err := native.ContextTopicKey(sid, ctx, digest)
+	if err != nil {
+		t.Fatalf("the text key of %s of %s/%s: %v", topic, sid, ctx, err)
+	}
+	return key
+}
+
+// NoMessageForKey has proxy answer the next n reads of key's newest message in envoy_context_records'
+// stream, or every one until its Release where n is testnats.UntilReleased, with no message, as a
+// deposed leader or a failed load answers them (testnats.Proxy.NoMessageAnswers).
+func NoMessageForKey(t testing.TB, proxy *testnats.Proxy, key string, n int) *testnats.ReplacedAnswers {
+	t.Helper()
+	return proxy.NoMessageAnswers(t, "$JS.API.STREAM.MSG.GET."+store.ContextRecordsStream,
+		`"last_by_subj":"$KV.`+native.ContextRecordsBucket+`.`+key+`"`, n)
+}
+
+// SourcedRevision is the revision of the head key that a head the bucket's source stored names in
+// header, its Nats-Stream-Source's second field.
+func SourcedRevision(t testing.TB, header map[string][]string) uint64 {
+	t.Helper()
+	value := natsgo.Header(header).Get("Nats-Stream-Source")
+	fields := strings.Fields(value)
+	if len(fields) < 2 {
+		t.Fatalf("the Nats-Stream-Source %q names no revision", value)
+	}
+	revision, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil {
+		t.Fatalf("the Nats-Stream-Source %q names the revision %q: %v", value, fields[1], err)
+	}
+	return revision
+}
+
+// KeyUnavailable is the attributes, by name, of each error record of records that reports key of
+// envoy_context_records unavailable (store.ErrKeyUnavailable), in the order logged.
+func KeyUnavailable(records []slog.Record, key string) []map[string]slog.Value {
+	var out []map[string]slog.Value
+	for _, record := range records {
+		if record.Level != slog.LevelError {
+			continue
+		}
+		attrs := map[string]slog.Value{}
+		record.Attrs(func(attr slog.Attr) bool {
+			attrs[attr.Key] = attr.Value
+			return true
+		})
+		if err, ok := attrs["error"].Any().(error); ok && errors.Is(err, store.ErrKeyUnavailable) && attrs["key"].String() == key {
+			out = append(out, attrs)
+		}
+	}
+	return out
 }

@@ -123,7 +123,7 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 		running: running, halt: halt, halted: make(chan struct{}),
 		contexts: map[protocol.ContextKey]protocol.ContextState{}, last: map[uint32]uint64{},
 	}
-	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client}, cfg.ContextEpoch)
+	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log}, cfg.ContextEpoch)
 	var runs sync.WaitGroup
 	go func() {
 		<-running.Done()

@@ -3,6 +3,7 @@
 package scan_test
 
 import (
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -13,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -102,4 +105,47 @@ func TestEveryHeadOfARestoreIntoTheStoreAccountIsARecordOfItsEpoch(t *testing.T)
 	sA, sB, sC := w.topic(t, alpha), w.topic(t, bravo), w.topic(t, charlie)
 	w.awaitCopies(t, "the registration of epoch 1", before, ctxN(1), sA)
 	w.awaitCopies(t, "the registration and the follow of epoch 2", after, ctxN(1), sB, sC)
+}
+
+// A head whose key its stream lists but does not hand over stops the owner's step at that head,
+// and nothing is decided on it: every read of a registration's followed topic's text answers no
+// message while envoy_context_records' information filtered to the key counts a message of it. The
+// owner logs the key unavailable (store.ErrKeyUnavailable) as an error naming the stream, the key
+// and the head's revision, again at its read after each retry interval, holds the head and the
+// source after it, and stores no marker and no copy. Once the key answers, the owner applies the
+// registration and copies the source it held.
+func TestAnOwnerHoldsAHeadWhoseKeyItsStreamListsButDoesNotHandOver(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_unavailable", 0)
+	key := fanouttest.TopicKey(t, sid, contextOf(t, sid, ctxN(1)), alpha)
+	var logs logtest.Recorder
+	cfg := w.config("replica-a", unbounded)
+	cfg.Logger = slog.New(&logs)
+	arm := w.startArm(t, 0, cfg)
+	missing := fanouttest.NoMessageForKey(t, arm.proxy, key, testnats.UntilReleased)
+	cut := w.register(t, sid, ctxN(1), alpha)
+	held := w.topic(t, alpha)
+	commit, err := w.ops.Leader(bus.Stream).MessageAt(testnats.Context(t), bus.Stream, cut)
+	if err != nil {
+		t.Fatalf("read the registration's head at %d: %v", cut, err)
+	}
+	revision := fanouttest.SourcedRevision(t, commit.Header)
+
+	alerts := testwait.Until(t, "the owner to report "+key+" unavailable at two reads", func() ([]map[string]slog.Value, bool) {
+		got := fanouttest.KeyUnavailable(logs.Records(), key)
+		return got, len(got) >= 2
+	})
+	for _, alert := range alerts {
+		if got := alert["stream"].String(); got != store.ContextRecordsStream || alert["revision"].Kind() != slog.KindUint64 || alert["revision"].Uint64() != revision {
+			t.Fatalf("the owner's alert for %s names the stream %s and the revision %v, want %s and the registration's %d", key, got, alert["revision"], store.ContextRecordsStream, revision)
+		}
+	}
+	w.requireCopies(t, "while "+key+" is unavailable", sid, ctxN(1))
+	if got := w.markers(t, sid, ctxN(1)); len(got) != 0 {
+		t.Fatalf("the mailbox holds the markers %v while %s is unavailable, want none", got, key)
+	}
+	t.Logf("the owner reported %s unavailable %d times and copied nothing", key, len(alerts))
+	missing.Release()
+	w.awaitMarker(t, sid, ctxN(1))
+	w.awaitCopies(t, "once "+key+" answers", sid, ctxN(1), held)
 }
