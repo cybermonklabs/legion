@@ -1,5 +1,5 @@
 {
-  "description": "Whether a session that follows topic is handed a frame on subject. A subject under the CI kind of GitHub's lane (notifications.github.<owner>.<repo>.ci.>) is followed only by a topic whose fifth token is ci itself; a * there or a > at or before it does not reach it. The listener's subject index (packages/envoy/internal/store/subject_index_test.go) and the client's follow filter (packages/envoy-client consumer-delivery reaches, through @legion/contracts topicNamesGithubCIKind) both run these rows.",
+  "description": "Whether a session that follows topic is handed a frame on subject. A subject under the CI kind of GitHub's lane (notifications.github.<owner>.<repo>.ci.>) is followed only by a topic of GitHub's lane whose fifth token is ci itself; a * there or before the owner's place, or a > at or before the kind's place, does not reach it. The listener's subject index (packages/envoy/internal/store/subject_index_test.go) and the client's follow filter (packages/envoy-client consumer-delivery reaches, through @legion/contracts topicNamesGithubCIKind) both run these rows.",
   "cases": [
     {
       "topic": "notifications.github.acme.widgets.>",
@@ -68,6 +68,16 @@
     },
     {
       "topic": "notifications.>",
+      "subject": "notifications.github.acme.widgets.ci.workflow_job.completed",
+      "follows": false
+    },
+    {
+      "topic": "notifications.*.acme.widgets.ci.>",
+      "subject": "notifications.github.acme.widgets.ci.workflow_job.completed",
+      "follows": false
+    },
+    {
+      "topic": "*.github.acme.widgets.ci.>",
       "subject": "notifications.github.acme.widgets.ci.workflow_job.completed",
       "follows": false
     },

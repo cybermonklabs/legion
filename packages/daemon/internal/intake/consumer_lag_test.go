@@ -172,14 +172,15 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 	})
 }
 
-// The oldest waiting message is read on every filter of a consumer at once (firstStoredAfter), so a
-// filter whose read does not answer costs nothing while another filter answers with the message
+// The oldest waiting message is read on many filters of a consumer at once (firstStoredAfter), so
+// a filter whose read does not answer costs nothing while another filter answers with the message
 // right after the ack floor, the first any filter can give: the GitHub consumer's oldest is known
-// and nothing is unavailable, though every read of a filter that holds nothing waits out
-// consumerOldestBound. Read one filter after another, as before, the read of the consumer's first
-// filter, which holds nothing, spent the whole bound and the oldest was unavailable.
+// and nothing is unavailable, though the first read of a filter that holds nothing waits out
+// consumerOldestBound. Read one filter after another, the read of the consumer's first filter,
+// which holds nothing, spent the whole bound and the oldest was unavailable.
 func TestConsumerLagKnowsTheOldestWhileAFilterThatHoldsNothingDoesNotAnswer(t *testing.T) {
-	// Not parallel: its reading holds only while the answering filter's read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
+	// Not parallel: its reading holds only while the answering filter's read beats
+	// consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 	ctx := context.Background()
 	served, stream := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
@@ -198,10 +199,10 @@ func TestConsumerLagKnowsTheOldestWhileAFilterThatHoldsNothingDoesNotAnswer(t *t
 	if filters := info.CachedInfo().Config.FilterSubjects; len(filters) < 2 || filtersTake(filters[:1], "notifications.github.sjawhar.legion.pr.1") {
 		t.Fatalf("control: the GitHub consumer's filters are %q, want several, the first not the pull request's, so a read of one filter after another reads one that holds nothing first", filters)
 	}
-	standIn.slowWhenNone = true
+	standIn.slowFirstNone = true
 	got := lagNamed(t, consumers.Lag(ctx), github)
 	if got.Unavailable != "" || !got.OldestAt.Equal(stored) {
-		t.Fatalf("GitHub consumer with every filter that holds nothing not answering = %+v, want the oldest at %s and nothing unavailable", got, stored)
+		t.Fatalf("GitHub consumer with one filter that holds nothing not answering = %+v, want the oldest at %s and nothing unavailable", got, stored)
 	}
 }
 
@@ -298,18 +299,20 @@ func (c *lagClock) advance(by time.Duration) {
 
 // lagStandIn is the test's NATS server whose notification stream refuses or never answers what a
 // test says: every CONSUMER.INFO fails with info when it is set, and every STREAM.MSG.GET is
-// getMsg's answer when it is set; with slowWhenNone set, every STREAM.MSG.GET the server answers
-// with no message waits for its context's end instead, and answers that end, as a read that does
-// not answer does; with uncounted set, every consumer's info counts nothing pending and nothing
-// awaiting an ack, as nats-server's does between storing a message and counting it
-// (DispatchPosition); everything else is the real server's. The test sets them only while no
-// consumer runs, so nothing reads them concurrently.
+// getMsg's answer when it is set; with slowFirstNone set, the first STREAM.MSG.GET the server
+// answers with no message waits for its context's end instead, and answers that end, as a read
+// that does not answer does, and every later one is the server's answer; with uncounted set, every
+// consumer's info counts nothing pending and nothing awaiting an ack, as nats-server's does
+// between storing a message and counting it (DispatchPosition); everything else is the real
+// server's. The test sets them only while no consumer runs, so nothing reads them concurrently.
 type lagStandIn struct {
 	jetstream.JetStream
-	info         error
-	getMsg       func(context.Context) (*jetstream.RawStreamMsg, error)
-	slowWhenNone bool
-	uncounted    bool
+	info          error
+	getMsg        func(context.Context) (*jetstream.RawStreamMsg, error)
+	slowFirstNone bool
+	// slowed is set by the read slowFirstNone holds up, so it holds up that one alone.
+	slowed    atomic.Bool
+	uncounted bool
 }
 
 func (s *lagStandIn) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
@@ -353,7 +356,7 @@ func (s lagStandInStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstr
 		return s.standIn.getMsg(ctx)
 	}
 	message, err := s.Stream.GetMsg(ctx, seq, opts...)
-	if s.standIn.slowWhenNone && errors.Is(err, jetstream.ErrMsgNotFound) {
+	if s.standIn.slowFirstNone && errors.Is(err, jetstream.ErrMsgNotFound) && s.standIn.slowed.CompareAndSwap(false, true) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}

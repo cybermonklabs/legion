@@ -16,12 +16,14 @@ import (
 // an empty token included. Registry holds it under its mu and keeps it in step with its cache.
 //
 // A subject under the CI kind on GitHub's lane (contracts.IsGithubCIKindSubject), a CI delivery's
-// copy among them, is matched only by a pattern that names the kind, ci, in the kind's place
-// (contracts.NamesGithubCI): a pattern with a `*` there, or a `>` at or before it, does not match
-// it. So no session follows the CI kind, whose copies are the busiest subjects of the lane, through
-// a wildcard of the lane: no fan-out hands it one, no wake is owed it, no durable delivers one for
-// it, and no publish counts it as a recipient (cmd/listener), as its own consumer's filter leaves
-// them out (contracts.GithubTopicWithoutCI). The rule's cases are the shared fixture
+// copy among them, is matched only by a pattern of GitHub's lane that names the kind, ci, in the
+// kind's place (contracts.NamesGithubCI): a pattern with a `*` before the owner's place or in the
+// kind's, or a `>` at or before the kind's place, does not match it. So no session follows the CI
+// kind, whose copies are the busiest subjects of the lane, through a wildcard: no fan-out hands it
+// one, no wake is owed it, no durable delivers one for it, and no publish counts it as a recipient
+// (cmd/listener). A session's consumer filter on GitHub's lane leaves them out too
+// (contracts.GithubTopicWithoutCI); one with a `*` before the owner's place takes them, and the
+// fan-out hands them to no session of it. The rule's cases are the shared fixture
 // packages/contracts/fixtures/github-ci-follow.json, which the client's reaches() reads too.
 //
 // Each topic is indexed under every form a reader takes it in (contracts.TopicForms), so an
@@ -230,15 +232,20 @@ func (n *subjectNode) empty() bool {
 	return len(n.literal) == 0 && n.star == nil && len(n.full) == 0 && len(n.ends) == 0
 }
 
-// githubKindDepth is the place, from 0, of the kind token of a subject of GitHub's lane,
-// notifications.github.<owner>.<repo>.<kind>: ci for a CI delivery's copy.
-const githubKindDepth = 4
+// githubLaneDepth and githubKindDepth are the places, from 0, of the lane token and the kind token
+// of a subject of GitHub's lane, notifications.github.<owner>.<repo>.<kind>: github, and ci for a
+// CI delivery's copy.
+const (
+	githubLaneDepth = 1
+	githubKindDepth = 4
+)
 
 // match visits the keys of n's subtree that the subject's remaining tokens match: rest holds them,
 // exhausted reports that none remain, and depth is the place of rest's first token in the subject.
-// For a subject under the CI kind (ciKind) it leaves out the patterns that do not name the kind: a
-// `>` at or before the kind's place, and a `*` in it. It returns how many nodes it entered, n among
-// them: the walk's work, which a test reads and every other caller drops.
+// For a subject under the CI kind (ciKind) it leaves out the patterns that do not name the kind on
+// GitHub's lane: a `>` at or before the kind's place, and a `*` before the owner's place or in the
+// kind's. It returns how many nodes it entered, n among them: the walk's work, which a test reads
+// and every other caller drops.
 func (n *subjectNode) match(rest string, exhausted bool, depth int, ciKind bool, visit func(string)) (nodes int) {
 	nodes = 1
 	if exhausted {
@@ -256,7 +263,7 @@ func (n *subjectNode) match(rest string, exhausted bool, depth int, ciKind bool,
 	if child := n.literal[token]; child != nil {
 		nodes += child.match(next, !more, depth+1, ciKind, visit)
 	}
-	if n.star != nil && (!ciKind || depth != githubKindDepth) {
+	if n.star != nil && (!ciKind || depth > githubLaneDepth && depth != githubKindDepth) {
 		nodes += n.star.match(next, !more, depth+1, ciKind, visit)
 	}
 	return nodes

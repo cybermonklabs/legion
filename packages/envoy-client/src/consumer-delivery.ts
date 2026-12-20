@@ -322,8 +322,9 @@ function parseIdentity(data: string) {
  * point passes it). Until the old form is refused only.
  *
  * A frame on a subject under the CI kind of GitHub's lane (`ciSubject`, which the caller reads once
- * per frame with `isGithubCIKindSubject`) is reached only by a topic that holds the kind itself in
- * the kind's place (`topicNamesGithubCIKind`): a `*` there, or a `>` at or before it, does not.
+ * per frame with `isGithubCIKindSubject`) is reached only by a topic of GitHub's lane that holds the
+ * kind itself in the kind's place (`topicNamesGithubCIKind`): a `*` there or before the owner's
+ * place, or a `>` at or before the kind's place, does not.
  * The listener's subject index hands such a frame to no other session, and
  * `packages/contracts/fixtures/github-ci-follow.json` is one table both run, so the two cannot
  * drift into a frame the listener delivered and this drops in silence.

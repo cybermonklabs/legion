@@ -80,12 +80,15 @@ func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Cont
 // end inside this one lease (finishTakeOver, which says what a lease given up with the durable
 // absent leaves behind). A take-over that keeps the durable never leaves it absent.
 //
-// While the connection's grant refuses this build's config (fallingBack), a take-over uses the
+// While the connection's grant refuses this build's config (refusalFresh), a take-over uses the
 // fallback's in its place, as wanted: it keeps a durable that already has it, and otherwise creates
 // the durable with it at the start it would create this build's at.
 func (d *heldDurable) takeOver(ctx context.Context) {
 	wanted := d.config(d.tuning)
-	if d.fallingBack() {
+	// The fallback's state is the intake's own: fallback, the config to fall back to; refusedAt,
+	// when the grant last refused this build's config (refused); and onFallback, whether the bound
+	// durable has the fallback's config (recordBound), which check reads to try this build's again.
+	if d.refusalFresh() {
 		wanted = d.fallback(wanted)
 	}
 	name := wanted.Durable
@@ -248,7 +251,7 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 	}
 	if d.retryHeld(finish, "create NATS consumer", func(call context.Context) error {
 		created, err := d.createOn(call, &create)
-		if errors.Is(err, bus.ErrPublishDenied) && d.fallback != nil && !fallenBack(create) {
+		if errors.Is(err, bus.ErrPublishDenied) && d.fallback != nil && !isFallbackConfig(create) {
 			d.refused(err, create)
 			create = d.fallback(create)
 			created, err = d.createOn(call, &create)
@@ -317,7 +320,7 @@ func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.C
 		_, err := onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
 			return d.updateDurable(request, kept)
 		})
-		if errors.Is(err, bus.ErrPublishDenied) && d.fallback != nil && !fallenBack(kept) {
+		if errors.Is(err, bus.ErrPublishDenied) && d.fallback != nil && !isFallbackConfig(kept) {
 			d.refused(err, kept)
 		}
 		return err
@@ -361,7 +364,7 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 		return
 	}
 	d.recorded, d.subject, d.resumeAt = bound, config.DeliverSubject, resumeAt
-	d.onFallback = d.fallback != nil && fallenBack(config)
+	d.onFallback = d.fallback != nil && isFallbackConfig(config)
 	d.tuning.log.Info("dispatch delivery: NATS consumer bound", append(append([]any{"name", d.name, "subject", filterOf(config)}, attributes...),
 		"generation", bus.MetadataGeneration(config.Metadata, consumerGenerationKey))...)
 	if d.bound != nil {
@@ -393,7 +396,7 @@ const fallbackRetried = "dispatch delivery: the NATS consumer has the fallback c
 // refused notes that the connection's grant refused err's request, the create or the update of the
 // durable with config: it says so at WARN (grantRefusesConfig), naming the generations of config
 // and of the fallback's config, and each take-over until tuning.fallbackRetry from now on the
-// hold's clock uses the fallback's config (fallingBack).
+// hold's clock uses the fallback's config (refusalFresh).
 func (d *heldDurable) refused(err error, config natsgo.ConsumerConfig) {
 	d.refusedAt = d.holdClock.Now()
 	d.tuning.log.Warn(grantRefusesConfig, "name", d.name,
@@ -402,18 +405,18 @@ func (d *heldDurable) refused(err error, config natsgo.ConsumerConfig) {
 		"retry_in", d.tuning.fallbackRetry, "error", err)
 }
 
-// fallingBack reports whether a take-over uses the fallback's config (fallback): this intake has
+// refusalFresh reports whether a take-over uses the fallback's config (fallback): this intake has
 // one, and the connection's grant refused its own config less than tuning.fallbackRetry ago on the
 // hold's clock (refused).
-func (d *heldDurable) fallingBack() bool {
+func (d *heldDurable) refusalFresh() bool {
 	return d.fallback != nil && !d.refusedAt.IsZero() && d.holdClock.Now().Before(d.refusedAt.Add(d.tuning.fallbackRetry))
 }
 
-// fallenBack reports whether config is of a generation below this build's
+// isFallbackConfig reports whether config is of a generation below this build's
 // (consumerConfigGeneration), which only a fallback's config is (heldDurable.fallback): a take-over
 // otherwise creates or keeps the durable with this build's config or a newer build's
 // (takeOverConfig).
-func fallenBack(config natsgo.ConsumerConfig) bool {
+func isFallbackConfig(config natsgo.ConsumerConfig) bool {
 	return bus.MetadataGeneration(config.Metadata, consumerGenerationKey) < consumerConfigGeneration
 }
 

@@ -266,8 +266,8 @@ func TestACICopyMatchesOnlyATopicThatNamesItsKind(t *testing.T) {
 }
 
 // ciFollowFixture is packages/contracts/fixtures/github-ci-follow.json, which the client's follow
-// filter runs too (@legion/contracts subject.test.ts): one table, so the listener never hands a
-// session a frame the client then drops, or drops one the client would take.
+// filter runs too (packages/envoy-client/src/__tests__/consumer-delivery.test.ts): one table, so the
+// listener never hands a session a frame the client then drops, or drops one the client would take.
 type ciFollowFixture struct {
 	Cases []struct {
 		Topic   string `json:"topic"`

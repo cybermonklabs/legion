@@ -242,7 +242,7 @@ type heldDurable struct {
 	beforeTakeOver func(ctx context.Context) error
 	// fallback, when not nil, is the config a take-over creates the durable with in place of
 	// config, the one it would create, while the connection's grant refuses that one
-	// (fallingBack): the delivery intake's generation 2 (deliveryFallbackConfig). Nil for the job
+	// (refusalFresh): the delivery intake's generation 2 (deliveryFallbackConfig). Nil for the job
 	// intake and for a held durable outside this package, whose take-overs end at a refusal.
 	fallback func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
 
@@ -264,7 +264,7 @@ type heldDurable struct {
 	resumeAt uint64
 	// refusedAt is when the connection's grant last refused this build's config of the durable
 	// (refused), on the hold's clock, and the zero time while it has not. Each take-over until
-	// tuning.fallbackRetry past it uses the fallback's config (fallingBack).
+	// tuning.fallbackRetry past it uses the fallback's config (refusalFresh).
 	refusedAt time.Time
 	// onFallback reports whether the durable this intake delivers from has the fallback's config
 	// (recordBound), so check stops delivering from it once tuning.fallbackRetry has passed since
@@ -638,7 +638,7 @@ const durableLost = "dispatch delivery: the NATS consumer this intake had bound 
 // reconcile pass writes the head rows those messages carry (intake.go's package comment).
 //
 // A durable that still delivers here from the fallback's config (onFallback) is let go too once
-// tuning.fallbackRetry has passed since the grant refused this build's (fallingBack): check says so
+// tuning.fallbackRetry has passed since the grant refused this build's (refusalFresh): check says so
 // at INFO (fallbackRetried), and the next attempt takes the durable over with this build's config,
 // creating it again at its ack floor, or with the fallback's again if the grant still refuses it.
 func (d *heldDurable) check(ctx context.Context) {
@@ -655,7 +655,7 @@ func (d *heldDurable) check(ctx context.Context) {
 		if !deliveredNothing(info) {
 			d.resumeAt = bus.AckFloor(consumerPosition(info)) + 1
 		}
-		if !d.onFallback || d.fallingBack() {
+		if !d.onFallback || d.refusalFresh() {
 			return
 		}
 		d.tuning.log.Info(fallbackRetried, "name", d.name, "generation", consumerConfigGeneration)

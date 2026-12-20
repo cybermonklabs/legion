@@ -924,8 +924,9 @@ func TestGitHubCIOutcomeCountsOnlySuccessfulStores(t *testing.T) {
 }
 
 // A delivery's outcome line follows what the route did with it. A failed delivery logs no outcome,
-// which INFRA-4192's overlap reader takes as an attempt that failed; its failure line names the
-// delivery, its event and, for a publish, the topic that failed instead.
+// which agent-infra's webhook overlap reader (legion/checks/webhook-overlap.py) takes as an attempt
+// that failed; its failure line names the delivery, its event and, for a publish, the topic that
+// failed instead.
 func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 	for _, tc := range []struct {
 		name, event, fixture, effect, failure           string

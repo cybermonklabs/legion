@@ -42,14 +42,14 @@ import (
 
 type handlerFunc func(context.Context, pgx.Tx, Fact) (Result, error)
 
+func (f handlerFunc) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
+	return f(ctx, tx, fact)
+}
+
 // filtersTake reports whether one of filters takes subject, as the NATS server matches a
 // consumer's filter subject (server.SubjectMatchesFilter).
 func filtersTake(filters []string, subject string) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool { return server.SubjectMatchesFilter(subject, filter) })
-}
-
-func (f handlerFunc) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
-	return f(ctx, tx, fact)
 }
 
 func TestApplyFactCommitsRefusalAndLaterHandlers(t *testing.T) {

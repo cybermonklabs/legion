@@ -15,14 +15,17 @@ body: |-
   Every other envelope of the delivery is published as before, and so is the CI lane while
   `ENVOY_CI_LANE` is on. Dispatch's delivery intake no longer receives the copies: its durable
   `delivery-events` now filters on each other GitHub kind (consumer generation 3), and Dispatch's
-  NATS grant allows the create of that durable with no filter in its subject.
+  NATS grant allows the create of that durable with no filter in its subject. A session receives a
+  copy only through a topic of GitHub's lane that names `ci` in the kind's place, such as
+  `notifications.github.<owner>.<repo>.ci.>`; a `*` there or before the owner's place, or a `>` at
+  or before the kind's place, reaches none.
 
   Dispatch at this release creates its delivery durable `delivery-events` with several filter
   subjects, on `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events`. Grant Dispatch that
   subject before Dispatch runs this release, to get the narrowed filter: move the hub's
   `envoy-infra` pin (the static `dispatch` user) and the NATS auth service's image to a release
   that holds this change, and apply both, before Dispatch's image moves. Under an older grant, the
-  create is refused: Dispatch logs one WARN that names the refused subject, creates
+  create is refused: Dispatch logs one WARN per refused try, naming the refused subject, creates
   `delivery-events` with generation 2's config (one filter, `notifications.github.>`) at the start
   it read, so it misses no event, and tries this release's config again every 15 minutes and at
   each start. Until then the durable also takes the CI copies, which Dispatch acknowledges unread.

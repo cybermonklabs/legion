@@ -786,6 +786,11 @@ const (
 	// for never answers and waits this bound out; it ends within consumerLagBound, so the waiting
 	// count and stalled flag the info gave are still the consumer's answer.
 	consumerOldestBound = time.Second
+	// consumerOldestReads is how many of one consumer's STREAM.MSG.GET run at once
+	// (firstStoredAfter): the GitHub consumer has two filters for each kind of each repository it
+	// hears, so its reads are bounded, and enough of them run at once that one which does not
+	// answer leaves the others their time within consumerOldestBound.
+	consumerOldestReads = 8
 	// consumerStallAfter is how long a consumer with messages waiting may go without handling one
 	// before Lag calls it stalled: a healthy consumer handles a message in well under a second, and
 	// a stalled one holds every event behind the message it is stuck on.
@@ -912,59 +917,62 @@ func (c *Consumers) oldestWaiting(ctx context.Context, info *jetstream.ConsumerI
 }
 
 // firstStoredAfter is the first message the stream stores after sequence after on any of info's
-// consumer's filter subjects, or nil when it stores none. Every filter is read at once, one
-// STREAM.MSG.GET each within ctx, the caller's one bound for them all (consumerOldestBound): the
-// GitHub consumer has two filters for each kind of each repository, and read one after another, a
-// filter whose read did not answer would spend the bound of every filter after it. A message at
-// the sequence right after is the first any filter can give, so it is the answer as soon as one
-// filter gives it, whatever the reads not yet answered do, and they are cancelled. Otherwise the
-// answer waits for every read, and a read that failed is the error, since the message it did not
-// give could be the first.
+// consumer's filter subjects, or nil when it stores none. The filters are read consumerOldestReads
+// at a time, one STREAM.MSG.GET each within ctx, the caller's one bound for them all
+// (consumerOldestBound): read one after another, a filter whose read did not answer would spend
+// the bound of every filter after it. A message at the sequence right after is the first any
+// filter can give, so it is the answer as soon as one filter gives it, whatever the reads not yet
+// answered do, and they are cancelled. Otherwise the answer is the first of every filter's, and a
+// read that failed is the error, since the message it did not give could be the first.
 func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
 	filters := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {
 		filters = append(filters, info.Config.FilterSubject)
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	type filterRead struct {
-		message *jetstream.RawStreamMsg
-		err     error
-	}
-	// Buffered for every read, so a read that answers after the first message was found ends
-	// without a reader.
-	reads := make(chan filterRead, len(filters))
+	var (
+		mu     sync.Mutex
+		first  *jetstream.RawStreamMsg
+		failed error
+	)
 	stream := c.stream
+	group, reading := errgroup.WithContext(ctx)
+	group.SetLimit(consumerOldestReads)
 	for _, filter := range filters {
-		go func() {
-			message, err := stream.GetMsg(ctx, after+1, jetstream.WithGetMsgSubject(filter))
+		group.Go(func() error {
+			message, err := stream.GetMsg(reading, after+1, jetstream.WithGetMsgSubject(filter))
 			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
-				message, err = nil, nil
+				return nil
 			}
-			reads <- filterRead{message: message, err: err}
-		}()
-	}
-	var first *jetstream.RawStreamMsg
-	var failed error
-	for range filters {
-		read := <-reads
-		switch {
-		case read.err != nil:
-			if failed == nil {
-				failed = read.err
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err != nil:
+				if failed == nil {
+					failed = err
+				}
+			case first == nil || message.Sequence < first.Sequence:
+				first = message
 			}
-		case read.message != nil && (first == nil || read.message.Sequence < first.Sequence):
-			first = read.message
-		}
-		if first != nil && first.Sequence == after+1 {
-			return first, nil
-		}
+			if first != nil && first.Sequence == after+1 {
+				// Ends the reads still running, whose answers cannot come before this one.
+				return errFirstStoredFound
+			}
+			return nil
+		})
 	}
-	if failed != nil {
+	_ = group.Wait()
+	switch {
+	case first != nil && first.Sequence == after+1:
+		return first, nil
+	case failed != nil:
 		return nil, failed
 	}
 	return first, nil
 }
+
+// errFirstStoredFound ends firstStoredAfter's reads once one filter gave the message right after
+// its sequence; firstStoredAfter answers that message, never this error.
+var errFirstStoredFound = errors.New("the first stored message was found")
 
 // Run consumes the three durable consumers until ctx ends, and returns the error of the one that
 // stops first. Every decoded fact enters ApplyFact on the consumers' pool; a committed transaction

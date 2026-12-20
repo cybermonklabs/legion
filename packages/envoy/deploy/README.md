@@ -486,16 +486,17 @@ The Dispatch signing material is a named volume; the database is external.
 
 ### Dispatch's grant for its delivery durable comes first
 
-Dispatch at this release creates its delivery durable `delivery-events` with several filter
+Dispatch from consumer generation 3 on, the first `legion-envoy` release after v40.32.3 that holds
+INFRA-3663's CI copies, creates its delivery durable `delivery-events` with several filter
 subjects, on `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events`. Grant Dispatch that
-subject before Dispatch runs this release, to get the narrowed filter: move the hub's
+subject before Dispatch runs that release, to get the narrowed filter: move the hub's
 `envoy-infra` pin (the static `dispatch` user) and the NATS auth service's image to a release that
-holds this change, and apply both, before Dispatch's image moves. Under an older grant, the
-create is refused: Dispatch logs one WARN that names the refused subject, creates
+holds the grant, and apply both, before Dispatch's image moves. Under an older grant, the create
+is refused: Dispatch logs one WARN per refused try, naming the refused subject, creates
 `delivery-events` with generation 2's config (one filter, `notifications.github.>`) at the start
-it read, so it misses no event, and tries this release's config again every 15 minutes and at
+it read, so it misses no event, and tries generation 3's config again every 15 minutes and at
 each start. Until then the durable also takes the CI copies, which Dispatch acknowledges unread. A
-Dispatch rollback below this release keeps the new durable, so keep the grant.
+Dispatch rollback below that release keeps the generation-3 durable, so keep the grant.
 
 ## Dispatch's identity at the Envoy listener
 

@@ -27,9 +27,9 @@ import (
 // build's filters at generation 3.
 //
 // The row starts where a rollout of this build's image before its grant starts. The intake runs
-// as Dispatch's NATS user under main's grant: natsgrant.Dispatch without the create that names no
-// filter, the one subject a consumer of several filter subjects is created on. Main's durable is
-// there, of generation 2's config (deliveryFallbackConfig, which
+// as Dispatch's NATS user under a grant from before generation 3: natsgrant.Dispatch without the
+// create that names no filter, the one subject a consumer of several filter subjects is created
+// on. The older build's durable is there, of generation 2's config (deliveryFallbackConfig, which
 // TestTheDeliveryFallbackConfigIsGenerationTwosPinnedRow pins), bound by no process, holding a pull
 // request nobody read. The intake must deliver that pull request (its head row is written) from a
 // durable of generation 2's config, with one WARN and no ERROR for the create. The server then
@@ -40,9 +40,8 @@ import (
 // githubIntakeSubjects at generation 3; a pull request published after that is delivered. The
 // moves stay short of the hold's loss deadline, as
 // TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead's do. Without the
-// fallback the durable stays missing after the refused create, and the first wait
-// fails, as the acceptance run of #10994 saw; without the check's retry the durable keeps
-// generation 2's filter, and the last wait fails.
+// fallback the durable stays missing after the refused create, and the first wait fails; without
+// the check's retry the durable keeps generation 2's filter, and the last wait fails.
 func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAdmitsItsOwn(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
@@ -61,9 +60,9 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 	grants := startDispatchGrantServer(t)
 	admin := grants.admin
 
-	mains := deliveryFallbackConfig(deliveryConsumerConfig(tuningFor(t)))
-	if _, err := admin.JS().AddConsumer(bus.Stream, &mains); err != nil {
-		t.Fatalf("the admin creates main's durable: %v", err)
+	older := deliveryFallbackConfig(deliveryConsumerConfig(tuningFor(t)))
+	if _, err := admin.JS().AddConsumer(bus.Stream, &older); err != nil {
+		t.Fatalf("the admin creates the older build's durable: %v", err)
 	}
 	const before, after = 6401, 6402
 	stored := publishPullRequestEnvelope(t, admin, "acme", "widgets", before, openedForKey(before, key, "6401640164016401640164016401640164016401"))
@@ -72,10 +71,10 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 	start := holdClock.Now()
 	grants.startIntake(t, ctx, pool, holdClock)
 
-	fallback := awaitPushBound(t, admin, "", "the intake never bound its durable under main's grant")
+	fallback := awaitPushBound(t, admin, "", "the intake never bound its durable under the older grant")
 	if fallback.Config.FilterSubject != contracts.GithubTopicPrefix+">" || len(fallback.Config.FilterSubjects) != 0 ||
 		fallback.Config.Metadata[generationKey] != strconv.Itoa(deliveryFallbackGeneration) {
-		t.Fatalf("under main's grant the durable has filter %q, filters %q and generation %q, want %q alone at generation %d",
+		t.Fatalf("under the older grant the durable has filter %q, filters %q and generation %q, want %q alone at generation %d",
 			fallback.Config.FilterSubject, fallback.Config.FilterSubjects, fallback.Config.Metadata[generationKey],
 			contracts.GithubTopicPrefix+">", deliveryFallbackGeneration)
 	}
@@ -83,13 +82,13 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 		t.Fatalf("the fallback durable was created at %d, past the pull request the stream held at %d", fallback.Config.OptStartSeq, stored)
 	}
 	waitFor(t, func() bool { return headRows(t, ctx, pool, before) == 1 }, func() string {
-		return fmt.Sprintf("%s#%d, which the stream held, has %d head rows under main's grant, want 1\n%s",
+		return fmt.Sprintf("%s#%d, which the stream held, has %d head rows under the older grant, want 1\n%s",
 			deliveryRepo, before, headRows(t, ctx, pool, before), intakeStateReport(t, admin))
 	})
 	const createStep = "dispatch delivery: create NATS consumer"
 	warns, createErrors := durableLines(logs(), grantRefusesConfig), durableLines(logs(), createStep)
 	if len(warns) != 1 || len(createErrors) != 0 {
-		t.Fatalf("under main's grant the intake logged %d refusal lines and %d create ERRORs, want 1 and 0: %v", len(warns), len(createErrors), logs())
+		t.Fatalf("under the older grant the intake logged %d refusal lines and %d create ERRORs, want 1 and 0: %v", len(warns), len(createErrors), logs())
 	}
 	grants.requireRefusalNamed(t, warns[0])
 
@@ -128,7 +127,7 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 // The row makes the durable a take-over keeps (takeOverStart): this build's config, bound by no
 // process, delivered more than intakeMaxAckPending stream sequences past its ack floor. The admin
 // creates it, is delivered six pull requests on its deliver subject, acknowledges all but the
-// first and unsubscribes. The intake runs as Dispatch's NATS user under main's grant, which
+// first and unsubscribes. The intake runs as Dispatch's NATS user under the older grant, which
 // refuses that update, as it refuses the create, since both name no filter in their subject. The
 // row waits for the update's ERROR, then moves the intake's hold clock a durableBindInterval at a
 // time until the durable has generation 2's config; the first pull request, never acknowledged, is
@@ -204,7 +203,7 @@ func TestAKeptDurableWhoseUpdateTheGrantRefusesIsCreatedAgainWithGenerationTwosC
 	grants.requireRefusalNamed(t, warns[0])
 }
 
-// dispatchGrantServer is a NATS server whose Dispatch user (seed, public) holds main's grant of
+// dispatchGrantServer is a NATS server whose Dispatch user (seed, public) holds the older grant of
 // Dispatch: this build's (head, natsgrant.Dispatch) without plainCreate, the subject a consumer of
 // several filter subjects is created and updated on, which a grant from before generation 3 lacks.
 // admin is a client of the server's admin, which provisioned the stream.
@@ -223,12 +222,12 @@ func startDispatchGrantServer(t *testing.T) *dispatchGrantServer {
 		plainCreate: "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + bus.DispatchDeliveryDurable,
 	}
 	if !slices.Contains(g.head.Publish, g.plainCreate) {
-		t.Fatalf("control: this build's Dispatch grant lacks %s, so main's grant is no narrower than it", g.plainCreate)
+		t.Fatalf("control: this build's Dispatch grant lacks %s, so the older grant is no narrower than it", g.plainCreate)
 	}
-	main := g.head
-	main.Publish = slices.DeleteFunc(slices.Clone(g.head.Publish), func(subject string) bool { return subject == g.plainCreate })
+	older := g.head
+	older.Publish = slices.DeleteFunc(slices.Clone(g.head.Publish), func(subject string) bool { return subject == g.plainCreate })
 	g.seed, g.public = testnats.User(t)
-	g.server = testnats.StartGranted(t, g.user(main))
+	g.server = testnats.StartGranted(t, g.user(older))
 	adminEnv := testnats.SeedOnly("")
 	bustest.ProvisionStream(t, []string{g.server.AdminURL}, testnatsstream.Settings{Environment: adminEnv})
 	admin, err := bus.Connect([]string{g.server.AdminURL}, bus.WithEnvironment(adminEnv))

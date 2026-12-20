@@ -185,13 +185,16 @@ export function isGithubCIKindSubject(subject: string): boolean {
 }
 
 /**
- * Whether `topic`, a followed topic, holds the CI kind itself in the kind's place: the only topics
- * that reach a subject under the CI kind. A `*` there, or a `>` at or before it, does not. The
- * listener's subject index holds sessions to the same rule, and
+ * Whether `topic`, a followed topic, is a topic of GitHub's lane that holds the CI kind itself in
+ * the kind's place: the only topics that reach a subject under the CI kind. A `*` there or before
+ * the owner's place, or a `>` at or before the kind's place, does not. The Go twin is
+ * `contracts.NamesGithubCI`; the listener's subject index holds sessions to the same rule, and
  * `fixtures/github-ci-follow.json` is one table both run.
  */
 export function topicNamesGithubCIKind(topic: string): boolean {
-  return topic.split(".")[GITHUB_KIND_INDEX] === GITHUB_CI_KIND;
+  return (
+    topic.startsWith(GITHUB_TOPIC_PREFIX) && topic.split(".")[GITHUB_KIND_INDEX] === GITHUB_CI_KIND
+  );
 }
 
 /**
