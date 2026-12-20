@@ -303,6 +303,16 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-x86_64: the verdict test for proxy-role-check.sh (its usage, its placeholder assertion
+# and its TLS stand-in GitHub on a loopback port, with python3, openssl and curl; no stack).
+harness_test(
+    name = "proxy_role_check_test",
+    src = "proxy-role-check.test.sh",
+    data = [":files"],
+    deadline = 900,
+    tags = ["x86_64"],
+)
+
 # Job test-x86_64: the password test for restore-dispatch-dump.sh (fakes psql and pg_restore; no
 # real Postgres).
 harness_test(
