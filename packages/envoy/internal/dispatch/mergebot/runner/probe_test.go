@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +34,8 @@ type fakeREAPI struct {
 	repb.UnimplementedContentAddressableStorageServer
 	answer func(set string, stream grpc.ServerStreamingServer[longrunningpb.Operation]) error
 	token  string
+	// onRec, where set, learns the fixture's record directory before the run starts.
+	onRec func(rec string)
 
 	mu    sync.Mutex
 	blobs map[string][]byte
@@ -158,6 +161,9 @@ const detect = 2 * time.Second
 func probeRun(t *testing.T, f *fakeREAPI, files map[string]string, modes ...string) (Result, time.Duration) {
 	t.Helper()
 	fx := newRunFixture(t)
+	if f.onRec != nil {
+		f.onRec(fx.rec)
+	}
 	fx.useREAPI(t, serveREAPI(t, f))
 	selection := `{"complete": true, "route": "group", "head_sha": "@SHA@", "legs": {"test-arm64": {"1": {"labels": []}}, "test-x86_64": {"1": {"labels": []}}, "test-browser": {"1": {"labels": ["//c:c_test"]}}}}`
 	for name, content := range map[string]string{"selection.json": selection, "test-sleep": fmt.Sprint(int(3 * detect / time.Second))} {
@@ -210,6 +216,45 @@ func TestAnExecutorThatNeverStartsIsStalled(t *testing.T) {
 	result, took := probeRun(t, f, map[string]string{"a.txt": "a\n"}, "hang")
 	if result.Verdict != Unavailable || result.Reason != "executor_stalled" || took < detect || took > detect+30*time.Second {
 		t.Fatalf("the run is %s %q after %s, want unavailable executor_stalled at the %s bound", result.Verdict, result.Reason, took, detect)
+	}
+}
+
+// The inotify watch sees a test result the cache gave as soon as Bazel writes it, and that ends
+// the start signal's watch: a probe that fails two seconds later, while the cached run's test
+// command still runs, stops nothing, and the run is green.
+func TestProgressSeenAtOnceEndsTheWatch(t *testing.T) {
+	t.Parallel()
+	var cached atomic.Pointer[string]
+	f := &fakeREAPI{onRec: func(rec string) {
+		mark := filepath.Join(rec, "cached")
+		cached.Store(&mark)
+	}}
+	f.answer = func(_ string, stream grpc.ServerStreamingServer[longrunningpb.Operation]) error {
+		// Fail the probe only after Bazel wrote the cached test result, and a moment more.
+		for {
+			if mark := cached.Load(); mark != nil {
+				if _, err := os.Stat(*mark); err == nil {
+					break
+				}
+			}
+			select {
+			case <-stream.Context().Done():
+				return nil
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		select {
+		case <-stream.Context().Done():
+			return nil
+		case <-time.After(300 * time.Millisecond):
+		}
+		if err := stage(stream, repb.ExecutionStage_EXECUTING); err != nil {
+			return err
+		}
+		return completed(stream, 1)
+	}
+	if result, took := probeRun(t, f, map[string]string{"a.txt": "a\n"}, "actions"); result.Verdict != Green || took < 3*detect {
+		t.Fatalf("the cached run is %s %q after %s, want green after its %s test command", result.Verdict, result.Reason, took, 3*detect)
 	}
 }
 
@@ -276,6 +321,16 @@ func TestASetNoWorkerServesIsRefused(t *testing.T) {
 	result, _ := probeRun(t, f, map[string]string{"bazel/remote/property-sets.json": sets}, "hang")
 	if result.Verdict != Unavailable || result.Reason != "executor_refused:arch=x86_64,docker=1" {
 		t.Fatalf("the run is %s %q, want unavailable executor_refused:arch=x86_64,docker=1", result.Verdict, result.Reason)
+	}
+}
+
+// A tree whose property-set list names no set of the runner's architecture is refused, naming the
+// architecture's set as every other set is named: executor_refused:arch=<arch>.
+func TestATreeThatListsNoSetOfTheArchitectureIsRefused(t *testing.T) {
+	t.Parallel()
+	result, _ := probeRun(t, healthyREAPI(), map[string]string{"bazel/remote/property-sets.json": `[{"arch": "arm64"}]`}, "hang")
+	if result.Verdict != Unavailable || result.Reason != "executor_refused:arch=x86_64" {
+		t.Fatalf("the run is %s %q, want unavailable executor_refused:arch=x86_64", result.Verdict, result.Reason)
 	}
 }
 

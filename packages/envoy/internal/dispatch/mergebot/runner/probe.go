@@ -385,8 +385,9 @@ func (e *noExecutor) Error() string { return e.reason + ": " + e.detail }
 // startSignal watches whether the executor service starts the run's work: a probe for each set
 // the run owes, and the build events of the run's Bazel commands. A probe's fault stops the run at
 // once; at the detection bound, counted from the run's request, a run with no signal from some
-// set's probe and no completed action in its build events is stalled, and stops. A signal of every
-// set, or a completed action, ends the watch.
+// set's probe and no progress in its build events (a test result the executor or a cache gave) is
+// stalled, and stops. Progress ends the watch at once; a signal of every set lets the bound pass;
+// the run's end ends it too.
 type startSignal struct {
 	mu      sync.Mutex
 	states  map[string]string
@@ -404,10 +405,17 @@ func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 	}
 	sets, err := owedSets(p.checkout.dir, p.r.s.Arch)
 	if err != nil {
-		stop(&noExecutor{"executor_refused:" + p.r.s.Arch, err.Error()})
+		stop(&noExecutor{"executor_refused:arch=" + p.r.s.Arch, err.Error()})
 		return
 	}
 	w := &startSignal{states: map[string]string{}, details: map[string]string{}, done: make(chan struct{})}
+	// The build event files of the run's Bazel commands, followed by the kernel's notice of each
+	// write (inotify), not read on a clock.
+	watch, grew, err := watchBuildEvents(p.temp)
+	if err != nil {
+		stop(&noExecutor{"runner_setup", "the run's build events cannot be watched: " + err.Error()})
+		return
+	}
 	probes, cancelProbes := context.WithCancel(ctx)
 	faults := make(chan *noExecutor, len(sets))
 	for _, set := range sets {
@@ -425,13 +433,13 @@ func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 	}
 	go func() {
 		defer cancelProbes()
+		defer watch.Close()
 		deadline := time.NewTimer(time.Until(p.requestedAt.Add(p.r.s.DetectBound)))
 		defer deadline.Stop()
-		// Bazel writes its build events to a file and tells nothing else of them, so the watch
-		// reads what each file gained since it last looked.
-		tick := time.NewTicker(250 * time.Millisecond)
-		defer tick.Stop()
 		events := &buildEvents{offsets: map[string]int64{}}
+		if events.progress(p.temp) {
+			return
+		}
 		for {
 			select {
 			case <-ctx.Done():
@@ -439,15 +447,15 @@ func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 			case fault := <-faults:
 				stop(fault)
 				return
-			case <-tick.C:
-				if events.progress(p.temp) || w.signalled(sets) {
+			case <-grew:
+				if events.progress(p.temp) {
 					return
 				}
 			case <-deadline.C:
 				if events.progress(p.temp) || w.signalled(sets) {
 					return
 				}
-				stop(&noExecutor{"executor_stalled", fmt.Sprintf("no worker took a probe and no action completed within %s of the run's request: %s", p.r.s.DetectBound, w.describe())})
+				stop(&noExecutor{"executor_stalled", fmt.Sprintf("no worker took a probe and no test result came from the executor or a cache within %s of the run's request: %s", p.r.s.DetectBound, w.describe())})
 				return
 			}
 		}
@@ -484,8 +492,12 @@ type buildEvents struct {
 	partial map[string][]byte
 }
 
-// progress says a build event file of the run's commands holds a completed action: an action
-// event, which --build_event_publish_all_actions writes for each action, or a test result.
+// progress says a build event file of the run's commands holds a test result that the executor or
+// a cache gave: cachedLocally, executionInfo.cachedRemotely, or executionInfo.strategy "remote".
+// It counts test results alone. In Bazel 8.9's build events those three fields exist only on a
+// test result; an action reports how it ran in strategy_details, and many complete in Bazel's own
+// process with no executor (FileWrite, SourceSymlinkManifest, RepoMappingManifest), so a completed
+// action is no sign that the executor runs work.
 func (b *buildEvents) progress(temp string) bool {
 	paths, _ := filepath.Glob(filepath.Join(temp, "*", "bep.json"))
 	more, _ := filepath.Glob(filepath.Join(temp, "*", "*", "bep.json"))
@@ -515,11 +527,18 @@ func (b *buildEvents) progress(temp string) bool {
 		for scanner.Scan() {
 			var event struct {
 				ID struct {
-					ActionCompleted json.RawMessage `json:"actionCompleted"`
-					TestResult      json.RawMessage `json:"testResult"`
+					TestResult json.RawMessage `json:"testResult"`
 				} `json:"id"`
+				TestResult struct {
+					CachedLocally bool `json:"cachedLocally"`
+					ExecutionInfo struct {
+						Strategy       string `json:"strategy"`
+						CachedRemotely bool   `json:"cachedRemotely"`
+					} `json:"executionInfo"`
+				} `json:"testResult"`
 			}
-			if json.Unmarshal(scanner.Bytes(), &event) == nil && (event.ID.ActionCompleted != nil || event.ID.TestResult != nil) {
+			if json.Unmarshal(scanner.Bytes(), &event) == nil && event.ID.TestResult != nil &&
+				(event.TestResult.CachedLocally || event.TestResult.ExecutionInfo.CachedRemotely || event.TestResult.ExecutionInfo.Strategy == "remote") {
 				return true
 			}
 		}

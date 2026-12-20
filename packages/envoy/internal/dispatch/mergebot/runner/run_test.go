@@ -73,6 +73,8 @@ case "$cmd:$target" in
     : > "$bep"
     if [ -f "$rec/hang" ]; then
       trap 'kill $! 2>/dev/null; exit 8' INT
+      # An action Bazel completes in its own process, with no executor: no sign of progress.
+      printf '{"id":{"actionCompleted":{"primaryOutput":"bazel-out/k8-fastbuild/bin/c/c_test.repo_mapping","label":"//c:c_test"}},"action":{"success":true,"type":"RepoMappingManifest"}}\n' >> "$bep"
       echo "hang" >> "$rec/$arch.order"
       sleep 600 >/dev/null 2>&1 &
       wait
@@ -81,7 +83,8 @@ case "$cmd:$target" in
       echo "tests" >> "$rec/$arch.order"
       labels=$(cat "$patterns")
       if [ -f "$rec/actions" ]; then
-        printf '{"id":{"actionCompleted":{"primaryOutput":"bazel-out/a","label":"//c:c_test"}},"action":{"success":true}}\n' >> "$bep"
+        printf '{"id":{"testResult":{"label":"//c:c_test"}},"testResult":{"executionInfo":{"cachedRemotely":true}}}\n' >> "$bep"
+        touch "$rec/cached"
       fi
       if [ -f "$rec/test-sleep" ]; then
         sleep "$(cat "$rec/test-sleep")"
