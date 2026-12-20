@@ -186,7 +186,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261218-162745 pin, jj's at its
+# Oh My Pi's was read at its 18.18.6-sami.20261219-064046 pin, jj's at its
 # 0.46.0-sami.20261209-063922 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
@@ -198,7 +198,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
 # c3e850bd1a43e06b73f9117ab4041de5d3b81b46 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
-ARG OMP_SHA256=1f07b38d1e2f94d31717161e97e14bd9755499d6148cc157a0e5f7c25b45e12f
+ARG OMP_SHA256=15d1d8be6aafdcd2af81809f1675f0697c0bdfa033fb76cfb7ce0cbb9029d665
 ARG JJ_SHA256=2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -2514,8 +2514,13 @@ COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 # A narrow kubectl fallback for timeout calls with no explicit config or connection flags. The
 # wrapper selects the read-only in-cluster config only for those calls; /usr/local/bin/kubectl
 # remains the original binary and explicit targets and credentials pass through unchanged.
+# COPY --chmod creates the destination directory with that mode, so uid 1000 cannot enter a 0644
+# one. Create the lib directory as root at 0755 first; the files stay root-owned and not writable.
+USER root
+RUN install -d -m 0755 /opt/legion/lib/kubectl-incluster
 COPY --chmod=0755 packages/daemon/docker/kubectl/kubectl /opt/legion/bin/kubectl
 COPY --chmod=0644 packages/daemon/docker/kubectl/fallback.sh packages/daemon/docker/kubectl/in-cluster.kubeconfig /opt/legion/lib/kubectl-incluster/
+USER 1000:1000
 # Run the real client against local TLS endpoints with fake tokens; the check is not copied into
 # the image. It checks the fallback, explicit server and token, kuberc and config writes.
 RUN --mount=type=bind,source=packages/daemon/docker/kubectl/image-check/main.go,target=/tmp/kubectl-image-check.go \

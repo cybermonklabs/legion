@@ -1,5 +1,5 @@
 -- pgmigrate:non-transactional
--- 20261218033500_graph_tuples_current_in.up.sql
+-- 20261220000107_graph_tuples_current_in.up.sql
 --
 -- The in-direction index of the tuple log for the graph's edge read (dispatch://INFRA-7284, the
 -- architect's decisions D19 and D21): the mirror of graph_tuples_current (20261109013400), keyed
