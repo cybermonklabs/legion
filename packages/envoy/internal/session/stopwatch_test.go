@@ -145,7 +145,7 @@ func TestStopWatchIsFinal(t *testing.T) {
 	// The rebuilt watcher's handles wait until the test's give-up, not nats.go's own five seconds:
 	// the jetstream handle's requests with no deadline of their own, the bucket open below among
 	// them (jetstream.WithDefaultTimeout), and each watch's consumer create (createWithin).
-	streams, err := jetstream.New(conn, jetstream.WithDefaultTimeout(untilGiveUp(t)))
+	streams, err := jetstream.New(conn)
 	if err != nil {
 		t.Fatalf("open the rebuilt watcher's jetstream handle: %v", err)
 	}
