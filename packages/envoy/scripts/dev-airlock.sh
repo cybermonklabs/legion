@@ -1204,8 +1204,9 @@ $BROKER_BANNER
                        from each request. The GitHub stand holds $GITHUB_REPOSITORY ($GITHUB_REPOSITORY_ID) and
                        $SECOND_GITHUB_REPOSITORY ($SECOND_GITHUB_REPOSITORY_ID), reads $PUBLIC_GITHUB_REPOSITORY with that
                        token alone, records every call at $GITHUB_CALLS_URL, cuts the next
-                       comment's answer on a POST to $GITHUB_DROP_URL and holds the next
-                       comment on a POST to $GITHUB_HOLD_URL?seconds=N; GitHub's names
+                       comment's answer on a POST to $GITHUB_DROP_URL, and holds the next
+                       comment on a POST to $GITHUB_HOLD_URL until a DELETE of it (a GET says
+                       how many wait); GitHub's names
                        reach it at ${GITHUB_PROXIED:-no address, since DEV_AIRLOCK_PROXIED_GITHUB is unset}
   judge:               $JUDGE_MODEL at $MODEL_URL, which answers grant until a check
                        POSTs another answer to $MODEL_ANSWER_URL; it reads, as data for the

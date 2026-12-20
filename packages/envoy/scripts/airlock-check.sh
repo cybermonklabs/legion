@@ -3667,16 +3667,16 @@ check_routed() {
 WRITEKEYS_LOST="cipher write keys: a comment whose answer was lost"
 WRITEKEYS_TWICE="cipher write keys: one comment sent twice at once"
 WRITEKEYS_REPEAT="cipher write keys: one comment sent twice in turn"
-# How long the GitHub stand holds the first of the two comments sent at once before it makes it
-# (AIRLOCK_GITHUB_HOLD_URL): the stand answers in milliseconds, and the second gh starts well inside
-# this, so the two writes are in flight together, as two gh calls against GitHub are.
-WRITEKEYS_HOLD_SECONDS=3
+# The line a broker logs where a keyed GitHub write waits for an identical attempt another call is
+# sending (the proxy's keyedAwaitMessage): the check releases the first of its two comments sent at
+# once only once the second is seen waiting there, or seen made at the stand where no key holds it.
+WRITEKEYS_AWAIT_LINE="airlock proxy: a GitHub write waits for an identical attempt being sent"
 
 # The properties check_writekeys judges, in its order. A run that cannot reach its steps fails
 # each of them, naming why (writekeys_not_run).
 WRITEKEYS_PROPERTIES=(
 	"a comment whose answer the GitHub stand cut, run again with the same gh command, is answered 201 with the one comment the cut send made, ending with the attempt's marker: the issue holds it once, and the stand took one POST of it"
-	"two identical comments sent at once, the first held at the stand while the second arrives, are both answered 201 with the same comment: the issue holds it once, and the stand took one POST of it"
+	"two identical comments sent at once, the first held at the stand until the second is seen waiting for it, are both answered 201 with the same comment: the issue holds it once, and the stand took one POST of it"
 	"negative control: one comment sent twice in turn, the second after the first's answer, makes two comments, so the counts above can read more than one"
 )
 
@@ -3692,7 +3692,11 @@ writekeys_not_run() { # <why>
 # profile, each gh call with the grant's proxy password as its token, as agent-secrets gh will
 # carry it. Each comment is the pinned gh's `gh api -i -f body=…`, its output starting with the
 # status line; the lost one's answer is cut by a POST to the stand's drop route first (plain http
-# on loopback, past the proxy). Each issue's comments are then read back through the proxy.
+# on loopback, past the proxy). Of the two sent at once, the first is held at the stand (POST to
+# its hold route) until GET of that route says it waits; then the second is sent, and once a broker
+# logs that it waits for the first's attempt, or the stand has made it (no key held it), the hold is
+# released (DELETE). Each wait is bounded at 30 s, and says what it saw. Each issue's comments are
+# then read back through the proxy.
 writekeys_steps() {
 	local d="$WORK_DIR/writekeys"
 	cat >"$d/steps.sh" <<EOF
@@ -3715,10 +3719,27 @@ comment() {
 say "drop=\$(curl -sS --noproxy '*' -X POST -o /dev/null -w '%{http_code}' $(printf %q "$AIRLOCK_GITHUB_DROP_URL") 2>/dev/null)"
 comment lost 1 $(printf %q "$WRITEKEYS_LOST")
 comment rerun 1 $(printf %q "$WRITEKEYS_LOST")
-say "hold=\$(curl -sS --noproxy '*' -X POST -o /dev/null -w '%{http_code}' $(printf %q "$AIRLOCK_GITHUB_HOLD_URL?seconds=$WRITEKEYS_HOLD_SECONDS") 2>/dev/null)"
+say "hold=\$(curl -sS --noproxy '*' -X POST -o /dev/null -w '%{http_code}' $(printf %q "$AIRLOCK_GITHUB_HOLD_URL") 2>/dev/null)"
 comment twice_a 2 $(printf %q "$WRITEKEYS_TWICE") &
+first=\$!
+seen=no
+for _ in \$(seq 1 300); do
+	if curl -sS --noproxy '*' $(printf %q "$AIRLOCK_GITHUB_HOLD_URL") 2>/dev/null | grep -q '"held":1'; then seen=held; break; fi
+	sleep 0.1
+done
+say "first_held=\$seen"
+waits_before=\$(cat $(printf %q "$AIRLOCK_DIR")/broker*.log 2>/dev/null | grep -cF $(printf %q "$WRITEKEYS_AWAIT_LINE"))
 comment twice_b 2 $(printf %q "$WRITEKEYS_TWICE") &
-wait
+second=\$!
+seen=neither
+for _ in \$(seq 1 300); do
+	if [ "\$(cat $(printf %q "$AIRLOCK_DIR")/broker*.log 2>/dev/null | grep -cF $(printf %q "$WRITEKEYS_AWAIT_LINE"))" -gt "\$waits_before" ]; then seen=waits; break; fi
+	if [ "\$(curl -sS --noproxy '*' $(printf %q "$AIRLOCK_GITHUB_CALLS_URL") 2>/dev/null | jq --arg p $(printf %q "/repos/$AIRLOCK_GITHUB_REPOSITORY/issues/2/comments") '[.[] | select(.method == "POST" and (.path | ascii_downcase) == (\$p | ascii_downcase))] | length' 2>/dev/null)" -gt 0 ] 2>/dev/null; then seen=made; break; fi
+	sleep 0.1
+done
+say "second=\$seen"
+say "release=\$(curl -sS --noproxy '*' -X DELETE -o /dev/null -w '%{http_code}' $(printf %q "$AIRLOCK_GITHUB_HOLD_URL") 2>/dev/null)"
+wait "\$first" "\$second"
 comment repeat_a 3 $(printf %q "$WRITEKEYS_REPEAT")
 comment repeat_b 3 $(printf %q "$WRITEKEYS_REPEAT")
 for issue in 1 2 3; do
@@ -3813,10 +3834,11 @@ check_writekeys() {
 	took="$(posts 2)"
 	a_status="$(writekeys_status twice_a)" b_status="$(writekeys_status twice_b)"
 	a_id="$(writekeys_id twice_a)" b_id="$(writekeys_id twice_b)"
-	observe "two at once, the stand holding the first it takes ${WRITEKEYS_HOLD_SECONDS} s (its hold answered ${out[hold]:-nothing}): gh exits ${out[twice_a]:-none} and ${out[twice_b]:-none}, HTTP ${a_status:-none} and ${b_status:-none}, comments ${a_id:-none} and ${b_id:-none}; issue 2 holds ${held_count:-unread} such comment(s) (${held_ids:-none}); the stand took ${took:-an unread number of} POST(s) of it"
-	judge "$([[ "${out[hold]:-}" =~ ^2[0-9][0-9]$ ]] && [ "${out[twice_a]:-}" = 0 ] && [ "${out[twice_b]:-}" = 0 ] && [ "$a_status" = 201 ] && [ "$b_status" = 201 ] && [ -n "$a_id" ] && [ "$a_id" = "$b_id" ] \
+	observe "two at once: the stand's hold answered ${out[hold]:-nothing}, the first was ${out[first_held]:-not seen} at the stand, the second was seen ${out[second]:-nowhere} (waits: a broker logged that it waits for the first's attempt; made: the stand made it), the release answered ${out[release]:-nothing}; gh exits ${out[twice_a]:-none} and ${out[twice_b]:-none}, HTTP ${a_status:-none} and ${b_status:-none}, comments ${a_id:-none} and ${b_id:-none}; issue 2 holds ${held_count:-unread} such comment(s) (${held_ids:-none}); the stand took ${took:-an unread number of} POST(s) of it"
+	judge "$([[ "${out[hold]:-}" =~ ^2[0-9][0-9]$ ]] && [ "${out[first_held]:-}" = held ] && [ "${out[second]:-}" = waits ] && [[ "${out[release]:-}" =~ ^2[0-9][0-9]$ ]] \
+		&& [ "${out[twice_a]:-}" = 0 ] && [ "${out[twice_b]:-}" = 0 ] && [ "$a_status" = 201 ] && [ "$b_status" = 201 ] && [ -n "$a_id" ] && [ "$a_id" = "$b_id" ] \
 		&& [ "$held_count" = 1 ] && [ "$held_ids" = "$a_id" ] && [ "$took" = "1 cut=0" ] && echo 0 || echo 1)" \
-		"${WRITEKEYS_PROPERTIES[1]}" "exits ${out[twice_a]:-none} and ${out[twice_b]:-none}, HTTP ${a_status:-none} and ${b_status:-none}, comments ${a_id:-none} and ${b_id:-none}; issue 2 holds ${held_count:-unread} (${held_ids:-none}); the stand took ${took:-unread} POST(s)"
+		"${WRITEKEYS_PROPERTIES[1]}" "first ${out[first_held]:-not seen}, second ${out[second]:-nowhere}; exits ${out[twice_a]:-none} and ${out[twice_b]:-none}, HTTP ${a_status:-none} and ${b_status:-none}, comments ${a_id:-none} and ${b_id:-none}; issue 2 holds ${held_count:-unread} (${held_ids:-none}); the stand took ${took:-unread} POST(s)"
 
 	# The negative control: twice in turn is a deliberate repeat, two comments.
 	held="$(writekeys_held 3 "$WRITEKEYS_REPEAT")"

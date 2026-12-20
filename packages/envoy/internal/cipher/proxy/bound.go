@@ -879,6 +879,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
 	result := &boundResult{account: account}
+	// The reads a keyed write makes of what an earlier attempt made go out under the status
+	// recorder, so the call's line names the write's own upstream status and rate limit alone.
+	recoveryReads := transport
 	transport = &boundStatusTransport{base: transport, result: result}
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
 		result.cache = "none"
@@ -894,20 +897,19 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// A write to GitHub's API carries a key (github_keyed.go), held in the broker's Postgres: the
 	// enrollment and the session it is sent for, the account the chooser read from the request
 	// ("" for a call no chooser ran for), the call's one GraphQL parse, and whether the secret
-	// that serves it is an App - its slot one installation's token (requests.GitHubSlot) - which
-	// alone marks a write. A github block whose value is a token is no App: it serves an account
-	// outside the App's installations, and a write there carries no marker. The session is the one
-	// the proxy user names (proxyCaller), since every session of a box spends its enrollment's
-	// grant, and the grant's where the user names none, as the call's line names it.
+	// that serves it releases an App installation's token (marksWrites), which alone marks a write.
+	// The session is the one the proxy user names (proxyCaller), and the grant's where the user
+	// names none, as the call's line names it: every session of a box spends its enrollment's
+	// grant, so two sessions that each name themselves never join each other's writes, and two
+	// that do not share the grant's session.
 	var keyed *githubKeyedTransport
 	if info.host == s.gitHubAPIHost && r.Method != http.MethodGet && r.Method != http.MethodHead && s.writeKeys != nil {
 		session := info.caller.session
 		if session == "" {
 			session = info.grant.SessionID
 		}
-		keyed = &githubKeyedTransport{keys: s.writeKeys, clock: s.clock, base: transport, result: result, log: s.log, graphql: graphql, call: githubKeyedCall{
-			enrollment: info.grant.EnrollmentID, session: session, account: account.Account,
-			app: strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix),
+		keyed = &githubKeyedTransport{keys: s.writeKeys, clock: s.clock, base: transport, reads: recoveryReads, result: result, log: s.log, graphql: graphql, call: githubKeyedCall{
+			enrollment: info.grant.EnrollmentID, session: session, account: account.Account, app: marksWrites(secret),
 		}}
 		transport = keyed
 	}
@@ -1058,6 +1060,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}()
 	proxy.ServeHTTP(served, out)
 	returned = true
+	if keyed != nil && served.whole.Load() {
+		// net/http writes an answer of no body (a dispatch's 204) only once the handler returns,
+		// so a copy of it to the command that fails would go unseen: it is flushed here, before
+		// the keyed write's attempt is settled, and a failed flush leaves the attempt undelivered.
+		if err := http.NewResponseController(served.ResponseWriter).Flush(); err != nil {
+			served.failed.Store(true)
+		}
+	}
 	keyed.finish(!refusedByCut && !served.failed.Load())
 	if refusedByCut {
 		return

@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -60,8 +61,11 @@ const (
 	// resolves it, rather than being a new attempt (the relay's ghKeyedWindow).
 	keyedWindow = 15 * time.Minute
 	// keyedAwait is how long an identical write waits for an attempt being sent, and keyedHold how
-	// long a call may hold an attempt's row before the row is taken as held by a call that is gone:
-	// the send's own bound, keyedSendBound, is under it, so a live holder settles first.
+	// long a call may hold an attempt's row before the row is taken as held by a call that is gone.
+	// A send's own bound, keyedSendBound, is under keyedHold, so a live holder of most writes
+	// settles first. A workflow dispatch's first attempt reads its workflow before it sends
+	// (keyedReadBound, then keyedSendBound), and so can be held past keyedHold by a live call: the
+	// call that takes it then reads the dispatch's runs and sends nothing, so it is not sent twice.
 	keyedAwait = 2 * time.Minute
 	keyedHold  = 2 * time.Minute
 	// keyedSettle is how long after an attempt's last send its outcome is first read: GitHub can
@@ -108,8 +112,8 @@ const (
 )
 
 // githubKeyedCall is who sends a write and on whose behalf: the enrollment and the session the
-// key names, the account the write is served for, and whether the secret that serves it is an
-// App's (one with a github block), which alone may mark a write.
+// key names, the account the write is served for, and whether the secret that serves it releases
+// an App installation's token (marksWrites), which alone may mark a write.
 type githubKeyedCall struct {
 	enrollment, session, account string
 	app                          bool
@@ -119,9 +123,13 @@ type githubKeyedCall struct {
 // is one call's own, made by serveBound, which calls finish once the answer has reached the
 // command or failed to.
 type githubKeyedTransport struct {
-	keys   WriteKeys
-	clock  clock.Clock
-	base   http.RoundTripper
+	keys  WriteKeys
+	clock clock.Clock
+	base  http.RoundTripper
+	// reads is the transport the reads of what an attempt made go through: base's own, under the
+	// transport that records the call's upstream status and rate limit, so a read leaves the
+	// write's call line alone.
+	reads  http.RoundTripper
 	result *boundResult
 	call   githubKeyedCall
 	log    *slog.Logger
@@ -192,6 +200,11 @@ func (t *githubKeyedTransport) RoundTrip(out *http.Request) (*http.Response, err
 	if t.write == nil {
 		return t.base.RoundTrip(withBody(out, bytes.NewReader(body), int64(len(body))))
 	}
+	if out.URL.RawQuery != "" {
+		// The query is part of what the write names (gh cache delete's ?key=): two writes that
+		// differ in it alone are two keys. The class table reads the path alone.
+		t.write.target += "?" + out.URL.RawQuery
+	}
 	t.result.writeClass = t.write.class
 	if t.call.enrollment == "" {
 		// A grant of no enrollment, a minted capability's, names nobody a key could be for.
@@ -217,9 +230,16 @@ func (t *githubKeyedTransport) RoundTrip(out *http.Request) (*http.Response, err
 			return t.send(out, writeOutcomeSent)
 		}
 		if open.State == store.GitHubWriteSending && !t.stale(open) {
+			t.log.Info(keyedAwaitMessage, "attempt", open.Attempt)
 			if open, err = t.keys.AwaitGitHubWrite(ctx, open.Attempt, t.clock, keyedAwait, keyedHold); err != nil {
 				return t.unavailable(out, err)
 			}
+		}
+		if (open.State == store.GitHubWriteDone || open.State == store.GitHubWriteRefused || open.State == store.GitHubWriteUndelivered) &&
+			open.AnswerStatus != 0 && open.AnswerBody == nil {
+			// GitHub's answer was larger than the broker keeps (keyedBodyBound): it is kept as its
+			// status alone, which gh cannot read as GitHub's answer.
+			return t.unknown(out, open, "GitHub's answer to the identical attempt "+open.Attempt+" was larger than the 1 MiB the broker keeps of an answer, so it cannot be given again")
 		}
 		switch open.State {
 		case store.GitHubWriteDone, store.GitHubWriteRefused:
@@ -449,9 +469,13 @@ const keyedStoreFailedMessage = "airlock proxy: a GitHub write's key could not b
 // call is sending, followed by attempt=.
 const keyedAwaitMessage = "airlock proxy: a GitHub write waits for an identical attempt being sent"
 
-// marksWrites says whether a write served by secret carries the marker.
+// marksWrites says whether a write served by secret carries the marker: where secret releases an
+// App installation's token - a github-app, github-app-kms or github-installations secret
+// (policy.ServesGitHubTokens) whose github value is installations or token - and nowhere else. The
+// App's own JSON Web Token (value app) is no installation's, and a stored token, the secret of the
+// repositories outside the App's installations, has no github block.
 func marksWrites(secret requests.AirlockSecret) bool {
-	return secret.GitHubValue == githubname.ValueInstallations
+	return policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp
 }
 
 // joined answers the command with row's kept answer: the answer GitHub gave the attempt this
@@ -461,11 +485,14 @@ func (t *githubKeyedTransport) joined(out *http.Request, row store.GitHubWriteRo
 	return keyedAnswer(out, row.AnswerStatus, row.AnswerBody), nil
 }
 
-// found settles the attempt this call claimed done with what a read found it made, and answers the
-// command with that, as GitHub answers a write it made.
+// found answers the command with what a read found the attempt this call claimed made, as GitHub
+// answers a write it made, and keeps it as that attempt's answer, made, for finish: done where it
+// reaches the command, and undelivered where it does not, so the same write run again is given it.
 func (t *githubKeyedTransport) found(out *http.Request, found *writeFound) (*http.Response, error) {
 	t.result.writeOutcome = writeOutcomeFound
-	t.settleClaimed(out, store.GitHubWriteOutcome{State: store.GitHubWriteDone, Status: found.status, Body: found.body, ObjectURL: found.objectURL})
+	t.sent = true
+	t.answer = &keptAnswer{status: found.status, body: found.body, objectURL: found.objectURL}
+	t.verdict = verdictMade
 	return keyedAnswer(out, found.status, found.body), nil
 }
 

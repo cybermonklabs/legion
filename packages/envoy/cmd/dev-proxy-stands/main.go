@@ -120,9 +120,10 @@
 // validators sent, the status, and whether its answer was cut. The stand makes and lists issue
 // comments (POST and GET /repos/{o}/{r}/issues/{n}/comments, and GraphQL addComment), and POST
 // <records URL>/answers/github-drop (github_drop_url) has the next comment it makes made and its
-// answer cut before a byte of it is sent, the lost answer a write's key is checked against, and POST
-// <records URL>/answers/github-hold?seconds=N (github_hold_url) has the next comment wait N seconds
-// before it is made, so a write is in flight while an identical one arrives.
+// answer cut before a byte of it is sent, the lost answer a write's key is checked against. POST
+// <records URL>/answers/github-hold (github_hold_url) has the next comment wait before it is made,
+// so a write is in flight while an identical one arrives; GET of it answers {"held": n}, how many
+// wait, and DELETE releases them.
 //
 // Every stand's requests are read back at the recording route this prints for it, GET
 // <records URL>/records/<stand>, whose answer is the JSON array of what that stand was sent:
@@ -571,8 +572,8 @@ type report struct {
 	// makes, POST <records URL>/answers/github-drop (proxyrulestest.GitHubStand.DropNextWrite).
 	GitHubDropURL string `json:"github_drop_url"`
 	// GitHubHoldURL is where a check has the GitHub stand hold the next comment it makes before it
-	// makes it, POST <records URL>/answers/github-hold?seconds=N
-	// (proxyrulestest.GitHubStand.HoldNextWrite).
+	// makes it, POST, reads how many wait, GET, and releases them, DELETE
+	// (proxyrulestest.GitHubStand.HoldNextWrite, HeldWrites, ReleaseHold).
 	GitHubHoldURL string `json:"github_hold_url"`
 	// Stands is each stand by name.
 	Stands map[string]standReport `json:"stands"`
@@ -833,13 +834,16 @@ func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrul
 		github.DropNextWrite()
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("POST "+githubHoldPath, func(w http.ResponseWriter, r *http.Request) {
-		seconds, err := strconv.ParseFloat(r.URL.Query().Get("seconds"), 64)
-		if err != nil || seconds < 0 || seconds > 600 {
-			http.Error(w, "seconds is the hold, a number of seconds from 0 to 600", http.StatusBadRequest)
-			return
-		}
-		github.HoldNextWrite(time.Duration(seconds * float64(time.Second)))
+	mux.HandleFunc("POST "+githubHoldPath, func(w http.ResponseWriter, _ *http.Request) {
+		github.HoldNextWrite()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET "+githubHoldPath, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]int{"held": github.HeldWrites()})
+	})
+	mux.HandleFunc("DELETE "+githubHoldPath, func(w http.ResponseWriter, _ *http.Request) {
+		github.ReleaseHold()
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST "+anthropicAnswerPath, answerRoute(anthropicAnswerOf, exchange.Answers,

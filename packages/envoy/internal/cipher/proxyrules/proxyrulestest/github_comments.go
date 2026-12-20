@@ -4,8 +4,9 @@
 // the pull request or issue its subjectId names. A pull request's conversation comments are its
 // issue's, as on GitHub. DropNextWrite makes the next comment and then cuts its answer before a
 // byte of it is sent, which is the lost answer a write's key must survive: the comment exists and
-// its caller never learns so. HoldNextWrite holds the next comment before it is made, so a write is
-// still in flight when an identical one arrives, which a write's key must join.
+// its caller never learns so. HoldNextWrite has the next comment wait before it is made until
+// ReleaseHold, and HeldWrites says how many wait, so a check sends an identical write while the first
+// is in flight and releases it when it chooses, rather than racing a clock.
 package proxyrulestest
 
 import (
@@ -44,13 +45,34 @@ func (g *GitHubStand) DropNextWrite() {
 	g.dropWrites++
 }
 
-// HoldNextWrite has the next comment the stand makes, by REST or by GraphQL, wait d before it is
-// made and answered: a GitHub slow to make it, so the write is in flight while another arrives.
-// Every write after it is made at once.
-func (g *GitHubStand) HoldNextWrite(d time.Duration) {
+// HoldNextWrite has the next comment the stand makes, by REST or by GraphQL, wait before it is made
+// and answered until ReleaseHold: a GitHub slow to make it, so the write is in flight while another
+// arrives. Every write after it is made at once.
+func (g *GitHubStand) HoldNextWrite() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.holdWrite = d
+	g.holdNext = true
+	if g.release == nil {
+		g.release = make(chan struct{})
+	}
+}
+
+// HeldWrites is how many comment writes wait for ReleaseHold now.
+func (g *GitHubStand) HeldWrites() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.holding
+}
+
+// ReleaseHold lets every held write be made and answered, and takes back a hold no write has met.
+func (g *GitHubStand) ReleaseHold() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.holdNext = false
+	if g.release != nil {
+		close(g.release)
+		g.release = nil
+	}
 }
 
 // Comments is every comment the stand made on issue or pull request number of owner/repository,
@@ -139,15 +161,24 @@ func (g *GitHubStand) answerIssueComments(w http.ResponseWriter, seen Request, r
 }
 
 // makeComment makes one comment on owner/repository's issue number under call's installation and
-// answers it, first waiting out a hold HoldNextWrite asked for; where DropNextWrite asked for it,
-// it records the call as dropped and cuts the answer (panic with http.ErrAbortHandler, which
-// net/http answers by closing the connection or resetting the stream), after the comment is made.
+// answers it, first waiting for ReleaseHold where HoldNextWrite asked it to; where DropNextWrite
+// asked for it, it records the call as dropped and cuts the answer (panic with
+// http.ErrAbortHandler, which net/http answers by closing the connection or resetting the stream),
+// after the comment is made.
 func (g *GitHubStand) makeComment(owner, repository string, number int64, body string, call *GitHubCall) GitHubComment {
 	g.mu.Lock()
-	hold := g.holdWrite
-	g.holdWrite = 0
+	var release chan struct{}
+	if g.holdNext {
+		g.holdNext, release = false, g.release
+		g.holding++
+	}
 	g.mu.Unlock()
-	time.Sleep(hold)
+	if release != nil {
+		<-release
+		g.mu.Lock()
+		g.holding--
+		g.mu.Unlock()
+	}
 	g.mu.Lock()
 	if g.comments == nil {
 		g.comments = map[string][]GitHubComment{}
