@@ -11,6 +11,7 @@ import { findHandoffReport, type HandoffReport, type JjRunner } from "./handoff-
 import {
   type ClaimCapability,
   executePhaseOp,
+  GROUP_DECIDED_INSTRUCTION,
   legionToolDescription,
   PHASE_OP_SENTENCES,
   PHASE_OPS,
@@ -439,6 +440,28 @@ test("the description ends HANDOFF_RUN_SUPERSEDED's clause with the instruction 
   expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
   const clause = description.slice(opens, description.indexOf("), ", opens));
   expect(clause).toEndWith(RUN_SUPERSEDED_INSTRUCTION);
+});
+
+// The daemon refuses the report of a step of a join whose decision already holds its task (the
+// join's steps reported on one head and its move waits for attestation) HANDOFF_GROUP_DECIDED and
+// ends that refusal with an instruction of its own (`GroupDecidedInstruction` in
+// packages/daemon/internal/core/workflow/words.go). The daemon's golden test
+// (`packages/daemon/internal/api`, TestGroupDecidedInstructionGolden) writes its code and its
+// constant to `group-decided.json`: this case holds the tool's constant to the daemon's, and the
+// description to ending that code's clause, `HANDOFF_GROUP_DECIDED (` up to its `), `, with the
+// constant. It holds no word of the description.
+test("the description ends HANDOFF_GROUP_DECIDED's clause with the instruction the daemon's refusal ends with", () => {
+  const { code, instruction } = daemonFixture("group-decided.json") as {
+    readonly code: string;
+    readonly instruction: string;
+  };
+  expect(code).toBe("HANDOFF_GROUP_DECIDED");
+  expect(GROUP_DECIDED_INSTRUCTION).toBe(instruction);
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const opens = description.indexOf(`${code} (`);
+  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
+  const clause = description.slice(opens, description.indexOf("), ", opens));
+  expect(clause).toEndWith(GROUP_DECIDED_INSTRUCTION);
 });
 
 // The daemon refuses an implementer's completion whose open pull request stands at another head
