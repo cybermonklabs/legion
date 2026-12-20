@@ -73,21 +73,19 @@ type censusIssueLine struct {
 	BacklinkArms map[string]int `json:"backlink_arms"`
 }
 
-// kindSizes is the count of an issue's artifacts of one kind and of their versions.
+// kindSizes is the count of an issue's artifacts of one kind. The seed's count form of a shape gives
+// each file and image one version and the rest to the documents, so the gate floors versions in all.
 type kindSizes struct {
-	Count    int `json:"count"`
-	Versions int `json:"versions"`
+	Count int `json:"count"`
 }
 
 // sizes is the line's sizes the gate floors, by name, in the order it prints them: each kind's
-// artifacts and versions, every version, the comments, the asks in all and answered and resolved,
-// the children, the subtree's size and depth, the issues it blocks, and each arm of the backlink
-// count by its name, their total among them.
+// artifacts, every version, the comments, the asks in all and answered and resolved, the children,
+// the subtree's size and depth, the issues it blocks, and each arm of the backlink count by its
+// name, their total among them.
 func (l censusIssueLine) sizes() []namedCount {
 	counts := []namedCount{
-		{"documents", l.Documents.Count}, {"document versions", l.Documents.Versions},
-		{"files", l.Files.Count}, {"file versions", l.Files.Versions},
-		{"images", l.Images.Count}, {"image versions", l.Images.Versions},
+		{"documents", l.Documents.Count}, {"files", l.Files.Count}, {"images", l.Images.Count},
 		{"versions", l.Versions}, {"comments", l.Comments},
 		{"asks", l.Asks.All}, {"answered asks", l.Asks.Answered}, {"resolved asks", l.Asks.Resolved},
 		{"children", l.Children}, {"subtree size", l.Subtree.Size}, {"subtree depth", l.Subtree.Depth},

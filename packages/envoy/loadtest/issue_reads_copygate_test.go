@@ -98,16 +98,10 @@ func withSize(t *testing.T, line censusIssueLine, name string) censusIssueLine {
 	switch name {
 	case "documents":
 		line.Documents.Count--
-	case "document versions":
-		line.Documents.Versions--
 	case "files":
 		line.Files.Count--
-	case "file versions":
-		line.Files.Versions--
 	case "images":
 		line.Images.Count--
-	case "image versions":
-		line.Images.Versions--
 	case "versions":
 		line.Versions--
 	case "comments":
