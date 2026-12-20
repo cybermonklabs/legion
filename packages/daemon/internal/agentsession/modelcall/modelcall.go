@@ -40,14 +40,19 @@ type Request struct {
 	// OnText is given the reply's prose as it streams, for the co-located mode's clients. An
 	// attempt that fails after streaming text is recorded with no items.
 	OnText func(delta string) error
+	// OnWait is given each wait the call makes itself on a rate limit, until the time it calls
+	// again.
+	OnWait func(until time.Time)
 }
 
 // Route is one model a call may try: the route the definition resolved to, the agentloop model
-// that calls it, and from its provider's entry the account it is billed to and its API version.
+// that calls it, from its provider's entry the account it is billed to and its API version, and
+// the deployment's entry for the model (vision, image limit, remote compaction).
 type Route struct {
 	agentdef.Route
 	Model               agentloop.Model
 	Account, APIVersion string
+	Entry               agentdef.ModelEntry
 }
 
 // Routes is each of the definition's routes with the deployment's model for it.
@@ -63,7 +68,7 @@ func Routes(d agentdef.Deployment, def agentdef.Definition) ([]Route, error) {
 			return nil, err
 		}
 		p := d.Providers[r.Provider]
-		out[i] = Route{Route: r, Model: model, Account: p.Account, APIVersion: p.APIVersion}
+		out[i] = Route{Route: r, Model: model, Account: p.Account, APIVersion: p.APIVersion, Entry: d.Entry(r)}
 	}
 	return out, nil
 }
@@ -178,6 +183,7 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 		OutputTokens: req.OutputTokens,
 		Time:         req.Time,
 		OnText:       req.OnText,
+		OnWait:       req.OnWait,
 	})
 	a := Attempt{Route: route, Result: result, Err: err}
 	a.Code = code(ctx, a)
@@ -236,17 +242,18 @@ func failure(a Attempt) string {
 // ReplyEvent is the model_reply event that records attempt a of a turn's step: its items and raw
 // provider output when it answered, and its fault, with no items, when it did not, so no partial
 // reply is saved. Its model is the route's model id, the one the definition lists and the key a
-// reply is replayed by; the model that served it is in the raw output and on the call's span.
+// reply is replayed by, and its served model the one the provider says served the call.
 func ReplyEvent(turn, step int, a Attempt) (event.Event, error) {
 	r := a.Result
 	body := event.ModelReply{
-		Turn:       turn,
-		Step:       step,
-		Provider:   a.Route.Provider,
-		API:        string(a.Route.Model.Endpoint.Kind),
-		Model:      a.Route.Model.ID,
-		APIVersion: a.Route.APIVersion,
-		Items:      []event.Item{},
+		Turn:        turn,
+		Step:        step,
+		Provider:    a.Route.Provider,
+		API:         string(a.Route.Model.Endpoint.Kind),
+		Model:       a.Route.Model.ID,
+		ServedModel: a.ServedModel(),
+		APIVersion:  a.Route.APIVersion,
+		Items:       []event.Item{},
 		Usage: event.Usage{
 			Input: r.Step.Usage.Input, Output: r.Step.Usage.Output, CacheWrite: r.Step.Usage.CacheWrite,
 			CacheRead: r.Step.Usage.CacheRead, Reasoning: r.Step.Usage.Reasoning, CostUSD: r.Step.Usage.CostUSD,

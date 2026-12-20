@@ -44,22 +44,22 @@ var builtin = []Tool{
 	{Name: Bash, Placement: event.PlacementExecutor, Deadline: 300 * time.Second,
 		Description: "Runs a bash command in the workspace and returns its output (standard output and standard error together) and exit status. " +
 			"A command that runs past its timeout is killed with its process group.",
-		Schema: schema(`{"command":{"type":"string","description":"The command, run with bash -c."},` +
+		Schema: schema(`{"command":{"type":"string","description":"The command, run with bash -c."},`+
 			`"timeout":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds before the command is killed; 300 when omitted."}}`, "command")},
 	{Name: Read, Placement: event.PlacementExecutor, Deadline: 2 * time.Minute,
 		Description: "Reads a file of the workspace, each line with its number, or lists a directory. Offset and limit select lines.",
-		Schema: schema(`{"path":{"type":"string","description":"The file or directory, absolute or relative to the workspace."},` +
-			`"offset":{"type":"integer","minimum":1,"description":"The first line to read; 1 when omitted."},` +
+		Schema: schema(`{"path":{"type":"string","description":"The file or directory, absolute or relative to the workspace."},`+
+			`"offset":{"type":"integer","minimum":1,"description":"The first line to read; 1 when omitted."},`+
 			`"limit":{"type":"integer","minimum":1,"description":"The most lines to read; 2000 when omitted."}}`, "path")},
 	{Name: Write, Placement: event.PlacementExecutor, Deadline: 2 * time.Minute,
 		Description: "Writes a whole file, making its directories, and replaces what the file held.",
-		Schema: schema(`{"path":{"type":"string","description":"The file, absolute or relative to the workspace."},` +
+		Schema: schema(`{"path":{"type":"string","description":"The file, absolute or relative to the workspace."},`+
 			`"content":{"type":"string","description":"The file's whole new content."}}`, "path", "content")},
 	{Name: Edit, Placement: event.PlacementExecutor, Deadline: 2 * time.Minute,
 		Description: "Replaces text in a file: old_string must occur exactly once, or every occurrence is replaced when replace_all is true.",
-		Schema: schema(`{"path":{"type":"string","description":"The file, absolute or relative to the workspace."},` +
-			`"old_string":{"type":"string","description":"The exact text to replace."},` +
-			`"new_string":{"type":"string","description":"The text to put in its place."},` +
+		Schema: schema(`{"path":{"type":"string","description":"The file, absolute or relative to the workspace."},`+
+			`"old_string":{"type":"string","description":"The exact text to replace."},`+
+			`"new_string":{"type":"string","description":"The text to put in its place."},`+
 			`"replace_all":{"type":"boolean","description":"Replace every occurrence of old_string."}}`, "path", "old_string", "new_string")},
 	{Name: ApplyPatch, Placement: event.PlacementExecutor, Deadline: 2 * time.Minute,
 		Description: "Applies a patch in the apply_patch format: *** Begin Patch, then *** Add File, *** Delete File or *** Update File " +
@@ -69,9 +69,9 @@ var builtin = []Tool{
 	{Name: Task, Placement: event.PlacementDriver,
 		Description: "Starts a subagent: a session of its own that works on the task and ends with a final message, which wakes this session. " +
 			"It returns the child's session id at once. Its tools are a subset of this session's.",
-		Schema: schema(`{"agent":{"type":"string","description":"The agent definition the child runs."},` +
-			`"task":{"type":"string","description":"Everything the child needs to know to do its work."},` +
-			`"tools":{"type":"array","items":{"type":"string"},"description":"The tools the child may call, each one this session holds; this session's when omitted."},` +
+		Schema: schema(`{"agent":{"type":"string","description":"The agent definition the child runs."},`+
+			`"task":{"type":"string","description":"Everything the child needs to know to do its work."},`+
+			`"tools":{"type":"array","items":{"type":"string"},"description":"The tools the child may call, each one this session holds; this session's when omitted."},`+
 			`"detached":{"type":"boolean","description":"Keep the child running when this session closes."}}`, "agent", "task")},
 	{Name: Notes, Placement: event.PlacementDriver,
 		Description: "Saves the whole new text of your notes document, your working memory. It survives compaction: after one, its latest text opens the next context window.",
@@ -79,7 +79,7 @@ var builtin = []Tool{
 	{Name: History, Placement: event.PlacementDriver,
 		Description: "Reads this session's log by range: the events from from_seq to to_seq, or a call's exact output by chunk " +
 			"(call_id with from_chunk and to_chunk, 64 KiB a chunk). Compaction removes nothing from the log.",
-		Schema: schema(`{"from_seq":{"type":"integer","minimum":1},"to_seq":{"type":"integer","minimum":1},`+
+		Schema: schema(`{"from_seq":{"type":"integer","minimum":1},"to_seq":{"type":"integer","minimum":1},` +
 			`"call_id":{"type":"string"},"from_chunk":{"type":"integer","minimum":0},"to_chunk":{"type":"integer","minimum":1}}`)},
 }
 

@@ -3,6 +3,8 @@ package reqctx
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -85,23 +87,53 @@ const model = "claude-test"
 var target = Target{API: agentloop.AnthropicMessages, Model: model}
 
 // TestPrefixStable builds the request of each model call of a session through two turns, a wake
-// input during a tool, calls answered out of order, a failed attempt, and two revisions of the
-// notes document, then a shake and the window after it. Within a window each request only grows
-// at its end: its system prompt and tools are the previous request's, and its history is exactly
-// the previous request's messages, so a provider's cache holds until the compaction.
+// input during a tool, calls answered out of order, a failed attempt, two revisions of the notes
+// document and a skill file that changes mid-window, then a shake and the window after it. Within a
+// window each request only grows at its end: its system prompt and tools are the previous
+// request's, and its history is exactly the previous request's messages, so a provider's cache
+// holds until the compaction, whose checkpoint alone carries the changed skill.
 func TestPrefixStable(t *testing.T) {
 	t.Parallel()
+	skills := t.TempDir()
+	setSkill := func(description string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(skills, "tdd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		text := "---\nname: tdd\ndescription: " + description + "\n---\n"
+		if err := os.WriteFile(filepath.Join(skills, "tdd", "SKILL.md"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// current is the head a driver builds at each wake from the files as they are then.
+	current := func() event.WindowHead {
+		t.Helper()
+		loaded, err := agentdef.LoadSkills([]string{skills}, []string{"tdd"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := head()
+		h.Skills = loaded
+		return WindowHead(h, tools)
+	}
+	setSkill("Use when writing code.")
 	s := &script{t: t}
+	open, err := Open(current(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open.Seq = 1
+	s.events = append(s.events, open)
 	var requests []modelcall.Request
 	build := func(w Window) {
 		t.Helper()
-		req, err := Build(head(), w, target, tools)
+		req, err := Build(current(), w, target)
 		if err != nil {
 			t.Fatal(err)
 		}
 		requests = append(requests, req)
 	}
-	whole := func() Window { return Window{Events: s.events} }
+	whole := func() Window { return windowOf(t, open, s.events) }
 
 	s.input("List the files, then note what you found.")
 	build(whole())
@@ -109,6 +141,7 @@ func TestPrefixStable(t *testing.T) {
 	s.reply(model, "I will list them.", c1)
 	s.planned(c1)
 	s.result("c1", strings.Repeat("file\n", 400))
+	setSkill("Use when writing or changing code, before the first edit.")
 	build(whole())
 	n1 := call("n1", "notes", map[string]string{"text": "Found 400 files."})
 	c2 := call("c2", "read", map[string]string{"path": "a.go"})
@@ -184,7 +217,7 @@ func TestPrefixStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cp, err := Checkpoint(event.MethodShake, coversTo, items, []byte("core"))
+	cp, err := Checkpoint(event.MethodShake, coversTo, items, []byte("core"), current())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,8 +228,11 @@ func TestPrefixStable(t *testing.T) {
 	s.input("Thanks.")
 	build(windowOf(t, cp, s.events))
 	after := requests[inWindow:]
-	if after[0].System != requests[0].System {
-		t.Error("the window after the shake changed the system prompt")
+	if after[0].System == requests[0].System || !strings.Contains(after[0].System, "before the first edit") {
+		t.Errorf("the window the shake opened kept the old head; want the skill as it changed:\n%s", after[0].System)
+	}
+	if after[1].System != after[0].System {
+		t.Error("the second request of the new window changed the system prompt")
 	}
 	opened := append(append([]agentloop.Message{}, after[0].History...), after[0].Input...)
 	text := render(opened)
@@ -280,7 +316,7 @@ func TestAReplyOfAnotherModelLosesItsOpaqueItems(t *testing.T) {
 		{Target{API: agentloop.AnthropicMessages, Model: "claude-other"}, false},
 		{Target{API: agentloop.OpenAIResponses, Model: model}, false},
 	} {
-		req, err := Build(head(), Window{Events: s.events}, tc.target, tools)
+		req, err := Build(WindowHead(head(), tools), Window{Events: s.events}, tc.target)
 		if err != nil {
 			t.Fatal(err)
 		}

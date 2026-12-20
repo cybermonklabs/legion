@@ -12,19 +12,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 )
 
-// Each compaction writes one checkpoint: the window items that open the next window, and the
-// core's state at the seq it covers. The events it covers stay in the log, which the history tool
-// reads by range.
+// Each window opens with one checkpoint: the session's open checkpoint, or a compaction's. It holds
+// the window's head, built then and only then, the window items that open the window, and the
+// core's state at the seq it covers. The events a compaction covers stay in the log, which the
+// history tool reads by range.
 
-// Checkpoint is the checkpoint event a compaction by method writes for the window items that
-// cover the log up to coversTo, with the core codec's encoding of the core's state there.
-func Checkpoint(method event.Method, coversTo int64, items []event.Item, coreState []byte) (event.Event, error) {
+// Checkpoint is the checkpoint event a compaction by method writes: the window items that cover the
+// log up to coversTo, the core codec's encoding of the core's state there, and head, the head the
+// new window's requests carry (WindowHead of the definition and tools as they are now).
+func Checkpoint(method event.Method, coversTo int64, items []event.Item, coreState []byte, head event.WindowHead) (event.Event, error) {
 	if items == nil {
 		items = []event.Item{}
 	}
 	return event.New(event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
-		Method: method, CoversToSeq: coversTo, CoreState: coreState, WindowItems: items,
+		Method: method, CoversToSeq: coversTo, CoreState: coreState, WindowItems: items, WindowHead: &head,
 	})
+}
+
+// Open is the checkpoint a driver writes when a session starts: it covers nothing, and it records
+// the head of the session's first window.
+func Open(head event.WindowHead, coreState []byte) (event.Event, error) {
+	return Checkpoint(event.MethodOpen, 0, nil, coreState, head)
 }
 
 // covered is the part of w the compaction at coversTo replaces.
