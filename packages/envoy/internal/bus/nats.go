@@ -3900,11 +3900,13 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 }
 
 // publishJetStream publishes item to the notification stream with ctx as its bound, and returns the
-// stream's acknowledgement (StoredAck). Its caller, publishAckOn, has decided the transport and
-// refused a topic this build stores that the deployed stream does not capture. Its Nats-Msg-Id is
-// StoredMsgID's: the dedupe key and topic for a key naming its upstream event, or the event id and
-// topic for any other key, so each topic retains its own copy of an event published on several
-// topics. The publish is bounded by the earlier of ctx and publishBound.
+// stream's acknowledgement (StoredAck). Its one caller, publishAckOnAs (reached from PublishAckOn,
+// PublishAckWithinKeptFor and their by-key forms), has decided the transport and refused a topic
+// this build stores that the deployed stream does not capture. Its Nats-Msg-Id is msgID, the
+// message id of the envelope's own dedupe key for a by-key publish (ForwardMsgID), or, where msgID
+// is empty, StoredMsgID's: the dedupe key and topic for a key naming its upstream event, or the
+// event id and topic for any other key, so each topic retains its own copy of an event published
+// on several topics. The publish is bounded by the earlier of ctx and publishBound.
 // The acknowledgement wait is still taken from publishAcknowledgementClock, the seam a test uses
 // to expire that bound without spending it. The bound also covers the caller's wait when
 // js.Publish is held by nats.go's connection lock (sendStored).
@@ -3936,12 +3938,15 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // ownTopicTooLarge holds the physical publish, including keep and message-id headers, and its
 // largest relay frame to the server's limit. Other stored writes keep only the physical bound
 // (RelayFrameHeaderBytes).
-func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header) (StoredAck, error) {
+func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header, msgID string) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
 	}
-	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(header, StoredMsgID(item))}
+	if msgID == "" {
+		msgID = StoredMsgID(item)
+	}
+	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(header, msgID)}
 	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
 		return StoredAck{}, err
 	}

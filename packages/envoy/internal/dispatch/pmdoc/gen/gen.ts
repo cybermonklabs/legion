@@ -139,13 +139,6 @@ const liveTrees = await withLiveReader(blockSchema, (read) =>
 const pastes = [];
 for (const [index, { name, live_pm_json: tree }] of liveTrees.entries()) {
   const { markdown } = taskForm[index];
-  if (tree === undefined) {
-    // The live editor refuses to read the fixture, so its paste is refused too.
-    const outcome = await pasteStages(blockSchema, markdown);
-    if (!("refused" in outcome)) throw new Error(`${name}: the live editor pastes what it refuses`);
-    pastes.push({ name, ...outcome });
-    continue;
-  }
   const parsed = unstamped(tree);
   const outcome = await pasteStages(blockSchema, markdown, parsed);
   if (!("stages" in outcome)) {

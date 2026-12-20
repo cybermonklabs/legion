@@ -20,14 +20,16 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// codeOwnersGitHub is a fake of what a complete pass and a refresh read of acme/widgets: an empty
-// merge queue at base, the open pull requests pulls, as the list and a direct read answer them, the
-// branch's rules, each CODEOWNERS file by its path at any commit, each pull request's files (its
-// whole body listing names where it names one; paged, per_page to a page with a next link, where
-// paged names it; first a 422 with failOnce's body where failOnce names one), and each pull request
-// itself, at the head moved names where it names one. It counts the reads of the CODEOWNERS files
-// and of each pull request's files, and fails a read of a team's members, which the window never
-// makes.
+// codeOwnersGitHub is a fake of what a complete pass and a refresh read of each repository of the
+// reconcile: an empty merge queue at base, the open pull requests pulls, as the list and a direct
+// read answer them, the branch's rules, each CODEOWNERS file by its path at any commit, each pull
+// request's files (its whole body listing names where it names one; paged, per_page to a page with
+// a next link, where paged names it; first a 422 with failOnce's body where failOnce names one),
+// and each pull request itself, at the head moved names where it names one. slow, when set, runs
+// as each REST read of a pull request arrives, outside the fake's lock: the place such a read takes
+// its time on the reconcile's clock. It counts the reads of the CODEOWNERS files and of each pull
+// request's files, by number and by repository and number, and fails a read of a team's members,
+// which the window never makes. Every repository answers the same pull requests.
 type codeOwnersGitHub struct {
 	mu                sync.Mutex
 	rules             []any
@@ -39,11 +41,13 @@ type codeOwnersGitHub struct {
 	files             map[int][]any
 	filesRefused      map[int]bool
 	fileReads         map[int]int
+	listed            map[string]int // reads of each pull request's files, by "owner/repo#number"
 	listing           map[int][]byte
 	paged             map[int][]any
 	failOnce          map[int][]byte
 	moved             map[int]string
 	noCommit          bool
+	slow              func()
 }
 
 // codeOwnersRule is a pull_request rule of the branch with parameters.
@@ -55,12 +59,21 @@ func codeOwnersRule(parameters map[string]any) map[string]any {
 // approved at their heads, their head rows written as their events would have.
 func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile {
 	t.Helper()
+	return newCodeOwnersReconcileOf(t, g, "acme/widgets")
+}
+
+// newCodeOwnersReconcileOf is the reconcile of repos against g, each with #7 and #8 open on main,
+// approved at their heads, their head rows written as their events would have.
+func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string) *WindowReconcile {
+	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	for _, n := range []int{7, 8} {
-		seedWindowHead(t, ctx, pool, "acme/widgets", n, "main")
+		for _, repo := range repos {
+			seedWindowHead(t, ctx, pool, repo, n, "main")
+		}
 		g.pulls = append(g.pulls, windowTestPull(n, "main"))
 	}
-	g.fileReads = map[int]int{}
+	g.fileReads, g.listed = map[int]int{}, map[string]int{}
 	fake := newFakeGitHub(t)
 	fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
 		var body struct {
@@ -73,9 +86,9 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
-		switch {
+		switch nameWithOwner := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]); {
 		case strings.Contains(body.Query, "mergeQueue"):
-			data["repository"] = map[string]any{"nameWithOwner": "acme/widgets",
+			data["repository"] = map[string]any{"nameWithOwner": nameWithOwner,
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
@@ -83,7 +96,7 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 			for i, p := range g.pulls {
 				nodes[i] = p
 			}
-			data["repository"] = map[string]any{"nameWithOwner": "acme/widgets",
+			data["repository"] = map[string]any{"nameWithOwner": nameWithOwner,
 				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}}
 		case strings.Contains(body.Query, "object(expression:"):
 			g.codeOwnersReads++
@@ -121,7 +134,7 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 		case strings.Contains(body.Query, "team(slug:"):
 			t.Errorf("the window read a team's members: %s", body.Query)
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
-			repository := map[string]any{"nameWithOwner": "acme/widgets"}
+			repository := map[string]any{"nameWithOwner": nameWithOwner}
 			for i, n := range windowAliasNumbers(body.Variables) {
 				repository[fmt.Sprintf("p%d", i)] = nil
 				for _, pull := range g.pulls {
@@ -154,6 +167,7 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.fileReads[number]++
+		g.listed[fmt.Sprintf("%s/%s#%d", req.PathValue("owner"), req.PathValue("repo"), number)]++
 		if g.filesRefused[number] {
 			w.WriteHeader(http.StatusForbidden)
 			mustEncode(t, w, map[string]any{"message": "Resource not accessible by integration"})
@@ -191,6 +205,12 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, req *http.Request) {
 		number, _ := strconv.Atoi(req.PathValue("number"))
 		g.mu.Lock()
+		slow := g.slow
+		g.mu.Unlock()
+		if slow != nil {
+			slow()
+		}
+		g.mu.Lock()
 		defer g.mu.Unlock()
 		for _, pull := range g.pulls {
 			if pull["number"] != number {
@@ -208,7 +228,7 @@ func newCodeOwnersReconcile(t *testing.T, g *codeOwnersGitHub) *WindowReconcile 
 		mustEncode(t, w, map[string]any{"message": "Not Found"})
 	})
 	client := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP}, githubapp.WithLimits(ratelimit.New(pool)))
-	r := NewWindowReconcile(pool, client, &windowTestCI{}, []string{"acme/widgets"}, nil)
+	r := NewWindowReconcile(pool, client, &windowTestCI{}, repos, nil)
 	r.clock = clocktest.New(windowTestStart)
 	return r
 }

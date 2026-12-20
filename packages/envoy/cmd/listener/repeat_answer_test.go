@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
@@ -26,11 +27,12 @@ import (
 
 // TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy is check c-send-repeat-stored-copy
 // and the send's half of c-first-send-unchanged. A session sends one message to a session under
-// one idempotency_key, the transport's UUID, which earns the publish a Nats-Msg-Id, and then sends
-// it again under that key with another body, as a sender whose answer was lost and whose text
-// changed does. The stream holds one copy. The repeat's answer is that copy, the first body
-// included, with duplicate; the first send's answer is that copy too, with no duplicate, and under
-// the sender limit it costs one.
+// one idempotency_key, which earns the publish the Nats-Msg-Id of its dedupe key whatever the
+// key's form: the transport's UUID, and a key of the caller's own. It then sends it again under
+// that key with another body, as a sender whose answer was lost and whose text changed does. The
+// stream holds one copy. The repeat's answer is that copy, the first body included, with
+// duplicate; the first send's answer is that copy too, with no duplicate, and under the sender
+// limit it costs one.
 func TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T) {
 	t.Parallel()
 	rig := newSenderLimitRig(t)
@@ -48,6 +50,22 @@ func TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T) {
 		const sender, target = "ses_repeat_send", "ses_repeat_send_target"
 		rig.live(t, target, nil)
 		key := map[string]any{"idempotency_key": uuid.NewString()}
+		first := held(t, rig.sendFrom(t, sender, target, key))
+		repeat := held(t, rig.sendFrom(t, sender, target, map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
+		kept := heldCopy(t, rig.harness.client, contracts.LegacyAgentSubject(target))
+		first.requireHeld(t, "the first send", kept, false)
+		repeat.requireHeld(t, "the repeated send", kept, true)
+		repeat.requireUnnamed(t, "the repeated send")
+		rig.requireCount(t, sender, true)
+	})
+
+	// A key of the caller's own form, no UUID, is the same promise: the daemon's answer loop sends
+	// under an envelope's dedupe key, and a caller answered 503 maybe_stored sends again under the
+	// key it gave (listenerwire.CodeMaybeStored).
+	t.Run("case: a repeat under a key of the caller's own form answers 200 with the stored copy and duplicate, and costs nothing", func(t *testing.T) {
+		const sender, target = "ses_repeat_own_key_send", "ses_repeat_own_key_send_target"
+		rig.live(t, target, nil)
+		key := map[string]any{"idempotency_key": "the-caller's-own-key-" + id.New()}
 		first := held(t, rig.sendFrom(t, sender, target, key))
 		repeat := held(t, rig.sendFrom(t, sender, target, map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
 		kept := heldCopy(t, rig.harness.client, contracts.LegacyAgentSubject(target))
@@ -112,6 +130,60 @@ func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T
 		repeat.requireHeld(t, "the repeated publish", kept, true)
 		repeat.requireUnnamed(t, "the repeated publish")
 		rig.requireCount(t, sender, true)
+	})
+
+	t.Run("case: a repeat under a key of the caller's own form answers 200 with the stored copy and duplicate", func(t *testing.T) {
+		rig.deps.senderLimit = nil
+		const sender = "ses_repeat_own_key_publish"
+		subject := topic()
+		key := map[string]any{"idempotency_key": "the-caller's-own-key-" + id.New()}
+		first := held(t, rig.publishFrom(t, sender, subject, key))
+		repeat := held(t, rig.publishFrom(t, sender, subject, map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
+		kept := heldCopy(t, rig.harness.client, subject)
+		first.requireHeld(t, "the first publish", kept, false)
+		repeat.requireHeld(t, "the repeated publish", kept, true)
+	})
+
+	// An explicit dedupe_key keeps the event id's message id, whatever its form: the daemon's state
+	// message names its outbox row there (record.OutboxKey), a sequence of its own store that a
+	// replaced store counts again from 1 on the same topic, so a stored-once rule would drop that
+	// store's new message as the old one's repeat. A repeat is a second stored copy, answered with no
+	// duplicate; Dispatch's reader skips a republished state message by its stateId, run and
+	// sequences.
+	storedTwice := func(t *testing.T, sender, subject string, fields map[string]any) {
+		t.Helper()
+		first := held(t, rig.publishFrom(t, sender, subject, fields))
+		again := maps.Clone(fields)
+		again["message"] = "the repeat's own body"
+		repeat := held(t, rig.publishFrom(t, sender, subject, again))
+		stored, err := readStored(testwait.Context(t), rig.harness.client, subject)
+		if err != nil {
+			t.Fatalf("read what the stream holds on %s: %v", subject, err)
+		}
+		if len(stored) != 2 {
+			t.Fatalf("the stream holds %d copies on %s, want 2: an explicit dedupe_key's repeat is stored again", len(stored), subject)
+		}
+		for _, answer := range []heldAnswer{first, repeat} {
+			answer.requireStatus(t, "a publish under an explicit dedupe_key", http.StatusOK)
+			if answer.Duplicate {
+				t.Fatalf("a publish under an explicit dedupe_key answered duplicate; body %s", answer.raw)
+			}
+		}
+		if first.envelope.EventID == repeat.envelope.EventID {
+			t.Fatalf("the repeat answered the first publish's event %s, want its own", first.envelope.EventID)
+		}
+	}
+	t.Run("control: a repeat under an explicit dedupe_key of the caller's own form is stored again, with no duplicate", func(t *testing.T) {
+		rig.deps.senderLimit = nil
+		storedTwice(t, "ses_repeat_explicit_key_publish", topic(), map[string]any{"dedupe_key": "legion-outbox:" + id.New()})
+	})
+
+	// The daemon's own shape of that publish: its project's state lane, the outbox row's key, a
+	// payload, and keep and handoff false (notify.HTTPPublisher).
+	t.Run("control: a state message published again under its outbox row's dedupe_key is stored again, with no duplicate", func(t *testing.T) {
+		rig.deps.senderLimit = nil
+		subject := "notifications.legion.repeat" + strings.ToLower(id.New()[:8]) + ".state"
+		storedTwice(t, "ses_repeat_state_publish", subject, map[string]any{"dedupe_key": "legion-outbox:" + id.New(), "payload": `{"events":[]}`, "keep": false, "handoff": false})
 	})
 }
 

@@ -21,7 +21,7 @@ function entry(over: Partial<GraphEntry>): GraphEntry {
     kind: "graph_items",
     id: "01930000-0000-7000-8000-000000000001",
     at: `${DAY}T12:00:00.000Z`,
-    session: "graph-shadow-runner",
+    session: "01930000-0000-7000-8000-0000000000ff",
     item: "questions/a.md",
     revision: sha256Hex("questions/a.md"),
     roles: ["waiting_on"],
@@ -53,7 +53,7 @@ const CLOSED = entry({
   reason: "The counterparty's later message settles it.",
 });
 
-/** A day document another writer made first, with its own section after the runner's. */
+/** A day document another writer made first, with its own section after the kind's. */
 const OTHERS = `# Owner proxy record ${DAY}\n\n## graph_items\n\n## code_owner_reviews\n\n**code_owner_reviews** \`acme/app#4\` · approve (shadow) · The change touches only tests.\n`;
 
 function depsOf(docs: DispatchDocuments): RecordDeps {
@@ -113,7 +113,7 @@ test("another writer's version in between reads again and appends once", async (
   expect(await appendRecordEntry(deps, "REC", LISTED)).toEqual({ ok: true, sends: 2 });
   const markdown = docs.markdown("REC", SLUG) ?? "";
   expect(readRecordEntries(markdown).entries).toEqual([LISTED]);
-  // The entry sits under the runner's heading; the other section holds both of its writer's lines.
+  // The entry sits under the kind's heading; the other section holds both of its writer's lines.
   const section = markdown.indexOf("## code_owner_reviews");
   expect(markdown.indexOf("**graph_items**")).toBeGreaterThan(markdown.indexOf("## graph_items"));
   expect(markdown.indexOf("**graph_items**")).toBeLessThan(section);
@@ -196,7 +196,7 @@ test("a read Dispatch answers with no route is unreadable, never a document to m
   expect(docs.calls).toEqual([]);
 });
 
-test("a document with no section of the runner gets its heading with the first entry", async () => {
+test("a document with no section of the kind gets its heading with the first entry", async () => {
   const docs = new DispatchDocuments();
   const theirs = `# Owner proxy record ${DAY}\n\n## code_owner_reviews\n\n**code_owner_reviews** \`acme/app#4\` · approve (shadow)\n`;
   docs.put("REC", NAME, theirs);
