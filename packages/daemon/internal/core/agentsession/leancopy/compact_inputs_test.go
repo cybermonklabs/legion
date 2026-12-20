@@ -38,6 +38,10 @@ func coversUnanswered(step stepFn, name string, r run) (checked int, faults []st
 				open, waiting, calling = eff.Inputs, nil, false
 			case agentsession.CallModel:
 				open, waiting, calling = append(open, waiting...), nil, true
+			case agentsession.EndTurn:
+				// The turn's end aborts the call that is open: its reply never comes, and the end
+				// lists the inputs it took, so a checkpoint may cover them.
+				open, calling = nil, false
 			case agentsession.Compact:
 				if !calling {
 					continue
@@ -79,14 +83,12 @@ func stepCoversOpenCall(s agentsession.State, e agentsession.Event) (agentsessio
 // generated valid runs and the saved schedules. The same check fails on the core whose boundary
 // ignores the open call.
 //
-// SKIPPED, and the skip is a finding, not a pass: the check still reports the shipped core at 57
-// places (all from a ContextFull, none from a recovery), and I could not tell within this round
-// whether the core covers an answered input or this check's model of the open call's inputs is
-// wrong. The core's own bound (unanswered in step.go) is in and tightens the boundary; this check
-// is what decides whether it is enough. Finish it before the slice merges: run it, read one case
-// (seed 9302, events[11]) against the state at that step, and either fix the core or the check.
+// The call that is open is the one whose reply is still to come: a turn's end aborts it (the end
+// lists the inputs it took, so the model never asks for them again), and only then may a
+// checkpoint cover them. An earlier round of this check missed that and reported the core 57
+// times; seed 9302's run is the case that showed it (a cancel ends the turn at seq 9, and the
+// compaction at seq 10 covers the input the aborted call took).
 func TestCompactKeepsOpenCallsInputs(t *testing.T) {
-	t.Skip("unfinished: the check reports the shipped core; see the comment above")
 	var checked, plantedFaults int
 	var real []string
 	var first string
