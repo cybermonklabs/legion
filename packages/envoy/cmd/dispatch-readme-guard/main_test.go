@@ -428,7 +428,7 @@ func TestFindsREADMEEditUnderAnotherRepositorysGitDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(filepath.Join(root, "packages/envoy"))
-	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "v1 GET /api/v1/new-route")
+	assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 1, readme, "v1 GET /api/v1/new-route")
 }
 
 // A merge group's head as the queue builds it: the base, then one commit for

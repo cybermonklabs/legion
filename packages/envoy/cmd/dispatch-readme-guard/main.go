@@ -447,7 +447,6 @@ func execute(dir, name string, args ...string) ([]byte, string, int) {
 	var stderr bytes.Buffer
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
-	// Not git's commands alone: go build runs git to stamp the binary with its revision.
 	cmd.Env = withoutRepositoryVariables(cmd.Environ())
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
