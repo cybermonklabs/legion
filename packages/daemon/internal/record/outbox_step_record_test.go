@@ -331,6 +331,70 @@ func TestAStepRecordsExperimentIsTakenWithItsVariantOrNotAtAll(t *testing.T) {
 	}
 }
 
+// The pull request a run worked on is one value, its repository and its number, as an experiment
+// and its variant are: a write names both or neither. A record naming both is queued with the two
+// members `repo` and `pull_request` beside its other fields, and that payload, read back, is the
+// record; a record naming neither is queued as the payload the stored rows already hold. A record
+// naming one alone, or a number below 1, is a defect of the daemon, refused where it is queued and
+// where a stored row is read, rather than found by Dispatch's 400 STEP_INPUT, which would end the
+// row and leave the run with no record.
+func TestAStepRecordsPullRequestIsTakenWithItsNumberOrNotAtAll(t *testing.T) {
+	start := StepRecord{ID: stepRecordID, Task: "default", Step: 2, Kind: "step", Role: "implementer",
+		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Generation: 1}
+	identity := `{"id":"` + stepRecordID + `","task":"default","step":2,"kind":"step","role":"implementer",` +
+		`"type":"implementation","agent":"legion-leg-leg-1-implementer","generation":1`
+	named := start
+	named.StepPullRequest = &StepPullRequest{Repo: "sjawhar/legion", Number: 42}
+	for _, tc := range []struct {
+		name   string
+		record StepRecord
+		stored string
+	}{
+		{name: "a start that names no pull request", record: start, stored: identity + `}`},
+		{name: "a start that names its pull request", record: named, stored: identity + `,"repo":"sjawhar/legion","pull_request":42}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row, err := NewOutboxRow("LEG-1", tc.record, time.Now())
+			if err != nil {
+				t.Fatalf("the record was refused: %v", err)
+			}
+			if string(row.Payload) != tc.stored {
+				t.Fatalf("the record is queued as %s, want %s", row.Payload, tc.stored)
+			}
+			decoded, err := DecodeOutboxPayload(OutboxRow{ID: 73, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
+			if err != nil {
+				t.Fatalf("the stored payload was refused: %v", err)
+			}
+			got, ok := decoded.(StepRecord)
+			if !ok || !reflect.DeepEqual(got.StepPullRequest, tc.record.StepPullRequest) {
+				t.Fatalf("the stored payload reads as %T %+v, want the pull request %+v", decoded, decoded, tc.record.StepPullRequest)
+			}
+		})
+	}
+	const reason = "its number or neither"
+	for _, tc := range []struct {
+		name   string
+		pull   StepPullRequest
+		stored string
+	}{
+		{name: "a repository without its number", pull: StepPullRequest{Repo: "sjawhar/legion"}, stored: identity + `,"repo":"sjawhar/legion"}`},
+		{name: "a number without its repository", pull: StepPullRequest{Number: 42}, stored: identity + `,"pull_request":42}`},
+		{name: "a number below 1", pull: StepPullRequest{Repo: "sjawhar/legion", Number: -1}, stored: identity + `,"repo":"sjawhar/legion","pull_request":-1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := start
+			record.StepPullRequest = &tc.pull
+			if _, err := NewOutboxRow("LEG-1", record, time.Now()); err == nil || !strings.Contains(err.Error(), reason) {
+				t.Errorf("NewOutboxRow = %v, want a refusal naming %q", err, reason)
+			}
+			_, err := DecodeOutboxPayload(OutboxRow{ID: 74, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
+			if err == nil || !strings.Contains(err.Error(), reason) {
+				t.Errorf("DecodeOutboxPayload(%s) = %v, want a refusal naming %q", tc.stored, err, reason)
+			}
+		})
+	}
+}
+
 // planRecordID is a version 5 id of the form the workflow names a plan by.
 const planRecordID = "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e"
 

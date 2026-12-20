@@ -202,6 +202,15 @@ type StepRecord struct {
 	// embedded, as PlanRating is, so its two members are members of the payload, written together
 	// and left out together (validateOutboxPayload holds a stored row to that).
 	*StepExperiment
+	// StepPullRequest is the pull request the run worked on: the one given to the run where its
+	// entry names one (RunEntry.GivenPull), else the own pull request of its branch the run names
+	// (Run.PullRequest), and nil for a run that names none (RunPullRequestOf). Every write of the
+	// run that reads the run carries it, and Dispatch keeps the first it is given. It is embedded,
+	// as PlanRating is, so its two members, `repo` and `pull_request`, are members of the payload
+	// itself, written together and left out together (validateOutboxPayload holds a stored row to
+	// that). The release before decodes strictly, so the way back of store migration
+	// 20261220033852_step_pull_request takes both keys off each queued row.
+	*StepPullRequest
 }
 
 // PlanRating is a retro's rating of the plan its issue ran: Rating, on the scale
@@ -231,6 +240,16 @@ type ModelCalls struct {
 type StepExperiment struct {
 	Experiment string `json:"experiment"`
 	Variant    string `json:"variant"`
+}
+
+// StepPullRequest is the pull request a step's run worked on: its repository, owner/name, and its
+// number. The two are one value, so a step record names both or neither. It mirrors
+// dispatch.StepPullRequest, which the publication converts it to (stepWriteOf), as PlanRating
+// mirrors dispatch.PlanRating; internal/daemon's TestAStepRecordReachesDispatchWithEveryField holds
+// the two to the same fields.
+type StepPullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"pull_request"`
 }
 
 func (StepRecord) OutboxKind() OutboxKind { return OutboxKindStepRecord }
