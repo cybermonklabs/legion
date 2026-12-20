@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -340,7 +341,8 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 // (TypedFacts.indexedFacts) writes no node of its own, since every other decision and reading the
 // store holds already stands as the version leaves it - live, under its type's supertag. A pass
 // that wrote every typed node of every version would lock each of their rows on every one-word
-// edit.
+// edit. It moves no link either, so it sends no delete from block_refs and no insert into it, and
+// leaves every block_refs row as it was.
 func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 	t.Parallel()
 	database := parentDatabase(t)
@@ -351,8 +353,8 @@ func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 		"::::decision{#d2}\nWe chose Postgres.\n\n:::reading{#g2}\nThe agent reads it as Postgres.\n:::\n::::\n\n"+
 		"::::decision{#d3}\nWe chose Go.\n\n:::reading{#g3}\nThe agent reads it as Go.\n:::\n::::\n")
 	firstRecord := document.writeVersion(t, 1, first.markdown, alice)
-	index := func(version typedVersion, number int, record versionRecord) (blocks, typed []string) {
-		commitIndex(t, database.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
+	index := func(on *store.Store, version typedVersion, number int, record versionRecord) (blocks, typed []string) {
+		commitIndex(t, on.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
 			facts, err := versionFacts(ctx, tx, document.artifact, number, version, writerSources(tx, document.artifact, alice))
 			if err != nil {
 				return graphstore.Uncaused{}, err
@@ -377,7 +379,11 @@ func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 		}, record.event)
 		return blocks, typed
 	}
-	index(first, 1, firstRecord)
+	index(database, first, 1, firstRecord)
+	held := storedRows(t, database, "block_refs")
+	if len(held) == 0 {
+		t.Fatal("version 1 left no block_refs row, so the one-word edit has none to leave as it was")
+	}
 
 	// One word of d2's own paragraph, edited in the tree the first version was rendered from, so
 	// every block keeps its id.
@@ -391,7 +397,8 @@ func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 	})
 	second := renderTypedTree(t, first.tree)
 	secondRecord := document.writeVersion(t, 2, second.markdown, alice)
-	blocks, typed := index(second, 2, secondRecord)
+	sent := &storetest.SentStatements{}
+	blocks, typed := index(storetest.SentStore(t, database, sent), second, 2, secondRecord)
 	slices.Sort(blocks)
 	if want := []string{document.address("d2"), document.address(paragraph)}; !slices.Equal(blocks, sorted(want)) {
 		t.Errorf("the block index of the one-word edit wrote the nodes %v, want %v: the decision whose text moved and its paragraph", blocks, sorted(want))
@@ -399,7 +406,102 @@ func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 	if len(typed) != 0 {
 		t.Errorf("the typed-node pass of the one-word edit wrote the nodes %v, want none: every decision and reading already stands as the version leaves it", typed)
 	}
+	if got := reconcileStatements(t, sent, 0, "block_refs"); len(got) != 0 {
+		t.Errorf("the one-word edit sent the block_refs reconcile statements %q, want none", got)
+	}
+	if after := storedRows(t, database, "block_refs"); !slices.Equal(after, held) {
+		t.Errorf("the one-word edit left block_refs\n\t%q\nwant it as it was\n\t%q", after, held)
+	}
 	t.Logf("the one-word edit wrote the block nodes %v and no typed node of its own", blocks)
+}
+
+// A version that adds a link, drops one, or changes the block types a pointer may name (its
+// to_types) sends the block_refs reconcile's delete and insert, and leaves block_refs holding
+// exactly the links the version writes. Each document holds a paragraph p1 citing issues and a
+// plan_task t1 whose serves pointer names block r1 of the same document.
+func TestAVersionThatMovesALinkReconcilesBlockRefs(t *testing.T) {
+	t.Parallel()
+	database := parentDatabase(t)
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	requirement, either := []string{"requirement"}, []string{"requirement", "check"}
+	for _, test := range []struct {
+		name string
+		// issues and targets are what p1 cites and the block types t1's pointer names, in version
+		// 1 and then in version 2.
+		issues, thenIssues   []string
+		targets, thenTargets []string
+	}{
+		{"adds", []string{"OPS-1"}, []string{"OPS-1", "OPS-2"}, requirement, requirement},
+		{"drops", []string{"OPS-1", "OPS-2"}, []string{"OPS-1"}, requirement, requirement},
+		{"retypes", []string{"OPS-1"}, []string{"OPS-1"}, requirement, either},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := newParentDocument(t, database, strings.ToUpper(test.name), "plan-md")
+			served, ok := text.ParseRef("dispatch://"+document.issue+"/artifact/plan-md#b-r1", testOrigins)
+			if !ok {
+				t.Fatal("the serves pointer's target does not parse")
+			}
+			servedTarget, _ := TargetOf(served)
+			// index writes and indexes version number, whose p1 cites issues and whose t1 serves r1
+			// limited to targets, through on, and answers the links block_refs holds once it has.
+			index := func(on *store.Store, number int, issues, targets []string) []string {
+				cites := make([]string, len(issues))
+				for i, issue := range issues {
+					cites[i] = "dispatch://" + issue
+				}
+				paragraph, task := "See "+strings.Join(cites, " and "), "Ship it."
+				markdown := paragraph + "\n\n" + task + "\n"
+				start := len(paragraph) + len("\n\n")
+				blocks := []model.ArtifactBlock{
+					{ID: "p1", Type: "paragraph", From: 0, To: len(paragraph)},
+					{ID: "t1", Type: "plan_task", From: start, To: start + len(task)},
+				}
+				pointers := []Pointer{{Block: "t1", BlockType: "plan_task", Kind: "serves", Target: served, Targets: targets}}
+				record := document.writeVersion(t, number, markdown, alice)
+				commitIndex(t, on.Pool, func(tx pgx.Tx) (graphstore.Uncaused, error) {
+					_, won, write, err := IndexBlocks(ctx, tx, document.artifact, number, record.at, markdown, blocks, text.ExtractAt(markdown, testOrigins), pointers, testOrigins, TypedFacts{})
+					if err == nil && !won {
+						err = fmt.Errorf("version %d lost the revision fence", number)
+					}
+					return write, err
+				}, record.event)
+				rows, err := database.Pool.Query(ctx, `
+					select block_id || ' ' || kind || ' -> ' || to_kind || ' ' || to_id || coalesce(' ' || array_to_string(to_types, ','), '')
+					from block_refs where artifact_id = $1 order by 1
+				`, document.artifact)
+				if err != nil {
+					t.Fatalf("read the links of version %d: %v", number, err)
+				}
+				links, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("read the links of version %d: %v", number, err)
+				}
+				return links
+			}
+			// writes is the links a version whose p1 cites issues and whose t1 serves r1 limited to
+			// targets writes, as index answers them.
+			writes := func(issues, targets []string) []string {
+				var links []string
+				for _, issue := range issues {
+					links = append(links, "p1 mentions -> issue "+issue)
+				}
+				return append(links, "t1 serves -> "+servedTarget.Kind+" "+servedTarget.ID+" "+strings.Join(targets, ","))
+			}
+
+			if got, want := index(database, 1, test.issues, test.targets), writes(test.issues, test.targets); !slices.Equal(got, want) {
+				t.Fatalf("version 1 left the links %q, want %q", got, want)
+			}
+			sent := &storetest.SentStatements{}
+			got := index(storetest.SentStore(t, database, sent), 2, test.thenIssues, test.thenTargets)
+			if want := writes(test.thenIssues, test.thenTargets); !slices.Equal(got, want) {
+				t.Errorf("version 2 left the links %q, want %q", got, want)
+			}
+			if statements := reconcileStatements(t, sent, 0, "block_refs"); len(statements) != 2 {
+				t.Errorf("version 2 sent the block_refs reconcile statements %q, want its delete and its insert", statements)
+			}
+		})
+	}
 }
 
 // sorted is ids in order.
