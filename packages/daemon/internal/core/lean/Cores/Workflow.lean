@@ -98,6 +98,8 @@ import Cores.Workflow.Witnesses.MergedGate
 import Cores.Workflow.MergedGate
 import Cores.Workflow.Faults.MergedGateWaits
 import Cores.Workflow.Witnesses.MergedGateUnloaded
+import Cores.Workflow.MergesOfMain
+import Cores.Workflow.Faults.MergeOfMainWaits
 import Cores.Workflow.Witnesses.UnreadReturn
 import Cores.Workflow.UnreadRules
 import Cores.Workflow.Faults.UnreadWaits
