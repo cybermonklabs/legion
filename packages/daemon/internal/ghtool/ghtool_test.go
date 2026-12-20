@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -196,8 +195,7 @@ const question = "dispatch:m-1"
 
 // roundHead is the head the test agents' recorded round read (Agent.Head), and pushedHead the one
 // a push has since moved the pull request to; both are spelled as GitHub spells a head, 40
-// lowercase hexadecimal characters, the only spelling the review intake reads as one
-// (intake.PullRequestReview.LegionHead).
+// lowercase hexadecimal characters.
 const (
 	roundHead  = "8848896da05779c592221b1199ee55ddb11cc3f3"
 	pushedHead = "4c1d0b9a7e52f38610d4c2b7a9e5f0318d6b2c47"
@@ -435,7 +433,8 @@ func (f *fixture) wantEnv(owner string) []string {
 
 // Open writes the agent's bundle as a pane's is written: the role's App (implement for an
 // implementer, review for a reviewer) with its own installation lease, at the role's own
-// permissions, in a directory for every owner the App is installed on, the issue's owner's the
+// permissions, in a directory for each owner of a repository of its claim that the App is
+// installed on, the issue's owner's the
 // default, under a fresh 0700 <state_dir>/answers/<question>/gh, what an earlier run left there
 // gone; Close removes it, and the question's directory, which holds nothing else.
 func TestOpenWritesTheAgentsBundleAsAPanesAndCloseRemovesIt(t *testing.T) {
@@ -655,7 +654,7 @@ func TestAnAPIEndpointIsReadAsThePathGitHubServes(t *testing.T) {
 // Every refused form never starts gh: a command outside the allow list, an option opening a
 // browser, gh api's --hostname, and every write form whose text the tool cannot add the footer to;
 // arguments that are no JSON array of strings. A command whose gh directory cannot be read for
-// certain, or that names an owner the role's App is not installed on, is refused once gh's help
+// certain, or that names an owner the bundle holds no directory for, is refused once gh's help
 // is read, the command itself never run: all but a read naming only such owners, which runs with
 // the bundle's default directory as a pane's `legion gh` runs it. Each refusal names what it
 // refuses, is what the model reads, and is recorded with no exit.
@@ -934,8 +933,8 @@ func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T
 // --body with the footer alone, a closing or reopening --comment, a gh api write's literal body
 // field, and `-f body=<footer>` on a POST creating or submitting a review with none. A review's
 // footer names the head the agent's recorded round read, once the pull request's head is read to
-// be that one, and a comment's names none. The review intake still reads the agent's session
-// from it, and a review's head.
+// be that one, and a comment's names none. A restart finds the write by the footer's answer key
+// (Lookup).
 func TestTheFooterIsAddedToEveryWriteForm(t *testing.T) {
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n", Responses: headAt(roundHead)})
 	foot := func(seq int, review bool) string {
@@ -1015,22 +1014,15 @@ func TestTheFooterIsAddedToEveryWriteForm(t *testing.T) {
 			t.Errorf("gh %q = %+v, ran %+v; want gh run once with %q", tc.argv, got, ran, want)
 			continue
 		}
-		wantReads, wantHead := 0, ""
+		wantReads := 0
 		if tc.review {
-			wantReads, wantHead = 1, roundHead
+			wantReads = 1
 		}
 		if len(reads) != wantReads {
 			t.Errorf("gh %q read the pull request's head %d times, want %d", tc.argv, len(reads), wantReads)
 		}
 		if env := f.wantEnv("acme"); !slices.Equal(ran[0].Env, env) {
 			t.Errorf("gh %q ran with %q, want %q", tc.argv, ran[0].Env, env)
-		}
-		posted := intake.PullRequestReview{Body: want[slices.IndexFunc(want, func(arg string) bool { return strings.Contains(arg, "<!-- legion:") })]}
-		if session := posted.LegionSession(); session != "s-1" {
-			t.Errorf("the review intake reads the session %q from %q, want s-1", session, posted.Body)
-		}
-		if head := posted.LegionHead(); head != wantHead {
-			t.Errorf("the review intake reads the head %q from %q, want %q", head, posted.Body, wantHead)
 		}
 	}
 }
@@ -1264,13 +1256,11 @@ func TestABodyBeginningWithAHyphenIsTextAndTheCallRuns(t *testing.T) {
 }
 
 // A review at the head the agent's recorded round read runs once the tool has read that its pull
-// request still stands there, and the body gh is given carries a footer naming that head: the
-// review intake reads it as the head the review read, beside the agent's session, which is what
-// lets a review App's review decide the round (workflow's refusesRound). A footer naming no head
-// gives the intake no head at all. The head is read first, as a lookup reads, with the routed
-// owner's gh directory and the scrubbed environment, of the pull request each form names: by
-// number and -R, by URL, and by a gh api endpoint.
-func TestAReviewAtTheRecordedHeadRunsWithThatHeadInItsFooter(t *testing.T) {
+// request still stands there, with the footer a restart looks the review up by (Lookup). The head
+// is read first, as a lookup reads, with the routed owner's gh directory and the scrubbed
+// environment, of the pull request each form names: by number and -R, by URL, and by a gh api
+// endpoint.
+func TestAReviewAtTheRecordedHeadRunsAfterItsHeadRead(t *testing.T) {
 	f := newFixture(t, reviewer, behaviour{Stdout: "reviewed\n", Responses: headAt(roundHead)})
 	for i, argv := range [][]string{
 		{"pr", "review", "5", "-R", "acme/widgets", "--approve", "--body", "Approved."},
@@ -1293,16 +1283,6 @@ func TestAReviewAtTheRecordedHeadRunsWithThatHeadInItsFooter(t *testing.T) {
 		if at < 0 {
 			t.Errorf("gh %q ran the review with %q, which carries no footer", argv, ran[1].Argv)
 			continue
-		}
-		posted := intake.PullRequestReview{Body: strings.TrimPrefix(ran[1].Argv[at], "body=")}
-		if head, session := posted.LegionHead(), posted.LegionSession(); head != roundHead || session != reviewer.Session {
-			t.Errorf("the review intake reads the head %q and the session %q from the body gh was given, %q; want %s and %s",
-				head, session, posted.Body, roundHead, reviewer.Session)
-		}
-		before := intake.PullRequestReview{Body: "Approved.\n\n" + footer(reviewer, question, seq, "")}
-		if head, session := before.LegionHead(), before.LegionSession(); head != "" || session != reviewer.Session {
-			t.Errorf("the review intake reads the head %q and the session %q from a footer naming no head, %q; want none and %s",
-				head, session, before.Body, reviewer.Session)
 		}
 	}
 }
@@ -1440,12 +1420,10 @@ func TestAReviewNamingNoPullRequestIsRefusedBeforeAnythingRuns(t *testing.T) {
 	}
 }
 
-// A gh api PUT replacing a submitted review's body is a review too: the review intake reads the
-// last Legion footer of the body the review holds now, so a new body whose footer names no head
-// would strip the head the review's earlier footer named. So the PUT is refused while the pull
-// request stands past the recorded head, gh run for the head read alone, and at the recorded head
-// it runs with a footer naming that head. A review's dismissal is no review: it runs as given,
-// with no head read, at whichever head the pull request stands.
+// A gh api PUT replacing a submitted review's body is a review too: it is refused while the pull
+// request stands past the recorded head, gh run for the head read alone, and at the recorded head it
+// runs with the footer. A review's dismissal is no review: it runs as given, with no head read, at
+// whichever head the pull request stands.
 func TestAnAPIPutReplacingAReviewsBodyIsAReview(t *testing.T) {
 	f := newFixture(t, reviewer, behaviour{Stdout: "edited\n", Responses: headAt(pushedHead)})
 	argv := []string{"api", "-X", "PUT", "repos/acme/widgets/pulls/5/reviews/9", "-f", "body=Approved, with the nit fixed."}
@@ -1468,11 +1446,6 @@ func TestAnAPIPutReplacingAReviewsBodyIsAReview(t *testing.T) {
 	if want := append(slices.Clone(argv[:len(argv)-1]), argv[len(argv)-1]+"\n\n"+footer(reviewer, question, 2, roundHead)); !slices.Equal(ran[1].Argv, want) {
 		t.Errorf("gh %q ran as %q, want %q", argv, ran[1].Argv, want)
 	}
-	posted := intake.PullRequestReview{Body: strings.TrimPrefix(ran[1].Argv[len(ran[1].Argv)-1], "body=")}
-	if head, session := posted.LegionHead(), posted.LegionSession(); head != roundHead || session != reviewer.Session {
-		t.Errorf("the review intake reads the head %q and the session %q from the replaced body %q; want %s and %s",
-			head, session, posted.Body, roundHead, reviewer.Session)
-	}
 
 	setBehaviour(t, f.stand, behaviour{Stdout: "dismissed\n", Responses: headAt(pushedHead)})
 	f.clearInvocations()
@@ -1486,8 +1459,8 @@ func TestAnAPIPutReplacingAReviewsBodyIsAReview(t *testing.T) {
 }
 
 // A comment that is no review is held to no head: gh is run for it alone, with no read of the pull
-// request's head, at whichever head the pull request stands, and its footer names no head,
-// whether or not the agent's record names one.
+// request's head, at whichever head the pull request stands, whether or not the agent's record
+// names one.
 func TestACommentRunsWithNoHeadRead(t *testing.T) {
 	unread := reviewer
 	unread.Head = ""
@@ -1500,9 +1473,6 @@ func TestACommentRunsWithNoHeadRead(t *testing.T) {
 		if !got.Ran || got.Output != "posted\n" || len(reads) != 0 || len(ran) != 1 || !slices.Equal(ran[0].Argv, want) {
 			t.Errorf("gh %q as an agent with the head %q = %+v, read the head %d times and ran %+v; want it run once as %q, no head read",
 				argv, agent.Head, got, len(reads), ran, want)
-		}
-		if head := (intake.PullRequestReview{Body: want[len(want)-1]}).LegionHead(); head != "" {
-			t.Errorf("a comment's footer names the head %q, want none", head)
 		}
 	}
 }
