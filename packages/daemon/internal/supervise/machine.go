@@ -7957,9 +7957,6 @@ func ClearEnrollment(c *Claim) *Enrollment {
 }
 
 // stored normalizes the machine's live claim, then returns the form a claim write hands the store.
-// While a deferred admission waits, its launching state is only an in-memory wait. Writes made
-// before that admission preserve the state the request found, so a restart cannot mistake the
-// previous agent's session for an unfinished launch of the new agent (waitingRelaunch).
 // A pending delivery has a table of its own. An enrollment the normalizing detached is revoked by
 // the write's answer rather than here: it joins the acts that wait for the claim's record
 // (awaitRecord), so the write that records the claim without it revokes it once it has landed or
@@ -7970,10 +7967,6 @@ func (m *Machine) stored() Claim {
 		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
 	}
 	c := StoredClaim(m.claim)
-	if r := m.relaunch; r != nil && m.claim.State == StateLaunching && m.claim.Locator == nil &&
-		(r.beforeAdmission == StateQueued || r.beforeAdmission == StateFailed) {
-		c.State = r.beforeAdmission
-	}
 	c.WorkAdvance = m.workAdvance
 	return c
 }

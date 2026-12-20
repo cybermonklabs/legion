@@ -1235,8 +1235,9 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 // interval, since the boot releases only once it has reconciled (Deps.BootReconciled): the sweep's
 // release inside the window finds that relaunch waiting and leaves the claim to it (launchMet),
 // and the machine makes the launch at the window's end. A request inside the window, a spawn or an
-// operator's resume, is taken, and the machine makes its launch at the window's end over the claim
-// as the request found it, with nothing posted again.
+// operator's resume, is answered the window's wait with nothing written (revive, writesHeldUntil),
+// which names the window's end, and its requester asks again once the window is over: the launch
+// is made then, once.
 func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 	t.Parallel()
 	unfinished := queuedClaim()
@@ -1250,7 +1251,8 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 		refuse func(method string, c Claim) bool
 		open   func(h *harness) error
 		inside func(t *testing.T, h *harness, until time.Time) (again bool)
-		// after is the boot's sweep after the window, for a row whose inside answered again.
+		// after is what the row's requester does once the window is over, for a row whose inside
+		// answered again: the boot's sweep, or a request asked again.
 		after func(t *testing.T, h *harness)
 	}{
 		{
@@ -1274,11 +1276,17 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 			name: "a request's spawn", claim: queuedClaim(),
 			refuse: func(method string, _ Claim) bool { return method == "AdmitClaim" },
 			open:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token}) },
-			inside: func(t *testing.T, h *harness, _ time.Time) bool {
-				if err := h.handle(RequestSpawn{Claim: h.token}); err != nil {
-					t.Errorf("the spawn inside the window answered %v, want it taken", err)
+			inside: func(t *testing.T, h *harness, until time.Time) bool {
+				err := h.handle(RequestSpawn{Claim: h.token})
+				if at, waits := wait.UntilAt(err); !waits || !at.Equal(until) {
+					t.Errorf("the spawn inside the window answered %v, want the window's wait until %s", err, until)
 				}
-				return false
+				return true
+			},
+			after: func(t *testing.T, h *harness) {
+				if err := h.handle(RequestSpawn{Claim: h.token}); err != nil {
+					t.Errorf("the spawn asked again after the window answered %v, want it launched", err)
+				}
 			},
 		},
 		{
@@ -1288,11 +1296,17 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 			open: func(h *harness) error {
 				return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 			},
-			inside: func(t *testing.T, h *harness, _ time.Time) bool {
-				if err := h.handle(RequestSpawn{Claim: h.token, Exempt: true}); err != nil {
-					t.Errorf("the resume inside the window answered %v, want it taken", err)
+			inside: func(t *testing.T, h *harness, until time.Time) bool {
+				err := h.handle(RequestSpawn{Claim: h.token, Exempt: true})
+				if at, waits := wait.UntilAt(err); !waits || !at.Equal(until) {
+					t.Errorf("the resume inside the window answered %v, want the window's wait until %s", err, until)
 				}
-				return false
+				return true
+			},
+			after: func(t *testing.T, h *harness) {
+				if err := h.handle(RequestSpawn{Claim: h.token, Exempt: true}); err != nil {
+					t.Errorf("the resume asked again after the window answered %v, want it launched", err)
+				}
 			},
 		},
 	} {

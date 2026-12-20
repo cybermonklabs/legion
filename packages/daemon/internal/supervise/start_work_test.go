@@ -495,176 +495,6 @@ func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T)
 	}
 }
 
-// A start's spawn that meets the window after a refused claim write's read is taken, and its launch
-// is made at the window's end over the claim as the spawn found it (reviveAfterWindow). The window
-// is a wait of the start, the probe interval long, so its end judges the start's work again: a
-// start whose work the issue left during the window starts no process and leaves the claim queued,
-// as the spawn found it. The control is the same spawn whose work still holds at the window's end,
-// which starts once.
-//
-// The negative control is the window's end judging nothing (the startHolds of reviveAfterWindow's
-// closure deleted): the launch is then made for work the issue has left.
-func TestAStartWhoseSpawnMetTheWindowIsJudgedAtTheWindowsEnd(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		holds  bool
-		starts int
-	}{
-		{"the issue leaves the start's work during the window", false, 0},
-		{"the control: the work still holds at the window's end", true, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			holds := true
-			h, s := refusingHarness(t, queuedClaim(), func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
-			until := h.clock.Now().Add(testProbe)
-			refused := false
-			s.refuseWhere(func(method string, _ Claim) bool {
-				if refused || method != "AdmitClaim" {
-					return false
-				}
-				refused = true
-				return true
-			})
-			if err := h.handle(RequestSpawn{Claim: h.token, Start: startOfPhase}); !errors.Is(err, s.err) {
-				t.Fatalf("the spawn that opens the window returned %v, want the store's refusal", err)
-			}
-			h.advance(testProbe / 2)
-			if err := h.handle(RequestSpawn{Claim: h.token, Start: startOfPhase}); err != nil {
-				t.Fatalf("the spawn inside the window answered %v, want it taken", err)
-			}
-
-			holds = tc.holds
-			h.advance(until.Sub(h.clock.Now()))
-
-			if n := h.starts(h.token); n != tc.starts {
-				t.Fatalf("once the window ended %d processes started, want %d", n, tc.starts)
-			}
-			if got := h.claim(); !tc.holds && (got.State != StateQueued || got.Locator != nil) {
-				t.Fatalf("once the window ended the claim is %s with process %+v, want it queued as the spawn found it", got.State, got.Locator)
-			}
-		})
-	}
-}
-
-// A request whose revive met the window after a refused claim write is answered with no error, so
-// its launch is the machine's to make at the window's end (reviveAfterWindow), and nothing else
-// makes it: the request is done. So the revive at the window's end settles the claim as the
-// request found it, as the head of the request's own decision did, and where the store does not
-// answer a call of that settle or of the revive — a claim write the rule owes, or a read that
-// failed (storeUnanswered) — the revive is made again at the probe interval, for a workflow start
-// and for a person's retry alike: the claim waits launching with no process, and starts once the
-// store answers. A refusal at the window's end decides the revive: the tree's lifecycle closed
-// leaves the claim as the request found it, and nothing makes the revive again.
-//
-// The negative controls are the revive at the window's end arming nothing where the store did not
-// answer, which leaves the claim as the request found it in the first three rows, and the code
-// before the window's end settled the claim, under which the look's row launches without the read;
-// and the check reading no answer (launchUnmade taking every claim with no process in the state
-// the request found as unmade), which retries the tree's refusal of the control row.
-func TestARequestRevivedAtItsWindowsEndIsMadeAgainWhereTheStoreDidNotAnswer(t *testing.T) {
-	t.Parallel()
-	failed := func() Claim {
-		c := queuedClaim()
-		c.State, c.Generation = StateFailed, 1
-		c.Failure, c.FailureCause = "launch failures ran out", CauseNeverRegistered
-		return c
-	}
-	lookTask := &Delivery{ID: "outbox:55", Task: "look at the production check", CheckLook: CheckLook{Look: 1, OpenedAt: epoch},
-		LookID: "look-1", QueuedAt: epoch}
-	for _, tc := range []struct {
-		name    string
-		claim   func() Claim
-		task    *Delivery
-		request Event
-		retried bool
-		// fault makes the row's store call at the window's end go unanswered, or refused, and
-		// answers what removes it.
-		fault func(h *harness, lookFails *atomic.Bool) (answer func())
-	}{
-		{name: "a workflow start's spawn whose admission is not answered", claim: queuedClaim,
-			request: RequestSpawn{Claim: testToken, Start: startOfPhase}, retried: true,
-			fault: func(h *harness, _ *atomic.Bool) func() {
-				h.store.fail("AdmitClaim", fmt.Errorf("admit claim %s: %w", testToken, context.DeadlineExceeded))
-				return func() { h.store.fail("AdmitClaim", nil) }
-			}},
-		{name: "a person's retry of a failed claim whose admission is not answered", claim: failed,
-			request: RequestAskedRetry{Claim: testToken, By: AskedByOperator}, retried: true,
-			fault: func(h *harness, _ *atomic.Bool) func() {
-				h.store.fail("AdmitClaim", fmt.Errorf("admit claim %s: %w", testToken, context.DeadlineExceeded))
-				return func() { h.store.fail("AdmitClaim", nil) }
-			}},
-		{name: "a workflow start's spawn whose read of its task's production check look fails", claim: queuedClaim, task: lookTask,
-			request: RequestSpawn{Claim: testToken, Start: startOfPhase}, retried: true,
-			fault: func(_ *harness, lookFails *atomic.Bool) func() {
-				lookFails.Store(true)
-				return func() { lookFails.Store(false) }
-			}},
-		{name: "the control: a workflow start's spawn whose admission the tree's lifecycle refuses", claim: queuedClaim,
-			request: RequestSpawn{Claim: testToken, Start: startOfPhase},
-			fault: func(h *harness, _ *atomic.Bool) func() {
-				h.store.fail("AdmitClaim", fmt.Errorf("admit claim %s: %w", testToken, treelifecycle.ErrLifecycleClosed))
-				return func() { h.store.fail("AdmitClaim", nil) }
-			}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var lookFails atomic.Bool
-			c := tc.claim()
-			c.Pending = tc.task
-			found := c.State
-			h, s := refusingHarness(t, c, func(h *harness) {
-				h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
-					if lookFails.Load() {
-						return false, errors.New("read the look of LEGION-209: connection refused")
-					}
-					return true, nil
-				}
-			})
-			if tc.task != nil {
-				if err := h.store.PutDelivery(h.ctx, testToken, *tc.task); err != nil {
-					t.Fatal(err)
-				}
-			}
-			until := h.clock.Now().Add(testProbe)
-			s.refuseCalls("PutClaim")
-			if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
-				t.Fatalf("the write that opens the window answered %v, want the store's refusal", err)
-			}
-			h.settle(h.m)
-			s.refuseWhere(nil)
-			if err := h.handle(tc.request); err != nil {
-				t.Fatalf("the request inside the window answered %v, want it taken for the window's end", err)
-			}
-			if got := h.claim(); got.State != StateLaunching || got.Locator != nil || h.starts(testToken) != 0 {
-				t.Fatalf("the request inside the window left the claim %s with process %+v and %d starts; want it launching with no process until the window's end",
-					got.State, got.Locator, h.starts(testToken))
-			}
-
-			answer := tc.fault(h, &lookFails)
-			h.advance(until.Sub(h.clock.Now()))
-
-			got := h.claim()
-			h.wantStarts(testToken, 0)
-			if tc.retried && (got.State != StateLaunching || got.Locator != nil) {
-				t.Fatalf("the revive at the window's end the store did not answer left the claim %s with process %+v; want it launching with no process for the retry",
-					got.State, got.Locator)
-			}
-			if !tc.retried && (got.State != found || got.Locator != nil) {
-				t.Fatalf("the revive at the window's end a refusal decided left the claim %s with process %+v; want it %s as the request found it",
-					got.State, got.Locator, found)
-			}
-			answer()
-			h.advance(testProbe)
-			want := 0
-			if tc.retried {
-				want = 1
-			}
-			h.wantStarts(testToken, want)
-		})
-	}
-}
-
 // A workflow start's launch whose first try fails is tried again after the backoff its charge asks
 // (launchTries, backOff), and a try under a Sandbox can take minutes, so the next try judges the
 // start's work again: where the issue left it during the failed try, the claim is left queued with
@@ -932,24 +762,22 @@ var spawnUnfinished = RequestSpawn{Claim: testToken, Unfinished: true}
 // machine makes it again at the probe interval, whichever step of the decision met the store: the
 // admission, the take-back written before it, the lifecycle check after it, the read of the
 // session a forget asks, the read of the production check look of the task the claim holds and
-// the retirement of a task whose look ended (settle, before the row), and, for a relaunch the
-// window after a refused claim write held back to its end (reviveAfterWindow), the admission there
-// and the lifecycle check after an admission that landed there, which one admission does. Before
-// its admission the claim waits queued with the relaunch owed and its retry armed
-// (TimerBootRelaunch); after it, launching with no process for the launch's own retry. A store
-// that stays silent across probe intervals is asked again at each, and the process starts once,
-// when the store answers. A claim write the store refused leaves the row as it was, owing the
+// the retirement of a task whose look ended (settle, before the row), and, for a relaunch that met
+// the window after a refused claim write, which answers the window's wait (revive), the admission
+// at the window's end and the lifecycle check after an admission that landed there, each made by
+// the boot's own retry armed at the window's end (armBootRelaunch). Before its launch's first write
+// the claim waits queued with the relaunch owed and its retry armed (TimerBootRelaunch), and each
+// retry admits it again; past that write, launching with no process for the launch's own retry. A
+// store that stays silent across probe intervals is asked again at each, and the process starts
+// once, when the store answers. A claim write the store refused leaves the row as it was, owing the
 // relaunch, so the rebuild over it arms the relaunch again (rebuild), and the process starts once
 // the store takes the write. A relaunch an answer decides leaves the claim queued and is made by
 // nothing here: the tree's refusal and a start whose work its issue left, which end the relaunch
 // owed, and a decision the daemon's stop ended, whose claim the next boot takes up by its mark.
 //
 // The negative controls are the retry left unarmed where the decision ends (endBootRelaunch arming
-// nothing), which fails every row the store did not answer but the two at the window's end, which
-// the window's own retry makes again (reviveAfterWindow); endBootRelaunch arming the retry whatever
-// the answer, which fails the tree's refusal and the start left; and a second admission planted in
-// the retry of the launch admitted at the window's end, which fails that row's count of admissions
-// after the retry.
+// nothing), which fails every row the store did not answer; and endBootRelaunch arming the retry
+// whatever the answer, which fails the tree's refusal and the start left.
 func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testing.T) {
 	t.Parallel()
 	unanswered := func(what string) error {
@@ -1083,12 +911,12 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 				}
 				r.h.settle(r.h.m)
 				r.s.refuseWhere(nil)
-				if err := r.h.handle(spawnUnfinished); err != nil {
-					t.Fatalf("the relaunch inside the window answered %v, want it taken for the window's end", err)
+				if err := r.h.handle(spawnUnfinished); !errors.Is(err, wait.ErrWaiting) {
+					t.Fatalf("the relaunch inside the window answered %v, want the window's wait", err)
 				}
-				if got := r.h.claim(); got.State != StateLaunching || got.Locator != nil || r.h.starts(testToken) != 0 {
-					t.Fatalf("the relaunch inside the window left the claim %s with process %+v and %d starts; want it launching with no process until the window's end",
-						got.State, got.Locator, r.h.starts(testToken))
+				if got := r.h.claim(); !got.OwedBootRelaunch() || got.Locator != nil || !r.h.armed(TimerBootRelaunch) || r.h.starts(testToken) != 0 {
+					t.Fatalf("the relaunch inside the window left the claim %s (relaunch owed %t, retry armed %t) with process %+v and %d starts; want it owed with its retry at the window's end",
+						got.State, got.OwedBootRelaunch(), r.h.armed(TimerBootRelaunch), got.Locator, r.h.starts(testToken))
 				}
 				r.h.store.fail("AdmitClaim", unanswered("admit"))
 				r.h.advance(until.Sub(r.h.clock.Now()))
@@ -1103,28 +931,19 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 				}
 				r.h.settle(r.h.m)
 				r.s.refuseWhere(nil)
-				if err := r.h.handle(spawnUnfinished); err != nil {
-					t.Fatalf("the relaunch inside the window answered %v, want it taken for the window's end", err)
+				if err := r.h.handle(spawnUnfinished); !errors.Is(err, wait.ErrWaiting) {
+					t.Fatalf("the relaunch inside the window answered %v, want the window's wait", err)
 				}
 				r.h.store.fail("CheckLaunch", unanswered("launch"))
 				r.h.advance(until.Sub(r.h.clock.Now()))
-				r.h.m.mu.Lock()
-				waiting := r.h.m.relaunch
-				r.h.m.mu.Unlock()
-				if waiting == nil {
-					t.Fatal("the launch admitted at the window's end waits as no retry, want the retry of its launch waiting")
-				}
-				if n := r.admissions(); n != 1 {
-					t.Fatalf("the store was asked %d admissions, want the one at the window's end", n)
-				}
-				if stored := r.h.store.load(testToken); !stored.UnfinishedLaunch() {
-					t.Fatalf("the store holds the admitted launch %s, want an unfinished launch", stored.State)
+				// The admission at the window's end landed and wrote the claim queued with the
+				// relaunch owed; the check after it went unanswered, so the boot's retry is armed
+				// again, over the row that still owes it.
+				if stored := r.h.store.load(testToken); !stored.OwedBootRelaunch() || !r.h.armed(TimerBootRelaunch) {
+					t.Fatalf("after the admission at the window's end the store holds %s (relaunch owed %t), retry armed %t; want it owed with its retry armed",
+						stored.State, stored.OwedBootRelaunch(), r.h.armed(TimerBootRelaunch))
 				}
 				return func() { r.h.store.fail("CheckLaunch", nil) }
-			}, after: func(t *testing.T, r *bootRelaunchRig) {
-				if n := r.admissions(); n != 1 {
-					t.Fatalf("after the retry launched the claim the store was asked %d admissions, want the one at the window's end", n)
-				}
 			}},
 		{name: "the store refuses its admission", retried: true, relaunch: func(t *testing.T, r *bootRelaunchRig) func() {
 			r.s.refuseCalls("AdmitClaim")
@@ -1339,277 +1158,26 @@ func TestABootRelaunchRefusalIsNotRetriedWhenItsFinalLookReadFails(t *testing.T)
 	}
 }
 
-// A retry the machine armed for another decision is no retry of the boot's relaunch: a workflow
-// start's spawn that met the window after a refused claim write leaves its revive waiting for the
-// window's end (reviveAfterWindow), and the boot's relaunch that comes meanwhile finds the claim
-// launching and is refused (the claim is already launched). The waiting revive stays the start's.
-// The rebuild after the refused write found the row owing the boot's relaunch and armed that
-// relaunch's retry (armBootRelaunch), which fires over a claim launching in memory for the start's
-// revive, so owing the boot no relaunch (Claim.OwedBootRelaunch), and makes nothing
-// (bootRelaunchDue): where the store does not answer the revive's admission at the window's end, the
-// revive is made again at the probe interval as the start's own, and one launch is made once the
-// store answers.
-func TestABootRelaunchRefusedBesideAnotherRequestsRetryLeavesThatRetryTheRequests(t *testing.T) {
-	t.Parallel()
-	released := queuedClaim()
-	released.State, released.Generation = StateLaunching, 1
-	h, s := refusingHarness(t, released)
-	if ok, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !ok {
-		t.Fatalf("the boot's release of the uncertain launch = %t, %v; want it released", ok, err)
-	}
-	until := h.clock.Now().Add(testProbe)
-	s.refuseCalls("PutClaim")
-	if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
-		t.Fatalf("the write that opens the window answered %v, want the store's refusal", err)
-	}
-	h.settle(h.m)
-	s.refuseWhere(nil)
-	if err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase}); err != nil {
-		t.Fatalf("the start's spawn inside the window answered %v, want it taken for the window's end", err)
-	}
-	var refused *RefusedError
-	if err := h.handle(spawnUnfinished); !errors.As(err, &refused) {
-		t.Fatalf("the boot's relaunch beside the start's waiting revive answered %v, want it refused: the claim is already launched", err)
-	}
-	wantRetryOfTheStart := func(when string) {
-		t.Helper()
-		h.m.mu.Lock()
-		waiting := h.m.relaunch
-		h.m.mu.Unlock()
-		if waiting == nil {
-			t.Fatalf("%s no retry waits; want the start's revive", when)
-		}
-	}
-	wantRetryOfTheStart("after the boot's refused relaunch")
-
-	h.store.fail("AdmitClaim", fmt.Errorf("admit claim %s: %w", testToken, context.DeadlineExceeded))
-	h.advance(until.Sub(h.clock.Now()))
-
-	if lines := h.logs.lines("supervise: the store did not answer the launch made at the window's end"); len(lines) != 1 {
-		t.Fatalf("the start's revive the store did not answer at the window's end wrote %q; want its own retry's one line", lines)
-	}
-	wantRetryOfTheStart("after the window's end the store did not answer")
-	h.wantStarts(testToken, 0)
-	h.store.fail("AdmitClaim", nil)
-	h.advance(testProbe)
-	h.wantStarts(testToken, 1)
-}
-
-// A retry asked in the window after a refused claim write is admitted once, at the window's end,
-// and its budget stays one attempt short of the limit. Where the lifecycle check after that
-// admission goes unanswered, the admitted retry waits as an unfinished launch: the store records it
-// launching for agent-b at every step — a second unanswered check, an unanswered read of the
-// start's work, a later claim write — no second admission writes the failed state back over it,
-// and a restart reads it as a launch to make. The launch is made once the store answers.
+// A boot launch whose work its issue left is not revived by an unanswered final look read. The
+// boot's relaunch of a launch it released meets the window after a refused claim write, so it
+// waits for the window's end as the boot's own retry (armBootRelaunch). The issue leaves the
+// start's work meanwhile, so the retry at the window's end judges the start left, and the read of
+// whether the check look task the claim holds is still its work (pendingWorkHolds) fails. That read
+// decides nothing: the launch waits launching, with no process, for the machine's own retry at the
+// probe interval (startReadFailed), its one owner, and the boot's retry is not armed beside it
+// (launchMet). Once the read answers that the look ended, the retry ends the claim's session with
+// no process (startLeft): the claim is queued, no boot relaunch is owed in memory or in the store,
+// and no process ever started.
 //
-// The negative controls are the window's revive made again whole after its admission landed,
-// under which the store holds the retry failed after the first unanswered check, and a second
-// admission planted in the launch's retry, which leaves the row launching and fails the count of
-// admissions at the second unanswered check.
-func TestWindowRetryKeepsOneAttemptAfterAnAdmittedLifecycleFailure(t *testing.T) {
-	t.Parallel()
-	c := queuedClaim()
-	c.State, c.Generation = StateFailed, 1
-	c.Budgets.LaunchFailures = testLimits().LaunchFailures
-	c.Failure, c.FailureCause = "launch failures ran out", CauseNeverRegistered
-	readFails := false
-	c.Session, c.SessionFile, c.SessionAgent = session, sessionFile, "agent-a"
-	h, s := refusingHarness(t, c, func(h *harness) {
-		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) {
-			if readFails {
-				return false, context.DeadlineExceeded
-			}
-			return true, nil
-		}
-	})
-	until := h.clock.Now().Add(testProbe)
-	s.refuseCalls("PutClaim")
-	if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
-		t.Fatalf("opening the window: %v", err)
-	}
-	s.refuseWhere(nil)
-	start := StartWork{Phase: phase.Testing, Generation: 1, Agent: "agent-b"}
-	if err := h.handle(RequestRetry{Claim: testToken, OneAttemptLeft: true, Start: start}); err != nil {
-		t.Fatalf("retry in window: %v", err)
-	}
-	wantWaitingLaunch := func(when string) {
-		t.Helper()
-		h.wantStarts(testToken, 0)
-		if got := h.claim().Budgets.LaunchFailures; got != testLimits().LaunchFailures-1 {
-			t.Fatalf("%s the launch failure count is %d, want one short of the limit", when, got)
-		}
-		stored := h.store.load(testToken)
-		if !stored.UnfinishedLaunch() || stored.SessionAgent != "agent-b" {
-			t.Fatalf("%s the store holds the admitted retry %s (failure %q) with agent %q, want an unfinished launch of agent-b",
-				when, stored.State, stored.Failure, stored.SessionAgent)
-		}
-		admissions := len(slices.DeleteFunc(s.since(0), func(call string) bool { return call != "AdmitClaim" }))
-		if admissions != 1 {
-			t.Fatalf("%s the store was asked %d admissions, want the one that landed", when, admissions)
-		}
-	}
-	h.store.fail("CheckLaunch", context.DeadlineExceeded)
-	h.advance(until.Sub(h.clock.Now()))
-	wantWaitingLaunch("after the admission whose lifecycle check went unanswered,")
-	h.advance(testProbe)
-	wantWaitingLaunch("after a second unanswered lifecycle check,")
-	h.store.fail("CheckLaunch", nil)
-	readFails = true
-	h.advance(testProbe)
-	wantWaitingLaunch("after an unanswered read of the start's work,")
-	h.m.mu.Lock()
-	err := h.m.persist(h.ctx)
-	h.m.unlock()
-	if err != nil {
-		t.Fatalf("writing the admitted retry: %v", err)
-	}
-	wantWaitingLaunch("after a later claim write,")
-	restarted, quiet := h.rowMachine()
-	defer quiet()
-	if got := restarted.Claim(); !got.UnfinishedLaunch() || got.SessionAgent != "agent-b" {
-		t.Fatalf("after restart the admitted retry is %s with agent %q, want an unfinished launch of agent-b", got.State, got.SessionAgent)
-	}
-	readFails = false
-	h.advance(testProbe)
-	h.wantStarts(testToken, 1)
-	if got := h.claim().Budgets.LaunchFailures; got != testLimits().LaunchFailures-1 {
-		t.Fatalf("after retry the launch failure count is %d, want one short of the limit", got)
-	}
-}
-
-// A start asked in the window after a refused claim write is admitted at the window's end, and
-// where the lifecycle check after that admission goes unanswered, its launch waits with no process.
-// The issue then leaves the start's work. Where the wait ends, the launch is judged as every launch
-// that waited is (startLeftWhileParked): a claim holding a newer task of work its issue still holds,
-// which the outbox delivered to the launching claim, launches for that task; a claim holding no task
-// starts no process, ends its session and is left queued with its start cleared, in memory and in
-// the store alike.
-func TestWindowStartLeftAfterAdmissionIsJudgedAsAWaitingLaunch(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		task bool
-	}{
-		{"the claim holds a newer task of work its issue still holds", true},
-		{"the claim holds no task", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			startHolds := true
-			h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
-				h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
-					if d.Phase == phase.Testing {
-						return startHolds, nil
-					}
-					return true, nil
-				}
-			})
-			until := h.clock.Now().Add(testProbe)
-			s.refuseCalls("PutClaim")
-			if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
-				t.Fatalf("opening the window: %v", err)
-			}
-			s.refuseWhere(nil)
-			if err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase}); err != nil {
-				t.Fatalf("start in window: %v", err)
-			}
-			h.store.fail("CheckLaunch", context.DeadlineExceeded)
-			h.advance(until.Sub(h.clock.Now()))
-			h.wantStarts(testToken, 0)
-
-			startHolds = false
-			newer := RequestDeliver{Claim: testToken, ID: "outbox:41", Row: 41, Task: "implement what the tester returned",
-				Phase: phase.Implementing, Generation: 1}
-			if tc.task {
-				if err := h.handle(newer); err != nil {
-					t.Fatalf("delivering the newer task: %v", err)
-				}
-				if p := h.claim().Pending; p == nil || p.ID != newer.ID {
-					t.Fatalf("the launching claim holds %+v, want the newer task %s pending", p, newer.ID)
-				}
-			}
-			h.store.fail("CheckLaunch", nil)
-			h.advance(testProbe)
-
-			got, stored := h.claim(), h.store.load(testToken)
-			if tc.task {
-				h.wantStarts(testToken, 1)
-				if got.State != StateLaunching || got.Pending == nil || got.Pending.ID != newer.ID {
-					t.Fatalf("the claim after the wait = %s holding %+v, want launching for the newer task %s", got.State, got.Pending, newer.ID)
-				}
-				return
-			}
-			h.wantStarts(testToken, 0)
-			if got.State != StateQueued || got.Start.Phase != "" || stored.State != StateQueued || stored.Start.Phase != "" {
-				t.Fatalf("the claim after the wait = %s with start %+v, stored %s with start %+v; want queued with no start in both",
-					got.State, got.Start, stored.State, stored.Start)
-			}
-		})
-	}
-}
-
-// A launch admitted at the window's end whose lifecycle check the store did not answer waits as an
-// unfinished launch, its check made again at each probe interval. Where the tree's lifecycle then
-// refuses that launch — the tree reopened at a later epoch, or its lifecycle closed — the claim's
-// session ends and the claim is left queued, in memory and in the store, with no process and no
-// retry waiting, as a reserved cleanup leaves a refused relaunch (relaunchRefused): a claim bound to
-// an epoch that is no longer open never launches, and the role's next start admits it again at the
-// open epoch. No process starts, however many probe intervals pass.
-//
-// The negative control is the refusal of a claim with no process tried again like a store that did
-// not answer (relaunchRefused's tree refusal narrowed to a reserved cleanup), under which the claim
-// waits launching with its retry armed at every probe interval.
-func TestWindowAdmittedLaunchTheTreeRefusesEndsItsSession(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		refusal error
-	}{
-		{"a stale epoch", treelifecycle.ErrEpochStale},
-		{"a closed lifecycle", treelifecycle.ErrLifecycleClosed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			h, s := refusingHarness(t, queuedClaim())
-			until := h.clock.Now().Add(testProbe)
-			s.refuseCalls("PutClaim")
-			if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
-				t.Fatalf("opening the window: %v", err)
-			}
-			s.refuseWhere(nil)
-			if err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase}); err != nil {
-				t.Fatalf("start in window: %v", err)
-			}
-			h.store.fail("CheckLaunch", fmt.Errorf("launch claim %s: %w", testToken, context.DeadlineExceeded))
-			h.advance(until.Sub(h.clock.Now()))
-			if stored := h.store.load(testToken); !stored.UnfinishedLaunch() {
-				t.Fatalf("after the unanswered check the store holds the admitted launch %s, want an unfinished launch", stored.State)
-			}
-
-			h.store.fail("CheckLaunch", fmt.Errorf("launch claim %s: %w", testToken, tc.refusal))
-			for range 3 {
-				h.advance(testProbe)
-			}
-
-			got, stored := h.claim(), h.store.load(testToken)
-			h.m.mu.Lock()
-			waiting := h.m.relaunch
-			_, armed := h.m.timers[TimerRelaunch]
-			h.m.mu.Unlock()
-			if got.State != StateQueued || got.Locator != nil || waiting != nil || armed || stored.State != StateQueued {
-				t.Fatalf("after the tree's refusal the claim is %s (stored %s) with process %+v, retry %+v, timer armed %t; want queued in both, no process and no retry",
-					got.State, stored.State, got.Locator, waiting, armed)
-			}
-			h.wantStarts(testToken, 0)
-		})
-	}
-}
-
-// A boot launch whose work left is not revived by an unanswered final look read.
+// The negative control is a let-go that keeps the mark (letGo), under which the store still owes
+// the boot's relaunch of work its issue left, so the next boot would relaunch it.
 func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 	t.Parallel()
 	holds := true
-	reads := 0
+	// reads counts the reads of the look. failAt, once set, is the first read that fails: the read
+	// after the window-end decision's own settle, which holds. lookEnded is the look's answer once
+	// the reads answer again.
+	reads, failAt, lookEnded := 0, 0, false
 	c := queuedClaim()
 	c.State, c.Generation, c.Start = StateLaunching, 1, startOfPhase
 	c.Pending = &Delivery{ID: "outbox:56", Task: "check", CheckLook: CheckLook{Look: 1, OpenedAt: epoch}, LookID: "look-1", QueuedAt: epoch}
@@ -1617,10 +1185,10 @@ func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 		stepStandsAnswering(&holds, nil)(&h.deps)
 		h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
 			reads++
-			if reads >= 3 {
+			if failAt > 0 && reads >= failAt {
 				return false, context.DeadlineExceeded
 			}
-			return true, nil
+			return !lookEnded, nil
 		}
 	})
 	if err := h.store.PutDelivery(h.ctx, testToken, *c.Pending); err != nil {
@@ -1635,17 +1203,31 @@ func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 		t.Fatalf("opening the window: %v", err)
 	}
 	s.refuseWhere(nil)
-	if err := h.handle(spawnUnfinished); err != nil {
-		t.Fatalf("boot relaunch in window: %v", err)
+	if err := h.handle(spawnUnfinished); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("boot relaunch in window answered %v, want the window's wait", err)
 	}
-	holds = false
+	holds, failAt = false, reads+2
 	h.advance(until.Sub(h.clock.Now()))
-	if reads < 3 {
-		t.Fatalf("look read %d times, want failed final settlement", reads)
+	if reads < failAt {
+		t.Fatalf("look read %d times, want the final read after the window-end decision's settle (read %d)", reads, failAt)
 	}
-	if h.m.BootRelaunchOwed() {
-		t.Fatal("the refused boot launch is still owed after the final look read failed")
+	h.wantStarts(testToken, 0)
+	if got := h.claim(); got.State != StateLaunching || got.Locator != nil || !h.armed(TimerRelaunch) || h.armed(TimerBootRelaunch) {
+		t.Fatalf("after the failed look read the claim is %s with process %+v, machine's retry armed %t, boot's retry armed %t; want it launching with no process, waiting for the machine's retry alone",
+			got.State, got.Locator, h.armed(TimerRelaunch), h.armed(TimerBootRelaunch))
 	}
+	failAt, lookEnded = 0, true
+	h.advance(testProbe)
+	h.wantStarts(testToken, 0)
+	got, stored := h.claim(), h.store.load(testToken)
+	if got.State != StateQueued || got.Locator != nil || h.m.BootRelaunchOwed() || stored.OwedBootRelaunch() || !stored.RelaunchOwedAt.IsZero() {
+		t.Fatalf("once the look read answered the claim is %s with process %+v, boot relaunch owed %t; the store holds %s with relaunch owed at %v; want it queued with no process and no boot relaunch owed in either",
+			got.State, got.Locator, h.m.BootRelaunchOwed(), stored.State, stored.RelaunchOwedAt)
+	}
+	if h.armed(TimerRelaunch) || h.armed(TimerBootRelaunch) {
+		t.Fatalf("once the look read answered the machine's retry is armed %t and the boot's %t; want neither", h.armed(TimerRelaunch), h.armed(TimerBootRelaunch))
+	}
+	h.advance(testProbe)
 	h.wantStarts(testToken, 0)
 }
 
@@ -1663,7 +1245,8 @@ func TestAFreshSessionInTheWindowStopsNothing(t *testing.T) {
 	h.reach(StateReady)
 	running := h.locator()
 	s.refuseCalls("PutClaim")
-	if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
+	c := h.claim()
+	if err := h.m.EntryGiven(h.ctx, c.Role, c.GivenEntry+1); !errors.Is(err, s.err) {
 		t.Fatalf("the write that opens the window answered %v, want the store's refusal", err)
 	}
 	h.settle(h.m)
@@ -1685,143 +1268,60 @@ func TestAFreshSessionInTheWindowStopsNothing(t *testing.T) {
 	}
 }
 
-// A retirement repair before admission must not persist a launch for the previous session's agent.
-func TestWindowRetirementRepairDoesNotPersistAnUnadmittedLaunch(t *testing.T) {
+// Retiring a task while the boot's relaunch waits keeps that relaunch owed, in memory and in the
+// store, with its retry armed, and the relaunch is made once.
+func TestARetirementWhileTheBootsRelaunchWaitsKeepsItOwed(t *testing.T) {
 	t.Parallel()
-	lookHolds := true
-	c := queuedClaim()
-	c.Generation, c.Session, c.SessionFile, c.SessionAgent = 1, session, sessionFile, "agent-a"
-	c.Pending = &Delivery{ID: "outbox:57", Task: "check", CheckLook: CheckLook{Look: 1, OpenedAt: epoch}, LookID: "look-1", QueuedAt: epoch}
-	h, s := refusingHarness(t, c, func(h *harness) {
-		h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
-			return lookHolds, nil
-		}
-	})
-	if err := h.store.PutDelivery(h.ctx, testToken, *c.Pending); err != nil {
-		t.Fatal(err)
-	}
-	until := h.clock.Now().Add(testProbe)
-	s.refuseCalls("PutClaim")
-	if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
-		t.Fatalf("opening the window: %v", err)
-	}
-	s.refuseWhere(nil)
-	start := StartWork{Phase: phase.Testing, Generation: 1, Agent: "agent-b"}
-	if err := h.handle(RequestSpawn{Claim: testToken, Start: start}); err != nil {
-		t.Fatalf("start in window: %v", err)
-	}
-	lookHolds = false
-	h.store.fail("RetireDelivery", context.DeadlineExceeded)
-	h.advance(until.Sub(h.clock.Now()))
-	h.wantStarts(testToken, 0)
-	h.store.fail("RetireDelivery", nil)
-	h.store.fail("AdmitClaim", context.DeadlineExceeded)
-	h.advance(testProbe)
-	stored := h.store.load(testToken)
-	if stored.Pending != nil {
-		t.Fatalf("retirement repair did not remove the task: %+v", stored.Pending)
-	}
-	h.restart()
-	restarted := h.claim()
-	if restarted.State != StateQueued || restarted.UnfinishedLaunch() {
-		t.Fatalf("after retirement repair and restart claim is %s, unfinished=%t, session agent=%q; want queued with no unfinished launch before admission", restarted.State, restarted.UnfinishedLaunch(), restarted.SessionAgent)
-	}
-	h.wantStarts(testToken, 0)
-}
-
-// Retiring a task while a deferred admission waits keeps the live launch and its timer, and
-// retiring one while the boot's relaunch waits keeps that relaunch owed, in memory and in the
-// store, with its retry armed.
-func TestWindowRetirementKeepsTheDeferredLaunch(t *testing.T) {
-	t.Parallel()
-	for _, boot := range []bool{false, true} {
-		for _, look := range []bool{false, true} {
-			t.Run(fmt.Sprintf("boot=%t/look=%t", boot, look), func(t *testing.T) {
-				lookHolds := true
-				c := queuedClaim()
-				c.Generation = 1
-				if boot {
-					c.State = StateLaunching
-				} else {
-					c.State = StateFailed
-					c.Failure, c.FailureCause = "launch failures ran out", CauseNeverRegistered
+	for _, look := range []bool{false, true} {
+		t.Run(fmt.Sprintf("look=%t", look), func(t *testing.T) {
+			lookHolds := true
+			c := queuedClaim()
+			c.State, c.Generation = StateLaunching, 1
+			c.Pending = &Delivery{ID: "outbox:58", Task: "old task", Phase: phase.Testing, Generation: 1, QueuedAt: epoch}
+			if look {
+				c.Pending.CheckLook = CheckLook{Look: 1, OpenedAt: epoch}
+				c.Pending.LookID = "look-1"
+			}
+			h, _ := refusingHarness(t, c, func(h *harness) {
+				h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
+					return lookHolds, nil
 				}
-				c.Pending = &Delivery{ID: "outbox:58", Task: "old task", Phase: phase.Testing, Generation: 1, QueuedAt: epoch}
-				if look {
-					c.Pending.CheckLook = CheckLook{Look: 1, OpenedAt: epoch}
-					c.Pending.LookID = "look-1"
-				}
-				h, s := refusingHarness(t, c, func(h *harness) {
-					h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) {
-						return lookHolds, nil
-					}
-				})
-				if err := h.store.PutDelivery(h.ctx, testToken, *c.Pending); err != nil {
-					t.Fatal(err)
-				}
-				if boot {
-					if ok, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !ok || err != nil {
-						t.Fatalf("release unfinished launch: %t, %v", ok, err)
-					}
-					h.store.fail("AdmitClaim", context.DeadlineExceeded)
-					if err := h.handle(spawnUnfinished); err == nil {
-						t.Fatal("boot relaunch with unanswered admission returned no error")
-					}
-				} else {
-					until := h.clock.Now().Add(testProbe)
-					s.refuseCalls("PutClaim")
-					if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
-						t.Fatalf("opening the window: %v", err)
-					}
-					s.refuseWhere(nil)
-					if err := h.handle(RequestRetry{Claim: testToken}); err != nil {
-						t.Fatalf("request inside window: %v", err)
-					}
-					h.store.fail("AdmitClaim", context.DeadlineExceeded)
-					h.advance(until.Sub(h.clock.Now()))
-				}
-				h.store.fail("AdmitClaim", nil)
-				lookHolds = false
-				var retired bool
-				var err error
-				if look {
-					retired, err = h.m.RetireLookTask(h.ctx, c.Pending.CheckLook, false)
-				} else {
-					retired, err = h.m.RetireStoppedTask(h.ctx, phase.Testing, 1, 0)
-				}
-				if !retired || err != nil {
-					t.Fatalf("retiring task: %t, %v", retired, err)
-				}
-				stored := h.store.load(testToken)
-				wantStored := StateFailed
-				if boot {
-					wantStored = StateQueued
-				}
-				if stored.State != wantStored || stored.Pending != nil {
-					t.Fatalf("stored claim after retirement = %s, task %+v; want %s and no task", stored.State, stored.Pending, wantStored)
-				}
-				if boot {
-					// The boot's relaunch waits as its mark in the store (Claim.OwedBootRelaunch), the claim
-					// queued in memory as in the store and its retry armed.
-					if got := h.claim(); !got.OwedBootRelaunch() || got.Locator != nil || !stored.OwedBootRelaunch() || !h.armed(TimerBootRelaunch) {
-						t.Fatalf("live claim after retirement = %s (relaunch owed %t, stored %t), process %+v, retry armed %t; want the boot's relaunch owed in both and its retry armed",
-							got.State, got.OwedBootRelaunch(), stored.OwedBootRelaunch(), got.Locator, h.armed(TimerBootRelaunch))
-					}
-				} else {
-					if got := h.claim(); got.State != StateLaunching || got.Locator != nil {
-						t.Fatalf("live claim after retirement = %s, process %+v; want launching with no process", got.State, got.Locator)
-					}
-					h.m.mu.Lock()
-					waiting := h.m.relaunch
-					h.m.mu.Unlock()
-					if waiting == nil {
-						t.Fatal("waiting launch = nil, want the deferred admission's launch waiting")
-					}
-				}
-				h.advance(testProbe)
-				h.wantStarts(testToken, 1)
 			})
-		}
+			if err := h.store.PutDelivery(h.ctx, testToken, *c.Pending); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !ok || err != nil {
+				t.Fatalf("release unfinished launch: %t, %v", ok, err)
+			}
+			h.store.fail("AdmitClaim", context.DeadlineExceeded)
+			if err := h.handle(spawnUnfinished); err == nil {
+				t.Fatal("boot relaunch with unanswered admission returned no error")
+			}
+			h.store.fail("AdmitClaim", nil)
+			lookHolds = false
+			var retired bool
+			var err error
+			if look {
+				retired, err = h.m.RetireLookTask(h.ctx, c.Pending.CheckLook, false)
+			} else {
+				retired, err = h.m.RetireStoppedTask(h.ctx, phase.Testing, 1, 0)
+			}
+			if !retired || err != nil {
+				t.Fatalf("retiring task: %t, %v", retired, err)
+			}
+			stored := h.store.load(testToken)
+			if stored.State != StateQueued || stored.Pending != nil {
+				t.Fatalf("stored claim after retirement = %s, task %+v; want queued and no task", stored.State, stored.Pending)
+			}
+			// The boot's relaunch waits as its mark in the store (Claim.OwedBootRelaunch), the claim
+			// queued in memory as in the store and its retry armed.
+			if got := h.claim(); !got.OwedBootRelaunch() || got.Locator != nil || !stored.OwedBootRelaunch() || !h.armed(TimerBootRelaunch) {
+				t.Fatalf("live claim after retirement = %s (relaunch owed %t, stored %t), process %+v, retry armed %t; want the boot's relaunch owed in both and its retry armed",
+					got.State, got.OwedBootRelaunch(), stored.OwedBootRelaunch(), got.Locator, h.armed(TimerBootRelaunch))
+			}
+			h.advance(testProbe)
+			h.wantStarts(testToken, 1)
+		})
 	}
 }
 

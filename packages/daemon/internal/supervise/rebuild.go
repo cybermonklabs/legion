@@ -193,9 +193,10 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 // in each probe interval, and a
 // launch in the window starts no process, since a launch's first step is its launching write and
 // the launch ends where that write fails (writeTry). No launch is dropped for it: one whose
-// launching write the window held is tried again at the probe interval, a request's whose admission
-// it would hold is made at the window's end (reviveAfterWindow), and a release of an unfinished
-// launch waits for that end (ReleaseUnfinishedLaunch), which the boot's sweep tries again. No act of
+// launching write the window held is tried again at the probe interval, a request's revive the
+// window holds answers its wait to its requester, who asks again at the window's end (revive), and
+// a release of an unfinished launch waits for that end (ReleaseUnfinishedLaunch), which the boot's
+// sweep tries again. No act of
 // a decision is dropped either: one whose write the window held and left owed keeps its acts and
 // its report on the owed mark, and the window's end makes that write (TimerWindowEnd,
 // armWindowEnd).

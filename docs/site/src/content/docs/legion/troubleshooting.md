@@ -1826,15 +1826,13 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   lifecycle refusing the launch, a session another role holds, or work the issue left, even where
   a later call of the same relaunch got no answer. A stop ends the mark too. If the line keeps
   coming, look at the database.
-- **`supervise: the store did not answer the launch made at the window's end; trying it again at
-  the probe interval`**, with `request=` and `state=`, means the same for a launch that the window
-  after a refused claim write held back to its end: a workflow start, a person's or the
-  controller's retry, or the boot's relaunch. At the window's end the daemon settles the claim as
-  the request found it and makes the request's launch, and the daemon's Postgres did not answer
-  one of the calls above. The request was already answered, so nothing else starts the claim: it
-  waits `launching` with no process, and the launch is made again every `probe_interval_seconds`
-  until the store answers. Refusals are not retried, as above. If the line keeps coming, look at
-  the database.
+- **A start, a retry or a fresh session answered with the wait of the window after a refused claim
+  write** (`supervise: the claim's writes wait out the probe interval after a refused write`) means
+  the launch was not made and nothing was written: whoever asked makes it again at the window's
+  end. The daemon's outbox runs a workflow start's row again then, the boot's relaunch is tried
+  again then (the line above), and a person's request answers that wait and is asked again. A
+  fresh session stops nothing in the window: the agent keeps running until the session is asked
+  again.
 - **`supervise: the launch could not be written; trying it again at the probe interval`** means
   the daemon's Postgres did not take a launch's write, after the launch had let the claim's process
   go. The process is stopped and nothing is started; the claim waits `launching` with no process,

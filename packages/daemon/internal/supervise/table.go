@@ -204,9 +204,8 @@ const (
 	// TimerProbe is the re-probe of an uncertain process.
 	TimerProbe TimerKind = "probe"
 	// TimerRelaunch is the retry of a relaunch left waiting with no process (relaunchLater): one whose
-	// lifecycle check failed with no cleanup reserved, a launch whose write failed, or a request's
-	// revive the window after a refused claim write held back (reviveAfterWindow). The claim waits
-	// launching with no process until it fires.
+	// lifecycle check failed with no cleanup reserved, or a launch whose write failed. The claim
+	// waits launching with no process until it fires.
 	TimerRelaunch TimerKind = "relaunch"
 	// TimerBootRelaunch is the retry of the boot's relaunch of a launch it released, which a claim
 	// queued with that relaunch owed waits for (Claim.OwedBootRelaunch, armBootRelaunch). The claim
@@ -1479,9 +1478,6 @@ func fillTable(t *builder) {
 	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
-	// A request's revive the window after a refused claim write held back is made over the claim as
-	// the request found it (reviveAfterWindow), so an admission the tree lifecycle refuses leaves it
-	// queued or failed, as it was.
 	t.row(onRelaunchTimer, "the waiting relaunch is tried again", relaunchAgain,
 		[]ClaimState{StateFailed, StateQueued}, StateLaunching)
 	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,

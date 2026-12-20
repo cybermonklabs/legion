@@ -190,8 +190,8 @@ func (m *Machine) writeUnanswered(method string, err error) error {
 // as err does, its text and every error it wraps, so a caller that reads err finds what it found
 // before. errors.As finds it anywhere in a decision's answer, a join with a refusal included, so a
 // reader that tells a launch the store left unmade from one an answer decided reads the refusals
-// too (launchUnmade): a request's revive at the window's end after a refused claim write
-// (reviveAfterWindow), which makes the unmade launch again. It is made by value over a non-nil
+// too (launchUnmade), such as the end of a decision of the boot's relaunch (endBootRelaunch), which
+// makes the unmade launch again. It is made by value over a non-nil
 // err: an errors.As target of this type does not find a *storeUnanswered, and the zero value's
 // Error panics.
 type storeUnanswered struct{ error }
