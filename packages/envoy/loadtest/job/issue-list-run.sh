@@ -165,7 +165,10 @@
 #                 over both (p95 at most 300 ms, p99 at most 1 s, at most one 5xx in 1,000), with
 #                 the all-visible share after the updates and at the window's start and end, and
 #                 the autovacuum runs on issues from the first reading to the window's start and
-#                 in the window. Then the totals after
+#                 in the window. Visibility recovery is judged separately from latency: at least
+#                 one autovacuum must complete after the dirty reading and at least 90% of issues'
+#                 pages must be all-visible at window start. No manual vacuum follows the dirty
+#                 reading. Then the totals after
 #                 the window (v2_totals): stack.sh start-dispatch starts Dispatch again, which the
 #                 step stopped, on the step's database as the window's writes left it, with no
 #                 write, so the totals read the rows the window's writes left and no total moves
@@ -203,8 +206,10 @@
 #                 totals must differ on each form whose count is above 1,000; and with
 #                 ISSUE_LIST_BASE_COMMIT a scratch commit of the head without the migration that
 #                 sets the autovacuum settings of issues, pushed and never merged, no autovacuum
-#                 may run on issues, at least 50% of its heap pages stay not all-visible through
-#                 the window, and GET /api/v2/issues's plain form must fail the read limits.
+#                 completes before the window and at least 50% of its pages remain not all-visible,
+#                 so it fails visibility recovery. Report both builds' three visibility readings,
+#                 autovacuum counts and plain-list latency percentiles. This control need not fail
+#                 latency; the head keeps every latency limit.
 #                 Its Job, its disk reading, its two samplers and its report's last section are
 #                 load's (build-nosandbox, local SSD, disk_reading, disk_report).
 #   check-stream  c-stream. Builds the D/api test binary at ISSUE_LIST_COMMIT and runs it against

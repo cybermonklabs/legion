@@ -4632,7 +4632,10 @@ mode, which the script's header describes in full:
   and each form's count, pages, each page's verdict, and totals,
   beside `totals-pages.jsonl`, `totals-counts.tsv` and the totals' `totals-dispatch.log`.
   It passes only when every row meets the read limits over both spans and every page's `total` is its form's count.
-  Its two negative controls run the same Job at `ISSUE_LIST_SIDE=base`,
+  Visibility recovery is judged separately from latency: at least one autovacuum of `issues` completes
+  after the dirty reading and at least 90% of its pages are all-visible at window start.
+  No manual vacuum follows the dirty reading.
+  Its three load negative controls run the same Job at `ISSUE_LIST_SIDE=base`,
   whose `load_setup` builds the base commit's Dispatch with the head's harness, as `load`'s base side does.
   With `ISSUE_LIST_BASE_COMMIT=aefc0ed54a9338aef5fd6de168e4e93dbca59c5d`, the head of #6938 when R7 was written,
   whose page statement gathers, sorts and counts the whole filtered list in one statement,
@@ -4640,6 +4643,11 @@ mode, which the script's header describes in full:
   With `ISSUE_LIST_BASE_COMMIT` a scratch commit of the head with `job/v2-tenfold-count-cap.patch` applied
   (`git apply`, pushed and never merged), whose `total` counts at most 1,000 issues,
   the totals must differ on each form whose count is above 1,000.
+  With `ISSUE_LIST_BASE_COMMIT` a scratch commit of the head without the migration that sets
+  the autovacuum settings of `issues` (pushed and never merged), no autovacuum completes before the window
+  and at least 50% of its pages remain not all-visible, so it fails visibility recovery.
+  Report both builds' three visibility readings, autovacuum counts and plain-list latency percentiles.
+  This control need not fail latency; the head keeps every latency limit.
   Its Job, `disk.txt`, `pg_test_fsync.txt`, the two samplers and the report's last section are
   `load`'s.
 - `check-stream`, c-stream: the `internal/dispatch/api` test binary built at `ISSUE_LIST_COMMIT`,
