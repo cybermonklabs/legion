@@ -14,4 +14,4 @@ body: |-
   key.
 time: 2026-12-20T06:00:00Z
 custom:
-  Issue: prNNNNN
+  Issue: pr11095
