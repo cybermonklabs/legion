@@ -28,34 +28,83 @@ type OpenRun struct {
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
 // (EventSettle), in order: the attestation settle, the end of the issue's own runs that are over,
 // the release of its own retro held for its children, the join of its own tasks whose join wait a
-// re-admission carried, and the return of each task whose own head's read lacks an input
-// (returnLacking). The engine's settle of a fact (SettleFact) reads the other issues of the tree
+// re-admission carried, the return of each task whose own head's read lacks an input
+// (returnLacking), the release of each agent a returned input waits for from that input's stale
+// attesters (releaseBlockingAttesters), and the end of the runs that release made over
+// (endOverRuns again). The engine's settle of a fact (SettleFact) reads the other issues of the tree
 // too; what it decides of them stays the engine's.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
-	st.releaseBlockingAttesters()
 	st.settleAttestations()
 	st.endOverRuns(nil)
 	st.releaseHeldRetro()
 	st.joinCarried()
 	st.returnLacking()
+	st.releaseBlockingAttesters()
+	st.endOverRuns(nil)
 	return st.s, st.effects
 }
 
-// releaseBlockingAttesters handles a returned implementation whose agent is held by a run
-// attesting that input. The rejoin queues no work until the corrected input passes.
+// releaseBlockingAttesters frees the agent an input sent back to implementation waits for from
+// that input's stale attesters (INFRA-6532; LEGION's ruling (ii) on the agent/input cycle, by
+// INFRA-3570's R24 on stale passes). For each start the core holds waiting for its agent (a wait it
+// owns, Episode not 0, of the issue's generation, still valid, invalidAgentWait, and held by none of
+// the issue's children) whose task runs at its last implementation step, the task is such an
+// input, and it needs the agent that start runs under (startIdentity, as agentWaitReady reads it).
+// Each attester of that input holding that agent in an open run (rejoinBlockingAttesters) reads a
+// head the input no longer stands at, and the input cannot pass while that run holds its agent: the
+// attester is rejoined, so its join waits for the input's next pass, and the run end after this pass
+// ends its run. The pass runs after every other pass of the settle, so it reads every return the
+// settle's own passes made (returnLacking's among them). A settle after it releases nothing more: a
+// released attester waits for its join, and its run is ended.
+//
+// Obligations (C5): those of each rejoin: the attester's owed tasks are withdrawn as entry
+// superseded; it opens and closes none.
 func (st *stepping) releaseBlockingAttesters() {
 	if !st.s.Attests || st.s.Lingers {
 		return
 	}
-	for _, input := range st.s.Tasks {
-		if input.State == TaskRunning && input.Wait == WaitAgent && input.At == lastImplementation(input) {
-			st.rejoinBlockingAttesters(input, input.At)
+	for _, w := range st.s.AgentWaiters {
+		if w.Episode == 0 || w.Generation != st.s.Generation || w.ChildrenHeld || invalidAgentWait(st.s, w) != "" {
+			continue
 		}
+		ui, ok := taskIndex(st.s.Tasks, w.Task)
+		if !ok {
+			continue
+		}
+		input := st.s.Tasks[ui]
+		step, ok := stepAt(input, input.At)
+		if !ok || input.State != TaskRunning || input.AgentHeldByChildren || input.At != lastImplementation(input) {
+			continue
+		}
+		st.rejoinBlockingAttesters(input.ID, startIdentity(st.s, input, step, w.Claim))
 	}
 }
 
-// returnsLacking says whether the settle's last pass returns task t of s: the plan attests, the tree
+// rejoinBlockingAttesters rejoins each attester of the task input that holds the agent identity in
+// an open run: a task other than input that runs at a step waiting for nothing, held by none of the
+// issue's children, that implements nothing, whose step there holds an agent (no owner's step, no
+// merge) and attests input (attestedInputs), whose agent there (startIdentity) matches identity, and
+// that has an open run of the issue's generation at that place and role. Its occupancy of the agent
+// is forgotten (forgetRunningAgent) and it is rejoined (rejoinAttester). An attester of another
+// input, or on another agent, keeps its run.
+func (st *stepping) rejoinBlockingAttesters(input string, identity agentIdentity) {
+	for i, t := range st.s.Tasks {
+		step, ok := stepAt(t, t.At)
+		if !ok || t.ID == input || t.State != TaskRunning || t.Wait != "" || t.AgentHeldByChildren || implements(t) ||
+			step.Owner || step.Phase == Merging || !slices.Contains(attestedInputs(st.s, t, t.At), input) ||
+			!agentsMatch(identity, startIdentity(st.s, t, step, claimOf(st.s, t, t.At))) ||
+			!slices.ContainsFunc(st.s.OpenRuns, func(r OpenRun) bool {
+				return r.Generation == st.s.Generation && r.Task == t.ID && r.Place == t.At && r.Role == step.Role
+			}) {
+			continue
+		}
+		st.forgetRunningAgent(t.ID)
+		st.rejoinAttester(i)
+	}
+}
+
+// returnsLacking says whether the settle's return pass returns task t of s: the plan attests, the tree
 // does not linger, t's own pull request did not merge to main (it would stand as on main,
 // standsOnMain, or as merged at the merge's gate, mergeAttested; a merge into another issue's branch
 // is no merge of its work), t passed, or merges and waits for attestation at the merge's gate, which
@@ -68,7 +117,7 @@ func returnsLacking(s State, t Task) bool {
 		(readLacksInput(s, t) || implements(t) && unreadable(s, t))
 }
 
-// rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
+// rejoinsUnread says whether the settle's return pass rejoins task t of s (rejoinAttester: a new join,
 // its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
 // stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
 // gate, implements nothing, and cannot be read (unreadable).
@@ -90,7 +139,7 @@ func lackingWhy(s State, t, u Task) FailedInput {
 	return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.PassedHead, Unread: true}
 }
 
-// returnLacking is the settle's last pass: each task of the state the pass begins with that the pass
+// returnLacking is the settle's return pass: each task of the state the pass begins with that the pass
 // returns (returnsLacking) goes back to its last implementation step (returnInput): it runs again, its
 // Pass raised, and its start, the ordinary start of that step, is owed or held carrying its own head as
 // the one that failed, so its implementer brings the input in, or makes the head the current

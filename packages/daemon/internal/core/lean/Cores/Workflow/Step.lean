@@ -321,65 +321,6 @@ def oweFailedFrom (effects : List Effect) («from» : Nat) (id : String) (why : 
   | none => return effects
   | some at_ => return effects.set at_ { effects.getD at_ default with owe.failed := why }
 
-/-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
-attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
-step's start waits for the join of its needs at the next attempt. The rejoin enters that step, so it clears the step's
-round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
-request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
-rejoin reads (`rejoinedRow`). So a decision recorded before the rejoin neither passes nor rejects the new join, and a
-person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). It moves a task and calls into
-`review.go`, so it stands here. -/
-def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
-  let mut st := st
-  let mut t := st.s.tasks.getD ti default
-  let place := firstAttesting t
-  let (step, ok) := stepAt t place
-  if implements t || !ok then
-    return st
-  let «from» := standing t
-  st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
-  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
-  st := { st with s.tasks := putTask st.s.tasks ti t }
-  st := clearRejoinedRound st t place step
-  st := (emit st { (default : Effect) with
-    kind := EffectJoin
-    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase, «from»,
-              reason := rejoinReason } }).2
-  return st
-
-/-- Requeue an open attester of the input when it occupies the implementing step's agent. The
-queued join waits for the input's next pass. -/
-def rejoinBlockingAttesters (st : Stepping) (input : Task) (place : Int64) : Stepping := Id.run do
-  let mut st := st
-  let (step, ok) := stepAt input place
-  if !ok || step.owner || step.phase == Merging then
-    return st
-  let identity := agentOfStep step (claimOf st.s input place)
-  for i in [0:st.s.tasks.length] do
-    let t := st.s.tasks.getD i default
-    let (other, ok) := stepAt t t.«at»
-    if !ok || t.id == input.id || t.state != TaskRunning || t.wait != "" ||
-        t.agentHeldByChildren || implements t || !(attestedInputs st.s t t.«at»).contains input.id then
-      continue
-    if !agentsMatch identity (startIdentity st.s t other (claimOf st.s t t.«at»)) then
-      continue
-    if !(st.s.openRuns.any fun run => run.generation == st.s.generation && run.task == t.id &&
-        run.place == t.«at» && run.role == other.role) then
-      continue
-    st := forgetRunningAgent st t.id
-    st := rejoinAttester st i
-  return st
-
-/-- Release attesters holding an implementation's agent before the settle ends over runs. -/
-def releaseBlockingAttesters (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
-    return st
-  let mut st := st
-  for input in st.s.tasks do
-    if input.state == TaskRunning && input.wait == WaitAgent && input.«at» == lastImplementation input then
-      st := rejoinBlockingAttesters st input input.«at»
-  return st
-
 /-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
 Pass raised, and that place entered moved back, its owed start carrying `why`. An input that leaves its place for
 it leaves no start owed there: each is mooted, no longer wanted (`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
@@ -534,6 +475,31 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
+/-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
+attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
+step's start waits for the join of its needs at the next attempt. The rejoin enters that step, so it clears the step's
+round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
+request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
+rejoin reads (`rejoinedRow`). So a decision recorded before the rejoin neither passes nor rejects the new join, and a
+person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). It moves a task and calls into
+`review.go`, so it stands here. -/
+def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  let place := firstAttesting t
+  let (step, ok) := stepAt t place
+  if implements t || !ok then
+    return st
+  let «from» := standing t
+  st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
+  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
+  st := { st with s.tasks := putTask st.s.tasks ti t }
+  st := clearRejoinedRound st t place step
+  st := (emit st { (default : Effect) with
+    kind := EffectJoin
+    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase, «from»,
+              reason := rejoinReason } }).2
+  return st
 
 def settleAttestations (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
@@ -1117,11 +1083,57 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
-/-- Go's `settle` (`settle.go`). -/
+/-- Go's `rejoinBlockingAttesters` (`settle.go`): each attester of the task `input` that holds the agent `identity` in
+an open run is rejoined. It is a task other than `input` that runs at a step of its line waiting for nothing, held by
+none of the issue's children, that implements nothing, whose step there is no owner's and no merge and attests `input`
+(`attestedInputs`), whose agent there (`startIdentity`) matches `identity`, and of which `openRuns` holds a run of the
+issue's generation at its place and that step's role. Its occupancy of the agent is forgotten (`forgetRunningAgent`)
+and it is rejoined (`rejoinAttester`). An attester of another input, or on another agent, keeps its run. -/
+def rejoinBlockingAttesters (st : Stepping) (input : String) (identity : AgentIdentity) : Stepping := Id.run do
+  let mut st := st
+  for ti in [0:st.s.tasks.length] do
+    let t := st.s.tasks.getD ti default
+    let (step, ok) := stepAt t t.«at»
+    if !ok || t.id == input || t.state != TaskRunning || t.wait != "" || t.agentHeldByChildren || implements t ||
+        step.owner || step.phase == Merging || !(attestedInputs st.s t t.«at»).contains input ||
+        !agentsMatch identity (startIdentity st.s t step (claimOf st.s t t.«at»)) ||
+        !(st.s.openRuns.any fun r => r.generation == st.s.generation && r.task == t.id && r.place == t.«at» &&
+          r.role == step.role) then
+      continue
+    st := forgetRunningAgent st t.id
+    st := rejoinAttester st ti
+  return st
+
+/-- Go's `releaseBlockingAttesters` (`settle.go`, INFRA-6532; LEGION's ruling (ii) on the agent/input cycle, by
+INFRA-3570's R24 on stale passes): for each start the core holds waiting for its agent (`episode` not 0, of the
+issue's generation, a valid wait, `invalidAgentWait`, held by none of the issue's children) whose task runs at its last
+implementation step, not held for its children, the attesters of that task holding the agent the start runs under
+(`startIdentity`, as `agentWaitReady` reads it) are rejoined (`rejoinBlockingAttesters`). The settle's run end after it
+ends their runs. -/
+def releaseBlockingAttesters (st : Stepping) : Stepping := Id.run do
+  if !st.s.attests || st.s.lingers then
+    return st
+  let mut st := st
+  for w in st.s.agentWaiters do
+    if w.episode == 0 || w.generation != st.s.generation || w.childrenHeld || invalidAgentWait st.s w != "" then
+      continue
+    let (ui, ok) := taskIndex st.s.tasks w.task
+    if !ok then
+      continue
+    let input := st.s.tasks.getD ui default
+    let (step, ok) := stepAt input input.«at»
+    if !ok || input.state != TaskRunning || input.agentHeldByChildren || input.«at» != lastImplementation input then
+      continue
+    st := rejoinBlockingAttesters st input.id (startIdentity st.s input step w.claim)
+  return st
+
+/-- Go's `settle` (`settle.go`): the attestations settled, the runs over ended, the held retros released, the carried
+joins made again, the return pass (`returnLacking`), then the release of the agents returned inputs wait for
+(`releaseBlockingAttesters`) and the end of the runs it made over. -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := releaseBlockingAttesters st
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := endOverRuns (releaseBlockingAttesters
+    (returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))))) none
   (st.s, st.effects)
 
 /-- Go's `settleStart` (`settle.go`): the run end alone, before a start runs `starting` again. -/
