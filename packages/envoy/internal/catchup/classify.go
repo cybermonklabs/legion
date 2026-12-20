@@ -2,7 +2,10 @@ package catchup
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -10,6 +13,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+// acknowledgementAge is how much older than step 2's read an acknowledges may be. An equal binding
+// of a missing head can come back only after the head was registered, retired after 72 hours with
+// no presence, collected more than 72 hours later and its delete marker expired 72 hours after
+// that, so this refuses every stale acknowledgement and still lets a slow host's report finish.
+const acknowledgementAge = 72 * time.Hour
 
 // ClassKind is what a context's classification lets a request do with it.
 type ClassKind uint8
@@ -86,12 +95,19 @@ func Classify(in ClassInput) Class {
 	return Class{Kind: ClassRetired, Row: 7, Resolution: resolution, Pair: pair}
 }
 
+// classification is one classification's read: the head it classified, which a step 2 commit is
+// conditional on, the bucket's generation and the selected history it read under, the landing of
+// the head's value, the generation key's stored time (zero for none), the service's clock at the
+// read and the class. failure is why a read failed, for the log.
 type classification struct {
 	head       head
 	generation string
 	history    listenerwire.RecoveryChain
+	landed     landing
+	seen       time.Time
 	at         time.Time
 	class      Class
+	failure    error
 }
 
 // classify reads a context's classification evidence on conn. A failed read is a class, not an
@@ -108,17 +124,79 @@ func (s *Service) classify(ctx context.Context, conn *bus.Client, sid, cid strin
 			if ctx.Err() != nil {
 				return classification{}, ctx.Err()
 			}
-			return classification{at: at, class: Classify(ClassInput{Failed: true})}, nil
+			return classification{at: at, class: Classify(ClassInput{Failed: true}), failure: err}, nil
 		}
-		ev, history, stale, failed := s.resolutionEvidence(ctx, conn, h, subject, true)
+		read := s.resolutionEvidence(ctx, conn, h, subject, true)
 		if ctx.Err() != nil {
 			return classification{}, ctx.Err()
 		}
-		if stale {
+		if read.stale {
 			continue
 		}
-		return classification{head: h, generation: ev.Generation, history: history, at: at, class: Classify(ClassInput{Failed: failed, Creation: h.creation, Evidence: ev})}, nil
+		return classification{
+			head: h, generation: read.ev.Generation, history: read.history, landed: read.landed, seen: read.seen, at: at,
+			class:   Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev}),
+			failure: read.failure,
+		}, nil
 	}
+}
+
+// binding is what c's challenge binds: the request subject's ckey, the bucket's generation, the
+// head key's revision, the SHA-256 of the value's bytes as read, the history it read under, the
+// reason, for retired the retirement record's pair, and the service's clock at the read.
+func (c classification) binding() (native.ContextBinding, error) {
+	ckey, err := native.ContextCkey(c.head.sid, c.head.cid)
+	if err != nil {
+		return native.ContextBinding{}, err
+	}
+	selected := resolutionHistory(c.history)
+	restores := make([]native.ContextHistoryRestore, 0, len(selected.Restores))
+	for _, restore := range selected.Restores {
+		restores = append(restores, native.ContextHistoryRestore{StreamID: restore.StreamID, RestoredThrough: restore.RestoredThrough})
+	}
+	history, err := native.ContextHistory(selected.Identity, restores)
+	if err != nil {
+		return native.ContextBinding{}, err
+	}
+	state := sha256.Sum256(c.head.body)
+	b := native.ContextBinding{
+		Context: ckey, Generation: c.generation, Revision: c.head.revision, State: hex.EncodeToString(state[:]),
+		History: history, Reason: native.ContextChallengeUnknown, At: c.at,
+	}
+	switch c.class.Kind {
+	case ClassUnknown:
+	case ClassRetired:
+		b.Reason, b.Retirement = native.ContextChallengeRetired, &native.ContextRetirementPair{Seq: c.class.Pair.Seq, Stream: c.class.Pair.Stream}
+	default:
+		return native.ContextBinding{}, fmt.Errorf("a context classified by row %d binds no challenge", c.class.Row)
+	}
+	return b, nil
+}
+
+// challenge is the challenge answer of change for c's class.
+func (c classification) challenge(change string) (native.ContextChallenge, error) {
+	b, err := c.binding()
+	if err != nil {
+		return native.ContextChallenge{}, err
+	}
+	return native.ContextChallenge{Change: change, Challenge: b, GenerationSeen: c.seen}, nil
+}
+
+// accepts reports whether acknowledges lets step 2 replace the state c's challenge binds: a binding
+// equal to c's in every field but at, its context the request subject's ckey among them, whose at is
+// at most acknowledgementAge before c's read.
+func (c classification) accepts(acknowledges *native.ContextBinding) (bool, error) {
+	if acknowledges == nil || c.class.Kind != ClassUnknown && c.class.Kind != ClassRetired {
+		return false, nil
+	}
+	b, err := c.binding()
+	if err != nil {
+		return false, err
+	}
+	a := *acknowledges
+	sameRetirement := (a.Retirement == nil) == (b.Retirement == nil) && (a.Retirement == nil || *a.Retirement == *b.Retirement)
+	return a.Context == b.Context && a.Generation == b.Generation && a.Revision == b.Revision && a.State == b.State &&
+		a.History == b.History && a.Reason == b.Reason && sameRetirement && c.at.Sub(a.At) <= acknowledgementAge, nil
 }
 
 // resolve reads the evidence that classify reads, with no landing wait and no sync, for a reader
@@ -128,78 +206,122 @@ func (s *Service) resolve(ctx context.Context, conn *bus.Client, h head, reg lis
 	if err != nil {
 		return contextstate.Resolution{}, err
 	}
-	ev, _, _, _ := s.resolutionEvidence(ctx, conn, h, subject, false)
+	read := s.resolutionEvidence(ctx, conn, h, subject, false)
 	if ctx.Err() != nil {
 		return contextstate.Resolution{}, ctx.Err()
 	}
-	return contextstate.ResolveRegistration(reg, identity, ev), nil
+	return contextstate.ResolveRegistration(reg, identity, read.ev), nil
+}
+
+// evidenceRead is what resolutionEvidence read: the resolver's evidence, the selected history, the
+// landing of the head's value where it waited for it, and the generation key's stored time where
+// it classifies. stale is a value a later one replaced during the landing wait; failure is a read
+// that failed.
+type evidenceRead struct {
+	ev      contextstate.Evidence
+	history listenerwire.RecoveryChain
+	landed  landing
+	seen    time.Time
+	stale   bool
+	failure error
 }
 
 // resolutionEvidence reads h's evidence, then the head key and both streams' identities again,
-// so a restore or write between the reads makes the evidence inconsistent. stale reports a value
-// a later one replaced during the landing wait.
-func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h head, subject string, wait bool) (ev contextstate.Evidence, history listenerwire.RecoveryChain, stale, failed bool) {
-	ev = contextstate.Evidence{Head: h.value, HeadRevision: h.revision}
+// so a restore or write between the reads makes the evidence inconsistent. A classification (wait)
+// waits for the value's landing and reads the generation key of the generation those reads name
+// before the reads again; a resolve proves landing by reads alone.
+func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h head, subject string, wait bool) (read evidenceRead) {
+	read.ev = contextstate.Evidence{Head: h.value, HeadRevision: h.revision}
+	failed := func(err error) evidenceRead {
+		read.failure = err
+		return read
+	}
 	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
 	if err != nil {
-		return ev, history, false, true
+		return failed(err)
 	}
-	ev.Generation = bucket.ID
+	read.ev.Generation = bucket.ID
 	notifications, err := conn.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
-		return ev, history, false, true
+		return failed(err)
 	}
-	ev.History.Identity, ev.FirstSeq = notifications.ID, notifications.FirstSequence
-	history, err = listenerwire.DecodeRecoveryChain(bus.Stream, notifications.ID, notifications.Metadata)
-	if err != nil {
-		return ev, history, false, false
+	read.ev.History.Identity, read.ev.FirstSeq = notifications.ID, notifications.FirstSequence
+	if read.history, err = listenerwire.DecodeRecoveryChain(bus.Stream, notifications.ID, notifications.Metadata); err != nil {
+		return read
 	}
-	ev.History, ev.HistoryRead = resolutionHistory(history), true
+	read.ev.History, read.ev.HistoryRead = resolutionHistory(read.history), true
 	if wait {
-		landed, err := s.awaitLanding(ctx, conn, h)
-		if landed.stale {
-			return ev, history, true, false
+		read.landed, err = s.awaitLanding(ctx, conn, h)
+		if read.landed.stale {
+			read.stale = true
+			return read
 		}
 		if err != nil && !errors.Is(err, errLandingWait) {
-			return ev, history, false, true
+			return failed(err)
 		}
-		ev.Landed = err == nil
-	} else if ev.Landed, err = s.headLanded(ctx, conn, h, subject, bucket, notifications); err != nil {
-		return ev, history, false, true
+		read.ev.Landed = err == nil
+	} else if read.ev.Landed, err = s.headLanded(ctx, conn, h, subject, bucket, notifications); err != nil {
+		return failed(err)
 	}
-	for from := max(1, ev.FirstSeq); ; {
+	for from := max(1, read.ev.FirstSeq); ; {
 		r, found, err := s.nextRecord(ctx, conn, subject, from)
 		var corrupt corruptHeadRecord
 		if errors.As(err, &corrupt) {
-			ev.Records = append(ev.Records, listenerwire.CatchupResolutionRecord{Seq: corrupt.seq, Revision: corrupt.revision, Corrupt: true})
+			read.ev.Records = append(read.ev.Records, listenerwire.CatchupResolutionRecord{Seq: corrupt.seq, Revision: corrupt.revision, Corrupt: true})
 			from = corrupt.seq + 1
 			continue
 		}
 		if err != nil {
-			return ev, history, false, true
+			return failed(err)
 		}
 		if !found {
 			break
 		}
 		if !r.marker {
-			ev.Records = append(ev.Records, listenerwire.CatchupResolutionRecord{Seq: r.seq, Revision: r.revision, Head: r.value})
+			read.ev.Records = append(read.ev.Records, listenerwire.CatchupResolutionRecord{Seq: r.seq, Revision: r.revision, Head: r.value})
 		}
 		from = r.seq + 1
 	}
-	if notifications, err = conn.StreamStatus(ctx, bus.Stream, ""); err != nil {
-		return ev, history, false, true
+	if wait {
+		if read.seen, err = s.generationSeen(ctx, conn, read.ev.Generation); err != nil {
+			return failed(err)
+		}
 	}
-	ev.FirstSeqAgain, ev.Again.Notifications = notifications.FirstSequence, notifications.ID
+	if notifications, err = conn.StreamStatus(ctx, bus.Stream, ""); err != nil {
+		return failed(err)
+	}
+	read.ev.FirstSeqAgain, read.ev.Again.Notifications = notifications.FirstSequence, notifications.ID
 	again, err := s.readHead(ctx, conn, h.sid, h.cid)
 	if err != nil {
-		return ev, history, false, true
+		return failed(err)
 	}
-	ev.Again.HeadRevision = again.revision
+	read.ev.Again.HeadRevision = again.revision
 	if bucket, err = conn.StreamStatus(ctx, contextRecordsStream, ""); err != nil {
-		return ev, history, false, true
+		return failed(err)
 	}
-	ev.Again.Generation, ev.RecordsRead = bucket.ID, true
-	return ev, history, false, false
+	read.ev.Again.Generation, read.ev.RecordsRead = bucket.ID, true
+	return read
+}
+
+// generationSeen is the stored time of generation's key (listenerwire.CatchupGenerationKey), the
+// server's timestamp of its message, or the zero time while the key does not exist. The read waits
+// at most recordAttemptWait, so a read that draws no answer fails within the operation's bound and
+// the request answers unavailable.
+func (s *Service) generationSeen(ctx context.Context, conn *bus.Client, generation string) (time.Time, error) {
+	key, err := listenerwire.CatchupGenerationKey(generation)
+	if err != nil {
+		return time.Time{}, err
+	}
+	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	defer cancel()
+	msg, held, err := s.keyValue(attempt, conn, contextRecordsStream, keyPrefix()+key)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the generation key %s: %w", key, err)
+	}
+	if !held {
+		return time.Time{}, nil
+	}
+	return msg.Time, nil
 }
 
 // headLanded is awaitLanding's proof by reads alone: the head subject's record of h, a restored

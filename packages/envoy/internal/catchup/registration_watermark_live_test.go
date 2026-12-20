@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -116,8 +118,8 @@ func TestTheRegistrationWatermarkDecidesEachCase(t *testing.T) {
 	}{
 		{"(i) a retried registration whose answer was lost", func(row watermarkRow) {
 			n := row.r.contextOf(1, row.sid, 0)
-			request := n.registerRequest(alphaTopic)
-			first := admitted(row.t, "the registration", n.registerWith(request))
+			answer, request := n.admit(n.registerRequest(alphaTopic))
+			first := admitted(row.t, "the registration", answer)
 			var unread []uint64
 			for range 2 {
 				unread = append(unread, row.copyIn(n.ctx, retentionCopyTTL))
@@ -213,16 +215,6 @@ func TestTheRegistrationWatermarkDecidesEachCase(t *testing.T) {
 		sessions = append(sessions, "ses_watermark_"+string(rune('a'+i)))
 	}
 	r := newRig(t, rigConfig{sessions: sessions})
-	// A saved pair counts only once the mailbox stream is older than the replica's clock skew.
-	mailboxes, err := r.js.Stream(testnats.Context(t), native.MailboxStream)
-	if err != nil {
-		t.Fatalf("read %s: %v", native.MailboxStream, err)
-	}
-	created := mailboxes.CachedInfo().Created
-	testwait.Until(t, "the mailbox stream to age past the clock skew", func() (time.Duration, bool) {
-		age := time.Since(created)
-		return age, age > retentionSkew
-	})
 	r.start("a", 0, replicaConfig{
 		hooks: catchup.Hooks{RetentionTTL: retentionTTL},
 		env: []string{
@@ -290,10 +282,11 @@ func TestTheRegistrationAnswerCarriesThePairCapturedBeforeItsRecord(t *testing.T
 		})
 	}}})
 	c := r.contextOf(1, rigSession, 0)
+	request := c.registerRequest(alphaTopic)
+	challenge := challenged(t, "the registration of a new context", c.registerWith(request))
 	target.Store(c.contextSubject())
 	armed.Store(true)
-	request := c.registerRequest(alphaTopic)
-	answers := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, request))
+	answers := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, acknowledging(request, challenge.Challenge)))
 	testwait.Receive(t, "the registration to reach its record's write", arrived)
 	atWrite := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: c.ctx, OriginSubject: contracts.AgentSubject(catchuptest.CopyProject, rigSession)})
 	close(proceed)
@@ -330,34 +323,167 @@ func TestTheRegistrationAnswerCarriesThePairCapturedBeforeItsRecord(t *testing.T
 	}
 }
 
-func TestASavedRegistrationPairRequiresAProvedMailboxIdentity(t *testing.T) {
+// A retried registration answers its saved pair and captured triple ((24g) third run): a
+// registration captures its pair less than S after ENVOY_MAILBOXES was created, its answer is lost,
+// and the library retries it under its change id. The retry answers the pair and the triple its
+// descriptor holds, the mailbox_stream_id included, and the same first watermark, and writes
+// nothing; so does a retry after a restore of ENVOY_MAILBOXES has given that stream a new identity.
+func TestARetriedRegistrationAnswersItsSavedPairAndCapturedTriple(t *testing.T) {
 	for _, restore := range []bool{false, true} {
-		name := "stream creation lies inside the clock-skew window"
-		skew := "5m"
+		name := "captured less than S after the mailbox stream was created"
 		if restore {
-			name, skew = "mailbox stream has a recovery record", "0s"
+			name = "after a restore of the mailbox stream"
 		}
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
-			r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=" + skew}})
+			r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=5m"}})
 			c := r.contextOf(1, rigSession, 0)
-			request := c.registerRequest(alphaTopic)
-			first := admitted(t, "the first registration", c.registerWith(request))
-			before := r.writer.Head(c.sid, c.ctx).Revision
+			answer, request := c.admit(c.registerRequest(alphaTopic))
+			first := admitted(t, "the registration", answer)
 			if restore {
 				r.writer.RestoreMailboxes(listenerwire.CatchupRecoveryRecord{
 					RecoveryID: "mailbox-pair-proof", PreviousStreamID: first.MailboxStreamID,
 					StreamID: "mailboxes-after-pair", RestoredThrough: r.writer.MailboxTail(),
 				})
 			}
-			answer := c.registerWith(retryOf(request))
-			if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalUnavailable ||
-				answer.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
-				t.Fatalf("an unproved saved pair answered %+v, want unavailable with its retry interval", answer)
+			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			retry := admitted(t, "the retried registration", c.registerWith(retryOf(request)))
+			if !sameCommit(retry.Commit, first.Commit) || retry.MailboxStreamID != first.MailboxStreamID ||
+				retry.AccountedSeq != first.AccountedSeq || !retry.AccountedAt.Equal(first.AccountedAt) {
+				t.Errorf("the retry answered %+v under %s with the first watermark %d at %s, want the saved %+v under %s with %d at %s",
+					retry.Commit, retry.MailboxStreamID, retry.AccountedSeq, retry.AccountedAt, first.Commit, first.MailboxStreamID, first.AccountedSeq, first.AccountedAt)
 			}
-			if after := r.writer.Head(c.sid, c.ctx).Revision; after != before {
-				t.Errorf("the refused retry moved the head from %d to %d", before, after)
-			}
+			committedNothing(t, r, c, "the retried registration", revision, before)
 		})
 	}
+}
+
+// A changed pair computes the first watermark from the original captures ((24g) first run): a
+// registration R captures the triple (A, N, T) and is confirmed at old35; ENVOY_NOTIFICATIONS is
+// restored through 33 and ENVOY_MAILBOXES under a new identity, and a later context L registers with
+// the same numeric tail N under that new identity and takes it as its watermark; the new epoch then
+// lands R's head again after L's record. The registration again of R is answered with the changed
+// resolved pair and R's own captured triple, and since L's watermark is under another mailbox
+// identity, whose tails are not comparable with R's, the first watermark is accounted_seq 0 with
+// no accounted_at: the old watermark suppresses no retention gap, and nothing of today's clock or
+// tail takes part.
+func TestAChangedPairComputesTheFirstWatermarkFromTheOriginalCaptures(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	fillResolutionThrough(t, r, 33)
+	c := r.contextOf(1, rigSession, 0)
+	_, accepted, seq := unconfirmedRegistration(t, r, c)
+	h := *r.writer.Head(c.sid, c.ctx).Value
+	captured := h.Registration.Watermark
+	original := r.writer.NotificationsIdentity()
+	old := resolutionStream(t, original)
+	h.Registration.Identity.Revision, h.Change.Identity.Revision = new(accepted), new(accepted)
+	h.Registration.Seq, h.Registration.Stream = new(seq), old
+	h.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: h.Registration.Identity, Seq: seq, Stream: old}
+	revision := r.writer.WriteHead(c.sid, c.ctx, h, accepted)
+	confirmed := r.writer.Landed(c.sid, c.ctx, revision)
+	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := uint64(34); n <= confirmed; n++ {
+		if err := stream.DeleteMsg(testnats.Context(t), n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-changed-pair", PreviousStreamID: original, StreamID: "changed-pair-restored", RestoredThrough: 33})
+	r.writer.RestoreMailboxes(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-mailboxes", PreviousStreamID: captured.MailboxStreamID, StreamID: "mailboxes-after-restore", RestoredThrough: r.writer.MailboxTail()})
+	r.start("a", 0, replicaConfig{})
+	l := r.contextOf(1, rigSession, 1)
+	later := l.registered(alphaTopic)
+	if later.Commit.Watermark.Seq != captured.Seq || later.MailboxStreamID == captured.MailboxStreamID {
+		t.Fatalf("L captured the tail %d under %s, want R's numeric tail %d under another identity than %s", later.Commit.Watermark.Seq, later.MailboxStreamID, captured.Seq, captured.MailboxStreamID)
+	}
+	r.writer.Position(rigSession, l.ctx, native.NativePosition{
+		MailboxStreamID: later.MailboxStreamID, RegistrationSeq: later.Commit.RegistrationSeq, RegistrationStream: later.Commit.RegistrationStream,
+		AccountedSeq: later.Commit.Watermark.Seq, AccountedAt: later.Commit.Watermark.At,
+	})
+	last := r.streamInfo(bus.Stream).State.LastSeq
+	catchuptest.AttachHeadSource(t, r.cluster, 2, revision)
+	relanded := testwait.Until(t, "the new epoch to land R's head again", func() (uint64, bool) {
+		for _, record := range r.writer.Records(c.sid, c.ctx) {
+			if record.Revision == revision && record.Seq > last {
+				return record.Seq, true
+			}
+		}
+		return 0, false
+	})
+	result := admitted(t, "R's registration again", c.registerWith(listenerwire.CatchupRegisterRequest{RequestID: newRequestID(), Change: newChangeID(), Scope: c.scope, Projects: c.projects, Topics: []string{}}))
+	if result.Commit.RegistrationSeq != relanded || result.Commit.RegistrationSeq <= later.Commit.RegistrationSeq {
+		t.Errorf("R's registration again answered the pair %d, want the changed pair %d after L's record %d", result.Commit.RegistrationSeq, relanded, later.Commit.RegistrationSeq)
+	}
+	if result.MailboxStreamID != captured.MailboxStreamID || result.Commit.Watermark.Seq != captured.Seq || !result.Commit.Watermark.At.Equal(captured.At) {
+		t.Errorf("R's registration again answered the triple %s/%+v, want its original capture %+v", result.MailboxStreamID, result.Commit.Watermark, captured)
+	}
+	if result.AccountedSeq != 0 || !result.AccountedAt.IsZero() {
+		t.Errorf("R's first watermark is %d at %s, want accounted_seq 0 and no accounted_at: L's watermark of the same numeric tail is under another mailbox identity", result.AccountedSeq, result.AccountedAt)
+	}
+}
+
+// A watermark with no mailbox_stream_id hides no retention gap ((24g) second run): an earlier
+// context's position holds a watermark with no mailbox_stream_id, so a later registration's first
+// watermark, which reads that context's, is accounted_seq 0 with no accounted_at, and the
+// registration advances no position.
+func TestAWatermarkWithNoMailboxStreamIdHidesNoRetentionGap(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	o := r.contextOf(1, rigSession, 0)
+	o.registered(alphaTopic)
+	tail := r.writer.MailboxTail()
+	raw, err := native.EncodeNativePosition(native.NativePosition{
+		MailboxStreamID: r.writer.MailboxIdentity(), MailboxSubject: mailboxOf(t, o), RegistrationStream: r.writer.RegistrationStream(),
+		AccountedSeq: tail, AccountedAt: time.Now(), Outcome: native.OutcomeHandled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	delete(fields, "mailbox_stream_id")
+	if raw, err = json.Marshal(fields); err != nil {
+		t.Fatal(err)
+	}
+	positions, err := r.js.KeyValue(testnats.Context(t), native.PositionsBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := native.NativePositionKey(rigSession, o.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := positions.Put(testnats.Context(t), key, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := r.contextOf(1, rigSession, 1)
+	result := n.registered(alphaTopic)
+	if result.AccountedSeq != 0 || !result.AccountedAt.IsZero() {
+		t.Errorf("the registration's first watermark is %d at %s, want accounted_seq 0 and no accounted_at: an earlier context's watermark names no mailbox identity", result.AccountedSeq, result.AccountedAt)
+	}
+	if entry, err := positions.Get(testnats.Context(t), key); err != nil || entry.Revision() != written {
+		t.Errorf("the earlier context's position moved: %v, %v", entry, err)
+	}
+	nKey, err := native.NativePositionKey(rigSession, n.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry, err := positions.Get(testnats.Context(t), nKey); err == nil {
+		t.Errorf("the registration wrote a position %s at %d", nKey, entry.Revision())
+	}
+}
+
+// mailboxOf is c's own mailbox subject.
+func mailboxOf(t *testing.T, c *contextClient) string {
+	t.Helper()
+	subject, err := native.SessionMailboxSubject(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return subject
 }

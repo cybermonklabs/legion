@@ -77,6 +77,29 @@ func (h head) confirmed() bool {
 	return h.value != nil && h.value.Registration.Seq != nil
 }
 
+// kept is h's value for a write that rewrites h's key: the same head, the registration's identity,
+// its witness and the newest change's identity included, with each null revision written as the
+// revision it names, h's own. A rewrite that copied a null would name its own revision, a new
+// identity. Only a registration's commit writes a new descriptor.
+func (h head) kept() listenerwire.CatchupContextHead {
+	value := *h.value
+	named := func(id listenerwire.CatchupHeadIdentity) listenerwire.CatchupHeadIdentity {
+		if id.Revision == nil {
+			revision := h.revision
+			id.Revision = &revision
+		}
+		return id
+	}
+	value.Registration.Identity = named(value.Registration.Identity)
+	value.Change.Identity = named(value.Change.Identity)
+	if value.Registration.Witness != nil {
+		witness := *value.Registration.Witness
+		witness.Identity = named(witness.Identity)
+		value.Registration.Witness = &witness
+	}
+	return value
+}
+
 // unregisteredRefusal is the refusal of a change of a context whose head holds no registration in
 // force: unknown for a head that carries lost, whatever its status, for a creation record and for no
 // value; retired for a retirement that carries no lost. The refusal names no position.

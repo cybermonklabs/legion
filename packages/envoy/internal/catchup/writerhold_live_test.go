@@ -388,7 +388,13 @@ func TestAWriterHoldOnThePinnedConnectionLandsNoHeldWrite(t *testing.T) {
 		h.writerHold()
 		refusedAfterTheHold(t, "the held registration", native.ContextRefusalUnavailable, testwait.Receive(t, "the held registration's answer", answer))
 		h.ended(0)
-		h.c.registerWith(retryOf(request))
+		next := h.c.registerWith(retryOf(request))
+		if next.Result != nil || next.Challenge == nil && (next.Refusal == nil || next.Refusal.Refused != native.ContextRefusalUnavailable) {
+			t.Errorf("the registration's next attempt over the lost head answered %+v, want its class: a challenge or unavailable, never a registration", next)
+		}
+		if head := h.r.writer.Head(h.c.sid, h.c.ctx); head.Revision != h.head.Revision || head.Value == nil || head.Value.Lost != listenerwire.CatchupLostKept {
+			t.Errorf("the registration's next attempt moved the lost head to %+v", head)
+		}
 		h.next()
 	})
 

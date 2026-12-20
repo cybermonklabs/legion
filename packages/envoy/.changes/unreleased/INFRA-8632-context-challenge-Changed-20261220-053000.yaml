@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Catch-up decides each context change from the context's classification, read on the attempt's
+  pinned connection after the change's own id is looked up. A registration of a context that
+  classifies `unknown` or `retired` gets the native challenge answer, with its binding and the
+  bucket generation key's stored time as `generation_seen`, and commits nothing; it replaces that
+  state only when it is sent again with `acknowledges` equal to that binding in every field but
+  `at`, and at most 72 hours older than the read. A registration equal to the one in force commits
+  nothing and answers the resolved pair, the captured triple and the change id in force. A follow,
+  an unfollow or a session's own retirement over a registration that resolves `unknown` is refused
+  `unknown`, and so is a session's own retirement over one that only the expiry fallback resolves.
+  A reader that resolves a registration through its own record writes the registration's witness,
+  and every rewrite of a head keeps the registration's identity and witness.
+time: 2026-12-20T05:30:00Z
+custom:
+    Issue: INFRA-8632

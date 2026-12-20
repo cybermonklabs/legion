@@ -367,12 +367,17 @@ func unconfirmedRegistration(t *testing.T, r *rig, c *contextClient) (listenerwi
 	return request, revision, r.writer.Landed(c.sid, c.ctx, revision)
 }
 
+// committedBeforeReplicaLoss commits a new context's acknowledged registration on a replica that
+// is lost before its confirmation reaches NATS, so the library gets no answer: the registration's
+// commit stays unconfirmed. It returns the acknowledged registration, which the library retries
+// under its change id, the commit's revision and the position its record landed at.
 func committedBeforeReplicaLoss(t *testing.T, r *rig, c *contextClient) (listenerwire.CatchupRegisterRequest, uint64, uint64) {
 	t.Helper()
 	a := r.start("lost-replica", 0, recoveryReplicaConfig())
 	held := a.pinned.Withhold(catchuptest.HeadKey(t, c.sid, c.ctx), `"stream":"`+r.writer.RegistrationStream()+`"`)
 	defer held.Release()
-	request := c.registerRequest()
+	first := c.registerRequest()
+	request := acknowledging(first, challenged(t, "the registration of a new context", c.registerWith(first)).Challenge)
 	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	body, subject := encode(t, request), c.subject(listenerwire.CatchupVerbRegister)
@@ -394,10 +399,11 @@ func committedBeforeReplicaLoss(t *testing.T, r *rig, c *contextClient) (listene
 	return request, h.Revision, cut
 }
 
-func TestAnExpiredUnconfirmedRegistrationUsesTheProvedFirstSequence(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	c := r.contextOf(1, rigSession, 0)
-	request, _, cut := committedBeforeReplicaLoss(t, r, c)
+// expireUnconfirmed lets the record of an unconfirmed registration at cut expire from
+// ENVOY_NOTIFICATIONS, then stores two notifications, so the stream's first retained sequence, which
+// it returns, lies below its tail.
+func expireUnconfirmed(t *testing.T, r *rig, cut uint64) uint64 {
+	t.Helper()
 	config := r.streamInfo(bus.Stream).Config
 	// The server refuses an age below the stream's duplicates window, so the window shrinks with it.
 	duplicates := config.Duplicates
@@ -415,6 +421,20 @@ func TestAnExpiredUnconfirmedRegistrationUsesTheProvedFirstSequence(t *testing.T
 	}
 	first := r.writer.Notification("notifications.github.acme.landing.issue.2", []byte("keeps the first retained sequence distinct from the tail"))
 	r.writer.Notification("notifications.github.acme.landing.issue.3", []byte("tail"))
+	return first
+}
+
+// An expired unconfirmed registration uses the proved first sequence (case 12, first run): a
+// registration commits, its replica is lost before its confirmation, and its record expires. The
+// library's retry, on another replica, classifies the registration by the expiry fallback: its step
+// 2 proves the landing by a sync, confirms the registration at the stream's first sequence and
+// identity then, writes no witness, and answers that pair with seq equal to registration_seq. A
+// retry of the confirmed registration answers the same and writes nothing.
+func TestAnExpiredUnconfirmedRegistrationUsesTheProvedFirstSequence(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	request, _, cut := committedBeforeReplicaLoss(t, r, c)
+	first := expireUnconfirmed(t, r, cut)
 	a := r.start("retry", 2, recoveryReplicaConfig())
 	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	result := admitted(t, "the expired registration's retry", c.registerWith(retryOf(request)))
@@ -424,6 +444,9 @@ func TestAnExpiredUnconfirmedRegistrationUsesTheProvedFirstSequence(t *testing.T
 	h := r.writer.Head(c.sid, c.ctx)
 	if h.Value.Registration.Seq == nil || *h.Value.Registration.Seq != first || h.Value.Registration.Stream != result.Commit.RegistrationStream {
 		t.Fatalf("confirmation did not persist its descriptor pair: %+v", h)
+	}
+	if h.Value.Registration.Witness != nil {
+		t.Errorf("the expiry fallback's confirmation wrote the witness %+v, want none", h.Value.Registration.Witness)
 	}
 	sync, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, native.ContextSyncKeySubject)
 	if err != nil || sync.Sequence <= before {
@@ -440,38 +463,70 @@ func TestAnExpiredUnconfirmedRegistrationUsesTheProvedFirstSequence(t *testing.T
 	}
 }
 
+// The confirmation that commits decides for every reader of an expired unconfirmed registration
+// (case 12, second and third runs), over step 2's expiry fallback confirmation, which writes no
+// witness. In the second run catch-up's fallback confirmation is held at its pinned proxy while the
+// partition owner's test-written confirmation, with the record's own position, lands first: the
+// held confirmation is refused, the retry reads the head again and answers the owner's pair. In the
+// third run one retry's fallback confirmation, of the stream's first sequence, is held while a test
+// identity deletes that first message, so a second retry reads the next first sequence and its
+// confirmation commits: the held one is refused, and both answer the committed pair.
 func TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	c := r.contextOf(1, rigSession, 0)
-	request, revision, cut := committedBeforeReplicaLoss(t, r, c)
-	a := r.start("a", 0, recoveryReplicaConfig())
-	key := catchuptest.HeadKey(t, c.sid, c.ctx)
-	held := a.pinned.Withhold(key, fmt.Sprintf(`"seq":%d,"stream":`, cut))
-	defer held.Release()
-	answer := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, retryOf(request)))
-	testwait.Receive(t, "catch-up's confirmation to reach its conditional write", held.Held())
-	beforeOwner := r.writer.NotificationsIdentity()
-	r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-owner-confirmation", PreviousStreamID: beforeOwner, StreamID: "owner-confirmed-stream", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq})
-	ownerStream := r.writer.RegistrationStream()
-	value := *r.writer.Head(c.sid, c.ctx).Value
-	r.writer.Confirm(c.sid, c.ctx, value, revision, cut)
-	ownerRevision := r.writer.Head(c.sid, c.ctx).Revision
-	held.Release()
-	got := testwait.Receive(t, "the losing confirmer to reread the owner's descriptor", answer)
-	if got.err != nil || got.answer.Result == nil {
-		t.Fatalf("the losing confirmation did not reread: %+v, %v", got.answer, got.err)
-	}
-	if got.answer.Result.Commit.RegistrationSeq != cut || got.answer.Result.Commit.RegistrationStream != ownerStream || r.writer.Head(c.sid, c.ctx).Revision != ownerRevision {
-		t.Fatalf("the owner's confirmation did not win: %+v, want pair %d/%s and head revision %d", got.answer.Result.Commit, cut, ownerStream, ownerRevision)
-	}
-	r.writer.SetNotificationsIdentity("a-later-notification-identity")
-	for _, member := range []int{0, 2} {
-		other := r.contextOf(member, rigSession, 0)
-		retry := admitted(t, "retry after notification identity changed", other.registerWith(retryOf(request)))
-		if retry.Commit.RegistrationSeq != cut || retry.Commit.RegistrationStream != ownerStream {
-			t.Fatalf("retry used the current identity instead of the descriptor: %+v", retry.Commit)
+	t.Run("the partition owner's confirmation", func(t *testing.T) {
+		r := newRig(t, rigConfig{})
+		c := r.contextOf(1, rigSession, 0)
+		request, revision, cut := committedBeforeReplicaLoss(t, r, c)
+		first := expireUnconfirmed(t, r, cut)
+		a := r.start("a", 0, recoveryReplicaConfig())
+		held := a.pinned.Withhold(catchuptest.HeadKey(t, c.sid, c.ctx), fmt.Sprintf(`"seq":%d,"stream":`, first))
+		defer held.Release()
+		answer := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, retryOf(request)))
+		testwait.Receive(t, "catch-up's fallback confirmation to reach its conditional write", held.Held())
+		value := *r.writer.Head(c.sid, c.ctx).Value
+		r.writer.Confirm(c.sid, c.ctx, value, revision, cut)
+		owner := r.writer.Head(c.sid, c.ctx)
+		held.Release()
+		got := testwait.Receive(t, "the losing confirmer to read the owner's descriptor", answer)
+		if got.err != nil || got.answer.Result == nil {
+			t.Fatalf("the losing confirmation did not read the head again: %+v, %v", got.answer, got.err)
 		}
-	}
+		answersPair(t, "the retry whose confirmation lost", *got.answer.Result, request.Change, listenerwire.CatchupHeadPair{Seq: cut, Stream: r.writer.RegistrationStream()})
+		if h := r.writer.Head(c.sid, c.ctx); h.Revision != owner.Revision || h.Value.Registration.Witness != nil {
+			t.Errorf("the owner's confirmation did not stand: the head is %+v, want the owner's at %d with no witness", h, owner.Revision)
+		}
+	})
+	t.Run("two catch-up replicas", func(t *testing.T) {
+		r := newRig(t, rigConfig{})
+		c := r.contextOf(1, rigSession, 0)
+		request, _, cut := committedBeforeReplicaLoss(t, r, c)
+		first := expireUnconfirmed(t, r, cut)
+		a := r.start("a", 0, recoveryReplicaConfig())
+		held := a.pinned.Withhold(catchuptest.HeadKey(t, c.sid, c.ctx), fmt.Sprintf(`"seq":%d,"stream":`, first))
+		defer held.Release()
+		answer := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, retryOf(request)))
+		testwait.Receive(t, "the first retry's fallback confirmation to reach its conditional write", held.Held())
+		stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := stream.DeleteMsg(testnats.Context(t), first); err != nil {
+			t.Fatal(err)
+		}
+		next := r.streamInfo(bus.Stream).State.FirstSeq
+		r.start("b", 1, recoveryReplicaConfig())
+		pair := listenerwire.CatchupHeadPair{Seq: next, Stream: r.writer.RegistrationStream()}
+		answersPair(t, "the second retry", admitted(t, "the second retry", c.registerWith(retryOf(request))), request.Change, pair)
+		committed := r.writer.Head(c.sid, c.ctx)
+		held.Release()
+		got := testwait.Receive(t, "the first retry's answer", answer)
+		if got.err != nil || got.answer.Result == nil {
+			t.Fatalf("the first retry, whose confirmation lost, answered %+v, %v", got.answer, got.err)
+		}
+		answersPair(t, "the first retry", *got.answer.Result, request.Change, pair)
+		if h := r.writer.Head(c.sid, c.ctx); h.Revision != committed.Revision || *h.Value.Registration.Seq != next || h.Value.Registration.Witness != nil {
+			t.Errorf("the head is %+v, want the confirmation at %d of the first sequence %d with no witness", h, committed.Revision, next)
+		}
+	})
 }
 
 func TestLandingIgnoresUnheaderedMessagesAndTheServerRefusesForgedSources(t *testing.T) {
@@ -674,6 +729,7 @@ func TestPreRestoreHistoryCannotLandANewRegistrationOrCollection(t *testing.T) {
 				}
 			} else {
 				request := c.registerRequest()
+				request = acknowledging(request, challenged(t, "the registration over the restored loss mark", c.registerWith(request)).Challenge)
 				reply := c.registerWith(request)
 				if reply.Result != nil || reply.Refusal == nil || reply.Refusal.Refused != native.ContextRefusalUnavailable || reply.Refusal.RetryAfterMs != 1000 {
 					t.Fatalf("old history falsely landed a new registration: %+v", reply)

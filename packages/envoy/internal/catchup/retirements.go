@@ -122,7 +122,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 				return err
 			}
 		}
-		value := *h.value
+		value := h.kept()
 		value.StatusBefore, value.Status = value.Status, listenerwire.CatchupStatusRetired
 		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: landed.origin}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
 		value.Collect = nil

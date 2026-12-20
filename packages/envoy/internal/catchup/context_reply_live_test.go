@@ -19,10 +19,11 @@ type contextResult interface {
 }
 
 type contextReply[R contextResult] struct {
-	Change  string
-	Result  *R
-	Refusal *native.ContextRefusal
-	Error   string
+	Change    string
+	Result    *R
+	Refusal   *native.ContextRefusal
+	Challenge *native.ContextChallenge
+	Error     string
 }
 
 type registrationReply = contextReply[listenerwire.CatchupRegisterResult]
@@ -38,6 +39,9 @@ func decodeContextReply[R contextResult](msg *nats.Msg) (contextReply[R], error)
 	}
 	if refusal, err := native.DecodeContextRefusal(msg.Data); err == nil {
 		return contextReply[R]{Change: refusal.Change, Refusal: &refusal}, nil
+	}
+	if challenge, err := native.DecodeContextChallenge(msg.Data); err == nil {
+		return contextReply[R]{Change: challenge.Change, Challenge: &challenge}, nil
 	}
 	var result R
 	var change string

@@ -447,7 +447,7 @@ func (a *collection) commit(ctx context.Context) error {
 	collect := &listenerwire.CatchupHeadCollect{Keys: keys}
 	var err error
 	if a.h.value != nil {
-		value := *a.h.value
+		value := a.h.kept()
 		value.Collect = collect
 		recorded.revision, err = a.c.s.writeHead(ctx, a.c.conn, a.h, value, softlimit.Settling, nil, 0)
 		recorded.value = &value

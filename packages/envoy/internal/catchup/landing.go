@@ -189,9 +189,12 @@ func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEp
 	return true, nil
 }
 
-// A loss mark or collection record repeats the registration without taking a new cut. Recovery
-// can also prove landing without returning its retained record, so only an absent registration
-// record permits the first-sequence fallback.
+// confirm writes the confirmation of h's unconfirmed registration, for a reader that did not
+// classify: at its own record's position, h's own landing where h is its commit or else its first
+// record, under the identity that first stored that sequence, with that pair as its witness; or,
+// where the stream holds no such record, at the expiry fallback's pair, the stream's first sequence
+// under its identity now, with no witness. A loss mark or collection record repeats the
+// registration without taking a new cut, so its own landing is no record of the registration.
 func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed landing) (head, error) {
 	seq := landed.seq
 	if seq == 0 || h.value.Lost != "" || h.value.Collect != nil {
@@ -212,20 +215,54 @@ func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed 
 	if err != nil {
 		return head{}, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
 	}
-	stream, err := native.RegistrationStream(status.ID)
+	witness, identity := seq != 0, status.ID
+	if witness {
+		chain, err := listenerwire.DecodeRecoveryChain(bus.Stream, status.ID, status.Metadata)
+		if err != nil {
+			return head{}, fmt.Errorf("read the recovery records of %s: %w", bus.Stream, err)
+		}
+		identity = chain.FirstStored(status.ID, seq)
+	} else {
+		seq = status.FirstSequence
+	}
+	stream, err := native.RegistrationStream(identity)
 	if err != nil {
 		return head{}, fmt.Errorf("the registration_stream of %s's identity: %w", bus.Stream, err)
 	}
-	if seq == 0 {
-		seq = status.FirstSequence
+	return s.confirmAt(ctx, conn, h, listenerwire.CatchupHeadPair{Seq: seq, Stream: stream}, witness)
+}
+
+// confirmAt writes the confirmation of h's unconfirmed registration at pair, conditional on h's
+// revision, a settling write: pair is its birth pair, and its witness too where witness, a pair of
+// the registration's own record; the expiry fallback's confirmation writes none. A write that came
+// first is errHeadMoved, and the reader reads the head again.
+func (s *Service) confirmAt(ctx context.Context, conn *bus.Client, h head, pair listenerwire.CatchupHeadPair, witness bool) (head, error) {
+	value := h.kept()
+	seq := pair.Seq
+	value.Registration.Seq, value.Registration.Stream = &seq, pair.Stream
+	if witness {
+		value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, Stream: pair.Stream, Seq: pair.Seq}
 	}
-	value := *h.value
-	value.Registration.Seq, value.Registration.Stream = &seq, stream
 	revision, err := s.writeHead(ctx, conn, h, value, softlimit.Settling, nil, 0)
 	if err != nil {
 		return head{}, err
 	}
-	h.revision, h.value = revision, &value
+	h.revision, h.value, h.body = revision, &value, nil
+	return h, nil
+}
+
+// writeWitness writes pair as the witness of the registration h holds in force: h's value again,
+// conditional on h's revision, with nothing else changed but each null revision written as the
+// revision it names; a settling write from the reserve. A refused write is errHeadMoved, and the
+// reader reads the head again and resolves again.
+func (s *Service) writeWitness(ctx context.Context, conn *bus.Client, h head, pair listenerwire.CatchupHeadPair) (head, error) {
+	value := h.kept()
+	value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, Stream: pair.Stream, Seq: pair.Seq}
+	revision, err := s.writeHead(ctx, conn, h, value, softlimit.Settling, nil, 0)
+	if err != nil {
+		return head{}, err
+	}
+	h.revision, h.value, h.body = revision, &value, nil
 	return h, nil
 }
 

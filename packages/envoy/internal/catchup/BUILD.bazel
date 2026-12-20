@@ -58,6 +58,7 @@ go_library(
 go_test(
     name = "catchup_test",
     srcs = [
+        "challenge_live_test.go",
         "classify_export_test.go",
         "classify_live_test.go",
         "classify_rows_test.go",
@@ -88,6 +89,7 @@ go_test(
         "record_index_test.go",
         "records_live_test.go",
         "registration_watermark_live_test.go",
+        "report_before_replacement_live_test.go",
         "resolution_cases_live_test.go",
         "retention_live_test.go",
         "retire_count_live_test.go",
@@ -97,6 +99,7 @@ go_test(
         "start_live_test.go",
         "tail_live_test.go",
         "transfer_live_test.go",
+        "witness_live_test.go",
         "writerhold_live_test.go",
     ],
     data = [
