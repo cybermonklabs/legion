@@ -1,7 +1,6 @@
 package cistore_test
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -42,10 +41,10 @@ func newReaderRig(t *testing.T) *readerRig {
 	return &readerRig{t: t, conn: conn, store: store, writer: writer}
 }
 
-// reader opens a reader of the bucket with opts.
-func (r *readerRig) reader(opts ...cistore.ReaderOption) *cistore.Reader {
+// reader opens a reader of the bucket.
+func (r *readerRig) reader() *cistore.Reader {
 	r.t.Helper()
-	reader, err := cistore.OpenReader(r.conn, writerJS(r.t, r.conn), opts...)
+	reader, err := cistore.OpenReader(r.conn, writerJS(r.t, r.conn))
 	if err != nil {
 		r.t.Fatalf("open the reader: %v", err)
 	}
@@ -133,28 +132,6 @@ func (r *readerRig) stored(h readerHead) (revision uint64, created time.Time) {
 	return entry.Revision(), entry.Created()
 }
 
-// settle claims and marks settled h's record, as the listener's summary loop does once it has
-// published it (Store.ClaimSettlement, Store.MarkSettled): two writes of the record that change
-// none of its runs and move its revision past every write before them.
-func (r *readerRig) settle(h readerHead) {
-	r.t.Helper()
-	entry, err := ciBucket(r.t, r.conn).Get(testnats.Context(r.t), h.key())
-	if err != nil {
-		r.t.Fatalf("read %s: %v", h.key(), err)
-	}
-	var st cistore.State
-	if err := json.Unmarshal(entry.Value(), &st); err != nil {
-		r.t.Fatalf("decode %s: %v", h.key(), err)
-	}
-	claimed, ok, err := r.store.ClaimSettlement(h.key(), st.Hash(), st.Generation, time.Now().UnixMilli(), 0)
-	if err != nil || !ok {
-		r.t.Fatalf("claim the settlement of %s: claimed %t (%v)", h.key(), ok, err)
-	}
-	if marked, err := r.store.MarkSettled(h.key(), claimed); err != nil || !marked {
-		r.t.Fatalf("mark %s settled: marked %t (%v)", h.key(), marked, err)
-	}
-}
-
 // head reads h through reader, asked under owner/repo.
 func (r *readerRig) head(reader *cistore.Reader, owner, repo string, h readerHead) (cistore.State, bool, error) {
 	return reader.Head(testnats.Context(r.t), owner, repo, h.number, h.sha())
@@ -173,168 +150,60 @@ func runOf(st cistore.State, name string) string {
 // lower-cased, and as GitHub spells it.
 var spellings = [][2]string{{"acme", "widgets"}, {"Acme", "Widgets"}}
 
-// A reader opened for the check states settler (WithSettlerLookup) finds a head's record under any
-// spelling of its repository's name that differs in case alone, asked under the lower-cased name
-// Dispatch stores and under GitHub's, and folds every such record into one answer, without a
-// GitHub client to call: a webhook's record under GitHub's case alone; an unmarked record of a
-// commit status alone under the lower-cased name beside a webhook's record, and beside a record
-// Dispatch's read recovered, whose runs it never hides; an older success under the lower-cased
-// name that the listener settled after a newer failure under GitHub's, so the success has the
-// higher revision, where the failure, the newer run, is the answer; one run copied under both
-// names with no time, completed in one and in progress in the other, in both orders of revision,
-// where the completed copy is the answer; and dotted names, whose keys write `.` as `=`, asked
-// lower-cased. The reader opened with no option, the merge window's, keeps main's read of the one
-// key the asked spelling builds, and finds nothing under the lower-cased name where the record is
-// under GitHub's. It fails at main, which has no WithSettlerLookup, and where its reader is asked
-// under the lower-cased name it answers absent.
-func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
+// A reader reads the one key the asked spelling of a head builds: a record under GitHub's case is
+// found asked under that case and is absent asked under the lower-cased name, dotted names and a
+// name that begins with a dot alike. A record under the head's key that names another head, one
+// that does not decode and one that overflowed are each a failed read, never the record or an
+// absent one. Mutants: Head reading every spelling's key (the lower-cased asks find the records;
+// fails); the identity check dropped (the record naming #83 is answered; fails).
+func TestAReaderReadsTheOneKeyTheAskedSpellingBuilds(t *testing.T) {
 	r := newReaderRig(t)
-	settler, window := r.reader(cistore.WithSettlerLookup()), r.reader()
-	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
-	lower := func(number string) readerHead { return readerHead{"acme", "widgets", number} }
-	for _, row := range []struct {
-		name     string
-		number   string
-		asked    [][2]string
-		write    func(number string)
-		want     string
-		webhook  bool
-		statuses int
-		multiKey bool
-	}{
-		{"a webhook's record under GitHub's case alone", "71", spellings, func(n string) {
-			r.webhook(upper(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", true, 0, false},
-		{"a commit status alone under the lower-cased name beside a webhook's record", "72", spellings, func(n string) {
-			r.status(lower(n))
-			r.webhook(upper(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", true, 1, true},
-		{"a commit status alone under the lower-cased name beside a read's record", "73", spellings, func(n string) {
-			r.status(lower(n))
-			r.read(upper(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", false, 1, true},
-		{"an older success settled after a newer failure", "74", spellings, func(n string) {
-			r.webhook(lower(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-			r.webhook(upper(n).run("build", 8, "completed", "failure", "2026-12-01T09:05:00Z"))
-			r.settle(lower(n))
-			success, _ := r.stored(lower(n))
-			failure, _ := r.stored(upper(n))
-			if success <= failure {
-				t.Fatalf("the settled success of #%s is at revision %d, not past the failure's %d", n, success, failure)
-			}
-		}, "run 8 completed/failure", true, 0, true},
-		{"one run with no time, completed at the lower revision", "75", spellings, func(n string) {
-			r.webhook(lower(n).run("build", 100, "completed", "success", ""))
-			r.webhook(upper(n).run("build", 100, "in_progress", "", ""))
-		}, "run 100 completed/success", true, 0, true},
-		{"one run with no time, completed at the higher revision", "76", spellings, func(n string) {
-			r.webhook(lower(n).run("build", 100, "in_progress", "", ""))
-			r.webhook(upper(n).run("build", 100, "completed", "success", ""))
-		}, "run 100 completed/success", true, 0, true},
-		{"a dotted name", "77", [][2]string{{"acme", "example.repo"}, {"Acme", "example.repo"}}, func(n string) {
-			r.webhook(readerHead{"Acme", "example.repo", n}.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", true, 0, false},
-		{"a name that begins with a dot", "78", [][2]string{{"acme", ".github"}, {"Acme", ".github"}}, func(n string) {
-			r.webhook(readerHead{"Acme", ".github", n}.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", true, 0, false},
-	} {
-		row.write(row.number)
-		for _, asked := range row.asked {
-			st, held, err := r.head(settler, asked[0], asked[1], readerHead{number: row.number})
-			if err != nil || !held {
-				t.Fatalf("%s: the settler's reader asked under %s/%s answered held %t (%v), want the record", row.name, asked[0], asked[1], held, err)
-			}
-			if got := runOf(st, "build"); got != row.want || st.Webhook != row.webhook || len(st.Statuses) != row.statuses || st.MultiKey != row.multiKey {
-				t.Fatalf("%s: asked under %s/%s, the record holds %s, webhook %t, %d statuses, several keys %t; want %s, webhook %t, %d statuses, several keys %t",
-					row.name, asked[0], asked[1], got, st.Webhook, len(st.Statuses), st.MultiKey, row.want, row.webhook, row.statuses, row.multiKey)
-			}
-		}
+	reader := r.reader()
+	upper := readerHead{"Acme", "Widgets", "71"}
+	r.webhook(upper.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
+	for _, h := range []readerHead{{"Acme", "example.repo", "77"}, {"Acme", ".github", "78"}} {
+		r.webhook(h.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
 	}
 	for _, asked := range []readerHead{{"acme", "widgets", "71"}, {"acme", "example.repo", "77"}, {"acme", ".github", "78"}} {
-		if _, held, err := r.head(window, asked.owner, asked.repo, asked); held || err != nil {
-			t.Fatalf("the merge window's reader asked under %s/%s#%s answered held %t (%v), want absent: it reads the asked spelling's key alone", asked.owner, asked.repo, asked.number, held, err)
+		if _, held, err := r.head(reader, asked.owner, asked.repo, asked); held || err != nil {
+			t.Fatalf("the reader asked under %s/%s#%s answered held %t (%v), want absent: it reads the asked spelling's key alone", asked.owner, asked.repo, asked.number, held, err)
 		}
 	}
-	if st, held, err := r.head(window, "Acme", "Widgets", upper("71")); !held || err != nil || runOf(st, "build") != "run 7 completed/success" {
-		t.Fatalf("the merge window's reader asked under GitHub's spelling answered %s, held %t (%v), want the record", runOf(st, "build"), held, err)
+	if st, held, err := r.head(reader, "Acme", "Widgets", upper); !held || err != nil || runOf(st, "build") != "run 7 completed/success" {
+		t.Fatalf("the reader asked under GitHub's spelling answered %s, held %t (%v), want the record", runOf(st, "build"), held, err)
 	}
-}
 
-// A settler's reader tells a record that overflowed from a read that failed: an overflowed record
-// answers an *cistore.OverflowError, which wraps cistore.ErrRecordOverflowed, while a record put
-// under the head's key that names another head, and one that does not decode, answer an error
-// that is no overflow. The overflow carries the expiry of every key the read matched, each its put
-// plus the bucket's hour: alone, the overflowed key's for both and one key; beside a key of the
-// other spelling put after it that holds a success, the overflowed key's first and the other's
-// last, and several keys. Each is asked under the lower-cased name and under GitHub's. It fails at
-// main, which has no ErrRecordOverflowed and answers one error for all three.
-func TestAReaderTellsAnOverflowedRecordFromOneOfAnotherHead(t *testing.T) {
-	r := newReaderRig(t)
-	settler := r.reader(cistore.WithSettlerLookup())
-	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
-	lower := func(number string) readerHead { return readerHead{"acme", "widgets", number} }
-
-	r.overflow(upper("80"))
-	_, alone := r.stored(upper("80"))
-	r.overflow(upper("81"))
-	_, older := r.stored(upper("81"))
-	r.webhook(lower("81").run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	_, newer := r.stored(lower("81"))
-	if !newer.After(older) {
-		t.Fatalf("the success of #81 was put at %s, not after the overflow at %s", newer, older)
-	}
+	named := readerHead{"Acme", "Widgets", "82"}
+	r.put(named, `{"owner":"Acme","repo":"Widgets","number":"83","sha":"`+readerHead{"Acme", "Widgets", "83"}.sha()+`","checks":{},"suites":{}}`)
+	undecodable := readerHead{"Acme", "Widgets", "84"}
+	r.put(undecodable, `not a record`)
+	overflowed := readerHead{"Acme", "Widgets", "80"}
+	r.overflow(overflowed)
 	for _, row := range []struct {
-		name                 string
-		number               string
-		expires, lastExpires time.Time
-		multiKey             bool
+		name string
+		head readerHead
 	}{
-		{"an overflowed record alone", "80", alone.Add(time.Hour), alone.Add(time.Hour), false},
-		{"an overflowed record beside a later success", "81", older.Add(time.Hour), newer.Add(time.Hour), true},
+		{"a record that names another head", named},
+		{"a record that does not decode", undecodable},
+		{"a record that overflowed", overflowed},
 	} {
-		for _, asked := range spellings {
-			_, held, err := r.head(settler, asked[0], asked[1], readerHead{number: row.number})
-			var overflow *cistore.OverflowError
-			if held || !errors.Is(err, cistore.ErrRecordOverflowed) || !errors.As(err, &overflow) {
-				t.Fatalf("%s: asked under %s/%s the reader answered held %t (%v), want an overflow", row.name, asked[0], asked[1], held, err)
-			}
-			if !overflow.ExpiresAt.Equal(row.expires) || !overflow.LastExpiresAt.Equal(row.lastExpires) || overflow.MultiKey != row.multiKey {
-				t.Fatalf("%s: asked under %s/%s the overflow expires at %s and last at %s, several keys %t; want %s, %s and %t",
-					row.name, asked[0], asked[1], overflow.ExpiresAt, overflow.LastExpiresAt, overflow.MultiKey, row.expires, row.lastExpires, row.multiKey)
-			}
-		}
-	}
-
-	r.put(upper("82"), `{"owner":"Acme","repo":"Widgets","number":"83","sha":"`+upper("83").sha()+`","checks":{},"suites":{}}`)
-	r.put(upper("84"), `not a record`)
-	for _, row := range []struct{ name, number string }{
-		{"a record that names another head", "82"},
-		{"a record that does not decode", "84"},
-	} {
-		for _, asked := range spellings {
-			_, held, err := r.head(settler, asked[0], asked[1], readerHead{number: row.number})
-			if held || err == nil || errors.Is(err, cistore.ErrRecordOverflowed) {
-				t.Fatalf("%s: asked under %s/%s the reader answered held %t (%v), want a failed read that is no overflow", row.name, asked[0], asked[1], held, err)
-			}
+		if _, held, err := r.head(reader, row.head.owner, row.head.repo, row.head); held || err == nil {
+			t.Fatalf("%s: the reader answered held %t (%v), want a failed read", row.name, held, err)
 		}
 	}
 }
 
 // Of a head's keys under two spellings of its repository, the writer's CarriesHead answers the
 // newest put among the keys whose record carries the head, and HasRecord the newest put of any
-// key, while a settler's reader answers the first key's expiry and the last's: an older webhook
-// record under the lower-cased name beside a newer one under GitHub's answers the newer put, asked
-// under either spelling, and expiries of the older and the newer put plus the bucket's hour; a
-// webhook's record beside a newer record of a commit status alone, which carries nothing, answers
-// the webhook record's put to CarriesHead and the newer put to HasRecord; dotted names, asked
-// lower-cased, carry their head; and a head with no record carries nothing and has none. The
-// writer's MaxAge is the bucket's hour. What the settler writes of these at its first start
-// (pull_request_heads.ci_record_expires_at, and the mark it schedules at the first key's expiry)
-// is the settler's test's. It fails at main, where CarriesHead reads the asked spelling's key
-// alone and Carriage holds no time, and the writer has neither HasRecord nor MaxAge.
-func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
+// key: an older webhook record under the lower-cased name beside a newer one under GitHub's
+// answers the newer put, asked under either spelling; a webhook's record beside a newer record of
+// a commit status alone, which carries nothing, answers the webhook record's put to CarriesHead
+// and the newer put to HasRecord; dotted names, asked lower-cased, carry their head; and a head
+// with no record carries nothing and has none. The writer's MaxAge is the bucket's hour. It fails
+// at main, where CarriesHead reads the asked spelling's key alone and Carriage holds no time, and
+// the writer has neither HasRecord nor MaxAge.
+func TestCarriesHeadUsesLatestCreatedAcrossSpellings(t *testing.T) {
 	r := newReaderRig(t)
-	settler := r.reader(cistore.WithSettlerLookup())
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
 	lower := func(number string) readerHead { return readerHead{"acme", "widgets", number} }
 	if maxAge, err := r.writer.MaxAge(); err != nil || maxAge != time.Hour {
@@ -371,16 +240,6 @@ func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 			}
 		}
 	}
-	for _, asked := range spellings {
-		st, held, err := r.head(settler, asked[0], asked[1], lower("90"))
-		if err != nil || !held || !st.ExpiresAt.Equal(older.Add(time.Hour)) || !st.LastExpiresAt.Equal(newer.Add(time.Hour)) || !st.MultiKey {
-			t.Fatalf("the settler's reader under %s/%s answered held %t (%v), expiring at %s and last at %s, several keys %t; want %s, %s and several",
-				asked[0], asked[1], held, err, st.ExpiresAt, st.LastExpiresAt, st.MultiKey, older.Add(time.Hour), newer.Add(time.Hour))
-		}
-		if runOf(st, "build") != "run 7 completed/success" || runOf(st, "lint") != "run 9 completed/success" {
-			t.Fatalf("the settler's reader under %s/%s holds %s and %s, want both runs", asked[0], asked[1], runOf(st, "build"), runOf(st, "lint"))
-		}
-	}
 
 	for _, h := range []readerHead{{"Acme", "example.repo", "92"}, {"Acme", ".github", "93"}} {
 		r.webhook(h.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
@@ -388,9 +247,6 @@ func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 		carriage, err := r.writer.CarriesHead("acme", h.repo, h.number, h.sha())
 		if err != nil || !carriage.Carried || !carriage.Created.Equal(put) {
 			t.Fatalf("CarriesHead under acme/%s = %+v (%v), want carried, put at %s", h.repo, carriage, err, put)
-		}
-		if st, held, err := r.head(settler, "acme", h.repo, h); err != nil || !held || runOf(st, "build") != "run 7 completed/success" {
-			t.Fatalf("the settler's reader under acme/%s answered %s, held %t (%v), want the success", h.repo, runOf(st, "build"), held, err)
 		}
 	}
 
@@ -405,17 +261,16 @@ func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 // A marked record of a finished run beside an unmarked record of a newer run of the same check
 // still running, under the other spelling of the repository's name that differs in case alone, as
 // a read written under that spelling leaves them, no longer carries the head (CarriesHead): the
-// settler's reader folds the running run, and neither record is one the listener asks a read of,
-// the marked one waiting on nothing and the unmarked one marked by no webhook. Asked under either
-// spelling, CarriesHead answers nothing carried, no time and no overflow, while HasRecord still
-// finds the unmarked record's newer put. Once a read writes the newer run completed into the
-// unmarked record, the head is carried again at the marked record's put, not at the unmarked
-// record's later one. Where the newer run still runs in a marked record, which the listener asks a
-// read of, the head stays carried, at that record's put. The control is CarriesHead without the
-// fold, which carries the head while the folded run still runs.
+// fold holds the running run, and neither record is one the listener asks a read of, the marked
+// one waiting on nothing and the unmarked one marked by no webhook. Asked under either spelling,
+// CarriesHead answers nothing carried, no time and no overflow, while HasRecord still finds the
+// unmarked record's newer put. Once a read writes the newer run completed into the unmarked
+// record, the head is carried again at the marked record's put, not at the unmarked record's
+// later one. Where the newer run still runs in a marked record, which the listener asks a read of,
+// the head stays carried, at that record's put. The control is CarriesHead without the fold, which
+// carries the head while the folded run still runs.
 func TestCarriesHeadLeavesAHeadUncarriedWhileItsFoldedRunRunsInARecordNoListenerReads(t *testing.T) {
 	r := newReaderRig(t)
-	settler := r.reader(cistore.WithSettlerLookup())
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
 	lower := func(number string) readerHead { return readerHead{"acme", "widgets", number} }
 
@@ -424,10 +279,6 @@ func TestCarriesHeadLeavesAHeadUncarriedWhileItsFoldedRunRunsInARecordNoListener
 	r.read(lower("120").run("build", 8, "in_progress", "", "2026-12-01T09:05:00Z"))
 	_, runningPut := r.stored(lower("120"))
 	for _, asked := range spellings {
-		if st, held, err := r.head(settler, asked[0], asked[1], upper("120")); err != nil || !held || runOf(st, "build") != "run 8 in_progress/" {
-			t.Fatalf("the settler's reader under %s/%s answered %s, held %t (%v), want the newer run still running",
-				asked[0], asked[1], runOf(st, "build"), held, err)
-		}
 		if carriage, err := r.writer.CarriesHead(asked[0], asked[1], "120", upper("120").sha()); err != nil || carriage != (cistore.Carriage{}) {
 			t.Fatalf("CarriesHead under %s/%s while the newer run runs in the unmarked record = %+v (%v), want nothing carried, no time and no overflow",
 				asked[0], asked[1], carriage, err)
