@@ -47,17 +47,25 @@ go_test(
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
+        "worker_lane_golden_test.go",
     ],
     # The container cases are telemetry_containers_test's.
     args = [
         "-test.skip",
         anchored(CONTAINERS),
     ],  # keep
-    # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
-    data = ["REFERENCE.md"],  # keep
+    # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out,
+    # and TestTheWorkerEventsCaseIsTheMessageTheDaemonPublishes the daemon's worker-events golden and
+    # the shared outbox key fixture.
+    data = [
+        "REFERENCE.md",
+        "//packages/contracts:fixtures/daemon-api/worker-events.json",
+        "//packages/contracts:fixtures/dedupe-keys.json",
+    ],  # keep
     embed = [":telemetry"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
