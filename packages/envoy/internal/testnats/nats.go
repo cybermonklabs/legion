@@ -40,6 +40,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -898,13 +899,13 @@ func startAuthenticated(t testing.TB, config string, serverArgs []string, authen
 
 // startIn is startAuthenticated with the server's directory made in parent, or, when parent is "",
 // under TEST_TMPDIR when that is set and in the default directory for temporary files otherwise.
-// StartOnMemoryFilesystem passes its validated memory filesystem as parent. The optional settings
-// select the listener host, short first PING and announced version (KeepMonitorHost,
-// KeepShortFirstPing, Announcing); omitting them keeps start's defaults.
+// StartOnMemoryFilesystem and StartClusterOnMemoryFilesystem pass their validated memory filesystem
+// as parent. The optional settings select the listener host, short first PING and announced
+// version (KeepMonitorHost, KeepShortFirstPing, Announcing); omitting them keeps start's defaults.
 // It is the one place a server of this package is made: every helper here is a call on it,
-// through start or startAuthenticated but for StartOnMemoryFilesystem, StartConfig and
-// StartAnnouncing. It writes the server's timing lines (writeTiming) once its first launch has
-// returned.
+// through start or startAuthenticated but for StartOnMemoryFilesystem, a cluster's members
+// (startCluster), StartConfig and StartAnnouncing. It writes the server's timing lines
+// (writeTiming) once its first launch has returned.
 func startIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
 	t.Helper()
 	var settings startSettings
@@ -1299,6 +1300,13 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 	if opts.AuthCallout != nil && !settings.keepShortFirstPing {
 		opts.DisableShortFirstPing = true
 	}
+	// nats-server's diffOptions (v2.15.1 through v2.15.4, which this module links) sorts the live
+	// old Routes by URL.String() while routeStillValid reads them without a lock. Order each fresh
+	// parse before the server owns it so the later sort of the rig's small route lists needs no
+	// swaps.
+	slices.SortFunc(opts.Routes, func(a, b *url.URL) int {
+		return strings.Compare(a.String(), b.String())
+	})
 	return opts, nil
 }
 
