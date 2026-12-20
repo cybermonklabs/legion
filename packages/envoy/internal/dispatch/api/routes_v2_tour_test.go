@@ -290,7 +290,8 @@ func TestV2RouteTour(t *testing.T) {
 				if write {
 					awaitBackgroundWrites(t, tour.served)
 					for _, problem := range refusedWriteProblems(before, databaseFingerprint(t, tour.database),
-						proofsBefore, dpopProofRows(t, tour.database), ownersBefore, sessionOwnerRows(t, tour.database), proof, carried) {
+						proofsBefore, dpopProofRows(t, tour.database), ownersBefore, sessionOwnerRows(t, tour.database), proof, carried,
+						tour.expectedTie(request.As.Token)) {
 						t.Errorf("%s with an undeclared key %s", step.name(), problem)
 					}
 				}
