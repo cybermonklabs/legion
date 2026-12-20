@@ -190,7 +190,10 @@ func (r *alignRef) sameKey(a, b *Node) bool {
 }
 
 // align aligns the two trees within budget, the work the subsequence walks may take, and answers
-// the pairs, keyed by the live block.
+// the pairs, keyed by the live block. A pair below the roots stands in only where the pair of
+// its two parents stands in, but a pair of a key unique in both whole trees, which may stand
+// under other parents: the reference takes that rule as a pass over the pairs once they are all
+// made, in document order, so each parent's answer is final before its children's.
 func (r *alignRef) align(budget int) map[*Node]alignedPair {
 	r.pairs, r.taken, r.queue = map[*Node]alignedPair{}, map[*Node]bool{}, nil
 	r.left, r.charged, r.fellBack = budget, 0, false
@@ -205,6 +208,21 @@ func (r *alignRef) align(budget int) map[*Node]alignedPair {
 		parents := r.queue[0]
 		r.queue = r.queue[1:]
 		r.alignChildren(parents.live, parents.next)
+	}
+	for _, held := range r.liveBlocks {
+		paired, ok := r.pairs[held]
+		if !ok || !paired.standsIn || paired.kind == pairUnique {
+			continue
+		}
+		liveParent, nextParent := r.parent[held], r.parent[paired.next]
+		if liveParent == r.liveRoot && nextParent == r.nextRoot {
+			continue
+		}
+		if above, stood := r.pairs[liveParent]; stood && above.standsIn && above.next == nextParent {
+			continue
+		}
+		paired.standsIn = false
+		r.pairs[held] = paired
 	}
 	return r.pairs
 }

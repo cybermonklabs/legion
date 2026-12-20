@@ -24,7 +24,8 @@ const (
 	// common subsequence.
 	pairRepeated
 	// pairChanged pairs two changed blocks of a run: of one kind, which the run rule keeps at
-	// their place, or of any kinds, which stand in by the run's second rule alone.
+	// their place, or of any kinds, which the run's second rule pairs alone, to stand in where the
+	// parents' pair stands in and else only to align their children.
 	pairChanged
 )
 
@@ -84,7 +85,11 @@ const alignBudget = 1 << 24
 // uniqueness counted inside the gap (alignGap), then by its common ends and the longest common
 // subsequence of its keys (alignSubGap), and last by the run rules, which keep a changed block of
 // one kind at its place as updateChildren does and stand in a block changed in place where no
-// other could stand there (runRule).
+// other could stand there (runRule). Every pair's children align, so the unchanged blocks inside
+// a changed one carry their ids, but a pair below the two roots stands in only where the pair of
+// its parents stands in too: inside two blocks that do not stand for each other, another live
+// block could stand in the same place. A pair of a key that occurs once in each whole tree, an
+// id:X key's included, stands in wherever it stands, since no other block holds that key.
 //
 // The cost. The walks share one budget. Past it, a step pairs without a walk: the anchors of a
 // child list and of a gap are the longest increasing subsequence of its unique pairs
@@ -115,6 +120,7 @@ func alignUpload(live, next *Node, written map[string]string, budget int) *block
 	for len(a.queue) > 0 {
 		pair := a.queue[0]
 		a.queue = a.queue[1:]
+		a.standing = pair.live == live || a.pairs[pair.live].standsIn
 		a.alignChildren(pair.live, pair.next)
 	}
 	return &blockAlignment{pairs: a.pairs, classes: a.classes, charged: a.charged, fellBack: a.fellBack}
@@ -152,6 +158,10 @@ type aligner struct {
 	budget   int
 	charged  int
 	fellBack bool
+	// standing is whether the pair whose children align now is the two roots or stands in: a
+	// pair made among those children stands in only then, but for a unique pair of the whole
+	// trees (pairUnique).
+	standing bool
 }
 
 // queuedPair is a pair whose children are still to align.
@@ -479,9 +489,12 @@ func (a *aligner) matchedID(id string) bool {
 	return a.namers[id] == 1 && len(holders) == 1 && holders[0].Type == namer.Type && IsTypedBlock(namer.Type)
 }
 
-// pair records that next pairs with live as pair says, and queues the two for their children.
+// pair records that next pairs with live as pair says, but standing in only where the pair is
+// unique in both whole trees or its parents' pair stands in (standing), and queues the two for
+// their children.
 func (a *aligner) pair(live, next *Node, pair alignedPair) {
 	pair.next = next
+	pair.standsIn = pair.standsIn && (pair.kind == pairUnique || a.standing)
 	a.pairs[live] = pair
 	a.queue = append(a.queue, queuedPair{live: live, next: next})
 }
@@ -747,14 +760,16 @@ func (a *aligner) keep(live, next *Node) bool {
 // crosses no other such pair and no pair the first rule kept (kept, by their places in the run):
 // two blocks that changed places are not in place. A block the first rule did not keep stands in
 // alone and carries no id of its own, while the unchanged blocks the alignment pairs among its
-// children carry theirs, as they would under any other parent.
+// children carry theirs, as they would under any other parent. Under parents that do not stand in
+// (aligner.standing) no block stands in, and a block the first rule did not keep still pairs, so
+// the unchanged blocks among its children carry their ids.
 func (a *aligner) standInPlace(liveRun, nextRun []*Node, kept []anchorPlace) {
 	if len(liveRun) == 0 || len(nextRun) == 0 {
 		return
 	}
 	stand := func(live, next *Node) {
 		if pair, kept := a.pairs[live]; kept && pair.next == next {
-			pair.standsIn = true
+			pair.standsIn = a.standing
 			a.pairs[live] = pair
 			return
 		}

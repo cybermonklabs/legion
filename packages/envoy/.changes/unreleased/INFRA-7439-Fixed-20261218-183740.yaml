@@ -24,9 +24,11 @@ body: |-
   that stood there. So a comment whose mark lay across two paragraphs keeps its block id while
   that block stands, and a comment made beside a peer's repeated id names no block until the
   settlement repairs it. An upload marks an anchor again
-  only in the block that stands for its own, a block it moved without change included, and a
-  quote across two items of a list or two cells of a table it leaves unchanged keeps its mark,
-  but never moves onto words written anew inside one of them.
+  only in the block that stands for its own, a block it moved without change included; inside a
+  list item, a blockquote or another container, a changed block stands for its own only where
+  the two containers stand for each other too. A quote across two items of a list or two cells
+  of a table it leaves unchanged keeps its mark, but never moves onto words written anew inside
+  one of them.
   `backfill-anchor-blocks` pins a row only to the
   block that holds its own mark. A background pass under the lease
   `anchor-artifact-spelling-fill` rewrites each anchor whose document id is spelled in a legacy

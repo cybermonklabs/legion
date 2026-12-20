@@ -970,6 +970,40 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			placement{quote: "R", block: new(kept), anchorBlock: kept})
 	})
 
+	// Catches: an upload that deletes the container holding a comment's block and changes the
+	// container beside it, where the two containers are not one against one and so do not stand
+	// for each other, yet the block inside the kept one stands in for the block inside the
+	// deleted one: the comment's mark would be written again over the same words of other text.
+	for _, nested := range []struct {
+		name, seed, upload string
+	}{
+		{name: "the first of two list items", seed: "- red Q\n- blue Q\n", upload: "- blue Q!\n"},
+		{name: "the first of two blockquotes", seed: "> red Q\n\n> blue Q\n", upload: "> blue Q!\n"},
+		{
+			name: "the first of two list items holding one paragraph each of equal text",
+			seed: "- Q\n\n  red\n- Q\n\n  blue\n", upload: "- Q\n\n  blue!\n",
+		},
+	} {
+		t.Run("an upload that deletes "+nested.name+" and changes the other", func(t *testing.T) {
+			rig := newAnchorRig(t, testServerOptions{}, nested.seed)
+			seeded := rig.blocks(t)
+			for _, block := range *seeded.Blocks {
+				t.Logf("the seed's %s %s holds %q", block.Type, block.ID, seeded.Markdown[block.From:block.To])
+			}
+			comment := rig.comment(t, "On the first Q.", "Q", new(0))
+			held := *comment.Anchor.BlockID
+
+			rig.upload(t, nested.upload)
+			uploaded := rig.blocks(t)
+			for _, block := range *uploaded.Blocks {
+				t.Logf("the upload's %s %s holds %q", block.Type, block.ID, uploaded.Markdown[block.From:block.To])
+			}
+
+			rig.requireComment(t, "after the upload", comment.ID, placement{quote: "Q", orphaned: true})
+			rig.requireCleared(t, "after the upload", "comments", comment.ID, held)
+		})
+	}
+
 	t.Run("a resolved orphan, then the upload", func(t *testing.T) {
 		rig := newAnchorRig(t, testServerOptions{}, "Q Q\n\nQ\n")
 		// The finder joins the paragraphs with a space and reads "Q Q Q", so the last Q of the

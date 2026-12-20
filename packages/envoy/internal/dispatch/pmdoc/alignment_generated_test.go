@@ -1378,6 +1378,24 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *blockAlignment, budget int, 
 			break
 		}
 	}
+	// A stand-in below the roots stands under the pair of its two parents, which stands in too,
+	// but for a pair of a key unique in both whole trees, which may stand under other parents.
+	// The reference could take the same wrong turn as the code, so this holds the code to the rule.
+	for _, held := range ref.liveBlocks {
+		paired, ok := got.pairs[held]
+		if !ok || !paired.standsIn || paired.kind == pairUnique {
+			continue
+		}
+		liveParent, nextParent := ref.parent[held], ref.parent[paired.next]
+		if liveParent == ref.liveRoot && nextParent == ref.nextRoot {
+			continue
+		}
+		if above, stood := got.pairs[liveParent]; !stood || !above.standsIn || above.next != nextParent {
+			fail("stand-in parents", "live %s stands in as %s, but the pair of live %s does not stand in for its parent",
+				describe(held), describePair(paired, true), describe(liveParent))
+			break
+		}
+	}
 	for _, held := range ref.liveBlocks {
 		paired, ok := got.pairs[held]
 		if !ok || !paired.standsIn {
