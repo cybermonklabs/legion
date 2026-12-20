@@ -214,24 +214,27 @@ def WriteShape (st p : Stepping) (k : Nat) (t : Task) : Prop :=
 theorem WriteShape.refl (st : Stepping) (k : Nat) (t : Task) : WriteShape st st k t :=
   ⟨rfl, rfl, Or.inl rfl, [], (List.append_nil _).symm⟩
 
-theorem WriteShape.put {st : Stepping} {k : Nat} {t u : Task} {s' : State} (a : Core.Time)
+theorem WriteShape.put {st : Stepping} {k : Nat} {t u : Task} {s' : State} {g : Option GroupTake}
+    {cy : List GroupReport} (a : Core.Time)
     (ht : s'.tasks = putTask st.s.tasks k u) (ha : s'.applied = st.s.applied) (hm : s'.movedAt = st.s.movedAt)
     (hid : u.id = t.id) (hat : u.«at» = t.«at») (hl : u.line = t.line) :
-    WriteShape st { s := s', effects := st.effects, «at» := a } k t :=
+    WriteShape st { s := s', effects := st.effects, «at» := a, group := g, carry := cy } k t :=
   ⟨ha, hm, Or.inr ⟨u, ht, hid, hat, hl⟩, [], (List.append_nil _).symm⟩
 
-theorem WriteShape.upd {st q : Stepping} {k : Nat} {t : Task} {s' : State} (a : Core.Time)
+theorem WriteShape.upd {st q : Stepping} {k : Nat} {t : Task} {s' : State} {g : Option GroupTake}
+    {cy : List GroupReport} (a : Core.Time)
     (h : WriteShape st q k t) (ht : s'.tasks = q.s.tasks) (ha : s'.applied = q.s.applied)
     (hm : s'.movedAt = q.s.movedAt) :
-    WriteShape st { s := s', effects := q.effects, «at» := a } k t := by
+    WriteShape st { s := s', effects := q.effects, «at» := a, group := g, carry := cy } k t := by
   obtain ⟨h1, h2, h3, m, h4⟩ := h
   exact ⟨ha.trans h1, hm.trans h2, ht ▸ h3, m, h4⟩
 
-theorem WriteShape.replace {st q : Stepping} {k : Nat} {t u : Task} {s' : State} (a : Core.Time)
+theorem WriteShape.replace {st q : Stepping} {k : Nat} {t u : Task} {s' : State} {g : Option GroupTake}
+    {cy : List GroupReport} (a : Core.Time)
     (h : WriteShape st q k t) (ht : s'.tasks = putTask q.s.tasks k u)
     (ha : s'.applied = q.s.applied) (hm : s'.movedAt = q.s.movedAt)
     (hid : u.id = t.id) (hat : u.«at» = t.«at») (hl : u.line = t.line) :
-    WriteShape st { s := s', effects := q.effects, «at» := a } k t := by
+    WriteShape st { s := s', effects := q.effects, «at» := a, group := g, carry := cy } k t := by
   obtain ⟨h1, h2, h3, m, h4⟩ := h
   refine ⟨ha.trans h1, hm.trans h2, Or.inr ⟨u, ?_, hid, hat, hl⟩, m, h4⟩
   rw [ht]
@@ -240,7 +243,6 @@ theorem WriteShape.replace {st q : Stepping} {k : Nat} {t u : Task} {s' : State}
     rfl
   · rw [h3]
     simp [putTask, List.set_set]
-
 
 theorem WriteShape.emit {st q : Stepping} {k : Nat} {t : Task} (e : Effect) (h : WriteShape st q k t) :
     WriteShape st (Workflow.emit q e).2 k t := by
@@ -265,16 +267,18 @@ theorem WriteShape.mootOwed {st q : Stepping} {k : Nat} {t : Task} (m : Owed →
   obtain ⟨h1, h2, h3, n, h4⟩ := h
   exact ⟨h1, h2, h3, n ++ emitted (mootOf q.s.issue by_) q.s.lastEffect (q.s.owed.filter m), by simp [h4]⟩
 
-theorem WriteShape.updOn {st q : Stepping} {k : Nat} {t : Task} {s' : State} (a : Core.Time)
+theorem WriteShape.updOn {st q : Stepping} {k : Nat} {t : Task} {s' : State} {g : Option GroupTake}
+    {cy : List GroupReport} (a : Core.Time)
     (ht : s'.tasks = q.s.tasks) (ha : s'.applied = q.s.applied) (hm : s'.movedAt = q.s.movedAt)
     (h : WriteShape st q k t) :
-    WriteShape st { s := s', effects := q.effects, «at» := a } k t :=
+    WriteShape st { s := s', effects := q.effects, «at» := a, group := g, carry := cy } k t :=
   WriteShape.upd a h ht ha hm
 
-theorem WriteShape.append {st q : Stepping} {k : Nat} {t : Task} {s' : State} (a : Core.Time) (m : List Effect)
+theorem WriteShape.append {st q : Stepping} {k : Nat} {t : Task} {s' : State} {g : Option GroupTake}
+    {cy : List GroupReport} (a : Core.Time) (m : List Effect)
     (h : WriteShape st q k t) (ht : s'.tasks = q.s.tasks) (ha : s'.applied = q.s.applied)
     (hm : s'.movedAt = q.s.movedAt) :
-    WriteShape st { s := s', effects := q.effects ++ m, «at» := a } k t := by
+    WriteShape st { s := s', effects := q.effects ++ m, «at» := a, group := g, carry := cy } k t := by
   obtain ⟨h1, h2, h3, m0, h4⟩ := h
   exact ⟨ha.trans h1, hm.trans h2, ht ▸ h3, m0 ++ m, by rw [h4, List.append_assoc]⟩
 
@@ -309,7 +313,7 @@ forever. -/
 elab "guard_literal_state" : tactic => do
   let goal := (← instantiateMVars (← getMainTarget)).consumeMData
   unless goal.isAppOfArity ``Workflow.WriteShape 4 &&
-      (goal.getArg! 1).isAppOfArity ``Workflow.Stepping.mk 3 do
+      (goal.getArg! 1).isAppOfArity ``Workflow.Stepping.mk 5 do
     throwError "guard_literal_state: the state is not a `Stepping.mk` literal"
 
 /-- Closes `WriteShape st p k t` where `p` is `base`'s state, or a record update or a task write of a

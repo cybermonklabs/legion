@@ -756,6 +756,48 @@ theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
        · simpa only [mootOwed_tasks, mootAgentTask_tasks] using hti)
     | (refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _; done)
 
+theorem taskIndex_of_map {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (id : String) :
+    taskIndex l id = taskIndex l' id := by
+  have e : ∀ m : List Task, m.findIdx? (fun t => t.id == id) = (m.map (·.id)).findIdx? (· == id) := by
+    intro m
+    rw [List.findIdx?_map]
+    rfl
+  rw [taskIndex_eq, taskIndex_eq, e l, e l', h]
+
+/-- A member's entry moves the task of its id only. -/
+theorem frame_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
+    (told : Notice) (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
+    Frame j st (enterMember st t p mb c reason told) := by
+  unfold enterMember
+  dsimp only [Id.run, pure, bind]
+  repeat' frame_split
+  all_goals first
+    | exact frame_enterReady _ _ _ _ _ _ _ _ _ _ _ hti
+    | (refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _; done)
+
+theorem frame_enterMembers (t : Task) (mb : Bool) (c : Handoff) (reason : String) (j : Nat) :
+    ∀ (ps : List Int64) (st : Stepping) (told : Notice), taskIndex st.s.tasks t.id = (j, true) →
+      Frame j st (enterMembers st t mb c reason ps told)
+  | [], st, _, _ => Frame.refl j st
+  | p :: ps, st, told, hti => by
+    simp only [enterMembers]
+    have h1 := frame_enterMember st t p mb c reason told j hti
+    exact h1.trans (frame_enterMembers t mb c reason j ps _ default
+      (by rw [taskIndex_of_map h1.1.2.2.1]; exact hti))
+
+/-- A group's entry moves the task of its id only. -/
+theorem frame_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) : Frame j st (enterGroup st t mb c reason n) := by
+  have hid : (st.s.tasks.getD j default).id = t.id := by
+    have h := taskIndex_found (show (taskIndex st.s.tasks t.id).2 = true by rw [hti])
+    rw [hti] at h
+    exact h
+  unfold enterGroup
+  dsimp only
+  rw [hti]
+  have h1 := frame_set st j { t with groupTaken := [], groupReturnTo := 0 } hid
+  exact h1.trans (frame_enterMembers _ mb c reason j _ _ _ (by rw [taskIndex_of_map h1.1.2.2.1]; exact hti))
+
 set_option maxHeartbeats 1000000 in
 theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (hf : (taskIndex st.s.tasks t.id).2 = true) (hN : (st.s.tasks.map (·.id)).Nodup) :
@@ -787,6 +829,8 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
       dsimp only
       rw [hj]
       exact hti
+    frame_split
+    · exact hH.trans (frame_enterGroup _ _ _ _ _ _ _ hti')
     frame_split
     · refine Frame.same hH ?_
       repeat' same_step

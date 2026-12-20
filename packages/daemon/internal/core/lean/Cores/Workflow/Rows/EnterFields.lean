@@ -22,15 +22,6 @@ def Entered (t u : Task) : Prop :=
 
 theorem Entered.refl (t : Task) : Entered t t := ⟨rfl, Or.inl rfl, Or.inl rfl⟩
 
-theorem enterReady_tasks_eq (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging) :
-    (enterReady st t step claim mb c reason ended fromAgent failed).s.tasks = st.s.tasks := by
-  have hm' : (step.phase == Merging) = false := by simpa using hm
-  unfold enterReady
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
-    ↓reduceIte, ite_s_tasks, ite_id_s_tasks, ite_self, emit_tasks, tellEnded_tasks, owe_tasks,
-    rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks]
-
 theorem putTask_getD_same {l : List Task} {k : Nat} {u : Task} (h : k < l.length) : (putTask l k u).getD k default = u := by
   simp [putTask, List.getD_eq_getElem?_getD, h]
 
@@ -76,6 +67,12 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
   split
   · rw [rememberHeldRetroAgent_tasks]; exact hH
   · split
+    · rename_i hg
+      have hsp := ((Bool.and_eq_true _ _).mp hg).2
+      rw [enterGroup_tasks _ _ _ _ _ _ hsp, show (taskIndex (st2.s.tasks) (st2.s.tasks.getD k default).id).1 = k from by
+        rw [← hi]; exact (taskIndex_getD_self st2.s.tasks t.id), putTask_getD_same hl2]
+      exact ⟨hH.1, hH.2.1, hH.2.2⟩
+    split
     · simp only [tellEnded_tasks]; exact hH
     · split
       · split

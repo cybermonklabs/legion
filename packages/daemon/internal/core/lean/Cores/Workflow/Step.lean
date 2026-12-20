@@ -297,18 +297,20 @@ def enterMember (st : Stepping) (t : Task) (p : Int64) (movedBack : Bool) (carri
     return tellEnded st told
   return enterReady st view step claim movedBack carried reason told false default
 
+/-- Go's `enterGroup` loop: each member of `ps` enters in order (`enterMember`), the first told `told` and each later
+one nothing. -/
+def enterMembers (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) :
+    List Int64 → Notice → Stepping
+  | [], _ => st
+  | p :: ps, told => enterMembers (enterMember st t p movedBack carried reason told) t movedBack carried reason ps default
+
 /-- Go's `enterGroup` (`group.go`): each active member of `t`'s group starts at its own place (`enterMember`); the owner
 is told the step the move ended once. -/
 def enterGroup (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
-    Stepping := Id.run do
-  let (ti, _) := taskIndex st.s.tasks t.id
+    Stepping :=
   let t := { t with groupTaken := [], groupReturnTo := 0 }
-  let mut st := { st with s.tasks := putTask st.s.tasks ti t }
-  let mut first := true
-  for p in groupOf t do
-    st := enterMember st t p movedBack carried reason (if first then ended else default)
-    first := false
-  return st
+  enterMembers { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 t } t movedBack carried reason
+    (groupOf t) ended
 
 /-- Go's `memberStarted` (`group.go`): `t`'s member at `p` was started in this round of its group: the group took its
 report, a start of it is owed, or it runs, by the record's running agents where it reads them and else by an open run
@@ -668,22 +670,30 @@ def enterGroupAgain (st : Stepping) (ti : Nat) (place : Int64) : Stepping :=
   let reason := s!"the step at place {place} of task {t.id} of {st.s.issue} passed on another head than the one the steps it runs together with report on, so it runs again with them"
   enter st t false (workFromHandoff st.s t) reason default
 
+/-- Go's `rerunMembers` last loop: each member of `ms` starts again on `head` (`enterMember`), its task read anew. -/
+def rerunEach (st : Stepping) (ti : Nat) (head reason : String) : List MemberReport → Stepping
+  | [] => st
+  | m :: ms =>
+    rerunEach (enterMember st (st.s.tasks.getD ti default) m.place false { (default : Handoff) with head } reason default)
+      ti head reason ms
+
+/-- Go's `rerunMembers` loop over the group's record: the group takes back `m`'s report, and a failure of a step that is
+no reviewer takes the named step back too. -/
+def rerunTaken (t : Task) (m : MemberReport) : Task :=
+  let t := { t with groupTaken := t.groupTaken.filter (· != m.place) }
+  if !m.reviewer && !m.passed then { t with groupReturnTo := 0 } else t
+
 /-- Go's `rerunMembers`: each member of `stale`, whose report is of another head than `head` or whose review round no
 longer ends, starts again on `head`: the group takes its report back, and a failure of a step that is no reviewer
 takes the named step back too. -/
-def rerunMembers (st : Stepping) (ti : Nat) (reports stale : List MemberReport) (head : String) : Stepping := Id.run do
-  let mut t := st.s.tasks.getD ti default
+def rerunMembers (st : Stepping) (ti : Nat) (reports stale : List MemberReport) (head : String) : Stepping :=
   let said := reports.map fun m => s!"step {m.place} ({m.step.role}) on {m.head}"
-  let mut reason := s!"the steps that run together reported on different heads: {String.intercalate ", " said}, and the pull request's head is {head}, so each step whose report is of another head runs again on {head}; a report counts for the head its handoff record names"
-  if stale.any (·.invalidated) then
-    reason := s!"the review round no longer ends on the current pull requests, so the reviewer runs again on {head}; each step's report must still decide the work it reads"
-  for m in stale do
-    t := { t with groupTaken := t.groupTaken.filter (· != m.place) }
-    if !m.reviewer && !m.passed then t := { t with groupReturnTo := 0 }
-  let mut st := { st with s.tasks := putTask st.s.tasks ti t }
-  for m in stale do
-    st := enterMember st (st.s.tasks.getD ti default) m.place false { (default : Handoff) with head } reason default
-  return st
+  let reason := if stale.any (·.invalidated) then
+      s!"the review round no longer ends on the current pull requests, so the reviewer runs again on {head}; each step's report must still decide the work it reads"
+    else
+      s!"the steps that run together reported on different heads: {String.intercalate ", " said}, and the pull request's head is {head}, so each step whose report is of another head runs again on {head}; a report counts for the head its handoff record names"
+  let t := stale.foldl rerunTaken (st.s.tasks.getD ti default)
+  rerunEach { st with s.tasks := putTask st.s.tasks ti t } ti head reason stale
 
 /-- Go's `groupReportsOf`: the report of each member, in place order, the move the group makes carries
 (`Owe.groupReports`). -/
@@ -702,41 +712,47 @@ def carriedOf (reports : List MemberReport) (failed : Bool) : MemberReport :=
     | some m => m
     | none => reports.headD default
 
+/-- Go's `endGroupRuns` loop over `ms`, from the stepping, notice and run end `acc` holds. -/
+def endGroupRunsLoop (t : Task) (carried : MemberReport) (target : Int64) :
+    List MemberReport → Stepping × Notice × StepRecord → Stepping × Notice × StepRecord
+  | [], acc => acc
+  | m :: ms, (st, ended, worked) =>
+    let ending := endingOf st.s (memberView t m.place) m.step.phase m.row m.entry
+    if m.place == carried.place then endGroupRunsLoop t carried target ms (st, ending.1, ending.2)
+    else
+      let run := if m.passed then { ending.2 with result := ResultPassed }
+        else { ending.2 with result := ResultFailed, returnedTo := target }
+      endGroupRunsLoop t carried target ms
+        ((emit (tellEnded st ending.1) { (default : Effect) with kind := EffectEndStep, step := run }).2, ended, worked)
+
 /-- Go's `endGroupRuns`: each member's step but the carried one is told finished and its run ends, passed, or failed
 returning to `target` where it failed; the carried member's notice and run end are the move's own. -/
 def endGroupRuns (st : Stepping) (t : Task) (reports : List MemberReport) (carried : MemberReport) (target : Int64) :
-    Stepping × Notice × StepRecord := Id.run do
-  let mut st := st
-  let mut ended : Notice := default
-  let mut worked : StepRecord := default
-  for m in reports do
-    let (notice, run) := endingOf st.s (memberView t m.place) m.step.phase m.row m.entry
-    if m.place == carried.place then
-      ended := notice
-      worked := run
-      continue
-    st := tellEnded st notice
-    let run := if m.passed then { run with result := ResultPassed } else { run with result := ResultFailed, returnedTo := target }
-    st := (emit st { (default : Effect) with kind := EffectEndStep, step := run }).2
-  return (st, ended, worked)
+    Stepping × Notice × StepRecord :=
+  endGroupRunsLoop t carried target reports (st, default, default)
+
+/-- Go's `returnGroup` loop: the earliest step the failed members of `reports` name, the group's named step
+(`groupReturnTo`) for a failed member that is no reviewer where a failure named one, and `fallback` for every other;
+0 where none failed. -/
+def groupReturnTarget (t : Task) (fallback : Int64) (reports : List MemberReport) : Int64 :=
+  reports.foldl (fun earliest m =>
+    if m.passed then earliest
+    else
+      let named := if !m.reviewer && t.groupReturnTo > 0 then t.groupReturnTo else fallback
+      if earliest == 0 || named < earliest then named else earliest) 0
 
 /-- Go's `returnGroup`: the task at `ti` returns once, every member having reported on one head and at least one
 failed, to the earliest step a failed member names, carrying every member's report. -/
-def returnGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Stepping := Id.run do
+def returnGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Stepping :=
   let t := st.s.tasks.getD ti default
-  let fallback := returnPlace (memberView t t.«at») 0
-  let mut earliest : Int64 := 0
-  for m in reports do
-    if m.passed then continue
-    let named := if !m.reviewer && t.groupReturnTo > 0 then t.groupReturnTo else fallback
-    if earliest == 0 || named < earliest then earliest := named
+  let earliest := groupReturnTarget t (returnPlace (memberView t t.«at») 0) reports
   let carried := carriedOf reports true
   let handoff := handoffOfRow carried.row carried.step.phase
   let reason := if carried.reviewer && !carried.passed then carried.reason else ""
-  let (st, ended, worked) := endGroupRuns st t reports carried earliest
-  let st := { st with s.tasks := putTask st.s.tasks ti { t with groupTaken := [], groupReturnTo := 0 } }
-  let st := returnWork { st with carry := groupReportsOf reports } ti earliest handoff reason ended worked
-  return { st with carry := [] }
+  let ended := endGroupRuns st t reports carried earliest
+  let st := { ended.1 with s.tasks := putTask ended.1.s.tasks ti { t with groupTaken := [], groupReturnTo := 0 } }
+  let st := returnWork { st with carry := groupReportsOf reports } ti earliest handoff reason ended.2.1 ended.2.2
+  { st with carry := [] }
 
 /-- Go's `passGroup`: the task at `ti` moves on once past its group's last member, every member having passed on one
 head, carrying every member's report. -/
@@ -744,10 +760,10 @@ def passGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Steppin
   let t := st.s.tasks.getD ti default
   let carried := carriedOf reports false
   let handoff := handoffOfRow carried.row carried.step.phase
-  let (st, ended, worked) := endGroupRuns st t reports carried 0
+  let ended := endGroupRuns st t reports carried 0
   let t := { t with groupTaken := [], groupReturnTo := 0, «at» := (reports.getLastD default).place }
-  let st := { st with s.tasks := putTask st.s.tasks ti t }
-  let st := moveOn { st with carry := groupReportsOf reports } ti handoff ended worked
+  let st := { ended.1 with s.tasks := putTask ended.1.s.tasks ti t }
+  let st := moveOn { st with carry := groupReportsOf reports } ti handoff ended.2.1 ended.2.2
   { st with carry := [] }
 
 /-- Go's `settleGroup`: the task at `ti`, which stands at a group, moves once every active member has reported
@@ -768,34 +784,34 @@ def settleGroup (st : Stepping) (ti : Nat) : Stepping := Id.run do
   if reports.any (·.waiting) then return st
   return passGroup st ti reports
 
+/-- Go's `reviewGroup` loop over the places `ps` of `t0`'s group, from the stepping and task `acc` holds: a reviewer
+member whose report the group has not taken and whose round ended since (approved, or rejected, as the attestation of
+its inputs allows) is taken. -/
+def reviewEach (ti : Nat) (t0 : Task) : List Int64 → Stepping × Task → Stepping × Task
+  | [], acc => acc
+  | p :: ps, (st, t) =>
+    let step := (stepAt t0 p).1
+    if step.phase != Reviewing || t.groupTaken.contains p then reviewEach ti t0 ps (st, t)
+    else
+      let view := memberView t p
+      let row := rowAt st.s.rows t.id p step.role
+      let r := reviewRound st.s view row st.«at»
+      let taken : Bool × Stepping :=
+        if r.outcome == .roundApproved then approveAttestation st view row
+        else if r.outcome == .roundRejected then rejectedAttestation st view row
+        else (false, st)
+      if taken.1 then
+        let u := taken.2.s.tasks.getD ti default
+        let u := { u with groupTaken := put u.groupTaken p compare }
+        reviewEach ti t0 ps (forgetMember { taken.2 with s.tasks := putTask taken.2.s.tasks ti u } u.id p, u)
+      else reviewEach ti t0 ps (taken.2, t)
+
 /-- Go's `reviewGroup`: each active reviewer of the task at `ti`'s group whose round has ended since (approved, or
 rejected, as the attestation of its inputs allows) is taken, and the group settles. -/
-def reviewGroup (st : Stepping) (ti : Nat) : Stepping := Id.run do
+def reviewGroup (st : Stepping) (ti : Nat) : Stepping :=
   let t0 := st.s.tasks.getD ti default
-  if t0.state != TaskRunning || !grouped t0 then return st
-  let mut st := st
-  let mut t := t0
-  for p in groupOf t0 do
-    let step := (stepAt t0 p).1
-    if step.phase != Reviewing || t.groupTaken.contains p then continue
-    let view := memberView t p
-    let row := rowAt st.s.rows t.id p step.role
-    let r := reviewRound st.s view row st.«at»
-    let mut take := false
-    if r.outcome == .roundApproved then
-      let (ok, st') := approveAttestation st view row
-      st := st'
-      take := ok
-    else if r.outcome == .roundRejected then
-      let (ok, st') := rejectedAttestation st view row
-      st := st'
-      take := ok
-    if take then
-      t := st.s.tasks.getD ti default
-      t := { t with groupTaken := put t.groupTaken p compare }
-      st := { st with s.tasks := putTask st.s.tasks ti t }
-      st := forgetMember st t.id p
-  return settleGroup st ti
+  if t0.state != TaskRunning || !grouped t0 then st
+  else settleGroup (reviewEach ti t0 (groupOf t0) (st, t0)).1 ti
 
 /-- Go's `afterMemberReport`: the task stands at its group's first active member again (`first`), the group takes the
 report where it was one, and settles. -/
@@ -937,14 +953,19 @@ def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Hando
   let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
   { st with s.tasks := putTask st.s.tasks ti t }
 
+/-- Go's test at the head of `pullRequestEvent` (`held.go`): the event is of the own pull request of a running task that
+stands at a group. -/
+def groupEvent (s : State) (p : PullRequestEvent) : Bool :=
+  (taskIndex s.tasks p.task).2 && p.own &&
+    (s.tasks.getD (taskIndex s.tasks p.task).1 default).state == TaskRunning &&
+    grouped (s.tasks.getD (taskIndex s.tasks p.task).1 default)
+
 /-- Go's `pullRequestEvent` (`held.go`). A task that stands at a group takes the end of each reviewer member's round
 the event brings, and settles the group (`reviewGroup`). -/
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  let (gi, gfound) := taskIndex s.tasks p.task
-  if gfound && p.own && (s.tasks.getD gi default).state == TaskRunning && grouped (s.tasks.getD gi default) then
+  if groupEvent s p then
     let st : Stepping := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» }
-    let st := if !s.lingers then reviewGroup st gi else st
-    return (st.s, st.effects)
+    return (if !s.lingers then reviewGroup st (taskIndex s.tasks p.task).1 else st).out
   if !p.own then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
@@ -1197,14 +1218,15 @@ where
   settleStep (st : Stepping) : Stepping := settleAttestations st
 
 /-- Go's `report` (`step.go`): a report of a member of a group (`reportMember`) is read at the member's own place
-(`memberView`), under the group's take (`Stepping.group`), and the group takes what it came to (`afterMemberReport`). -/
+(`memberView`), under the group's take (`Stepping.group`), and the group takes what it came to (`afterMemberReport`).
+Go's three tests of the member are this one branch. -/
 def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect :=
-  let (ti, member) := reportMember s r
-  let first := (s.tasks.getD ti default).«at»
-  let s := if member != 0 then { s with tasks := putTask s.tasks ti (memberView (s.tasks.getD ti default) member) } else s
-  let st := reportOn { s, effects := [], «at», group := if member != 0 then some { place := member } else none } r
-  let st := if member != 0 then afterMemberReport st ti first else st
-  (st.s, st.effects)
+  let m := reportMember s r
+  if m.2 == 0 then (reportOn { s, effects := [], «at» } r).out
+  else
+    let t := s.tasks.getD m.1 default
+    let s := { s with tasks := putTask s.tasks m.1 (memberView t m.2) }
+    (afterMemberReport (reportOn { s, effects := [], «at», group := some { place := m.2 } } r) m.1 t.«at»).out
 
 def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     (point : Option WorkPoint) : State × List Effect := Id.run do

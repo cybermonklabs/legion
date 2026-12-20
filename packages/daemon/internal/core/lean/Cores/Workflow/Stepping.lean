@@ -147,59 +147,37 @@ def stepAt (t : Task) (place : Int64) : LineStep × Bool :=
   if place < 1 || place > Int64.ofNat t.line.length then (default, false)
   else (t.line.getD (place - 1).toNatClampNeg default, true)
 
-/-- Go's `groupAfterFrom`: the step places from `p` on, along `steps` (the line from `p`), each joined to the one
-before it, until the first that is not. -/
-def groupAfterFrom (p : Int64) : List LineStep → List Int64
-  | [] => []
-  | step :: rest =>
-    if step.together && step.phase != Retro && step.phase != Merging then p :: groupAfterFrom (p + 1) rest else []
-
-theorem groupAfterFrom_no_joins (p : Int64) (steps : List LineStep)
-    (h : ∀ s ∈ steps, s.together = false) : groupAfterFrom p steps = [] := by
-  cases steps with
-  | nil => rfl
-  | cons s rest =>
-    have hs : s.together = false := h s (by simp)
-    simp [groupAfterFrom, hs]
-
-/-- Go's `groupBack`: from `place`, whose step heads `steps` (the line before and at `place`, nearest first), the
-place before each step place joined to the step place before it. -/
-def groupBack (place : Int64) : List LineStep → Int64
-  | [] => place
-  | step :: rest =>
-    match rest with
-    | prev :: _ =>
-      if place > 1 && step.together && step.phase != Retro && step.phase != Merging &&
-          prev.phase != Retro && prev.phase != Merging then groupBack (place - 1) rest
-      else place
-    | [] => place
-
-theorem groupBack_no_joins (place : Int64) (steps : List LineStep)
-    (h : ∀ s ∈ steps, s.together = false) : groupBack place steps = place := by
-  cases steps with
-  | nil => rfl
-  | cons s rest =>
-    have hs : s.together = false := h s (by simp)
-    cases rest with
-    | nil => rfl
-    | cons prev more => simp [groupBack, hs]
-
 def isStepPlace (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   ok && step.phase != Retro && step.phase != Merging
 
+/-- Go's `groupAfter` loop (`for p := place + 1; isStepPlace(t, p) && t.Line[p-1].Together; p++`) from `p`, at most
+`fuel` turns. Each turn's place is a step place of the line, so Go's loop turns at most the line's length times. -/
+def groupAfterLoop (t : Task) : Nat → Int64 → List Int64
+  | 0, _ => []
+  | fuel + 1, p => if isStepPlace t p && (stepAt t p).1.together then p :: groupAfterLoop t fuel (p + 1) else []
+
 /-- Go's `groupAfter`: each step place after `place` on `t`'s line joined to the one before it, in order. -/
 def groupAfter (t : Task) (place : Int64) : List Int64 :=
-  groupAfterFrom (place + 1) (t.line.drop (place + 1 - 1).toNatClampNeg)
+  groupAfterLoop t t.line.length (place + 1)
 
 /-- Go's `groupOf`: the active group of `t`, its place and each step place after it joined to the one before it; a
 place that is no step place is a group of its own. -/
 def groupOf (t : Task) : List Int64 :=
   if !isStepPlace t t.«at» then [t.«at»] else t.«at» :: groupAfter t t.«at»
 
+/-- Go's `groupStart` loop (`for first > 1 && isStepPlace(t, first) && isStepPlace(t, first-1) &&
+t.Line[first-1].Together { first-- }`) from `first`, at most `fuel` turns: each turn's place is a step place above 1,
+so Go's loop turns at most the line's length times. -/
+def groupBackLoop (t : Task) : Nat → Int64 → Int64
+  | 0, first => first
+  | fuel + 1, first =>
+    if first > 1 && isStepPlace t first && isStepPlace t (first - 1) && (stepAt t first).1.together then
+      groupBackLoop t fuel (first - 1)
+    else first
+
 /-- Go's `groupStart`: the first member of the stored group that holds `t`'s place. -/
-def groupStart (t : Task) : Int64 :=
-  if !isStepPlace t t.«at» then t.«at» else groupBack t.«at» (t.line.take t.«at».toNatClampNeg).reverse
+def groupStart (t : Task) : Int64 := groupBackLoop t t.line.length t.«at»
 
 /-- Go's `memberView`: `t` read at `place`, a member of its group. -/
 def memberView (t : Task) (place : Int64) : Task := { t with «at» := place }
@@ -214,24 +192,121 @@ def grouped (t : Task) : Bool := (wholeGroupOf t).length > 1
 def groupMember (t : Task) (role : String) : Int64 :=
   ((groupOf t).find? fun p => (stepAt t p).1.role == role).getD 0
 
+/-- A line that joins no step gives no step that is joined, at any place. -/
+theorem stepAt_together_no_joins (t : Task) (p : Int64) (h : ∀ s ∈ t.line, s.together = false) :
+    (stepAt t p).1.together = false := by
+  unfold stepAt
+  split
+  · rfl
+  · dsimp only
+    rw [List.getD_eq_getElem?_getD]
+    cases hx : t.line[(p - 1).toNatClampNeg]? with
+    | none => rfl
+    | some x => exact h x (List.mem_of_getElem? hx)
+
+theorem groupAfterLoop_no_joins (t : Task) (n : Nat) (p : Int64) (h : ∀ s ∈ t.line, s.together = false) :
+    groupAfterLoop t n p = [] := by
+  cases n with
+  | zero => rfl
+  | succ n => simp [groupAfterLoop, stepAt_together_no_joins t p h]
+
 theorem groupAfter_no_joins (t : Task) (place : Int64) (h : ∀ s ∈ t.line, s.together = false) :
     groupAfter t place = [] :=
-  groupAfterFrom_no_joins _ _ fun s hs => h s (List.mem_of_mem_drop hs)
+  groupAfterLoop_no_joins _ _ _ h
 
 /-- A task whose line joins no step is a group of its own place. -/
 theorem groupOf_no_joins (t : Task) (h : ∀ s ∈ t.line, s.together = false) : groupOf t = [t.«at»] := by
   simp [groupOf, groupAfter_no_joins t _ h]
 
-theorem groupStart_no_joins (t : Task) (h : ∀ s ∈ t.line, s.together = false) : groupStart t = t.«at» := by
-  unfold groupStart
-  split
-  · rfl
-  · exact groupBack_no_joins _ _ fun s hs => h s (List.mem_of_mem_take (List.mem_reverse.mp hs))
+theorem groupBackLoop_no_joins (t : Task) (n : Nat) (first : Int64) (h : ∀ s ∈ t.line, s.together = false) :
+    groupBackLoop t n first = first := by
+  cases n with
+  | zero => rfl
+  | succ n => simp [groupBackLoop, stepAt_together_no_joins t first h]
+
+theorem groupStart_no_joins (t : Task) (h : ∀ s ∈ t.line, s.together = false) : groupStart t = t.«at» :=
+  groupBackLoop_no_joins _ _ _ h
 
 /-- A task whose line joins no step stands in no group: every step of it runs alone, as before joins. -/
 theorem grouped_no_joins (t : Task) (h : ∀ s ∈ t.line, s.together = false) : grouped t = false := by
   have hv : ∀ s ∈ (memberView t (groupStart t)).line, s.together = false := h
   simp [grouped, wholeGroupOf, groupOf_no_joins _ hv]
+
+/-- A step place is a step of the line, neither the retro nor the merge. -/
+theorem isStepPlace_eq_true {t : Task} {p : Int64} (h : isStepPlace t p = true) :
+    (stepAt t p).2 = true ∧ (stepAt t p).1.phase ≠ Retro ∧ (stepAt t p).1.phase ≠ Merging := by
+  unfold isStepPlace at h
+  simp at h
+  exact ⟨h.1.1, h.1.2, h.2⟩
+
+/-- Each place the loop of `groupAfter` gives is a step place. -/
+theorem mem_groupAfterLoop {t : Task} : ∀ {n : Nat} {p q : Int64}, q ∈ groupAfterLoop t n p → isStepPlace t q = true
+  | 0, _, _, h => by simp [groupAfterLoop] at h
+  | n + 1, p, q, h => by
+    unfold groupAfterLoop at h
+    split at h
+    · rename_i hc
+      rcases List.mem_cons.mp h with rfl | h
+      · exact (Bool.and_eq_true _ _ ▸ hc).1
+      · exact mem_groupAfterLoop h
+    · simp at h
+
+/-- Where `t` stands at a step place, each member of its active group is a step place. -/
+theorem mem_groupOf_isStepPlace {t : Task} {q : Int64} (ht : isStepPlace t t.«at» = true) (h : q ∈ groupOf t) :
+    isStepPlace t q = true := by
+  unfold groupOf at h
+  simp only [ht, Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.mem_cons] at h
+  rcases h with rfl | h
+  · exact ht
+  · exact mem_groupAfterLoop h
+
+/-- The task's own place is the first member of its active group. -/
+theorem groupOf_head (t : Task) : ∃ rest, groupOf t = t.«at» :: rest := by
+  unfold groupOf
+  split
+  · exact ⟨[], rfl⟩
+  · exact ⟨_, rfl⟩
+
+/-- Two tasks of one line read one step at each place. -/
+theorem stepAt_congr {u t : Task} (h : u.line = t.line) (p : Int64) : stepAt u p = stepAt t p := by
+  unfold stepAt
+  rw [h]
+
+theorem isStepPlace_congr {u t : Task} (h : u.line = t.line) (p : Int64) : isStepPlace u p = isStepPlace t p := by
+  unfold isStepPlace
+  rw [stepAt_congr h]
+
+theorem groupAfterLoop_congr {u t : Task} (h : u.line = t.line) :
+    ∀ (n : Nat) (p : Int64), groupAfterLoop u n p = groupAfterLoop t n p
+  | 0, _ => rfl
+  | n + 1, p => by
+    simp only [groupAfterLoop, isStepPlace_congr h, stepAt_congr h, groupAfterLoop_congr h n]
+
+/-- A task's active group reads only its line and its place. -/
+theorem groupOf_congr {u t : Task} (hl : u.line = t.line) (ha : u.«at» = t.«at») : groupOf u = groupOf t := by
+  unfold groupOf groupAfter
+  rw [isStepPlace_congr hl, groupAfterLoop_congr hl, ha, hl]
+
+theorem groupBackLoop_congr {u t : Task} (h : u.line = t.line) :
+    ∀ (n : Nat) (p : Int64), groupBackLoop u n p = groupBackLoop t n p
+  | 0, _ => rfl
+  | n + 1, p => by
+    simp only [groupBackLoop, isStepPlace_congr h, stepAt_congr h, groupBackLoop_congr h n]
+
+theorem groupStart_congr {u t : Task} (hl : u.line = t.line) (ha : u.«at» = t.«at») :
+    groupStart u = groupStart t := by
+  unfold groupStart
+  rw [groupBackLoop_congr hl, hl, ha]
+
+theorem wholeGroupOf_congr {u t : Task} (hl : u.line = t.line) (ha : u.«at» = t.«at») :
+    wholeGroupOf u = wholeGroupOf t := by
+  unfold wholeGroupOf
+  exact groupOf_congr hl (show groupStart u = groupStart t from groupStart_congr hl ha)
+
+/-- Whether a task stands in a group reads only its line and its place. -/
+theorem grouped_congr {u t : Task} (hl : u.line = t.line) (ha : u.«at» = t.«at») : grouped u = grouped t := by
+  unfold grouped
+  rw [wholeGroupOf_congr hl ha]
 
 def standing (t : Task) : Phase :=
   if t.state == TaskRunning || t.state == TaskPassed then
@@ -412,6 +487,9 @@ structure Stepping where
   «at» : Core.Time
   group : Option GroupTake := none
   carry : List GroupReport := []
+
+/-- What a step returns of a stepping: its state and its effects. -/
+def Stepping.out (st : Stepping) : State × List Effect := (st.s, st.effects)
 
 def emit (st : Stepping) (e : Effect) : Core.EffectID × Stepping :=
   let st := { st with s.lastEffect := st.s.lastEffect + 1 }
