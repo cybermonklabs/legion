@@ -133,7 +133,7 @@ Bazel starts a local action once the CPU and memory it reserves fit in what is l
 A hosted runner has 16 GB and 4 CPUs, so Bazel ran four actions at once whatever their memory, and in run 49231659819 three legs lost their runner after swapping: the machine lines showed available memory falling to 1.1 GB with two Go compiles of 6.2 and 5.1 GB resident.
 The largest actions now reserve what they were measured to use:
 
-- A Go package's compile reserves memory by its number of source files, from 1.3 GB at 150 files to 8.5 GB from 1,140, and a link by its number of inputs, 5 GB from 2,500 (`patches/rules_go-action-memory.patch`, which gives the measurements).
+- A Go package's compile reserves memory by its number of source files, from 1.3 GB at 150 files to 8.5 GB from 1,140, and a link by its number of inputs, 5 GB from 2,500 (`bazel/patches/rules_go-action-memory.patch`, which gives the measurements).
   The dispatch API package has 1,730 files and its compile peaked at 7.4 GB here and 8.1 GB in CI, so two of its compiles no longer run at once.
   A package of a generated Pulumi SDK reserves 52 MB a file, from 1.3 GB to 8.5 GB from 124 files, since its few files of generated types peak higher: gcp `compute` (287 files) at 7.4 GB and aws `ec2` (183) at 3.4 GB here, which ran at once in run 49315318350's `test-arm64 (3)` (6.6 GB and 5.0 GB at its last machine line) until the runner was lost.
 - A package's nogo, the vet that runs beside its compile (`bazel/go/vet.bzl`), reserves memory by its number of files too, from 0.4 GB at 150 files to 2.4 GB from 1,000; the largest measured was dispatch/api with its own tests, 2.00 GiB at 1,823 files (the same patch gives the measurements).

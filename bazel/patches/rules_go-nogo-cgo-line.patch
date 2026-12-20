@@ -1,0 +1,39 @@
+--- a/go/tools/builders/cgo2.go
++++ b/go/tools/builders/cgo2.go
+@@ -357,11 +357,35 @@
+ 	}, nil
+ }
+ 
++// copyGeneratedGoSrcs copies the cgo-generated Go files srcs into outDir, where nogo reads them.
++// cgo writes each //line filename relative to the working directory, and go/scanner reads a
++// relative one from the directory of the file that holds it, so each relative filename gets the
++// path from outDir back to the working directory in front of it. An empty filename (the file
++// before) and an absolute one stay.
+ func copyGeneratedGoSrcs(srcs []string, outDir string) error {
++	up, err := filepath.Rel(outDir, ".")
++	if err != nil {
++		return err
++	}
++	up = filepath.ToSlash(up) + "/"
+ 	for _, src := range srcs {
+-		if err := copyFile(src, filepath.Join(outDir, filepath.Base(src))); err != nil {
++		dst := filepath.Join(outDir, filepath.Base(src))
++		if err := copyFile(src, dst); err != nil {
+ 			return err
+ 		}
++		data, err := os.ReadFile(dst)
++		if err != nil {
++			return err
++		}
++		lines := strings.SplitAfter(string(data), "\n")
++		for i, line := range lines {
++			if name, ok := strings.CutPrefix(line, "//line "); ok && !strings.HasPrefix(name, ":") && !filepath.IsAbs(name) {
++				lines[i] = "//line " + up + name
++			}
++		}
++		if err := os.WriteFile(dst, []byte(strings.Join(lines, "")), 0o666); err != nil {
++			return err
++		}
+ 	}
+ 	return nil
+ }

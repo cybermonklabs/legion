@@ -26,17 +26,24 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 # the working directory, go/scanner reads a relative one from the directory of the file holding it,
 # so the analyzers looked for each cgo package's original files under its generated directory, and
 # cgocall, which parses them, failed the package ("can't parse raw cgo file"). The patch rewrites
-# them relative to that directory as rules_go copies the files there.
+# them relative to that directory as rules_go copies the files there (cgo2.go's
+# copyGeneratedGoSrcs). bazel-contrib/rules_go#2396, open, reports the failure; rules_go 0.66.0 and
+# main at 245cfa97 still copy the files unchanged, and the patch applies to both. Drop the patch
+# with the first rules_go release that fixes #2396. The packages that link the Lean copies are the
+# only cgo packages nogo vets (link.go: leancopy && cgo), so their build is this patch's test.
+# A package whose cgo files are in more than one directory keeps the failure: rules_go copies them
+# into its temporary work directory first (cgo2.go's cgosrcs), so their //line names are absolute
+# temporary paths the patch leaves alone. No daemon or envoy package is in that case.
 single_version_override(
     module_name = "rules_go",
     patch_strip = 1,
     patches = [
-        "//patches:rules_go-action-memory.patch",
-        "//patches:rules_go-sdk-license.patch",
-        "//patches:rules_go-nogo-facts-decoder.patch",
-        "//patches:rules_go-nogo-no-nolint.patch",
-        "//patches:rules_go-nogo-vet-files.patch",
-        "//patches:rules_go-nogo-cgo-line.patch",
+        "//bazel/patches:rules_go-action-memory.patch",
+        "//bazel/patches:rules_go-sdk-license.patch",
+        "//bazel/patches:rules_go-nogo-facts-decoder.patch",
+        "//bazel/patches:rules_go-nogo-no-nolint.patch",
+        "//bazel/patches:rules_go-nogo-vet-files.patch",
+        "//bazel/patches:rules_go-nogo-cgo-line.patch",
     ],
     version = "0.65.0",
 )

@@ -412,7 +412,7 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     if sdk.license == None:
-        fail("go_sdk_tool: the Go SDK names no LICENSE (patches/rules_go-sdk-license.patch)")
+        fail("go_sdk_tool: the Go SDK names no LICENSE (bazel/patches/rules_go-sdk-license.patch)")
     files = depset([sdk.go, sdk.root_file, sdk.package_list, sdk.license], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers])
     return [DefaultInfo(files = depset([sdk.go]), runfiles = ctx.runfiles(transitive_files = files))]
 
