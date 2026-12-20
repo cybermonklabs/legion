@@ -256,7 +256,7 @@ func readAsOfWindow(ctx context.Context, tx pgx.Tx, parameters searchParameters,
 func searchAsOfWindowLowSQL(versions store.TextVersions, kind string, oneProject bool) string {
 	cut := searchAsOfLiteral(versions)
 	if kind == searchIndexedKinds[searchDocumentKind] {
-		return `select min(w.created_at), count(*) from (select d.created_at from document_search_current d
+		return `select min(w.created_at), count(*) from (select d.created_at from ` + documentSearchCurrent(false) + ` d
   where d.created_at <= ` + cut + ` order by d.created_at desc limit $1) w`
 	}
 	project := ""
@@ -392,13 +392,13 @@ func searchAsOfCappedDocumentLegs(cut string, capped searchAsOfCapped) string {
     left join issues i on i.key = d.issue_key, q
    where true` + searchRowFilters("i.status", "d.created_by", "d.created_at", searchSince)
 	}
-	atCut, atCutTest := `(select s.artifact_id, s.created_at, s.search from document_search_current s
+	atCut, atCutTest := `(select s.artifact_id, s.created_at, s.search from `+documentSearchCurrent(true)+` s
                    where s.artifact_id = any($20::uuid[])) v`, ""
-	after, afterOrder := `(select s.artifact_id, s.created_at from document_search_current s
+	after, afterOrder := `(select s.artifact_id, s.created_at from `+documentSearchCurrent(false)+` s
                    where s.created_at > `+cut+` order by s.created_at limit `+depth+`) s`, "order by s.created_at "
 	if !capped.newest {
 		atCut, atCutTest = documentSearchMatching("(select q.tsq from q)")+" v", " and v.created_at <= "+cut
-		after, afterOrder = `(select s.artifact_id, s.created_at from document_search_current s
+		after, afterOrder = `(select s.artifact_id, s.created_at from `+documentSearchCurrent(false)+` s
                    where s.created_at > `+cut+` limit `+depth+`) s`, ""
 	}
 	return kept(atCut+`

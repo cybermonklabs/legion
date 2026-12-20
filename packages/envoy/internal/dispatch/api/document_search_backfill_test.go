@@ -41,10 +41,18 @@ func applyStoreMigration(t *testing.T, database *store.Store, name string) {
 // which leaves the schema the one before 20261101182447 and lets a test write documents as a
 // build without this change writes them, with no table to fill. 20261101182501's progress row
 // stands: a database that has never run a pass holds it as the migration wrote it, which is the
-// state the fill starts from.
-func undoDocumentSearch(t *testing.T, database *store.Store) {
+// state the fill starts from. It drops document_search_current, which reads the table, and answers
+// the statement that creates it again, which redoView runs once the two migrations are applied
+// again.
+func undoDocumentSearch(t *testing.T, database *store.Store) string {
 	t.Helper()
+	var view string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select 'create view document_search_current as ' || pg_get_viewdef('document_search_current')`).Scan(&view); err != nil {
+		t.Fatalf("read document_search_current: %v", err)
+	}
 	for _, statement := range []string{
+		"drop view document_search_current",
 		"drop trigger artifact_versions_document_search on artifact_versions",
 		"drop function artifact_versions_document_search()",
 		"drop table document_search",
@@ -52,6 +60,17 @@ func undoDocumentSearch(t *testing.T, database *store.Store) {
 		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
+	}
+	return view
+}
+
+// redoView applies 20261101182454 again, once its caller has applied 20261101182447, and creates
+// view, the statement undoDocumentSearch answered.
+func redoView(t *testing.T, database *store.Store, view string) {
+	t.Helper()
+	applyStoreMigration(t, database, documentSearchTriggerMigration)
+	if _, err := database.Pool.Exec(context.Background(), view); err != nil {
+		t.Fatalf("create document_search_current again: %v", err)
 	}
 }
 
@@ -104,7 +123,7 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 	// The issue is created first: creating one runs the related-item check, which reads the
 	// table undoDocumentSearch drops.
 	issue := createInteractionIssue(t, handler, "FILL", "Range survey", "The herd crosses the plateau in spring.")
-	undoDocumentSearch(t, database)
+	view := undoDocumentSearch(t, database)
 
 	// Documents with several versions, written while no table and no trigger exist, one of them
 	// holding a word in its first version alone.
@@ -114,7 +133,7 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 	atlas := uploadIssueDocument(t, handler, issue.Key, "atlas.md", "# Atlas\n\nOryx ranges of the plateau.\n")
 
 	applyStoreMigration(t, database, documentSearchTableMigration)
-	applyStoreMigration(t, database, documentSearchTriggerMigration)
+	redoView(t, database, view)
 	if _, found := readDocumentSearchRow(t, database, notes.ID); found {
 		t.Fatal("document_search holds the field notes before the fill ran")
 	}
@@ -172,7 +191,7 @@ func TestTheFillCoversEveryDocumentOverMoreThanOneBatch(t *testing.T) {
 	ctx := context.Background()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "BATCH", "Range survey", "The herd crosses the plateau in spring.")
-	undoDocumentSearch(t, database)
+	view := undoDocumentSearch(t, database)
 
 	seeded := store.DocumentSearchFillBatch + 2
 	if _, err := database.Pool.Exec(ctx, `
@@ -192,7 +211,7 @@ func TestTheFillCoversEveryDocumentOverMoreThanOneBatch(t *testing.T) {
 	}
 
 	applyStoreMigration(t, database, documentSearchTableMigration)
-	applyStoreMigration(t, database, documentSearchTriggerMigration)
+	redoView(t, database, view)
 
 	documents := documentsWithMarkdown(t, database)
 	if documents <= int64(store.DocumentSearchFillBatch) {
@@ -264,10 +283,10 @@ func TestAVersionCommittedWhileTheFillRunsIsNotReplacedByTheOlderOneItRead(t *te
 	// settlement writes over that row before the test reads it.
 	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createInteractionIssue(t, handler, "RACE", "Range survey", "The herd crosses the plateau in spring.")
-	undoDocumentSearch(t, database)
+	view := undoDocumentSearch(t, database)
 	notes := uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nQuagga sightings in the north.\n")
 	applyStoreMigration(t, database, documentSearchTableMigration)
-	applyStoreMigration(t, database, documentSearchTriggerMigration)
+	redoView(t, database, view)
 	// Every document with markdown, the raced one and the issue's own spec document included;
 	// the fill writes a row for each but the raced one, whose row it must leave alone.
 	documents := documentsWithMarkdown(t, database)
