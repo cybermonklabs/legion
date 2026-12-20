@@ -355,7 +355,7 @@ func (l Locking) ExecIndexRebuildOutlivingCancel(ctx context.Context, conn *pgx.
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent)
+	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil)
 }
 
 // RebuildLeftover is an INVALID index a cut-off rebuild of Index left (IndexRebuildLeftovers):
