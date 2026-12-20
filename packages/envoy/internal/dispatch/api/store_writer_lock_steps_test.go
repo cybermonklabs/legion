@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1688,6 +1689,10 @@ type storeWriterRig struct {
 	handler  http.Handler
 	database *store.Store
 	served   *server
+	// broker decides a broker-issued token a request presents (ciphertokentest), so a test can
+	// write as a project's proven Legion daemon (asProjectDaemon), the one caller the outage
+	// route takes.
+	broker *ciphertokentest.StubBroker
 	// call serves the routes, and direct calls the delivery steps, on callStore's one connection.
 	call      http.Handler
 	direct    *server
@@ -1728,11 +1733,14 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	// No outbox beside the server: this rig drives each writer a statement at a time behind a
 	// held lock, the relay's own settle among them (settleRelayIntent), and a relay running
 	// beside it would settle the intent the step seeds (dispatch://INFRA-7343).
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour})
+	broker := ciphertokentest.NewStubBroker(t)
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, settle: time.Hour, brokerTokens: stubBrokerTokens(t, broker),
+	})
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := createProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
 	rig := &storeWriterRig{
-		handler: handler, database: database, served: served,
+		handler: handler, database: database, served: served, broker: broker,
 		project: "LOCK", issue: issue.Key, spec: issue.PrimaryArtifactID, document: document.ID,
 	}
 
