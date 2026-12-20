@@ -522,15 +522,16 @@ const EffectRound EffectKind = "round"
 const EffectReadMergeState EffectKind = "read_merge_state"
 
 // The causes of a widened pull_request event the round reads by name (S3): a review event, a
-// merge-state read, a failed merge-state read and a change of the draft flag alone. Only the review
-// round reads the last three: where no round stands they change nothing, so at implementing none
-// is the gate's event (roundEvent, roundOnly). Any other cause is a change of the pull request, which
-// names the notice it causes.
+// merge-state read, a failed merge-state read, a change of the draft flag alone and a push to the
+// branch. Only the review round reads the last four: where no round stands they change nothing, so
+// at implementing none is the gate's event (roundEvent, roundOnly). Any other cause is a change of
+// the pull request, which names the notice it causes.
 const (
 	CauseReview           = "review"
 	CauseMergeState       = "merge_state"
 	CauseMergeStateUnread = "merge_state_unread"
 	CauseDraft            = "draft"
+	CausePush             = "push"
 )
 
 // HeadChecksConcluded is the head checks' word for checks that concluded (S3: a confirmed conflict

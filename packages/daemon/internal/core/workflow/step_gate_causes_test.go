@@ -9,10 +9,11 @@ import (
 // the gate's event at opened, reopened, synchronize, merge and close (S1). S3 raises the widened
 // pull_request event in every phase, so the facts only the review round reads reach the core at
 // implementing too: GitHub's merge-state answer (CauseMergeState), a failed read of it
-// (CauseMergeStateUnread), and a change of the draft flag alone (CauseDraft). None of them is the
-// gate's event, so the completion held at h2 stays held while the pull request stands open at h2.
-// The control: the gate's own event (no cause) and a push at h2 move the completion on to the next
-// step.
+// (CauseMergeStateUnread), a change of the draft flag alone (CauseDraft) and a push to the branch,
+// which records only the head on its way (CausePush). None of them is the gate's event, so the
+// completion held at h2 stays held while the pull request stands open at h2. The control: the gate's
+// own event (no cause) and an opened or a synchronize at h2 (summary "a push") move the completion on
+// to the next step.
 //
 // The fault it catches is roundEvent's routing of every cause but a review to the gate, under which
 // a daemon's start read of the merge state moved a held implementer on to testing
@@ -26,6 +27,7 @@ func TestARoundOnlyFactAtImplementingIsNoGateEvent(t *testing.T) {
 		{CauseMergeState, false},
 		{CauseMergeStateUnread, false},
 		{CauseDraft, false},
+		{CausePush, false},
 		{"", true},
 		{"a push", true},
 	} {
@@ -42,17 +44,18 @@ func TestARoundOnlyFactAtImplementingIsNoGateEvent(t *testing.T) {
 }
 
 // Where no review round stands (at the merge, no step running again there), a fact only the round
-// reads changes nothing: GitHub's merge-state answer, a failed read of it and a change of the draft
-// flag alone tell nobody, the merger among them, as main's engine raised the core no event there.
-// The control: a change of the pull request (a push at the same head) at the same state tells the
-// merger the head it may merge, which it was never told.
+// reads changes nothing: GitHub's merge-state answer, a failed read of it, a change of the draft
+// flag alone and a push to the branch tell nobody, the merger among them, as main's engine raised
+// the core no event there.
+// The control: a change of the pull request (a synchronize at the same head, summary "a push") at
+// the same state tells the merger the head it may merge, which it was never told.
 //
 // The fault it catches is a merge-state read of a merging head that tells the merger
 // (TestABasePushOrAStartReadReadsAMergingHeadOnce: "the reads moved nothing").
 func TestARoundOnlyFactWhereNoRoundStandsChangesNothing(t *testing.T) {
 	t.Parallel()
 	start := with(abAtMerge(abYes("h2")), func(s *State) { s.PullRequest.MergerTold = "" })
-	for _, cause := range []string{CauseMergeState, CauseMergeStateUnread, CauseDraft} {
+	for _, cause := range []string{CauseMergeState, CauseMergeStateUnread, CauseDraft, CausePush} {
 		if _, effects := Step(start, NewPullRequest(400, PullRequestEvent{Task: "a", PullRequest: start.PullRequest, Cause: cause})); len(effects) != 0 {
 			t.Errorf("cause %q at the merge emitted\n%s\nwant nothing: no round stands there", cause, encoded(effects))
 		}
