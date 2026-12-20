@@ -81,6 +81,7 @@ go_test(
         "census_tuples_test.go",
         "census_visibility_state_test.go",
         "dangling_citations_test.go",
+        "delegation_test.go",
         "imported_ask_drives_test.go",
         "imported_drives_test.go",
         "issue_resolved_test.go",

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -513,6 +514,14 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				refuseLapsedBrokerToken(w, auth.logger, r)
 				return
 			}
+			if caller.Delegated && (r.Method != http.MethodPost || r.URL.EscapedPath() != sendRoute) {
+				auth.logger.Warn("listener: delegated token refused a route",
+					slog.String("session", caller.Session),
+					slog.String("method", r.Method),
+					slog.String("path", r.URL.Path))
+				writeJSON(w, http.StatusForbidden, delegationOnlyRefusal())
+				return
+			}
 			ctx := withBrokerCaller(r.Context(), caller)
 			if len(auth.edgeProjects) > 0 {
 				if err := EdgeAdmits(auth.edgeProjects, caller); err != nil {
@@ -579,6 +588,13 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 	})
+}
+
+func delegationOnlyRefusal() listenerwire.APIError {
+	return listenerwire.APIError{
+		Code:  contracts.DispatchDelegationOnlyToken,
+		Error: "this delegated token permits only POST /v1/messages/send with a nonempty source_session equal to its subject session, a nonempty target_session and no role",
+	}
 }
 
 // readForwardedCaller is r as a listener behind a forwarding proxy reads it before anything else
