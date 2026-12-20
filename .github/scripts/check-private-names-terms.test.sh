@@ -1092,6 +1092,24 @@ check "a receipt jq cannot write: exits 2, no verdict" "$(is "$status" 2)"
 check "and prints no receipt, not an empty one" "$(is "$(grep -c '^PR_TEXT_RECEIPT' <<< "$out" || true)" 0)"
 check "and says why" "$(contains "$out" "^::error::check-pr-text: the receipt could not be written")"
 rm "$shims/jq"
+# A report the script cannot print (its cat fails), and a receipt line it cannot print, each leave
+# exit 2 too, not set -e's 1. The cat shim fails only on the report; BASH_ENV defines a printf that
+# fails only for the receipt's format, and runs the builtin otherwise.
+printf '#!/usr/bin/env bash\nif [ "${1-}" != "${1%%/report}" ]; then exit 1; fi\nexec %q "$@"\n' \
+  "$(command -v cat)" > "$shims/cat"
+chmod +x "$shims/cat"
+PATH="$shims:$PATH" GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a report cat cannot print: exits 2, no verdict" "$(is "$status" 2)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+check "and says why" "$(contains "$out" "^::error::check-pr-text: the check's report could not be printed")"
+rm "$shims/cat"
+printf '%s\n' "printf() { if [ \"\${1-}\" = 'PR_TEXT_RECEIPT %s\\n' ]; then return 1; fi; builtin printf \"\$@\"; }" \
+  > "$shims/no-receipt-printf.sh"
+BASH_ENV="$shims/no-receipt-printf.sh" GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a receipt line that cannot be printed: exits 2, no verdict" "$(is "$status" 2)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+check "and says why" "$(contains "$out" "^::error::check-pr-text: the receipt could not be printed")"
+rm "$shims/no-receipt-printf.sh"
 
 echo "case: a pull request's text in a list-only run: the list alone, no title rule, and its receipt"
 list_only_body=$(printf 'As %s Labs found.\nRefs LEGION-7' "$company_proper")

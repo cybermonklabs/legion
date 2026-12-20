@@ -55,7 +55,8 @@
 #   .github/scripts/check-pr-text.sh
 # GITHUB_SERVER_URL (https://github.com by default, as Actions sets it) is where git clones
 # <owner>/<repo> from. It exits 0 when the text passes, 1 on a finding or a refused GraphQL read,
-# and 2 when its mode is refused, a git read is UNKNOWN or check-private-names.sh exits 2.
+# and 2 when its mode is refused, a git read is UNKNOWN, check-private-names.sh exits 2 or reaches
+# no verdict, or the check's report or the receipt cannot be read, printed or written.
 # CI runs it in `.github/workflows/ci.yaml#pr-title` job, through pr-title-check.sh, at every push to
 # a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
 # where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
@@ -530,24 +531,27 @@ PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_RULES=$name_rules "$script_dir/check-pr
   > "$work/report" || pipe=("${PIPESTATUS[@]}")
 status=${pipe[0]}
 if [ "${pipe[1]}" -ne 0 ]; then status=2; fi
-cat "$work/report"
+# no_receipt <why>: the run has no verdict. The status is set before anything is written, so a
+# write that fails too (stdout gone) still leaves exit 2.
+no_receipt() {
+  status=2
+  echo "::error::check-pr-text: $1, so this run has no verdict and prints no receipt" || true
+}
+if ! cat "$work/report"; then no_receipt "the check's report could not be printed"; fi
 # THE RECEIPT, from what ran. Only a check that reached its verdict applied its rules: it exits 0
 # or 1 and prints its closing line, the count of findings or the line that names none. Any other
 # end (a refusal with exit 2, a signal, a script that did not start, a stop partway) applied no
 # rule as a whole and prints no receipt. A run with the list that the check says read no term (it
 # warns and keeps the other rules' exit where the event allows it) applied rules 1 to 3 and the
 # title rule alone. Each read of the report tells "absent" (grep's 1) from a failed read (its 2 or
-# more), and a receipt it cannot read or write leaves the run with no verdict: exit 2, no receipt.
+# more), and a report it cannot print or read, or a receipt it cannot write, leaves the run with
+# no verdict: exit 2, no receipt.
 # report_has <pattern>: 0 when the report holds a line matching it, 1 when not, 2 when the read failed.
 report_has() {
   local found=0
   grep -qE "$1" "$work/report" || found=$?
   if [ "$found" -gt 1 ]; then found=2; fi
   return "$found"
-}
-no_receipt() {
-  echo "::error::check-pr-text: $1, so this run has no verdict and prints no receipt"
-  status=2
 }
 if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then
   verdict=0
@@ -567,24 +571,30 @@ if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then
         --arg head "$head" --argjson updated_at "$updated_at" \
         '{mode: $mode, rules: $rules, pull_request: $number, head_sha: $head, updated_at: $updated_at}') &&
         [ -n "$receipt" ]; then
-        echo "PR_TEXT_RECEIPT $receipt"
+        if ! printf 'PR_TEXT_RECEIPT %s\n' "$receipt"; then
+          no_receipt "the receipt could not be printed"
+        fi
       else
         no_receipt "the receipt could not be written"
       fi
     fi
   fi
 fi
+# The footer is advice: a write of it that fails changes no exit (|| true keeps set -e from
+# replacing the status with the write's).
 if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/report"; then
-  echo "  - a comment, review or review comment reported above is public on the pull request's page"
-  echo "    now: delete each comment and review comment, since an edit keeps the old text in its"
-  echo "    edit history, which anyone who can read the repository can open; a submitted review"
-  echo "    cannot be deleted, so edit its body and delete the old revision from that history."
-  echo "    Then re-run the newest failed run of each check that reported it on the current head:"
-  echo "    ci.yaml's pr-title job, which posts the push's pr-title; pr-title.yaml's run once for"
-  echo "    each other event that is red; and private-names.yaml's run, which posts private-names"
-  echo "    with the deployment's list, where that check is red (\`gh run rerun <run-id> --failed\`)."
-  echo "    Never re-run an older run: it checks the commits of the head its own event named, and"
-  echo "    its check lands on that head, not the current one."
+  {
+    echo "  - a comment, review or review comment reported above is public on the pull request's page"
+    echo "    now: delete each comment and review comment, since an edit keeps the old text in its"
+    echo "    edit history, which anyone who can read the repository can open; a submitted review"
+    echo "    cannot be deleted, so edit its body and delete the old revision from that history."
+    echo "    Then re-run the newest failed run of each check that reported it on the current head:"
+    echo "    ci.yaml's pr-title job, which posts the push's pr-title; pr-title.yaml's run once for"
+    echo "    each other event that is red; and private-names.yaml's run, which posts private-names"
+    echo "    with the deployment's list, where that check is red (\`gh run rerun <run-id> --failed\`)."
+    echo "    Never re-run an older run: it checks the commits of the head its own event named, and"
+    echo "    its check lands on that head, not the current one."
+  } || true
 fi
 
 if [ "$status" -eq 0 ] && [ "$title_status" -ne 0 ]; then
