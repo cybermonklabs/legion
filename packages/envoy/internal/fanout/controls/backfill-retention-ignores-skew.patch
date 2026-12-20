@@ -1,0 +1,14 @@
+Control backfill-retention-ignores-skew of fanout-v-eligibility: a backfilled repository's record
+is taken as aged out once it is older than the stream's age by fan-out's clock, without the
+clock-skew bound, so a record inside the bound is withheld as not retained.
+It must fail TestABackfilledSourcesRecordIsGoneOnlyPastTheAgeAndTheSkewBound:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestABackfilledSourcesRecordIsGoneOnlyPastTheAgeAndTheSkewBound$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/backfill.go
++++ b/packages/envoy/internal/fanout/protocol/backfill.go
+@@ -218,3 +218,4 @@
+ 		from := src.StoredAt.Add(-before)
+-		aged := !read.ReadAt.IsZero() && from.Before(read.ReadAt.Add(-(RetentionAge + read.ClockSkew)))
++		// Control backfill-retention-ignores-skew: a record is aged out past the stream's age alone.
++		aged := !read.ReadAt.IsZero() && from.Before(read.ReadAt.Add(-RetentionAge))
+ 		return !read.FirstStoredAt.After(from) && !aged

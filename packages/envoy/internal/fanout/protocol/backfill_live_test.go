@@ -327,3 +327,55 @@ func TestTheBackfillRefusesARetainedReadOutOfOrder(t *testing.T) {
 		}
 	})
 }
+
+// (dl10) A backfilled repository's event whose set's record the authority read does not hold, while
+// the read's first stored time is older and so proves nothing, is withheld as not retained only once
+// that record is more than the stream's age and the clock-skew bound old by fan-out's clock: inside
+// the bound it has no set and is withheld not_in_project, with no repository_withheld marker.
+func TestABackfilledSourcesRecordIsGoneOnlyPastTheAgeAndTheSkewBound(t *testing.T) {
+	const skew = 5 * time.Minute
+	from := at(50).Add(-protocol.AuthorityRewriteInterval)
+	rows := []struct {
+		name   string
+		readAt time.Time
+		want   protocol.WithheldReason
+		marked int
+	}{
+		{"the record a minute inside the bound: no set", from.Add(protocol.RetentionAge + skew - time.Minute), protocol.WithheldNotInProject, 0},
+		{"the record a minute past the bound: not retained", from.Add(protocol.RetentionAge + skew + time.Minute), protocol.WithheldAuthorityNotRetained, 1},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := onePartition(t, protocol.Config{})
+				change, pass, push := authorityChange(t, 1, at(10), "acme", "widget", projectP), passRecord(t, 2, at(20), []string{projectP}, nil), widgetPush(t, 3, at(50))
+				for _, src := range []protocol.Source{change, pass, push} {
+					step(t, p, src)
+				}
+				transfer := listenerwire.CatchupHeadTransfer{ID: fmt.Sprintf("%032x", 1), Start: 2}
+				step(t, p, newContext(t, "ses_a", ctxID(1), scope(projectP)).registerAt(20, at(400), &transfer, "notifications.github.>"))
+				older := t0.Add(-48 * time.Hour)
+				if _, err := p.Resume(protocol.Read{Sources: []protocol.Source{push}, FirstSeq: 1, FirstStoredAt: older}); err != nil {
+					t.Fatalf("Resume the backfill: %v", err)
+				}
+				result, err := p.Resume(protocol.Read{Sources: []protocol.Source{pass}, FirstSeq: 1, FirstStoredAt: older, ReadAt: row.readAt, ClockSkew: skew})
+				if err != nil || result.Pending != nil {
+					t.Fatalf("Resume the authority read: %+v, %v", result.Pending, err)
+				}
+				want := []protocol.Withheld{{Source: push.Position(), Session: "ses_a", Context: ctxID(1), Reason: row.want}}
+				if !slices.Equal(result.Withheld, want) {
+					t.Errorf("the backfill withholds %+v, want %+v", result.Withheld, want)
+				}
+				marked := 0
+				for _, w := range writesOf(result.Writes, protocol.WriteMarker) {
+					if w.Marker == native.GapKindRepositoryWithheld {
+						marked++
+					}
+				}
+				if marked != row.marked {
+					t.Errorf("the backfill owes %d repository_withheld markers, want %d", marked, row.marked)
+				}
+			})
+		})
+	}
+}

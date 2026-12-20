@@ -38,7 +38,14 @@ const (
 	// AuthorityRewriteInterval is the longest the authority writer leaves a key's set in force
 	// without storing it again, so the newest record of a key at or before a source lies within it.
 	AuthorityRewriteInterval = 24 * time.Hour
+	// RetentionAge is ENVOY_NOTIFICATIONS' age (contracts.DeliveryDuplicateWindow): a record more
+	// than RetentionAge and the clock-skew bound old by fan-out's clock has left the stream.
+	RetentionAge = 72 * time.Hour
 )
+
+// AuthorityRecords is the filter of every authority change and pass record, so a read of the chain
+// through it ends at a pass record itself, never at a "no message" between the records.
+const AuthorityRecords = "notifications.envoy.authority.>"
 
 // Position is a message's place in a stream: the stream's identity and the sequence.
 type Position struct {
@@ -230,9 +237,15 @@ type Read struct {
 	// FirstSeq is the source stream's first sequence, which a backfill under floor_unknown starts
 	// before.
 	FirstSeq uint64
-	// FirstStoredAt is the stored time of the source stream's first sequence, which tells a
-	// backfill's authority read whether the records a decision needs are still retained.
+	// FirstStoredAt is the stored time of the source stream's first sequence, and ReadAt fan-out's
+	// clock when the read was made, with ClockSkew the bound on its skew from every server's clock
+	// (store.Config.ClockSkew): a backfill's authority read takes a record it needs as no longer
+	// retained only where the first sequence's stored time is after it, or where it is more than
+	// RetentionAge and ClockSkew older than ReadAt. A stale server's first sequence is at or below
+	// the leader's, so its stored time can only make a record look retained.
 	FirstStoredAt time.Time
+	ReadAt        time.Time
+	ClockSkew     time.Duration
 }
 
 // Result is what one source makes.

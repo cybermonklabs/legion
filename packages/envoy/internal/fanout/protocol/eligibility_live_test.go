@@ -23,7 +23,7 @@ import (
 // own account, whose source names no API prefix.
 type memoryBucket map[string][]byte
 
-func (b memoryBucket) Value(_ context.Context, key string) ([]byte, bool, error) {
+func (b memoryBucket) Value(_ context.Context, key string, _ uint64) ([]byte, bool, error) {
 	value, ok := b[key]
 	return value, ok, nil
 }

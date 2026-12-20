@@ -42,12 +42,32 @@ type Config struct {
 	// reserve, and each copy, marker and copy stored again under a nonce an ordinary write, but the
 	// copy of a sender notice, which settles.
 	Mailboxes, Notifications *softlimit.Writer
+	// ClockSkew is the bound on the skew between fan-out's clock and every NATS server's clock,
+	// ENVOY_FANOUT_CLOCK_SKEW of fan-out's settings: 0 for DefaultClockSkew, and refused at
+	// MaxClockSkew or more. A record is taken as aged out of ENVOY_NOTIFICATIONS only when it is
+	// more than the stream's age and this bound old by fan-out's clock (protocol.Read).
+	ClockSkew time.Duration
+}
+
+// DefaultClockSkew is Config.ClockSkew's default, catch-up's own bound on the same skew, and
+// MaxClockSkew the least bound the configuration refuses.
+const (
+	DefaultClockSkew = 5 * time.Minute
+	MaxClockSkew     = time.Hour
+)
+
+// clockSkew is cfg's bound on clock skew, DefaultClockSkew where it names none.
+func (cfg Config) clockSkew() time.Duration {
+	return cmp.Or(cfg.ClockSkew, DefaultClockSkew)
 }
 
 // check refuses a configuration whose admission of either stream is missing or is a writer of
 // another stream, so no write of the owner goes unadmitted. The router slot writes nothing into
 // ENVOY_MAILBOXES, so it needs no admission of that stream.
 func (cfg Config) check() error {
+	if cfg.ClockSkew < 0 || cfg.ClockSkew >= MaxClockSkew {
+		return fmt.Errorf("store: %s's clock-skew bound of %s is not in [0, %s)", slotName(cfg.Partition), cfg.ClockSkew, MaxClockSkew)
+	}
 	for _, admission := range []struct {
 		name   string
 		writer *softlimit.Writer

@@ -1222,34 +1222,28 @@ func (p *Partition) resolve(ctx context.Context) error {
 	return nil
 }
 
-// readPass reads the records a repository event the core holds for a pass waits for: the first
-// pass record stored after it, and each authority change record between, in stored order, each
-// read at ENVOY_NOTIFICATIONS' leader. With no pass record after it yet the read holds nothing.
+// readPass reads the records a repository event the core holds for a pass waits for: each
+// authority change record stored after it and the first pass record, in stored order, each read
+// at ENVOY_NOTIFICATIONS' leader through the one filter of both (protocol.AuthorityRecords), so
+// the read ends at the pass record itself. A "no message" before a pass record decides nothing,
+// whether no pass is stored yet or the answer is stale or a failed load: the read holds nothing,
+// and the core keeps the event held until a later read reaches a pass record.
 func (p *Partition) readPass(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
-	pass, err := p.client.NextBySubject(ctx, bus.Stream, native.AuthorityPassSubject, pending.After+1)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return protocol.Read{}, nil
-	}
-	if err != nil {
-		return protocol.Read{}, err
-	}
 	var read protocol.Read
-	for next := pending.After + 1; next < pass.Sequence; {
-		msg, err := p.client.NextBySubject(ctx, bus.Stream, native.AuthorityRecordPrefix+">", next)
+	for next := pending.After + 1; ; {
+		msg, err := p.client.NextBySubject(ctx, bus.Stream, protocol.AuthorityRecords, next)
 		if errors.Is(err, bus.ErrNoMessage) {
-			break
+			return protocol.Read{}, nil
 		}
 		if err != nil {
 			return protocol.Read{}, err
 		}
-		if msg.Sequence >= pass.Sequence {
-			break
-		}
 		read.Sources = append(read.Sources, p.sourceOf(msg.Sequence, msg.Subject, msg.Time, msg.Header, msg.Data))
+		if msg.Subject == native.AuthorityPassSubject {
+			return read, nil
+		}
 		next = msg.Sequence + 1
 	}
-	read.Sources = append(read.Sources, p.sourceOf(pass.Sequence, pass.Subject, pass.Time, pass.Header, pass.Data))
-	return read, nil
 }
 
 // drain stores what the queue owes, in source order. A source whose write is refused is unsettled,

@@ -133,7 +133,7 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 	h.pending = Pending{
 		Kind: PendingBackfillAuthority, Source: h.source.Position(), Since: since, Through: through,
 		Session: key.Session, Context: key.Context,
-		Subjects: []string{native.AuthorityRecordPrefix + ">", native.AuthorityPassSubject},
+		Subjects: []string{AuthorityRecords},
 	}
 	pending := h.pending
 	return Result{Source: h.source.Position(), Class: h.cls.Class, Pending: &pending}, nil
@@ -193,7 +193,7 @@ func (p *Partition) resumeBackfillAuthority(read Read) (Result, error) {
 		if !item.github || item.withheld != "" {
 			continue
 		}
-		decision, decided := p.authorityAt(item, records, read.FirstStoredAt)
+		decision, decided := p.authorityAt(item, records, read)
 		if !decided {
 			pending := h.pending
 			return Result{Source: h.source.Position(), Class: h.cls.Class, Pending: &pending}, nil
@@ -206,12 +206,19 @@ func (p *Partition) resumeBackfillAuthority(read Read) (Result, error) {
 // authorityAt decides a backfilled repository's event by the authority at its own position, from
 // records: the set the newest record of its event's repository at or before it names, and the
 // passes stored in the freshness window before it, or, with none there, the first pass after it
-// and the set in force there. A record the decision needs that the stream may no longer keep, since
-// its first sequence was stored at firstStoredAt, withholds the source with a marker. It is false
-// while the read holds no first pass after a source that needs one.
-func (p *Partition) authorityAt(item backfillItem, records []authorityRecord, firstStoredAt time.Time) (githubDecision, bool) {
+// and the set in force there. A record the decision needs that read proves the stream no longer
+// keeps (Read.FirstStoredAt, Read.ReadAt) withholds the source with a marker. It is false while
+// the read holds no first pass after a source that needs one.
+func (p *Partition) authorityAt(item backfillItem, records []authorityRecord, read Read) (githubDecision, bool) {
 	src := item.src
-	retained := func(before time.Duration) bool { return !firstStoredAt.After(src.StoredAt.Add(-before)) }
+	// retained reports whether the records stored from before ahead of src may still be kept: a
+	// "no message" proves nothing, so only the first sequence's stored time after them, or their
+	// age past the stream's by fan-out's clock and its skew bound, proves them gone.
+	retained := func(before time.Duration) bool {
+		from := src.StoredAt.Add(-before)
+		aged := !read.ReadAt.IsZero() && from.Before(read.ReadAt.Add(-(RetentionAge + read.ClockSkew)))
+		return !read.FirstStoredAt.After(from) && !aged
+	}
 	setBefore := func(seq uint64) ([]string, bool) {
 		var set []string
 		found := false

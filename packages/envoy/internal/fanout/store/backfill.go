@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -48,10 +47,11 @@ func (o *Owner) Backfill(core *protocol.Partition) (*Backfill, error) {
 
 // Resume reads what the core's hold waits for and resumes the core with it, for the backfill's
 // sources and then for their authority, and answers what the registration made: the writes it owes,
-// in order, its withheld sources and its context. Where the core still holds the registration,
-// because the first pass record after a backfilled repository's event is not stored yet, the
-// answer's Pending is set and Resume reads again at its next call. A stopped owner reads nothing
-// and answers its stop.
+// in order, its withheld sources and its context. A read that answers no message before its bound,
+// the registration for the sources or the first pass record after the last backfilled repository's
+// event for their authority, is Resume's error: the core still holds the registration, takes none
+// of the read, and Resume reads again at its next call. A stopped owner reads nothing and answers
+// its stop.
 func (b *Backfill) Resume(ctx context.Context) (protocol.Result, error) {
 	if b.result != nil {
 		return *b.result, nil
@@ -120,91 +120,71 @@ func (b *Backfill) Store(ctx context.Context, w *CopyWriter) ([]uint64, error) {
 }
 
 // readSources is the backfill's read of its sources: every source stored after pending.After and
-// before pending.Before on each of pending.Subjects, in stored order, each once, and the stream's
-// first sequence.
+// before pending.Before on one of pending.Subjects, in stored order, each once, and the stream's
+// first sequence. It reads every message of the range with the filter ">", from pending.After+1,
+// and ends only at an answer at or past pending.Before, the registration: a filtered read cannot
+// take the registration itself, so a "no message" would end it at an unknown point, and fan-out's
+// grant holds no CONSUMER.CREATE for a consumer that could. A "no message" before the registration
+// is no answer, the read's error, and the core takes none of the range until a read reaches it.
 func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
 	status, err := b.owner.h.client.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return protocol.Read{}, err
 	}
-	for _, subject := range pending.Subjects {
-		if err := b.readSubject(ctx, pending, subject, pending.After+1, pending.Before); err != nil {
-			return protocol.Read{}, err
+	for next := pending.After + 1; next < pending.Before; {
+		msg, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", next)
+		if errors.Is(err, bus.ErrNoMessage) {
+			return protocol.Read{}, fmt.Errorf("store: the backfill's read after %d answered no message before the registration at %d", next-1, pending.Before)
 		}
+		if err != nil {
+			return protocol.Read{}, fmt.Errorf("store: read the backfill's sources after %d: %w", next-1, err)
+		}
+		if msg.Sequence >= pending.Before {
+			break
+		}
+		if slices.ContainsFunc(pending.Subjects, func(subject string) bool { return bus.SubjectContains(subject, msg.Subject) }) {
+			b.sources[msg.Sequence] = b.source(pending, msg)
+		}
+		next = msg.Sequence + 1
 	}
 	return protocol.Read{Sources: b.inOrder(), FirstSeq: status.FirstSequence}, nil
 }
 
-// readAuthority is the backfill's read of the authority its repository events need: the pass
-// records stored at or after pending.Since through the first after pending.Through, the change
-// records stored at or after pending.Since up to that pass record, in stored order, and the stored
-// time of the stream's first sequence.
+// readAuthority is the backfill's read of the authority its repository events need: every
+// authority change and pass record stored at or after pending.Since through the first pass record
+// after pending.Through, read through the one filter of both (protocol.AuthorityRecords), so the
+// read ends at that pass record itself; the stored time of the stream's first sequence; and
+// fan-out's clock and its skew bound, by which the core takes a record as aged out. A "no message"
+// before that pass record is no answer, the read's error, whether the pass is not stored yet or
+// the answer is stale or a failed load; so is one for the first sequence, which the stream's
+// information says holds a message.
 func (b *Backfill) readAuthority(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
 	status, err := b.owner.h.client.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return protocol.Read{}, err
 	}
-	read := protocol.Read{FirstSeq: status.FirstSequence}
+	read := protocol.Read{FirstSeq: status.FirstSequence, ReadAt: b.owner.clock.Now(), ClockSkew: b.owner.cfg.clockSkew()}
 	if status.FirstSequence > 0 {
 		first, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", status.FirstSequence)
-		switch {
-		case errors.Is(err, bus.ErrNoMessage):
-		case err != nil:
-			return protocol.Read{}, fmt.Errorf("store: read %s's first message: %w", bus.Stream, err)
-		default:
-			read.FirstStoredAt = first.Time
+		if err != nil {
+			return protocol.Read{}, fmt.Errorf("store: read %s's first message at %d: %w", bus.Stream, status.FirstSequence, err)
 		}
+		read.FirstStoredAt = first.Time
 	}
-	records := map[uint64]protocol.Source{}
-	// The pass records are read first: through is the first pass record after pending.Through, 0
-	// while the stream holds none, and the read of the change records stops at it.
-	var through uint64
-	subjects := slices.Clone(pending.Subjects)
-	rank := func(subject string) int {
-		if subject == native.AuthorityPassSubject {
-			return 0
-		}
-		return 1
-	}
-	slices.SortStableFunc(subjects, func(a, b string) int { return cmp.Compare(rank(a), rank(b)) })
-	for _, subject := range subjects {
-		msg, err := b.owner.h.client.NextBySubjectSince(ctx, bus.Stream, subject, pending.Since)
-		for err == nil && (through == 0 || msg.Sequence <= through) {
-			records[msg.Sequence] = b.source(pending, msg)
-			if subject == native.AuthorityPassSubject && msg.Sequence > pending.Through {
-				through = msg.Sequence
-				break
-			}
-			msg, err = b.owner.h.client.NextBySubject(ctx, bus.Stream, subject, msg.Sequence+1)
-		}
-		if err != nil && !errors.Is(err, bus.ErrNoMessage) {
-			return protocol.Read{}, fmt.Errorf("store: read the authority records on %s: %w", subject, err)
-		}
-	}
-	for _, seq := range slices.Sorted(maps.Keys(records)) {
-		read.Sources = append(read.Sources, records[seq])
-	}
-	return read, nil
-}
-
-// readSubject reads every source on subject stored at or after from and before before, keeping
-// each among the backfill's sources.
-func (b *Backfill) readSubject(ctx context.Context, pending protocol.Pending, subject string, from, before uint64) error {
-	for next := from; next < before; {
-		msg, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, subject, next)
+	msg, err := b.owner.h.client.NextBySubjectSince(ctx, bus.Stream, protocol.AuthorityRecords, pending.Since)
+	for {
 		if errors.Is(err, bus.ErrNoMessage) {
-			return nil
+			return protocol.Read{}, fmt.Errorf("store: the authority read answered no message before the first pass record after %d", pending.Through)
 		}
 		if err != nil {
-			return fmt.Errorf("store: read the backfill's sources on %s after %d: %w", subject, from-1, err)
+			return protocol.Read{}, fmt.Errorf("store: read the authority records: %w", err)
 		}
-		if msg.Sequence >= before {
-			return nil
+		read.Sources = append(read.Sources, b.source(pending, msg))
+		if msg.Subject == native.AuthorityPassSubject && msg.Sequence > pending.Through {
+			return read, nil
 		}
-		b.sources[msg.Sequence] = b.source(pending, msg)
-		next = msg.Sequence + 1
+		msg, err = b.owner.h.client.NextBySubject(ctx, bus.Stream, protocol.AuthorityRecords, msg.Sequence+1)
 	}
-	return nil
 }
 
 // source is msg, read for pending, as the core takes a source: its stream's identity is the held
