@@ -389,42 +389,61 @@ func covers(serves []string, name githubName) bool {
 // qualifiers. A header that is no OWNER/REPO is refused GITHUB_ACCOUNT_UNNAMED, since the request
 // named its repository and the name cannot be read.
 func namedAccounts(r *http.Request, graphql githubGraphQL) ([]githubName, *accountRefusal) {
-	var names []githubName
+	var names githubNames
 	for _, value := range r.Header.Values(proxyrules.CipherRepositoryHeader) {
 		owner, repository, ok := githubname.SplitEntry(strings.TrimSpace(value))
 		if !ok || owner == "" || repository == "" || strings.Contains(repository, "/") {
 			return nil, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, "the " + http.CanonicalHeaderKey(proxyrules.CipherRepositoryHeader) + " header " + strconv.Quote(value) + " is no OWNER/REPO; " + accountUnnamed}
 		}
-		names = addName(names, githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceHeader})
+		names.add(githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceHeader})
 	}
 	// The Host as the decision reads it (proxyrules.Request.HostHeader), which it refuses unless it
 	// is the CONNECT host.
 	host := fold.ASCII(hostHeaderOf(r.Host))
 	if name, named := pathName(host, r.URL.Path); named {
-		names = addName(names, name)
+		names.add(name)
 	}
 	for _, name := range graphQLNames(graphql) {
-		names = addName(names, name)
+		names.add(name)
 	}
 	if host != gitHubGitHost && strings.HasPrefix(r.URL.Path, "/search/") {
 		query, _ := url.ParseQuery(r.URL.RawQuery)
 		for _, q := range query["q"] {
 			for _, name := range searchNames(q) {
-				names = addName(names, name)
+				names.add(name)
 			}
 		}
 	}
-	return names, nil
+	return names.list, nil
 }
 
-// addName is names with name added, unless it holds that name already.
-func addName(names []githubName, name githubName) []githubName {
-	for _, held := range names {
-		if held.account == name.account && held.repository == name.repository && held.repositoryID == name.repositoryID {
-			return names
-		}
+// githubNames is names each held once, in the order they were first read, with the set of those
+// held, so a name already held is found in one look, however many came before it. A look through
+// every name held for each name read made a mebibyte body of tens of thousands of accounts cost
+// the broker about 23 s of CPU on a dev box (2026-12-20).
+type githubNames struct {
+	list []githubName
+	held map[githubNameKey]bool
+}
+
+// githubNameKey is what makes two names one: the account, the repository and the repository id.
+// Where in the request a name was read is not part of it, so the first place it was read is kept.
+type githubNameKey struct {
+	account, repository string
+	repositoryID        int64
+}
+
+// add holds name, unless a name of the same key is held already.
+func (n *githubNames) add(name githubName) {
+	key := githubNameKey{name.account, name.repository, name.repositoryID}
+	if n.held[key] {
+		return
 	}
-	return append(names, name)
+	if n.held == nil {
+		n.held = map[githubNameKey]bool{}
+	}
+	n.held[key] = true
+	n.list = append(n.list, name)
 }
 
 // pathName is the account a request's path names: on github.com git's /{owner}/{repo}, a ".git"
@@ -460,7 +479,7 @@ func pathName(host, path string) (githubName, bool) {
 // org:OWNER and user:OWNER, which name the account alone. A qualifier the query excludes
 // (-repo:…) names no account the search is for.
 func searchNames(query string) []githubName {
-	var names []githubName
+	var names githubNames
 	for _, word := range strings.Fields(query) {
 		key, value, qualified := strings.Cut(word, ":")
 		value = strings.Trim(value, `"`)
@@ -470,15 +489,15 @@ func searchNames(query string) []githubName {
 		switch fold.ASCII(key) {
 		case "repo":
 			if owner, repository, ok := githubname.SplitEntry(value); ok && owner != "" && repository != "" && !strings.Contains(repository, "/") {
-				names = addName(names, githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceSearch})
+				names.add(githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceSearch})
 			}
 		case "org", "user":
 			if !strings.Contains(value, "/") {
-				names = addName(names, githubName{account: fold.ASCII(value), source: sourceSearch})
+				names.add(githubName{account: fold.ASCII(value), source: sourceSearch})
 			}
 		}
 	}
-	return names
+	return names.list
 }
 
 // graphQLNames is the accounts a GraphQL request names, in this order and each once: each argument
@@ -497,7 +516,7 @@ func graphQLNames(graphql githubGraphQL) []githubName {
 		s, _ := v.(string)
 		return s
 	}
-	var names []githubName
+	var names githubNames
 	for _, arguments := range graphQLArguments(graphql.tokens) {
 		value := func(key string) string {
 			if variable, isVariable := strings.CutPrefix(arguments[key], "$"); isVariable {
@@ -506,18 +525,18 @@ func graphQLNames(graphql githubGraphQL) []githubName {
 			return strings.TrimPrefix(arguments[key], "\"")
 		}
 		if owner := value("owner"); owner != "" {
-			names = addName(names, githubName{account: fold.ASCII(owner), repository: fold.ASCII(value("name")), source: sourceGraphQL})
+			names.add(githubName{account: fold.ASCII(owner), repository: fold.ASCII(value("name")), source: sourceGraphQL})
 		}
 		if login := value("login"); login != "" {
-			names = addName(names, githubName{account: fold.ASCII(login), source: sourceGraphQL})
+			names.add(githubName{account: fold.ASCII(login), source: sourceGraphQL})
 		}
 		for _, name := range searchNames(value("query")) {
-			names = addName(names, name)
+			names.add(name)
 		}
 	}
 	for _, key := range []string{"repo", "repository"} {
 		if owner, repository, ok := githubname.SplitEntry(text(variables[key])); ok && owner != "" && repository != "" && !strings.Contains(repository, "/") {
-			names = addName(names, githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceGraphQL})
+			names.add(githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceGraphQL})
 		}
 	}
 	if owner := text(variables["owner"]); owner != "" {
@@ -528,12 +547,12 @@ func graphQLNames(graphql githubGraphQL) []githubName {
 				break
 			}
 		}
-		names = addName(names, githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceGraphQL})
+		names.add(githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository), source: sourceGraphQL})
 	}
 	if login := text(variables["login"]); login != "" {
-		names = addName(names, githubName{account: fold.ASCII(login), source: sourceGraphQL})
+		names.add(githubName{account: fold.ASCII(login), source: sourceGraphQL})
 	}
-	return names
+	return names.list
 }
 
 // graphQLToken is one lexical token of a GraphQL document: a name ('n'), a string value whose
@@ -558,12 +577,20 @@ func graphQLTokens(document string) []graphQLToken {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',':
 			i++
 		case strings.HasPrefix(document[i:], `"""`):
-			end := strings.Index(strings.ReplaceAll(document[i+3:], `\"""`, "\x00\x00\x00\x00"), `"""`)
-			if end < 0 {
-				end = len(document) - i - 3
+			// The block string's own bytes are read, and no more: its end is the first """ that
+			// no escaped \""" holds, found by one walk from its start. A search of the whole rest
+			// of the document for each block string would cost a body of many short block strings
+			// seconds of the pod's time.
+			end := i + 3
+			for end < len(document) && !strings.HasPrefix(document[end:], `"""`) {
+				if strings.HasPrefix(document[end:], `\"""`) {
+					end += 4
+				} else {
+					end++
+				}
 			}
-			tokens = append(tokens, graphQLToken{'s', strings.ReplaceAll(document[i+3:i+3+end], `\"""`, `"""`)})
-			i += 3 + end + 3
+			tokens = append(tokens, graphQLToken{'s', strings.ReplaceAll(document[i+3:end], `\"""`, `"""`)})
+			i = end + 3
 		case c == '"':
 			end := i + 1
 			for end < len(document) && document[end] != '"' && document[end] != '\n' {
@@ -604,54 +631,70 @@ func graphQLTokens(document string) []graphQLToken {
 // graphQLArguments is each argument list of tokens, and each input object an argument's value
 // holds, as the scalar fields it holds: each argument's name with its value written as "\"" and
 // the string for a string literal, or as "$" and the variable's name for a variable, the first
-// of each name alone. A variable's definition ($owner: String!) is no argument.
+// of each name alone. A variable's definition ($owner: String!) is no argument. A list is one
+// that a "(" outside every list opens, or a "(", "{" or "[" inside one opens, and ends at its own
+// closing punctuator or at the document's end; the lists are answered in the order they open.
+//
+// It is one walk of the tokens, with the lists open held on a stack of its own: a list nested in
+// a list costs one entry, where a call per list that answered its nested lists to the one around
+// it, which copied them on, took 6 s on a dev box for a body of 40,000 nested lists (80 KB,
+// 2026-12-20), and grows as the square of the depth up to the mebibyte the proxy reads.
 func graphQLArguments(tokens []graphQLToken) []map[string]string {
-	var lists []map[string]string
-	for i := 0; i < len(tokens); i++ {
-		if tokens[i].kind == 'p' && tokens[i].text == "(" {
-			var held []map[string]string
-			held, i = graphQLList(tokens, i)
-			lists = append(lists, held...)
-		}
+	type list struct {
+		closing string
+		fields  map[string]string
 	}
-	return lists
-}
-
-// graphQLList reads the argument list or input object opening at tokens[open], an opening "(" or
-// "{", and answers its scalar fields and those of each object it holds, and the index of its
-// closing token.
-func graphQLList(tokens []graphQLToken, open int) ([]map[string]string, int) {
-	closing := map[string]string{"(": ")", "{": "}", "[": "]"}[tokens[open].text]
-	fields := map[string]string{}
-	lists := []map[string]string{fields}
-	i := open + 1
-	for i < len(tokens) && !(tokens[i].kind == 'p' && tokens[i].text == closing) {
+	var lists []map[string]string
+	var open []list
+	for i := 0; i < len(tokens); i++ {
 		token := tokens[i]
+		closing := ""
+		if token.kind == 'p' {
+			switch token.text {
+			case "(":
+				closing = ")"
+			case "{":
+				closing = "}"
+			case "[":
+				closing = "]"
+			}
+		}
+		if len(open) == 0 {
+			if token.kind == 'p' && token.text == "(" {
+				lists = append(lists, map[string]string{})
+				open = append(open, list{closing, lists[len(lists)-1]})
+			}
+			continue
+		}
+		top := open[len(open)-1]
+		if token.kind == 'p' && token.text == top.closing {
+			open = open[:len(open)-1]
+			continue
+		}
 		isArgument := token.kind == 'n' && i+2 < len(tokens) && tokens[i+1].kind == 'p' && tokens[i+1].text == ":" &&
 			!(tokens[i-1].kind == 'p' && tokens[i-1].text == "$")
 		if !isArgument {
-			if token.kind == 'p' && (token.text == "(" || token.text == "{" || token.text == "[") {
-				var held []map[string]string
-				held, i = graphQLList(tokens, i)
-				lists = append(lists, held...)
+			if closing != "" {
+				lists = append(lists, map[string]string{})
+				open = append(open, list{closing, lists[len(lists)-1]})
 			}
-			i++
 			continue
 		}
 		value := tokens[i+2]
 		switch {
 		case value.kind == 's':
-			if _, set := fields[token.text]; !set {
-				fields[token.text] = "\"" + value.text
+			if _, set := top.fields[token.text]; !set {
+				top.fields[token.text] = "\"" + value.text
 			}
 		case value.kind == 'p' && value.text == "$" && i+3 < len(tokens) && tokens[i+3].kind == 'n':
-			if _, set := fields[token.text]; !set {
-				fields[token.text] = "$" + tokens[i+3].text
+			if _, set := top.fields[token.text]; !set {
+				top.fields[token.text] = "$" + tokens[i+3].text
 			}
 		}
-		i += 2
+		// The value is read next, as a list it may open.
+		i++
 	}
-	return lists, i
+	return lists
 }
 
 // nodeIDNames is the repositories the node ids of a GraphQL request hold, by id and each once: in
@@ -662,10 +705,10 @@ func nodeIDNames(graphql githubGraphQL) []githubName {
 		return nil
 	}
 	variables := graphql.variables
-	var names []githubName
+	var names githubNames
 	add := func(text string) {
-		if id, holds := repositoryIDOfNodeID(text); holds && len(names) <= maxNodeRepositories {
-			names = addName(names, githubName{repositoryID: id, source: sourceNodeID})
+		if id, holds := repositoryIDOfNodeID(text); holds && len(names.list) <= maxNodeRepositories {
+			names.add(githubName{repositoryID: id, source: sourceNodeID})
 		}
 	}
 	var walk func(any)
@@ -689,7 +732,7 @@ func nodeIDNames(graphql githubGraphQL) []githubName {
 			add(token.text)
 		}
 	}
-	return names
+	return names.list
 }
 
 // repositoryIDOfNodeID is the repository id a GitHub node id holds. An id of today's form is a
