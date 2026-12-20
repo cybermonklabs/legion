@@ -24,13 +24,12 @@ import (
 // proxy. With natsInCluster there is no proxy, and core refuses a local URL only beside one, so a
 // local URL is refused here instead, before the config is built, and both call sites refuse alike:
 // the pods dial the URL themselves, and a loopback URL has them dial themselves. natsReplicas,
-// streamMaxBytes, notificationsRetention, the sender limit and consumerNames reach no refusal of
-// core's own, since newDispatchSettings bounds them as tightly or more (1 to bus.MaxReplicas, at
-// least 1, core.CheckNotificationsRetention, core.CheckSenderLimit and core.CheckConsumerNames)
-// before anything registers, which is why every refusal that is not socks5Proxy's is natsUrl's.
-// natsCredential is the one variable naming the NATS credential's file (dispatchNATSCredential's
-// env): the seed's or, with natsAudience, the projected token's, which follows core's rendering, in
-// the place the seed's always held.
+// streamMaxBytes, the sender limit and consumerNames reach no refusal of core's own, since
+// newDispatchSettings bounds them more tightly (1 to bus.MaxReplicas, at least 1,
+// core.CheckSenderLimit and core.CheckConsumerNames) before anything registers, which is why every
+// refusal that is not socks5Proxy's is natsUrl's. natsCredential is the one variable naming the
+// NATS credential's file (dispatchNATSCredential's env): the seed's or, with natsAudience, the
+// projected token's, which follows core's rendering, in the place the seed's always held.
 // The listener serves on every address of its pod, and its API refuses to start on a non-loopback
 // listen host without a bearer (packages/envoy/cmd/listener/apiauth.go), so the environment names
 // the bearer in Secret listenerSecret.
@@ -45,7 +44,6 @@ func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, l
 		SOCKS5Proxy:             s.socks5Proxy(),
 		NATSReplicas:            s.natsReplicas,
 		StreamMaxBytes:          s.streamMaxBytes,
-		NotificationsRetention:  s.notificationsRetention,
 		SenderMessagesPerMinute: s.senderMessagesPerMinute,
 		SenderMessageBurst:      s.senderMessageBurst,
 		ConsumerNames:           s.consumerNames,

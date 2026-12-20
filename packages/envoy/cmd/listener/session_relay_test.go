@@ -2479,20 +2479,11 @@ func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 			logs := server.Log()
 			return logs, strings.Contains(logs, `Publish Violation - Subject "`+marker+`"`)
 		})
-		var got, durable int
-		durableSubject := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + bus.RetentionDurable
+		var got int
 		for line := range strings.SplitSeq(logs, "\n") {
-			if !strings.Contains(line, "Publish Violation") || !strings.Contains(line, "$JS.API.CONSUMER.") {
-				continue
-			}
-			if strings.Contains(line, durableSubject+`"`) {
-				durable++
-			} else {
+			if strings.Contains(line, "Publish Violation") && strings.Contains(line, "$JS.API.CONSUMER.") {
 				got++
 			}
-		}
-		if durable != 1 {
-			t.Fatalf("the server refused %d reads of the retention durable, want 1:\n%s", durable, logs)
 		}
 		if got != want {
 			t.Fatalf("the server refused %d consumer calls, want %d:\n%s", got, want, logs)

@@ -323,11 +323,9 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	// The stream's retention, as gcp:ClusteredNatsHub takes it: an optional plain string, no secret.
-	require.Equal(t, "string", dispatch.InputProperties["notificationsRetention"].Type)
-	require.True(t, dispatch.InputProperties["notificationsRetention"].Plain)
-	require.False(t, dispatch.InputProperties["notificationsRetention"].Secret)
-	require.NotContains(t, dispatch.RequiredInputs, "notificationsRetention")
+	// The stream's retention is the session listener's to switch (gcp:ClusteredNatsHub): the
+	// listener beside Dispatch holds no retention durable, so Dispatch takes no such input.
+	require.NotContains(t, dispatch.InputProperties, "notificationsRetention")
 	require.NotContains(t, dispatch.InputProperties, "azureEmbedKey")
 	// The answerer's inputs are references and identifiers too, with one exception: chatTokenSecret
 	// names a Secret Manager secret whose value is a bearer token, so it carries provider:"secret".

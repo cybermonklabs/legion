@@ -1451,6 +1451,10 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		logLeftToNewerBuild(logger, info)
 		return info.Config.Subjects, nil
 	}
+	if leftToTheRetentionDurable(ctx, info) {
+		logLeftToTheRetentionDurable(logger, info)
+		return info.Config.Subjects, nil
+	}
 	desired, reconciliation := reconciledStream(info, cfg, defaultsAnUnsetCap)
 	if reflect.DeepEqual(desired, info.Config) {
 		reconciliation.log(logger)
@@ -1474,7 +1478,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	// An update sent again is reconciled from the stream as its read found it, and none is sent
 	// onto a stream a newer build stamped while this one's update went unanswered (updateStream).
 	reconcile := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		if newerBuild(current) {
+		if newerBuild(current) || leftToTheRetentionDurable(ctx, current) {
 			return nats.StreamConfig{}, false
 		}
 		reconciled, _ := reconciledStream(current, cfg, defaultsAnUnsetCap)
@@ -1498,7 +1502,11 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 				return nil, err
 			}
 		}
-		logLeftToNewerBuild(logger, update.from)
+		if newerBuild(update.from) {
+			logLeftToNewerBuild(logger, update.from)
+		} else {
+			logLeftToTheRetentionDurable(logger, update.from)
+		}
 		return update.from.Config.Subjects, nil
 	}
 	_, reconciliation = reconciledStream(update.from, cfg, defaultsAnUnsetCap)
@@ -1548,6 +1556,14 @@ func newerBuild(info *nats.StreamInfo) bool {
 func logLeftToNewerBuild(logger *slog.Logger, info *nats.StreamInfo) {
 	logger.Info("envoy nats stream settings belong to a newer build, so this build leaves them as they are",
 		slog.Int("deployed_generation", MetadataGeneration(info.Config.Metadata, streamGenerationKey)), slog.Int("own_generation", streamConfigGeneration))
+}
+
+// logLeftToTheRetentionDurable says why a write left an interest stream of a lower generation as
+// it is (leftToTheRetentionDurable).
+func logLeftToTheRetentionDurable(logger *slog.Logger, info *nats.StreamInfo) {
+	logger.Info("envoy nats stream runs interest retention at a lower generation and this client has not created its generation's retention durable, so it leaves the stream as it is",
+		slog.Int("deployed_generation", MetadataGeneration(info.Config.Metadata, streamGenerationKey)), slog.Int("own_generation", streamConfigGeneration),
+		slog.String("durable", RetentionDurable))
 }
 
 // MetadataGeneration is the generation metadata holds under key, as a stream or a durable consumer

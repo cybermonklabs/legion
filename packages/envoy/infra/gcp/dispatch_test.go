@@ -619,9 +619,6 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "more NATS copies than NATS keeps", input: "natsReplicas", edit: func(a *gcp.DispatchArgs) { a.NatsReplicas = pulumi.IntRef(6) }, err: []string{"natsReplicas 6", "is above 5, the most copies NATS keeps"}},
 		{name: "a stream byte limit of none", input: "streamMaxBytes", edit: func(a *gcp.DispatchArgs) { a.StreamMaxBytes = pulumi.IntRef(0) }, err: []string{"streamMaxBytes 0", "is below 1", "leave it unset for no limit"}},
 		{name: "a negative stream byte limit", input: "streamMaxBytes", edit: func(a *gcp.DispatchArgs) { a.StreamMaxBytes = pulumi.IntRef(-1) }, err: []string{"streamMaxBytes -1", "is below 1", "leave it unset for no limit"}},
-		{name: "an empty retention", input: "notificationsRetention", edit: func(a *gcp.DispatchArgs) { a.NotificationsRetention = pulumi.StringRef("") }, err: []string{`notificationsRetention "" must be "limits" or "interest" (ENVOY_NOTIFICATIONS_RETENTION); leave it unset for limits`}},
-		{name: "a retention the listener refuses", input: "notificationsRetention", edit: func(a *gcp.DispatchArgs) { a.NotificationsRetention = pulumi.StringRef("workqueue") }, err: []string{`notificationsRetention "workqueue" must be "limits" or "interest"`}},
-		{name: "a retention with surrounding whitespace", input: "notificationsRetention", edit: func(a *gcp.DispatchArgs) { a.NotificationsRetention = pulumi.StringRef(" interest") }, err: []string{`notificationsRetention " interest" must be "limits" or "interest"`}},
 		{name: "a pprof port of 0", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(0) }, err: []string{"pprofPort 0", "1-65535", "leave it unset"}},
 		{name: "a negative pprof port", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(-1) }, err: []string{"pprofPort -1", "1-65535"}},
 		{name: "a pprof port past 65535", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(65536) }, err: []string{"pprofPort 65536", "1-65535"}},
@@ -1034,7 +1031,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the cancel app private key secret name", "cancelAppPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretName = lower }},
 		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
-		{"a seed in the retention", "notificationsRetention", func(a *gcp.DispatchArgs) { a.NotificationsRetention = pulumi.StringRef("interest-" + lower) }},
 		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("api://" + lower)
@@ -2270,43 +2266,6 @@ func TestDispatchNatsNumbersKeepTheProxyPath(t *testing.T) {
 	}
 	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_STREAM_MAX_BYTES")
 	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
-}
-
-// notificationsRetention renders ENVOY_NOTIFICATIONS_RETENTION on the listener alone, which owns
-// the stream, with natsInCluster or without it; the app's envoy-dispatch reads no such setting.
-// Unset, neither container carries it, and the listener runs limits.
-func TestDispatchNotificationsRetentionReachesTheListenerAlone(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		retention *string
-		inCluster bool
-	}{
-		{name: "unset"},
-		{name: "unset with natsInCluster", inCluster: true},
-		{name: "limits", retention: pulumi.StringRef("limits")},
-		{name: "interest", retention: pulumi.StringRef("interest")},
-		{name: "interest with natsInCluster", retention: pulumi.StringRef("interest"), inCluster: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			args := dispatchArgs()
-			if row.inCluster {
-				setInClusterNats(args)
-			}
-			args.NotificationsRetention = row.retention
-			m, err := runDispatch(t, args, true)
-			require.NoError(t, err)
-
-			envs := dispatchNatsEnvs(t, m)
-			require.NotContains(t, envs["envoy-dispatch"], "ENVOY_NOTIFICATIONS_RETENTION")
-			if row.retention == nil {
-				require.NotContains(t, envs["envoy-listener"], "ENVOY_NOTIFICATIONS_RETENTION")
-				return
-			}
-			require.Equal(t, *row.retention, envs["envoy-listener"]["ENVOY_NOTIFICATIONS_RETENTION"])
-		})
-	}
 }
 
 // The app's shared NATS settings are written out in appEnv and the listener's come from

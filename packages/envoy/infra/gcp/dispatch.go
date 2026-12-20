@@ -743,12 +743,6 @@ type DispatchArgs struct {
 	// The listener never lowers a deployed limit, so listeners with different limits leave the
 	// largest. Unset renders nothing and the listener leaves a deployed stream's limit as it is.
 	StreamMaxBytes *int `pulumi:"streamMaxBytes,optional"`
-	// NotificationsRetention is the stream's retention: ENVOY_NOTIFICATIONS_RETENTION on the
-	// dispatch-listener's container alone, since the listener owns the stream. "limits" leaves the
-	// stream's deployed retention as it is; "interest" has the listener switch the stream to
-	// interest retention once its retention durable exists. Any other value is refused
-	// (core.CheckNotificationsRetention). Unset renders nothing and the listener runs limits.
-	NotificationsRetention *string `pulumi:"notificationsRetention,optional"`
 	// SenderMessagesPerMinute and SenderMessageBurst limit the messages each agent session sends
 	// through the listener: ENVOY_SENDER_MESSAGES_PER_MINUTE, from 1 to 60000, and
 	// ENVOY_SENDER_MESSAGE_BURST, at least 1 and only with a rate, on the listener's container
@@ -1201,7 +1195,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"databaseName", args.DatabaseName},
 		{"databaseUser", args.DatabaseUser},
 		{"existingNetwork", args.ExistingNetwork},
-		{"notificationsRetention", args.NotificationsRetention},
 	} {
 		if value.value != nil && bus.HoldsSeed(*value.value) {
 			return value.input, true
@@ -1259,9 +1252,8 @@ type Dispatch struct {
 // it shapes the network half both modes build and rbacSecurityGroup because it configures the
 // cluster both modes make: no other field is read by the cluster and the network the mode builds.
 // natsReplicas, streamMaxBytes, senderMessagesPerMinute and senderMessageBurst are 0 when their
-// inputs are unset, where the component renders none of those settings, notificationsRetention and
-// consumerNames are "" when their inputs are unset, where it renders no
-// ENVOY_NOTIFICATIONS_RETENTION and no ENVOY_CONSUMER_NAMES, and signingKeyGenerations is the
+// inputs are unset, where the component renders none of those settings, consumerNames is "" when
+// its input is unset, where it renders no ENVOY_CONSUMER_NAMES, and signingKeyGenerations is the
 // generations the component registers a signing key for, in the order the server holds them, [0]
 // when its input is unset. sharedAgentToken is true unless its input is false, where the component
 // generates no shared agent token and renders DISPATCH_AGENT_TOKEN nowhere. replaceUnderHold is the
@@ -1351,7 +1343,6 @@ type dispatchSettings struct {
 	frontDoorReplicas, listenerReplicas         int
 	natsInCluster                               bool
 	natsReplicas, streamMaxBytes                int
-	notificationsRetention                      string
 	senderMessagesPerMinute, senderMessageBurst int
 	consumerNames                               string
 	replaceUnderHold                            bool
@@ -1768,7 +1759,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"natsInCluster", args.NatsInCluster != nil},
 		{"natsReplicas", args.NatsReplicas != nil},
 		{"streamMaxBytes", args.StreamMaxBytes != nil},
-		{"notificationsRetention", args.NotificationsRetention != nil},
 		{"senderMessagesPerMinute", args.SenderMessagesPerMinute != nil},
 		{"senderMessageBurst", args.SenderMessageBurst != nil},
 		{"signingKeyGenerations", len(args.SigningKeyGenerations) > 0},
@@ -3075,9 +3065,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.natsInCluster = args.NatsInCluster != nil && *args.NatsInCluster
-	// Both containers take the replica count; only the listener takes the stream's byte limit and
-	// its retention. Each unset input stays at its zero value here and renders no environment
-	// variable.
+	// Both containers take the replica count; only the listener takes the stream's byte limit.
+	// Each unset input stays 0 here and renders no environment variable.
 	if args.NatsReplicas != nil {
 		replicas := *args.NatsReplicas
 		switch {
@@ -3093,12 +3082,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, core.InputErrorf("streamMaxBytes", "streamMaxBytes %d is below 1; leave it unset for no limit", limit)
 		}
 		s.streamMaxBytes = *args.StreamMaxBytes
-	}
-	if args.NotificationsRetention != nil {
-		if err := core.CheckNotificationsRetention("notificationsRetention", *args.NotificationsRetention); err != nil {
-			return dispatchSettings{}, err
-		}
-		s.notificationsRetention = *args.NotificationsRetention
 	}
 	// The listener's sender limit, which the app does not read. It is checked here, before anything
 	// registers: dispatchListenerEnv runs only once natsUrl resolves, and reports every refusal of

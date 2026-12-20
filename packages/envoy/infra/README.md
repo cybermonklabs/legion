@@ -2004,13 +2004,7 @@ Before registering any resources, the component refuses `natsReplicas` outside 1
 An unset input renders no environment variable: the replica count defaults to one copy, and the listener sets no byte limit, leaving a deployed stream's limit unchanged.
 Both inputs are independent of `natsInCluster`.
 
-`notificationsRetention` renders `ENVOY_NOTIFICATIONS_RETENTION` on the dispatch-listener alone, for the same reason: `limits` or `interest`, exactly as written.
-`limits` leaves the stream's retention as deployed.
-`interest` makes the listener switch `ENVOY_NOTIFICATIONS` to interest retention once its retention durable exists.
-Set `interest` only after every consumer of the stream runs a build that supports it (see [`ENVOY_NOTIFICATIONS_RETENTION`](../deploy/README.md#listener-settings)).
-Before registering any resources, the component refuses any other value, the empty string included, and `clusterOnly` refuses the input by name.
-Unset renders no environment variable, and the listener runs limits.
-The input is independent of `natsInCluster` too.
+Dispatch takes no `notificationsRetention`: the listener beside Dispatch holds no retention durable and leaves the stream's retention to the session listener (`gcp:ClusteredNatsHub`'s `notificationsRetention`).
 
 `senderMessagesPerMinute` and `senderMessageBurst` are the listener's sender limit
 ([The listener's sender limit](#the-listeners-sender-limit)): `ENVOY_SENDER_MESSAGES_PER_MINUTE`
@@ -2444,8 +2438,7 @@ namespaces, allowed namespaces, an `appCpu`, `appMemory`, `proxyCpu`, `proxyMemo
 Autopilot's bounds for the app pod (above), a `pprofPort` outside 1-65535 or on a port the app pod
 already binds (above), an `apiV1End` that is not an RFC 3339 time (above), a `replicas`,
 `frontDoorReplicas` or `listenerReplicas` below 1, a
-`natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `notificationsRetention` other than
-`limits` or `interest`, a `senderMessagesPerMinute` outside
+`natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
 other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
@@ -7417,7 +7410,7 @@ stream an older listener created with the role lanes on it is migrated by the li
 consumers, reads and updates every one, and purges the role lanes. The set grants none of those
 calls, so on such a stream, as on a hub given a backup of one, the server refuses the migration.
 Dispatch's server connects with `bus.Connect` and does not attempt the stream migration.
-It sets neither the stream's byte limit nor its retention; `streamMaxBytes` and `notificationsRetention` apply only to the dispatch-listener.
+It does not set the stream's byte limit; `streamMaxBytes` applies only to the dispatch-listener.
 
 ## Changing the module
 

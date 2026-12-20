@@ -104,7 +104,7 @@ func TestAStartCreatesItsRetentionDurableBeforeItDeletesTheLower(t *testing.T) {
 			settings := thisGeneration
 			settings.replicas = replicas
 			stored := interestStreamOfGeneration(t, js, settings, lowerRetentionDurable())
-			startOnCluster(t, cluster, answered(t, WithReplicas(replicas), WithInterestRetention(true))...)
+			startOnCluster(t, cluster, answered(t, WithReplicas(replicas), WithRetentionDurable(), WithInterestRetention(true))...)
 			own := fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)
 			if _, err := js.ConsumerInfo(Stream, own); err != nil {
 				t.Fatalf("this generation's retention durable %s: %v", own, err)
@@ -141,7 +141,7 @@ func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	startOnCluster(t, cluster, answered(t, WithInterestRetention(true))...)
+	startOnCluster(t, cluster, answered(t, WithRetentionDurable(), WithInterestRetention(true))...)
 	createDurable := "$JS.API.CONSUMER.CREATE." + Stream + "." + RetentionDurable
 	var order []string
 	testwait.Until(t, "the start's durable create and stream update on the hub", func() ([]string, bool) {
@@ -174,36 +174,48 @@ func TestALowerRetentionDurableMadeAgainIsDeletedAtTheNextStart(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
 	stored := interestStreamOfGeneration(t, js, thisGeneration, RetentionDurableConfig())
-	startOnCluster(t, cluster, answered(t, WithInterestRetention(true))...)
+	startOnCluster(t, cluster, answered(t, WithRetentionDurable(), WithInterestRetention(true))...)
 	lower := lowerRetentionDurable()
 	if _, err := js.AddConsumer(Stream, &lower); err != nil {
 		t.Fatalf("the older pod's create: %v", err)
 	}
 	requireStored(t, js, stored)
-	startOnCluster(t, cluster, answered(t, WithInterestRetention(true))...)
+	startOnCluster(t, cluster, answered(t, WithRetentionDurable(), WithInterestRetention(true))...)
 	if _, err := js.ConsumerInfo(Stream, lower.Durable); !errors.Is(err, nats.ErrConsumerNotFound) {
 		t.Fatalf("the lower retention durable after the next start: %v; want it deleted", err)
 	}
 	requireStored(t, js, stored)
 }
 
-// A lower durable with a filter outside this build's is left in place and named at WARN.
+// A lower durable with a filter outside this build's is left in place and named at WARN: one that
+// keeps CI copies, and one with no filter, which keeps every subject.
 func TestALowerRetentionDurableThatKeepsMoreIsLeftWithAWarning(t *testing.T) {
 	t.Parallel()
-	cluster, js := startClusterJetStream(t)
-	lower := lowerRetentionDurable()
-	lower.FilterSubjects = append(lower.FilterSubjects, "notifications.github.*.*.ci.>")
-	stored := interestStreamOfGeneration(t, js, thisGeneration, lower)
-	logs := captureLogs()
-	startOnCluster(t, cluster, answered(t, WithInterestRetention(true), WithLogger(logs.logger))...)
-	if _, err := js.ConsumerInfo(Stream, lower.Durable); err != nil {
-		t.Fatalf("the lower retention durable that keeps CI copies: %v; want it left in place", err)
+	for _, row := range []struct {
+		name    string
+		filters func([]string) []string
+	}{
+		{"a filter outside this build's", func(filters []string) []string { return append(filters, "notifications.github.*.*.ci.>") }},
+		{"no filter", func([]string) []string { return nil }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			cluster, js := startClusterJetStream(t)
+			lower := lowerRetentionDurable()
+			lower.FilterSubjects = row.filters(lower.FilterSubjects)
+			stored := interestStreamOfGeneration(t, js, thisGeneration, lower)
+			logs := captureLogs()
+			startOnCluster(t, cluster, answered(t, WithRetentionDurable(), WithInterestRetention(true), WithLogger(logs.logger))...)
+			if _, err := js.ConsumerInfo(Stream, lower.Durable); err != nil {
+				t.Fatalf("the lower retention durable that keeps more: %v; want it left in place", err)
+			}
+			records := logs.recordsWithMsg(t, "envoy nats older retention durable left in place: it keeps subjects this generation's does not")
+			if len(records) != 1 || records[0]["level"] != "WARN" || records[0]["durable"] != lower.Durable {
+				t.Fatalf("records = %v; want one WARN naming %s", records, lower.Durable)
+			}
+			requireStored(t, js, stored)
+		})
 	}
-	records := logs.recordsWithMsg(t, "envoy nats older retention durable left in place: it keeps subjects this generation's does not")
-	if len(records) != 1 || records[0]["level"] != "WARN" || records[0]["durable"] != lower.Durable {
-		t.Fatalf("records = %v; want one WARN naming %s", records, lower.Durable)
-	}
-	requireStored(t, js, stored)
 }
 
 // A build on a stream a newer generation stamped creates and deletes no retention durable: the
@@ -217,7 +229,7 @@ func TestAnOlderBuildBesideANewerChangesNothingTheNewerHolds(t *testing.T) {
 	settings := thisGeneration
 	settings.generation = streamConfigGeneration + 1
 	stored := interestStreamOfGeneration(t, js, settings, newer)
-	startOnCluster(t, cluster, answered(t, WithInterestRetention(true))...)
+	startOnCluster(t, cluster, answered(t, WithRetentionDurable(), WithInterestRetention(true))...)
 	info, err := js.ConsumerInfo(Stream, newer.Durable)
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +277,7 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 		wg.Go(func() {
 			<-gate
 			began := time.Now()
-			client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithLogger(logger))...)
+			client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithRetentionDurable(), WithLogger(logger))...)
 			took <- time.Since(began)
 			if err != nil {
 				failures <- err
@@ -319,7 +331,7 @@ func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) 
 		t.Fatal(err)
 	}
 	logs := captureLogs()
-	startOnCluster(t, cluster, answered(t, WithInterestRetention(true), WithLogger(logs.logger))...)
+	startOnCluster(t, cluster, answered(t, WithRetentionDurable(), WithInterestRetention(true), WithLogger(logs.logger))...)
 	info, err := js.ConsumerInfo(Stream, durable.Durable)
 	if err != nil {
 		t.Fatal(err)

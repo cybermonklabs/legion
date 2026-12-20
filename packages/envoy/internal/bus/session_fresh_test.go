@@ -107,7 +107,7 @@ func TestTheFixedModeIsTheDefaultAndReadsNoSelectionBucket(t *testing.T) {
 }
 
 // The fresh mode refuses every call where its selection state is lost, unread, or before the
-// cutover, and never falls back to the fixed name: the stream holds no session consumer after each.
+// cutover, and never falls back to the fixed name: the stream holds no consumer after each.
 func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *testing.T) {
 	t.Parallel()
 	const session = "ses_fresh_refused"
@@ -168,7 +168,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 			if health := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); health == nil {
 				t.Fatal("SelectionHealth names nothing after a refusal")
 			}
-			if names := slices.DeleteFunc(streamConsumers(t, owner), func(name string) bool { return name == RetentionDurable }); len(names) != 0 {
+			if names := streamConsumers(t, owner); len(names) != 0 {
 				t.Fatalf("the stream holds %v after the refusals; want no consumer, fixed or fresh", names)
 			}
 		})

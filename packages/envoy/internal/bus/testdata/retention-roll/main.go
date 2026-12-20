@@ -29,7 +29,13 @@ func main() {
 	if err := os.WriteFile(os.Args[2], []byte("ready"), 0600); err != nil {
 		fail("ready: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	run := 5 * time.Second
+	if len(os.Args) > 3 {
+		if run, err = time.ParseDuration(os.Args[3]); err != nil {
+			fail("run length %q: %v", os.Args[3], err)
+		}
+	}
+	deadline := time.Now().Add(run)
 	for time.Now().Before(deadline) {
 		info, err := client.JS().StreamInfo(bus.Stream)
 		if err != nil || info.Config.Retention != want {
@@ -42,7 +48,7 @@ func main() {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	fmt.Printf("PASS %s: stream stayed %s\n", os.Args[1], want)
+	fmt.Printf("PASS %s: stream stayed %s for %s\n", os.Args[1], want, run)
 }
 
 // reset deletes the notification stream, so each run starts from none whatever an earlier run on

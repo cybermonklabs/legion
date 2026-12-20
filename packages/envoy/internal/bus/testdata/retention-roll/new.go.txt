@@ -6,7 +6,7 @@ import (
 )
 
 func retentionOption(want nats.RetentionPolicy) []bus.ConnectOption {
-	return []bus.ConnectOption{bus.WithInterestRetention(want == nats.InterestPolicy)}
+	return []bus.ConnectOption{bus.WithRetentionDurable(), bus.WithInterestRetention(want == nats.InterestPolicy)}
 }
 
 func retentionDurable() string { return bus.RetentionDurable }

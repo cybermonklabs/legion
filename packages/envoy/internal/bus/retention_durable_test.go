@@ -2,6 +2,8 @@ package bus
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -37,49 +39,120 @@ func TestTheRetentionDurableFiltersAreAcceptedAndOverlappingFiltersAreRefused(t 
 	}
 }
 
+// addressedLanesOnly is a retention durable narrowed to the addressed lanes: the agent and team
+// inboxes and their exception lanes. A control: it does not cover a followed GitHub topic.
+func addressedLanesOnly() *nats.ConsumerConfig {
+	durable := RetentionDurableConfig()
+	durable.FilterSubjects = []string{
+		"notifications.agent.>",
+		"notifications.team.>",
+		"notifications.envoy.exceptions.notifications.agent.>",
+		"notifications.envoy.exceptions.notifications.team.>",
+	}
+	return &durable
+}
+
 // A take-over deletes delivery-events and creates it again at its floor. The retention durable
-// keeps the non-CI message the deleted consumer covered, so the re-created one delivers it. CI copies
-// are not the retention durable's: Dispatch's GitHub intake stops covering them with the change
-// that publishes them (contracts.GithubFiltersWithoutCI).
+// keeps the non-CI message the deleted consumer covered, so the re-created one delivers it. The
+// controls show the durable is what keeps it: under limits retention it stays with no durable, and
+// under interest retention it is lost with no durable or one narrowed to the addressed lanes. A CI
+// copy that delivery-events alone covers is lost by the same delete; Dispatch's GitHub intake stops
+// covering CI copies with the change that publishes them (contracts.GithubFiltersWithoutCI).
 func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.T) {
 	t.Parallel()
-	_, js := startClusterJetStream(t)
+	full := RetentionDurableConfig()
+	for _, row := range []struct {
+		name      string
+		retention nats.RetentionPolicy
+		durable   *nats.ConsumerConfig
+		kept      bool
+	}{
+		{"interest with the retention durable", nats.InterestPolicy, &full, true},
+		{"control: limits with no durable", nats.LimitsPolicy, nil, true},
+		{"control: interest with no durable", nats.InterestPolicy, nil, false},
+		{"control: interest with a durable over the addressed lanes alone", nats.InterestPolicy, addressedLanesOnly(), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, js := startClusterJetStream(t)
+			cfg := *streamCfg
+			cfg.Retention = row.retention
+			cfg.Replicas = 1
+			if _, err := js.AddStream(&cfg); err != nil {
+				t.Fatal(err)
+			}
+			if row.durable != nil {
+				if _, err := js.AddConsumer(Stream, row.durable); err != nil {
+					t.Fatalf("create the retention durable: %v", err)
+				}
+			}
+			other := nats.ConsumerConfig{Durable: DispatchDeliveryDurable, FilterSubject: "notifications.github.>", AckPolicy: nats.AckExplicitPolicy}
+			if _, err := js.AddConsumer(Stream, &other); err != nil {
+				t.Fatal(err)
+			}
+			ack, err := js.Publish("notifications.github.example.repo.pr.7.review", []byte("review"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := js.DeleteConsumer(Stream, other.Durable); err != nil {
+				t.Fatal(err)
+			}
+			_, err = js.GetMsg(Stream, ack.Sequence)
+			if !row.kept {
+				if !errors.Is(err, nats.ErrMsgNotFound) {
+					t.Fatalf("the review after the delete: %v; want it removed, which shows the control can fail", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("review lost after consumer deletion: %v", err)
+			}
+			other.DeliverPolicy = nats.DeliverByStartSequencePolicy
+			other.OptStartSeq = ack.Sequence
+			if _, err := js.AddConsumer(Stream, &other); err != nil {
+				t.Fatalf("re-create delivery-events at its floor: %v", err)
+			}
+			sub, err := js.PullSubscribe("notifications.github.>", other.Durable, nats.Bind(Stream, other.Durable))
+			if err != nil {
+				t.Fatal(err)
+			}
+			messages, err := sub.Fetch(1, nats.Context(testwait.Context(t)))
+			if err != nil || len(messages) != 1 || messages[0].Subject != "notifications.github.example.repo.pr.7.review" {
+				t.Fatalf("delivery-events after re-creation = %v, %v", messages, err)
+			}
+		})
+	}
+}
+
+// A client that has not confirmed this generation's retention durable leaves an interest stream
+// that a lower generation stamped as it is, so no subject arrives before a durable covers it; the
+// client that creates the durable raises it.
+func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *testing.T) {
+	t.Parallel()
+	cluster, js := startClusterJetStream(t)
+	const added = "notifications.whatsapp.>"
 	cfg := *streamCfg
-	cfg.Retention = nats.InterestPolicy
 	cfg.Replicas = 1
+	cfg.Retention = nats.InterestPolicy
+	cfg.Subjects = slices.DeleteFunc(slices.Clone(streamCarriedSubjects), func(s string) bool { return s == added })
+	cfg.Metadata = map[string]string{streamGenerationKey: fmt.Sprint(streamConfigGeneration - 1)}
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	durable := RetentionDurableConfig()
-	if _, err := js.AddConsumer(Stream, &durable); err != nil {
-		t.Fatalf("create the retention durable on the full stream: %v", err)
+	startOnCluster(t, cluster, answered(t)...)
+	info := readStream(t, js, Stream)
+	if slices.Contains(info.Config.Subjects, added) || MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration-1 {
+		t.Fatalf("a client with no retention durable wrote generation %d with subjects %v; want generation %d left as it was",
+			MetadataGeneration(info.Config.Metadata, streamGenerationKey), info.Config.Subjects, streamConfigGeneration-1)
 	}
-	other := nats.ConsumerConfig{Durable: DispatchDeliveryDurable, FilterSubject: "notifications.github.>", AckPolicy: nats.AckExplicitPolicy}
-	if _, err := js.AddConsumer(Stream, &other); err != nil {
-		t.Fatal(err)
+	startOnCluster(t, cluster, answered(t, WithRetentionDurable())...)
+	info = readStream(t, js, Stream)
+	if !slices.Contains(info.Config.Subjects, added) || MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration {
+		t.Fatalf("the client that holds the retention durable left generation %d with subjects %v; want generation %d with %s",
+			MetadataGeneration(info.Config.Metadata, streamGenerationKey), info.Config.Subjects, streamConfigGeneration, added)
 	}
-	ack, err := js.Publish("notifications.github.example.repo.pr.7.review", []byte("review"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := js.DeleteConsumer(Stream, other.Durable); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
-		t.Fatalf("review lost after consumer deletion: %v", err)
-	}
-	other.DeliverPolicy = nats.DeliverByStartSequencePolicy
-	other.OptStartSeq = ack.Sequence
-	if _, err := js.AddConsumer(Stream, &other); err != nil {
-		t.Fatalf("re-create delivery-events at its floor: %v", err)
-	}
-	sub, err := js.PullSubscribe("notifications.github.>", other.Durable, nats.Bind(Stream, other.Durable))
-	if err != nil {
-		t.Fatal(err)
-	}
-	messages, err := sub.Fetch(1, nats.Context(testwait.Context(t)))
-	if err != nil || len(messages) != 1 || messages[0].Subject != "notifications.github.example.repo.pr.7.review" {
-		t.Fatalf("delivery-events after re-creation = %v, %v", messages, err)
+	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
+		t.Fatalf("the retention durable after the raise: %v", err)
 	}
 }
 
@@ -130,8 +203,12 @@ func TestTheRetentionDurableKeepsANonCIMessageUntilMaxAge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	published := time.Now()
+	// Near the age limit, three quarters of it, the message is still stored: nothing but MaxAge
+	// removes it. A removal any time before that fails here.
+	time.Sleep(time.Until(published.Add(cfg.MaxAge * 3 / 4)))
 	if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
-		t.Fatalf("non-CI message not retained: %v", err)
+		t.Fatalf("non-CI message removed before MaxAge: %v", err)
 	}
 	testwait.Eventually(t, "message to expire at MaxAge", func() bool {
 		_, err := js.GetMsg(Stream, ack.Sequence)
@@ -192,7 +269,7 @@ func TestACICopyLeavesAfterBothReadersAcknowledge(t *testing.T) {
 func TestThePassedOverCountWorksOnAThreeCopyInterestStream(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithInterestRetention(true))...)
+	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithRetentionDurable(), WithInterestRetention(true))...)
 	const subject = "notifications.team.narrowed"
 	publishStored(t, owner, subject, "one")
 	publishStored(t, owner, subject, "two")
@@ -212,7 +289,7 @@ func TestThePassedOverCountWorksOnAThreeCopyInterestStream(t *testing.T) {
 func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	limits := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithKeepInterval(testKeepInterval))...)
+	limits := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithRetentionDurable(), WithKeepInterval(testKeepInterval))...)
 	js := cluster.JetStream(t)
 	if got := readStream(t, js, Stream).Config.Retention; got != nats.LimitsPolicy {
 		t.Fatalf("default retention = %s, want limits", got)
@@ -220,7 +297,7 @@ func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
 	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
 		t.Fatalf("the retention durable is missing before the switch: %v", err)
 	}
-	interest := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithKeepInterval(testKeepInterval), WithInterestRetention(true))...)
+	interest := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithRetentionDurable(), WithKeepInterval(testKeepInterval), WithInterestRetention(true))...)
 	if got := readStream(t, js, Stream).Config.Retention; got != nats.InterestPolicy {
 		t.Fatalf("opted-in retention = %s, want interest", got)
 	}
