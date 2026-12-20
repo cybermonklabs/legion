@@ -2006,9 +2006,15 @@ where no model can be called, and production's embedder does not answer a develo
   projects, how many items of each kind, and when they were read.
 - `load` migrates the empty database by starting the server once, writes the slice into it with
   production's keys, ids, block ids and read times, each block's text cut by its byte range of the
-  markdown's UTF-8, and then starts the server again and reads each item back through it. A
-  status, assignee, claim holder, child's status, document text, block text or body that differs
-  from production's read is UNKNOWN.
+  markdown's UTF-8, and then starts the server again and reads each item back through it. It also
+  takes the loaded documents out of the server's re-index queues and records each as indexed and
+  stated at its version: the server's block and references passes would otherwise cut each
+  document again from a tree the slice does not hold, give its unnamed blocks new ids and write
+  production's as deleted. Each block's stored text is checked against the database's own rows
+  once the server has run, not read back through it: the card reads those rows, no route serves
+  them, and the text route renders the document service's tree, which answers an empty document
+  here. A status, assignee, claim holder, child's status, document text, block text or body that
+  differs from production's read is UNKNOWN.
 - `ask` first checks that the frozen answers can seed every question as the server takes them: a
   line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
   question named twice, and a question with no answer are UNKNOWN before any server starts. It
@@ -2051,9 +2057,11 @@ its user may read it.
 
 `grade-file` writes `grading.tsv`, one line per answer: a random id, the words, and the answer as
 the bar shows it, which is its text with markdown's escapes rendered, then the items it links.
-Nothing else goes in: no kind, build, time, hit or `where`. The lines are shuffled with ten
-controls of the same shape: seven production answers that must grade `nothing`, and three answers
-that state the fact asked and link the item that holds it, which must grade `answers`.
+Nothing else goes in: no kind, build, time, hit or `where`. The lines are shuffled with eleven
+controls of the same shape: seven production answers that must grade `nothing`; one reply whose
+words only list links to two items and say nothing about what they hold, which must grade
+`nothing`, so a grader that counts links as an answer fails it; and three answers that state the
+fact asked and link the item that holds it, which must grade `answers`.
 `grading-key.tsv` beside it joins the ids back and is never shown to the grader. `score`
 reads a grades file of `id<TAB>grade` lines and prints the useful rate overall and by kind; it is
 UNKNOWN (exit 2) when a control has the wrong grade or an answer has none, and a new reader grades
@@ -2065,15 +2073,15 @@ controls over stand-ins, its run record and steps line as a real server logged t
 
 The grader is a fresh reader: a model given only `grading.tsv` and this rule, with no repository,
 Dispatch, plan or code, of another model family than the one that answered. For each line it
-writes one grade:
+writes one grade, and the grade follows what the reply's words say, not the links it carries:
 
-- `answers`: the reply states the fact the words ask for (a count, a status, a name, what a thing
-  is, a pull request) in its own words, with a link to an item.
-- `points`: the reply does not state that fact, but links at least one item and says what that
-  item holds that bears on the question.
-- `nothing`: anything else, such as a reply that says Dispatch holds no answer or that the
-  question needs another surface, links with no word of what they hold, a reply to another
-  question, or no reply.
+- `answers`: the words state the fact the question asks for (a count, a status, a name, what a
+  thing is, a pull request), with a link to an item.
+- `points`: the words do not state that fact but say where the answer is and why, such as
+  "INFRA-1588's plan, task s3, holds the bar".
+- `nothing`: any other reply, whatever links it carries, such as a reply that says Dispatch holds
+  no answer or that the question needs another surface, a reply of links whose words say nothing
+  about what they hold, a reply to another question, or no reply.
 
 A reply is useful when it grades `answers` or `points`. The reader does not judge whether a fact
 is true: the server's check holds each number to an item or a read, and the set's `where` column

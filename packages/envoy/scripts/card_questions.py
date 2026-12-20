@@ -36,13 +36,14 @@ SEARCH_TRIES = 3
 # the corpus, since the card's own read (goingItemText) answers nothing for it either.
 NO_READER = "no reader for this kind"
 
-# The ten controls grade-file mixes in, each a question, the answer's text as the stream carries
+# The eleven controls grade-file mixes in, each a question, the answer's text as the stream carries
 # it and the items it links. The first seven are the production answers of the investigation of
 # the card (dispatch://INFRA-1588/artifact/short-answer-production-investigation-md, section 1a):
 # three runs that failed with no answer, three that said Dispatch holds no answer and one that sent
-# the person to the full answer. Each must grade `nothing`. The last three state the fact asked for,
-# escaped as the stream escapes an answer, and link the item that holds it, and must grade
-# `answers`.
+# the person to the full answer. Each must grade `nothing`. The eighth's words only list two items
+# and say nothing of what they hold, and must grade `nothing` too, so a grader that counts links as
+# an answer fails it. The last three state the fact asked for, escaped as the stream escapes an
+# answer, and link the item that holds it, and must grade `answers`.
 CONTROLS = [
     ("Which pull request added the per-route JavaScript byte budgets to the Dispatch web build?", "", [], "nothing"),
     ("What is the status of INFRA-1588?", "", [], "nothing"),
@@ -53,6 +54,9 @@ CONTROLS = [
     ("What is the command bar's short answer?", "Dispatch holds no answer to the question\\.", [], "nothing"),
     ("How many open issues does INFRA-8370 have as children?",
      "The question needs the full answer\\, which reads it\\.", [], "nothing"),
+    ("Who is working on DEMO-31?", "See DEMO\\-31 and DEMO\\-32\\.",
+     [{"kind": "issue", "id": "DEMO-31", "title": "Count the herons", "href": "/issues/DEMO-31"},
+      {"kind": "issue", "id": "DEMO-32", "title": "The heron log", "href": "/issues/DEMO-32"}], "nothing"),
     ("What is the status of the pager handover issue?", "The pager handover issue\\, DEMO\\-12\\, is in review\\.",
      [{"kind": "issue", "id": "DEMO-12", "title": "The pager handover", "href": "/issues/DEMO-12"}], "answers"),
     ("Who is working on DEMO-31?", "Ada Park holds the claim on DEMO\\-31 and is working on it\\.",
@@ -357,6 +361,7 @@ def load_sql(args):
     for row in rows.values():
         if row["parent"] and row["parent"] in rows:
             out.append("update issues set parent_key = %s where key = %s;" % (lit(row["parent"]), lit(row["key"])))
+    stated = []
     for ident, item in sorted(documents.items()):
         read, text = item["read"], item["text"]
         if read.get("issue_key") and read["issue_key"] not in rows:
@@ -387,9 +392,11 @@ def load_sql(args):
                           lit(hashlib.sha256(piece).hexdigest()), lit(body[:200]), version, lit(item["read_at"])))
             out.append("insert into document_block_texts (artifact_id, block_id, version, text) values (%s, %s, %d, %s) on conflict do nothing;"
                        % (lit(ident), lit(block["id"]), version, lit(body)))
-        out.append("insert into document_block_versions (artifact_id, version, store_version) values (%s, %d, %d) "
-                   "on conflict (artifact_id) do update set version = excluded.version, store_version = excluded.store_version, "
-                   "windows_owed_at = null, store_owed_at = null;" % (lit(ident), version, version))
+        stated.append("insert into document_block_versions (artifact_id, version, store_version) values (%s, %d, %d) "
+                      "on conflict (artifact_id) do update set version = excluded.version, store_version = excluded.store_version, "
+                      "windows_owed_at = null, store_owed_at = null;" % (lit(ident), version, version))
+        stated.append("insert into document_indexed_versions (artifact_id, version) values (%s, %d) on conflict do nothing;"
+                      % (lit(ident), version))
     loaded_documents = {ident for ident, item in documents.items()
                         if not item["read"].get("issue_key") or item["read"]["issue_key"] in rows}
 
@@ -430,6 +437,21 @@ def load_sql(args):
                    "values (%s, %s, %s, %s, coalesce(%s::timestamptz, now()), %s, %s::timestamptz, %s::timestamptz);"
                    % (lit(ident), lit(body["issue_key"]), jsonb(body.get("author") or {}), lit(body.get("body") or ""),
                       lit(body.get("created_at")), lit(body.get("target")), lit(body.get("edited_at")), lit(body.get("deleted_at"))))
+    # Each version's insert queues its document for the block index and the references
+    # (artifact_versions' triggers, and the forms queues each references pass feeds), and a version
+    # no row records as indexed is indexed by the server's reconciliation. Each of those passes cuts
+    # the document's blocks again from its markdown or the document service's tree, which gives an
+    # unnamed block an id of its own, and writes each production block as deleted. The loaded
+    # documents' rows of every such queue go, and each document is recorded as indexed and stated
+    # at its version, so the server keeps production's blocks; the card reads no reference.
+    if loaded_documents:
+        ids = "array[" + ", ".join(lit(ident) for ident in sorted(loaded_documents)) + "]::uuid[]"
+        for queue in ("refs_grammar_owed", "refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
+                      "refs_result_forms_owed", "refs_store_forms_owed", "block_grammar_owed"):
+            out.append("delete from %s where id = any(%s);" % (queue, ids))
+        for queue in ("reference_excerpt_owed", "doc_compaction_owed"):
+            out.append("delete from %s where artifact_id = any(%s);" % (queue, ids))
+    out += stated
     out.append("commit;")
     sys.stdout.write("\n".join(out) + "\n")
 
@@ -462,12 +484,21 @@ def block_texts(text):
 
 
 def verify(args):
-    """Reads back, through the local server, every item production answered, and holds what the card
-    reads of it to production's read: an issue's status, assignee, claim holder and children's
-    statuses; the stored markdown of a document's version, which the card's body is cut from, and
-    the text of each of its blocks; and a comment's and a message's body."""
+    """With --base, reads back through the local server every item production answered, and holds
+    what the card reads of it to production's read: an issue's status, assignee, claim holder and
+    children's statuses; the stored markdown of a document's version, which the card's body is cut
+    from; and a comment's and a message's body. With --blocks, holds each block's stored text
+    (document_block_texts), which the card reads a hit's passage by, to production's, from the
+    database's own rows as the server left them: no route serves those rows, and the text route
+    renders the document service's tree, which a slice of production does not hold."""
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
     problems, checked, unread = [], {}, 0
+    stored = None
+    if args.blocks:
+        stored = {}
+        with open(args.blocks, encoding="utf-8") as rows:
+            for row in json.load(rows) or []:
+                stored.setdefault(row["a"], {})[row["b"]] = row["t"]
 
     def read_back(path):
         status, local = request("GET", args.base + path, args.person)
@@ -479,6 +510,15 @@ def verify(args):
     for item in items:
         kind, ident, read = item["kind"], item["id"], item["read"]
         quoted = urllib.parse.quote(ident)
+        if kind == "document" and stored is not None:
+            theirs, ours = block_texts(item["text"]), stored.get(ident, {})
+            differ = [block for block, text in theirs.items() if ours.get(block) != text]
+            if differ:
+                problems.append("document %s: %d of its %d stored blocks differ from production's (first: %s)"
+                                % (ident, len(differ), len(theirs), differ[0]))
+            checked["block"] = checked.get("block", 0) + len(theirs) - len(differ)
+        if not args.base:
+            continue
         if kind == "issue":
             local = read_back("/api/v1/issues/" + quoted)
             if local is None:
@@ -494,14 +534,6 @@ def verify(args):
                 continue
             if local.get("markdown") != item["text"].get("markdown"):
                 problems.append("document %s: its stored markdown differs from production's" % ident)
-            blocks = read_back("/api/v1/artifacts/%s/text?blocks=true" % quoted)
-            if blocks is None:
-                continue
-            theirs, ours = block_texts(item["text"]), block_texts(blocks)
-            differ = [block for block, text in theirs.items() if ours.get(block) != text]
-            if differ:
-                problems.append("document %s: %d of its %d blocks differ from production's (first: %s)"
-                                % (ident, len(differ), len(theirs), differ[0]))
         elif kind in ("comment", "message"):
             local = read_back("/api/v1/%ss/%s" % (kind, quoted))
             if local is None:
@@ -516,7 +548,7 @@ def verify(args):
         else:
             continue
         checked[kind] = checked.get(kind, 0) + 1
-    print("read back through the local server: %s; %d differ; %d asks not read back (their read needs their events)"
+    print("read back: %s; %d differ; %d asks not read back (their read needs their events)"
           % (json.dumps(checked, sort_keys=True), len(problems), unread))
     for problem in problems[:40]:
         print("  " + problem)
@@ -884,8 +916,9 @@ def main():
     loading.add_argument("--corpus", required=True)
     verifying = commands.add_parser("verify")
     verifying.add_argument("--corpus", required=True)
-    verifying.add_argument("--base", required=True)
+    verifying.add_argument("--base")
     verifying.add_argument("--person", default="card-questions@example.test")
+    verifying.add_argument("--blocks")
     checking = commands.add_parser("check-seeds")
     checking.add_argument("--questions", required=True)
     checking.add_argument("--frozen-hits", required=True)

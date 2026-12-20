@@ -308,6 +308,12 @@ judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN' "$WORK/nobinary/stdout" && echo
   "ask with a server binary that exits at once prints UNKNOWN and exits 2" \
   "exit $status: $(tail -n 3 "$WORK/nobinary/stdout")"
 
+# 5e2. A flag given last with no value is a usage error, never a bar missed.
+status=0
+bash "$HARNESS" ask --questions "$WORK/one.tsv" --frozen-hits "$FROZEN" --out >"$WORK/novalue.out" 2>&1 || status=$?
+judge "$([ "$status" = 2 ] && echo 0 || echo 1)" "ask with --out last and no value exits 2" \
+  "exit $status: $(tail -n 2 "$WORK/novalue.out")"
+
 # 5f. The server's environment is the harness's settings alone: a caller's own variable never
 # reaches it, and the test hooks do. The binary writes its environment and exits.
 mkdir -p "$WORK/environment"
@@ -433,6 +439,67 @@ judge "$([ "$status" = 0 ] && [ "$checks" = 0 ] && echo 0 || echo 1)" \
   "load's SQL writes the issue's claim and children, each block's text cut by its byte range under production's id, and a quoted body as it was" \
   "exit $status, checks $checks: $(cat "$WORK/load-sql.err")"
 
+# 8b. verify, over a stand-in server answering the corpus's reads as a loaded server does, and the
+# stored blocks as the database holds them: production's block texts pass; a block whose stored
+# text differs prints UNKNOWN and exits 2.
+cat >"$WORK/loaded.py" <<'PY'
+"""A stand-in for a server that loaded the corpus at sys.argv[2]: it answers each issue, document
+version and comment read with production's own read."""
+import http.server, json, os, sys
+
+items = [json.loads(line) for line in open(os.path.join(sys.argv[2], "items.jsonl"))]
+answers = {}
+for item in items:
+    if item["kind"] == "issue":
+        answers["/api/v1/issues/" + item["id"]] = item["read"]
+    elif item["kind"] == "document":
+        answers["/api/v1/artifacts/%s/versions/%d" % (item["id"], item["text"]["version"])] = item["text"]
+    elif item["kind"] in ("comment", "message"):
+        answers["/api/v1/%ss/%s" % (item["kind"], item["id"])] = item["read"]
+
+
+class Server(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        body = json.dumps(answers.get(self.path, {"error": {"code": "NOT_FOUND"}})).encode()
+        self.send_response(200 if self.path in answers else 404)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+open(sys.argv[1] + ".tmp", "w").write("%d\n" % server.server_address[1])
+os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+server.serve_forever()
+PY
+if [ -n "$SERVER_PID" ]; then
+  kill "$SERVER_PID" 2>/dev/null || true
+  wait "$SERVER_PID" 2>/dev/null || true
+fi
+rm -f "$WORK/loaded-port"
+python3 "$WORK/loaded.py" "$WORK/loaded-port" "$WORK/read" &
+SERVER_PID=$!
+for _ in $(seq 1 100); do
+  [ -s "$WORK/loaded-port" ] && break
+  sleep 0.1
+done
+printf '[{"a": "a1", "b": "b-head", "t": "# Spec — v2"}, {"a": "a1", "b": "b-body", "t": "The night watch hands the pager over."}]' \
+  >"$WORK/blocks.json"
+sed 's/hands the pager/passes the pager/' "$WORK/blocks.json" >"$WORK/blocks-wrong.json"
+for case in blocks blocks-wrong; do
+  status=0
+  python3 "$SCRIPT_DIR/card_questions.py" verify --corpus "$WORK/read" --base "http://127.0.0.1:$(cat "$WORK/loaded-port")" \
+    --blocks "$WORK/$case.json" >"$WORK/verify-$case.out" 2>&1 || status=$?
+  want=0
+  [ "$case" = blocks ] || want=2
+  judge "$([ "$status" = "$want" ] && { [ "$want" = 0 ] || grep -q '^UNKNOWN' "$WORK/verify-$case.out"; } && echo 0 || echo 1)" \
+    "verify with $case: exit $want, each stored block held to production's text" \
+    "exit $status: $(tail -n 3 "$WORK/verify-$case.out")"
+done
+
 # 9. Grading.
 graded="$WORK/graded"
 status=0
@@ -440,8 +507,8 @@ bash "$HARNESS" grade-file --out "$graded" "$WORK/fast/runs.jsonl" "$WORK/thinki
   >"$WORK/grade-file.out" 2>&1 || status=$?
 rows="$(wc -l <"$graded/grading.tsv" 2>/dev/null || echo 0)"
 columns="$(awk -F'\t' '{ print NF }' "$graded/grading.tsv" 2>/dev/null | sort -u | tr '\n' ' ' || true)"
-judge "$([ "$status" = 0 ] && [ "$rows" = 12 ] && [ "$columns" = "3 " ] && echo 0 || echo 1)" \
-  "grade-file writes 2 answers and 10 controls, each an id, the words and the answer alone" \
+judge "$([ "$status" = 0 ] && [ "$rows" = 13 ] && [ "$columns" = "3 " ] && echo 0 || echo 1)" \
+  "grade-file writes 2 answers and 11 controls, each an id, the words and the answer alone" \
   "exit $status, $rows rows, columns $columns: $(cat "$WORK/grade-file.out")"
 judge "$(grep -qF 'DEMO-1 is in progress, worked by Ada.\n\nLinked items: Demo (issue, /issues/DEMO-1)' "$graded/grading.tsv" &&
   echo 0 || echo 1)" \
@@ -465,6 +532,16 @@ bash "$HARNESS" score --key "$graded/grading-key.tsv" "$WORK/fast/runs.jsonl" "$
 judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN' "$WORK/wrong.out" && echo 0 || echo 1)" \
   "a control graded answers where it must grade nothing makes score print UNKNOWN and exit 2" \
   "exit $status: $(cat "$WORK/wrong.out")"
+# A grader that counts links as an answer grades the reply that only lists two items `points`.
+links="$(awk -F'\t' '$2 == "control:8" { print $1 }' "$graded/grading-key.tsv" 2>/dev/null || true)"
+awk -F'\t' -v id="$links" 'BEGIN { OFS = "\t" } $1 == id { $2 = "points" } { print }' \
+  "$graded/grades.tsv" >"$graded/links.tsv" 2>/dev/null || true
+status=0
+bash "$HARNESS" score --key "$graded/grading-key.tsv" "$WORK/fast/runs.jsonl" "$WORK/thinking/runs.jsonl" \
+  "$graded/links.tsv" >"$WORK/links.out" 2>&1 || status=$?
+judge "$([ -n "$links" ] && [ "$status" = 2 ] && grep -q '^UNKNOWN.*control:8' "$WORK/links.out" && echo 0 || echo 1)" \
+  "a reply that only lists links, graded points, makes score print UNKNOWN and exit 2" \
+  "exit $status: $(cat "$WORK/links.out")"
 
 TOTAL=$((PASSED + FAILED))
 if [ "$FAILED" = 0 ]; then

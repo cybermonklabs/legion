@@ -75,6 +75,12 @@ server_pid=""
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
   local status=$?
+  # Exit 1 is a missed bar, which only ask's last step reads: any other step that ended the
+  # harness with 1, under set -e, could not measure.
+  if ((status == 1)) && [[ -z "${bar_read:-}" ]]; then
+    printf 'UNKNOWN: the harness failed before ask read the bar\n'
+    status=2
+  fi
   stop_server
   rm -rf "$workdir"
   exit "$status"
@@ -166,8 +172,8 @@ case "$command" in
     corpus=""
     while (($# > 0)); do
       case "$1" in
-        --corpus) corpus="${2:?}"; shift 2 ;;
-        --binary) binary="${2:?}"; shift 2 ;;
+        --corpus) (($# > 1)) || usage; corpus="$2"; shift 2 ;;
+        --binary) (($# > 1)) || usage; binary="$2"; shift 2 ;;
         *) usage ;;
       esac
     done
@@ -185,6 +191,14 @@ case "$command" in
       { tail -n 20 "${corpus}/load.log" >&2; unknown "the corpus could not be loaded; the end of its log is above"; }
     start_server "${corpus}/load-verify.log"
     python3 "$measure" verify --corpus "$corpus" --base "$server"
+    # The card reads a hit's passage from each block's stored text, which no route serves: it is
+    # read from the database as the server, which has run meanwhile, left it.
+    stop_server
+    pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c "select coalesce(json_agg(json_build_object('a', t.artifact_id, 'b', t.block_id, 't', t.text)), '[]')
+      from (select distinct on (artifact_id, block_id) artifact_id, block_id, text from document_block_texts
+            order by artifact_id, block_id, version desc) t" >"${workdir}/blocks.json" 2>"${workdir}/blocks.err" ||
+      { cat "${workdir}/blocks.err" >&2; unknown "the stored blocks could not be read"; }
+    python3 "$measure" verify --corpus "$corpus" --blocks "${workdir}/blocks.json"
     ;;
   ask)
     passed=()
@@ -193,13 +207,13 @@ case "$command" in
     out=""
     while (($# > 0)); do
       case "$1" in
-        --binary) binary="${2:?}"; shift 2 ;;
-        --server) server="${2:?}"; shift 2 ;;
-        --server-log) server_log="${2:?}"; shift 2 ;;
-        --build) build="${2:?}"; shift 2 ;;
-        --out) out="${2:?}"; shift 2 ;;
-        --frozen-hits) frozen="${2:?}"; passed+=("$1" "$frozen"); shift 2 ;;
-        --questions) questions="${2:?}"; passed+=("$1" "$questions"); shift 2 ;;
+        --binary) (($# > 1)) || usage; binary="$2"; shift 2 ;;
+        --server) (($# > 1)) || usage; server="$2"; shift 2 ;;
+        --server-log) (($# > 1)) || usage; server_log="$2"; shift 2 ;;
+        --build) (($# > 1)) || usage; build="$2"; shift 2 ;;
+        --out) (($# > 1)) || usage; out="$2"; shift 2 ;;
+        --frozen-hits) (($# > 1)) || usage; frozen="$2"; passed+=("$1" "$frozen"); shift 2 ;;
+        --questions) (($# > 1)) || usage; questions="$2"; passed+=("$1" "$questions"); shift 2 ;;
         *) passed+=("$1"); shift ;;
       esac
     done
@@ -220,6 +234,7 @@ case "$command" in
       server_log="${out}/server.log"
       start_server "$server_log" "DISPATCH_TEST_GOING_FROZEN_SEARCH=$(cd "$(dirname "$frozen")" && pwd)/$(basename "$frozen")" "${models[@]}"
     fi
+    bar_read=1
     python3 "$measure" ask --base "$server" --server-log "$server_log" --out "$out" ${build:+--build "$build"} "${passed[@]}"
     ;;
   *) usage ;;
