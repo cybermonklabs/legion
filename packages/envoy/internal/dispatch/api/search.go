@@ -682,10 +682,10 @@ snippets as (
          r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id, r.passage_score,
          ar.slug as ar_slug, ar.name as ar_name, ar.is_primary as ar_is_primary,
          hit.block_id as match_block_id,
-         %[3]s
+         %[3]s, length(txt2.text) + length(txt3.text) as again_len
     from page r cross join q
     left join artifacts ar on ar.id = r.artifact_id
-%[4]s)
+%[5]s%[6]s%[4]s)
 select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 'issue' else 'document' end,
        x.issue_key, x.issue_title, x.issue_status,
        x.owner_project, x.owner_slug, x.owner_artifact_id::text, x.owner_name,
@@ -710,7 +710,9 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
   left join snippets x on true
   left join snippets p on x.passage_id is not null and p.id = x.passage_id and p.kind = 'document'
  order by %[2]s
-`, searchPresentOrder("h"), searchPresentOrder("x"), searchHeadlineSelectSQL, searchSnippetLaterals(searchPresentTexts, seen))
+`, searchPresentOrder("h"), searchPresentOrder("x"), searchHeadlineSelectSQL, searchSnippetLaterals(searchPresentTexts, seen),
+		strings.ReplaceAll(searchPresentTexts, ") txt on true", ") txt2 on true"),
+		strings.ReplaceAll(searchPresentTexts, ") txt on true", ") txt3 on true"))
 }
 
 // searchPresentOrder is the order of a search of the present's page, over a, an alias of a page
