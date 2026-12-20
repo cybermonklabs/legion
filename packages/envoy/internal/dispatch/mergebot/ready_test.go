@@ -9,10 +9,10 @@ import (
 
 // Of pull requests that differ in one fact each, only the one where every required fact
 // holds at its current head goes into a group: a success at the current head for ci-ok and for
-// each required check but the bot's own, GitHub's MERGEABLE answer, an approval at the head, the
-// issue's acceptance and before_merge results passing, and no explicit hold. Each one the group
-// leaves out is recorded with its rank and the code of the one fact that keeps it out, never words
-// (mergebot.LeftOut).
+// each required check but the bot's own, GitHub's MERGEABLE answer, a standing approval, which
+// counts at the head whichever head it approved, the issue's acceptance and before_merge results
+// passing, and no explicit hold. Each one the group leaves out is recorded with its rank and the
+// code of the one fact that keeps it out, never words (mergebot.LeftOut).
 //
 // Nothing a tree writes reaches this rule: the bot reads the facts of the pull request, its
 // issue's results and the window's admission, and no comment of any kind, so a READY line on an
@@ -31,13 +31,8 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		{"a READY comment and no approval at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.Approvals = nil
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		{"an approval of an older head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+		{"a standing approval of an older head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.Approvals[0].Commit = old
-			p.Approvals[0].Proof = mergewindow.Readiness{}
-		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotApproved}},
-		{"an approval of a commit the head carries by forward merges", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.Approvals[0].Commit = old
-			p.Approvals[0].Proof = mergewindow.Readiness{Ready: true}
 		}, mergebot.LeftOut{}},
 		{"an explicit hold names it", func(_ *mergewindow.PullRequest, in *mergebot.Input) {
 			in.Evaluation.Admissions[0].Kind = mergewindow.Held
@@ -109,18 +104,9 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		{"its reviews were not read", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.Unread = []string{mergewindow.UnreadReviews}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactReviews}},
-		{"the carry of its approval was not read", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.Approvals[0].Proof = mergewindow.Readiness{Unread: "the approval carry of #7"}
-		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactApprovalCarry}},
 		{"its code owners were not read", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.ReviewRules, p.Unread = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, []string{mergewindow.UnreadCodeOwners}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactCodeOwners}},
-		{"its owner's approval carry was not read", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
-			p.CodeOwners = []mergewindow.CodeOwnerSet{{Path: "skills/x/SKILL.md", Owners: []string{"@sjawhar"}, Members: []string{"sjawhar"}}}
-			p.Approvals = append(p.Approvals, mergewindow.Approval{Reviewer: "sjawhar", Commit: old, At: p.Approvals[0].At,
-				Proof: mergewindow.Readiness{Unread: "the approval carry of #7"}})
-		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactApprovalCarry}},
 		{"an owner named by email that no approval meets", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
 			p.ReviewRules = mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
 			p.CodeOwners = []mergewindow.CodeOwnerSet{{Path: "docs/x.md", Owners: []string{"docs@example.com"}}}
