@@ -691,19 +691,22 @@ func isKeyStatementName(name string) bool {
 // filter's advances_relations and, by own=, advancing or advances_originating; over a set with
 // ancestor= or key=, filter_priority and filter_advances, each with filter_chain, and none of the
 // plain list's; and in the stored form the stored texts' terms (issueChainFilterTermsV2Stored),
-// the list's own read of the stored membership: priority_keys beside the advances filter's three,
-// and no priority_inherited, since it walks no chain for a reader who sees every project.
+// the list's own read of the stored membership: priority_keys, or priority_drop in its drops text
+// (prioritySideDrops), beside the advances filter's three, and no priority_inherited, since it
+// walks no chain for a reader who sees every project.
 func keyStatementTerms(name string) map[string]bool {
 	priority, advances, own := strings.Contains(name, "_priority"), strings.Contains(name, "_advances"), strings.Contains(name, "_own")
 	plain := strings.HasPrefix(name, "plain")
 	if strings.Contains(name, "_stored_") {
+		drops := strings.Contains(name, "_stored_drops_")
 		return map[string]bool{
-			"priority_keys": true, "priority_inherited": false, "advances_relations": false, "advancing": true, "advances_originating": true,
-			"filter_chain": false, "filter_priority": false, "filter_advances": false,
+			"priority_keys": !drops, "priority_drop": drops, "priority_inherited": false, "advances_relations": false,
+			"advancing": true, "advances_originating": true, "filter_chain": false, "filter_priority": false, "filter_advances": false,
 		}
 	}
 	return map[string]bool{
 		"priority_keys":        false,
+		"priority_drop":        false,
 		"priority_inherited":   plain && priority,
 		"advances_relations":   plain && advances,
 		"advancing":            plain && advances && !own,
