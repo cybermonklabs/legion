@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // tellerStart is the moment the held launch of these tests first has its refresh deferred, and
@@ -90,7 +91,7 @@ func newHeldRig(t *testing.T) *heldRig {
 // role that works a production check, none where it is "" (`production_check` off).
 func (r *heldRig) engineChecking(check claim.Role) *workflow.Engine {
 	return workflow.New(r.records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Clock: r.clock.Now,
-		Linger: time.Hour, ProductionCheckRole: check, ProductionCheckBound: 48 * time.Hour}, quietLogger())
+		Linger: time.Hour, ProductionCheckRole: check, ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
 }
 
 // daemon is a supervision over the rig's store and clock with the teller's two answers of the
