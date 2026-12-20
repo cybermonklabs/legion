@@ -126,7 +126,7 @@ theorem factOf_keptAll {s : State} {acts : List Act} {«at» : Core.Time} {mid p
   have hH := Heads.factOf_headsKept h.headsInv hN hF (actsHeadsOf_step _ _ hL.heads)
     (actsHeadsOf_step _ _ hL.closeHeads) (actsHeadsOf_step _ _ hL.postHeads)
   have hJ := JHWalk.factOf_joinedHeadKept
-    (h.joinedHead.imp id fun hj => ⟨hj, hN, hj.2.2.2.2.2.1, fun u hu => (h.frame.lines u hu).1⟩)
+    (h.joinedHead.imp id fun hj => ⟨hj, hN, hj.2.2.2.2.1, fun u hu => (h.frame.lines u hu).1⟩)
     h.headsInv hN hL.contract (actsHeadsOf_step _ _ hL.heads) (actsHeadsOf_step _ _ hL.closeHeads)
     (actsHeadsOf_step _ _ hL.postHeads) hL.readsCommit
   exact ⟨factOf_kept h.kept hN hF, (heads_of_headsInv hH.1).1, (heads_of_headsInv hH.1).2,

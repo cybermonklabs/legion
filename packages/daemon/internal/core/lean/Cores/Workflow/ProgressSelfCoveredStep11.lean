@@ -651,7 +651,7 @@ theorem write_selfFrame {s s' : State} {Q R : List (String × Int64)} (hw : Engi
     have he' := hT k (by omega)
     rw [taskAt_eq, taskAt_eq] at he'
     rcases he' with h1 | ⟨-, h1⟩ <;> rw [h1] <;> exact clause_congr hc rfl rfl rfl rfl rfl rfl
-  | newRun s' st at' line rs hgen htasks hstate hrows hpulls hrs hmv _himp _hII he =>
+  | newRun s' st at' line rs hgen htasks hstate hrows hpulls hrs hmv _himp _hII _hAS he =>
     refine frame_of_loader hC hL ?_
     have hat : s'.attests = false := by rw [he]
     intro u hu himp

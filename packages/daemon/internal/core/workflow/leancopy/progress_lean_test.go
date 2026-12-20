@@ -1083,9 +1083,9 @@ var progressJoinedHead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Prog
 	"Workflow.Progress.JoinedHead.emptyAttestApprove_breaks",
 	"Workflow.Progress.JoinedHead.implementingQuiet_breaks",
 	"Workflow.Progress.JoinedHead.readHead_clears",
-	"Workflow.Progress.JoinedHead.replan_rerun_breaks",
+	"Workflow.Progress.JoinedHead.replan_rerun_kept",
 	"Workflow.Progress.JoinedHead.runStartedInputs_breaks",
-	"Workflow.Progress.JoinedHead.runStarted_join_breaks",
+	"Workflow.Progress.JoinedHead.runStarted_join_kept",
 	"Workflow.Progress.JoinedHead.waitAttestJoin_breaks",
 	"Workflow.Progress.JoinedHead.vacuousJoin_current")
 
@@ -1117,12 +1117,12 @@ func TestLean_Progress_JoinedHead_runStartedInputs_breaks(t *testing.T) {
 	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.runStartedInputs_breaks")
 }
 
-func TestLean_Progress_JoinedHead_replan_rerun_breaks(t *testing.T) {
-	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.replan_rerun_breaks")
+func TestLean_Progress_JoinedHead_replan_rerun_kept(t *testing.T) {
+	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.replan_rerun_kept")
 }
 
-func TestLean_Progress_JoinedHead_runStarted_join_breaks(t *testing.T) {
-	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.runStarted_join_breaks")
+func TestLean_Progress_JoinedHead_runStarted_join_kept(t *testing.T) {
+	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.runStarted_join_kept")
 }
 
 func TestLean_Progress_JoinedHead_waitAttestJoin_breaks(t *testing.T) {
