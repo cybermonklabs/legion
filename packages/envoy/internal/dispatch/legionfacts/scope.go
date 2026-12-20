@@ -179,26 +179,24 @@ type projectStanding struct {
 // no narrow pass can name rows that are not there. It costs one whole read, because that read
 // writes the count it answered: a project that truly holds no row any more is marked with none
 // and is left alone from then on.
-func legionProjects(ctx context.Context, q store.Queryer, self process, now, rollAt time.Time, lost bool) (map[string]projectStanding, time.Time, error) {
+//
+// It also answers the stamped builds it found serving, this process's own where it is stamped
+// among them, sorted (stampedBuilds): the registry's half of what an idle pass compares
+// (idlePass).
+func legionProjects(ctx context.Context, q store.Queryer, self process, now, rollAt time.Time, lost bool) (map[string]projectStanding, time.Time, []string, error) {
 	live, err := processes.Live(ctx, q)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, nil, err
 	}
 	serving := map[string]bool{}
-	stamped := map[string]bool{}
-	if releaseCommit.MatchString(self.build) {
-		stamped[self.build] = true
-	}
 	for _, one := range live {
 		serving[one.Commit] = true
-		if releaseCommit.MatchString(one.Commit) {
-			stamped[one.Commit] = true
-		}
 	}
+	stamped := stampedBuilds(live, self)
 	roll := len(stamped) > 1
 	rows, err := q.Query(ctx, legionProjectsQuery, self.build, self.started, now.Add(-registryLag()), rollAt)
 	if err != nil {
-		return nil, time.Time{}, fmt.Errorf("read the projects Legion works: %w", err)
+		return nil, time.Time{}, nil, fmt.Errorf("read the projects Legion works: %w", err)
 	}
 	defer rows.Close()
 	projects := map[string]projectStanding{}
@@ -206,7 +204,7 @@ func legionProjects(ctx context.Context, q store.Queryer, self process, now, rol
 		var key, recorded string
 		var unrecorded, ours, before, emptied, aged, rolledOver bool
 		if err := rows.Scan(&key, &unrecorded, &ours, &before, &emptied, &recorded, &aged, &rolledOver); err != nil {
-			return nil, time.Time{}, fmt.Errorf("read the projects Legion works: %w", err)
+			return nil, time.Time{}, nil, fmt.Errorf("read the projects Legion works: %w", err)
 		}
 		recordedOther := !unrecorded && !ours
 		// rolledOver is a record written at or before the roll row's moment, the last page that
@@ -224,12 +222,28 @@ func legionProjects(ctx context.Context, q store.Queryer, self process, now, rol
 		projects[key] = standing
 	}
 	if err := rows.Err(); err != nil {
-		return nil, time.Time{}, fmt.Errorf("read the projects Legion works: %w", err)
+		return nil, time.Time{}, nil, fmt.Errorf("read the projects Legion works: %w", err)
 	}
 	if roll {
 		rollAt = now
 	}
-	return projects, rollAt, nil
+	return projects, rollAt, stamped, nil
+}
+
+// stampedBuilds is the stamped commits of the live processes, with self's build where it is
+// stamped, each once and sorted: two or more of them is a roll (legionProjects). A build no release
+// stamped registers no commit, and is none of them.
+func stampedBuilds(live []processes.Process, self process) []string {
+	stamped := map[string]bool{}
+	if releaseCommit.MatchString(self.build) {
+		stamped[self.build] = true
+	}
+	for _, one := range live {
+		if releaseCommit.MatchString(one.Commit) {
+			stamped[one.Commit] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(stamped))
 }
 
 // legionProjectsQuery is legionProjects' read: every project that holds a Legion daemon setting,
@@ -576,7 +590,8 @@ func leftTrees(ctx context.Context, q store.Queryer, project string, keys []stri
 
 // rowsTouchedBy is every issue whose stored row a change to one of keys can move, sorted: the
 // issues themselves, the issues above them and the issues below them. above is the issue above
-// each issue of the project (metrics.TreeLinks).
+// each issue of the trees of keys (metrics.TreeLinksOf), which holds every link a climb from a key
+// and a descent from it read.
 //
 // An issue above a key is touched because an issue's hours carry the time it waited while a
 // child worked, so a child's own change moves every row above it.
@@ -612,7 +627,7 @@ func leftTrees(ctx context.Context, q store.Queryer, project string, keys []stri
 // computation of that issue said so. A row below whose facts the change did not move is closed at
 // the same input as before (metrics.ProjectFactsClosed), so it is written by nothing.
 //
-// It climbs and descends the links metrics.TreeLinks gives, which are the one tree step
+// It climbs and descends the links metrics.TreeLinksOf gives, which are the one tree step
 // (legion.TreeAbove) under the scope rule the metrics hold, because the computation this set
 // is stated for reads its own scope by that same rule. The issues below an issue are therefore
 // the issues the step puts below it: the one whose `tree` names it as well as the one whose
@@ -640,7 +655,7 @@ func rowsTouchedBy(keys []string, above map[string]string) []string {
 	return slices.Sorted(maps.Keys(touched))
 }
 
-// issuesBelow is keys and every issue below them by the links above holds (metrics.TreeLinks):
+// issuesBelow is keys and every issue below them by the links above holds (metrics.TreeLinksOf):
 // the descent rowsTouchedBy states, and the issues a move carried, whose stored roots leftTrees
 // reads. The walk keeps the keys it has already visited, so a chain that loops stops.
 func issuesBelow(keys []string, above map[string]string) map[string]bool {

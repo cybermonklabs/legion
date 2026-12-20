@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -196,18 +197,43 @@ func (c *consumer) feedHeads(t *testing.T) map[string]int64 {
 // statedSet is the set the pass about to run states for the project: the rows its changes touch
 // through the links as they stand (rowsTouchedBy) and the rows of the tree a moved issue left
 // (leftTrees), which is rowsToCompute of a page that read no repository move and no move of the
-// admission block, read here from the same database at the same moment.
+// admission block, read here from the same database at the same moment, over the whole project's
+// links (projectLinks) where the pass reads those of its keys' trees alone.
 func statedSet(t *testing.T, run *consumer, keys []string, moved map[string]bool) []string {
 	t.Helper()
-	above, err := metrics.TreeLinks(t.Context(), run.database.Pool, run.fixture.Project)
-	if err != nil {
-		t.Fatalf("read the links above the project's issues: %v", err)
-	}
-	stated, err := rowsToCompute(t.Context(), run.database.Pool, run.fixture.Project, keys, moved, nil, false, above)
+	stated, err := rowsToCompute(t.Context(), run.database.Pool, run.fixture.Project, keys, moved, nil, false,
+		projectLinks(t, run.database.Pool, run.fixture.Project))
 	if err != nil {
 		t.Fatalf("read the set the pass states: %v", err)
 	}
 	return stated
+}
+
+// projectLinks is every issue of the project by the issue above it by the one tree step
+// (legion.TreeAbove), "" for an issue nothing stands above, read whole: the daemon's report of every
+// issue of the project (legion.ReadCurrent) and every issue's parent link. It is the tests' own
+// reading of the links, which reads neither the scope walk the pass reads its links by
+// (metrics.TreeLinksOf) nor rowsTouchedBy, so a check that climbs or descends it states something
+// of both.
+func projectLinks(t *testing.T, pool *store.Pool, project string) map[string]string {
+	t.Helper()
+	current, err := legion.ReadCurrent(t.Context(), pool, project)
+	if err != nil {
+		t.Fatalf("read what the daemon reports of %s: %v", project, err)
+	}
+	rows, err := pool.Query(t.Context(), `select key, coalesce(parent_key, '') from issues where project_key = $1`, project)
+	if err != nil {
+		t.Fatalf("read the issues of %s: %v", project, err)
+	}
+	above := map[string]string{}
+	var key, parent string
+	if _, err := pgx.ForEachRow(rows, []any{&key, &parent}, func() error {
+		above[key], _ = legion.TreeAbove(key, legion.TreeNode{Tree: current.Reported[key], Parent: parent})
+		return nil
+	}); err != nil {
+		t.Fatalf("read the issues of %s: %v", project, err)
+	}
+	return above
 }
 
 // outside is the keys of got that want does not hold.
@@ -1110,4 +1136,255 @@ func timeOtherBuildsRows(t *testing.T, run *consumer) (time.Duration, int) {
 		found = len(other[run.fixture.Project])
 	}
 	return best, found
+}
+
+// readsIssues, readsCurrent and readsProjects are whether a statement reads the table issues, the
+// table legion_current and the table projects, by name in its own text: `from issues` or `join
+// issues`, `from legion_current` and `from projects`, each the table and not one whose name starts
+// with it (issues_parent_key).
+var (
+	readsIssues   = regexp.MustCompile(`(?i)\b(from|join)\s+issues\b`)
+	readsCurrent  = regexp.MustCompile(`(?i)\bfrom\s+legion_current\b`)
+	readsProjects = regexp.MustCompile(`(?i)\bfrom\s+projects\b`)
+)
+
+// tracedPass is one pass of the consumer on a pool a fresh timedTracer traces: the statements it
+// sent, each with the rows it answered, and the keys whose stored rows it changed.
+func tracedPass(t *testing.T, run *consumer) ([]timedStatement, []string) {
+	t.Helper()
+	tracer := &timedTracer{}
+	run.deps.Pool = storetest.Traced(t, run.database.Pool, tracer, nil)
+	changed := run.pass(t)
+	run.deps.Pool = run.database.Pool
+	return tracer.Statements(), changed
+}
+
+// TestANarrowPassReadsOnlyTheTouchedTrees (INFRA-3663, D-3): a pass over an observation of one
+// issue reads the issues of the tree that issue stands in and the daemon's report of them, and no
+// other issue of the project. The rig's two trees each grow to 50 issues: 22 children below each
+// root by their parent link, and 22 the daemon reports in the root's tree with no parent link of
+// their own; beside them stand 100 issues of the project in no tree of theirs, each its own tree.
+// After the whole read, the first tree's root moves its phase, and the pass after it is traced:
+// each statement it sends that reads issues answers at most the first tree's 50 issues, each that
+// reads legion_current and not issues at most that tree's rows of it and the project's own, under
+// legion.AdmissionKey, and one statement answers the tree whole, which is the tree the pass
+// computed. A pass that read the project whole would answer the project's 212 issues and every
+// row of its daemon's report.
+func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
+	run := newConsumer(t, 2)
+	project, rootA, rootB := run.fixture.Project, run.fixture.Roots[0], run.fixture.Roots[1]
+	for index, root := range []string{rootA, rootB} {
+		run.exec(t, "grow the tree of "+root, `
+			insert into issues (key, project_key, number, title, status, rank, parent_key, created_by, created_at)
+			select $1 || '-' || (600 + $2::int * 100 + n), $1, 600 + $2::int * 100 + n, 'A grown child', 'in_progress',
+				lpad((600 + $2::int * 100 + n)::text, 8, '0'), case when n <= 22 then $3 end, '{"kind":"user","id":"alice"}'::jsonb, $4
+			from generate_series(1, 44) as n`, project, index, root, run.at.Add(-48*time.Hour))
+		run.exec(t, "observe the grown children of "+root, `
+			insert into legion_observations (project, issue_key, field, value, observed_at)
+			select $1, $1 || '-' || (600 + $2::int * 100 + n), observed.field, observed.value, $4
+			from generate_series(1, 44) as n,
+				lateral (values ('phase', '"implementing"'::jsonb), ('tree', case when n > 22 then to_jsonb($3::text) end)) as observed (field, value)
+			where observed.value is not null`, project, index, root, run.at.Add(-47*time.Hour))
+	}
+	run.exec(t, "write the issues in no tree of the rig", `
+		insert into issues (key, project_key, number, title, status, rank, created_by, created_at)
+		select $1 || '-' || (1000 + n), $1, 1000 + n, 'An issue of its own', 'in_progress', lpad((1000 + n)::text, 8, '0'),
+			'{"kind":"user","id":"alice"}'::jsonb, $2
+		from generate_series(1, 100) as n`, project, run.at.Add(-48*time.Hour))
+	run.exec(t, "observe the issues in no tree of the rig", `
+		insert into legion_observations (project, issue_key, field, value, observed_at)
+		select $1, $1 || '-' || (1000 + n), observed.field, observed.value, $2
+		from generate_series(1, 100) as n,
+			lateral (values ('phase', '"testing"'::jsonb), ('tree', to_jsonb($1 || '-' || (1000 + n)))) as observed (field, value)`,
+		project, run.at.Add(-47*time.Hour))
+	treeA := slices.Sorted(maps.Keys(issuesBelow([]string{rootA}, projectLinks(t, run.database.Pool, project))))
+	if len(treeA) != 50 {
+		t.Fatalf("the first tree holds %d issues (%v), and the rig grew it to 50", len(treeA), treeA)
+	}
+	var currentRows, projectIssues int64
+	if err := run.database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from legion_current where project = $1 and (issue_key = any($2) or issue_key = $3)),
+			(select count(*) from issues where project_key = $1)`,
+		project, treeA, legion.AdmissionKey).Scan(&currentRows, &projectIssues); err != nil {
+		t.Fatalf("count the first tree's rows: %v", err)
+	}
+	if changed := run.pass(t); len(changed) == 0 {
+		t.Fatalf("the whole read of %s changed no row", project)
+	}
+	run.exec(t, "analyze the database", `analyze`)
+
+	run.at = run.at.Add(time.Minute)
+	run.observe(t, rootA, legion.FieldPhase, legion.PhaseTesting, run.at.Add(-time.Second))
+	statements, changed := tracedPass(t, run)
+	if !slices.Contains(changed, rootA) {
+		t.Fatalf("the pass after %s's phase moved changed %v, which does not hold it, so it computed nothing to weigh", rootA, changed)
+	}
+	widest := int64(0)
+	for _, statement := range statements {
+		switch {
+		case readsIssues.MatchString(statement.SQL):
+			widest = max(widest, statement.Rows)
+			if statement.Rows > int64(len(treeA)) {
+				t.Errorf("a statement read %d issues, and the tree the pass touched holds %d of the project's %d: %s",
+					statement.Rows, len(treeA), projectIssues, compactSQL(statement.SQL))
+			}
+		case readsCurrent.MatchString(statement.SQL):
+			if statement.Rows > currentRows {
+				t.Errorf("a statement read %d rows of legion_current, and the tree the pass touched and the project's own hold %d: %s",
+					statement.Rows, currentRows, compactSQL(statement.SQL))
+			}
+		}
+	}
+	if widest != int64(len(treeA)) {
+		t.Errorf("no statement of the pass read the touched tree's %d issues whole (the widest read %d), so it computed less than the tree",
+			len(treeA), widest)
+	}
+	t.Logf("the pass sent %d statements; the widest read of issues answered %d rows of the project's %d, and legion_current's bound was %d rows",
+		len(statements), widest, projectIssues, currentRows)
+}
+
+// stampedTestBuild is a build a release stamped (releaseCommit), which an idle pass needs: a build
+// no release stamped is never idle (idlePass).
+const stampedTestBuild = "3663d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
+
+// idleReads is what an idle pass may not read or write: a project's standing, its stored rows and
+// filings, its issues and its daemon's report (`projects`, `issue_facts`, `issue_facts_computed`,
+// `issue_filings`, `issues`, `legion_current`), and any write, the cursors' stamps included.
+var idleReads = regexp.MustCompile(`(?i)\b(projects|issue_facts|issue_facts_computed|issue_filings|issues|legion_current)\b|^\s*(insert|update|delete|lock)\b`)
+
+// requireIdle runs one traced pass a minute after the last and fails the test unless it was idle:
+// no statement idleReads names, no key changed and every cursor row as it stood, its stamp
+// included, though the clock moved.
+func requireIdle(t *testing.T, run *consumer, what string) {
+	t.Helper()
+	run.at = run.at.Add(time.Minute)
+	before := run.cursors(t)
+	statements, changed := tracedPass(t, run)
+	for _, statement := range statements {
+		if idleReads.MatchString(statement.SQL) {
+			t.Errorf("%s: the pass with every feed at its head sent %s", what, compactSQL(statement.SQL))
+		}
+	}
+	if len(changed) != 0 {
+		t.Errorf("%s: the pass with every feed at its head changed %v", what, changed)
+	}
+	if after := run.cursors(t); !maps.Equal(after, before) {
+		t.Errorf("%s: the pass with every feed at its head moved the cursor rows from %v to %v", what, before, after)
+	}
+	t.Logf("%s: the idle pass sent %d statements", what, len(statements))
+}
+
+// requireNotIdle runs one traced pass a minute after the last and fails the test unless it read
+// a page: it read the projects Legion works (legionProjects) and stamped its cursor rows. It
+// answers the keys the pass changed.
+func requireNotIdle(t *testing.T, run *consumer, what string) []string {
+	t.Helper()
+	run.at = run.at.Add(time.Minute)
+	before := run.cursors(t)
+	statements, changed := tracedPass(t, run)
+	if !slices.ContainsFunc(statements, func(statement timedStatement) bool { return readsProjects.MatchString(statement.SQL) }) {
+		t.Errorf("%s: the pass read no project's standing, so it read no page", what)
+	}
+	if after := run.cursors(t); maps.Equal(after, before) {
+		t.Errorf("%s: the pass left every cursor row as it stood, so it wrote no page", what)
+	}
+	return changed
+}
+
+// TestAPassWithEveryFeedAtItsHeadReadsNoProject (INFRA-3663, D-3): a pass of a stamped build
+// whose feeds all stand at their heads, whose workflow feed holds nothing, and whose registry and
+// Legion settings stand where its last page read them, reads its head probes alone and writes
+// nothing, its cursors' stamps included (requireIdle). Each thing an idle pass probes moves the next
+// pass back to a page (requireNotIdle), which computes what moved, and the pass after that page is
+// idle again:
+//
+//   - an observation of an open issue, which the next pass computes;
+//   - a Legion setting that names a new project and moves no feed, whose project the next pass
+//     reads whole;
+//   - a process of another stamped build in the registry, a roll, during which no pass is idle,
+//     and the end of the roll;
+//   - a workflow write the workflow feed heard.
+//
+// A page's write appends the change rows of the stored rows it changed, which the pass after it
+// reads (TestOnePassWritesEveryIssueWithPhaseWorkAndAdvancesEveryCursor), so that pass reads a page
+// too before the feeds stand at their heads.
+func TestAPassWithEveryFeedAtItsHeadReadsNoProject(t *testing.T) {
+	seeded := seed(t, 2)
+	run := startConsumer(seeded, stampedTestBuild, seeded.now)
+	if changed := run.pass(t); len(changed) == 0 {
+		t.Fatalf("the whole read of %s changed no row", run.fixture.Project)
+	}
+	requireNotIdle(t, run, "the pass after the whole read, over the change rows its write appended")
+	requireIdle(t, run, "after the whole read")
+
+	open := run.fixture.Open[0]
+	run.observe(t, open, legion.FieldPhase, legion.PhaseTesting, run.at.Add(30*time.Second))
+	if changed := requireNotIdle(t, run, "after an observation"); !slices.Contains(changed, open) {
+		t.Errorf("the pass after an observation of %s changed %v, which does not hold it", open, changed)
+	}
+	requireNotIdle(t, run, "the pass after the observation's, over the change rows its write appended")
+	requireIdle(t, run, "after the observation")
+
+	run.exec(t, "write a project", `insert into projects (key, name, default_assignee) values ('NEWLEGION', 'NEWLEGION', 'alice')`)
+	run.exec(t, "name its Legion daemon", `
+		insert into legion_settings (project, state_url, created_by, updated_at)
+		values ('NEWLEGION', 'http://legion.invalid/state', '{"kind":"user","id":"alice"}'::jsonb, now())`)
+	requireNotIdle(t, run, "after a Legion setting of a new project")
+	var computed bool
+	if err := run.database.Pool.QueryRow(t.Context(), `select exists (select from issue_facts_computed where project_key = 'NEWLEGION')`).Scan(&computed); err != nil || !computed {
+		t.Errorf("the pass after NEWLEGION's setting recorded no whole read of it (%v), so the project's work was skipped", err)
+	}
+	requireIdle(t, run, "after the setting")
+
+	unregister := register(t, run, previousRelease)
+	requireNotIdle(t, run, "after a process of another stamped build registered")
+	requireNotIdle(t, run, "during the roll")
+	unregister()
+	requireNotIdle(t, run, "after the other build's process left")
+	requireIdle(t, run, "after the roll")
+
+	run.deps.Workflow = &WorkflowSignals{keys: map[string]bool{}, wake: make(chan struct{}, 1)}
+	requireIdle(t, run, "with a workflow feed that holds nothing")
+	run.deps.Workflow.signalled(open)
+	requireNotIdle(t, run, "after a workflow write")
+	requireIdle(t, run, "after the workflow write")
+}
+
+// TestAnIdlePassOfAnotherProcessLeavesTheHoldersInputsWarm (INFRA-3663, D-3): two processes of one
+// release share the lease, and both are woken by each commit, so the one that found the lease held
+// passes after the other's pass has read the commit. That pass is idle and writes no cursor row,
+// so the process that read the commit still finds the cursor rows its own page wrote
+// (keptInputs.judge), and its next computation of the tree it read holds the tree's inputs: it
+// sends no read of the tree's whole observations. A pass that stamped its cursors there, as every
+// pass did before idle passes, made the other process forget every input and read the tree cold.
+func TestAnIdlePassOfAnotherProcessLeavesTheHoldersInputsWarm(t *testing.T) {
+	seeded := seed(t, 2)
+	holder := startConsumer(seeded, stampedTestBuild, seeded.now)
+	holder.pass(t)
+	holder.pass(t)
+	other := startConsumer(seeded, stampedTestBuild, seeded.now)
+	other.pass(t)
+
+	open := seeded.fixture.Open[0]
+	holder.at = holder.at.Add(time.Minute)
+	holder.observe(t, open, legion.FieldPhase, legion.PhaseTesting, holder.at.Add(-time.Second))
+	if changed := holder.pass(t); !slices.Contains(changed, open) {
+		t.Fatalf("the holder's pass after an observation of %s changed %v, which does not hold it", open, changed)
+	}
+	holder.pass(t)
+	other.at = holder.at
+	requireIdle(t, other, "the other process, woken by the holder's commits")
+
+	holder.at = holder.at.Add(time.Minute)
+	holder.observe(t, open, legion.FieldPhase, legion.PhaseReviewing, holder.at.Add(-time.Second))
+	statements, changed := tracedPass(t, holder)
+	if !slices.Contains(changed, open) {
+		t.Fatalf("the holder's pass after a second observation of %s changed %v, which does not hold it", open, changed)
+	}
+	for _, statement := range statements {
+		if keyedReads[0].is(compactSQL(statement.SQL)) {
+			t.Errorf("the holder read the whole observations of %v after the other process's idle pass, so it held no input of the tree it read: %s",
+				scopeKeys(t, keyedReads[0].name, statement), compactSQL(statement.SQL))
+		}
+	}
 }
