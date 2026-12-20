@@ -28,7 +28,7 @@ The fact, from `s0` (`Inv`, `before_inv`): task `a` owed at its test step, the r
 Its acts: the old re-admission into generation 3 (`carried`), and the hand-off of `a`'s start, which the write leaves
 owed; then its close.
 
-- `refutes : ∀ K L, K s0 → L s0 acts 101 [] → ¬ FactKeepsProgressExcludedWith PlantedWrite ContractGo K L step`, and
+- `refutes : ∀ K L, K s0 → L s0 acts 101 [] [] → ¬ FactKeepsProgressExcludedWith PlantedWrite ContractGo K L step`, and
   `refutes_of` for every write relation that admits the old write: the hand-off finds the old owe and changes nothing
   (`hand_still`), the close's `Settle` ends the old run and withdraws the owe with it, and `a` stands idle at its step
   with nothing owed and no run, with no next move (`stuck`), in a result none of the close's exclusions names
@@ -59,9 +59,9 @@ def ActsOKWith (W : State → State → List (String × Int64) → List (String 
 
 /-- `FactActs` over `W` and `C`. -/
 def FactActsWith (W : State → State → List (String × Int64) → List (String × Int64) → Prop) (C : State → Prop)
-    (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid : List Act) :
+    (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid post : List Act) :
     State → List (String × Int64) → List Act → Prop :=
-  ActsOKWith W C stepFn (fun _ _ => True) (Progress.CloseOK stepFn «at» mid)
+  ActsOKWith W C stepFn (fun _ _ => True) (Progress.CloseOK stepFn «at» mid post)
 
 /-- `Inv` over the contract `C`. -/
 def InvWith (C : State → Prop) (s : State) : Prop := C s ∧ NoHolds s ∧ Ledger [] s ∧ Occupants s
@@ -69,14 +69,14 @@ def InvWith (C : State → Prop) (s : State) : Prop := C s ∧ NoHolds s ∧ Led
 /-- `FactKeepsProgressExcluded` (`ProgressStated.lean`) over the writes `W`, the contract `C`, the evidence's invariant
 `K` (there `Progress.KeptAll`) and the fact's loads `L` (there `Progress.FactLoads`). -/
 def FactKeepsProgressExcludedWith (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
-    (C K : State → Prop) (L : State → List Act → Core.Time → List Act → Prop)
+    (C K : State → Prop) (L : State → List Act → Core.Time → List Act → List Act → Prop)
     (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid : List Act),
-    InvWith C s → K s → FactActsWith W C stepFn «at» mid s [] acts → L s acts «at» mid →
-    InvWith C (factOf stepFn s acts «at» mid) ∧
-      (Close.StatedExcluded (factOf stepFn s acts «at» mid) →
-        (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid) t n → reaches n) →
-        Progressing reaches (factOf stepFn s acts «at» mid))
+  ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid post : List Act),
+    InvWith C s → K s → FactActsWith W C stepFn «at» mid post s [] acts → L s acts «at» mid post →
+    InvWith C (factOf stepFn s acts «at» mid post) ∧
+      (Close.StatedExcluded (factOf stepFn s acts «at» mid post) →
+        (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid post) t n → reaches n) →
+        Progressing reaches (factOf stepFn s acts «at» mid post))
 
 theorem actsOKWith_registered (stepFn : State → Event → State × List Effect) (guard : State → Act → Prop)
     (final : State → Prop) :
@@ -89,9 +89,9 @@ theorem actsOKWith_registered (stepFn : State → Event → State × List Effect
     simp only [ActsOKWith, ActsOK, actsOKWith_registered stepFn guard final acts]
 
 /-- At the engine's writes and the registered contract, the acts' contract is `FactActs`. -/
-theorem factActsWith_registered (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid acts : List Act)
-    (s : State) (P : List (String × Int64)) :
-    FactActsWith EngineWrite Contract stepFn «at» mid s P acts ↔ FactActs stepFn «at» mid s P acts :=
+theorem factActsWith_registered (stepFn : State → Event → State × List Effect) («at» : Core.Time)
+    (mid post acts : List Act) (s : State) (P : List (String × Int64)) :
+    FactActsWith EngineWrite Contract stepFn «at» mid post s P acts ↔ FactActs stepFn «at» mid post s P acts :=
   actsOKWith_registered stepFn _ _ acts s P
 
 /-- At the registered contract, the invariant is `Inv`. -/
@@ -244,7 +244,7 @@ theorem carried_not_apart : ¬ OwesApart carried := by kdecide
 def acts : List Act := [.write carried, .event hand]
 
 /-- The state the fact leaves with the planted write, no engine act inside its close. -/
-def planted : State := factOf step s0 acts 101 []
+def planted : State := factOf step s0 acts 101 [] []
 
 /-- The hand-off finds the old owe and changes nothing (`awaitAgent`, `Step.lean:856-860`). -/
 theorem hand_still : step carried hand = (carried, []) := by decide +kernel
@@ -252,7 +252,7 @@ theorem hand_still : step carried hand = (carried, []) := by decide +kernel
 /-- The fact meets its contract over every write relation that admits the old write, with the contract Go keeps. -/
 theorem acts_ok (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
     (hW : ∀ s s', OldReadmitCarried s s' → W s s' (handOffs s') []) :
-    FactActsWith W ContractGo step 101 [] s0 [] acts := by
+    FactActsWith W ContractGo step 101 [] [] s0 [] acts := by
   simp only [acts, FactActsWith, ActsOKWith, Progress.CloseOK, ActsOK, true_and]
   refine ⟨handOffs carried, [], hW _ _ carried_old, ?_⟩
   repeat' apply And.intro
@@ -302,32 +302,32 @@ there: one fact from a state that keeps the invariant and `K`, its loads `L`, le
 result none of the close's exclusions names. -/
 theorem refutes_of (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
     (hW : ∀ s s', OldReadmitCarried s s' → W s s' (handOffs s') []) (K : State → Prop) (hK : K s0)
-    (L : State → List Act → Core.Time → List Act → Prop) (hL : L s0 acts 101 []) :
+    (L : State → List Act → Core.Time → List Act → List Act → Prop) (hL : L s0 acts 101 [] []) :
     ¬ FactKeepsProgressExcludedWith W ContractGo K L step := by
   intro h
   obtain ⟨hout, hm, hf, hn⟩ := stuck (fun _ => True)
-  exact hn ((h (fun _ => True) s0 acts 101 [] before_invGo hK (acts_ok W hW) hL).2
+  exact hn ((h (fun _ => True) s0 acts 101 [] [] before_invGo hK (acts_ok W hW) hL).2
     ⟨planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
     (fun _ _ _ => trivial) hout idleTask ⟨hm, hf⟩)
 
 /-- **The plant refutes the guarantee**: the engine's writes with the old re-admission, for every invariant of the
 evidence that `s0` keeps (`KeptAll` among them) and every loads condition the fact meets. -/
-theorem refutes (K : State → Prop) (hK : K s0) (L : State → List Act → Core.Time → List Act → Prop)
-    (hL : L s0 acts 101 []) : ¬ FactKeepsProgressExcludedWith PlantedWrite ContractGo K L step :=
+theorem refutes (K : State → Prop) (hK : K s0) (L : State → List Act → Core.Time → List Act → List Act → Prop)
+    (hL : L s0 acts 101 [] []) : ¬ FactKeepsProgressExcludedWith PlantedWrite ContractGo K L step :=
   refutes_of PlantedWrite (fun _ _ h => Or.inr ⟨h, rfl, rfl⟩) K hK L hL
 
 /-- Over the contract with `OwesApart`, no fact that makes the old write meets the contract, whatever its write relation,
 acts and close: the registered contract keeps this fact out. -/
 theorem contract_blocks (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
-    («at» : Core.Time) (mid more : List Act) (P : List (String × Int64)) :
-    ¬ FactActsWith W Contract step «at» mid s0 P (.write carried :: more) := by
+    («at» : Core.Time) (mid post more : List Act) (P : List (String × Int64)) :
+    ¬ FactActsWith W Contract step «at» mid post s0 P (.write carried :: more) := by
   simp only [FactActsWith, ActsOKWith]
   rintro ⟨-, Q, R, -, hc, -⟩
   exact carried_not_apart ((contract_iff carried).1 hc).2
 
 /-- The same over the registered `FactActs`. -/
-theorem contract_blocks_registered («at» : Core.Time) (mid more : List Act) (P : List (String × Int64)) :
-    ¬ FactActs step «at» mid s0 P (.write carried :: more) := by
+theorem contract_blocks_registered («at» : Core.Time) (mid post more : List Act) (P : List (String × Int64)) :
+    ¬ FactActs step «at» mid post s0 P (.write carried :: more) := by
   simp only [FactActs, ActsOK]
   rintro ⟨-, Q, R, -, hc, -⟩
   exact carried_not_apart hc.2.2.2.2.2.2.1
@@ -353,12 +353,12 @@ theorem new_apart : OwesApart carriedNew :=
 def newActs : List Act := [.write carriedNew, .event hand]
 
 /-- The state that fact leaves. -/
-def copied : State := factOf step s0 newActs 101 []
+def copied : State := factOf step s0 newActs 101 [] []
 
 /-- **The control**: with the engine's re-admission the same fact meets the registered contract, keeps `OwesApart`,
 and leaves `a` its remapped owe (M1) and its run, open in generation 3: the hand-off finds the owe and keeps it. -/
 theorem control (reaches : Notice → Prop) :
-    FactActs step 101 [] s0 [] newActs ∧ OwesApart carriedNew ∧ idleTask ∈ copied.tasks ∧
+    FactActs step 101 [] [] s0 [] newActs ∧ OwesApart carriedNew ∧ idleTask ∈ copied.tasks ∧
       copied.owed = s0.owed ∧ copied.openRuns = carriedNew.openRuns ∧ NextMove reaches copied idleTask := by
   have ht : copied.tasks = [idleTask] := by decide +kernel
   refine ⟨?_, new_apart, by rw [ht]; simp, by decide +kernel, by decide +kernel,

@@ -26,7 +26,8 @@ theorem selfCovered_of_ind {s : State} (hN : (s.tasks.map (·.id)).Nodup) (hI : 
   exact ho.2.1
 
 /-- **Every state a run of facts reaches from a `SelfFrame` state is `SelfCovered`.** -/
-theorem runFacts_selfCovered (facts : List (List Act × Core.Time × List Act)) (s : State) (h : SelfFrame s)
+theorem runFacts_selfCovered (facts : List (List Act × Core.Time × List Act × List Act)) (s : State)
+    (h : SelfFrame s)
     (hok : FactsOKN step s facts) : SelfCovered (runFacts step s facts) :=
   let hF := SelfCovStep.runFacts_selfFrame facts s h hok
   selfCovered_of_ind hF.nodup hF.ind

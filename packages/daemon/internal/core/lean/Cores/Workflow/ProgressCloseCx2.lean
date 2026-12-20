@@ -65,12 +65,12 @@ macro "inv_dec " r:term : tactic =>
   `(tactic| (unfold Inv; exact ⟨by unfold Contract; refine ⟨?_, ?_, ?_, ⟨$r, ?_⟩, ?_⟩ <;> decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel⟩))
 
-/-- The close with no engine acts between its events (`mid = []`) meets its contract where its `Settle` and its
+/-- The close with no engine acts between its events (`mid = post = []`) meets its contract where its `Settle` and its
 `AgentAvailable` each mint ids above 0. -/
 theorem closeOK_nil {s : State} {tm : Core.Time} (h1 : IdsPositive (step s (NewSettle tm)).2)
     (h2 : IdsPositive (step (step s (NewSettle tm)).1 (NewAgentAvailable tm (step s (NewSettle tm)).1.generation)).2) :
-    CloseOK step tm [] s :=
-  ⟨h1, rfl, h2⟩
+    CloseOK step tm [] [] s :=
+  ⟨h1, rfl, h2, rfl, trivial⟩
 
 /-! ## Reading progress -/
 
@@ -139,12 +139,12 @@ a task that does not merge, so every fact keeps `PassedNoMerge` (`factOf_passedN
 from `Kept` is this one. It was the exclusion `MergeMissingAttestationHead`'s counterexample
 (`cx_mergeMissingAttestationHead` at `infra-6532/progress-b` f790b3b4). -/
 theorem passedMerge_control :
-    Inv sM ∧ Inv (closeFact step sM 5 []) ∧ CloseOK step 5 [] sM ∧ ¬ PassedNoMerge sM ∧
-      ¬ Kept (closeFact step sM 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sM 5 []) := by
+    Inv sM ∧ Inv (closeFact step sM 5 [] []) ∧ CloseOK step 5 [] [] sM ∧ ¬ PassedNoMerge sM ∧
+      ¬ Kept (closeFact step sM 5 [] []) ∧ ¬ Progressing (fun _ => True) (closeFact step sM 5 [] []) := by
   refine ⟨by inv_dec rankM, by inv_dec rankM, closeOK_nil (by decide +kernel) (by decide +kernel),
     by unfold PassedNoMerge; decide +kernel,
     fun hK => absurd hK.passedNoMerge (by unfold PassedNoMerge; decide +kernel), ?_⟩
-  exact not_progressing_at (t := (closeFact step sM 5 []).tasks.getD 2 default) (by decide +kernel)
+  exact not_progressing_at (t := (closeFact step sM 5 [] []).tasks.getD 2 default) (by decide +kernel)
     (by decide +kernel)
     (not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
@@ -176,14 +176,14 @@ finish waits for a current join, and `returnLacking` returns it only where its j
 read. The close changes no task (`close_static`). `u` is done, so `t` waits for no task (M6 needs `u` open). Its own
 head's read stands, so it has no next move. -/
 theorem cx_headsRecorded :
-    Inv sE ∧ Inv (closeFact step sE 5 []) ∧ CloseOK step 5 [] sE ∧ Kept (closeFact step sE 5 []) ∧
-      ¬ HeadsRecorded (closeFact step sE 5 []) ∧ ¬ Progressing (fun _ => True) (closeFact step sE 5 []) := by
+    Inv sE ∧ Inv (closeFact step sE 5 [] []) ∧ CloseOK step 5 [] [] sE ∧ Kept (closeFact step sE 5 [] []) ∧
+      ¬ HeadsRecorded (closeFact step sE 5 [] []) ∧ ¬ Progressing (fun _ => True) (closeFact step sE 5 [] []) := by
   refine ⟨by inv_dec rankE, by inv_dec rankE, closeOK_nil (by decide +kernel) (by decide +kernel),
     ⟨by unfold PassReadHead; decide +kernel, by unfold PassedNoMerge; decide +kernel⟩, fun h => ?_, ?_⟩
-  · exact h ((closeFact step sE 5 []).tasks.getD 1 default) (by decide +kernel)
-      ((closeFact step sE 5 []).tasks.getD 0 default) (by decide +kernel) (Or.inl (by decide +kernel))
+  · exact h ((closeFact step sE 5 [] []).tasks.getD 1 default) (by decide +kernel)
+      ((closeFact step sE 5 [] []).tasks.getD 0 default) (by decide +kernel) (Or.inl (by decide +kernel))
       (by decide +kernel)
-  · exact not_progressing_at (t := (closeFact step sE 5 []).tasks.getD 1 default) (by decide +kernel)
+  · exact not_progressing_at (t := (closeFact step sE 5 [] []).tasks.getD 1 default) (by decide +kernel)
       (by decide +kernel)
       (not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
         (by decide +kernel))
@@ -191,17 +191,17 @@ theorem cx_headsRecorded :
 /-! ## The control: the close changes no task -/
 
 /-- **The two configurations are static: the close changes no task.** -/
-theorem close_static : (closeFact step sM 5 []).tasks = sM.tasks ∧ (closeFact step sE 5 []).tasks = sE.tasks := by
+theorem close_static : (closeFact step sM 5 [] []).tasks = sM.tasks ∧ (closeFact step sE 5 [] []).tasks = sE.tasks := by
   decide +kernel
 
 /-! ## The part is false -/
 
 /-- **`CloseProgress step` is false**, by `passedMerge_control` (a state of `Inv`), at the close with no engine acts
-(`mid = []`). -/
+(`mid = post = []`). -/
 theorem closeProgress_false_heads : ¬ CloseProgress step := by
   intro h
   obtain ⟨h0, h1, hC, -, -, hn⟩ := passedMerge_control
-  exact hn (h (fun _ => True) sM 5 [] h0 h1 hC (fun _ _ _ => trivial))
+  exact hn (h (fun _ => True) sM 5 [] [] h0 h1 hC (fun _ _ _ => trivial))
 
 /-- info: 'Workflow.Progress.Close.CxOrdering.passedMerge_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms passedMerge_control

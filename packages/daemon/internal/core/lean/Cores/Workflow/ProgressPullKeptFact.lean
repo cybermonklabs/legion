@@ -46,24 +46,30 @@ theorem acts_pullKept : ∀ (s : State) (acts : List Act), PullKept s → (s.tas
   | s, .write s' :: acts, hK, hN, ⟨⟨_, _, hw⟩, hN', hW⟩, ⟨hs, hH⟩, ⟨hL, hPs⟩ =>
     acts_pullKept s' acts ⟨hL.1, hL.2.1, hL.2.2, PullKeptWrite.write_mergerKept hw hK hN hL.2.1, hs⟩ hN' hW hH hPs
 
-/-- **A fact keeps `PullKept`**: its acts, the close's settle, the close's acts and the agents' availability, under the
-fact's loads. -/
-theorem factOf_pullKept {s : State} {acts : List Act} {at_ : Core.Time} {mid : List Act} (hK : PullKept s)
-    (hN : (s.tasks.map (·.id)).Nodup) (hF : FactActs step at_ mid s [] acts) (hH : Heads.ActsHeads s acts)
-    (hHc : Heads.ActsHeads (step (runActs step s acts) (NewSettle at_)).1 mid) (hP : ActsPullOf step s acts)
-    (hPc : ActsPullOf step (step (runActs step s acts) (NewSettle at_)).1 mid) :
-    PullKept (factOf step s acts at_ mid) := by
+/-- **A fact keeps `PullKept`**: its acts, the close's settle, the close's acts, the agents' availability and the acts
+after it, under the fact's loads. -/
+theorem factOf_pullKept {s : State} {acts : List Act} {at_ : Core.Time} {mid post : List Act} (hK : PullKept s)
+    (hN : (s.tasks.map (·.id)).Nodup) (hF : FactActs step at_ mid post s [] acts) (hH : Heads.ActsHeads s acts)
+    (hHc : Heads.ActsHeads (step (runActs step s acts) (NewSettle at_)).1 mid)
+    (hHp : Heads.ActsHeads (availOf step (runActs step s acts) at_ mid) post) (hP : ActsPullOf step s acts)
+    (hPc : ActsPullOf step (step (runActs step s acts) (NewSettle at_)).1 mid)
+    (hPp : ActsPullOf step (availOf step (runActs step s acts) at_ mid) post) :
+    PullKept (factOf step s acts at_ mid post) := by
   obtain ⟨hW, hC⟩ := writesOK_of_actsOK s [] acts hF
   obtain ⟨hK1, hN1⟩ := acts_pullKept s acts hK hN hW hH hP
   have hK2 := PullKeptStep.step_pullKept _ (NewSettle at_) hK1 hN1
     (fun h => absurd h (show EventSettle ≠ EventReport by decide))
     (fun h => absurd h (show EventSettle ≠ EventPullRequest by decide))
   have hN2 := Heads.step_nodup _ (NewSettle at_) hN1
-  obtain ⟨hWc, -⟩ := writesOK_of_actsOK _ [] mid hC.2
+  obtain ⟨hWc, -, hpost⟩ := writesOK_of_actsOK _ [] mid hC.2
   obtain ⟨hK3, hN3⟩ := acts_pullKept _ mid hK2 hN2 hWc hHc hPc
-  exact PullKeptStep.step_pullKept _ (NewAgentAvailable at_ _) hK3 hN3
+  have hK4 := PullKeptStep.step_pullKept _
+    (NewAgentAvailable at_ (step (runActs step s acts) (NewSettle at_)).1.generation) hK3 hN3
     (fun h => absurd h (show EventAgentAvailable ≠ EventReport by decide))
     (fun h => absurd h (show EventAgentAvailable ≠ EventPullRequest by decide))
+  have hN4 := Heads.step_nodup _ (NewAgentAvailable at_ (step (runActs step s acts) (NewSettle at_)).1.generation) hN3
+  obtain ⟨hWp, -⟩ := writesOK_of_actsOK _ [] post hpost
+  exact (acts_pullKept _ post hK4 hN4 hWp hHp hPp).1
 
 end PullKeptFact
 

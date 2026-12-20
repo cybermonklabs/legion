@@ -320,11 +320,11 @@ def r1Started : State := startWrite r1Readmitted r1Run r1RunRow (withoutSignOffA
 
 def r1Acts0 : List Act := [.write r1Readmitted, .event (NewAwaitAgent 150 r1Start), .write r1Started]
 
-def r1Mid : State := factOf step r1Pre r1Acts0 160 []
+def r1Mid : State := factOf step r1Pre r1Acts0 160 [] []
 
 def r1Acts1 : List Act := [.event (NewDelivered 200 5), .event (NewReport 210 (testerAt 4 2))]
 
-def r1Out : State := factOf step r1Mid r1Acts1 300 []
+def r1Out : State := factOf step r1Mid r1Acts1 300 [] []
 
 /-- **R1 no longer breaks `SelfCovered`** (the re-admission route of `ProgressCloseCx.cx_ownAttestationStale`'s
 docstring). `a` is re-admitted into generation 4 carrying its owe, its test run is started again and the tester's
@@ -351,15 +351,15 @@ def r2Pre : State :=
 
 def r2Acts : List Act := [.event (NewReport 210 (testerAt 3 2))]
 
-def r2Out : State := factOf step r2Pre r2Acts 300 []
+def r2Out : State := factOf step r2Pre r2Acts 300 [] []
 
 /-- **R2**: `a`'s own pass at `h0` is of entry 9, above every run and entry of the tester (2); the tester's pass at
 `h1` (entry 2) is lower, so `putAttestation` keeps the old one; `a` passes at `h1` holding a pass of `h0`. -/
 theorem r2_route :
-    Inv r2Pre ∧ SelfCovered r2Pre ∧ FactActs step 300 [] r2Pre [] r2Acts ∧ Inv r2Out ∧ ¬ SelfCovered r2Out := by
+    Inv r2Pre ∧ SelfCovered r2Pre ∧ FactActs step 300 [] [] r2Pre [] r2Acts ∧ Inv r2Out ∧ ¬ SelfCovered r2Out := by
   refine ⟨by inv_dec rank, by decide +kernel, ?_, by inv_dec rank, by decide +kernel⟩
   refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
-  exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 /-- **R2's task now moves.** The route's old conjunct `¬ Progressing (fun _ => True) r2Out` is false on this copy:
 `a` passed holding a pass of `h0` while its head is `h1`, so its read no longer stands (`readStands`, the own head's
@@ -372,7 +372,7 @@ theorem r2_excluded : ¬ ReportFresh r2Pre (testerAt 3 2) := by decide +kernel
 
 /-- R2's control: where the old pass is of entry 1 the report's pass replaces it. -/
 theorem r2_control : ReportFresh { r2Pre with evidence := [r1Old] } (testerAt 3 2) ∧
-    SelfCovered (factOf step { r2Pre with evidence := [r1Old] } r2Acts 300 []) := by
+    SelfCovered (factOf step { r2Pre with evidence := [r1Old] } r2Acts 300 [] []) := by
   refine ⟨?_, ?_⟩ <;> decide +kernel
 
 /-! ### R3: an attesting planning step -/
@@ -397,16 +397,16 @@ def r3Report : Report :=
 
 def r3Acts : List Act := [.event (NewReport 210 r3Report)]
 
-def r3Out : State := factOf step r3Pre r3Acts 300 []
+def r3Out : State := factOf step r3Pre r3Acts 300 [] []
 
 /-- **R3** (`selfFail`'s configuration, with no re-admission): the planner's step attests `a`; its failing report keeps
 a fail of `a` at `h1`, and the planning step moves on whatever the verdict (`Step.lean:700-701`); `a` passes at `h1`
 holding its own fail. -/
 theorem r3_route :
-    Inv r3Pre ∧ SelfCovered r3Pre ∧ FactActs step 300 [] r3Pre [] r3Acts ∧ Inv r3Out ∧ ¬ SelfCovered r3Out := by
+    Inv r3Pre ∧ SelfCovered r3Pre ∧ FactActs step 300 [] [] r3Pre [] r3Acts ∧ Inv r3Out ∧ ¬ SelfCovered r3Out := by
   refine ⟨by inv_dec rank, by decide +kernel, ?_, by inv_dec rank, by decide +kernel⟩
   refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
-  exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 /-- **R3's task now moves**, as R2's does (`r2_moves`): the route's old conjunct `¬ Progressing (fun _ => True) r3Out`
 is false on this copy. -/
@@ -460,17 +460,17 @@ def r5Other : Attestation := { (default : Attestation) with task := "0", atteste
 
 def r5Pre : State := { r2Pre with evidence := [r1Old, r5Other] }
 
-def r5Out : State := factOf step r5Pre r2Acts 300 []
+def r5Out : State := factOf step r5Pre r2Acts 300 [] []
 
 /-- **R5**: the evidence is not in key order; the tester's pass of entry 2 is accepted, but `put`'s binary search
 inserts it after the old row, which `evidenceOf`'s first match still finds; `a` passes at `h1` holding a pass of
 `h0`. -/
 theorem r5_route :
-    Inv r5Pre ∧ SelfCovered r5Pre ∧ ReportFresh r5Pre (testerAt 3 2) ∧ FactActs step 300 [] r5Pre [] r2Acts ∧
+    Inv r5Pre ∧ SelfCovered r5Pre ∧ ReportFresh r5Pre (testerAt 3 2) ∧ FactActs step 300 [] [] r5Pre [] r2Acts ∧
       Inv r5Out ∧ ¬ SelfCovered r5Out := by
   refine ⟨by inv_dec rank, by decide +kernel, by decide +kernel, ?_, by inv_dec rank, by decide +kernel⟩
   refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
-  exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 /-- **R5's task now moves**, as R2's does (`r2_moves`): the route's old conjunct `¬ Progressing (fun _ => True) r5Out`
 is false on this copy. -/

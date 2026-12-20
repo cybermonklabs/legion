@@ -142,9 +142,9 @@ theorem refutes :
     Inv before ∧ Heads.HeadsKept before ∧ HeadsRecorded before ∧ (∀ u ∈ before.tasks, Heads.Shape u) ∧
       (∃ Q R, EngineWrite before merged Q R) ∧ Contract merged ∧ NoHolds merged ∧ Occupants merged ∧
       Heads.HeadsKept merged ∧
-      ((factOf step before acts 300 []).tasks.getD 1 default).state = TaskPassed ∧
-      ((factOf step before acts 300 []).tasks.getD 1 default).passedHead = "" ∧
-      ¬ HeadsRecorded (factOf step before acts 300 []) := by
+      ((factOf step before acts 300 [] []).tasks.getD 1 default).state = TaskPassed ∧
+      ((factOf step before acts 300 [] []).tasks.getD 1 default).passedHead = "" ∧
+      ¬ HeadsRecorded (factOf step before acts 300 [] []) := by
   refine ⟨by heads_inv_dec rank, by decide +kernel, by decide +kernel, by decide +kernel, ?_, ?_,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel⟩
@@ -160,8 +160,8 @@ theorem refutes :
 theorem control :
     ((Workflow.settlePass { s := merged, effects := [], «at» := 300 }).s.tasks.getD 1 default).state = TaskRunning ∧
       ((Workflow.settlePass { s := merged, effects := [], «at» := 300 }).s.tasks.getD 1 default).wait = WaitJoin ∧
-      HeadsRecorded (factOf Workflow.step before acts 300 []) ∧
-      Heads.HeadsKept (factOf Workflow.step before acts 300 []) := by
+      HeadsRecorded (factOf Workflow.step before acts 300 [] []) ∧
+      Heads.HeadsKept (factOf Workflow.step before acts 300 [] []) := by
   decide +kernel
 
 /--

@@ -6,8 +6,9 @@ import Cores.Workflow.Progress
 `fact_keeps_progress_of` puts the parts of `Progress.lean` together for any step function: every event keeps the
 invariant within a fact (`AllEventsKeep`), every write of the engine does (`WriteKeeps`), and the close leaves a next
 move for each open task (`CloseProgress`). The close (`closeFact`, `Fact.lean`) is the `Settle`, the engine's acts at
-the end of its apply and the hand-offs they queued, then `AgentAvailable` (the order of LEGION's fix of the held
-start); its acts meet the same contract as a fact's. `run_keeps_progress_of` carries it over a run of facts.
+the end of its apply and the hand-offs they queued, `AgentAvailable` (the order of LEGION's fix of the held start), then
+that apply's own end (`AvailAct`); its acts meet the same contract as a fact's. `run_keeps_progress_of` carries it over
+a run of facts.
 -/
 
 namespace Workflow
@@ -21,10 +22,10 @@ def AllEventsKeep (stepFn : State → Event → State × List Effect) : Prop :=
 /-- The close leaves a next move for each open task of an issue that wants agents, from a state that keeps the
 invariant to one that keeps it. -/
 def CloseProgress (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid : List Act), Inv s →
-    Inv (closeFact stepFn s «at» mid) → CloseOK stepFn «at» mid s →
-    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid) t n → reaches n) →
-    Progressing reaches (closeFact stepFn s «at» mid)
+  ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act), Inv s →
+    Inv (closeFact stepFn s «at» mid post) → CloseOK stepFn «at» mid post s →
+    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid post) t n → reaches n) →
+    Progressing reaches (closeFact stepFn s «at» mid post)
 
 theorem inv_iff_invAt (s : State) : Inv s ↔ InvAt [] s := Iff.rfl
 
@@ -58,31 +59,42 @@ theorem acts_keep {stepFn : State → Event → State × List Effect} (hE : AllE
     obtain ⟨-, Q, R, hw, hc, hn, ho, hF⟩ := hF
     exact acts_keep hE hW acts s' ((P ++ Q).filter fun p => p ∉ R) (hW s s' P Q R h hw hc hn ho) hF
 
-/-- The close keeps the invariant: its `Settle`, the engine's acts inside it, and its `AgentAvailable`. -/
-theorem close_inv {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
-    (s : State) («at» : Core.Time) (mid : List Act) (h : Inv s) (hC : CloseOK stepFn «at» mid s) :
-    Inv (closeFact stepFn s «at» mid) := by
+/-- The close keeps the invariant before the acts after its `AgentAvailable`: its `Settle`, the engine's acts inside it,
+and its `AgentAvailable`. -/
+theorem avail_inv {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
+    (s : State) («at» : Core.Time) (mid post : List Act) (h : Inv s) (hC : CloseOK stepFn «at» mid post s) :
+    Inv (availOf stepFn s «at» mid) ∧
+      ActsOK stepFn AvailAct (fun _ => True) (availOf stepFn s «at» mid) [] post := by
   obtain ⟨h1, hM⟩ := hC
   have a1 := hE (NewSettle «at») s [] h (eventOK_settle s «at») h1
   rw [pendAfter_settle] at a1
-  obtain ⟨a2, h2⟩ := acts_keep hE hW mid _ [] a1 hM
+  obtain ⟨a2, h2, hpost⟩ := acts_keep hE hW mid _ [] a1 hM
   have a3 := hE (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation) _ [] a2
     (eventOK_agentAvailable _ _ _) h2
   rw [pendAfter_agentAvailable] at a3
-  exact a3
+  exact ⟨a3, hpost⟩
+
+/-- The close keeps the invariant: its `Settle`, the engine's acts inside it, its `AgentAvailable`, and the acts after
+it (`AvailAct`). -/
+theorem close_inv {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn) (hW : WriteKeeps)
+    (s : State) («at» : Core.Time) (mid post : List Act) (h : Inv s) (hC : CloseOK stepFn «at» mid post s) :
+    Inv (closeFact stepFn s «at» mid post) := by
+  obtain ⟨a3, hpost⟩ := avail_inv hE hW s «at» mid post h hC
+  exact (acts_keep hE hW post _ [] a3 hpost).1
 
 /-- **Progress over a fact**, from its three parts, for any step function. -/
 theorem fact_keeps_progress_of {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
     (hW : WriteKeeps) (hC : CloseProgress stepFn) : FactKeepsProgress stepFn := by
-  intro reaches s acts «at» mid h hF hR
+  intro reaches s acts «at» mid post h hF hR
   obtain ⟨h', hc⟩ := acts_keep hE hW acts s [] h hF
-  have hI := close_inv hE hW (runActs stepFn s acts) «at» mid h' hc
-  exact ⟨hI, hC reaches (runActs stepFn s acts) «at» mid h' hI hc hR⟩
+  have hI := close_inv hE hW (runActs stepFn s acts) «at» mid post h' hc
+  exact ⟨hI, hC reaches (runActs stepFn s acts) «at» mid post h' hI hc hR⟩
 
 /-- **Progress over a run**, from progress over a fact. -/
 theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect} (hF : FactKeepsProgress stepFn) :
     RunKeepsProgress stepFn := by
-  have keep : ∀ (reaches : Notice → Prop) (facts : List (List Act × Core.Time × List Act)) (s : State), Inv s →
+  have keep : ∀ (reaches : Notice → Prop) (facts : List (List Act × Core.Time × List Act × List Act)) (s : State),
+      Inv s →
       FactsOK stepFn s facts → ∀ k, k ≤ facts.length →
         Inv (runFacts stepFn s (facts.take k)) ∧
           (0 < k → (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
@@ -96,19 +108,19 @@ theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect
       exact ⟨h, fun h0 => absurd h0 (Nat.lt_irrefl 0)⟩
     | cons f facts ih =>
       intro s h hok k hk
-      obtain ⟨acts, «at», mid⟩ := f
+      obtain ⟨acts, «at», mid, post⟩ := f
       obtain ⟨hF1, hrest⟩ := hok
       cases k with
       | zero => exact ⟨h, fun h0 => absurd h0 (Nat.lt_irrefl 0)⟩
       | succ k =>
         have hk' : k ≤ facts.length := by simpa using hk
-        have step1 : Inv (factOf stepFn s acts «at» mid) :=
-          (hF (fun _ => True) s acts «at» mid h hF1 (fun _ _ _ => trivial)).1
-        obtain ⟨hI, hP⟩ := ih (factOf stepFn s acts «at» mid) step1 hrest k hk'
+        have step1 : Inv (factOf stepFn s acts «at» mid post) :=
+          (hF (fun _ => True) s acts «at» mid post h hF1 (fun _ _ _ => trivial)).1
+        obtain ⟨hI, hP⟩ := ih (factOf stepFn s acts «at» mid post) step1 hrest k hk'
         refine ⟨by simpa [runFacts] using hI, fun _ hR => ?_⟩
         cases k with
         | zero =>
-          have := (hF reaches s acts «at» mid h hF1 (by simpa [runFacts] using hR)).2
+          have := (hF reaches s acts «at» mid post h hF1 (by simpa [runFacts] using hR)).2
           simpa [runFacts] using this
         | succ k =>
           simpa [runFacts] using hP (Nat.succ_pos k) (by simpa [runFacts] using hR)

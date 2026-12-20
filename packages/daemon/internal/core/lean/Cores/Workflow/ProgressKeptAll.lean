@@ -22,13 +22,14 @@ implements nothing, at its last step place an acceptance, has a joined head once
 `ProgressJoinedHeadWrites.lean`). Out of the workflow a version is written and starts nothing, no core event takes the
 issue back (`step_outOfWorkflow`), and `Progressing` reads no such issue (LEGION 2026-12-19 05:54:34Z).
 
-`FactLoads stepFn s acts at mid`: what a fact reads beside its contract `FactActs` (`Progress.lean`), each of the two
+`FactLoads stepFn s acts at mid post`: what a fact reads beside its contract `FactActs` (`Progress.lean`), each of the two
 proofs' act contracts, and the shape of the lines the fact leaves:
 
 - `FactActsN` (`ProgressSelfCoveredStep11.lean`): `FactActs` with, at each report, `ReportOK` at its input state, and
   after each write, `LoaderFrame` of its result (each loader contract `corerun/workflowcore/load.go` keeps at every
   load). `FactActsN.toFactActs` drops the extras.
-- `ActsHeadsOf` for the acts and for the close's acts (`Heads.ActsHeads` over the step function `stepFn`): each report
+- `ActsHeadsOf` for the acts, for the close's acts before its `AgentAvailable` and for those after it (`postHeads`;
+  `Heads.ActsHeads` over the step function `stepFn`): each report
   of the step its task stands at (`Heads.ReportOfStep`), each own pull request event that moves an implementation names
   a head (`Heads.PullOfStep`), the rows after each write sorted (`Heads.RowsSorted`, `load.go:439-441`). Every engine
   write is admitted.
@@ -37,12 +38,14 @@ proofs' act contracts, and the shape of the lines the fact leaves:
   phase. A loader contract: the plan's line is its steps, then the retro, then the merge (`plan.Line`,
   `packages/daemon/internal/plan/plan.go:657-675`; `record.Line`, `record/plan.go:731-741`;
   `corerun/workflowcore/line.go:34-43, 174-176`), each step of its role's phase (`plan.RunsAs`, `plan.go:554-561`).
-- `pulls` and `closePulls`: `ActsPullOf` for the acts and for the close's acts (`ProgressPullKept.lean`): each report's
+- `pulls`, `closePulls` and `postPulls`: `ActsPullOf` for the acts and for the close's acts before and after its
+  `AgentAvailable` (`ProgressPullKept.lean`): each report's
   row, read through its role's entry run at a role its task gives no place, of its task (`ReportOwnRun`); each own pull
   request event's state one the record writes (`PullRecorded`); after each write the pull request's state, the lines'
   merges and the open runs' roles as the loader reads them (`PullLoaded`).
 - `readsCommit`: each report of the acts and of the close's acts whose read names a head names its commit as that head
-  (`JoinedHead.ReadsCommit`, an input contract: `api/attestation.go:67`, `api/handoff.go:548, 576-581`).
+  (`JoinedHead.ReadsCommit`, an input contract: `api/attestation.go:67`, `api/handoff.go:548, 576-581`). The acts after
+  the `AgentAvailable` carry no report (`JHWalk.readsCommit_of_avail`).
 
 `FactsLoads` is the same of each fact of a run, from the state the facts before it left.
 
@@ -94,55 +97,62 @@ theorem actsHeadsOf_step : ∀ (s : State) (acts : List Act), ActsHeadsOf step s
   | _, .write s' :: acts, ⟨hr, h⟩ => ⟨hr, actsHeadsOf_step s' acts h⟩
 
 /-- **The loads a fact reads beside its contract `FactActs`**: its acts as `FactActsN` admits them, its acts and its
-close's acts as the heads' walk reads them, and the shape of each line it leaves (a loader contract). -/
+close's acts (before and after its `AgentAvailable`) as the heads' walk reads them, and the shape of each line it leaves
+(a loader contract). -/
 structure FactLoads (stepFn : State → Event → State × List Effect) (s : State) (acts : List Act) («at» : Core.Time)
-    (mid : List Act) : Prop where
-  contract : FactActsN stepFn «at» mid s [] acts
+    (mid post : List Act) : Prop where
+  contract : FactActsN stepFn «at» mid post s [] acts
   heads : ActsHeadsOf stepFn s acts
   closeHeads : ActsHeadsOf stepFn (stepFn (runActs stepFn s acts) (NewSettle «at»)).1 mid
-  shapes : ∀ u ∈ (factOf stepFn s acts «at» mid).tasks, Heads.Shape u
+  postHeads : ActsHeadsOf stepFn (availOf stepFn (runActs stepFn s acts) «at» mid) post
+  shapes : ∀ u ∈ (factOf stepFn s acts «at» mid post).tasks, Heads.Shape u
   pulls : ActsPullOf stepFn s acts
   closePulls : ActsPullOf stepFn (stepFn (runActs stepFn s acts) (NewSettle «at»)).1 mid
+  postPulls : ActsPullOf stepFn (availOf stepFn (runActs stepFn s acts) «at» mid) post
   readsCommit : JoinedHead.ReadsCommit acts ∧ JoinedHead.ReadsCommit mid
 
 /-- The loads of each fact of a run, from the state the facts before it left. -/
-def FactsLoads (stepFn : State → Event → State × List Effect) : State → List (List Act × Core.Time × List Act) → Prop
+def FactsLoads (stepFn : State → Event → State × List Effect) :
+    State → List (List Act × Core.Time × List Act × List Act) → Prop
   | _, [] => True
-  | s, (acts, «at», mid) :: facts =>
-    FactLoads stepFn s acts «at» mid ∧ FactsLoads stepFn (factOf stepFn s acts «at» mid) facts
+  | s, (acts, «at», mid, post) :: facts =>
+    FactLoads stepFn s acts «at» mid post ∧ FactsLoads stepFn (factOf stepFn s acts «at» mid post) facts
 
 /-- **Every fact keeps `KeptAll`**, from a state that keeps `Inv`. -/
-theorem factOf_keptAll {s : State} {acts : List Act} {«at» : Core.Time} {mid : List Act} (h : KeptAll s)
-    (hL : FactLoads step s acts «at» mid) : KeptAll (factOf step s acts «at» mid) := by
+theorem factOf_keptAll {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act} (h : KeptAll s)
+    (hL : FactLoads step s acts «at» mid post) : KeptAll (factOf step s acts «at» mid post) := by
   have hF := hL.contract.toFactActs
   have hN := h.frame.nodup
   have hH := Heads.factOf_headsKept h.headsInv hN hF (actsHeadsOf_step _ _ hL.heads)
-    (actsHeadsOf_step _ _ hL.closeHeads)
+    (actsHeadsOf_step _ _ hL.closeHeads) (actsHeadsOf_step _ _ hL.postHeads)
   have hJ := JHWalk.factOf_joinedHeadKept
     (h.joinedHead.imp id fun hj => ⟨hj, hN, hj.2.2.2.2.2.1, fun u hu => (h.frame.lines u hu).1⟩)
-    h.headsInv hN hL.contract (actsHeadsOf_step _ _ hL.heads) (actsHeadsOf_step _ _ hL.closeHeads) hL.readsCommit
+    h.headsInv hN hL.contract (actsHeadsOf_step _ _ hL.heads) (actsHeadsOf_step _ _ hL.closeHeads)
+    (actsHeadsOf_step _ _ hL.postHeads) hL.readsCommit
   exact ⟨factOf_kept h.kept hN hF, (heads_of_headsInv hH.1).1, (heads_of_headsInv hH.1).2,
     SelfCovStep.factOf_selfFrame h.frame hL.contract, hJ.imp id And.left,
     PullKeptFact.factOf_pullKept h.pull hN hF (actsHeadsOf_step _ _ hL.heads) (actsHeadsOf_step _ _ hL.closeHeads)
-      hL.pulls hL.closePulls⟩
+      (actsHeadsOf_step _ _ hL.postHeads) hL.pulls hL.closePulls hL.postPulls⟩
 
 /-- **Every prefix of a run of facts keeps `KeptAll`.** -/
 theorem runFacts_keptAll :
-    ∀ (facts : List (List Act × Core.Time × List Act)) (s : State) (k : Nat), KeptAll s → FactsLoads step s facts →
+    ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (k : Nat), KeptAll s →
+      FactsLoads step s facts →
       KeptAll (runFacts step s (facts.take k))
   | [], _, k, h, _ => by rw [List.take_nil]; exact h
   | _ :: _, _, 0, h, _ => h
-  | (acts, «at», mid) :: facts, s, k + 1, h, ⟨hL, hrest⟩ => by
+  | (acts, «at», mid, post) :: facts, s, k + 1, h, ⟨hL, hrest⟩ => by
     rw [List.take_succ_cons, runFacts]
     exact runFacts_keptAll facts _ k (factOf_keptAll h hL) hrest
 
 /-- The lines of the state each fact of a run leaves have the shape (`FactLoads.shapes`). -/
 theorem runFacts_shapes :
-    ∀ (facts : List (List Act × Core.Time × List Act)) (s : State) (k : Nat), 0 < k → FactsLoads step s facts →
+    ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (k : Nat), 0 < k →
+      FactsLoads step s facts →
       k ≤ facts.length → ∀ u ∈ (runFacts step s (facts.take k)).tasks, Heads.Shape u
   | [], _, k, hk, _, hle => by simp at hle; omega
   | _ :: _, _, 0, hk, _, _ => absurd hk (Nat.lt_irrefl 0)
-  | (acts, «at», mid) :: facts, s, k + 1, _, ⟨hL, hrest⟩, hle => by
+  | (acts, «at», mid, post) :: facts, s, k + 1, _, ⟨hL, hrest⟩, hle => by
     rw [List.take_succ_cons, runFacts]
     cases k with
     | zero => rw [List.take_zero, runFacts]; exact hL.shapes
@@ -150,9 +160,10 @@ theorem runFacts_shapes :
 
 /-- The run's loads give its contract on each fact beside the loads (`FactsOKN`, `ProgressSelfCoveredStep11.lean`). -/
 theorem FactsLoads.toFactsOKN :
-    ∀ (facts : List (List Act × Core.Time × List Act)) (s : State), FactsLoads step s facts → FactsOKN step s facts
+    ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State), FactsLoads step s facts →
+      FactsOKN step s facts
   | [], _, _ => trivial
-  | (_acts, _at, _mid) :: facts, _s, ⟨hL, hrest⟩ => ⟨hL.contract, FactsLoads.toFactsOKN facts _ hrest⟩
+  | (_acts, _at, _mid, _post) :: facts, _s, ⟨hL, hrest⟩ => ⟨hL.contract, FactsLoads.toFactsOKN facts _ hrest⟩
 
 /-- **The stated exclusions give all of `Close.Excluded`** on a state in the workflow that keeps `Inv` and `KeptAll` and
 whose lines have the shape: `NoMergeAtClosedPull` by `noMergeAtClosedPull_of_pullKept`, `HeadsRecorded` by

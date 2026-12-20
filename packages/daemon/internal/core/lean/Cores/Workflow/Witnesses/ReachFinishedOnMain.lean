@@ -144,7 +144,7 @@ close left `testerOnMain` as it was and `a` had no next move (`witness_stuck` at
 planted in `Faults/FinishedOnMainRerun.lean`). -/
 theorem witness_rerun :
     Workflow.Progress.Inv testerOnMain ∧ rerunsDone testerOnMain mainTester = true ∧
-      ((closeFact step testerOnMain 300 []).tasks.getD 1 default).wait = WaitJoin :=
+      ((closeFact step testerOnMain 300 [] []).tasks.getD 1 default).wait = WaitJoin :=
   ⟨by inv_dec testerRank, by decide +kernel, by decide +kernel⟩
 
 /-- The control: the same state with `b` off main is taken by the done-attester rerun: the close leaves `b` waiting for
@@ -154,7 +154,7 @@ def offMain : State :=
 
 theorem witness_off_main :
     rerunsDone offMain (offMain.tasks.getD 1 default) = true ∧
-      ((closeFact step offMain 300 []).tasks.getD 1 default).wait = WaitJoin := by
+      ((closeFact step offMain 300 [] []).tasks.getD 1 default).wait = WaitJoin := by
   refine ⟨?_, ?_⟩ <;> decide +kernel
 
 /-! ## The route: the fixture -/
@@ -230,10 +230,10 @@ def cFail : Report :=
     record := "rec-c", version := 1, session := "s-c" }
 
 def acts1 : List Act := [.event (NewReport 200 cFail)]
-def r1 : State := factOf step r0 acts1 210 []
+def r1 : State := factOf step r0 acts1 210 [] []
 
-theorem acts1_ok : FactActs step 210 [] r0 [] acts1 := by
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+theorem acts1_ok : FactActs step 210 [] [] r0 [] acts1 := by
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 def cFailA : Attestation :=
   { task := "a", attester := "c", position := 1, entry := 2, attempt := 1, sourceHead := "h0", readHead := "hc0",
@@ -264,14 +264,14 @@ def mergedB (s : State) : State :=
   { s with tasks := s.tasks.set 1 { (s.tasks.getD 1 default) with pullState := PullRequestMerged } }
 
 def acts2 (s : State) : List Act := [.write (mergedB s)]
-def r2 : State := factOf step r1 (acts2 r1) 300 []
+def r2 : State := factOf step r1 (acts2 r1) 300 [] []
 
 set_option maxRecDepth 100000 in
-theorem acts2_ok : FactActs step 300 [] r1 [] (acts2 r1) := by
+theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
   refine ⟨trivial, _, [], EngineWrite.gitHub r1 (mergedB r1) (fun _ h _ => absurd h (by decide +kernel))
     ⟨fun h => h, fun _ _ _ => rfl, by decide +kernel, by decide +kernel, rfl⟩ (by decide +kernel), by contract_dec rank,
     by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 /-- `b` stands on main by its own pull request, so it is finished; `a`'s start is still owed. -/
 theorem fact2_route :
@@ -311,15 +311,15 @@ def oweEffect : Core.EffectID := (r2.owed.headD default).effect
 
 def acts3 (s : State) : List Act :=
   [.write (startedA s), .event (NewDelivered 400 oweEffect), .event (NewReport 410 aReport)]
-def r3 : State := factOf step r2 (acts3 r2) 420 []
+def r3 : State := factOf step r2 (acts3 r2) 420 [] []
 
-theorem acts3_ok : FactActs step 420 [] r2 [] (acts3 r2) := by
+theorem acts3_ok : FactActs step 420 [] [] r2 [] (acts3 r2) := by
   refine ⟨trivial, [], [(aRun.task, aRun.place)],
     .startRun r2 aRun aRunRow _ (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl rfl)
       (by unfold StartsStep; decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- Fact 3 as the copy takes it: `a` passed at `h1`, its read due; the close rejoined `c` (its fail of `a` at `h0` is
 stale) and `b`, on main, whose join of `a` at `h0` is stale too: the settle's rejoin of a stale join takes an attester
@@ -348,12 +348,12 @@ def readOf (s : State) : State :=
                                  readCompared := (readInputs s (taskAt s 0)).1, readComparedKnown := true }
 
 def acts4 (s : State) : List Act := [.write (readOf s)]
-def r4 : State := factOf step r3 (acts4 r3) 500 []
+def r4 : State := factOf step r3 (acts4 r3) 500 [] []
 
-theorem acts4_ok : FactActs step 500 [] r3 [] (acts4 r3) := by
+theorem acts4_ok : FactActs step 500 [] [] r3 [] (acts4 r3) := by
   refine ⟨trivial, [], [], .readAnswer r3 0 answer (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 theorem r4_inv : Workflow.Progress.Inv r4 := by inv_dec rank
 
@@ -389,9 +389,9 @@ def cPass : Report :=
 
 def acts5 (s : State) : List Act :=
   [.write (joinedC s), .write (startedC (joinedC s)), .event (NewReport 600 cPass)]
-def r5 : State := factOf step r4 (acts5 r4) 610 []
+def r5 : State := factOf step r4 (acts5 r4) 610 [] []
 
-theorem acts5_ok : FactActs step 610 [] r4 [] (acts5 r4) := by
+theorem acts5_ok : FactActs step 610 [] [] r4 [] (acts5 r4) := by
   refine ⟨trivial, _, [], .joinAnswer r4 2 "hc1" [{ key := "a", head := "h1" }] false (by decide +kernel)
       (by decide +kernel) (fun _ => by decide),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
@@ -400,7 +400,7 @@ theorem acts5_ok : FactActs step 610 [] r4 [] (acts5 r4) := by
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (Or.inl rfl)
       (by unfold StartsStep; decide +kernel) (by decide +kernel),
     by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 def cPassA : Attestation :=
   { task := "a", attester := "c", position := 1, entry := 2, attempt := 2, sourceHead := "h1", readHead := "hc1",
@@ -432,7 +432,7 @@ theorem r5_moves :
 
 /-- Without fact 2 (`b`'s pull request still open), fact 3's close rejoins `b` (its pass of `a` at `h0` is stale,
 `Step.lean:491-494`): `b` waits for its join (M5). -/
-def r3Open : State := factOf step r1 (acts3 r1) 420 []
+def r3Open : State := factOf step r1 (acts3 r1) 420 [] []
 
 theorem control_not_on_main :
     onMain (r3Open.tasks.getD 1 default) = false ∧ (r3Open.tasks.getD 1 default).wait = WaitJoin ∧
@@ -447,7 +447,7 @@ def flagA (s : State) : State :=
 theorem flagA_write : EngineWrite r2 (flagA r2) [] [] :=
   EngineWrite.ancestry r2 _ (by unfold AncestryWrite; decide +kernel)
 
-def r3Flag : State := factOf step (flagA r2) (acts3 (flagA r2)) 420 []
+def r3Flag : State := factOf step (flagA r2) (acts3 (flagA r2)) 420 [] []
 
 /-- **The flag no longer outlives the head it was read for.** With `a` marked on main at `h0` (the ancestry read at fact
 2), `a` passes at `h1` and the copy clears the mark: `a` is passed off main, not finished, as the planned loader reads

@@ -492,14 +492,14 @@ def reported : Event := NewReport 200 reviewerReport
 def acts1 : List Act := [.event reported]
 
 /-- The state the first fact leaves with the plant. -/
-def planted1 : State := factOf stepWith b1 acts1 210 []
+def planted1 : State := factOf stepWith b1 acts1 210 [] []
 
 /-- The first fact with the copy's step. -/
-def copied1 : State := factOf step b1 acts1 210 []
+def copied1 : State := factOf step b1 acts1 210 [] []
 
 /-- The copy asks no read of `c`'s head (`c` does not wait for attestation, `copied1_unread`), so no answer comes: the
 copy's next fact is its close alone. -/
-def copied2 : State := factOf step copied1 [] 300 []
+def copied2 : State := factOf step copied1 [] 300 [] []
 
 /-- The plan's needs: `a` below `c`. -/
 def rank (id : String) : Nat := if id == "c" then 1 else 0
@@ -511,11 +511,11 @@ theorem b1_inv : Inv b1 := by
 theorem b1_report (reaches : Notice → Prop) : NextMove reaches b1 (b1.tasks.getD 1 default) :=
   .report (by decide +kernel) (by decide +kernel)
 
-theorem acts1_plant : FactActs stepWith 210 [] b1 [] acts1 := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
+theorem acts1_plant : FactActs stepWith 210 [] [] b1 [] acts1 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
 
-theorem acts1_copy : FactActs step 210 [] b1 [] acts1 := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
+theorem acts1_copy : FactActs step 210 [] [] b1 [] acts1 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
 
 /-! ## The loop: in each round the plant fails `a` again and the settle rejoins `c` -/
 
@@ -570,10 +570,10 @@ def reviewerReportKeyed (key : String) : Report := { reviewerReport with key }
 def reportActs (key : String) (at_ : Core.Time) : List Act := [.event (NewReport at_ (reviewerReportKeyed key))]
 
 /-- The state round 2's join leaves. -/
-def started1 : State := factOf stepWith planted1 (joinActs planted1) 300 []
+def started1 : State := factOf stepWith planted1 (joinActs planted1) 300 [] []
 
 /-- The state round 2's report leaves. -/
-def rejoined2 : State := factOf stepWith started1 (reportActs "rev-2" 400) 410 []
+def rejoined2 : State := factOf stepWith started1 (reportActs "rev-2" 400) 410 [] []
 
 /-- **Round 1** (row8-check.md's case (b1)): s2's rule on the reviewer's report writes a fail of `a`, whose own pull
 request merged to main, from the linked pull request's rejection; `a` is not returned (`revocable`), and the report's
@@ -588,13 +588,13 @@ theorem round1 :
 
 /-- Round 2's first fact, the join's answer with the start of `c`'s review, meets the contract: the join's answer leaves
 `c`'s start owed (`EngineWrite.joinAnswer`), and the engine's start gives it (`EngineWrite.startRun`). -/
-theorem joinActs_plant : FactActs stepWith 300 [] planted1 [] (joinActs planted1) := by
+theorem joinActs_plant : FactActs stepWith 300 [] [] planted1 [] (joinActs planted1) := by
   refine ⟨trivial, _, [], .joinAnswer _ 1 "c1" [{ key := "a", head := "a1" }] false (by decide +kernel)
       (by decide +kernel) (fun _ => by decide),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, trivial, [], _,
     .startRun _ reviewerRun reviewerRunRec _ (by decide +kernel) (by decide +kernel) rfl rfl rfl rfl rfl
       (by decide +kernel) (Or.inl rfl) (by unfold StartsStep; decide +kernel) (by decide +kernel),
-    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
+    ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
 
 theorem started1_started : Started 1 started1 := by decide +kernel
 
@@ -602,8 +602,8 @@ theorem started1_inv : Inv started1 := by
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
 /-- Round 2's second fact, the reviewer's report, meets the contract. -/
-theorem reportActs_plant : FactActs stepWith 410 [] started1 [] (reportActs "rev-2" 400) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
+theorem reportActs_plant : FactActs stepWith 410 [] [] started1 [] (reportActs "rev-2" 400) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
 
 theorem rejoined2_rejoined : Rejoined 2 rejoined2 := by decide +kernel
 
@@ -616,8 +616,8 @@ state with the join attempt, the count of returns and the fail's attempt raised:
 settle rejoins `c` again. Each state keeps `Inv`. `a` does not pass again between the rejoins: each rejoin follows the
 fresh fail the planted rule writes. -/
 theorem round2 :
-    FactActs stepWith 300 [] planted1 [] (joinActs planted1) ∧ Started 1 started1 ∧ Inv started1 ∧
-      FactActs stepWith 410 [] started1 [] (reportActs "rev-2" 400) ∧ Rejoined 2 rejoined2 ∧ Inv rejoined2 :=
+    FactActs stepWith 300 [] [] planted1 [] (joinActs planted1) ∧ Started 1 started1 ∧ Inv started1 ∧
+      FactActs stepWith 410 [] [] started1 [] (reportActs "rev-2" 400) ∧ Rejoined 2 rejoined2 ∧ Inv rejoined2 :=
   ⟨joinActs_plant, started1_started, started1_inv, reportActs_plant, rejoined2_rejoined, rejoined2_inv⟩
 
 /-- A state of two tasks, the first finished, whose second has a next move, is progressing. -/
@@ -655,8 +655,8 @@ theorem each_round_has_a_move (reaches : Notice → Prop) (h : ∀ t n, NoticeOw
 asked and none can be answered (`EngineWrite.readAnswer` needs one due): the next fact is the close alone. -/
 theorem copied1_unread : ¬ Attesting (copied1.tasks.getD 1 default) := by decide +kernel
 
-theorem acts2_copy : FactActs step 300 [] copied1 [] [] := by
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> inv_decide
+theorem acts2_copy : FactActs step 300 [] [] copied1 [] [] := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
 
 /-- The control: the copy's step (row 8 fixed, `infra-6532/row7-row8-fix`) meets the first fact's contract; on the
 reviewer's report it writes no fail of `a`, tells the reviewer that the failure is main's (`tellRejection`, a role
@@ -665,11 +665,11 @@ and its report taken, so after the first fact and after the next one (the close 
 the round's notice is its next move (M7), wherever the notices owed reach. -/
 theorem control (reaches : Notice → Prop) (h1 : ∀ t n, NoticeOwed copied1 t n → reaches n)
     (h2 : ∀ t n, NoticeOwed copied2 t n → reaches n) :
-    FactActs step 210 [] b1 [] acts1 ∧
+    FactActs step 210 [] [] b1 [] acts1 ∧
       (step b1 reported).2.map (·.kind) = [EffectRoleMessage, EffectRound, EffectReadInputs] ∧
       copied1.evidence.map (fun a => (a.task, a.verdict)) = [("a", VerdictRead)] ∧
       NextMove reaches copied1 (copied1.tasks.getD 1 default) ∧
-      FactActs step 300 [] copied1 [] [] ∧ NextMove reaches copied2 (copied2.tasks.getD 1 default) := by
+      FactActs step 300 [] [] copied1 [] [] ∧ NextMove reaches copied2 (copied2.tasks.getD 1 default) := by
   have n1 : NoticeOwed copied1 (copied1.tasks.getD 1 default) _ :=
     .reviewRound (by decide +kernel) (by decide +kernel) (by decide +kernel)
   have n2 : NoticeOwed copied2 (copied2.tasks.getD 1 default) _ :=

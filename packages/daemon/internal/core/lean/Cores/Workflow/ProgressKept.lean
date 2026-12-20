@@ -33,13 +33,13 @@ theorem kept_empty {s : State} (h : s.evidence = []) (hP : PassedNoMerge s) : Ke
   ⟨fun a ha => (by rw [h] at ha; cases ha), hP⟩
 
 /-- **Every fact keeps `Kept`**, from a state whose task ids are distinct (as `Inv`'s contract gives). -/
-theorem factOf_kept {s : State} {acts : List Act} {«at» : Core.Time} {mid : List Act} (h : Kept s)
-    (hN : (s.tasks.map (·.id)).Nodup) (hF : FactActs step «at» mid s [] acts) :
-    Kept (factOf step s acts «at» mid) :=
+theorem factOf_kept {s : State} {acts : List Act} {«at» : Core.Time} {mid post : List Act} (h : Kept s)
+    (hN : (s.tasks.map (·.id)).Nodup) (hF : FactActs step «at» mid post s [] acts) :
+    Kept (factOf step s acts «at» mid post) :=
   ⟨factOf_passReadHead h.passReadHead hF, (factOf_passedNoMerge hN h.passedNoMerge hF).1⟩
 
 /-- **Every run of facts keeps `Kept`**, at each of its prefixes, from a state whose task ids are distinct. -/
-theorem runFacts_kept (facts : List (List Act × Core.Time × List Act)) (s : State) (k : Nat) (h : Kept s)
+theorem runFacts_kept (facts : List (List Act × Core.Time × List Act × List Act)) (s : State) (k : Nat) (h : Kept s)
     (hN : (s.tasks.map (·.id)).Nodup) (hok : FactsOK step s facts) : Kept (runFacts step s (facts.take k)) :=
   ⟨runFacts_take_passReadHead facts s k h.passReadHead hok,
     runFacts_take_passedNoMerge facts s k hN h.passedNoMerge hok⟩

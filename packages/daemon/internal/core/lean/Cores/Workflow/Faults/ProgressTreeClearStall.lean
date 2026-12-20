@@ -18,7 +18,7 @@ as the parameter `L`, since `FactLoads` reads its writes as `EngineWrite`s, whic
 The fact, from `ghBefore` (`Inv`, `before_inv`; copied from `ProgressWrites.lean`'s `ghBefore`, with `tcAfter` its
 clear): the clear, then its close.
 
-- `refutes : ∀ K L, K ghBefore → L ghBefore acts 101 [] → ¬ FactKeepsProgressExcludedWith PlantedWrite Contract K L
+- `refutes : ∀ K L, K ghBefore → L ghBefore acts 101 [] [] → ¬ FactKeepsProgressExcludedWith PlantedWrite Contract K L
   step`, and `refutes_of` for every write relation that admits this write: after the fact `m` stands idle at its merge
   with no pull request, no owe and no run, and has no next move (`stuck`), in a result none of the close's exclusions
   names (`planted_excluded`).
@@ -140,11 +140,11 @@ theorem clear_old : OldTreeClear ghBefore tcAfter := by
 def acts : List Act := [.write tcAfter]
 
 /-- The state the fact leaves, no engine act inside its close. -/
-def planted : State := factOf step ghBefore acts 101 []
+def planted : State := factOf step ghBefore acts 101 [] []
 
 /-- The fact meets the registered contract over every write relation that admits the clear, leaving no start owed. -/
 theorem acts_ok (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
-    (hW : W ghBefore tcAfter [] []) : FactActsWith W Contract step 101 [] ghBefore [] acts := by
+    (hW : W ghBefore tcAfter [] []) : FactActsWith W Contract step 101 [] [] ghBefore [] acts := by
   simp only [acts, FactActsWith, ActsOKWith, Progress.CloseOK, ActsOK, true_and]
   refine ⟨[], [], hW, ?_⟩
   repeat' apply And.intro
@@ -194,18 +194,18 @@ fact from a state that keeps the invariant and `K`, its loads `L`, leaves `m` op
 of the close's exclusions names. -/
 theorem refutes_of (W : State → State → List (String × Int64) → List (String × Int64) → Prop)
     (hW : W ghBefore tcAfter [] []) (K : State → Prop) (hK : K ghBefore)
-    (L : State → List Act → Core.Time → List Act → Prop) (hL : L ghBefore acts 101 []) :
+    (L : State → List Act → Core.Time → List Act → List Act → Prop) (hL : L ghBefore acts 101 [] []) :
     ¬ FactKeepsProgressExcludedWith W Contract K L step := by
   intro h
   obtain ⟨hout, hm, hf, hn⟩ := stuck (fun _ => True)
-  exact hn ((h (fun _ => True) ghBefore acts 101 [] before_inv hK (acts_ok W hW) hL).2
+  exact hn ((h (fun _ => True) ghBefore acts 101 [] [] before_inv hK (acts_ok W hW) hL).2
     ⟨planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
     (fun _ _ _ => trivial) hout mergingM ⟨hm, hf⟩)
 
 /-- **The plant refutes the guarantee**: the engine's writes with the old clear, for every invariant of the evidence
 that `ghBefore` keeps (`KeptAll` among them) and every loads condition the fact meets. -/
-theorem refutes (K : State → Prop) (hK : K ghBefore) (L : State → List Act → Core.Time → List Act → Prop)
-    (hL : L ghBefore acts 101 []) : ¬ FactKeepsProgressExcludedWith PlantedWrite Contract K L step :=
+theorem refutes (K : State → Prop) (hK : K ghBefore) (L : State → List Act → Core.Time → List Act → List Act → Prop)
+    (hL : L ghBefore acts 101 [] []) : ¬ FactKeepsProgressExcludedWith PlantedWrite Contract K L step :=
   refutes_of PlantedWrite (Or.inr ⟨clear_old, rfl, rfl⟩) K hK L hL
 
 /-! ## The same write as GitHub's state, without the named gap -/
@@ -231,8 +231,9 @@ theorem old_gitHub_admits : OldGitHub ghBefore tcAfter [] [] := by
 /-- **The GitHub write without the gap stalls too**: the same fact, made by GitHub's state, refutes the guarantee at
 the engine's writes with that GitHub write, for every invariant of the evidence that `ghBefore` keeps and every loads
 condition the fact meets. -/
-theorem refutes_old_github (K : State → Prop) (hK : K ghBefore) (L : State → List Act → Core.Time → List Act → Prop)
-    (hL : L ghBefore acts 101 []) : ¬ FactKeepsProgressExcludedWith OldGitHubWrite Contract K L step :=
+theorem refutes_old_github (K : State → Prop) (hK : K ghBefore)
+    (L : State → List Act → Core.Time → List Act → List Act → Prop)
+    (hL : L ghBefore acts 101 [] []) : ¬ FactKeepsProgressExcludedWith OldGitHubWrite Contract K L step :=
   refutes_of OldGitHubWrite (Or.inr old_gitHub_admits) K hK L hL
 
 /-- **Control: the named gap is what excludes it.** The engine's `gitHub` asks `KeepsBranchMerge` first, which this
@@ -275,12 +276,12 @@ theorem start_write : EngineWrite ghBefore started [] [("m", 1)] :=
 def newActs : List Act := [.write ghBefore, .write started]
 
 /-- The state the fact leaves with the engine's clear and the start it owes. -/
-def copied : State := factOf step ghBefore newActs 101 []
+def copied : State := factOf step ghBefore newActs 101 [] []
 
 /-- **The control**: with the engine's clear, the fact must give `m`'s start; given by its merger run's start, the fact
 meets the registered contract and leaves `m` its run's report (M3). -/
 theorem control (reaches : Notice → Prop) :
-    FactActs step 101 [] ghBefore [] newActs ∧ mergingM ∈ copied.tasks ∧ copied.openRuns = [mergerOpen] ∧
+    FactActs step 101 [] [] ghBefore [] newActs ∧ mergingM ∈ copied.tasks ∧ copied.openRuns = [mergerOpen] ∧
       NextMove reaches copied mergingM := by
   have ht : copied.tasks = [mergingM] := by decide +kernel
   refine ⟨?_, by rw [ht]; simp, by decide +kernel, .report (by decide +kernel) (by decide +kernel)⟩
