@@ -1836,3 +1836,68 @@ test.each([
     }
   }
 );
+
+// Done's answered row replies from the ask's card, so a refused Reply leaves its words in that
+// card's box and the row must keep them (`askSendRefused` in `own-send-landing.ts`).
+test.each([
+  ["in the refusal's own commit", false],
+  ["in the commit of the read that leaves it out", true],
+])(
+  "in Done, an answered row whose Reply Dispatch refuses %s keeps the pane, the words and the refusal",
+  async (_case, together) => {
+    const width = widenToReadingPane();
+    const user = userEvent.setup();
+    let answers = [answerEntry()];
+    restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+    restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
+    restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
+    restores.push(mockIssueReads());
+    restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+    restores.push(
+      spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+    );
+    const sent = Promise.withResolvers<Comment>();
+    const reply = answerIssueComments().mockReturnValue(sent.promise);
+    restores.push(reply);
+    const leave = async (client: QueryClient) => {
+      answers = [];
+      await act(async () => {
+        await client.invalidateQueries();
+      });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+    };
+    const { queryClient, unmount } = renderInbox("/?show=done&item=ask-1");
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const box = await within(pane).findByRole("textbox", { name: "Reply" });
+      await user.click(box);
+      await user.keyboard("Raise it");
+      await user.click(within(pane).getByRole("button", { name: "Reply" }));
+      await waitFor(() => expect(reply).toHaveBeenCalledTimes(1));
+
+      if (!together) {
+        await leave(queryClient);
+        expect(screen.getByTestId("inbox-pane")).toBe(pane);
+        expect(screen.getByText("This item left Done.")).toBeTruthy();
+      }
+      await act(async () => {
+        if (together) answers = [];
+        sent.reject(new ApiError(400, { error: "Dispatch refused this reply." }));
+        await sent.promise.catch(() => {});
+        if (together) await queryClient.invalidateQueries();
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+
+      expect(rowIds()).toEqual([]);
+      expect(screen.getByTestId("inbox-pane")).toBe(pane);
+      expect(within(pane).getByRole("alert").textContent).toContain("Could not post your reply.");
+      expect(within(pane).getByRole("textbox", { name: "Reply" })).toBe(box);
+      expect(box).toHaveValue("Raise it");
+      expect(screen.getByText("This item left Done.").getAttribute("role")).toBe("status");
+    } finally {
+      unmount();
+      width();
+    }
+  }
+);

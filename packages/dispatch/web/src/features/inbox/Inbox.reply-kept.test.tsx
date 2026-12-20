@@ -16,7 +16,11 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { answerAskAnswers, answerInboxDismisses } from "../../__tests__/send-answers";
+import {
+  answerAskAnswers,
+  answerInboxDismisses,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Ask, Comment, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { composerNameOf } from "../conversation/composer-names";
@@ -136,6 +140,17 @@ function threadAboveAsk() {
       threadRows = [];
       await act(async () => {
         await client.invalidateQueries();
+      });
+      await settle(client);
+    },
+    /** Dispatch refuses the Send that is out. With `leaving`, the read that leaves the thread out
+     *  lands in the same commit as the refusal. */
+    refuse: async (client: QueryClient, leaving = false) => {
+      if (leaving) threadRows = [];
+      await act(async () => {
+        sent.reject(new ApiError(400, { error: "Dispatch refused this reply." }));
+        await sent.promise.catch(() => {});
+        if (leaving) await client.invalidateQueries();
       });
       await settle(client);
     },
@@ -1026,6 +1041,8 @@ function ownAnsweredAskThread() {
       unread_count: 0,
     }),
   ];
+  const sent = Promise.withResolvers<Comment>();
+  const reply = answerIssueComments().mockReturnValue(sent.promise);
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue([open]),
     mockAskReads([open, settled]),
@@ -1039,6 +1056,7 @@ function ownAnsweredAskThread() {
         total: threadRows.length,
       })
     ),
+    reply,
   ];
   return {
     leave: async (client: QueryClient) => {
@@ -1061,6 +1079,28 @@ function ownAnsweredAskThread() {
       act(() => box.blur());
       expect(document.activeElement).toBe(document.body);
       return { box, pane };
+    },
+    /** Types the reply in the card's box and presses Reply. Answers the column. */
+    sendReply: async (user: UserEvent) => {
+      const pane = await screen.findByTestId("inbox-pane");
+      const box = await within(pane).findByRole("textbox", { name: "Reply" });
+      await user.click(box);
+      await user.keyboard("Raise it");
+      await user.click(within(pane).getByRole("button", { name: "Reply" }));
+      await waitFor(() => expect(reply).toHaveBeenCalledTimes(1));
+      return pane;
+    },
+    /** Dispatch refuses the Reply that is out. With `leaving`, the read that leaves the thread
+     *  out lands in the same commit as the refusal. */
+    refuse: async (client: QueryClient, leaving = false) => {
+      if (leaving) threadRows = [];
+      await act(async () => {
+        sent.reject(new ApiError(400, { error: "Dispatch refused this reply." }));
+        await sent.promise.catch(() => {});
+        if (leaving) await client.invalidateQueries();
+      });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      await afterFrameAndTasks();
     },
     restore: () => {
       for (const mock of mocks) mock.mockRestore();
@@ -1166,5 +1206,186 @@ test("beside the list, the reader's own Dismiss from the column's head takes an 
     width();
     dismisses.mockRestore();
     reads.restore();
+  }
+});
+
+/** Types the reply and presses Send in the thread's column, then waits for the Send to go out.
+ *  Answers the column. */
+async function sendReply(
+  user: UserEvent,
+  reads: ReturnType<typeof threadAboveAsk>
+): Promise<HTMLElement> {
+  const box = await reads.open(user);
+  await user.click(box);
+  await user.keyboard("Raise it");
+  const pane = screen.getByTestId("inbox-pane");
+  await user.click(within(pane).getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(reads.createComment).toHaveBeenCalledTimes(1));
+  return pane;
+}
+
+/** The column still shows the thread after Dispatch refused its Send: the refusal, the words back
+ *  in the box, and the page's line; the reader's next letter, once they click the box, lands in it
+ *  rather than on the Inbox's `o`, which opens the selected row's page. */
+async function refusalKept(user: UserEvent, pane: HTMLElement): Promise<void> {
+  expect(rowIds()).toEqual([NEXT]);
+  expect(screen.getByTestId("inbox-pane")).toBe(pane);
+  expect(within(pane).getByRole("alert").textContent).toContain("Dispatch refused this reply.");
+  const box = within(pane).getByRole("textbox", { name: "Reply" });
+  expect(box).toHaveValue("Raise it");
+  expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
+  const at = address();
+  await user.click(box);
+  await user.keyboard("{End}o");
+  expect(box).toHaveValue("Raise ito");
+  expect(address()).toBe(at);
+}
+
+// The Send is out when the thread leaves the Inbox: the Send keeps the column, and the page says
+// the thread left and draws no Dismiss for it. Dispatch then refuses the Send, which puts the
+// words back in the box while the press that made the Send is still live: the column keeps them
+// with the refusal, as it keeps any words no send holds.
+test("beside the list, a thread that leaves the Inbox while its Send is out says it left, and keeps the box, the words and the refusal once Dispatch refuses the Send", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = threadAboveAsk();
+  const { queryClient, unmount } = renderInbox();
+  try {
+    const pane = await sendReply(user, reads);
+    await reads.leave(queryClient);
+    expect(rowIds()).toEqual([NEXT]);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
+    expect(within(pane).queryByRole("button", { name: /^Dismiss/ })).toBeNull();
+
+    await reads.refuse(queryClient);
+    await refusalKept(user, pane);
+  } finally {
+    unmount();
+    width();
+    reads.restore();
+  }
+});
+
+test("beside the list, a thread whose Send Dispatch refuses in the commit of the read that leaves it out keeps the box, the words and the refusal", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = threadAboveAsk();
+  const { queryClient, unmount } = renderInbox();
+  try {
+    const pane = await sendReply(user, reads);
+    await reads.refuse(queryClient, true);
+    await refusalKept(user, pane);
+  } finally {
+    unmount();
+    width();
+    reads.restore();
+  }
+});
+
+/** The column still shows the answered ask's thread after Dispatch refused its Reply: the
+ *  refusal, the words back in the card's box, and the page's line. */
+function askRefusalKept(pane: HTMLElement): void {
+  expect(rowIds()).toEqual([NEXT]);
+  expect(screen.getByTestId("inbox-pane")).toBe(pane);
+  expect(within(pane).getByRole("alert").textContent).toContain("Could not post your reply.");
+  expect(within(pane).getByRole("textbox", { name: "Reply" })).toHaveValue("Raise it");
+  expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
+}
+
+// An ask's Reply sends from the ask's card, so its words are the ask's draft and its refusal is
+// the Inbox's own record (`askSendRefused`), not a held send of the thread's box.
+test("beside the list, an answered ask's thread that leaves the Inbox while its Reply is out keeps the box, the words and the refusal once Dispatch refuses the Reply", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = ownAnsweredAskThread();
+  const { queryClient, unmount } = renderInbox(buildInboxPath({ item: "reply:ask-done" }));
+  try {
+    const pane = await reads.sendReply(user);
+    await reads.leave(queryClient);
+    expect(rowIds()).toEqual([NEXT]);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
+
+    await reads.refuse(queryClient);
+    askRefusalKept(pane);
+  } finally {
+    unmount();
+    width();
+    reads.restore();
+  }
+});
+
+test("beside the list, an answered ask's thread whose Reply Dispatch refuses in the commit of the read that leaves it out keeps the box, the words and the refusal", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = ownAnsweredAskThread();
+  const { queryClient, unmount } = renderInbox(buildInboxPath({ item: "reply:ask-done" }));
+  try {
+    const pane = await reads.sendReply(user);
+    await reads.refuse(queryClient, true);
+    askRefusalKept(pane);
+  } finally {
+    unmount();
+    width();
+    reads.restore();
+  }
+});
+
+// A change is made on the ask's own row in the Inbox too, where its words are the change form's
+// and no draft: the row must keep that form, or a refused Save takes the words off the page.
+test("beside the list, an answered question's own row whose Change answer Save Dispatch refuses after the row left keeps the column, the form and the refusal", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const open = inboxIssue(NEXT, "CORE-2", "Which format?");
+  const settled = issueAsk({
+    answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "alice" },
+    id: "ask-done",
+    issue: { assignee: "alice", key: "CORE-3", title: "CORE-3 title" },
+    issue_key: "CORE-3",
+    question: "Which approach?",
+    state: "answered",
+  });
+  let served = [settled, open];
+  const saved = Promise.withResolvers<Ask>();
+  const save = answerAskAnswers().mockReturnValue(saved.promise);
+  const mocks = [
+    spyOn(api, "getInbox").mockImplementation(async () => served),
+    mockAskReads([settled, open]),
+    mockIssueReads(),
+    save,
+  ];
+  const { queryClient, unmount } = renderInbox(buildInboxPath({ item: "ask-done" }));
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await user.click(await within(pane).findByRole("button", { name: "Change answer" }));
+    const box = await within(pane).findByLabelText("Your answer");
+    await user.click(box);
+    await user.keyboard("{End} Hold the rest.");
+    await user.click(within(pane).getByRole("button", { name: "Save answer" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+
+    served = [open];
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    await afterFrameAndTasks();
+    await act(async () => {
+      saved.reject(new ApiError(400, { error: "Dispatch refused this answer." }));
+      await saved.promise.catch(() => {});
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await afterFrameAndTasks();
+
+    expect(rowIds()).toEqual([NEXT]);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    expect(within(pane).getByLabelText("Your answer")).toBe(box);
+    expect(box).toHaveValue("Ship it. Hold the rest.");
+    expect(within(pane).getByRole("alert").textContent).toContain("Could not save your answer.");
+    expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
+  } finally {
+    unmount();
+    width();
+    for (const mock of mocks) mock.mockRestore();
   }
 });
