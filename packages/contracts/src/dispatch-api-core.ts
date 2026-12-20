@@ -455,3 +455,15 @@ export const ProjectAccessChangedEventPayloadSchema = z
 export type ProjectAccessChangedEventPayload = z.output<
   typeof ProjectAccessChangedEventPayloadSchema
 >;
+
+/** `access_group.changed`: one access group was made, had its owner or members written, or was
+ *  deleted. It names the group and which of the three writes it was, and carries no owner and no
+ *  member: a reader that needs them reads the group. A group belongs to no project, so the event
+ *  names no owner (`issue_key` null, `project` empty), wakes nobody (`notify` false) and the
+ *  outbox publishes it on no subject. Strict: the Go writer (`AccessGroupEventPayload` in
+ *  `packages/envoy/internal/dispatch/model`) emits exactly these two fields. */
+export const AccessGroupChangedEventPayloadSchema = z
+  .strictObject({ name: z.string(), change: z.enum(["created", "updated", "deleted"]) })
+  .readonly();
+
+export type AccessGroupChangedEventPayload = z.output<typeof AccessGroupChangedEventPayloadSchema>;

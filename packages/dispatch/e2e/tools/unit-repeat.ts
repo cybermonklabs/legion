@@ -170,8 +170,7 @@ const MEMORY_SAMPLE_MS = 5_000;
  *  - 31 names runs, 3 or 4 at once in each leg, took 57 ms to 4,178 ms. 3 x 4,178 ms is 12.5 s,
  *    and the bound is 20 s.
  *  Together they keep the report inside the 60 s that the step's `timeout --kill-after` gives the
- *  tool after the stop. .github/ci-notes/dispatch-unit-repeat.md ("The two bounds of a stop")
- *  gives every reading. A caller sets either bound with its variable, a whole number of
+ *  tool after the stop. A caller sets either bound with its variable, a whole number of
  *  milliseconds. */
 const stopBounds = {
   grace: { variable: "DISPATCH_UNIT_REPEAT_STOP_GRACE_MS", defaultMs: 10_000 },
