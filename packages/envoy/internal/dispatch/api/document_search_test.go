@@ -414,7 +414,49 @@ func TestDocumentSearchPlanTracksVersionSubplans(t *testing.T) {
 // equality is dropped for those two alone.
 func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
+	requireDocumentArmsAnswerMains(t, newDocumentSearchFixture(t))
+}
+
+// Every document arm answers main's rows, ranks and counts in each state of the document search
+// chunks (migration 20261220224510): every document read from its document_search row; half of them
+// from a state behind that row, as mid-fill; and every one from its complete state, with the cutover
+// set.
+func TestEveryDocumentArmAnswersWhatMainsStatementDoesInEachChunkState(t *testing.T) {
+	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
+	ctx := context.Background()
+	exec := func(what, statement string) {
+		t.Helper()
+		if _, err := fixture.database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	t.Run("every document read from document_search", func(t *testing.T) { requireDocumentArmsAnswerMains(t, fixture) })
+	for {
+		build, err := fixture.database.BuildOwedDocumentSearch(ctx)
+		if err != nil {
+			t.Fatalf("build the owed document search: %v", err)
+		}
+		if !build.Claimed {
+			break
+		}
+	}
+	exec("put half the states behind their document_search rows", `update document_search_state set number = -number
+		where artifact_id in (select artifact_id from document_search_state order by artifact_id
+			limit (select count(*) / 2 from document_search_state))`)
+	t.Run("half the documents read from a state", func(t *testing.T) { requireDocumentArmsAnswerMains(t, fixture) })
+	exec("put every state back at its version", `update document_search_state set number = -number where number < 0`)
+	exec("set the cutover", `update document_search_cutover set cut_at = now()`)
+	var legacy int
+	if err := fixture.database.Pool.QueryRow(ctx, `select count(*) from document_search d
+		where not exists (select from document_search_state s where s.artifact_id = d.artifact_id and s.number >= d.number)`).Scan(&legacy); err != nil || legacy != 0 {
+		t.Fatalf("%d documents are still read from document_search (%v); want every one from its state", legacy, err)
+	}
+	t.Run("every document read from its state", func(t *testing.T) { requireDocumentArmsAnswerMains(t, fixture) })
+}
+
+// requireDocumentArmsAnswerMains holds each document arm of fixture to main's statement's answer.
+func requireDocumentArmsAnswerMains(t *testing.T, fixture documentSearchFixture) {
 	ctx := context.Background()
 	for _, statement := range fixture.statements(t) {
 		t.Run(statement.name, func(t *testing.T) {
