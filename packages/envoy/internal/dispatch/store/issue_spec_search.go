@@ -71,10 +71,6 @@ const owedIssueSearchClaim = `
 	join unnest($1::text[], $2::text[]) as c(issue_key, part) using (issue_key, part)
 	for update of o skip locked`
 
-// issueSearchRowsTake takes the issue rows the batch writes; a row another writer holds is left
-// with its owed rows for a later batch.
-const issueSearchRowsTake = `select key from issues where key = any($1::text[]) for no key update skip locked`
-
 // issueSearchWholeRewrite writes each issue's vector whole from its newest spec, the write a spec
 // version made in its own transaction before 20261220105300; as that write did, it writes an
 // unchanged vector too, which queues the issue's search table row for the spec's new text.
@@ -116,8 +112,9 @@ const owedIssueSearchDone = `
 // title and newest spec, so repeated versions coalesce into one write and none written later is
 // lost. The batch holds its issues' owner locks before it begins (Pool.RunHolding), the locks every
 // writer of an issue or of its primary document takes, so it waits for them outside its
-// transaction and they wait for it at their own holds; it takes its owed and issue rows without
-// waiting, and leaves a held one due. A batch that dies rolls back whole and leaves its rows due.
+// transaction and they wait for it at their own holds; it takes its owed rows without waiting and
+// leaves a held one due, and a row lock its writes meet ends the batch at the 1 ms lock_timeout
+// (ErrIssueSpecSearchBusy). A batch that dies rolls back whole and leaves its rows due.
 // It answers how many owed rows it wrote and whether more were due than it read.
 func (s *Store) WriteOwedIssueSearch(ctx context.Context) (written int, more bool, err error) {
 	rows, err := s.Pool.Query(ctx, owedIssueSearchDue, issueSpecSearchCandidates)
@@ -190,18 +187,6 @@ func writeOwedIssueSearch(ctx context.Context, tx pgx.Tx, keys, parts []string) 
 	for i, c := range claimed {
 		claimedKeys[i] = c.key
 	}
-	rows, err = tx.Query(ctx, issueSearchRowsTake, claimedKeys)
-	if err != nil {
-		return 0, err
-	}
-	taken, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return 0, err
-	}
-	exists := map[string]bool{}
-	for _, key := range taken {
-		exists[key] = true
-	}
 	var existing []string
 	if err := tx.QueryRow(ctx, `select coalesce(array_agg(key), '{}') from issues where key = any($1::text[])`, claimedKeys).Scan(&existing); err != nil {
 		return 0, err
@@ -217,9 +202,6 @@ func writeOwedIssueSearch(ctx context.Context, tx pgx.Tx, keys, parts []string) 
 	var doneKeys, doneParts []string
 	var doneAt []time.Time
 	for _, c := range claimed {
-		if !exists[c.key] && !gone[c.key] {
-			continue
-		}
 		doneKeys, doneParts, doneAt = append(doneKeys, c.key), append(doneParts, c.part), append(doneAt, c.owedAt)
 		if gone[c.key] {
 			continue
