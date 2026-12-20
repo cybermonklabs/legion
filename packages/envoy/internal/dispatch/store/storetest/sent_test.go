@@ -2,13 +2,17 @@ package storetest
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // encoded is the wire bytes of messages, in order.
@@ -22,6 +26,98 @@ func encoded[M interface{ Encode([]byte) ([]byte, error) }](t *testing.T, messag
 		}
 	}
 	return bytes
+}
+
+// fed is a sendingConn on no network connection that has read written as the connection's writes
+// and then answered as the server's answers, each in pieces of width bytes.
+func fed(written, answered []byte, width int) (*SentStatements, *sendingConn) {
+	sent := &SentStatements{}
+	conn := newSendingConn(nil, sent)
+	for start := 0; start < len(written); start += width {
+		conn.readWritten(written[start:min(start+width, len(written))])
+	}
+	for start := 0; start < len(answered); start += width {
+		conn.readAnswered(answered[start:min(start+width, len(answered))])
+	}
+	return sent, conn
+}
+
+// startup is a startup packet of protocol 3.0 with no parameters.
+func startup() []byte {
+	packet := make([]byte, startupHeaderBytes)
+	binary.BigEndian.PutUint32(packet, startupHeaderBytes)
+	binary.BigEndian.PutUint32(packet[4:], 196608)
+	return packet
+}
+
+// The recorder reads a statement whatever the reads and writes cut its bytes into: here a startup,
+// a statement prepared by name, a portal bound to it and a second bound and never run, an Execute
+// of the first, a Sync and a ping, and the server's answers to each, a few bytes at a time at every
+// width. It records the Execute, with the values its portal was bound with and the bytes of the row
+// the server answered it with, once the server says it ran it, and the ping, which answers no row -
+// not the Bind that nothing ran. An answer nothing waits for, and a run of a portal the server never
+// acknowledged binding, are each something it cannot read, which it reports rather than passing
+// over; an Execute the server refuses is recorded as failed.
+func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
+	const query = "select $1::bigint, $2::text"
+	written := append(startup(), encoded[pgproto3.FrontendMessage](t,
+		&pgproto3.Parse{Name: "rule", Query: query},
+		&pgproto3.Bind{DestinationPortal: "named", PreparedStatement: "rule", Parameters: [][]byte{[]byte("42"), []byte("destination")}},
+		&pgproto3.Bind{DestinationPortal: "unused", PreparedStatement: "rule", Parameters: [][]byte{[]byte("7"), []byte("elsewhere")}},
+		&pgproto3.Execute{Portal: "named"},
+		&pgproto3.Sync{},
+		&pgproto3.Query{String: PoolPing},
+	)...)
+	row := &pgproto3.DataRow{Values: [][]byte{[]byte("42"), []byte("destination")}}
+	rowBytes := len(encoded[pgproto3.BackendMessage](t, row))
+	answered := encoded[pgproto3.BackendMessage](t,
+		&pgproto3.AuthenticationOk{},
+		&pgproto3.ReadyForQuery{TxStatus: 'I'},
+		&pgproto3.ParseComplete{},
+		&pgproto3.BindComplete{},
+		&pgproto3.BindComplete{},
+		row,
+		&pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")},
+		&pgproto3.ReadyForQuery{TxStatus: 'I'},
+		&pgproto3.EmptyQueryResponse{},
+		&pgproto3.ReadyForQuery{TxStatus: 'I'},
+	)
+	for width := 1; width <= max(len(written), len(answered)); width++ {
+		sent, _ := fed(written, answered, width)
+		got := sent.Statements()
+		if len(got) != 2 || got[0].SQL != query || got[0].Failed || got[1].SQL != PoolPing || len(sent.Blind()) != 0 {
+			t.Fatalf("read %d bytes at a time: recorded %+v, blind %v; want the Execute and the ping", width, got, sent.Blind())
+		}
+		event, readEvent := got[0].Int8(0)
+		destination, readDestination := got[0].Text(1)
+		if !readEvent || !readDestination || event != 42 || destination != "destination" {
+			t.Fatalf("read %d bytes at a time: the Execute's values read %d %q, want 42 and destination", width, event, destination)
+		}
+		if got[0].ResultBytes != rowBytes || got[1].ResultBytes != 0 {
+			t.Fatalf("read %d bytes at a time: the Execute answered %d bytes of rows and the ping %d, want the one DataRow's %d and none",
+				width, got[0].ResultBytes, got[1].ResultBytes, rowBytes)
+		}
+	}
+
+	greeted := encoded[pgproto3.BackendMessage](t, &pgproto3.ReadyForQuery{TxStatus: 'I'})
+	sent, _ := fed(startup(), append(greeted, encoded[pgproto3.BackendMessage](t, &pgproto3.BindComplete{})...), 1)
+	if blind := sent.Blind(); len(blind) != 1 {
+		t.Fatalf("an answer nothing sent waits for: blind %v, want it reported", blind)
+	}
+	sent, _ = fed(append(startup(), encoded[pgproto3.FrontendMessage](t, &pgproto3.Execute{Portal: "never bound"}, &pgproto3.Sync{})...),
+		append(greeted, encoded[pgproto3.BackendMessage](t, &pgproto3.CommandComplete{CommandTag: []byte("SELECT 1")})...), 1)
+	if blind := sent.Blind(); len(blind) != 1 || len(sent.Statements()) != 0 {
+		t.Fatalf("a run of a portal never bound: blind %v, recorded %+v; want it reported and nothing recorded", blind, sent.Statements())
+	}
+	sent, _ = fed(append(startup(), encoded[pgproto3.FrontendMessage](t,
+		&pgproto3.Parse{Query: query}, &pgproto3.Bind{}, &pgproto3.Execute{}, &pgproto3.Sync{})...),
+		append(greeted, encoded[pgproto3.BackendMessage](t,
+			&pgproto3.ParseComplete{}, &pgproto3.BindComplete{},
+			&pgproto3.ErrorResponse{Severity: "ERROR", Code: pgerrcode.InFailedSQLTransaction, Message: "current transaction is aborted"},
+			&pgproto3.ReadyForQuery{TxStatus: 'E'})...), 1)
+	if got := sent.Statements(); len(got) != 1 || !got[0].Failed || !store.SQLStateOf(got[0].Code).Is(pgerrcode.InFailedSQLTransaction) || got[0].SQL != query || len(sent.Blind()) != 0 {
+		t.Fatalf("an Execute the server refused: recorded %+v, blind %v; want it recorded as failed, with its code", got, sent.Blind())
+	}
 }
 
 // drain reads the server's messages up to its next ReadyForQuery, failing on an error unless

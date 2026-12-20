@@ -59,6 +59,25 @@ func (s stopsOnFatal) Fatal(args ...any) {
 	runtime.Goexit()
 }
 
+// fatalOf runs call with t's Fatal and Fatalf recorded (stopsOnFatal), in a goroutine of its own,
+// waits for it to end, and answers what it recorded: "" where call returned. The wait has no bound
+// of its own: a call that never ends is bounded by go test's alarm.
+func fatalOf(t *testing.T, call func(t testing.TB)) string {
+	failed := make(chan string, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		call(stopsOnFatal{T: t, failed: failed, returned: done})
+	}()
+	<-done
+	select {
+	case message := <-failed:
+		return message
+	default:
+		return ""
+	}
+}
+
 // TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool is Tester5486's probe of
 // cddf290615 on cybermonklabs/legion#5189, made a row. The server holds every login of this
 // binary's admin pool until 20 s past the connect end, the pool is emptied, and as many drops as

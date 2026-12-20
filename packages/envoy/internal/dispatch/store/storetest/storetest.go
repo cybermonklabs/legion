@@ -1592,8 +1592,8 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 	if err != nil {
 		return fmt.Errorf("parse admin database URL: %w", err)
 	}
-	// The name each admin connection gives the server, this binary's alone, so pg_stat_activity
-	// tells this pool's logins from every other client's.
+	// The name each admin connection gives the server, this binary's alone, so a row can hold
+	// this pool's logins and no other client's (TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool).
 	config.ConnConfig.RuntimeParams["application_name"] = adminApplicationName()
 	// Drops run concurrently on this pool. Its default size is the CPU count, and on a large
 	// machine the packages testing against one server at once would exceed its connection limit.

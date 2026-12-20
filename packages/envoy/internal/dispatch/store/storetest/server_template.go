@@ -150,9 +150,10 @@ func (s scheme) namesTemplate(name, key string) bool {
 // process's hold on each template it resolved for as long as it is open: until the process exits.
 // Postgres keeps an advisory lock per database, so the build lock and the hold are taken in
 // postgres whatever database DISPATCH_TEST_DATABASE_URL names. It names itself "storetest template
-// <pid>" (application_name), apart from this binary's admin logins (adminApplicationName). Its
-// mutex guards the connection, which TestMain, a re-resolve (Open's clone, or a Filled template's
-// copy in makeFilled) and Run's listing (listSharedTemplates) each use in turn.
+// <pid>" (application_name), so the rows that hold this binary's admin logins
+// (adminApplicationName) never hold it. Its mutex guards the connection, which TestMain, a
+// re-resolve (Open's clone, or a Filled template's copy in makeFilled) and Run's listing
+// (listSharedTemplates) each use in turn.
 type templateConn struct {
 	mu sync.Mutex
 	// server is the server's URL as DISPATCH_TEST_DATABASE_URL names it, with no bound of this

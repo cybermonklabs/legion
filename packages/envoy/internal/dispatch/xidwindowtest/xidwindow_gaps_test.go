@@ -16,8 +16,9 @@ import (
 
 // These tests are of the rig's judgment of gaps, which the race build does not make, so they are
 // out of it: //packages/envoy/internal/dispatch/xidwindowtest:xidwindowtest_alone_test runs them,
-// the package without the race detector, and xidwindowtest_host_test, also plain, the host rows
-// among them (go_name_lists.py holds that a plain target runs each).
+// the package without the race detector, and xidwindowtest_host_test and xidwindowtest_quota_test,
+// also plain, the host and quota rows among them (go_name_lists.py holds that a plain target runs
+// each).
 
 // A Linux build does not promise a schedstat file: gVisor exposes neither /proc/self/schedstat
 // nor /proc/thread-self/schedstat. Nor does it promise that a thread, or the process's memory, can
