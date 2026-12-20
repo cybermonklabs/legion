@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -186,13 +186,13 @@ func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (r
 	defer tx.Rollback(ctx)
 
 	if _, err := tx.Exec(ctx, `lock table events in access share mode nowait`); err != nil {
-		if IsLockNotAvailable(err) {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return 0, false, false, nil
 		}
 		return 0, false, false, fmt.Errorf("lock events for an issue_sessions fill batch: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`); err != nil {
-		if IsLockNotAvailable(err) {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return 0, false, false, nil
 		}
 		return 0, false, false, fmt.Errorf("lock issue_sessions for a fill batch: %w", err)
@@ -233,13 +233,4 @@ func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (r
 		return 0, false, true, fmt.Errorf("commit an issue_sessions fill batch: %w", err)
 	}
 	return written, lastIssueKey == nil, true, nil
-}
-
-// IsLockNotAvailable reports whether err is Postgres refusing a lock it could not take (55P03): a
-// NOWAIT lock another session holds, or a wait that reached lock_timeout. An ensure of a display
-// tree partition held back so is tried again by the boot, and a guarded drop held back so is skipped
-// by retention.
-func IsLockNotAvailable(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
 }

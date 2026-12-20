@@ -15,6 +15,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
@@ -123,7 +125,7 @@ func TestARevertsOneForwardMigrationThatFailsTakesBackNoneOfTheRollback(t *testi
 	insertTextTrees(t, store, 0, 2, "seed")
 	revert := revertSet(t)
 	revert[revertFile(t)] = &fstest.MapFile{Data: []byte(revertMigration(t) + failure)}
-	if err := store.migrate(ctx, revert); !isSQLState(err, "22012") {
+	if err := store.migrate(ctx, revert); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 		t.Fatalf("the revert's one forward migration, failing after its three parts, answered %v, want the division by zero (22012)", err)
 	}
 	if kind := textTreesKind(t, store); kind != "p" {
@@ -149,7 +151,7 @@ func TestARevertsOneForwardMigrationThatFailsTakesBackNoneOfTheRollback(t *testi
 		}
 		three["migrations/"+strconv.Itoa(revertVersion(t)+i)+"_"+name+".up.sql"] = &fstest.MapFile{Data: []byte(text)}
 	}
-	if err := control.migrate(ctx, three); !isSQLState(err, "22012") {
+	if err := control.migrate(ctx, three); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 		t.Fatalf("control: the rollback as three forward migrations, the last failing, answered %v, want the division by zero (22012)", err)
 	}
 	definition, _, held := textTreesLegacyCheck(t, control)

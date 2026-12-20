@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -401,7 +402,7 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 		default:
 		}
 		err := EnsureTextTreePartition(ctx, store.Pool, 14)
-		if err != nil && !isSQLState(err, "55P03") {
+		if err != nil && !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			t.Fatalf("an ensure of version 14 beside the FINALIZE answered %v, want a lock timeout or success", err)
 		}
 		return err == nil, err == nil
@@ -409,7 +410,7 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 	if !finalizeEnded {
 		finalizeErr = <-finalized
 	}
-	if !isSQLState(finalizeErr, "55P03") {
+	if !ReadSQLState(finalizeErr).Is(pgerrcode.LockNotAvailable) {
 		t.Errorf("the FINALIZE beside an older snapshot answered %v, want its lock timeout (55P03)", finalizeErr)
 	}
 	if finalizeTook < textTreeDetachLockTimeout || finalizeTook >= textTreeDetachLockTimeout+5*time.Second {
@@ -545,7 +546,7 @@ func TestARepairBehindAnOldSnapshotEndsWithItsLockTimeout(t *testing.T) {
 	began := time.Now()
 	err := EnsureTextTreePartition(ctx, otherProcessPool(t, store, 1), 12)
 	took := time.Since(began)
-	if !IsLockNotAvailable(err) {
+	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Errorf("a repair behind a snapshot older than its FINALIZE answered %v after %s, want its lock timeout (55P03)", err, took)
 	}
 	if took < textTreeDetachLockTimeout {

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -123,7 +124,7 @@ func leaveDetachPending(t *testing.T, store *Store, name string) {
 		t.Fatal(err)
 	}
 	_, err = detacher.Exec(ctx, `alter table public.text_trees detach partition `+pgx.Identifier{"public", name}.Sanitize()+` concurrently`)
-	if !isSQLState(err, "57014") {
+	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		t.Fatalf("the detach of %s beside a holder of text_trees answered %v, want its statement timeout 57014", name, err)
 	}
 	if err := held.Rollback(ctx); err != nil {
@@ -148,7 +149,7 @@ func TestARowNoPartitionCoversIsToldFromACheckViolationByItsFields(t *testing.T)
 		t.Fatal(err)
 	}
 	_, checkErr := store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('check'), 9, 12, '\x7b7d')`)
-	if !isSQLState(checkErr, "23514") {
+	if !ReadSQLState(checkErr).Is(pgerrcode.CheckViolation) {
 		t.Fatalf("control: an insert that breaks the CHECK constraint answered %v, want 23514", checkErr)
 	}
 	if isNoTextTreePartition(checkErr) {
@@ -271,7 +272,7 @@ func TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice(t *testing.T) {
 			t.Errorf("give the partition key back: %v", err)
 		}
 	}()
-	if err := EnsureTextTreePartition(ctx, store.Pool, version+1); !IsLockNotAvailable(err) {
+	if err := EnsureTextTreePartition(ctx, store.Pool, version+1); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Fatalf("control: a full ensure of version %d beside the key's holder answered %v, want 55P03", version+1, err)
 	}
 	for _, ensured := range []struct {
@@ -477,7 +478,7 @@ func TestAConcurrentDetachBehindAReaderPastItsLockTimeoutEndsWithIt(t *testing.T
 	began := time.Now()
 	err = detachTextTreePartition(ctx, otherProcessPool(t, store, 1), "text_trees_v9", detachConcurrently)
 	took := time.Since(began)
-	if !IsLockNotAvailable(err) {
+	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Errorf("the detach beside a reader that outlasts it answered %v after %s, want its lock timeout (55P03)", err, took)
 	}
 	if took < textTreeDetachLockTimeout {
@@ -807,7 +808,7 @@ func TestAGuardedDropFindsTheNameAttachedAgainAndSkipsItHoldingNoLockOnTheParent
 	if _, err := probeTx.Exec(ctx, `set local lock_timeout = '200ms'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := probeTx.Exec(ctx, `lock table only public.text_trees in access share mode`); !isSQLState(err, "55P03") {
+	if _, err := probeTx.Exec(ctx, `lock table only public.text_trees in access share mode`); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Fatalf("control: a lock of text_trees beside the holder answered %v, want 55P03", err)
 	}
 	_ = probeTx.Rollback(ctx)

@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -179,8 +179,8 @@ func TextTreePartitions(ctx context.Context, q Queryer) ([]TextTreePartition, er
 // since. It is 23514 naming text_trees and no constraint; a CHECK violation names its partition
 // and its constraint. The fields are read, not the message, which lc_messages translates.
 func isNoTextTreePartition(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23514" && pgErr.TableName == "text_trees" && pgErr.ConstraintName == ""
+	state := ReadSQLState(err)
+	return state.Is(pgerrcode.CheckViolation) && state.PgError().TableName == "text_trees" && state.PgError().ConstraintName == ""
 }
 
 // textTreesPartitioningVersionList is the versions of the three migrations that partition
@@ -665,18 +665,11 @@ func guardedDropTextTreePartition(ctx context.Context, pool *Pool, name string) 
 	switch {
 	case err == nil:
 		return true, nil
-	case errors.Is(err, errTextTreeAttached), isUndefinedTable(err):
+	case errors.Is(err, errTextTreeAttached), ReadSQLState(err).Is(pgerrcode.UndefinedTable):
 		return false, nil
 	default:
 		return false, fmt.Errorf("drop %s: %w", name, err)
 	}
-}
-
-// isUndefinedTable reports whether err is Postgres naming a relation that does not exist, or a
-// table that is no partition of the relation a detach names (both 42P01).
-func isUndefinedTable(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
 }
 
 // The ways a detach of a partition of text_trees is written (detachTextTreePartition).
@@ -702,7 +695,7 @@ func detachTextTreePartition(ctx context.Context, pool *Pool, name, how string) 
 // someone else, and is no error: the pass goes on to the guarded drop.
 func detachTextTreePartitionOn(ctx context.Context, conn *pgxpool.Conn, name, how string) error {
 	err := withDetachTimeouts(ctx, conn, `alter table public.text_trees detach partition `+pgx.Identifier{"public", name}.Sanitize()+` `+how)
-	if err != nil && !isUndefinedTable(err) {
+	if err != nil && !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 		return fmt.Errorf("detach %s %s: %w", name, how, err)
 	}
 	return nil
@@ -804,7 +797,7 @@ func DropTextTreePartitionsBelow(ctx context.Context, pool *Pool, bound int) (dr
 		switch {
 		case err == nil && gone:
 			dropped = append(dropped, name)
-		case IsLockNotAvailable(err):
+		case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 			skipped = append(skipped, name)
 		case err != nil:
 			return err

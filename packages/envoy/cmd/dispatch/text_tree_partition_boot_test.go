@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -124,7 +125,7 @@ func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	began := time.Now()
 	err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, window)
 	took := time.Since(began)
-	if !store.IsLockNotAvailable(err) {
+	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Errorf("the boot's ensure under a lock that outlasts its window answered %v, want the lock timeout 55P03", err)
 	}
 	if took < window || took > window+5*time.Second {
