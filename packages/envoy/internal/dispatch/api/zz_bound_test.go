@@ -65,6 +65,9 @@ func TestZZBoundUpload(t *testing.T) {
 			fmt.Printf("ZZUPLOAD %s, stored markdown, %dx: crafted=%d plain=%d bytes=%d status=%d time=%v calls=%d base=%d limit=%d unit=%d stopped=%v unitAtStop=%d stoppedBlocks=%d stoppedRestores=%d readings=%d firstReadings=%d GOMAXPROCS=%s GOMEMLIMIT=%d\n",
 				row.Name, mult, row.Crafted, row.Plain, len(spelled.Markdown), response.Code, took, report.Calls, report.Base, report.Limit, report.Unit, report.Stopped,
 				report.UnitAtStop, report.StoppedBlocks, report.StoppedRestores, report.Readings, report.FirstReadings, os.Getenv("GOMAXPROCS"), debug.SetMemoryLimit(-1))
+			// The upload's room and its settlement run after the answer; let them end before the
+			// next timed upload, whose unit counts every spelling in the process.
+			time.Sleep(45 * time.Second)
 		}
 	}
 }
