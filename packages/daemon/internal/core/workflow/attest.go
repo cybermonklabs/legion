@@ -131,8 +131,10 @@ type LateReview struct {
 // Task and its step's Place, the failed Input at its passed Head, and the review's head and body.
 // Where the settle returns a task whose own head's read lacks inputs, Lacking is each input that read
 // compared that the head does not contain, in key order (main's lackingInputs); where it returns a
-// task no read can serve, Unread says its step has no run in this generation. The runner names them
-// in the start, in main's words (cybermonklabs/legion#9982, workflow/attestation.go:787-808).
+// task no read can serve, Unread says its step has no run in this generation; where it returns a task
+// whose pull request moved after the read stood, MovedHead says its pull request's head moved after
+// its pass, and the step runs again at the new head. The runner names them in the start, in main's
+// words (cybermonklabs/legion#9982, workflow/attestation.go:787-808).
 type FailedInput struct {
 	Task       string
 	Place      int64
@@ -142,6 +144,7 @@ type FailedInput struct {
 	ReviewBody string
 	Lacking    []Input
 	Unread     bool
+	MovedHead  bool
 }
 
 // ReadInputs is the ancestry read of a passed task's head that its attestation waits for

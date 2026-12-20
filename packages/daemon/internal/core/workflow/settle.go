@@ -66,12 +66,16 @@ func rejoinsUnread(s State, t Task) bool {
 
 // lackingWhy is what the return of t of s carries to its implementer, as the task u the stepping holds
 // of its id. Where its head's read lacks inputs (readLacksInput), its joined head and each input that
-// head does not contain (lackingInputs), which the start names for its implementer to merge; else no
-// read can serve it (unreadable): its passed head, marked as having no run in this generation
-// (Unread).
+// head does not contain (lackingInputs), which the start names for its implementer to merge; where
+// its pull request moved after its pass (pullMovedAfterPass), its passed head, marked as moved
+// (MovedHead), so the implementer runs again at the new head; else no read can serve it (unreadable):
+// its passed head, marked as having no run in this generation (Unread).
 func lackingWhy(s State, t, u Task) FailedInput {
 	if readLacksInput(s, t) {
 		return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.JoinedHead, Lacking: lackingInputs(s, t)}
+	}
+	if pullMovedAfterPass(t) {
+		return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.PassedHead, MovedHead: true}
 	}
 	return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.PassedHead, Unread: true}
 }

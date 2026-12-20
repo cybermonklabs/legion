@@ -811,8 +811,10 @@
 //     read of its JoinedHead stands for the inputs it needs now; and Runs holds no run of it at its
 //     place: Runs is the current generation's, and a re-admission that carries the plan carries a
 //     task with none). The third: it implements, its own joined head is covered, and its own pull
-//     request holds another head. In the second and third cases its start carries its PassedHead,
-//     Unread, which the runner words as a step with no run in this generation. Task and Place are
+//     request holds another head. In the second case its start carries its PassedHead,
+//     Unread, which the runner words as a step with no run in this generation; in the third,
+//     its PassedHead, MovedHead, which the runner words as the pull request's head having moved
+//     after the task passed. Task and Place are
 //     its own, Input its id. Each task of that state that implements nothing, passed or waiting for
 //     attestation at the merge's gate, whose work is not on main and that cannot be read or whose
 //     pull request holds another head than its covered joined head, is rejoined as the attestation

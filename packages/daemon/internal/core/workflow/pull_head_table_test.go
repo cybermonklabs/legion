@@ -98,13 +98,30 @@ func TestPullHeadTable(t *testing.T) {
 		start State
 		check func(t *testing.T, s State, effects []Effect)
 	}{
-		{name: "pullMoved_moves", start: pullHeadMoved(), check: func(t *testing.T, s State, _ []Effect) {
+		{name: "pullMoved_moves", start: pullHeadMoved(), check: func(t *testing.T, s State, effects []Effect) {
 			if a := s.Tasks[0]; a.State != TaskRunning || a.Wait != "" || a.At != 1 || a.Pass != 1 {
 				t.Errorf("the settle left a %s, wait %q, at %d, pass %d; want running, waiting for nothing, at 1, pass 1",
 					a.State, a.Wait, a.At, a.Pass)
 			}
 			if !pullHeadOwes(s, "a", 1, Implementer) {
 				t.Errorf("the settle owes no implementer's start of a at 1: %+v", s.Owed)
+			}
+			// The return carries MovedHead, not Unread: the task has a current run, and its pull request moved.
+			found := false
+			for _, e := range effects {
+				if e.Kind == EffectOweTask && e.Owe.Task == "a" {
+					found = true
+					if !e.Owe.Failed.MovedHead {
+						t.Errorf("the owed start of a carries MovedHead=%v; want true", e.Owe.Failed.MovedHead)
+					}
+					if e.Owe.Failed.Unread {
+						t.Errorf("the owed start of a carries Unread=%v; want false (it has a run)", e.Owe.Failed.Unread)
+					}
+					break
+				}
+			}
+			if !found {
+				t.Errorf("the settle emitted no owe_task for a: %+v", effects)
 			}
 		}},
 		{name: "approvalBehind_moves", start: pullHeadBehind(), check: func(t *testing.T, s State, _ []Effect) {

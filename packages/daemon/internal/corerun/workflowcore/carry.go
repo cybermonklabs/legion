@@ -247,7 +247,7 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 		return start{}, err
 	}
 	switch {
-	case o.Failed.Unread || len(o.Failed.Lacking) > 0:
+	case o.Failed.Unread || o.Failed.MovedHead || len(o.Failed.Lacking) > 0:
 		s.reason = failedReason(o.Failed, reported.place.Position, "")
 	case ownHeadReturn(o):
 		s.reason = fmt.Sprintf("task %s step %d failed its own head %s: the read of that head lacks an input, or no run of this "+
@@ -298,9 +298,15 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 // failedReason is the reason of the start of a returned task, from why the core returned it (f) and,
 // for a failed attestation, the step's position and report. A task whose own head's read lacks inputs
 // (Lacking) is told the inputs not contained, as key=head in sorted order, for its implementer to
-// merge; a task no read can serve (Unread), that its step has no run in this generation.
+// merge; a task no read can serve (Unread), that its step has no run in this generation; a task whose
+// pull request moved after its read stood (MovedHead), that its pull request's head moved after its
+// pass and the step runs again at the new head.
 func failedReason(f workflow.FailedInput, position int, report string) string {
 	switch {
+	case f.MovedHead:
+		return fmt.Sprintf("task %s head %s: the pull request's head moved after the task passed, so the step "+
+			"runs again at the new head. Keep your own commits and hand off again.",
+			f.Task, f.Head)
 	case f.Unread:
 		return fmt.Sprintf("task %s head %s cannot be read for its inputs: its step has no run in this generation of the "+
 			"issue. Make sure the task's branch contains every input it needs, keep your own commits, and hand off again.",
