@@ -58,7 +58,26 @@ var hnswBuildSettings = []string{
 // maintenance memory is a fraction of it (the plan's Decision "The seed drops and rebuilds the
 // HNSW index around its vector writes"). Each build is serial and bounded, for the reason
 // hnswBuildSettings gives.
+//
+// Where embeddings carries the per-row copy into meaning_vectors (perRowCopyStands), each batch
+// copies its vectors there in one statement (meaningVectorCopies) with that trigger off for the
+// batch, rather than through it: the trigger runs meaning_vectors_sync once for each vector, and
+// that function plans each of its statements again on each call (plan_cache_mode =
+// force_custom_plan). At scale 0.05 on the test server this step took 1m43.8s through the
+// trigger and takes 13.1s so, with the same rows in meaning_vectors; a vector through the trigger
+// read 213 to 300 buffers, where the update and the batch's copy read 83 to 169. The trigger goes
+// off and on again inside the batch's transaction (ALTER TABLE ... DISABLE TRIGGER, which takes
+// SHARE ROW EXCLUSIVE on embeddings until the batch ends, and nothing else writes the seed's
+// database), so a batch that fails rolls the turn-off back with its rows, and the trigger is
+// enabled after every batch, committed or not. session_replication_role = replica would turn off
+// every ordinary trigger of every table instead, among them the statement triggers of embeddings
+// that the seed's writes need (meaning_vectors_clear, and search_coverage_embeddings_update,
+// which counts the coverage).
 func (r *seedRun) writeEmbeddings(ctx context.Context) error {
+	copies, err := r.perRowCopyStands(ctx)
+	if err != nil {
+		return err
+	}
 	indexes, err := r.hnswIndexes(ctx)
 	if err != nil {
 		return err
@@ -89,14 +108,30 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 				}
 				literal = append(literal, vectorLiteral(aroundCentre(centre, random)))
 			}
-			_, err := tx.Exec(ctx, `
+			if copies {
+				if _, err := tx.Exec(ctx, `alter table public.embeddings disable trigger meaning_vectors_update`); err != nil {
+					return fmt.Errorf("turn off the per-row copy into meaning_vectors for the batch: %w", err)
+				}
+			}
+			if _, err := tx.Exec(ctx, `
 				update embeddings e
 				   set embedding = v.embedding::vector, model = $1, embedded_hash = e.content_hash,
 				       embedded_at = $2, pending_since = $2, next_attempt_at = $2, attempt_count = 0
 				  from unnest($3::text[], $4::text[], $5::text[]) as v (kind, id, embedding)
 				 where e.kind = v.kind and e.id = v.id
-			`, embeddingModel, at, kinds[from:to], ids[from:to], literal)
-			return err
+			`, embeddingModel, at, kinds[from:to], ids[from:to], literal); err != nil {
+				return err
+			}
+			if !copies {
+				return nil
+			}
+			if _, err := tx.Exec(ctx, meaningVectorCopies, kinds[from:to], ids[from:to]); err != nil {
+				return fmt.Errorf("copy the batch's vectors into meaning_vectors: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `alter table public.embeddings enable trigger meaning_vectors_update`); err != nil {
+				return fmt.Errorf("turn the per-row copy into meaning_vectors on again: %w", err)
+			}
+			return nil
 		}); err != nil {
 		return err
 	}
@@ -151,6 +186,42 @@ func (r *seedRun) hnswIndexes(ctx context.Context) ([]hnswIndex, error) {
 	}
 	return indexes, nil
 }
+
+// perRowCopyStands reports whether embeddings carries the trigger meaning_vectors_update
+// (migration 20261212052521) enabled as that migration made it, for every ordinary session: the
+// trigger that copies each vector written into meaning_vectors, which writeEmbeddings turns off
+// for each batch and stands in for. A database migrated to a release before meaning_vectors
+// (--no-migrate) has no such trigger, and the seed writes no copy there, as that release's
+// triggers would write none.
+func (r *seedRun) perRowCopyStands(ctx context.Context) (bool, error) {
+	var stands bool
+	if err := r.database.Pool.QueryRow(ctx, `select exists (select 1 from pg_trigger
+		where tgrelid = 'public.embeddings'::regclass and tgname = 'meaning_vectors_update' and tgenabled = 'O')`).
+		Scan(&stands); err != nil {
+		return false, fmt.Errorf("read the trigger meaning_vectors_update of embeddings: %w", err)
+	}
+	return stands, nil
+}
+
+// meaningVectorCopies copies the vectors of one batch, the rows of embeddings ($1, $2 are their
+// kinds and ids), into meaning_vectors: the insert meaning_vectors_sync (migration 20261212052520)
+// makes for each vector, made once for the batch. The function's deletes before it find nothing on
+// the seed's rows, which held no vector and so no copy before the batch; the owner advisory lock
+// it takes keeps it from the server's fill, and no server runs on the seed's database; and a row
+// whose owner meaning_vectors_owner does not find gets no copy here, as it gets none from the
+// function, which queues its owner's repair instead, and none of the seed's rows is such a row
+// (TestSeedCopiesItsVectorsAsThePerRowCopyDoes).
+const meaningVectorCopies = `
+	insert into public.meaning_vectors as v (project_key, kind, id, owner_id, author_kind, model, embedding)
+	select o.project_key, e.kind, e.id, o.owner_id, o.author_kind, e.model, e.embedding::public.halfvec(1536)
+	  from unnest($1::text[], $2::text[]) as k (kind, id)
+	  join public.embeddings e on e.kind = k.kind and e.id = k.id
+	 cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
+	 where e.embedding is not null and e.model is not null
+	on conflict (project_key, kind, id) do update
+	   set model = excluded.model, embedding = excluded.embedding,
+	       owner_id = excluded.owner_id, author_kind = excluded.author_kind
+	 where (v.model, v.embedding) is distinct from (excluded.model, excluded.embedding)`
 
 // windowedKinds is each kind of row meaning search embeds in windows of its blocks rather than
 // whole, in the order embeddedRows takes them: a document's, an ask's, a comment's and a

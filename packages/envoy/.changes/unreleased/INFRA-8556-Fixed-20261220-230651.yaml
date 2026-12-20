@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  `dispatch-seed` copies the vectors it writes into `meaning_vectors` with one statement for each
+  batch of 200, rather than through the trigger `meaning_vectors_update`. That trigger runs
+  `meaning_vectors_sync` once for each vector, and the function plans its statements again on each
+  call. At `--scale 0.05` on the test server the embeddings step took 1m43.8s, and now takes 13.1s.
+  The copies, their partitions and the queued owner repairs are the same as the trigger's. A scale
+  1.9 seed slowed to about 10 vectors a second in that step. The trigger is off only inside each
+  batch's transaction, so it stays enabled after every batch, and a batch that fails rolls back
+  the change with its rows. A database with no such trigger, from a release before
+  `meaning_vectors` (`--no-migrate`), gets no copies, as before.
+time: 2026-12-20T23:06:51Z
+custom:
+  Issue: INFRA-8556
