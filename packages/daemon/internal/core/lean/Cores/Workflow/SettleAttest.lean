@@ -1801,7 +1801,7 @@ theorem moves_r2 {s : State} {T : Task} (h : MovesOn s T) :
   unfold WorkRejected WorkUnreported at hn
   cases hi : implements T
   · have hst : WorkStandsDoc s T := by
-      rcases hws.2.2.2.2 with h | h
+      rcases hws.2.2.2.2 with h | ⟨h, -⟩
       · exact h
       · rw [hi] at h; exact absurd h (by decide)
     have h0 := stands_r1 hst
@@ -1816,6 +1816,16 @@ theorem moves_r2 {s : State} {T : Task} (h : MovesOn s T) :
           · simp [h0, h1, h2, h4]
         · exact absurd ⟨hi, Or.inr (Or.inl h4)⟩ hn
   · simp
+
+/-- A task the settle settles past the rejoin is not one the skip of a work that does not stand leaves: its work
+stands, or it waits at a review. -/
+theorem settled_r1 {s : State} {T : Task} (h : WaitsSettled s T) :
+    ((stepRow s T).completed == 0 &&
+      ((stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person) &&
+      (stepAt T T.«at»).1.phase != Reviewing) = false := by
+  rcases h.2.2.2.2 with hs | ⟨-, hp⟩
+  · rw [stands_r1 hs, Bool.false_and]
+  · simp [hp]
 
 theorem moves_r3 {s : State} {T : Task} (h : MovesOn s T) :
     ((stepAt T T.«at»).1.phase == Reviewing && !onMain T &&
@@ -1886,9 +1896,12 @@ theorem waiting_of_r2 {s : State} {T : Task} (hw : WaitsReady s T)
     · exact Or.inr (Or.inr h)
   · exact ⟨hi, hw, Or.inl (not_stands_of_r1 hu)⟩
 
-/-- A task waiting with its join ready that the rejoin does not take is one the settle settles past the rejoin: its
-work stands, or it implements. -/
+/-- A task waiting with its join ready that the rejoin does not take, and that the skip of a work that does not stand
+does not leave, is one the settle settles past the rejoin: its work stands, or it implements and waits at a review. -/
 theorem settled_of_r2 {s : State} {T : Task} (hw : WaitsReady s T)
+    (h1 : ((stepRow s T).completed == 0 &&
+      ((stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person) &&
+      (stepAt T T.«at»).1.phase != Reviewing) = false)
     (h : (!implements T && ((stepRow s T).completed == 0 &&
         ((stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person) ||
       ((stepRow s T).verdict == VerdictFail || (stepRow s T).decision.state == DecisionChangesRequested) ||
@@ -1900,21 +1913,28 @@ theorem settled_of_r2 {s : State} {T : Task} (hw : WaitsReady s T)
     have := waiting_r2 ⟨hi, hw, Or.inl hu⟩
     rw [h] at this
     exact Bool.noConfusion this
-  · exact Or.inr rfl
+  · cases hu : ((stepRow s T).completed == 0 &&
+        ((stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person))
+    · exact Or.inl (stands_of_r1 hu)
+    · rw [hu, Bool.true_and] at h1
+      exact Or.inr ⟨rfl, by simpa using h1⟩
 
 theorem moves_of_r2 {s : State} {T : Task} (hw : WaitsReady s T) (hl : ReviewLets s T)
+    (h1 : ((stepRow s T).completed == 0 &&
+      ((stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person) &&
+      (stepAt T T.«at»).1.phase != Reviewing) = false)
     (h : (!implements T && ((stepRow s T).completed == 0 &&
         ((stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person) ||
       ((stepRow s T).verdict == VerdictFail || (stepRow s T).decision.state == DecisionChangesRequested) ||
       unreported (stepRow s T) || !joinedCurrent s.tasks T)) = false) :
     MovesOn s T := by
-  refine ⟨settled_of_r2 hw h, fun ⟨hi, hr⟩ => ?_, hl⟩
+  refine ⟨settled_of_r2 hw h1 h, fun ⟨hi, hr⟩ => ?_, hl⟩
   have := waiting_r2 ⟨hi, hw, Or.inr hr⟩
   rw [h] at this
   exact Bool.noConfusion this
 
-/-- A task that enters its review again neither rejoins nor moves on: it waits, its work stands or it implements, the
-rejoin does not send it back, and its review does not let it through. -/
+/-- A task that enters its review again neither rejoins nor moves on: it waits, its work stands or it implements and
+waits at a review, the rejoin does not send it back, and its review does not let it through. -/
 theorem reenters_not {s : State} {T : Task} (h : ReentersReview s T) :
     ¬ (RejoinsIdle s T ∨ RejoinsWaiting s T) ∧ ¬ MovesOn s T := by
   obtain ⟨hw, hn, hl⟩ := h
@@ -1924,7 +1944,7 @@ theorem reenters_not {s : State} {T : Task} (h : ReentersReview s T) :
     · rw [hw.1] at hp; exact absurd hp (by decide)
     · rw [hw.2.1] at hw'; exact absurd hw' (by decide)
   · rcases c.2.2 with hu | hr
-    · rcases hw.2.2.2.2 with hs | hi
+    · rcases hw.2.2.2.2 with hs | ⟨hi, -⟩
       · exact hu hs
       · rw [c.1] at hi; exact absurd hi (by decide)
     · exact hn ⟨c.1, hr⟩
@@ -1939,6 +1959,9 @@ theorem not_reenters_of_moves {s : State} {T : Task} (h : MovesOn s T) : ¬ Reen
 /-- A task waiting with its join ready, that the rejoin does not send back, and whose review guard holds enters its
 review again. -/
 theorem reenters_of_r3 {s : State} {T : Task} (hw : WaitsReady s T)
+    (h1 : ((stepRow s T).completed == 0 &&
+      ((stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person) &&
+      (stepAt T T.«at»).1.phase != Reviewing) = false)
     (h2 : (!implements T && ((stepRow s T).completed == 0 &&
         ((stepRow s T).decision.state != DecisionApproved || (stepRow s T).decision.person) ||
       ((stepRow s T).verdict == VerdictFail || (stepRow s T).decision.state == DecisionChangesRequested) ||
@@ -1947,11 +1970,11 @@ theorem reenters_of_r3 {s : State} {T : Task} (hw : WaitsReady s T)
       !((stepRow s T).decision.state == DecisionApproved && (stepRow s T).decision.head == T.pullHead &&
         (!(stepRow s T).decision.person || (stepRow s T).commit != "" || (stepRow s T).record != ""))) = true) :
     ReentersReview s T := by
-  refine ⟨settled_of_r2 hw h2, fun ⟨hi, hr⟩ => ?_, fun hl => ?_⟩
+  refine ⟨settled_of_r2 hw h1 h2, fun ⟨hi, hr⟩ => ?_, fun hl => ?_⟩
   · have := waiting_r2 ⟨hi, hw, Or.inr hr⟩
     rw [h2] at this
     exact Bool.noConfusion this
-  · have := moves_r3 (moves_of_r2 hw hl h2)
+  · have := moves_r3 (moves_of_r2 hw hl h1 h2)
     rw [h3] at this
     exact Bool.noConfusion this
 
@@ -2435,10 +2458,26 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
             rw [moves_r2 c] at hr2; exact Bool.false_ne_true hr2
         · rename_i hr2
           split at hy
+          · rename_i hr1
+            injection hy with hy
+            subst hy
+            have hRno : ¬ (RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) := by
+              rintro (c | c)
+              · exact absurd (idleNo c hr hw) id
+              · exact hr2 (waiting_r2 c)
+            have hMno : ¬ MovesOn st.s T := fun c => by
+              rw [settled_r1 c.1] at hr1; exact Bool.false_ne_true hr1
+            have hEno : ¬ ReentersReview st.s T := fun c => by
+              rw [settled_r1 c.1] at hr1; exact Bool.false_ne_true hr1
+            exact hQ.skip (hGood _ (fun c _ => absurd c hRno) (fun c => absurd c hMno) (fun c => absurd c hEno)) hyAt
+              (hStep _ (fun c => absurd c hRno) (fun c => absurd c hMno) (fun c => absurd c hEno) (fun _ _ _ => rfl))
+          rename_i hr1
+          split at hy
           · rename_i hr3
             injection hy with hy
             subst hy
-            have hRE : ReentersReview st.s T := reenters_of_r3 hWR (Bool.eq_false_iff.mpr hr2) hr3
+            have hRE : ReentersReview st.s T :=
+              reenters_of_r3 hWR (Bool.eq_false_iff.mpr hr1) (Bool.eq_false_iff.mpr hr2) hr3
             obtain ⟨hRno, hMno⟩ := reenters_not hRE
             have hp : (stepAt T T.«at»).1.phase = Reviewing := reenters_review hRE
             have hpx : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase = Reviewing := by
@@ -2471,7 +2510,8 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
             obtain ⟨hHeld, hPass⟩ := passAttested_waiting x n hxl hxa hwx hsx
             obtain ⟨hF, -⟩ := moveOn_frame x n _ _ _ hxl hxN
             have hmv : MovesOn st.s T :=
-              moves_of_r2 hWR (lets_of_r3 (Bool.eq_false_iff.mpr hr3)) (Bool.eq_false_iff.mpr hr2)
+              moves_of_r2 hWR (lets_of_r3 (Bool.eq_false_iff.mpr hr3)) (Bool.eq_false_iff.mpr hr1)
+                (Bool.eq_false_iff.mpr hr2)
             refine hQ.step (move_step hQ.1 hSx hxl hxN (by rw [hU, hUT]; exact hr) (by rw [hU, hUT]; exact hw) _ _ _
                 (by rw [hU, hUT]; exact (endingOf_fields _ _ _ _ _).1))
               hF (fun k hk hkl => rowsOf_moveOn x n _ _ _ hxl hxN (hRk k hk hkl)) hdn

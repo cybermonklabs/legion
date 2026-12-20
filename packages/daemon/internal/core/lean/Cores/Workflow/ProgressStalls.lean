@@ -509,14 +509,14 @@ def unstoodRank (x : String) : Nat := if x = "w" then 1 else 0
 /-- **The control of the unstood rejoin** (`UnstoodRules.lean`; the classification's row "Review handler:
 HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)"), which was this stall's control on #10082's copy.
 Task `w` implements nothing, is not on main, and waits for its attestation at its test, its input `a` done, while its
-row there is not completed and holds no approval: the state is in `WorkNotStanding`. #10082's settle skipped it and the
-fact left `w` with no next move. The settle now rejoins it: `w` waits for the join of its next attempt (M5). -/
+row there is not completed and holds no approval (`WorkUnstood`). #10082's settle skipped it and the fact left `w` with
+no next move. The settle now rejoins it: `w` waits for the join of its next attempt (M5). -/
 theorem workUnstood_rejoins :
-    Inv workUnstood ∧ Kept workUnstood ∧ Close.WorkNotStanding workUnstood ∧ implements unstoodWait = false ∧
+    Inv workUnstood ∧ Kept workUnstood ∧ Close.WorkUnstood workUnstood unstoodWait ∧ implements unstoodWait = false ∧
       onMain unstoodWait = false ∧ ((factOf step workUnstood [] 300 [] []).tasks.getD 1 default).wait = WaitJoin ∧
       ∀ reaches, Progressing reaches (factOf step workUnstood [] 300 [] []) := by
-  refine ⟨by inv_dec unstoodRank, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, fun reaches => ?_⟩
+  refine ⟨by inv_dec unstoodRank, by decide +kernel, by unfold Close.WorkUnstood; decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, fun reaches => ?_⟩
   intro _ x ⟨hx, hF⟩
   have hl : (factOf step workUnstood [] 300 [] []).tasks =
       [(factOf step workUnstood [] 300 [] []).tasks.getD 0 default,

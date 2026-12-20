@@ -3,16 +3,22 @@ import Cores.Workflow.Witnesses.UnstoodReentry
 /-!
 # UnstoodWaits: the settle waits for a report no waiting task will make (INFRA-6532, t-g1-rhb)
 
-The rule of `UnstoodRules.lean` (LEGION, Envoy 2026-12-19 20:38:36Z), planted three ways and each refuted on
-ClassifyUnstood's route (`Witnesses/UnstoodReentry.lean`):
+The rule of `UnstoodRules.lean` (LEGION, Envoy 2026-12-19 20:38:36Z, as he read it at 2026-12-20 02:06:49Z; and his
+merged-task rule of 2026-12-17 22:52Z), planted five ways and each refuted on ClassifyUnstood's route
+(`Witnesses/UnstoodReentry.lean`). The planted passes are the copy's pass with one choice changed (`passWith`), but
+#10082's.
 
-- `skipPass`: the settle's unstood skip kept for a task that implements (cb2c4582's pass on this core: the rejoin for a
-  task that implements nothing, then `if unstood then continue`). `UnstoodMoves` is the rule over every stepping: each
-  task waiting ready for its attestation where its work does not stand, at a line with an attesting place, leaves its
-  wait, where it implements whenever its review does not let it through. The copy keeps it (`rule`); `skipPass` does
-  not (`refutes_skip`): it leaves `z` waiting at its gate, nothing owed.
+- `skipPass`: the unstood skip kept for a task that implements at a review too (cb2c4582's pass on this core).
+  `UnstoodMoves` is the rule over every stepping: each task waiting ready for its attestation where its work does not
+  stand, at a line with an attesting place, leaves its wait, where it implements whenever its review does not let it
+  through. The copy keeps it (`rule`); `skipPass` does not (`refutes_skip`): it leaves `z` waiting at its gate, nothing
+  owed.
 - `basePass`: #10082's pass, the skip before any rejoin: it leaves `z` waiting too, and the attester `w` that implements
   nothing (`refutes_base`).
+- `fallPass`: the fall-through at every step, the move without a completion: `z` at its test, a step that is no review,
+  is moved past it though it has not reported (`refutes_fall`; the copy waits, `waits_unreported`).
+- `mainWaitPass`: the skip kept at a review where the task's own pull request merged: `z`, merged, waits on at its
+  review with no report to come (`refutes_mainWait`; the copy moves it on by its merge, `merged_moves`).
 - `keepPass`: the pass whose re-entry keeps only t-g1-pm's case of a person's approval (`keepHeldApprovalPm`: an
   `unreported` row, its completion nonzero). `PersonDecides` is the rule's last part on the route: the re-entered
   review's report is decided by the person's approval and `z` passes to its merge. The copy keeps it (`decides`);
@@ -21,9 +27,10 @@ ClassifyUnstood's route (`Witnesses/UnstoodReentry.lean`):
 - `ratedRowOld`: the row a taken report writes, completed at the report's time; at time 0 it reads as not completed
   (`refutes_time`). The copy's `ratedRow` writes at least 1 (`report_stands`), so a report at any time stands its work.
 
-`controls`: on the route the copy enters `z`'s review again and the planted passes leave it waiting; with `z`'s row
-completed (`Witnesses.UnstoodReentry.reportedFirst`) every pass moves `z` on, so they differ by the work's standing
-alone; on t-g1-pm's case (an `unreported` row) the copy and `keepPass` both keep the person's approval.
+`controls`, `move_controls` and `keep_control` show each planted pass agrees with the copy outside its one case: with
+`z`'s row completed every pass moves `z` on; off main at the review the fall-through and the merged skip enter `z`'s
+review again as the copy does; on t-g1-pm's case (an `unreported` row) the copy and `keepPass` both keep the person's
+approval.
 -/
 
 namespace Workflow.Faults.UnstoodWaits
@@ -32,8 +39,11 @@ open Workflow Workflow.SettleAttest Workflow.Witnesses.UnstoodReentry
 
 /-! ## The planted passes -/
 
-/-- The settle's pass with the unstood skip kept for a task that implements. -/
-def skipPass (st : Stepping) : Stepping := Id.run do
+/-- The copy's pass with its two planted choices: `skips t step` is where a task that implements and whose work does
+not stand waits on (the copy: at a step that is no review), and `reenter` enters a review again (the copy:
+`reenterReview`). -/
+def passWith (skips : Task → LineStep → Bool) (reenter : Stepping → Nat → Stepping) (st : Stepping) : Stepping :=
+  Id.run do
   if !st.s.attests || st.s.lingers then
     return st
   let mut st := finishAttested st
@@ -55,12 +65,12 @@ def skipPass (st : Stepping) : Stepping := Id.run do
     if !implements t && (unstood || rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
-    if unstood then
+    if unstood && skips t step then
       continue
     if step.phase == Reviewing && !onMain t &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
           (!row.decision.person || row.commit != "" || row.record != "")) then
-      st := reenterReview st ti
+      st := reenter st ti
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
@@ -69,6 +79,17 @@ def skipPass (st : Stepping) : Stepping := Id.run do
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
+
+/-- The unstood skip kept for a task that implements at every step, a review too. -/
+def skipPass : Stepping → Stepping := passWith (fun _ _ => true) reenterReview
+
+/-- The unstood fall-through at every step: a task that implements moves on at a step that is no review without a
+completion. -/
+def fallPass : Stepping → Stepping := passWith (fun _ _ => false) reenterReview
+
+/-- The skip kept at a review too where the task's own pull request merged: its merge moves it on no more. -/
+def mainWaitPass : Stepping → Stepping :=
+  passWith (fun t step => step.phase != Reviewing || onMain t) reenterReview
 
 /-- #10082's pass: the unstood skip before any rejoin. -/
 def basePass (st : Stepping) : Stepping := Id.run do
@@ -124,40 +145,7 @@ def reenterReviewPm (st : Stepping) (ti : Nat) : Stepping :=
   else st
 
 /-- The copy's pass with the re-entry of `reenterReviewPm`. -/
-def keepPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
-    return st
-  let mut st := finishAttested st
-  let settled := st.s
-  for t in settled.tasks do
-    let (ti, _) := taskIndex st.s.tasks t.id
-    let (_, ready) := joinInputs settled.tasks t
-    if !implements t && ready &&
-        (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t && t.«at» != 0 then
-      st := rejoinAttester st ti
-      continue
-    let (step, ok) := stepAt t t.«at»
-    if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
-      continue
-    let row := rowAt st.s.rows t.id t.«at» step.role
-    let unstood := row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person)
-    let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && (unstood || rejected || unreported row || !joinedCurrent settled.tasks t) then
-      st := rejoinAttester st ti
-      continue
-    if step.phase == Reviewing && !onMain t &&
-        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
-          (!row.decision.person || row.commit != "" || row.record != "")) then
-      st := reenterReviewPm st ti
-      continue
-    let (word, writer) := handoffOf step.phase
-    let word := if writer != row.role then "" else word
-    let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
-    let (ended, worked) := endingOf st.s t step.phase row entry
-    st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
-  return st
+def keepPass : Stepping → Stepping := passWith (fun _ step => step.phase != Reviewing) reenterReviewPm
 
 /-! ## The rule over every stepping -/
 
@@ -235,6 +223,56 @@ theorem refutes_base : ¬ UnstoodMoves basePass := by
   obtain ⟨hN, ha, hl, hj, hw, hu, hok, hlets⟩ := waiting_case
   exact h waitingSt hN ha hl 1 hj hw hu hok hlets controls.2.2.2.2.2.2.2.1
 
+/-! ## No move past a step that has not reported, but by the task's own merge -/
+
+/-- `z` at its test, a step that is no review, its work not standing, as the settle's pass reads it. -/
+def atTestSt : Stepping := { s := atTest, effects := [], «at» := 300 }
+
+/-- `z` at its review, its work not standing, its own pull request merged, as the settle's pass reads it. -/
+def mergedSt : Stepping := { s := mergedRoute, effects := [], «at» := 300 }
+
+/-- The rule at a step that is no review (LEGION 2026-12-20 02:06:49Z): `z`, whose work there does not stand, waits on
+at its test, moved past no step that has not reported. -/
+def WaitsUnreported (pass : Stepping → Stepping) : Prop :=
+  ((pass atTestSt).s.tasks.getD 0 default).wait = WaitAttestation ∧ ((pass atTestSt).s.tasks.getD 0 default).«at» = 2
+
+/-- The copy keeps it. -/
+theorem waits_unreported : WaitsUnreported Workflow.settlePass := by
+  unfold WaitsUnreported
+  decide +kernel
+
+/-- **Planted: the move without a completion.** The fall-through at every step moves `z` past its test, which has not
+reported. -/
+theorem refutes_fall : ¬ WaitsUnreported fallPass := by
+  unfold WaitsUnreported
+  decide +kernel
+
+/-- The merged-task rule at a review (LEGION 2026-12-17 22:52Z): `z`, whose own pull request merged, moves on to its
+merge, place 3, though its review has not reported: the merge is the outcome. -/
+def MergedMoves (pass : Stepping → Stepping) : Prop := ((pass mergedSt).s.tasks.getD 0 default).«at» = 3
+
+/-- The copy keeps it. -/
+theorem merged_moves : MergedMoves Workflow.settlePass := by
+  unfold MergedMoves
+  decide +kernel
+
+/-- **Planted: on main at a review, the task keeps waiting.** `z` waits on at its review with nothing owed, and no
+report will come: the stall of the on-main trace (`Witnesses.UnstoodReentry.merged`). -/
+theorem refutes_mainWait : ¬ MergedMoves mainWaitPass := by
+  unfold MergedMoves
+  decide +kernel
+
+/-- The controls of `refutes_fall` and `refutes_mainWait`: off main at the review the copy, `fallPass` and
+`mainWaitPass` all enter `z`'s review again; `mainWaitPass` keeps `z` waiting at its test as the copy does, and
+`fallPass` moves the merged `z` on as the copy does, so each planted pass differs from the copy in its one case. -/
+theorem move_controls :
+    ((Workflow.settlePass routeSt).s.tasks.getD 0 default).wait = "" ∧
+      ((fallPass routeSt).s.tasks.getD 0 default).wait = "" ∧
+      ((mainWaitPass routeSt).s.tasks.getD 0 default).wait = "" ∧
+      ((mainWaitPass atTestSt).s.tasks.getD 0 default).wait = WaitAttestation ∧
+      ((fallPass mergedSt).s.tasks.getD 0 default).«at» = 3 := by
+  decide +kernel
+
 /-! ## The person's approval decides the re-entered report -/
 
 /-- The rule's last part on the route: after the pass, the reviewer's report of the re-entered review at `h1` is
@@ -296,6 +334,16 @@ theorem refutes_time : ¬ RowStands ratedRowOld := fun h => h default 0 default 
 #guard_msgs in #print axioms refutes_skip
 /-- info: 'Workflow.Faults.UnstoodWaits.refutes_base' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes_base
+/-- info: 'Workflow.Faults.UnstoodWaits.waits_unreported' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms waits_unreported
+/-- info: 'Workflow.Faults.UnstoodWaits.refutes_fall' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes_fall
+/-- info: 'Workflow.Faults.UnstoodWaits.merged_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms merged_moves
+/-- info: 'Workflow.Faults.UnstoodWaits.refutes_mainWait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes_mainWait
+/-- info: 'Workflow.Faults.UnstoodWaits.move_controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms move_controls
 /-- info: 'Workflow.Faults.UnstoodWaits.decides' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms decides
 /-- info: 'Workflow.Faults.UnstoodWaits.refutes_keep' depends on axioms: [propext, Classical.choice, Quot.sound] -/

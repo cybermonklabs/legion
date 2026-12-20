@@ -754,6 +754,11 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- an attestation head rejoins. Reached by: `Workflow.Progress.Stalls.mergeMissingHead_stalls`,
     -- `Workflow.Witnesses.ReachMergeMissing.route_stalls`
     sorry
+  by_cases h9 : WorkNotStanding (closeFact step s «at» mid post)
+  · -- GAP: an implementing task waiting at a step that is no review whose work does not stand, which the settle leaves
+    -- waiting (LEGION 2026-12-20 02:06:49Z). ClassifyUnstood's route 3 reads it as unreachable. Closed by: that
+    -- reading as an invariant every step and engine write keeps (t-g1-rhb, `UnstoodInv`).
+    sorry
   by_cases h10 : ¬ HeadsRecorded (closeFact step s «at» mid post)
   · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED (a pass at no head). After-cutover PR: the review handler as
     -- an engine write (`infra-6532/review-handler`). Reached by: `Workflow.Progress.Stalls.headsUnrecorded_stalls`
@@ -769,7 +774,7 @@ theorem closeProgress_step : CloseProgressKept step := by
   · -- GAP: SelfCovered. Closed by: the self-cover invariant over every engine write, proved on infra-6532/progress (05e22ad4: ProgressSelfCoveredStep10.runFacts_selfCovered, with KeptAll.frame in ProgressKeptAll.lean), ported to #10082 after the cutover
     sorry
   exact close_progress reaches s «at» mid post hs hX hS hM hK
-    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h7, h8,
+    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h7, h8, h9,
       Classical.not_not.mp h10, h11, h12, h13⟩ hR
 
 /-- info: 'Workflow.Progress.Close.close_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/

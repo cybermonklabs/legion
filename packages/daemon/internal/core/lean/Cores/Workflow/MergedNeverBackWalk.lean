@@ -1385,6 +1385,8 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
   if !implements t && (unstood || rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
+  if unstood && step.phase != Reviewing then
+    return .yield st
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
         (!row.decision.person || row.commit != "" || row.record != "")) then

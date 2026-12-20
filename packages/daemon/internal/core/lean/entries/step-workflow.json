@@ -8371,6 +8371,11 @@
       "test": "TestLean_Witnesses_UnstoodReentry_control_reported"
     },
     {
+      "name": "Workflow.Witnesses.UnstoodReentry.nonReview_waits",
+      "module": "Cores.Workflow.Witnesses.UnstoodReentry",
+      "test": "TestLean_Witnesses_UnstoodReentry_nonReview_waits"
+    },
+    {
       "name": "Workflow.Witnesses.UnstoodReentry.waiting_rejoins",
       "module": "Cores.Workflow.Witnesses.UnstoodReentry",
       "test": "TestLean_Witnesses_UnstoodReentry_waiting_rejoins"
@@ -8394,6 +8399,16 @@
       "name": "Workflow.Faults.UnstoodWaits.report_stands",
       "module": "Cores.Workflow.Faults.UnstoodWaits",
       "test": "TestLean_Faults_UnstoodWaits_report_stands"
+    },
+    {
+      "name": "Workflow.Faults.UnstoodWaits.waits_unreported",
+      "module": "Cores.Workflow.Faults.UnstoodWaits",
+      "test": "TestLean_Faults_UnstoodWaits_waits_unreported"
+    },
+    {
+      "name": "Workflow.Faults.UnstoodWaits.merged_moves",
+      "module": "Cores.Workflow.Faults.UnstoodWaits",
+      "test": "TestLean_Faults_UnstoodWaits_merged_moves"
     }
   ],
   "faults": [
@@ -10753,6 +10768,26 @@
       "refutes": "Workflow.Faults.UnstoodWaits.report_stands",
       "witness": "Workflow.Faults.UnstoodWaits.refutes_time",
       "test": "TestLean_Faults_UnstoodWaits_refutes_time"
+    },
+    {
+      "id": "unstood-move-unreported",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.UnstoodWaits",
+      "refutes": "Workflow.Faults.UnstoodWaits.waits_unreported",
+      "witness": "Workflow.Faults.UnstoodWaits.refutes_fall",
+      "test": "TestLean_Faults_UnstoodWaits_refutes_fall",
+      "valid": "Workflow.Faults.UnstoodWaits.move_controls",
+      "valid_test": "TestLean_Faults_UnstoodWaits_move_controls"
+    },
+    {
+      "id": "unstood-merged-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.UnstoodWaits",
+      "refutes": "Workflow.Faults.UnstoodWaits.merged_moves",
+      "witness": "Workflow.Faults.UnstoodWaits.refutes_mainWait",
+      "test": "TestLean_Faults_UnstoodWaits_refutes_mainWait",
+      "valid": "Workflow.Faults.UnstoodWaits.move_controls",
+      "valid_test": "TestLean_Faults_UnstoodWaits_move_controls"
     }
   ]
 }

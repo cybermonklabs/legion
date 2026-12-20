@@ -199,6 +199,8 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
   if !implements t && (unstood || rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
+  if unstood && step.phase != Reviewing then
+    return .yield st
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
@@ -277,11 +279,12 @@ def WaitsReady (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true
 
 /-- doc.go lines 652-653 and 657-658: such a task whose wait the settle settles past the rejoin: its work stands, or it
-implements, so no rejoin takes it whatever its row holds (LEGION 2026-12-19 20:38:36Z: a task that implements goes on to
-its review check, where its work does not stand too). -/
+implements and waits at a review, the one step a task whose work does not stand goes on from (LEGION 2026-12-19
+20:38:36Z, as he read it at 2026-12-20 02:06:49Z: the review is entered again, and no other step that has not reported
+is passed). -/
 def WaitsSettled (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧
-    (WorkStandsDoc s t ∨ implements t = true)
+    (WorkStandsDoc s t ∨ implements t = true ∧ (stepAt t t.«at»).1.phase = Reviewing)
 
 /-- doc.go lines 725-729: such a task that implements nothing, its work not standing (a waiting task runs no step, so
 no report will stand it), failed or requesting changes, its row holding only the completion a rejoin kept
