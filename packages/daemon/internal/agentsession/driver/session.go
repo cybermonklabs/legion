@@ -49,9 +49,13 @@ type session struct {
 	// fed is the newest seq the driver has fed to Step, or read up to.
 	fed    int64
 	window reqctx.Window
-	// snaps is the State after each event fed since the window's checkpoint, the first being
-	// the state the window opened with, for the core_state of the next checkpoint.
-	snaps []snap
+	// origin is the core state and the facts as of the window's floor, its checkpoint's
+	// covers_to_seq, and since is every event fed after it: the state and facts at a later seq,
+	// which the next checkpoint carries, are folded again from them.
+	origin snap
+	since  []event.Event
+	// facts are the sums as of the newest event fed.
+	facts facts
 	// planned is each call's tool_planned body; replyCalls each call's function_call item;
 	// startedOn the executor that started each call.
 	planned    map[core.CallID]event.ToolPlanned
@@ -71,6 +75,7 @@ type session struct {
 type snap struct {
 	seq   int64
 	state core.State
+	facts facts
 }
 
 // errLeaseLost ends a session's loop whose lease is gone.
@@ -189,6 +194,7 @@ func (s *session) resume() error {
 	s.workspace = loaded.Head.Spec.Workspace
 	s.setup()
 	var floor int64
+	var baseFacts facts
 	if loaded.Checkpoint != nil {
 		cp, err := event.Decode[event.Checkpoint](loaded.Checkpoint.Body)
 		if err != nil {
@@ -198,6 +204,7 @@ func (s *session) resume() error {
 			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
 		}
 		floor = cp.CoversToSeq
+		baseFacts = factsOf(cp, s.state)
 	} else {
 		parent := ""
 		if s.head.Spec.Parent != nil {
@@ -213,7 +220,7 @@ func (s *session) resume() error {
 		s.window.Events[i].Raw = nil
 	}
 	s.fed = floor
-	s.snaps = []snap{{seq: floor, state: s.state}}
+	s.origin, s.facts = snap{seq: floor, state: s.state, facts: baseFacts}, baseFacts
 	// Every plan of the tail is read first, so a reply fed before its calls' plans takes the
 	// placement they were planned with.
 	for _, ev := range slices.Concat(loaded.Calls, loaded.Tail) {
@@ -234,7 +241,7 @@ func (s *session) resume() error {
 	if loaded.Checkpoint == nil {
 		// The session's first decision: the checkpoint that opens its first window with the head
 		// every request of the window keeps.
-		open, err := reqctx.Open(s.newWindowHead(), core.EncodeState(s.snaps[0].state))
+		open, err := reqctx.Open(s.newWindowHead(), core.EncodeState(s.origin.state))
 		if err != nil {
 			return err
 		}
@@ -398,6 +405,12 @@ func (s *session) reconcileOn(id string, calls []string) (executor.Reconciliatio
 		if err == nil || s.isLost(err) || s.ctx().Err() != nil {
 			return rec, err
 		}
+		if errors.Is(err, executor.ErrUnauthorized) {
+			// A wrong token does not heal by asking again. The session stops with its lease kept,
+			// so it is taken again only once the lease runs out, and each attempt is logged as an
+			// error by the loop.
+			return rec, fmt.Errorf("executor %s refused the driver's token: %w", id, err)
+		}
 		s.d.cfg.Logger.Warn("driver: reconcile failed; asking again", "session", s.id, "executor", id, "wait", wait, "error", err)
 		if err := s.d.cfg.Clock.Sleep(s.ctx(), wait); err != nil {
 			return rec, err
@@ -465,17 +478,19 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 			s.queue = append(s.queue, effects...)
 		}
 	}
+	s.since = append(s.since, ev)
+	s.facts = s.facts.add(ev, s.planned)
 	if reply, ok := ce.(core.Reply); ok && act && s.d.cfg.CostLimit > 0 && reply.Turn == s.state.Turn && s.state.Phase == core.Running {
-		// The limit is judged after each reply, on what the log records the turn's calls cost. A
-		// resume does not judge it again: the cancel_applied the limit wrote replays its end.
-		if _, usage := s.turnFacts(int(reply.Turn)); usage.CostUSD >= s.d.cfg.CostLimit {
+		// The limit is judged after each reply, on what the log records the turn cost, compaction
+		// included. A resume does not judge it again: the cancel_applied the limit wrote replays
+		// its end.
+		if t := s.facts.turn; int64(t.Turn) == reply.Turn && t.Usage.CostUSD >= s.d.cfg.CostLimit {
 			s.queue = append(s.queue, s.apply(core.LimitReached{Turn: reply.Turn})...)
 		}
 	}
 	if cp, ok := ce.(core.Checkpoint); ok {
-		s.pruneSnaps(cp.CoversTo)
+		s.rebase(cp.CoversTo)
 	}
-	s.snaps = append(s.snaps, snap{seq: ev.Seq, state: s.state})
 	return nil
 }
 
@@ -493,27 +508,32 @@ func (s *session) index(ev event.Event) {
 	}
 }
 
-// stateAt is the State after the newest event at or before seq.
-func (s *session) stateAt(seq int64) core.State {
-	st := s.snaps[0].state
-	for _, sn := range s.snaps {
-		if sn.seq > seq {
+// at is the core state and the facts after the newest event at or before seq, folded from the
+// window's base over the events fed since, as a driver that resumed from the log would hold them:
+// Step is given the log's events only, with their effects discarded.
+func (s *session) at(seq int64) (core.State, facts) {
+	st, f := s.origin.state, s.origin.facts
+	for _, ev := range s.since {
+		if ev.Seq > seq {
 			break
 		}
-		st = sn.state
+		if ce, err := s.translate(ev); err == nil && ce != nil {
+			st, _ = core.Step(st, ce)
+		}
+		f = f.add(ev, s.planned)
 	}
-	return st
+	return st, f
 }
 
-// pruneSnaps keeps the states from the one a checkpoint covering up to coversTo opens with.
-func (s *session) pruneSnaps(coversTo int64) {
-	keep := 0
-	for i, sn := range s.snaps {
-		if sn.seq <= coversTo {
-			keep = i
-		}
+// rebase moves the base to a checkpoint's covers_to_seq, which its new window opens at.
+func (s *session) rebase(coversTo int64) {
+	st, f := s.at(coversTo)
+	s.origin = snap{seq: coversTo, state: st, facts: f}
+	i := slices.IndexFunc(s.since, func(ev event.Event) bool { return ev.Seq > coversTo })
+	if i < 0 {
+		i = len(s.since)
 	}
-	s.snaps = append([]snap(nil), s.snaps[keep:]...)
+	s.since = slices.Clone(s.since[i:])
 }
 
 // catchUp reads the log after the newest seq fed and feeds each event in order. While a model call

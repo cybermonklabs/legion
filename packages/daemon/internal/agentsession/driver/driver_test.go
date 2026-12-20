@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -293,6 +294,192 @@ func TestACancelStopsTheModelCall(t *testing.T) {
 	got := kinds(r.events(sid))
 	if slices.Contains(got, event.KindModelReply) || !slices.Contains(got, event.KindCancelApplied) {
 		t.Fatalf("the log holds %v, want a cancel_applied and no model_reply", got)
+	}
+}
+
+// A cancel read in the same catch-up as the tool result that asks for the next model call stops
+// the turn with no further model call: the queued CallModel is withdrawn by the cancel fed after
+// it. Control: a driver that runs every queued effect calls the model a second time, and its reply
+// lands after the turn's cancelled end.
+func TestACancelReadWithAResultStartsNoModelCall(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	var turnCalls atomic.Int32
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		turnCalls.Add(1)
+		if len(req.results()) > 0 {
+			return say("after the tool"), nil
+		}
+		return calls(toolCall{"call_1", "bash", `{"command":"sleep 0.5; printf hi"}`}), nil
+	}
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	r.start("driver", func(c *Config) {
+		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
+			if _, ok := e.(core.ToolStarted); ok {
+				// Hold the loop until the result and the cancel are both in the log, so one
+				// catch-up reads them together.
+				once.Do(func() { close(held); <-release })
+			}
+		}
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "go")
+	testwait.Receive(t, "the loop to feed tool_started", held)
+	r.await(sid, "the tool's result", kind(event.KindToolResult))
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
+		event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	time.Sleep(1500 * time.Millisecond)
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled {
+		t.Errorf("turn 1 ended %s, want cancelled", b.Code)
+	}
+	var after []event.Kind
+	for _, ev := range r.events(sid) {
+		if ev.Seq > end.Seq {
+			after = append(after, ev.Kind)
+		}
+	}
+	if n := turnCalls.Load(); n != 1 || len(after) > 0 {
+		t.Fatalf("the model was called %d times (want 1), and the log holds %v after turn 1's cancelled end (want nothing)", n, after)
+	}
+}
+
+// A failed compaction before a model call stops the turn with context_overflow, and the model call
+// it was made for does not run. Control: a driver that calls the model after its compaction failed
+// writes a model_reply after cancel_applied.
+func TestAFailedCompactionStartsNoModelCall(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\nYou code.\n")
+	var turnCalls atomic.Int32
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.system != "You code." {
+			return failed("the summary model is down"), nil
+		}
+		turnCalls.Add(1)
+		return say("answered " + req.lastUser()), nil
+	}
+	_, stop := r.start("first", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "one")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	stop()
+	r.start("second", func(c *Config) { c.CompactAt = 1 })
+	r.send(sid, "d2", "two")
+	end := r.await(sid, "turn 2 to end", turnEnded(2))
+	time.Sleep(1500 * time.Millisecond)
+	got := kinds(r.events(sid))
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeContextOverflow {
+		t.Errorf("turn 2 ended %s, want context_overflow; log %v", b.Code, got)
+	}
+	if n := turnCalls.Load(); n != 1 {
+		t.Fatalf("the turn's model was called %d times (want 1, turn 1's only); log %v", n, got)
+	}
+}
+
+// A cancel read after a call's Run was queued, and before the Run was carried out, starts no tool:
+// the call never runs, and the turn's cancel_applied closes it. Control: a driver that runs every
+// queued RunTool starts the tool after the cancel, and its tool_started follows the cancel.
+func TestACancelReadBeforeAQueuedRunStartsNoTool(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	marker := filepath.Join(t.TempDir(), "ran")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) > 0 {
+			return say("after"), nil
+		}
+		return calls(
+			toolCall{"c1", "bash", fmt.Sprintf(`{"command":"echo c1 >> %s; sleep 5"}`, marker)},
+			toolCall{"c2", "bash", fmt.Sprintf(`{"command":"echo c2 >> %s; sleep 5"}`, marker)},
+		), nil
+	}
+	held, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	r.start("driver", func(c *Config) {
+		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
+			if _, ok := e.(core.ToolPlanned); ok {
+				// Hold the loop after the first plan, so the cancel is read before any Run.
+				once.Do(func() { close(held); <-release })
+			}
+		}
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "go")
+	testwait.Receive(t, "the loop to feed the first tool_planned", held)
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
+		event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	time.Sleep(500 * time.Millisecond)
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled {
+		t.Errorf("turn 1 ended %s, want cancelled", b.Code)
+	}
+	var started []string
+	cancelSeq := int64(0)
+	for _, ev := range r.events(sid) {
+		switch ev.Kind {
+		case event.KindCancelRequested:
+			cancelSeq = ev.Seq
+		case event.KindToolStarted:
+			started = append(started, fmt.Sprintf("%s@%d", decode[event.ToolStarted](t, ev).CallID, ev.Seq))
+		}
+	}
+	data, _ := os.ReadFile(marker)
+	if len(started) > 0 || len(data) > 0 {
+		t.Fatalf("after the cancel at seq %d the driver started %v and the tools wrote %q; want no start", cancelSeq, started, data)
+	}
+}
+
+// A turn whose replies cost $1 each reaches a $2.50 limit at its third reply although the driver
+// compacts before every model call: the turn's spend and the session's totals live in the driver's
+// sums and in each checkpoint, not in the window a checkpoint cuts. The newest checkpoint carries
+// the spend of every reply it covers, which a resume starts from. Control: a driver that sums the
+// window only ends the turn done after every reply, with $1 of usage.
+func TestTheCostLimitHoldsAcrossACompaction(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		res := calls(toolCall{"c", "bash", `{"command":"printf x"}`})
+		if len(req.results()) >= 6 {
+			res = say("done")
+		}
+		res.Step.Usage.CostUSD = 1
+		return res, nil
+	}
+	r.start("driver", func(c *Config) { c.CompactAt = 1; c.CostLimit = 2.5 })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "go")
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	evs := r.events(sid)
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCostLimit || b.Usage.CostUSD != 3 {
+		t.Fatalf("turn 1 ended %s with usage $%.2f, want cost_limit at $3; log %v", b.Code, b.Usage.CostUSD, kinds(evs))
+	}
+	var newest event.Checkpoint
+	for _, ev := range evs {
+		if ev.Kind == event.KindCheckpoint {
+			if cp := decode[event.Checkpoint](t, ev); cp.Method != event.MethodOpen {
+				newest = cp
+			}
+		}
+	}
+	var covered float64
+	for _, ev := range evs {
+		if ev.Kind == event.KindModelReply && ev.Seq <= newest.CoversToSeq {
+			covered += decode[event.ModelReply](t, ev).Usage.CostUSD
+		}
+	}
+	if newest.Turn == nil || newest.Turn.Turn != 1 || newest.Turn.Usage.CostUSD != covered || newest.Totals.CostUSD != covered || covered < 2 {
+		t.Fatalf("the newest checkpoint carries turn %+v and totals %+v, want turn 1 and totals at the $%.0f its covered replies cost (at least $2)",
+			newest.Turn, newest.Totals, covered)
 	}
 }
 

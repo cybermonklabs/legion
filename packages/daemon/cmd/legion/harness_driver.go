@@ -49,6 +49,8 @@ type driverFlags struct {
 	compactAt          int
 	outputTokens       int
 	costLimit          float64
+	// models is harness.models of --config, which --models-file overrides.
+	models *modelTable
 }
 
 func (f *driverFlags) register(cmd *cobra.Command) {
@@ -70,7 +72,7 @@ func (f driverFlags) config(log sessionlog.Log, resolve func(context.Context, st
 	if f.agentsDir == "" {
 		return driver.Config{}, errors.New("--agents-dir names no directory")
 	}
-	deployment, err := loadModelTable(f.modelsFile)
+	deployment, err := f.deployment()
 	if err != nil {
 		return driver.Config{}, err
 	}
@@ -130,21 +132,18 @@ type modelTable struct {
 	Roles map[string][]string `yaml:"roles"`
 }
 
-// loadModelTable reads the model table at path, refusing a key it does not know.
-func loadModelTable(path string) (agentdef.Deployment, error) {
-	if path == "" {
-		return agentdef.Deployment{}, errors.New("--models-file names no file")
+// deployment is the model table of --models-file, else the one under harness.models of --config.
+func (f driverFlags) deployment() (agentdef.Deployment, error) {
+	t := f.models
+	if f.modelsFile != "" {
+		read, err := readModelTable(f.modelsFile)
+		if err != nil {
+			return agentdef.Deployment{}, err
+		}
+		t = read
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return agentdef.Deployment{}, err
-	}
-	defer f.Close()
-	var t modelTable
-	dec := yaml.NewDecoder(f)
-	dec.KnownFields(true)
-	if err := dec.Decode(&t); err != nil {
-		return agentdef.Deployment{}, fmt.Errorf("model table %s: %w", path, err)
+	if t == nil {
+		return agentdef.Deployment{}, errors.New("no model table: give --models-file, or harness.models in --config")
 	}
 	d := agentdef.Deployment{Roles: t.Roles, Providers: map[string]agentdef.Provider{}}
 	for name, p := range t.Providers {
@@ -159,6 +158,22 @@ func loadModelTable(path string) (agentdef.Deployment, error) {
 		d.Providers[name] = provider
 	}
 	return d, nil
+}
+
+// readModelTable reads the model table at path, refusing a key it does not know.
+func readModelTable(path string) (*modelTable, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var t modelTable
+	dec := yaml.NewDecoder(f)
+	dec.KnownFields(true)
+	if err := dec.Decode(&t); err != nil {
+		return nil, fmt.Errorf("model table %s: %w", path, err)
+	}
+	return &t, nil
 }
 
 // executors resolves an executor id: the one in this process, else the one the log's registry
@@ -236,6 +251,7 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	hf.register(cmd)
 	df.register(cmd)
 	ef.register(cmd)
+	registerHarnessConfig(cmd, &df.models)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarness(ctx, hf, df, ef, cmd.InOrStdin(), stdout, logger); err != nil {
@@ -304,6 +320,7 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 	var df driverFlags
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database, reached directly, not through a transaction pooler, since the driver LISTENs")
 	df.register(cmd)
+	registerHarnessConfig(cmd, &df.models)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessDriver(ctx, dsnFile, df, logger); err != nil {
@@ -352,6 +369,7 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&tokenFile, "executor-token-file", "", "the file holding the bearer token a driver sends")
 	cmd.Flags().StringVar(&url, "executor-url", "", "the URL drivers reach this executor at; http://<the address it listens on> when empty")
 	ef.register(cmd)
+	registerHarnessConfig(cmd, nil)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessExecutor(ctx, dsnFile, id, listen, tokenFile, url, ef, logger); err != nil {
@@ -434,6 +452,7 @@ func newHarnessMigrateCommand(stdout, stderr io.Writer) *cobra.Command {
 	}
 	var dsnFile string
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database, as a login that owns its schema")
+	registerHarnessConfig(cmd, nil)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		if dsnFile == "" {
 			fmt.Fprintln(stderr, "legion harness migrate: --postgres-dsn-file names no file")

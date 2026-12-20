@@ -26,8 +26,11 @@ legion gh	hidden	words unread
 legion git	hidden	words unread
 legion git-credential	hidden	words unread
 legion harness
-legion harness gateway	--agent string	--executor-id string	--listen string	--postgres-dsn-file string	--stdio bool	--token-file string
-legion harness run	--agent string	--executor-id string	--listen string	--postgres-dsn-file string	--stdio bool	--token-file string
+legion harness driver	--agents-dir string	--compact-at int	--config string	--cost-limit float64	--lease duration	--models-file string	--output-tokens int	--owner string	--postgres-dsn-file string	--renew duration	--skills-dir stringArray	--stop duration	--tool-env stringArray
+legion harness executor	--config string	--executor-dir string	--executor-id string	--executor-listen string	--executor-token-file string	--executor-url string	--postgres-dsn-file string	--workdir string
+legion harness gateway	--agent string	--config string	--executor-id string	--listen string	--postgres-dsn-file string	--stdio bool	--token-file string
+legion harness migrate	--config string	--postgres-dsn-file string
+legion harness run	--agent string	--agents-dir string	--compact-at int	--config string	--cost-limit float64	--executor-dir string	--executor-id string	--lease duration	--listen string	--models-file string	--output-tokens int	--owner string	--postgres-dsn-file string	--renew duration	--skills-dir stringArray	--stdio bool	--stop duration	--token-file string	--tool-env stringArray	--workdir string
 legion harness tool	hidden
 legion harness toolwrap	hidden
 legion intake
