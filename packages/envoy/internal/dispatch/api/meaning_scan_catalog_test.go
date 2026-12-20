@@ -99,9 +99,13 @@ var (
 	meaningCatalogCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	meaningCatalogDigestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	meaningCatalogDecimal       = regexp.MustCompile(`^-?[0-9]+$`)
-	// meaningCatalogSavepoint is the SQL of pgx's nested transaction, which
-	// embeddingProjectKeysFilled opens on a meaning transaction for its read.
-	meaningCatalogSavepoint = regexp.MustCompile(`^(?:savepoint|release savepoint|rollback to savepoint) sp_[0-9]+$`)
+	// meaningCatalogSavepoint is the SQL of the savepoint embeddingProjectKeysFilled opens on a
+	// meaning transaction for its read, and of its two ends (endEmbeddingProjectKeysFilledRead).
+	meaningCatalogSavepoint = map[string]bool{
+		embeddingProjectKeysFilledSavepoint: true,
+		embeddingProjectKeysFilledUndo:      true,
+		embeddingProjectKeysFilledRelease:   true,
+	}
 )
 
 // The functions the catalog is about, by the names the runtime gives them: read from the methods
@@ -194,16 +198,18 @@ func meaningCatalogBound(t *testing.T, s *server) time.Duration {
 }
 
 // meaningCatalogUtility reports whether statement is one EXPLAIN cannot plan, so that it has no
-// query id the catalog can give it on the catalog's own database: a setting, or a pgx savepoint.
+// query id the catalog can give it on the catalog's own database: a setting, or a statement of the
+// progress read's savepoint.
 func meaningCatalogUtility(statement string) bool {
-	return strings.HasPrefix(statement, "set local ") || meaningCatalogSavepoint.MatchString(statement)
+	return strings.HasPrefix(statement, "set local ") || meaningCatalogSavepoint[statement]
 }
 
 // meaningCatalogStatements is text, one Exec a transaction sent, as the statements Postgres runs
-// of it. beginSearchScan and readBM25 join their settings with "; ", which none of them holds; a
-// query stays whole, since its literals may hold that separator.
+// of it. beginSearchScan and readBM25 join their settings with "; ", which none of them holds, and
+// endEmbeddingProjectKeysFilledRead the two ends of the progress read's savepoint; a query stays
+// whole, since its literals may hold that separator.
 func meaningCatalogStatements(text string) []string {
-	if strings.HasPrefix(text, "set local ") {
+	if strings.HasPrefix(text, "set local ") || text == embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease {
 		return strings.Split(text, "; ")
 	}
 	return []string{text}
