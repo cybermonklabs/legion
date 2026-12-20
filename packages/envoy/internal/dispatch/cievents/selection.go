@@ -40,7 +40,7 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites))}
 	written, kept := map[string]bool{}, map[string]bool{}
 	for _, run := range h.Runs {
-		if dispatch.Written(run) {
+		if false && dispatch.Written(run) {
 			written[run.Name] = true
 			continue
 		}
