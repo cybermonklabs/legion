@@ -228,6 +228,7 @@ func TestAHeldForwardWhoseFormerHoldersRelayCopiedItEndsForwardedOnce(t *testing
 	t.Run("a pinned retry that meets another writer's marked late frame reaches the holder once", pinnedRetryPastAnotherWritersMarkedLateFrameReachesItOnce)
 	t.Run("a pinned retry that meets a frame the lane withdrew for a holder with no record reaches the holder once", pinnedRetryPastANoRecordMarkReachesItOnce)
 	t.Run("a pinned retry that meets a marked late frame while the role is away reaches the holder once", pinnedRetryPastAMarkWhileTheRoleIsAwayReachesItOnce)
+	t.Run("holder_gone_marked_duplicate", holderGoneMarkedDuplicateReachesTheNewHolderOnce)
 	t.Run("a frame withdrawn while the role was away reaches the holder once past the mark when the role returns", frameWithdrawnWhileAwayReachesTheReturningHolderOnce)
 	t.Run("a frame the holder's relay copied while away reaches the holder once when the role returns", frameCopiedWhileAwayReachesTheReturningHolderOnce)
 	rig := newCrashRig(t)
@@ -971,6 +972,55 @@ func pinnedRetryPastAMarkWhileTheRoleIsAwayReachesItOnce(t *testing.T) {
 	rig.idle(rig.cfg(), role)
 
 	requireOneDeliveryPastTheFrame(t, rig, h, role, message, item, earlier, other, b)
+}
+
+// As H2, with the holder's session record gone before the retry and another session holding the
+// role. The lane's first forward to A meets another writer's late frame of the message, which that
+// writer's mark withdrew, and its acknowledgement is lost; A's record is then deleted and B claims
+// the role through the claim route with its handover stopped (skipClaimHandover), so B's takeover
+// record of A stands unfinished until the retry has settled. The retry finds A with no record and
+// makes the forward once more (settleBeforeTheDrop), whose duplicate names the marked frame. A
+// takeover copies nothing of a frame whose mark stands (takenRoleFrameOutcome), so the retry
+// forwards past the frame on A's subject, and the record's next pass copies that forward to the
+// kept lane, whose handover reaches B. A retry that counted the duplicate delivered because the
+// record stands would leave B nothing.
+func holderGoneMarkedDuplicateReachesTheNewHolderOnce(t *testing.T) {
+	t.Parallel()
+	rig := newCrashRig(t)
+	const a, b, role, message = "ses_gone_dup_a", "ses_gone_dup_b", "gonedup", "a pinned retry meeting a marked late frame of a holder with no record"
+	rig.gone(a)
+	claimAway(t, rig, a, role)
+	next := rig.relayed(b, answerDone)
+	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, message)
+	earlier := storeEarlierFrame(t, rig, a, item, true, bus.Keep{})
+	markEarlierFrame(t, rig, role, a, item, earlier)
+	met, proceed := make(chan struct{}), make(chan struct{})
+	letProceed := sync.OnceFunc(func() { close(proceed) })
+	t.Cleanup(letProceed)
+	loseFirstAcknowledgementOf(rig, message, func() {
+		close(met)
+		<-proceed
+	})
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{skipClaimHandover: func(r string) bool { return r == role }})
+
+	sendOnLane(t, rig, item)
+	testwait.Receive(t, "the lane's first forward to "+a+" to meet the marked frame", met)
+	deleteSessionRecord(t, rig, a)
+	rig.claim(rig.mux, b, role)
+	if record := rig.onlyRecord(role, a); record.Previous != a || record.Finished {
+		t.Fatalf("%s's takeover record of %s is %+v before the retry, want an unfinished record from %s", b, role, record, a)
+	}
+	letProceed()
+	rig.cfg().roleForwards.settled(t)
+	if record := rig.onlyRecord(role, a); record.Finished {
+		t.Fatalf("%s's takeover record of %s finished before its first pass: %+v", b, role, record)
+	}
+	rig.sweep(rig.cfg(), role)
+
+	heardOnceThroughHandover(t, rig, next, b, role, "the role's holder "+b, message, item.EventID)
+	if deliverable := deliverableFrames(t, rig, b, role, item.EventID); deliverable != 1 {
+		t.Errorf("%s's subject holds %d deliverable frames of %s, want one", b, deliverable, item.EventID)
+	}
 }
 
 // H5. A frame the lane withdrew while the role was away reaches the holder once past its mark when

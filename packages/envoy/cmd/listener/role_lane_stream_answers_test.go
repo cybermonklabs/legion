@@ -223,6 +223,7 @@ func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 // failed.
 func TestRoleLaneHoldsAMessageWhoseKeepFailedOnNATS(t *testing.T) {
 	t.Parallel()
+	t.Run("pending_keep_owns_delivery", pendingKeepOwnsDelivery)
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithStreamMaxBytes(fullStreamMaxBytes)))
 	const role = "kept-on-a-full-stream"
 	bustest.FillStream(t, harness.client)
@@ -264,6 +265,343 @@ func TestRoleLaneHoldsAMessageWhoseKeepFailedOnNATS(t *testing.T) {
 	if strings.Contains(harness.logs.String(), `"msg":"listener role has no holder"`) {
 		t.Fatalf("a message whose keep failed on NATS was given up as no_holder:\n%s", harness.logs.String())
 	}
+	noException(t, probe)
+}
+
+// pendingKeepEndedLine is the INFO line of a held message whose keep's answer was lost and whose
+// copy, met again, had already ended on its kept lane (rolePendingKeepEndedLine).
+const pendingKeepEndedLine = "listener role message's pending keep had already ended on its kept lane"
+
+// A keep that stored the message and whose answer was lost owns the message's delivery: the lane
+// meets that same keep again before it resolves a holder or keeps the message anew, so neither a
+// forward to a live holder nor a new copy goes beside the kept one. Each arm runs one listener on
+// crashRig, its sessions on their real consumers and relay, with the lost answer forced through the
+// keep's publish (pendingKeep).
+func pendingKeepOwnsDelivery(t *testing.T) {
+	t.Parallel()
+	t.Run("undrained", pendingKeepUndrained)
+	t.Run("already_drained", pendingKeepAlreadyDrained)
+	t.Run("at_hold_bound", pendingKeepAtHoldBound)
+	t.Run("at_stop", pendingKeepAtStop)
+	t.Run("unread_receipt_at_stop", pendingKeepUnreadAtStop)
+}
+
+// pendingKeep is a crash rig and a delivery configuration of its own, which the row hands the
+// message to as the lane's subscription does (deliver), whose keeps of the message go through the
+// stream with one answer lost. When unsentFirst says so, the message's first keep sends nothing,
+// so the lane holds the message, with its slot, and its retry makes the keep whose answer is lost.
+// That keep stores the copy, reports its sequence on stored and waits for proceed before it answers
+// bus.ErrUnacknowledged. Each keep publish of the message after it records its message id (after)
+// and is answered by the stream, or by answer where the row gives one.
+type pendingKeep struct {
+	rig     *crashRig
+	cfg     listenerDeliveryHandlerConfig
+	role    string
+	item    contracts.Envelope
+	stored  chan uint64
+	gate    chan struct{}
+	proceed func()
+	mu      sync.Mutex
+	lost    string
+	after   []string
+}
+
+func newPendingKeep(t *testing.T, role, message string, unsentFirst bool, answer func(bus.StoredAck) bus.StoredAck) *pendingKeep {
+	t.Helper()
+	p := &pendingKeep{rig: newCrashRig(t), role: role, item: newEnvelope("agent", contracts.RoleTopicPrefix+role, message),
+		stored: make(chan uint64, 1), gate: make(chan struct{})}
+	lostCall := int32(1)
+	if unsentFirst {
+		lostCall = 2
+	}
+	var calls atomic.Int32
+	cfg := p.rig.cfg()
+	publish := cfg.keepPublish
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		if item.EventID != p.item.EventID {
+			return publish(ctx, subject, item, msgID, keep)
+		}
+		switch call := calls.Add(1); {
+		case call < lostCall:
+			return bus.StoredAck{}, fmt.Errorf("%w: the connection was not back in time", bus.ErrNotSent)
+		case call == lostCall:
+			ack, err := publish(ctx, subject, item, msgID, keep)
+			if err != nil || ack.Duplicate {
+				p.stored <- 0
+				return ack, err
+			}
+			p.mu.Lock()
+			p.lost = msgID
+			p.mu.Unlock()
+			p.stored <- ack.Sequence
+			<-p.gate
+			return bus.StoredAck{}, fmt.Errorf("%w: the keep's acknowledgement was lost", bus.ErrUnacknowledged)
+		}
+		p.mu.Lock()
+		p.after = append(p.after, msgID)
+		p.mu.Unlock()
+		ack, err := publish(ctx, subject, item, msgID, keep)
+		if err == nil && answer != nil {
+			ack = answer(ack)
+		}
+		return ack, err
+	}
+	p.cfg = wireTestRoleForwarder(t, cfg)
+	p.proceed = sync.OnceFunc(func() { close(p.gate) })
+	t.Cleanup(p.proceed)
+	return p
+}
+
+// deliver hands the message to the configuration's handler on a goroutine of its own, as the role
+// lane's subscription does, and returns the channel closed once the handler returns.
+func (p *pendingKeep) deliver(t *testing.T) <-chan struct{} {
+	t.Helper()
+	msg := &natsgo.Msg{Data: marshalListenerEnvelope(t, p.item)}
+	handler := coreNATSDeliveryHandler(p.cfg)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		handler(msg)
+	}()
+	return returned
+}
+
+// awaitStored returns the sequence of the copy the keep whose answer is lost stored.
+func (p *pendingKeep) awaitStored(t *testing.T) uint64 {
+	t.Helper()
+	seq := testwait.Receive(t, "the message's keep to store its copy before its answer is lost", p.stored)
+	if seq == 0 {
+		t.Fatalf("the keep whose answer the row loses stored no new copy of %s:\n%s", p.item.EventID, p.rig.harness.logs.String())
+	}
+	return seq
+}
+
+// drainedTo has holder claim the role, waits until the claim's handover forwarded the copy kept at
+// kept to holder, holder's relay acknowledged that forward and the lane's cursor passed the copy,
+// and returns holder's deliveries of the message.
+func (p *pendingKeep) drainedTo(t *testing.T, standIn *sessionStandIn, holder string, kept uint64) []relayedFrame {
+	t.Helper()
+	rig := p.rig
+	rig.claim(rig.mux, holder, p.role)
+	rig.idle(rig.cfg(), p.role)
+	got := framesOf(rig.throughMarker(standIn, holder), p.item.PayloadSummary)
+	if len(got) != 1 || got[0].item.KeptAt == nil {
+		t.Fatalf("%s received the message as %v before the keep's answer, want the kept copy's one forward", holder, framesAt(got))
+	}
+	awaitAcked(t, rig.consumers, holder, got[0].seq)
+	cursor, err := rig.harness.client.ReadKeptRoleCursorAt(rig.ctx, p.role, keptLane{role: p.role}.cursorSubject())
+	if err != nil || cursor.Cursor.Kept < kept {
+		t.Fatalf("role %s's kept cursor is %+v (%v), want it past the kept copy at %d", p.role, cursor.Cursor, err, kept)
+	}
+	return got
+}
+
+// requireOneDelivery fails t unless the role's holders received the message once, under its own
+// event id, in heard.
+func (p *pendingKeep) requireOneDelivery(t *testing.T, heard []relayedFrame) {
+	t.Helper()
+	if len(heard) != 1 || heard[0].item.EventID != p.item.EventID {
+		t.Fatalf("the role's holders received the message as %v, want exactly one delivery, under %s:\n%s", framesAt(heard), p.item.EventID, p.rig.harness.logs.String())
+	}
+}
+
+// requireNoNewKeep fails t unless every keep publish of the message after the one whose answer was
+// lost went under that keep's message id, and the role's kept lane holds the one copy it stored.
+func (p *pendingKeep) requireNoNewKeep(t *testing.T) {
+	t.Helper()
+	p.mu.Lock()
+	lost, after := p.lost, slices.Clone(p.after)
+	p.mu.Unlock()
+	for _, msgID := range after {
+		if msgID != lost {
+			t.Errorf("a keep of %s published under %s after the keep under %s whose answer was lost, want none under a new id", p.item.EventID, msgID, lost)
+		}
+	}
+	if copies := keptCopiesOf(t, p.rig, p.role, p.item.EventID); copies != 1 {
+		t.Errorf("role %s's kept lane holds %d copies of %s, want the one the keep whose answer was lost stored", p.role, copies, p.item.EventID)
+	}
+}
+
+// requireEndedOnce fails t unless the message ended on its pending keep's ended copy, with one line.
+func (p *pendingKeep) requireEndedOnce(t *testing.T) {
+	t.Helper()
+	if ended := countLogged(p.rig.harness.logs.String(), pendingKeepEndedLine, p.item.EventID); ended != 1 {
+		t.Errorf("the message logged %q %d times, want once", pendingKeepEndedLine, ended)
+	}
+}
+
+// undrained: no handover walks the role's kept lane while the keep's answer is lost, B claims the
+// role, and the lane's retry finds B live. The role then moves to C, and the handovers walk the
+// lane. B and C receive the message once between them: a retry that forwarded to B beside the kept
+// copy would leave that copy for C.
+func pendingKeepUndrained(t *testing.T) {
+	t.Parallel()
+	p := newPendingKeep(t, "pending-undrained", "a pending keep no handover walked when the role moved", false, nil)
+	rig := p.rig
+	const b, c = "ses_pending_undrained_b", "ses_pending_undrained_c"
+	toB, toC := rig.relayed(b, answerDone), rig.relayed(c, answerDone)
+	probe := exceptionProbe(t, rig.harness.client)
+	releaseHandovers, held := rig.cfg().roleKeepDrains.hold(rig.ctx, p.role)
+	if !held {
+		t.Fatalf("take role %s's handover guard", p.role)
+	}
+	releaseHandovers = sync.OnceFunc(releaseHandovers)
+	t.Cleanup(releaseHandovers)
+
+	returned := p.deliver(t)
+	p.awaitStored(t)
+	rig.claim(rig.mux, b, p.role)
+	p.proceed()
+	testwait.Receive(t, "the lane's handler to return", returned)
+	p.cfg.roleForwards.settled(t)
+	heard := framesOf(rig.throughMarker(toB, b), p.item.PayloadSummary)
+	for _, frame := range heard {
+		awaitAcked(t, rig.consumers, b, frame.seq)
+	}
+	rig.claim(rig.mux, c, p.role)
+	releaseHandovers()
+	heard = append(heard, framesOf(rig.throughHandover(toC, c, p.role), p.item.PayloadSummary)...)
+	heard = append(heard, framesOf(rig.throughMarker(toB, b), p.item.PayloadSummary)...)
+
+	p.requireOneDelivery(t, heard)
+	p.requireNoNewKeep(t)
+	noException(t, probe)
+}
+
+// already_drained: B's claim hands B the kept copy while the keep's answer is lost, and the role
+// moves to C before the lane's retry. The retry meets the copy the cursor passed and ends there,
+// with no forward to C and no new copy, which C's handover would hand it.
+func pendingKeepAlreadyDrained(t *testing.T) {
+	t.Parallel()
+	p := newPendingKeep(t, "pending-drained", "a pending keep whose copy reached a holder before its answer", false, nil)
+	rig := p.rig
+	const b, c = "ses_pending_drained_b", "ses_pending_drained_c"
+	toB, toC := rig.relayed(b, answerDone), rig.relayed(c, answerDone)
+	probe := exceptionProbe(t, rig.harness.client)
+
+	returned := p.deliver(t)
+	heard := p.drainedTo(t, toB, b, p.awaitStored(t))
+	rig.claim(rig.mux, c, p.role)
+	rig.idle(rig.cfg(), p.role)
+	p.proceed()
+	testwait.Receive(t, "the lane's handler to return", returned)
+	p.cfg.roleForwards.settled(t)
+	heard = append(heard, framesOf(rig.throughHandover(toC, c, p.role), p.item.PayloadSummary)...)
+	heard = append(heard, framesOf(rig.throughMarker(toB, b), p.item.PayloadSummary)...)
+
+	p.requireOneDelivery(t, heard)
+	p.requireNoNewKeep(t)
+	p.requireEndedOnce(t)
+	noException(t, probe)
+}
+
+// at_hold_bound: B's claim hands B the kept copy while the keep's answer is lost, and the lane's
+// clock reaches the hold bound before the retry, so the message's end at the bound (keepHeld)
+// meets the copy again. It ends there: a new keep at the bound would store a copy under the next
+// :after: id.
+func pendingKeepAtHoldBound(t *testing.T) {
+	t.Parallel()
+	p := newPendingKeep(t, "pending-at-bound", "a pending keep whose copy reached a holder before the hold bound", false, nil)
+	rig := p.rig
+	const b = "ses_pending_bound_b"
+	toB := rig.relayed(b, answerDone)
+	probe := exceptionProbe(t, rig.harness.client)
+
+	returned := p.deliver(t)
+	heard := p.drainedTo(t, toB, b, p.awaitStored(t))
+	rig.clock.advance(roleHoldBound)
+	p.proceed()
+	testwait.Receive(t, "the lane's handler to return", returned)
+	p.cfg.roleForwards.settled(t)
+	heard = append(heard, framesOf(rig.throughHandover(toB, b, p.role), p.item.PayloadSummary)...)
+
+	p.requireOneDelivery(t, heard)
+	p.requireNoNewKeep(t)
+	p.requireEndedOnce(t)
+	noException(t, probe)
+}
+
+// at_stop: the message's first keep sent nothing, so the lane holds it, and its retry's keep is
+// the one whose answer is lost. B's claim hands B the kept copy, the listener stops, and the
+// message parks until the lane has drained (keepWhenTheLaneHasDrained). Its end at the stop meets
+// the copy again and ends there, with no stop rule count and no exception: a new keep at the stop
+// would store a copy under the next :after: id, which B's handover hands B again.
+func pendingKeepAtStop(t *testing.T) {
+	t.Parallel()
+	p := newPendingKeep(t, "pending-at-stop", "a pending keep whose copy reached a holder before the stop", true, nil)
+	rig := p.rig
+	const b = "ses_pending_stop_b"
+	toB := rig.relayed(b, answerDone)
+	probe := exceptionProbe(t, rig.harness.client)
+	forwarder := p.cfg.roleForwards
+
+	testwait.Receive(t, "the lane's handler to hold the message its first keep sent nothing of", p.deliver(t))
+	heard := p.drainedTo(t, toB, b, p.awaitStored(t))
+	forwarder.stopHolding()
+	p.proceed()
+	waitFor(t, "the held message to park at the stop", func() bool {
+		return countLogged(rig.harness.logs.String(), roleParkedLine, p.item.EventID) == 1
+	})
+	forwarder.keepHeldNow()
+	forwarder.settled(t)
+	heard = append(heard, framesOf(rig.throughHandover(toB, b, p.role), p.item.PayloadSummary)...)
+
+	p.requireOneDelivery(t, heard)
+	p.requireNoNewKeep(t)
+	body := metricsBody(t, rig.harness)
+	if unstored := counterValue(t, body, deliveredSeries(roleStopUnstoredStatus)); unstored != -1 {
+		t.Errorf("the delivery outcome counter counts %s %d (-1: never counted), want none", roleStopUnstoredStatus, unstored)
+	}
+	p.requireEndedOnce(t)
+	noException(t, probe)
+}
+
+// unread_receipt_at_stop: the keep at the stop is answered a duplicate whose sequence holds
+// another message's copy, so its receipt is never this message's copy. The message ends under the
+// stop rule as stop_unknown with no exception, and every keep at the stop goes under the message id
+// of the keep whose answer was lost.
+func pendingKeepUnreadAtStop(t *testing.T) {
+	t.Parallel()
+	const role = "pending-unread-at-stop"
+	var foreign atomic.Uint64
+	p := newPendingKeep(t, role, "a pending keep whose receipt at the stop names another message's copy", true, func(bus.StoredAck) bus.StoredAck {
+		return bus.StoredAck{Sequence: foreign.Load(), Duplicate: true}
+	})
+	rig := p.rig
+	other, err := keepRoleMessage(rig.ctx, rig.cfg(), role, newEnvelope("agent", contracts.RoleTopicPrefix+role, "another message kept for the role"), bus.Keep{})
+	if err != nil {
+		t.Fatalf("keep another message for role %s: %v", role, err)
+	}
+	foreign.Store(other.sequence)
+	probe := exceptionProbe(t, rig.harness.client)
+	forwarder := p.cfg.roleForwards
+
+	testwait.Receive(t, "the lane's handler to hold the message its first keep sent nothing of", p.deliver(t))
+	p.awaitStored(t)
+	forwarder.stopHolding()
+	p.proceed()
+	waitFor(t, "the held message to park at the stop", func() bool {
+		return countLogged(rig.harness.logs.String(), roleParkedLine, p.item.EventID) == 1
+	})
+	forwarder.keepHeldNow()
+	forwarder.settled(t)
+
+	logs := rig.harness.logs.String()
+	unkept := linesIn(logs, roleHeldUnkeptLine, map[string]any{"event_id": p.item.EventID})
+	if len(unkept) != 1 || unkept[0]["delivery_status"] != roleStopUnknownStatus {
+		t.Fatalf("the unkept lines for %s are %v, want one counting %s:\n%s", p.item.EventID, unkept, roleStopUnknownStatus, logs)
+	}
+	body := metricsBody(t, rig.harness)
+	if unknown, unstored := counterValue(t, body, deliveredSeries(roleStopUnknownStatus)), counterValue(t, body, deliveredSeries(roleStopUnstoredStatus)); unknown != 1 || unstored != -1 {
+		t.Fatalf("the delivery outcome counter counts %s %d and %s %d (-1: never counted), want 1 and none", roleStopUnknownStatus, unknown, roleStopUnstoredStatus, unstored)
+	}
+	p.mu.Lock()
+	repeats := len(p.after)
+	p.mu.Unlock()
+	if repeats == 0 {
+		t.Errorf("the stop made no keep of %s, want its repeat under the lost keep's id", p.item.EventID)
+	}
+	p.requireNoNewKeep(t)
 	noException(t, probe)
 }
 
