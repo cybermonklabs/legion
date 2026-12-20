@@ -141,7 +141,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   alone                    367 s                8 min      8     1,273 s, 21 min 13 s        22, 47 s left
   layout                   743 s                15 min     15    1,702 s, 28 min 22 s        29, 38 s left
   multiprocess             431 s                9 min     10   1,899 s, 31 min 39 s        33, 81 s left
-  multiprocess-witness   1,079 s                21 min     21   2,115 s, 35 min 15 s        37, 105 s left
+  multiprocess-witness   1,079 s                21 min     21   2,292 s, 38 min 12 s        39, 48 s left
   embedder                  94 s                2 min      3     1,035 s, 17 min 15 s        19, 105 s left
   visual                   183 s                4 min      4       992 s, 16 min 32 s        17, 28 s left
 
@@ -154,7 +154,7 @@ Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long`
 The layout row is the nesting-layout target's: its browser step's longest is read as its 681 s attempt in run 50108911372 and the 62 s Bazel spent before that leg's first attempt ([its section](#layout-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test … e2e/signin.multiprocess.e2e.ts`).
-The multiprocess, two-process witness and embedder steps pass HOME too, and the verified GitHub target inherits it: the Chromium their jobs' install steps put there is under the runner's HOME.
+The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME. The verified GitHub and two-process witness jobs run in the browser container and take its Chromium instead ([Verified GitHub environment](#verified-github-environment)).
 Its bound is 10 minutes, under the 11 those sections derive, and the embedder job's is 3 minutes, under the 4 its section derives: a change that only lowers a job's sum leaves its bound as it leaves its ceiling, and each bound is above its step's longest run plus 15 per cent.
 The multiprocess job's sum counts the fetch, the retention and the install steps at their budgets (2 + 3 + 4 min) and the steps without a budget at 279 s, as its section counts them.
 The verified GitHub job's budgets are estimates, which [its section](#verified-github-budget) derives and reads against the job's green runs.

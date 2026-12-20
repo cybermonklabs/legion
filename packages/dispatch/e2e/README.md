@@ -1460,13 +1460,15 @@ The `ask-card` job's `bun run e2e:ask-card:run` command has no early preload and
 The Bazel browser targets with an early timing preload label CI evidence with five CI identity fields: `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
 No target inherits them, since a per-run value in a test's environment is in its action key and would make every run's key unique.
 Each job's "Set up Bazel" step (`.github/actions/setup-bazel`) writes them to `$RUNNER_TEMP/run-identity.env`, which is no input of any test.
-Each such target in `packages/dispatch/BUILD.bazel` starts its command with `.github/scripts/dispatch-browser-run-identity.sh`, which exports the five fields from that file when the test runs and ignores every other line.
+Each such target in `packages/dispatch/BUILD.bazel` but two starts its command with `.github/scripts/dispatch-browser-run-identity.sh`, which exports the five fields from that file when the test runs and ignores every other line.
 A result the cache serves keeps the identity of the run that executed it, which is the run its timing evidence describes.
+The two cacheable two-process targets, `//packages/dispatch:e2e_verified_github` and `//packages/dispatch:e2e_multiprocess_witness`, read no run identity: `e2e/multiprocess-target.sh` sets `DISPATCH_E2E_MODULE_TIMING_PROVENANCE=action`, under which the preload records `action` provenance with all five fields null, whatever the environment holds, so a cache hit carries no identity of the run that executed it.
+`bun e2e/tools/module-timing-records.ts <log-file> --served-by <run-identity.env>` stamps each block it prints with `servedBy`, the five fields of that file: the identity of the run whose log or artifact it read, which a person reading a cached result's log supplies outside the action.
 The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
 
 The sequence ledger, worker-fork inventory, process completions, span pairs, module-load pairs and final counts make missing or killed imports unknown rather than empty successful observations.
-The five CI identity fields must all be non-empty when CI provenance is claimed; only explicit local provenance accepts an all-null identity.
-`bun e2e/tools/module-timing-records.ts <log-file>` validates one whole raw or timestamp-prefixed log and prints every invocation as JSON.
+The five CI identity fields must all be non-empty when CI provenance is claimed; only explicit local or action provenance accepts an all-null identity, and action provenance accepts no other.
+`bun e2e/tools/module-timing-records.ts <log-file> [--served-by <run-identity.env>]` validates one whole raw or timestamp-prefixed log and prints every invocation as JSON.
 Use a retained target `test.log` or a complete job log that contains the timing block.
 One invalid invocation, unknown frame kind, or unknown or redefined context or manifest anywhere in the log fails the whole read.
 Its JSON gives each record and observation the `role`, `pid`, `nodeVersion`, `workerIndex` and `parallelIndex` of its context and its own `seq`, and each process start the `cacheEntries` of its manifest; the invocation's `argv`, `ci` and `provenance` are the block's own.
@@ -1700,10 +1702,10 @@ and the two-process witness file only where the run names it (`namesTwoProcessWi
 of `twoProcessWitnessSpecs`).
 `retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not reach here.
 This project's argument is that nothing publishes its flaky rows.
-The jobs that run it (.github/workflows/dispatch-browser.yaml's multiprocess, verified-github and multiprocess-witness jobs) write no blob report, and the merge job that reports the run's flake rate reads the shard and alone legs' blobs alone, so a row that failed and passed on a retry here would appear in no rate and no list.
-Each job's test-results upload is `if: failure()`, so a retried row would leave no trace either.
-With no retry each job stays what it has always been: a failed row fails it, the upload runs, and the trace of that one attempt is kept (`trace: 'retain-on-first-failure'` in `e2e/playwright.config.ts`).
-A blob leg for any of them would end the argument, and there is none.
+The jobs that run it (.github/workflows/dispatch-browser.yaml's multiprocess, verified-github and multiprocess-witness jobs) put no blob report in the nightly's merged report, and the merge job that reports the run's flake rate reads the shard, alone and layout legs' blobs alone, so a row that failed and passed on a retry here would appear in no rate and no list.
+The verified GitHub and two-process witness targets keep a blob report of their own for ci-ok's row reader, which counts their rows and reads no flake.
+The multiprocess job's test-results upload is `if: failure()`, so a retried row would leave no trace either.
+With no retry each target stays what it has always been: a failed row fails it, and the trace of that one attempt is kept (`trace: 'retain-on-first-failure'` in `e2e/playwright.config.ts`).
 
 `readersPlaceRows`:
 The three rows of `heavy-bodies.e2e.ts` that read where a reader's place ends up once a long
