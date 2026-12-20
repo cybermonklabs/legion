@@ -440,9 +440,9 @@ func TestEveryPayloadTypeIsTypedToItsDeepestKey(t *testing.T) {
 }
 
 // readablePlanMemoryLimit bounds the server memory one prepared statement that carries the
-// predicate of readable rows holds once it has run seven times. Written as SQL expressions, the
-// predicate made that statement hold 3.3 MB.
-const readablePlanMemoryLimit = 1 << 20
+// predicate of readable rows holds once it has run seven times. It refuses the predicate written
+// over one jsonpath constant per kind again, and leaves room for more kinds.
+const readablePlanMemoryLimit = 3 << 18
 
 // pgx prepares each statement under a name on each connection that runs it, and the server keeps
 // the statement and its plans for the life of that connection, so a large plan of the predicate is
