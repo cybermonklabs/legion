@@ -277,9 +277,9 @@ type PlanDocument struct {
 // place (PlanAttesters, from the engine's own StoredPlan.AttestedInputs), [] for a task the plan
 // requires no attestation of, which is every task of a run whose task attestations are off. It is
 // nil in a row a release before wrote, which then writes no member, and Dispatch reads the task's
-// attesters as not recorded, which its check of a Legion pull request refuses. The way back in
-// docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md takes
-// `attesters` off each queued row before the release before boots.
+// attesters as not recorded, which its check of a Legion pull request will refuse once it reads
+// them. The way back in docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md
+// takes `attesters` off each queued row before the release before boots.
 //
 // Each step is its own word (plan.Words), so the two steps of a join (`tester+reviewer`) are two
 // words: a Dispatch of the release before the one that joins steps refuses a word with `+` (400
@@ -316,9 +316,10 @@ func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
 // read, and Report the handoff its completion named, "" for none. Dispatch replaces the
 // attestation's fact with a write whose attempt and entry are not below the ones it holds, as
 // task_attestations does, so a write that arrives late or twice does no harm. The release before
-// knows no attestation_record kind and fails to decode such a row at every attempt, so the way back
-// in docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md deletes each
-// queued row of the kind.
+// holds the kind in no lane and leaves such a row alone, but it still writes task_attestations and
+// queues no record of them, so a row left in place would send Dispatch a stale fact at the roll
+// forward: the way back in docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md
+// deletes each queued row of the kind.
 type AttestationRecord struct {
 	Generation uint64 `json:"generation"`
 	Task       string `json:"task"`

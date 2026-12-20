@@ -20,7 +20,9 @@ const attestationRecordWayBackSQL = "attestation_record_way_back.sql"
 // every field of this release's shape but each task's Attesters. It is a copy because that
 // release's type is not in the tree. That release decodes a plan_record row strictly
 // (record.DecodeOutboxPayload, DisallowUnknownFields), so a row this shape refuses is a row it
-// fails at every attempt; it knows no attestation_record kind at all, so it fails every such row.
+// fails at every attempt. It holds the attestation_record kind in no lane and leaves such a row
+// alone, but it writes task_attestations and queues no record of them, so a row left in place
+// would send Dispatch a stale fact at the roll forward: the way back deletes those rows.
 type planRecordBeforeTheAttesters struct {
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`

@@ -903,10 +903,18 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		told = r.recordDropped(row, "plan", value.ID, cause)
 	case record.AttestationRecord:
 		// Nobody is told, for the step record's reasons: the attestation is history the daemon's
-		// own fence already read, and the line is what says Dispatch does not hold it. The line
-		// stands for the row whose attesting run the store found none of (errAttestationNoStep)
-		// as well as for Dispatch's refusal; the error tells the two apart.
-		told = r.recordDropped(row, "attestation", fmt.Sprintf("%d/%s/%s/%d", value.Generation, value.Task, value.Attester, value.Place), cause)
+		// own fence already read, and the line is what says Dispatch does not hold it. A row that
+		// names no step record (errAttestationNoStep) ended with no write, so it carries no refusal
+		// of Dispatch's for recordDropped to name, and has a line of its own.
+		key := fmt.Sprintf("%d/%s/%s/%d", value.Generation, value.Task, value.Attester, value.Place)
+		if errors.Is(cause, errAttestationNoStep) {
+			told = func() {
+				r.log.Warn("outbox attestation record names no step record and is dropped; Dispatch does not hold the attestation",
+					"row", row.ID, "issue", row.Issue, "attestation", key, "error", kept)
+			}
+		} else {
+			told = r.recordDropped(row, "attestation", key, cause)
+		}
 	case record.HookPrompt:
 		// The issue is told, since the prompt's words reach nobody otherwise, in one message for
 		// each role and each hour (tellHookPromptUndelivered): the first prompt of the role that

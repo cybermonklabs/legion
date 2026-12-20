@@ -47,10 +47,10 @@ func ratingRecordOf() record.StepRecord {
 // source, the owner's document and its version where the plan has them, and every task with its
 // steps in order, its needs and its attesters, and the row is done. The owner's plan carries every
 // field a default plan leaves empty, a version that is not its run, and two tasks out of the order
-// of their ids, one of which needs the other, whose tester attests it, so a
-// field the copy to Dispatch drops, or a sort of the tasks, changes what Dispatch receives. A row
-// the release before wrote carries no needs and no attesters, and its write carries none either,
-// which Dispatch reads as not recorded.
+// of their ids, one of which needs the other, whose tester attests it, so a field the copy to
+// Dispatch drops, or a sort of the tasks, changes what Dispatch receives. A row the release before
+// wrote carries no needs and no attesters, and its write carries none either, which Dispatch reads
+// as not recorded.
 func TestAPlanRecordIsWrittenUnderItsIssueAndItsID(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -329,10 +329,11 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 
 // queueAttestationRecord queues the write of attestation a onto Dispatch in tx (AttestationRecord),
 // due at tx's own time, naming the attesting run's step record: the run of a's attester at its
-// place whose start raised a's entry, the record its start kept (step_starts.record). Entry numbers
-// count per issue and role across generations, so the run is found whatever generation holds it, a
-// run a carried attestation (CarryPlan) was given in an earlier one included. An attestation is
-// written by the completion of that run, which resolves its run by the same entry (RunOfEntry). A
+// place whose start raised a's entry, the record its start kept (step_starts.record), of a's
+// generation or the latest earlier one that holds such a run. A carried attestation (CarryPlan) is
+// of a generation its run was not started in, so the earlier generations are read too, the latest
+// first; entry numbers count per issue and role, so the run of another role at the same place in
+// another generation could hold the same entry, and the latest generation's run wins over it. A
 // row for which no such run is found names no step ("") and is queued all the same: its
 // publication ends it with the line that says Dispatch does not hold that attestation
 // (internal/daemon's publishAttestationRecord), rather than the attester's completion failing on
@@ -341,8 +342,8 @@ func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Atte
 	var due time.Time
 	var step *string
 	err := tx.QueryRow(ctx, `select now(), (select nullif(record->>'id', '') from step_starts
-		where issue = $1 and task = $2 and kind = $3 and place = $4 and entry = $5
-		order by starts desc limit 1)`, a.Issue, a.Attester, PlaceStep, a.Position, a.Entry).Scan(&due, &step)
+		where issue = $1 and task = $2 and kind = $3 and place = $4 and entry = $5 and generation <= $6
+		order by generation desc, starts desc limit 1)`, a.Issue, a.Attester, PlaceStep, a.Position, a.Entry, int64(a.Generation)).Scan(&due, &step)
 	if err != nil {
 		return fmt.Errorf("read the run of the attestation of task %s by %s step %d of %s: %w", a.Task, a.Attester, a.Position, a.Issue, err)
 	}

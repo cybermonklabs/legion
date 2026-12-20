@@ -400,6 +400,7 @@ go_test(
         "phase_status_test.go",
         "place_readers_test.go",
         "place_return_test.go",
+        "plan_attesters_test.go",
         "plan_change_tasks_test.go",
         "plan_change_test.go",
         "plan_experiment_test.go",

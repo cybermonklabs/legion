@@ -368,7 +368,7 @@ func listed(words []string, conjunction string) string {
 }
 
 // WritePlan queues the plan node of issue's run (planNode), the plan it carries out, read from the
-// walk of each task of its plan (readWalks), where the run's work starts: at the run's move out of
+// walk of each task of its plan (walksOf over record.Store.Plan), where the run's work starts: at the run's move out of
 // admitted (startReady at the gate's opening, which queues it on the walks of the plan as the
 // first task it starts left them, after that task's status, writePlanOn; and transition's
 // TriggerGateOpened for a run with no plan rows), after the first step has settled the plan
@@ -380,22 +380,19 @@ func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 	if !recordsSteps(issue) {
 		return nil
 	}
-	walks, err := readWalks(ctx, e.store, tx, issue)
-	if err != nil {
-		return err
-	}
-	return e.writePlanOn(ctx, tx, issue, walks)
-}
-
-// writePlanOn is WritePlan on walks, the walk of each task of issue's run as its caller read them,
-// with each task's attesters read from the run's stored plan (withAttesters).
-func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk) error {
-	if !recordsSteps(issue) {
-		return nil
-	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
+	}
+	return e.writePlanOn(ctx, tx, issue, walksOf(issue.Key, stored), stored)
+}
+
+// writePlanOn is WritePlan on walks, the walk of each task of issue's run as its caller read them,
+// with each task's attesters from stored, the run's plan as the caller read it after the run's
+// start wrote its mode (withAttesters).
+func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk, stored *record.StoredPlan) error {
+	if !recordsSteps(issue) {
+		return nil
 	}
 	return e.enqueue(ctx, tx, issue.Key, withAttesters(planNode(issue, walks), stored))
 }
@@ -408,7 +405,10 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 func withAttesters(node record.PlanRecord, stored *record.StoredPlan) record.PlanRecord {
 	attesters := stored.PlanAttesters()
 	for i := range node.Tasks {
-		list := append([]record.PlanAttester{}, attesters[node.Tasks[i].ID]...)
+		list := attesters[node.Tasks[i].ID]
+		if list == nil {
+			list = []record.PlanAttester{}
+		}
 		node.Tasks[i].Attesters = &list
 	}
 	return node
