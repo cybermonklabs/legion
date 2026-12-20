@@ -61,9 +61,6 @@ open Workflow
 
 instance (s : State) : Decidable (Progress.NoHolds s) := by unfold Progress.NoHolds; infer_instance
 instance (s : State) : Decidable (Progress.EntriesBelow s) := by unfold Progress.EntriesBelow; infer_instance
-instance (s : State) (o : Owe) : Decidable (Progress.StartMatches s o) := by
-  unfold Progress.StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (Progress.EventOK s e) := by unfold Progress.EventOK; infer_instance
 
 /-! ## The conversion is the live entry -/
 

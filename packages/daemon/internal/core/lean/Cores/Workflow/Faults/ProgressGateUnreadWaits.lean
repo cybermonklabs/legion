@@ -57,7 +57,7 @@ def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : St
   let st := pass (joinCarried (endOverRuns (settleAttestations st) none))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1036-1047`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:1062-1074`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -69,6 +69,7 @@ def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × L
   else if e.kind == EventSettle then settlePass pass s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventConvertLegacyMerge then convertLegacyMerge s e.«at» e.starting
   else (s, [])
 
 /-- Over the copy's last pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/

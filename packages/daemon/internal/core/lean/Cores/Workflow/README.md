@@ -206,21 +206,26 @@ its close's `CloseAct`s and `AvailAct`s included), from every state that meets t
 `Hand.close_act_keeps`, `Hand.hand_on_leaves` and `Hand.avail_act_keeps` (NoObsoleteHoldHand*), composed by
 `fact_keeps_of` ([NoObsoleteHoldCompose.lean](NoObsoleteHoldCompose.lean)).
 
-The theorem proved is `FactKeepsNoObsoleteHoldExcept`, not the unconditional `FactKeepsNoObsoleteHold`: two exclusions
-stand on this copy, each removed by a named change.
+The theorem proved is `FactKeepsNoObsoleteHoldExcept`, not the unconditional `FactKeepsNoObsoleteHold`: three
+exclusions stand on this copy, each until its branch merges (Go cites at dd2687611432, under `packages/daemon/internal/`).
 
-- `Unsettled`, in the conclusion: the copy's settle makes one pass of `settleAttestations`, so a task that pass moves to
-  passed, or makes ready, after reading it is left for the next fact. The settle fixpoint removes it (LEGION 2026-12-18
-  01:41Z: the pass repeats until it changes nothing; plan task t-g1-sf).
-- `ForeignRow`, on a fact's events: a report taken as current by its phase alone although its role is not the role of
-  its task's step (`ForeignReport`), and a pull request event read on the implementer's row of a task standing at an
-  implementing step of another role (`ForeignPull`). Each can move a task on a row that is not its own step's row, which
-  breaks `HoldContract.stands`; [Faults/CurrentNoPlace.lean](Faults/CurrentNoPlace.lean) shows the copy's own `step`
-  reaching both. Step-own-worker removes the report clause (LEGION 2026-12-18 03:24Z: a report is current only where
-  its role is its task's step's role); pr-own-row removes the pull request clause (LEGION 2026-12-18 03:02Z, `740bea8a`:
-  the event moves a task only on its own step's row).
+- `Unsettled`, in the conclusion, until `infra-6532/settle-fixpoint` (t-g1-sf) merges: the settle makes one pass of
+  `settleAttestations`, so a task that pass moves to passed, or makes ready, after reading it is left for the next fact
+  (LEGION 2026-12-18 01:41Z: the pass repeats until it changes nothing). Go backing: Go's settle makes the same single
+  pass (`core/workflow/settle.go:34-42`).
+- `ForeignRow`'s report clause (`ForeignReport`), on a fact's events, until `infra-6532/step-own-worker` merges: a
+  report taken as current by its phase alone although its role is not the role of its task's step (LEGION 2026-12-18
+  03:24Z: such a report is not current). A gap with no Go backing: it excludes real Go behaviour on this base, where
+  Go's `report` takes such a report as current (`core/workflow/step.go:140`).
+- `ForeignRow`'s pull request clause (`ForeignPull`), until `infra-6532/pr-own-row` (740bea8a) merges: a pull request
+  event read on the implementer's row of a task standing at an implementing step of another role (LEGION 2026-12-18
+  03:02Z: the event moves a task only on its own step's row). A gap with no Go backing: it excludes real Go behaviour
+  on this base, where Go's `pullRequestEvent` reads that row (`core/workflow/held.go:31`).
 
-Planted faults, each refuting the guarantee with both exclusions and kept by its control: the seven removed holds
+Each `ForeignRow` clause can move a task on a row that is not its own step's row, which breaks `HoldContract.stands`;
+[Faults/CurrentNoPlace.lean](Faults/CurrentNoPlace.lean) shows the copy's own `step` reaching both.
+
+Planted faults, each refuting the guarantee with all three exclusions and kept by its control: the seven removed holds
 (`Faults/Hold{Linger,RetroChildren,RestingRoots,AwaitChildren,AgentChildren,TreeWaits,HeldState}.lean` over
 [Faults/HoldsToday.lean](Faults/HoldsToday.lean), the retro held for an open Dispatch child among them,
 `HoldRetroChildren.refutes_child_open`), the stop of a failed step with no step to return to

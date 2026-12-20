@@ -337,7 +337,7 @@ theorem pull_moveStands {s : State} {p : PullRequestEvent} (h : HoldContract s) 
 theorem CK.pullRequestEvent (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : HoldContract s)
     (hx : ¬ ForeignPull s p) :
     CK { s := (Workflow.pullRequestEvent s at_ p).1, effects := (Workflow.pullRequestEvent s at_ p).2,
-      «at» := at_ } := by
+         «at» := at_ } := by
   have h0 := CK.of_contract h [] at_
   have hmove := pull_moveStands h hx
   unfold Workflow.pullRequestEvent

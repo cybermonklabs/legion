@@ -213,15 +213,15 @@ theorem CK.passAttested {x : Stepping} {ti : Nat} (h : CK x) (hm : MoveStands x 
   unfold MoveStands at hm
   generalize hU : x.s.tasks.getD ti default = U at hm hrec ⊢
   have hUm : U ∈ x.s.tasks := hU ▸ getD_mem_task hti
-  have hP : CK { x with s.tasks := putTask x.s.tasks ti
-      { U with passedHead := ph, passedHeadOnMain := pm, joinedHead := jh } } :=
+  have hP : CK { x with
+      s.tasks := putTask x.s.tasks ti { U with passedHead := ph, passedHeadOnMain := pm, joinedHead := jh } } :=
     CK.put h rfl rfl rfl rfl rfl rfl rfl rfl fun hck hi => by
       have := TaskW.same (i := ti) (T := { U with passedHead := ph, passedHeadOnMain := pm, joinedHead := jh })
         hck hi
       rw [hU] at this
       exact this rfl rfl rfl rfl rfl rfl rfl rfl
-  generalize hY : { x with s.tasks := putTask x.s.tasks ti
-      { U with passedHead := ph, passedHeadOnMain := pm, joinedHead := jh } } = Y at hP
+  generalize hY : { x with
+      s.tasks := putTask x.s.tasks ti { U with passedHead := ph, passedHeadOnMain := pm, joinedHead := jh } } = Y at hP
   have hYt : Y.s.tasks.getD ti default = { U with passedHead := ph, passedHeadOnMain := pm, joinedHead := jh } := by
     rw [← hY]; exact getD_set_self' hti
   have hYl : ti < Y.s.tasks.length := by rw [← hY]; simpa [putTask] using hti

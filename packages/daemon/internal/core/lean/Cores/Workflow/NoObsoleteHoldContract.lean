@@ -5,7 +5,9 @@ import Cores.Workflow.NoObsoleteHoldContractAgents
 /-!
 # Every event keeps the loader's contract (`ContractKept`)
 
-`contract_kept`: every event of the copy's `step` the second exclusion leaves (`ForeignRow`), from a state that meets
+`contract_kept`: every event of the copy's `step` the second exclusion leaves (`ForeignRow`: its report clause until
+`infra-6532/step-own-worker` merges, its pull request clause until `infra-6532/pr-own-row` merges; gaps with no Go
+backing, `NoObsoleteHold.lean`), from a state that meets
 `HoldContract`, under the runner's guard, at a time of the runner, whose ids are above 0, leaves a state that meets
 `HoldContract`. A taken current report and a pull request event move a task on its own step's row, which the exclusion
 gives (`reportStepStands`, `pull_moveStands`); the boot's conversion of a legacy merge enters a task running and
@@ -59,7 +61,7 @@ names stands in the plan running and waiting for nothing, and its merge is enter
 nothing changes. -/
 theorem CK.convertLegacyMerge (s : State) (at_ : Core.Time) (p : StartPlace) (h : HoldContract s) :
     CK { s := (Workflow.convertLegacyMerge s at_ p).1, effects := (Workflow.convertLegacyMerge s at_ p).2,
-      «at» := at_ } := by
+         «at» := at_ } := by
   have h0 := CK.of_contract h [] at_
   unfold Workflow.convertLegacyMerge
   split

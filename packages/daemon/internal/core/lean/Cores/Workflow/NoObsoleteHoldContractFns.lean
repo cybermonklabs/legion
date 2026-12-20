@@ -916,22 +916,19 @@ theorem CK.clearRejoinedRound {x : Stepping} {t : Task} {place : Int64} {step : 
       if row.task == t.id && row.place == place && row.role == step.role then rejoinedRow row else row) } := by
     refine CK.mapRows (target := t.id) h ?_ ?_ ?_ hnot
     · intro row
-      dsimp only
       split <;> exact ⟨rfl, rfl, rfl⟩
     · intro row hr
       unfold RowC
-      dsimp only
       split
       · intro hc
         exfalso
         rcases hc with hc | hc <;> exact hc rfl
       · exact h.completed row hr
     · intro row hne
-      dsimp only
       have hb : (row.task == t.id) = false := beq_eq_false_iff_ne.mpr hne
       simp only [hb, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   rw [clearRejoinedRound_eq]
-  exact CK.same hm rfl rfl rfl rfl rfl rfl rfl rfl
+  exact CK.same (x := { x with s.rows := x.s.rows.map _ }) hm rfl rfl rfl rfl rfl rfl rfl rfl
 
 /-- After writing a task waiting for its join, no task with that id waits for attestation. -/
 theorem join_write_not_attesting {l : List Task} {i : Nat} {T : Task}
@@ -970,9 +967,10 @@ theorem CK.rejoinAttester {x : Stepping} {ti : Nat} (h : CK x) : CK (Workflow.re
   by_cases hi : implements (x.s.tasks.getD ti default) = true
   · rw [rejoin_implements x ti hi]; exact h
   have hi' : implements (x.s.tasks.getD ti default) = false := by simpa using hi
-  by_cases hok : (stepAt (x.s.tasks.getD ti default) (firstAttesting (x.s.tasks.getD ti default))).2 = true
-  swap
-  · rw [SettleAttest.rejoin_noop x ti (by simpa using hok)]; exact h
+  by_cases hnok : (stepAt (x.s.tasks.getD ti default) (firstAttesting (x.s.tasks.getD ti default))).2 = false
+  · rw [SettleAttest.rejoin_noop x ti hnok]; exact h
+  have hok : (stepAt (x.s.tasks.getD ti default) (firstAttesting (x.s.tasks.getD ti default))).2 = true := by
+    simpa using hnok
   have hlen : ti < x.s.tasks.length := by
     refine Classical.byContradiction fun hn => ?_
     have he : x.s.tasks.getD ti default = (default : Task) := by

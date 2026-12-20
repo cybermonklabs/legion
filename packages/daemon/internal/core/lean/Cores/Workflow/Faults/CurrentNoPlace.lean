@@ -5,8 +5,12 @@ import Cores.Workflow.Faults.HoldsToday
 
 The copy itself takes reports current by phase and reads the implementer's row on pull request events. A foreign
 role can therefore move a task on a row other than its own, breaking the loader's `stands` contract. The statement
-excludes `ForeignRow` until LEGION's 2026-12-18 03:24Z report-currency decision and 03:02Z own-row pull request
-decision land; neither is on base dd2687611432. The local controls implement those decisions.
+excludes `ForeignRow`: its report clause until `infra-6532/step-own-worker` merges (LEGION's 2026-12-18 03:24Z
+report-currency decision) and its pull request clause until `infra-6532/pr-own-row` (740bea8a) merges (LEGION's
+03:02Z own-row decision). Both are gaps with no Go backing: they exclude real Go behaviour on base dd2687611432, where
+Go's `report` takes such a report as current (`core/workflow/step.go:140`) and Go's `pullRequestEvent` reads the
+implementer's row (`core/workflow/held.go:31`). This module shows the copy's own step reaching both clauses; the
+local controls implement the two decisions.
 -/
 
 namespace Workflow.Faults.CurrentNoPlace
@@ -221,32 +225,39 @@ def stepT : LineStep := { (default : LineStep) with phase := Testing, role := Te
 def stepM : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "cm" }
 
 def s0 : State :=
-  { (default : State) with issue := "LEG-1", generation := 1, attests := true,
+  { (default : State) with
+    issue := "LEG-1", generation := 1, attests := true,
     tasks := [{ (default : Task) with id := "a", line := [stepT, stepM], «at» := 1, state := TaskRunning }],
     runs := [{ (default : Run) with task := "a", place := 1, role := Tester, claim := "ct", entry := 1, given := true },
       { (default : Run) with
         task := "a", place := 7, role := "qa", claim := "q", entry := 1, given := true, phase := Testing }] }
 
 def s1 : State :=
-  { (default : State) with issue := "LEG-1", generation := 1, attests := true,
+  { (default : State) with
+    issue := "LEG-1", generation := 1, attests := true,
     tasks := [{ (default : Task) with id := "a", line := [stepQ, stepT, stepM], «at» := 2, state := TaskRunning }],
     runs := [{ (default : Run) with
       task := "a", place := 1, role := "qa", claim := "q", entry := 1, given := true, phase := Testing },
       { (default : Run) with task := "a", place := 2, role := Tester, claim := "ct", entry := 1, given := true }] }
 
-def r0 : Report := { (default : Report) with key := "k", claim := "q", role := "qa", task := "a",
-  generation := 1, serving := 1, entry := 1, verdict := VerdictPass }
+def r0 : Report :=
+  { (default : Report) with
+    key := "k", claim := "q", role := "qa", task := "a", generation := 1, serving := 1, entry := 1,
+    verdict := VerdictPass }
 def e0 : Event := NewReport 5 r0
 
 def stepCode : LineStep :=
   { (default : LineStep) with phase := Implementing, role := "coder", claim := "cc", implements := true }
 def sp : State :=
-  { (default : State) with issue := "LEG-1", generation := 1, attests := true,
+  { (default : State) with
+    issue := "LEG-1", generation := 1, attests := true,
     tasks := [{ (default : Task) with id := "a", line := [stepCode, stepM], «at» := 1, state := TaskRunning }],
     rows := [{ (default : Row) with task := "a", place := 0, role := Implementer, commit := "h1", completed := 3 }],
     runs := [{ (default : Run) with task := "a", place := 1, role := "coder", claim := "cc", entry := 1, given := true }] }
-def ep : Event := NewPullRequest 5 { task := "a", own := true, tells := false,
-  pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h1" } }
+def ep : Event :=
+  NewPullRequest 5
+    { task := "a", own := true, tells := false,
+      pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h1" } }
 
 def eOwn : Event := NewReport 5 { r0 with role := Tester, claim := "ct", entry := 0, body := "{}" }
 

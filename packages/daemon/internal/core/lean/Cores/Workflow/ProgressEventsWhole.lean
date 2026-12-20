@@ -200,8 +200,11 @@ theorem eventKeeps_convertLegacyMerge : EventKeeps step EventConvertLegacyMerge 
       (fun t ht _ => ProgressEntry.Ledger.waits hL t ht) fun t ht hq => ?_, hO⟩
     by_cases hp : (t.id, t.«at») ∈ P
     · have hf : (t.id == e.starting.task && t.«at» == e.starting.place) = true := by
-        by_contra hb
-        exact hq (List.mem_filter.mpr ⟨hp, by simpa using hb⟩)
+        cases hb : (t.id == e.starting.task && t.«at» == e.starting.place)
+        · refine absurd (List.mem_filter.mpr ⟨hp, ?_⟩) hq
+          show (!(t.id == e.starting.task && t.«at» == e.starting.place)) = true
+          simp only [hb, Bool.not_false]
+        · rfl
       simp only [Bool.and_eq_true, beq_iff_eq] at hf
       exact hcar t ht hf.1 hf.2
     · exact ProgressEntry.Ledger.carried hL t ht hp

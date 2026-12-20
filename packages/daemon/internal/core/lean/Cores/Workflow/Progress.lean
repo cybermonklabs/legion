@@ -440,6 +440,8 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
+instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
+
 /-- Row 3's wait (INFRA-3570's design row 3; LEGION 2026-12-19 04:37Z keeps it on #10082): the engine refuses the start
 of a step whose role or model the deployment no longer defines (`workflow/core_doors.go:36-37, 252-253`
 `refuseLostStart`, the controller told once, `:62-72`); the owe stands, its task at its place, and no run of its task,
@@ -452,6 +454,14 @@ def RefusedStart (s : State) (o : Owed) : Prop :=
     ∀ r ∈ s.runs, ¬ (r.task = o.task ∧ r.place = o.place ∧ r.entry = o.entry)
 
 instance (s : State) (o : Owed) : Decidable (RefusedStart s o) := by unfold RefusedStart; infer_instance
+
+/-- Where the boot's conversion (`convertLegacyMerge`) does not apply to its task and place, each task standing there
+carries what it must. -/
+def ConvertCarried (s : State) (e : Event) : Prop :=
+  convertsLegacyMerge s e.starting = false →
+    ∀ t ∈ s.tasks, t.id = e.starting.task → t.«at» = e.starting.place → Carried s t
+
+instance (s : State) (e : Event) : Decidable (ConvertCarried s e) := by unfold ConvertCarried; infer_instance
 
 /-- The contract on each event a fact applies, read in the state it is applied to. A hand-off is its step's start
 (`corerun/workflowcore/events.go:180-199`); since LEGION's rule of 2026-12-18 08:34Z its free branch ends the task's wait
@@ -466,7 +476,7 @@ fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRE
 left held for its children at its merge (`EventConvertLegacyMerge`) names a task and place where the conversion
 applies (`convertsLegacyMerge`, right after the engine's `releaseLegacyMerge` of that row in the boot's transaction),
 or where every task standing there carries what it must (a later boot's repeat of it, on the tasks the load read): the
-fact owes no start to a task the conversion leaves as it was. -/
+fact owes no start to a task the conversion leaves as it was (`ConvertCarried`). -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
@@ -478,8 +488,10 @@ def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventPullRequest → e.pullRequest.own = true →
     e.pullRequest.pullRequest.state = s.pullRequest.state ∧
       e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
-  (e.kind = EventConvertLegacyMerge → convertsLegacyMerge s e.starting = false →
-    ∀ t ∈ s.tasks, t.id = e.starting.task → t.«at» = e.starting.place → Carried s t)
+  (e.kind = EventConvertLegacyMerge → ConvertCarried s e)
+
+set_option synthInstance.maxSize 256 in
+instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 
 /-- The contract on a list of acts, from the state `s` with the starts `P` still owed, the proof's form: each act meets
 `guard` in the state it is applied to; each event meets `EventOK` and mints ids above 0; each write is one of

@@ -51,11 +51,44 @@ theorem endOverRuns_frame (st : Stepping) (starting : Option StartPlace) :
   unfold SettleRules.RunsEnded at h
   rw [h]
 
-/-- The no-obsolete-hold predicates do not read the run end's mutable fields. -/
+/-- A task waiting for its agent has no reason but its busy agent. -/
+theorem agentBusy_of_reason {s : State} {t : Task} (hw : t.state = TaskRunning ∧ t.wait = WaitAgent)
+    (hr : HoldReason s t) : AgentBusy s t := by
+  rcases hr with h | h | h | h | h | h | h | h | h
+  · exact h
+  · exact absurd (hw.2.symm.trans h.2.1) (by decide)
+  · exact absurd (hw.2.symm.trans h.2.1) (by decide)
+  · exact absurd (hw.2.symm.trans h.2.1) (by decide)
+  · exact absurd (hw.2.symm.trans h.2.1) (by decide)
+  · exact absurd (hw.1.symm.trans h.1) (by decide)
+  · exact absurd (hw.1.symm.trans h.1) (by decide)
+  · exact absurd (hw.1.symm.trans h.1) (by decide)
+  · exact absurd (hw.1.symm.trans h.1) (by decide)
+
+/-- A task waiting for its agent is never one the settle's next pass would act on. -/
+theorem not_unsettled_of_waiting {s : State} {t : Task} (hw : t.state = TaskRunning ∧ t.wait = WaitAgent) :
+    ¬ Unsettled s t := by
+  rintro (h | h | h)
+  · exact absurd (hw.1.symm.trans h.1) (by decide)
+  · exact absurd (hw.1.symm.trans h.1) (by decide)
+  · exact absurd (hw.2.symm.trans h.2.1) (by decide)
+
+/-- The no-obsolete-hold predicates do not read the run end's mutable fields: a task not waiting for its agent keeps
+its reasons and exclusion by `ReadsKept`, and a task waiting for its agent keeps its busy agent, which reads the held
+starts, the tasks, the running agents, the generation and the owner's architect alone. -/
 theorem runFields_except (p : State) (runs : List OpenRun) (owed : List Owed) (last : Core.EffectID)
     (h : NoObsoleteHoldExcept p) :
     NoObsoleteHoldExcept { p with openRuns := runs, owed := owed, lastEffect := last } := by
-  exact h
+  intro t ht hh
+  have hk : ReadsKept p { p with openRuns := runs, owed := owed, lastEffect := last } t :=
+    readsKept_same rfl rfl rfl rfl rfl
+  by_cases hw : t.state = TaskRunning ∧ t.wait = WaitAgent
+  · rcases h t ht hh with hr | hu
+    · exact Or.inl (Or.inl (agentBusy_of_reason hw hr))
+    · exact absurd hu (not_unsettled_of_waiting hw)
+  · rcases h t ht hh with hr | hu
+    · exact Or.inl ((hk.reasons hw).1 hr)
+    · exact Or.inr ((hk.reasons hw).2 hu)
 
 /-- The nested settle-start leaves the run end frame. -/
 theorem settleStart_frame (p : State) (at_ : Core.Time) (start : StartPlace) :
@@ -196,12 +229,9 @@ theorem close_act_keeps : CloseActKeeps := by
   | runEnd r => exact keepsReasons_of rfl rfl fun t ht _ => Or.inr ⟨ht, readsKept_same rfl rfl rfl rfl rfl⟩
   | startRun r => exact keepsReasons_of rfl rfl fun t ht _ => Or.inr ⟨ht, readsKept_same rfl rfl rfl rfl rfl⟩
   | settleStart at_ start =>
-    have hf := settleStart_frame p at_ start
-    refine keepsReasons_of (by rw [hf]) (by rw [hf]) fun t ht _ => ?_
-    refine Or.inr ⟨?_, ?_⟩
-    · rw [hf] at ht
-      exact ht
-    · apply readsKept_same <;> rw [hf]
+    change KeepsReasons p (step p (NewSettleStartAgain at_ start.task start.place start.entry start.role)).1
+    rw [settleStart_frame p at_ start]
+    exact keepsReasons_of rfl rfl fun t ht _ => Or.inr ⟨ht, readsKept_same rfl rfl rfl rfl rfl⟩
   | snapshot ra => exact keepsReasons_of rfl rfl fun t ht _ => Or.inr ⟨ht, readsKept_same rfl rfl rfl rfl rfl⟩
   | readyMove i hi hu hneeds =>
     refine keepsReasons_of rfl rfl fun t ht _ => ?_
@@ -245,12 +275,15 @@ theorem close_act_keeps : CloseActKeeps := by
       rcases hp.waits _ hmem hrun with h | h | h | h
       · exact Or.inl ⟨hrun, h⟩
       · exact absurd ⟨hrun, h⟩ hw
-      · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inl ⟨hrun, h, hp.joins _ hmem hrun h⟩))))
+      · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inl
+          ⟨hrun, h, hp.joins (p.tasks.getD i default) hmem hrun h⟩))))
       · exact absurd h hatt
   | stop i hi hu =>
     have hf : form { p.tasks.getD i default with state := TaskHeld, wait := "", stopCause := StopLostRole } =
         form (p.tasks.getD i default) := by
-      simp [form, view, inputDone, isDone, standsOnMain, stepsPassed, hu.1,
+      generalize p.tasks.getD i default = u at hu ⊢
+      have hs : u.state = TaskRunning := hu.1
+      simp [form, view, inputDone, isDone, standsOnMain, stepsPassed, hs,
         TaskRunning, TaskHeld, TaskPassed, TaskVerifying, TaskDone]
     refine ⟨rfl, rfl, fun t ht hw => ?_⟩
     dsimp only [Progress.applyAct, Progress.withTask] at ht ⊢
@@ -278,7 +311,7 @@ theorem avail_act_keeps : AvailActKeeps := by
 
 /-- info: 'Workflow.NoObsoleteHold.Hand.endOverRuns_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms endOverRuns_frame
-/-- info: 'Workflow.NoObsoleteHold.Hand.runFields_except' does not depend on any axioms -/
+/-- info: 'Workflow.NoObsoleteHold.Hand.runFields_except' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms runFields_except
 /-- info: 'Workflow.NoObsoleteHold.Hand.settleStart_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleStart_frame
