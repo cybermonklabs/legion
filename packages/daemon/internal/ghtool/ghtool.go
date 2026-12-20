@@ -83,9 +83,7 @@ type Recorder interface {
 // this binary, absolute, which the wrapper GH_PATH names runs as `legion gh`. StateDir is the
 // daemon's state directory, under whose answers/ each answer's directory lives. Credential is the
 // function a pane's bundle comes from, appauth.GitHubCredential over the daemon's App tokens,
-// every owner the role's App is installed on, the repositories the daemon records for the claim
-// (appauth.ClaimRepositories, whose owners' directories the bundle holds beside the issue
-// repository's owner's) and the roles the deployment and the issue's plan
+// every owner the role's App is installed on and the roles the deployment and the issue's plan
 // define (appauth.RoleApps): it mints the bundle, for the agent's issue, as the App the agent's
 // role acts as there (appauth.RoleApps.Of), implement for an implementer or a merger, review for
 // every other role of Legion's, a role of the deployment's as its github_app names and a role of

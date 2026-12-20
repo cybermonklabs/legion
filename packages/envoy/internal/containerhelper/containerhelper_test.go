@@ -47,7 +47,7 @@ func TestMain(m *testing.M) {
 	case "parent":
 		os.Exit(runParent(os.Getenv(dirEnv)))
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // fakeStart is a Starter with no Docker: what a start runs is the file dir/container, which it
