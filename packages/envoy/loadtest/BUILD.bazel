@@ -159,7 +159,6 @@ go_test(
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],
-    # Its optional database rows stay off (LEGION_TEST_PG_DSN empty): the target starts no server.
     # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
     # ENVOY_TEST_BINARIES).
     env = {
@@ -170,7 +169,6 @@ go_test(
                 "path": "$(rlocationpath //packages/envoy/cmd/listener)",
             }],
         }),
-        "LEGION_TEST_PG_DSN": "",
     },  # keep
     deps = [
         "//packages/envoy/internal/bus",

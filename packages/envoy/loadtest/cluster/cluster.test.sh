@@ -889,6 +889,7 @@ case ${1:-} in
 esac
 EOF
 
+# zstd_compress's fetch does nothing here, and copy_stream passes its input through.
 cat >"$bin/uv" <<'EOF'
 #!/usr/bin/env bash
 case ${!#} in
