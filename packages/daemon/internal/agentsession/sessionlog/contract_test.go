@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"slices"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/google/uuid"
@@ -165,6 +167,39 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	})
 	if err != nil || where != "http://127.0.0.1:1" {
 		t.Fatalf("the reader's read of an executor's url: %q, %v", where, err)
+	}
+}
+
+// Migrate takes a database through every migration of its set, a second one included, each once.
+func TestMigrateAppliesEveryMigrationOfItsSet(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	names, err := fs.Glob(migrationFiles, "migrations/*.up.sql")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("the embedded migrations: %v, %v", names, err)
+	}
+	set := fstest.MapFS{"migrations/29991231235959_second.up.sql": {Data: []byte("create table second_migration (id integer)")}}
+	for _, name := range names {
+		text, err := fs.ReadFile(migrationFiles, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set[name] = &fstest.MapFile{Data: text}
+	}
+	all, err := loadMigrations(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := l.migrate(ctx, all); err != nil || n != len(names)+1 {
+		t.Fatalf("migrate a set with a second migration: applied %d, %v; want %d", n, err, len(names)+1)
+	}
+	if n, err := l.migrate(ctx, all); err != nil || n != 0 {
+		t.Fatalf("migrate the set again: applied %d, %v; want 0", n, err)
 	}
 }
 
@@ -559,5 +594,83 @@ func TestAnEndedSessionTakesNoInput(t *testing.T) {
 	}
 	if seq, dup := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{IfIdle: true}); !dup || seq != before {
 		t.Fatalf("a repeat of a delivery from before the end answered %d, %v; want %d, true", seq, dup, before)
+	}
+}
+
+// A turn ends with one of event.TurnCodes, each of which the log takes and reads back; it refuses
+// closed, a session's code, and an empty code.
+func TestATurnEndsWithATurnCode(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	codes := event.TurnCodes()
+	codes[0] = "changed by a caller"
+	if event.TurnCodes()[0] != event.CodeDone || event.TurnCode("changed by a caller").Valid() {
+		t.Fatal("a caller's change to its copy reached the turn codes")
+	}
+	for i, code := range event.TurnCodes() {
+		turn := i + 1
+		seqs := mustWrite(t, l, sid, epoch,
+			mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: turn}),
+			mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: turn, Code: code}))
+		evs, err := l.Range(ctx, sid, seqs[1], seqs[1])
+		if err != nil || len(evs) != 1 {
+			t.Fatalf("range turn %d's end: %v, %v", turn, evs, err)
+		}
+		if back, err := event.Decode[event.TurnEnded](evs[0].Body); err != nil || back.Code != code {
+			t.Fatalf("turn %d ended with %q and read back %+v, %v", turn, code, back, err)
+		}
+	}
+	for _, code := range []event.TurnCode{event.CodeClosed, ""} {
+		if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
+			event.TurnEnded{Turn: 99, Code: code})); !errors.Is(err, ErrWriter) {
+			t.Fatalf("a turn ended with %q: %v, want ErrWriter", code, err)
+		}
+	}
+}
+
+// The executor reports a call that never ran as not_started, and that is the call's one result: it
+// reads back as not_started, closes the call, answers a later result as a dup and refuses a later
+// start. The driver cannot write it.
+func TestNotStartedIsTheCallsOneResult(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+		event.ToolPlanned{Turn: 1, CallID: "c1", Name: "bash", Placement: event.PlacementExecutor}))
+	notStarted := func(author event.Author) event.Event {
+		return mustEvent(t, event.KindToolResult, author, event.ToolResult{
+			CallID: "c1", Status: event.StatusNotStarted, Result: event.TextResult("the executor ended before the tool ran", true),
+		})
+	}
+	if _, err := l.Write(ctx, sid, epoch, notStarted(event.AuthorDriver)); !errors.Is(err, ErrWriter) {
+		t.Fatalf("a driver's not_started: %v, want ErrWriter", err)
+	}
+	seqs, err := l.AppendResult(ctx, sid, notStarted(event.AuthorExecutor))
+	if err != nil || len(seqs) != 1 {
+		t.Fatalf("the executor's not_started: %v, %v", seqs, err)
+	}
+	evs, err := l.Range(ctx, sid, seqs[0], seqs[0])
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("range the result: %v, %v", evs, err)
+	}
+	if back, err := event.Decode[event.ToolResult](evs[0].Body); err != nil || back.Status != event.StatusNotStarted || !back.Result.IsError {
+		t.Fatalf("the result read back %+v, %v; want status not_started", back, err)
+	}
+	ok := mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "c1", Status: event.StatusOK})
+	if again, err := l.AppendResult(ctx, sid, ok); err != nil || !slices.Equal(again, seqs) {
+		t.Fatalf("a later result: %v, %v; want the not_started seq %v", again, err, seqs)
+	}
+	start := mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "c1"})
+	if _, err := l.Write(ctx, sid, epoch, start); !errors.Is(err, ErrResultExists) {
+		t.Fatalf("a start after not_started: %v, want ErrResultExists", err)
+	}
+	snap, err := l.Load(ctx, sid)
+	if err != nil || len(snap.Head.OpenCalls) != 0 {
+		t.Fatalf("open calls after not_started: %v, %v; want none", snap.Head.OpenCalls, err)
 	}
 }
