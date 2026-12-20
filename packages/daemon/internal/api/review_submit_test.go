@@ -205,6 +205,20 @@ func inReview(t *testing.T, h *harness) liveClaim {
 	return tested(t, h, tester)
 }
 
+// submittedReviews reads the daemon's record of each review submitted for LEGION-208.
+func submittedReviews(t *testing.T, h *harness) []record.SubmittedReview {
+	t.Helper()
+	var recorded map[string][]record.SubmittedReview
+	if err := store.TransactWith(context.Background(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		recorded, err = record.NewStore().SubmittedReviewsOf(ctx, tx, []string{"LEGION-208"})
+		return err
+	}); err != nil {
+		t.Fatalf("read the submitted reviews: %v", err)
+	}
+	return recorded["LEGION-208"]
+}
+
 // submitReview posts body to the review route, written as a map so a daemon without the route's
 // request type is asked it too.
 func submitReview(h *harness, body map[string]any) *httptest.ResponseRecorder {
@@ -263,15 +277,7 @@ func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 	if decision == nil || decision.State != "approved" || decision.Head != headSHA {
 		t.Fatalf("the reviewer's round holds %+v, want the approval of %s", decision, headSHA)
 	}
-	var recorded map[string][]record.SubmittedReview
-	if err := store.TransactWith(context.Background(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		recorded, err = record.NewStore().SubmittedReviewsOf(ctx, tx, []string{"LEGION-208"})
-		return err
-	}); err != nil {
-		t.Fatalf("read the submitted reviews: %v", err)
-	}
-	if got := recorded["LEGION-208"]; len(got) != 1 || got[0].ReviewID != answer.ReviewID || got[0].Claim != reviewer.token ||
+	if got := submittedReviews(t, h); len(got) != 1 || got[0].ReviewID != answer.ReviewID || got[0].Claim != reviewer.token ||
 		got[0].Session != reviewer.session || got[0].Head != headSHA || got[0].Entry != roleEntry(t, h, "LEGION-208", claim.RoleReviewer) {
 		t.Fatalf("the daemon recorded %+v, want review %d of the reviewer's claim %s and session %s at %s and its entry", got, answer.ReviewID,
 			reviewer.token, reviewer.session, headSHA)
@@ -412,15 +418,7 @@ func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t
 			if len(creates) != 1 || creates[0]["pull"] != "77" || creates[0]["commit_id"] != head {
 				t.Fatalf("GitHub was asked to create %+v, want one review of #77 at %s", creates, head)
 			}
-			var recorded map[string][]record.SubmittedReview
-			if err := store.TransactWith(context.Background(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				recorded, err = record.NewStore().SubmittedReviewsOf(ctx, tx, []string{"LEGION-208"})
-				return err
-			}); err != nil {
-				t.Fatalf("read the submitted reviews: %v", err)
-			}
-			if got := recorded["LEGION-208"]; len(got) != 1 || got[0].ReviewID != answer.ReviewID || got[0].Number != 77 || got[0].Head != head {
+			if got := submittedReviews(t, h); len(got) != 1 || got[0].ReviewID != answer.ReviewID || got[0].Number != 77 || got[0].Head != head {
 				t.Fatalf("the daemon recorded %+v, want review %d of #77 at %s", got, answer.ReviewID, head)
 			}
 

@@ -29,8 +29,9 @@ Change the source and regenerate; never edit these by hand.
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
   server embeds) and `internal/dispatch/api/issue_tree_history_fields_generated_test.go` (the
   inventory of the issue tree's members at a stored version, from
-  `src/dispatch-api-history-absent.ts`, which only the api package's tests compile), and here
-  `src/block-schema.generated.ts`.
+  `src/dispatch-api-history-absent.ts`, which only the api package's tests compile), in
+  `packages/daemon` `internal/core/lean/Cores/CommitId.lean` (the commit-id form of the workflow
+  core's Lean copy, from `src/commit-id.ts`), and here `src/block-schema.generated.ts`.
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 - `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)

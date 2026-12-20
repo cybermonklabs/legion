@@ -10,15 +10,15 @@ import (
 )
 
 // commitIDFormatsVersion is the version of the migration this file tests, which replaces the head
-// checks 20261201223437_done_by_checks writes on defects and 20261213104702_review_assignments on
-// review_assignments.
+// checks 20261201223437_done_by_checks writes on defects, 20261213104702_review_assignments on
+// review_assignments and 20261217084901_submitted_reviews on submitted_reviews.
 const commitIDFormatsVersion = 20261218221850
 
 // commitIDFormatsRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const commitIDFormatsRelease = "the release whose head checks take a commit id of either format"
 
-// commitIDFormatsSeed is an issue a defect and a review assignment can name.
+// commitIDFormatsSeed is an issue a defect, a review assignment and a submitted review can name.
 const commitIDFormatsSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 	values ('ACME-1', 'ACME-1', 'ACME', 'the root', 'verifying', 1, 'testing', 'A', 1)`
 
@@ -36,11 +36,18 @@ func commitIDFormatsAssignment(head string) string {
 		on conflict (issue) do update set head = excluded.head`
 }
 
-// 20261218221850 lets a reported defect and a review assignment name a head of a SHA-256
-// repository, 64 lower-case hex digits, beside a SHA-1 repository's 40. On a store migrated to
-// just below it, each 64-digit head is refused by its table's check (defects_check,
-// review_assignments_head_check; SQLSTATE 23514) and each 40-digit head taken; once the migration
-// applies, each table takes both.
+// commitIDFormatsSubmission is the insert of a review of ACME-1's pull request submitted at head,
+// its request the digest request names.
+func commitIDFormatsSubmission(request, head string) string {
+	return `insert into submitted_reviews (request, issue, repo, number, head, event, claim, session, entry, recorded_at)
+		values ('` + request + `', 'ACME-1', 'acme/widgets', 42, '` + head + `', 'approve', 'acme-acme-1-reviewer', 'ses-reviewer', 1, now())`
+}
+
+// 20261218221850 lets a reported defect, a review assignment and a submitted review name a head
+// of a SHA-256 repository, 64 lower-case hex digits, beside a SHA-1 repository's 40. On a store
+// migrated to just below it, each 64-digit head is refused by its table's check (defects_check,
+// review_assignments_head_check, submitted_reviews_head_check; SQLSTATE 23514) and each 40-digit
+// head taken; once the migration applies, each table takes both.
 func TestMigration20261218221850TakesASHA256Head(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -56,6 +63,9 @@ func TestMigration20261218221850TakesASHA256Head(t *testing.T) {
 	if err := exec(commitIDFormatsAssignment(sha256)); !refusedBy(err, "23514", "review_assignments_head_check") {
 		t.Fatalf("an assignment at a SHA-256 head before the migration = %v, want review_assignments_head_check to refuse it (23514)", err)
 	}
+	if err := exec(commitIDFormatsSubmission(strings.Repeat("1", 64), sha256)); !refusedBy(err, "23514", "submitted_reviews_head_check") {
+		t.Fatalf("a review submitted at a SHA-256 head before the migration = %v, want submitted_reviews_head_check to refuse it (23514)", err)
+	}
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -66,12 +76,18 @@ func TestMigration20261218221850TakesASHA256Head(t *testing.T) {
 		if err := exec(commitIDFormatsAssignment(head)); err != nil {
 			t.Fatalf("an assignment at a head of %d digits after the migration = %v, want it taken", len(head), err)
 		}
+		if err := exec(commitIDFormatsSubmission(strings.Repeat(head[:1], 64), head)); err != nil {
+			t.Fatalf("a review submitted at a head of %d digits after the migration = %v, want it taken", len(head), err)
+		}
 	}
 	if got, want := rowsAsText(t, store, `select head from defects order by length(head)`), []string{sha1, sha256}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the defects' heads = %q, want %q", got, want)
 	}
 	if got, want := rowsAsText(t, store, `select head from review_assignments`), []string{sha256}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the assignment's head = %q, want %q", got, want)
+	}
+	if got, want := rowsAsText(t, store, `select head from submitted_reviews order by length(head)`), []string{sha1, sha256}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the submitted reviews' heads = %q, want %q", got, want)
 	}
 }
 

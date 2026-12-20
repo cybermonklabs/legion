@@ -51,7 +51,7 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	// The way back of 20261218221850 deletes its version row alone, so the release before's schema
 	// holds its wider head checks (TestMigration20261218221850WayBackLeavesTheWideChecksAndRollsForward).
 	applyVersion(t, before, commitIDFormatsVersion)
-	execAll(t, before, `delete from schema_version where version = 20261218221850`)
+	execAll(t, before, wayBackOf(t, commitIDFormatsVersion, commitIDFormatsRelease))
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the way back left a schema other than the release before's: extra %q; missing %q", extra, missing)

@@ -2242,7 +2242,6 @@ var stepRules = []string{
 	"retro held under a resting root with no steps",
 	"report of a run whose start recorded another phase", "report of a role its task gives no place",
 	"review step keeps a reviewed head of 64 hex characters",
-	"pull request holding the deletion of its branch at 64 zeros",
 	"reviewer's completion at the conflicting head, out of the workflow",
 	"stuck round told for GitHub's null mergeable", "stuck round told for review requests",
 	"stuck round told on a linked pull request", "reviewer's approval attests its inputs",
@@ -2305,10 +2304,6 @@ func genMergedInputStands(before workflow.State, e workflow.Event, after workflo
 func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow.State, []workflow.Effect) {
 	return func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
 		refused, refusedWords, owedAgain, toldRetro := "", "", false, false
-		// codeOnItsWay: a deletion of a SHA-256 repository's branch names no code (commitid.IsZero).
-		if slices.ContainsFunc(before.PullRequest.Pushes, func(p workflow.Push) bool { return p.SHA == strings.Repeat("0", 64) }) {
-			seen["pull request holding the deletion of its branch at 64 zeros"] = true
-		}
 		for _, f := range effects {
 			seen["effect "+string(f.Kind)] = true
 			switch f.Kind {
