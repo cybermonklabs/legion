@@ -59,9 +59,13 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 		putPlanRecordOK(t, handler, issue, id, map[string]any{"actor": daemon, "generation": generation,
 			"source": "owner", "artifact_id": artifact, "version": version, "tasks": tasks})
 	}
+	beforePlan := databaseClock(t, database)
+	awaitDatabasePast(t, database, beforePlan)
 	plan(firstPlan, 1, 3, "t1")
 	firstAt := databaseClock(t, database)
 	first := startRun(t, handler, "LEG", issue, "t1", "implementer", 1, 1, firstAt)
+	unplanned := startRun(t, handler, "LEG", issue, "removed", "implementer", 1, 1, firstAt)
+	early := startRun(t, handler, "LEG", issue, "t1", "implementer", 1, 1, beforePlan)
 	awaitDatabasePast(t, database, firstAt)
 	plan(firstPlan, 1, 5, "t1")
 	secondAt := databaseClock(t, database)
@@ -69,7 +73,10 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 	plan(uuid.NewString(), 2, 7, "t1", "t2")
 	third := startRun(t, handler, "LEG", issue, "t1", "implementer", 1, 2, databaseClock(t, database))
 
-	wantRuns := map[string]int{first: 3, second: 5, third: 7}
+	wantRuns := map[string]*stepsDocument{
+		early: nil, first: {artifact, 3}, unplanned: {artifact, 3},
+		second: {artifact, 5}, third: {artifact, 7},
+	}
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read steps: %d %s", response.Code, response.Body.String())
@@ -77,24 +84,33 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 	read := decodeBody[struct {
 		Tasks []stepsDocumentTask `json:"tasks"`
 	}](t, response)
-	if len(read.Tasks) != 2 {
-		t.Fatalf("tasks = %+v, want t1 and t2", read.Tasks)
+	if len(read.Tasks) != 3 {
+		t.Fatalf("tasks = %+v, want t1, t2 and removed", read.Tasks)
 	}
 	seen := map[string]bool{}
+	seenTasks := map[string]bool{}
 	for _, task := range read.Tasks {
-		if task.Task != "t1" && task.Task != "t2" {
+		seenTasks[task.Task] = true
+		switch task.Task {
+		case "t1", "t2":
+			requireStepsDocument(t, "task "+task.Task+" document", task.Document, &stepsDocument{artifact, 7})
+		case "removed":
+			requireStepsDocument(t, "removed task document", task.Document, nil)
+		default:
 			t.Errorf("unexpected task %q", task.Task)
 		}
-		requireStepsDocument(t, "task "+task.Task+" document", task.Document, &stepsDocument{artifact, 7})
 		for _, run := range task.Steps {
-			version, ok := wantRuns[run.ID]
+			document, ok := wantRuns[run.ID]
 			if !ok {
 				t.Errorf("unexpected run %q", run.ID)
 				continue
 			}
 			seen[run.ID] = true
-			requireStepsDocument(t, "run "+run.ID+" plan_document", run.PlanDocument, &stepsDocument{artifact, version})
+			requireStepsDocument(t, "run "+run.ID+" plan_document", run.PlanDocument, document)
 		}
+	}
+	if len(seenTasks) != 3 || !seenTasks["t1"] || !seenTasks["t2"] || !seenTasks["removed"] {
+		t.Errorf("tasks seen = %v, want t1, t2 and removed", seenTasks)
 	}
 	if len(seen) != len(wantRuns) {
 		t.Errorf("runs seen = %v, want %v", seen, wantRuns)
@@ -138,12 +154,12 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 				t.Errorf("v2 runs = %+v, want %d", page.Items, len(wantRuns))
 			}
 			for _, run := range page.Items {
-				version, ok := wantRuns[run.ID]
+				document, ok := wantRuns[run.ID]
 				if !ok {
 					t.Errorf("unexpected v2 run %q", run.ID)
 					continue
 				}
-				requireStepsDocument(t, "v2 run "+run.ID+" plan_document", run.PlanDocument, &stepsDocument{artifact, version})
+				requireStepsDocument(t, "v2 run "+run.ID+" plan_document", run.PlanDocument, document)
 			}
 		}
 	}
