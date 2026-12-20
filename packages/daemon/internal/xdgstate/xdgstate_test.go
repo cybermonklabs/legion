@@ -22,3 +22,9 @@ func TestStateHomeIsTheXDGRule(t *testing.T) {
 		}
 	}
 }
+
+// TestPlantedFastFailure was a planted fault for #10768's acceptance; this push makes the same
+// test pass, so the pull request's ci-ok must pass. It never merges.
+func TestPlantedFastFailure(t *testing.T) {
+	t.Log("planted: the same fast test, now passing")
+}
