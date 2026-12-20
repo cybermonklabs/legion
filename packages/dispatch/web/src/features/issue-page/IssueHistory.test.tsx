@@ -5277,7 +5277,13 @@ type StepTask = NonNullable<IssueSteps["tasks"]>[number];
 
 /** A task of the plan none of whose steps has run: its one step, a tester, not started. */
 function waitingTask(task: string, needs: string[] | null = []): StepTask {
-  return { document: null, needs, planned: [{ name: "tester", state: "not started", step: 1 }], steps: [], task };
+  return {
+    document: null,
+    needs,
+    planned: [{ name: "tester", state: "not started", step: 1 }],
+    steps: [],
+    task,
+  };
 }
 
 /** `count` passed runs of the task `task`, each its own record, `<task>-1` and on. */

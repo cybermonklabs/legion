@@ -335,7 +335,9 @@ test("the Steps tab shows the variant of the issue above its tasks, and none whe
 
   const plain = renderTab(async () => ({
     issue: "CORE-1",
-    tasks: [{ document: null, needs: null, steps: [record({ id: "implement-1" })], task: "default" }],
+    tasks: [
+      { document: null, needs: null, steps: [record({ id: "implement-1" })], task: "default" },
+    ],
   }));
   try {
     await screen.findByRole("table");
@@ -508,7 +510,9 @@ test("a Steps table wider than its box wears the trailing fade, and one that fit
   const sizes = installResizeObserver();
   const tab = renderTab(async () => ({
     issue: "CORE-1",
-    tasks: [{ document: null, needs: null, steps: [record({ id: "implement-1" })], task: "default" }],
+    tasks: [
+      { document: null, needs: null, steps: [record({ id: "implement-1" })], task: "default" },
+    ],
   }));
   try {
     const table = await screen.findByRole("table", { name: "Steps of task default" });
@@ -578,7 +582,9 @@ test("the Steps tab says what failed when the read fails, and reads again on Ret
 
       answer = async () => ({
         issue: "CORE-1",
-        tasks: [{ document: null, needs: null, steps: [record({ id: "implement-1" })], task: "default" }],
+        tasks: [
+          { document: null, needs: null, steps: [record({ id: "implement-1" })], task: "default" },
+        ],
       });
       await user.click(within(alert).getByRole("button", { name: "Retry" }));
       await tick(0);

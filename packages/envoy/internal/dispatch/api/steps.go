@@ -550,7 +550,7 @@ func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 // does not fall back to an older plan.
 func planInForce(plans []workflowstore.MadePlan, step workflowstore.StepRead) *workflowstore.PlanDocument {
 	for index := len(plans) - 1; index >= 0; index-- {
-		plan := plans[index]
+		plan := &plans[index]
 		if plan.Plan.Generation == step.Generation && (step.StartedAt == nil || !plan.Made.After(*step.StartedAt)) {
 			return plan.Plan.Document
 		}

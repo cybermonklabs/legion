@@ -31,7 +31,12 @@ test("stepTasks keeps the server's order and names each run's step, state and ti
         ],
         task: "default",
       },
-      { document: null, needs: null, steps: [record({ id: "other-task-1", task: "docs" })], task: "docs" },
+      {
+        document: null,
+        needs: null,
+        steps: [record({ id: "other-task-1", task: "docs" })],
+        task: "docs",
+      },
     ],
   });
 
@@ -80,14 +85,24 @@ test("stepTasks keeps the server's order of tasks, not the order of their names"
   const tasks = stepTasks({
     issue: "CORE-1",
     tasks: [
-      { document: null, needs: null, steps: [record({ id: "review-1", task: "review" })], task: "review" },
+      {
+        document: null,
+        needs: null,
+        steps: [record({ id: "review-1", task: "review" })],
+        task: "review",
+      },
       {
         document: null,
         needs: null,
         steps: [record({ id: "default-1" }), record({ attempt: 2, id: "default-2" })],
         task: "default",
       },
-      { document: null, needs: null, steps: [record({ id: "docs-1", task: "docs" })], task: "docs" },
+      {
+        document: null,
+        needs: null,
+        steps: [record({ id: "docs-1", task: "docs" })],
+        task: "docs",
+      },
     ],
   });
 
@@ -105,10 +120,16 @@ test("stepTasks reads a null list as empty, and null needs as not recorded", () 
   expect(stepTasks({ issue: "CORE-1", tasks: null })).toEqual([]);
   expect(stepTasks({ issue: "CORE-1", tasks: [] })).toEqual([]);
   expect(
-    stepTasks({ issue: "CORE-1", tasks: [{ document: null, needs: null, steps: null, task: "default" }] })
+    stepTasks({
+      issue: "CORE-1",
+      tasks: [{ document: null, needs: null, steps: null, task: "default" }],
+    })
   ).toEqual([{ needs: null, planned: [], rows: [], task: "default" }]);
   expect(
-    stepTasks({ issue: "CORE-1", tasks: [{ document: null, needs: [], steps: null, task: "default" }] })[0]?.needs
+    stepTasks({
+      issue: "CORE-1",
+      tasks: [{ document: null, needs: [], steps: null, task: "default" }],
+    })[0]?.needs
   ).toEqual([]);
 });
 
@@ -211,7 +232,15 @@ test("stepTasks draws each planned state the contract names as itself", () => {
   for (const state of Object.keys(states) as AnsweredState[]) {
     const [task] = stepTasks({
       issue: "CORE-1",
-      tasks: [{ document: null, needs: [], planned: [{ name: "tester", state, step: 1 }], steps: [], task: "a" }],
+      tasks: [
+        {
+          document: null,
+          needs: [],
+          planned: [{ name: "tester", state, step: 1 }],
+          steps: [],
+          task: "a",
+        },
+      ],
     });
     expect(task?.planned, state).toEqual([{ name: "tester", state, step: 1 }]);
   }
@@ -378,7 +407,10 @@ test("stepVariant names the experiment and the variant the newest run's records 
   delete older.variant;
   for (const steps of [[record({ id: "none" })], [older as StepRecord]]) {
     expect(
-      stepVariant({ issue: "CORE-1", tasks: [{ document: null, needs: null, steps, task: "default" }] })
+      stepVariant({
+        issue: "CORE-1",
+        tasks: [{ document: null, needs: null, steps, task: "default" }],
+      })
     ).toBeNull();
   }
   expect(stepVariant({ issue: "CORE-1", tasks: [] })).toBeNull();

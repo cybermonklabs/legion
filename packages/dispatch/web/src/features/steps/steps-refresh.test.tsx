@@ -123,7 +123,14 @@ test("an event of the issue redraws the Steps tab's rows with what the records n
 
       answer = {
         issue: "CORE-1",
-        tasks: [{ document: null, needs: null, steps: [stepRecord({ id: "implement-1" })], task: "default" }],
+        tasks: [
+          {
+            document: null,
+            needs: null,
+            steps: [stepRecord({ id: "implement-1" })],
+            task: "default",
+          },
+        ],
       };
       tab.deliver();
       await tick(1_500);
@@ -150,7 +157,9 @@ test("a record written 30 seconds after its event shows with no other event and 
       await tick(30_000, 1_000);
       answer = {
         issue: "CORE-1",
-        tasks: [{ document: null, needs: null, steps: [stepRecord({ id: "late-run" })], task: "default" }],
+        tasks: [
+          { document: null, needs: null, steps: [stepRecord({ id: "late-run" })], task: "default" },
+        ],
       };
       await tick(14_000, 1_000);
       expect(screen.queryByRole("table")).toBeNull();
@@ -246,7 +255,14 @@ test("two events 100 ms apart read once, and again when the second ends with wha
       await tick(100, 100);
       answer = {
         issue: "CORE-1",
-        tasks: [{ document: null, needs: null, steps: [stepRecord({ id: "second-run" })], task: "default" }],
+        tasks: [
+          {
+            document: null,
+            needs: null,
+            steps: [stepRecord({ id: "second-run" })],
+            task: "default",
+          },
+        ],
       };
       const secondAt = Date.now();
       tab.deliver();
@@ -314,7 +330,14 @@ test("a read still out at the next deadline lands and is drawn, and the deadline
 
       read = () => ({
         issue: "CORE-1",
-        tasks: [{ document: null, needs: null, steps: [stepRecord({ id: "implement-1" })], task: "default" }],
+        tasks: [
+          {
+            document: null,
+            needs: null,
+            steps: [stepRecord({ id: "implement-1" })],
+            task: "default",
+          },
+        ],
       });
       const landedAt = Date.now();
       held.resolve({
@@ -469,7 +492,14 @@ test("a catch-up read that fails after one that answered keeps the rows, under t
       }
       return {
         issue: "CORE-1",
-        tasks: [{ document: null, needs: null, steps: [stepRecord({ id: "implement-1" })], task: "default" }],
+        tasks: [
+          {
+            document: null,
+            needs: null,
+            steps: [stepRecord({ id: "implement-1" })],
+            task: "default",
+          },
+        ],
       };
     });
     const rowsUnderFailure = () => {
