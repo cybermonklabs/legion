@@ -37,6 +37,10 @@ var tunings = struct {
 	byTest map[string]*intakeTuning
 }{byTest: map[string]*intakeTuning{}}
 
+// takeIdleTestOff is a long idle-transaction bound for tests that do not target the bound, so they
+// cannot fail on a loaded machine for that reason.
+const takeIdleTestOff = time.Hour
+
 // tuningFor is the tuning (intakeTuning) of every intake test t builds, and the one t changes to
 // shorten a timer, hook a step or read the lines of those intakes: made for t on its first use and
 // dropped when t ends, as a copy of its nearest ancestor test's when one has a tuning and
@@ -51,10 +55,10 @@ var tunings = struct {
 // answered, and on an intake's own fake a move made for another timer once did
 // (intakeTuning.callClock). A row that asserts the give-up sets production's callWait and a fake
 // call clock of its own (fakeCallClock), as INFRA-3149 ruled
-// (dispatch://INFRA-3149/comment/f4f5a56b-7336-4b86-8475-fee649287192). takeIdle is zero, which
-// turns off the take's idle-transaction bound (duty.HoldOptions.TakeIdle): a take a loaded machine
-// pauses between its statements must not fail a row that does not target that bound. A row that
-// targets it sets a short bound of its own.
+// (dispatch://INFRA-3149/comment/f4f5a56b-7336-4b86-8475-fee649287192). takeIdle is a long duration
+// (takeIdleTestOff), which effectively turns off the take's idle-transaction bound
+// (duty.HoldOptions.TakeIdle): a take a loaded machine pauses between its statements must not fail a
+// row that does not target that bound. A row that targets it sets a short bound of its own.
 func tuningFor(t testing.TB) *intakeTuning {
 	tunings.Lock()
 	defer tunings.Unlock()
@@ -64,7 +68,7 @@ func tuningFor(t testing.TB) *intakeTuning {
 	}
 	tuning := newIntakeTuning()
 	tuning.callWait.Store(math.MaxInt64)
-	tuning.takeIdle = &takeIdleOff
+	tuning.takeIdle = takeIdleTestOff
 	for ancestor := name; strings.Contains(ancestor, "/"); {
 		ancestor = ancestor[:strings.LastIndex(ancestor, "/")]
 		if parent, ok := tunings.byTest[ancestor]; ok {

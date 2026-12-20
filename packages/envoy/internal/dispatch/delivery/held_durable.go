@@ -119,7 +119,7 @@ func parseIntakeHoldToken(token string) intakeHoldToken {
 // *pgxpool.Pool is both.
 type DurableLeases interface {
 	duty.Leases
-	duty.Holds
+	duty.Takes
 }
 
 // consumerLease names the lease every change to one durable runs under: this build's take-over
@@ -479,15 +479,16 @@ func (d *heldDurable) run(ctx context.Context) {
 // pending.
 func (d *heldDurable) lapseUnansweredTake() bool {
 	holdName := intakeHoldName(d.name)
-	return d.unsettled.Settle(context.Background(), d.leases, d.holdClock, intakeHoldRenew, holdName, d.holder,
-		func() {
-			d.tuning.log.Warn("dispatch delivery: settled a possible hold from an unanswered take",
-				"name", d.name, "hold", holdName)
-		},
-		func(err error) {
-			d.tuning.log.Error("dispatch delivery: lapse the hold a take with no answer may have taken",
-				"name", d.name, "hold", holdName, "error", err)
-		})
+	switch lapsed, err := d.unsettled.Settle(context.Background(), d.leases, d.holdClock, intakeHoldRenew, holdName, d.holder); {
+	case err != nil:
+		d.tuning.log.Error("dispatch delivery: lapse the hold a take with no answer may have taken",
+			"name", d.name, "hold", holdName, "error", err)
+		return false
+	case lapsed:
+		d.tuning.log.Warn("dispatch delivery: settled a possible hold from an unanswered take",
+			"name", d.name, "hold", holdName)
+	}
+	return true
 }
 
 // stopDeliveringWithin stops this intake's subscription, giving the handlers still running budget

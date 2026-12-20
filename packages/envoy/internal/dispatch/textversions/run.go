@@ -207,7 +207,7 @@ type runner struct {
 	// whose commit answer is lost and whose cleanup lapse fails, for the per-caller control of the
 	// unsettled-take retry. It holds the real pool unless a test sets it, so no production path
 	// changes.
-	takePool duty.Holds
+	takePool duty.Takes
 }
 
 func newRunner(cfg Config) (*runner, error) {
@@ -340,13 +340,12 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 // of its own bounded by holdOptions.Renew on the fill's clock, so it reaches the database even when
 // the fill's context has ended.
 func (r *runner) settleUnsettledTake(ctx context.Context) {
-	r.unsettled.Settle(ctx, r.takePool, r.fill.clock, holdOptions.Renew, fillHoldName, r.fill.holder,
-		func() {
-			r.fill.logger.Warn("dispatch: the keyword fill settled a possible hold from an unanswered take", "holder", r.fill.holder)
-		},
-		func(err error) {
-			r.fill.logger.Error("dispatch: the keyword fill could not lapse the hold a take with no answer may have taken", "holder", r.fill.holder, "error", err)
-		})
+	switch lapsed, err := r.unsettled.Settle(ctx, r.takePool, r.fill.clock, holdOptions.Renew, fillHoldName, r.fill.holder); {
+	case err != nil:
+		r.fill.logger.Error("dispatch: the keyword fill could not lapse the hold a take with no answer may have taken", "holder", r.fill.holder, "error", err)
+	case lapsed:
+		r.fill.logger.Warn("dispatch: the keyword fill settled a possible hold from an unanswered take", "holder", r.fill.holder)
+	}
 }
 
 // fillUnder runs the fill's passes under hold until ctx ends or the hold is lost: a pass at once,

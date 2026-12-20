@@ -64,7 +64,7 @@ func (tx *pausedIntakeTake) Exec(ctx context.Context, sql string, args ...any) (
 }
 
 // takeIdleShortDelivery is a short idle-transaction bound for the one delivery row that targets it.
-var takeIdleShortDelivery = 100 * time.Millisecond
+const takeIdleShortDelivery = 100 * time.Millisecond
 
 // A take ended by PostgreSQL's idle-transaction bound is retried after a warning, not logged as a
 // delivery error. An unrelated database error stays at ERROR. The idle row targets the bound, so it
@@ -91,7 +91,7 @@ func TestAnIntakeLogsAnIdleTakeTimeoutAsAWarning(t *testing.T) {
 			client := intakeTestClient(t)
 			tuning := tuningFor(t)
 			if row.targetsBound {
-				tuning.takeIdle = &takeIdleShortDelivery
+				tuning.takeIdle = takeIdleShortDelivery
 			}
 			var logs *logtest.Buffer
 			leases := &pausedTakeLeases{DurableLeases: deliveryTestLeases(t, pool), pool: pool, failOther: row.failOther}

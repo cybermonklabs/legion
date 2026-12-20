@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -16,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// takeIdleOff turns the take's idle-transaction bound off for a test that holds the take open
-// across its own steps and so does not target that bound (duty.HoldOptions.TakeIdle).
-var takeIdleOff time.Duration
 
 // lateTake wraps one process's lease pool and holds the take of the durable's hold until the test
 // lets it go. duty sends the take in a transaction, which reaches lateTx; a take sent as one

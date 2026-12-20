@@ -54,7 +54,7 @@ func TestATakeWhoseCommitAnswerIsLostLapsesItsOwnRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	pool := &lostCommitPool{Holds: database.Pool, pool: database.Pool}
-	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: &takeIdleOff})
+	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: takeIdleTestOff})
 	if hold != nil || !errors.Is(err, errLostCommitAnswer) || errors.Is(err, duty.ErrTakeUnsettled) {
 		t.Fatalf("take whose commit answer is lost = %v, %v; want the commit error, a settled row and no hold", hold, err)
 	}
@@ -70,7 +70,7 @@ func TestATakeWhoseUnansweredCommitCannotBeLapsedReportsBothErrors(t *testing.T)
 	t.Parallel()
 	database := storetest.Open(t)
 	pool := &lostCommitPool{Holds: database.Pool, pool: database.Pool, failLapse: true}
-	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: &takeIdleOff})
+	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: takeIdleTestOff})
 	if hold != nil || !errors.Is(err, errLostCommitAnswer) || !errors.Is(err, duty.ErrTakeUnsettled) || !errors.Is(err, errLapseFailed) {
 		t.Fatalf("take with failed cleanup = %v, %v; want the commit and cleanup errors", hold, err)
 	}
@@ -121,7 +121,7 @@ func TestATakeWhoseContextEndsDuringCommitLapsesItsOwnRow(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pool := &cancelOnCommitPool{Holds: database.Pool, pool: database.Pool, cancel: cancel}
-	hold, err := duty.TryHold(ctx, pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: &takeIdleOff})
+	hold, err := duty.TryHold(ctx, pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: takeIdleTestOff})
 	if hold != nil || !errors.Is(err, context.Canceled) || errors.Is(err, duty.ErrTakeUnsettled) {
 		t.Fatalf("take whose context ended during commit = %v, %v; want the cancellation, a settled row and no hold", hold, err)
 	}

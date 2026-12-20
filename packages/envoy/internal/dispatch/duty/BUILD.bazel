@@ -39,7 +39,6 @@ go_test(
         "export_test.go",
         "hold_idle_timeout_test.go",
         "hold_late_commit_test.go",
-        "hold_no_transaction_test.go",
         "hold_rollback_bound_test.go",
         "hold_test.go",
         "hold_transaction_bound_test.go",

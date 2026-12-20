@@ -1,6 +1,7 @@
 package duty
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,13 +21,19 @@ import (
 // rather than waiting for a lapse that will never come.
 const HoldReleasedChannel = "dispatch_duty_holds"
 
-// Holds is the slice of a connection pool a hold needs, named here so this package depends on no
-// store: *pgxpool.Pool and *store.Pool both satisfy it. A take also needs a pool that opens a
-// transaction (txBeginner); one that does not is refused before a take is sent. A hold's other
-// statements each run in one transaction of their own.
+// Holds is the slice of a connection pool a hold's non-take statements need, named here so this
+// package depends on no store: *pgxpool.Pool and *store.Pool both satisfy it. A hold's statements
+// each run in one transaction of their own.
 type Holds interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// Takes is the pool a take needs: Holds, plus the bounded transaction a take is sent in, opened in
+// one round trip with its bounds. *pgxpool.Pool and *store.Pool both satisfy it.
+type Takes interface {
+	Holds
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
 // ErrHoldLost is SetToken finding that the hold's row no longer names this holder: the hold was
@@ -68,11 +75,12 @@ type HoldOptions struct {
 	Token              string
 	Logger             *slog.Logger
 	Clock              clock.Clock
-	// TakeIdle overrides how long the take's transaction may sit idle before PostgreSQL ends it
-	// (takeIdleDefault). Production leaves it nil. A test that holds the take open across its own
-	// steps, and so does not target this bound, sets it to a zero duration, which turns the bound
-	// off, so the test cannot fail on a loaded machine for a reason it does not test.
-	TakeIdle *time.Duration
+	// TakeIdle overrides how long the take's transaction may sit idle before PostgreSQL ends it.
+	// Zero uses takeIdleDefault, which production relies on. A test that holds the take open across
+	// its own steps, and so does not target this bound, sets a long duration (such as time.Hour),
+	// which effectively turns it off, so the test cannot fail on a loaded machine for a reason it
+	// does not test.
+	TakeIdle time.Duration
 }
 
 // The statements a hold sends. Every duration crosses as float seconds into make_interval, which
@@ -174,7 +182,7 @@ type Hold struct {
 // A commit whose answer never reached this process may still have landed. TryHold attempts to lapse
 // that row before returning. If the lapse fails, the error also wraps ErrTakeUnsettled and the lapse
 // error, so the caller can retry LapseHeldBy.
-func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
+func TryHold(ctx context.Context, db Takes, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
 	if opts.Margin < 0 || opts.TTL <= opts.Margin || opts.Renew <= 0 || opts.Renew >= opts.TTL-opts.Margin {
 		return nil, fmt.Errorf("hold %q: options TTL %s, Renew %s, Margin %s: need 0 <= Margin < TTL and 0 < Renew < TTL - Margin",
 			name, opts.TTL, opts.Renew, opts.Margin)
@@ -218,12 +226,6 @@ func takeBoundsQuery(idle time.Duration) string {
 	return fmt.Sprintf("begin; set local idle_in_transaction_session_timeout = '%dms'", idle.Milliseconds())
 }
 
-// txBeginner opens the bounded transaction a take needs, in one round trip with its bounds. Both
-// *pgxpool.Pool and *store.Pool satisfy it.
-type txBeginner interface {
-	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
-}
-
 // takeIdleExpired is PostgreSQL ending this transaction before its commit because the client
 // remained idle past takeBounds. PostgreSQL rolls that transaction back, so no take can land.
 func takeIdleExpired(err error) bool {
@@ -243,18 +245,8 @@ func takeError(name string, err error) error {
 // It sends the take in a bounded transaction, committing only while ctx lasts. When the commit
 // answer is lost, LapseHeldBy waits for any in-flight commit and frees the row before this returns,
 // unless that cleanup fails or reaches its own bound. An unsettled take wraps ErrTakeUnsettled.
-//
-// A pool that cannot open a transaction is refused before a take is sent.
-func sendTake(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (took bool, err error) {
-	pool, transactional := db.(txBeginner)
-	if !transactional {
-		return false, fmt.Errorf("take hold %q: the pool cannot open a transaction", name)
-	}
-	idle := takeIdleDefault
-	if opts.TakeIdle != nil {
-		idle = *opts.TakeIdle
-	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: takeBoundsQuery(idle)})
+func sendTake(ctx context.Context, db Takes, name string, holder uuid.UUID, opts HoldOptions) (took bool, err error) {
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{BeginQuery: takeBoundsQuery(cmp.Or(opts.TakeIdle, takeIdleDefault))})
 	if err != nil {
 		return false, takeError(name, err)
 	}
@@ -389,28 +381,21 @@ func (u *UnsettledTake) Record(err error) {
 }
 
 // Settle retries the pending lapse, on a context of its own bounded by renew on clk, so it reaches
-// the database even when the caller's own context has ended. It reports whether nothing is left
-// pending: true when there was nothing to settle or the lapse succeeded, false when the lapse
-// failed and the caller should keep the take pending for its next try or stop. onLapsed, when the
-// lapse frees a row, and onError are the caller's log lines.
-func (u *UnsettledTake) Settle(ctx context.Context, db Holds, clk clock.Clock, renew time.Duration, name string, holder uuid.UUID, onLapsed func(), onError func(error)) bool {
+// the database even when the caller's own context has ended. It reports whether the retry freed a
+// row (lapsed) and the lapse error if the retry failed; on an error the take stays pending for the
+// caller's next try or stop. When nothing is pending it returns false, nil.
+func (u *UnsettledTake) Settle(ctx context.Context, db Holds, clk clock.Clock, renew time.Duration, name string, holder uuid.UUID) (lapsed bool, err error) {
 	if !u.pending {
-		return true
+		return false, nil
 	}
 	bounded, cancel := clk.WithTimeout(context.WithoutCancel(ctx), renew)
 	defer cancel()
-	lapsed, err := LapseHeldBy(bounded, db, name, holder)
+	lapsed, err = LapseHeldBy(bounded, db, name, holder)
 	if err != nil {
-		if onError != nil {
-			onError(err)
-		}
-		return false
+		return false, err
 	}
 	u.pending = false
-	if lapsed && onLapsed != nil {
-		onLapsed()
-	}
-	return true
+	return lapsed, nil
 }
 
 // Pending reports whether a take is still unsettled, for a test that drives the retry.

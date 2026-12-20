@@ -76,7 +76,7 @@ func TestATakeWhoseIdleTransactionWasEndedCanBeTriedAgain(t *testing.T) {
 	// delay.
 	database := storetest.Open(t)
 	pool := &pausedTakePool{Holds: database.Pool, pool: database.Pool}
-	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: &takeIdleShort})
+	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: takeIdleShort})
 	var pgErr *pgconn.PgError
 	if hold != nil || !errors.Is(err, duty.ErrTakeIdleTimeout) || !errors.As(err, &pgErr) || pgErr.Code != "25P03" || duty.TakeErrorLevel(err) != slog.LevelWarn {
 		t.Fatalf("take after its idle transaction ended = %v, %v; want SQLSTATE 25P03 and a retryable warning", hold, err)
@@ -98,7 +98,7 @@ func TestATakeStillReportsAnUnrelatedPostgresError(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	pool := &pausedTakePool{Holds: database.Pool, pool: database.Pool, failOther: true}
-	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: &takeIdleOff})
+	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: takeIdleTestOff})
 	var pgErr *pgconn.PgError
 	if hold != nil || !errors.As(err, &pgErr) || pgErr.Code != "22012" || duty.TakeErrorLevel(err) != slog.LevelError {
 		t.Fatalf("take with a division-by-zero error = %v, %v; want an error with SQLSTATE 22012", hold, err)

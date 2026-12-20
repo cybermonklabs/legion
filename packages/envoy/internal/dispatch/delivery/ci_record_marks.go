@@ -315,13 +315,12 @@ func (o *watchOnlyRecords) run(ctx context.Context) {
 // watch's context has ended.
 func (o *watchOnlyRecords) settleUnsettledTake(ctx context.Context) {
 	log := o.watch.tuning.log
-	o.unsettled.Settle(ctx, o.leases, clock.Real(), intakeHoldRenew, ciRecordWatchHoldName, o.holder,
-		func() {
-			log.Warn("dispatch delivery: settled a possible CI record watch hold from an unanswered take", "hold", ciRecordWatchHoldName)
-		},
-		func(err error) {
-			log.Error("dispatch delivery: lapse the CI record watch hold a take with no answer may have taken", "hold", ciRecordWatchHoldName, "error", err)
-		})
+	switch lapsed, err := o.unsettled.Settle(ctx, o.leases, clock.Real(), intakeHoldRenew, ciRecordWatchHoldName, o.holder); {
+	case err != nil:
+		log.Error("dispatch delivery: lapse the CI record watch hold a take with no answer may have taken", "hold", ciRecordWatchHoldName, "error", err)
+	case lapsed:
+		log.Warn("dispatch delivery: settled a possible CI record watch hold from an unanswered take", "hold", ciRecordWatchHoldName)
+	}
 }
 
 // takeHold takes the watch's hold when no process holds it live, and answers it, or nil.

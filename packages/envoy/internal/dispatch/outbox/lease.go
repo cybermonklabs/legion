@@ -124,7 +124,7 @@ type Outbox struct {
 	// else, so no production path changes; a test sets it to inject a take whose commit answer is
 	// lost and whose cleanup lapse fails, for the per-caller control of the unsettled-take retry.
 	// It is not read in New, so a test that replaces deps.Store after New still takes on that store.
-	takePool duty.Holds
+	takePool duty.Takes
 	// wake is the holder's one-slot wake channel: every source of a scan (signal) sends to it
 	// without blocking, so wakes that come while one is pending fold into it.
 	wake chan struct{}
@@ -215,7 +215,7 @@ func (o *Outbox) holdTime() clock.Clock {
 // holdPool is the pool the publisher hold is taken, checked and settled on: deps.Store.Pool,
 // unless a test set takePool before Run (the per-caller control of the unsettled-take retry). It
 // reads deps.Store each call, so a test that replaces the store after New takes on that store.
-func (o *Outbox) holdPool() duty.Holds {
+func (o *Outbox) holdPool() duty.Takes {
 	if o.takePool != nil {
 		return o.takePool
 	}
@@ -286,13 +286,12 @@ func (o *Outbox) Run(ctx context.Context) {
 // of its own bounded by holdRetry on the hold's clock, so it reaches the database even when Run's
 // context has ended.
 func (o *Outbox) settleUnsettledTake(ctx context.Context) {
-	o.unsettled.Settle(ctx, o.holdPool(), o.holdTime(), holdRetry, publisherHold, o.instance,
-		func() {
-			slog.Warn("dispatch outbox: settled a possible hold from an unanswered take", "instance", o.instance)
-		},
-		func(err error) {
-			slog.Error("dispatch outbox: lapse the hold a take with no answer may have taken", "instance", o.instance, "error", err)
-		})
+	switch lapsed, err := o.unsettled.Settle(ctx, o.holdPool(), o.holdTime(), holdRetry, publisherHold, o.instance); {
+	case err != nil:
+		slog.Error("dispatch outbox: lapse the hold a take with no answer may have taken", "instance", o.instance, "error", err)
+	case lapsed:
+		slog.Warn("dispatch outbox: settled a possible hold from an unanswered take", "instance", o.instance)
+	}
 }
 
 func (o *Outbox) signal() {

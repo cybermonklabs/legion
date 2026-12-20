@@ -25,21 +25,21 @@ import (
 // holdName is the name every hold test takes; each test runs on a database of its own.
 const holdName = "dispatch-outbox"
 
-// takeIdleOff turns the take's idle-transaction bound off for a test that does not target it
+// takeIdleTestOff is a long idle-transaction bound for tests that do not target the bound
 // (duty.HoldOptions.TakeIdle), so the test cannot fail on a loaded machine for that reason.
-var takeIdleOff time.Duration
+const takeIdleTestOff = time.Hour
 
 // takeIdleShort is a short idle-transaction bound for the one test that targets it, so it fires
 // quickly without a long wait. The test runs alone (duty/BUILD.bazel ALONE).
-var takeIdleShort = 100 * time.Millisecond
+const takeIdleShort = 100 * time.Millisecond
 
 // mustTakeHold takes holdName for holder on db and fails the test when it is refused. The hold is
 // released when the test ends. It turns the take's idle-transaction bound off unless the caller
 // set one, since no caller of this helper targets that bound (duty.HoldOptions.TakeIdle).
-func mustTakeHold(t *testing.T, db duty.Holds, holder uuid.UUID, opts duty.HoldOptions) *duty.Hold {
+func mustTakeHold(t *testing.T, db duty.Takes, holder uuid.UUID, opts duty.HoldOptions) *duty.Hold {
 	t.Helper()
-	if opts.TakeIdle == nil {
-		opts.TakeIdle = &takeIdleOff
+	if opts.TakeIdle == 0 {
+		opts.TakeIdle = takeIdleTestOff
 	}
 	hold, err := duty.TryHold(context.Background(), db, holdName, holder, opts)
 	if err != nil {
