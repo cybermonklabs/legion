@@ -20,8 +20,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"(https://github.com/<owner>/<repo>/pull/<n>). The answer is exactly {project, repositories}: the key " +
 			"as the path names it, and each repository as owner/name in lower case, once each, sorted byte by " +
 			"byte, [] where there is none. One reader reads it, since it names a private project's repositories: " +
-			"a verified service-account token whose subject DISPATCH_PROJECT_REPOSITORY_READERS lists. While the " +
-			"setting lists any subject, a service-account token whose subject it does not list is 401 UNAUTHORIZED " +
+			"a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS " +
+			"names, so a service account of a listed name in another trusted cluster is not one. While the " +
+			"setting lists any entry, a service-account token that no entry names is 401 UNAUTHORIZED " +
 			"here as on every route, the answer of a bearer Dispatch does not know. Every other caller with a " +
 			"credential (a person's sign-in, a personal token, the shared agent token, any broker token, a broker " +
 			"token whose service the setting lists among them, and every service-account token while the setting " +
@@ -29,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"request with no credential, or one whose credential does not verify, is answered as every route " +
 			"answers it (401 NO_IDENTITY for none). 404 PROJECT_NOT_FOUND for a key no project has, matched as " +
 			fmt.Sprintf("written. An issue whose parent chain is deeper than %d links or loops makes the whole ", parentDepthCap) +
-			"answer 500 INTERNAL_ERROR, never a shorter list. A listed subject's token reads this route alone: " +
+			"answer 500 INTERNAL_ERROR, never a shorter list. A listed entry's token reads this route alone: " +
 			"every other route of the API, public ones and the test hooks included, and the live socket answer it " +
 			"401 UNAUTHORIZED before anything is read; the paths that read no credential (/healthz, /livez, " +
 			"/metrics, /auth/*, the dashboard's files) answer it as they answer any request.",

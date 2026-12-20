@@ -76,7 +76,8 @@ step_test(
         # which no command's sources reach (packages/envoy/cmd/cipher-refgen/codes.go).
         "//packages/envoy/internal/cipher/secretstore:tree",
         "//scripts/e2e/lib:held-port.py",
-        "//skills:tree",
+        # generators/legion-skills.ts reads each skill's SKILL.md, and no other file of skills/.
+        "//skills:skill_files",
     ],
     deadline = 3600,
     env_inherit = [
@@ -105,10 +106,11 @@ go_srcs(
     ],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     ["package.json"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -137,6 +139,13 @@ filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = ["media/broker/rig.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# The Dispatch server guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
+filegroup(
+    name = "reads_scripts_guides",
+    srcs = glob(["src/content/docs/dispatch/server/*.md"]),
+    visibility = ["//scripts:__pkg__"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

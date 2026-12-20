@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+    Review role initialization checks the recorded commits' snapshots without walking their full
+    history. A missing object in a recorded snapshot, incomplete review ancestry, or a rejected
+    negotiated fetch that brought the requested commits causes a refetch and another check; if
+    that does not repair it, initialization refuses the launch. A repair fetch's connectivity
+    check avoids the clone's full-history walk when its checked tip is available. The preparation
+    logs how long the verified merge-base calculation took.
+time: 2026-12-19T22:13:20Z
+custom:
+    Issue: review-commits-walk
