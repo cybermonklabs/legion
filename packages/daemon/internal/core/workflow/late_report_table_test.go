@@ -45,7 +45,8 @@ func lateReportState(completed, aMerged bool) State {
 // late report of a failure of merged a is taken (its step is recorded, no defect, nothing refused);
 // the same report naming a once the row completed is current: it is taken, a's defect is recorded and
 // c's step ends; a current one naming nothing records no defect, since the request for changes on
-// GitHub decides nothing of work on main (spec v135, "A review round"): its round waits; and with a's
+// GitHub decides nothing of work on main (spec v135, "A review round"): c's report decides, so its
+// pass ends its step and moves it on (LEGION 2026-12-20 18:41Z); and with a's
 // pull request open the late report is taken. The late report's whole effect list is the copy's to
 // answer (TestStepAgreesWithLean/late_report_of_merged_input_taken).
 //
@@ -65,7 +66,7 @@ func TestRowSevenTakesACurrentReportOfMergedWorkWithItsDefectAndALateOneWithout(
 	}{
 		{name: "late, a merged after its return", aMerged: true, step: EffectReportStep},
 		{name: "control: current, a merged", completed: true, aMerged: true, failed: []string{"a"}, step: EffectEndStep, defect: true},
-		{name: "current, a merged, naming nothing", completed: true, aMerged: true, step: EffectRound},
+		{name: "current, a merged, naming nothing", completed: true, aMerged: true, step: EffectEndStep},
 		{name: "control: late, a still open", step: EffectReportStep},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -536,20 +536,18 @@ func (st *stepping) tellRejection(t Task, row Row, other int) {
 // input its step attests, is already on main), once of a request for changes on GitHub its round
 // holds, on t's own pull request or a linked one (reviewRound's rejection): the request decides
 // nothing, and the verdict of the step's completion does (INFRA-3570 spec v135, "A review round").
-// Where t's own work is on main the words name it; else they name the inputs on main, as a rejection
-// that returns nothing does (tellRejection). Its told record is tellReviewerOnce's, keyed as a fail's
-// tell at the same head (tellFailStands).
+// Where t's own work is on main the words name it; else they name the inputs, all on main. Its told
+// record is tellReviewerOnce's, keyed as a fail's tell at the same head (tellFailStands).
 func (st *stepping) tellRequestOnMain(t Task, row Row, at core.Time) {
 	r := reviewRound(st.s, t, row, at)
 	if r.outcome != roundRejected {
 		return
 	}
-	if !onMain(t) {
-		st.tellRejection(t, row, r.other)
-		return
-	}
 	st.tellReviewerOnce(t, row, r.other, ToldFailureOnMain, func(pull, head string) string {
-		return ownRequestOnMainWords(pull, head, t.ID)
+		if onMain(t) {
+			return ownRequestOnMainWords(pull, head, t.ID)
+		}
+		return inputsRequestOnMainWords(pull, head, t.ID, attestedInputs(st.s, t, t.At))
 	})
 }
 

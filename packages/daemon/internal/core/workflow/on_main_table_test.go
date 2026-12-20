@@ -66,17 +66,18 @@ func TestOnMainTable(t *testing.T) {
 				"effect owe_task task=m place=1", "effect open", "effect notice",
 				"effect end_step task=m result=failed returnedTo=1"}},
 		// Row 8: a linked request for changes that names only work on main writes no fail and tells
-		// the reviewer once, leaving the verdict to its completion.
+		// the reviewer once, leaving the verdict to its completion; c's report decides its step
+		// (LEGION 2026-12-20 18:41Z), so its pass attests a, which is done, and moves c to its gate.
 		{name: "a_linked_rejection_of_work_on_main_tells_the_reviewer",
 			start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), []PullRequest{msLinkedRejected}),
 			on:    []string{"a"},
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
-			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1",
-				"evidence a<-c read",
+			want: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
+				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1",
+				"evidence a<-c pass",
 				"told attestation-failure-on-main L-7:3:c:1:1:o/r#13:l1",
 				"effect " + msRequestOnMainA,
-				"effect round to=v task=c place=1 entry=1"},
+				"effect read_attestations", "effect end_step task=c result=passed returnedTo=0"},
 			control: []string{"task a: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1",
 				"evidence a<-c fail",
