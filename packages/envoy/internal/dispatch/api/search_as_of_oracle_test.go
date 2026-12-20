@@ -203,8 +203,8 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // in two changed after the cut, each for every reader and for a reader who may see few. With
 // nothing changed and every reader, it plants the two controls of rule 6 that read every arm
 // (cutControlReadsMainAsHead, with its own control of a read of one block planted in each arm,
-// cutControlReadsPlantedRead; cutControlReadsExtraScan), and in each case for every reader the
-// control that makes the issue arm's check twice (cutControlReadsDoubledCheck).
+// cutControlReadsPlantedRead; cutControlReadsExtraScan), and in each case the control that makes
+// the issue arm's check twice (cutControlReadsDoubledCheck).
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
@@ -227,14 +227,12 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 		label := c.label()
 		kinds := searchKindsAsked(searchMeaningUnindexedKinds)
 		cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
-		_, mainReads := cutReadsHold(t, database, live, main, label)
+		headReads, mainReads := cutReadsHold(t, database, live, main, label)
 		if c.every == 0 && !c.few {
 			cutControlReadsMainAsHead(t, database, main, mainReads, label)
 			cutControlReadsExtraScan(t, database, live, mainReads, label)
 		}
-		if !c.few {
-			cutControlReadsDoubledCheck(t, database, live, mainReads, label)
-		}
+		cutControlReadsDoubledCheck(t, database, live, headReads, label)
 	})
 }
 
@@ -249,7 +247,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // each arm reads the same blocks (cutControlReadsMainAsHead), with its own control, which plants a
 // read of one block in each arm and fails unless that comparison finds it
 // (cutControlReadsPlantedRead), and a third, which makes the issue arm's check twice for each
-// window and fails unless its checker finds that arm reading more than main's
+// window and fails unless that arm then reads more blocks than under the head's own statement
 // (cutControlReadsDoubledCheck).
 //
 // It runs two scenarios of newCutReadsCorpus's fixture: original, whose forty tied windows of each
@@ -261,9 +259,13 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // database's now after its own writes, all of it once, in a template of the scenario's own
 // (cutScenarioFilled). Each runs the cases of cutReadsEachCase: no item, one in twenty and one in
 // two changed after the cut, each for every reader and for a reader who may see few. The cases of
-// a scenario run beside each other, each in a copy of the scenario's template of its own, in which
+// a scenario run one after another, each in a copy of the scenario's template of its own, in which
 // it makes every write cutReadsEachCase makes in its one database before that case, in the same
-// order (cutReadsCaseChanges), and no case writes into another's.
+// order (cutReadsCaseChanges), and no case writes into another's. A case's copy, its pools and its
+// servers go when the case ends, so each scenario holds one case's database and connections at a
+// time: a PostgreSQL backend keeps the memory its largest statement took until its connection
+// closes, and the twelve cases set up beside each other held 84 backends of up to 285 MiB each,
+// past the 3 GiB a test server may have.
 //
 // In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
@@ -300,8 +302,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // test reads the project of the ask's issue alone, else its document's (cutControlBeforeFill). In
 // the status search, it plants the control that reads the issue's version for every window before
 // the arm's filters and fails unless the version-read checker finds it (cutControlReadsVersion).
-// In each case for every reader, each scenario plants the control of rule 6 that makes the issue
-// arm's check twice on the search of the project searched (cutControlReadsDoubledCheck).
+// In each case, each scenario plants the control of the read count that makes the issue arm's
+// check twice on the search of the project searched (cutControlReadsDoubledCheck).
 //
 // The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
@@ -313,7 +315,6 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 			t.Parallel()
 			for _, c := range cutReadsCases() {
 				t.Run(c.name(), func(t *testing.T) {
-					t.Parallel()
 					holdCutCase(t, crossing, c)
 				})
 			}
@@ -417,15 +418,13 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 			beforeFillAsk := cutBeforeFillKeepsOtherProjectAsk(t, database, beforeFill, eventless, label)
 			cutControlBeforeFill(t, database, beforeFill, beforeFillAsk, eventless, label)
 		}
-		_, mainReads := cutReadsHold(t, database, scoped.live, scoped.main, label)
+		headReads, mainReads := cutReadsHold(t, database, scoped.live, scoped.main, label)
 		if controls {
 			cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
 			cutControlReadsMainAsHead(t, database, scoped.main, mainReads, label)
 			cutControlReadsExtraScan(t, database, scoped.live, mainReads, label)
 		}
-		if !c.few {
-			cutControlReadsDoubledCheck(t, database, scoped.live, mainReads, label)
-		}
+		cutControlReadsDoubledCheck(t, database, scoped.live, headReads, label)
 	}
 	if crossing {
 		holdScoped(t)
@@ -774,13 +773,15 @@ func cutSideReadOf(t *testing.T, database *store.Store, statement explaintest.St
 	for at, read := range selects {
 		arrays[at] = "to_jsonb(array(" + read + "))"
 	}
-	const columnsEnd = "t.capped\n  from totals t cross join q"
+	// The final select is the outer one over the page row (searchPageAndTailReading), which at a
+	// cut answers no list columns, so its columns end at p.capped.
+	const columnsEnd = "p.capped\n  from (\n"
 	if strings.Count(sql, columnsEnd) != 1 {
 		t.Fatalf("the meaning statement holds %d of the end of its final select's columns, %q, want 1: cutSideReadOf has nowhere to add its column",
 			strings.Count(sql, columnsEnd), columnsEnd)
 	}
-	statement.SQL = strings.Replace(sql, columnsEnd, "t.capped,\n       case when row_number() over () = 1 then jsonb_build_array("+strings.Join(arrays, ", ")+
-		") end\n  from totals t cross join q", 1)
+	statement.SQL = strings.Replace(sql, columnsEnd, "p.capped,\n       case when row_number() over () = 1 then jsonb_build_array("+strings.Join(arrays, ", ")+
+		") end\n  from (\n", 1)
 	trailing := &cutTrailingRows{}
 	read := cutSideRead{rows: cutScanResponse(t, database, statement, 0, trailing)}
 	if len(trailing.kept) != 1 {
@@ -1307,12 +1308,18 @@ func cutWalkUnlimited(t *testing.T, main explaintest.Statement, kind string) exp
 	return main
 }
 
+// cutPageSelect is where a search statement's final select begins (searchPageAndTailReading):
+// the select over the finished page row, which adds the second headline and the text it is cut
+// from to the page's own columns. Every member of the WITH list stands before it, so a helper
+// that adds members or replaces the select cuts the text here.
+const cutPageSelect = "\nselect p.total,"
+
 // cutReading is statement with final in place of its final select, the page, which it keeps as a
 // member of its WITH list that nothing reads, so that the member still types every parameter the
 // page reads.
 func cutReading(t *testing.T, statement explaintest.Statement, final string) explaintest.Statement {
 	t.Helper()
-	boundary := strings.Index(statement.SQL, "\nselect t.total,")
+	boundary := strings.Index(statement.SQL, cutPageSelect)
 	if boundary < 0 {
 		t.Fatal("the meaning statement has no final page select")
 	}
@@ -1651,7 +1658,7 @@ func cutHitsVisible(t *testing.T, database *store.Store, results []displaymodel.
 // sequence.
 func cutUnpaged(t *testing.T, statement explaintest.Statement) explaintest.Statement {
 	t.Helper()
-	boundary := strings.Index(statement.SQL, "\nselect t.total,")
+	boundary := strings.Index(statement.SQL, cutPageSelect)
 	if boundary < 0 || strings.Count(statement.SQL[boundary:], "(page r left join") != 1 {
 		t.Fatal("the meaning statement's page and tail no longer have the shape cutUnpaged reads")
 	}
@@ -2122,8 +2129,8 @@ func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label
 // cutReadsHold reads each meaning arm of live and of main, the head's and main's statement of
 // one search at one cut (cutReadsArmBlocks), fails the test on each problem rule 6 finds between
 // them (cutReadsCostProblems), label naming the case, and answers the head's and main's reads:
-// the version-read check reads the head's (cutReadsVersionHolds), and the controls of rule 6
-// read against main's.
+// the version-read check and the control of the read count read the head's (cutReadsVersionHolds,
+// cutControlReadsDoubledCheck), and the controls of rule 6 read against main's.
 func cutReadsHold(t *testing.T, database *store.Store, live, main explaintest.Statement, label string) (headReads, mainReads map[string]cutReadsArm) {
 	t.Helper()
 	mainReads = cutReadsArmBlocks(t, database, main)
@@ -2266,11 +2273,18 @@ func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaint
 
 // Repeating the issue arm's check catches extra per-window work that the extra-scan control
 // plants in the walk instead. The repeated scalar subquery always passes and preserves the
-// windows. Only reader=all cases use this control: hidden windows skip the head's check but
-// not the oracle's, so doubling a few-reader check need not exceed the oracle's reads.
-func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
+// windows. The copy is judged against the head's own reads of the same search (headReads, from
+// cutReadsHold), not against main's: rule 6 lets the head read up to main's blocks, and how far
+// main's reads stand above the head's is not fixed. In changed 1 in 2 for every reader of
+// TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail, main's issue arm read 6709 blocks in
+// one database and 7339 in another of the same code, the head's 5244 in both, so a fault the count
+// does see can still read fewer blocks than main's. cutReadsHold holds the head to main's reads on
+// its own. Each window the arm keeps passed its visibility test and so ran the check, and running
+// it again reads at least one block, so the copy must walk as the head walks and read at least one
+// more block for each row the head's arm keeps.
+func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head explaintest.Statement, headReads map[string]cutReadsArm, label string) {
 	t.Helper()
-	label += " control of rule 6 with the issue arm's check made twice for each window"
+	label += " control of the read count with the issue arm's check made twice for each window"
 	visibility := searchAsOfVisibleItem("issue", "e.id", searchMeaningSeenParam)
 	_, after, _ := strings.Cut(head.SQL, cutReadsCheckAnchor(visibility))
 	check, _, found := strings.Cut(after, " end as kept")
@@ -2279,8 +2293,14 @@ func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head expla
 	if !found || !strings.HasPrefix(check, "(select ") || !strings.HasSuffix(check, ")") {
 		t.Fatalf("%s: the issue arm's walk holds no check, a scalar subquery, between its test of a window's visibility and the end of kept: the control has nothing to plant on", label)
 	}
-	reads := cutReadsArmBlocks(t, database, planted)
-	cutControlReadsFound(t, label, "issue", "made the issue arm's check twice for each window", reads, mainReads, cutReadsCostProblems(t, reads, mainReads, label))
+	arm := searchMeaningArmKinds["issue"]
+	copied, own := cutReadsArmBlocks(t, database, planted)[arm], headReads[arm]
+	t.Logf("READ COST %s arm=issue head=%.0f copy=%.0f rows=%.0f head_walk=%.0f copy_walk=%.0f",
+		label, own.blocks, copied.blocks, own.rows, own.walk, copied.walk)
+	if own.rows <= 0 || copied.walk != own.walk || copied.blocks-own.blocks < own.rows {
+		t.Errorf("%s: the copy's issue arm walks %.0f and reads %.0f blocks, want the head's walk of %.0f and at least one block more than the head's %.0f for each of its %.0f rows: the count does not see the check made twice",
+			label, copied.walk, copied.blocks, own.walk, own.blocks, own.rows)
+	}
 }
 
 // The planted count is always nonnegative, so the control preserves the windows while forcing

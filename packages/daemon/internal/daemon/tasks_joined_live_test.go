@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // joinedTitle is the title of the joined case's issue, which shares no word that counts with the old
@@ -212,7 +213,7 @@ func (l *tasksLive) newJoinedRun() *joinedRun {
 	architect.turnsAtArrival.Store(true)
 	r.keepSessionFile(issue.Key, architect.session)
 	j := &joinedRun{left: left, joined: issue.Key, old: old, root: l.root, boots: 1,
-		engine: workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger()),
+		engine: workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core),
 		liveTasksRun: &liveTasksRun{tasksRig: r, variable: tasksControlEnv, controls: tasksControls, control: l.runsControl,
 			played: map[string]map[claim.Token]bool{}}}
 	if l.runsControl == "joined-first-need-only" {
@@ -1105,8 +1106,8 @@ func (j *joinedRun) copyAt(step taskStep, at string) string {
 // among its failed inputs, which the walk sends again later as that attempt's delivery.
 func (j *joinedRun) failTest(c *stepClaimant, step taskStep) api.HandoffCompleteRequest {
 	j.t.Helper()
-	req := api.HandoffCompleteRequest{Summary: joinedReport, Verdict: "fail", Commit: j.copyAt(step, ""), FailedTasks: []string{"a"}}
-	req.HandoffID, req.HandoffVersion = j.writeHandoff(c.session, "test")
+	req := api.HandoffCompleteRequest{Summary: joinedReport, Verdict: "fail", Commit: j.copyAt(step, ""), FailedTasks: []string{"a"},
+		Report: j.report(c.session, "test")}
 	if status, body := j.complete(c, req); status != http.StatusOK {
 		j.t.Fatalf("c's tester's completion failing a at %s = %d %s, want 200", req.Commit, status, body)
 	}

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Search reads a command-line flag as a word. Postgres's `websearch_to_tsquery` reads each dash at
+  the start of a word such as `--as=2147483648` as an exclusion, so the query
+  `prlimit --as=2147483648 data script cap 2 GiB exception` read as an operator query, left the
+  number out of the text it ranks by, and on 2026-12-19 timed out in production. Search now puts a
+  word that begins with two or more dashes, outside the query's double quotes, in double quotes of
+  its own, so it is a plain word; a single dash, as in `-beta`, still excludes a word. A query
+  refused `400 INVALID_QUERY` for holding more dashes before one word than Postgres's parser
+  holds is now one that writes the dashes apart, before a quoted phrase or after a mark.
+time: 2026-12-20T18:34:40Z
+custom:
+    Issue: search-flag-words

@@ -206,10 +206,11 @@ func (p searchParameters) queryReading() searchReading {
 
 // searchReading is a query's words as the snippet window and a search at a cut read them: words
 // are its whitespace-separated tokens that hold a letter or a digit, with their quotes trimmed,
-// none led by a dash and none the word or. It is no reading of the query's operators: what a search
-// of the present matches, the words it ranks by and the operators the answer names are Postgres's
-// own reading of the query (searchEngineReadingSQL), so no rule of this package interprets quotes,
-// OR or exclusions.
+// none led by a single dash, which excludes a word, and none the word or. A token led by two or
+// more dashes is a flag that search reads as a word (searchFlagWordsText), so it is one here too.
+// It is no reading of the query's operators: what a search of the present matches, the words it
+// ranks by and the operators the answer names are Postgres's own reading of the query
+// (searchEngineReadingSQL), so no rule of this package interprets quotes, OR or exclusions.
 type searchReading struct {
 	words []string
 }
@@ -220,7 +221,7 @@ type searchReading struct {
 func readSearchQuery(q string) searchReading {
 	var reading searchReading
 	for _, token := range strings.Fields(q) {
-		if strings.EqualFold(token, "or") || strings.HasPrefix(token, "-") {
+		if strings.EqualFold(token, "or") || strings.HasPrefix(token, "-") && !strings.HasPrefix(token, "--") {
 			continue
 		}
 		if word := strings.Trim(token, `"`); searchHasWordRune(word) {

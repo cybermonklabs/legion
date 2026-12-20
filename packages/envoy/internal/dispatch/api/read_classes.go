@@ -249,7 +249,7 @@ const asOfSearchAtACut = "At a cut the search reads the text that each item had 
 	"Their meaning legs use an item's window only when the item did not change after the cut. " +
 	"The window must have been embedded by then with the query's model. " +
 	"A post deleted after the cut gives no hit and no snippet. " +
-	"Its keyword legs match what websearch_to_tsquery matches, with a word that has a colon read whole, as Postgres reads an item's text, so a keyword hit holds each plain word of a query that writes no OR, and its meaning legs hold their hits to none of the query's words; total counts every match, with no cap and no total_capped. " +
+	"Its keyword legs match what websearch_to_tsquery matches, with a word that has a colon read whole, as Postgres reads an item's text, and a word that begins with two or more dashes read as a word, so a keyword hit holds each plain word of a query that writes no OR, and its meaning legs hold their hits to none of the query's words; total counts every match, with no cap and no total_capped. " +
 	"Until the fill of the keyword table reaches the cut, a search at the cut is 409 " + contracts.DispatchAsOfSearchNotFilled + ". " +
 	"Its " + contracts.DispatchAsOfFilledThroughHeader + " header names the time that the fill reached, where the fill reached a time."
 

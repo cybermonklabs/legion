@@ -154,18 +154,19 @@ func TestASearchOfThePresentRefusesWhenTheFillHasNoRecord(t *testing.T) {
 	}
 }
 
-// Postgres's tsquery parser holds each dash before a word as a NOT on a stack of 32 operators and
-// refuses a query past it, so search answers 400 INVALID_QUERY exactly where Postgres refuses the
-// query as search gives it (searchWebsearchText), which a 500 answered before
-// (searchQueryTooComplex): for each spelling and each count of dashes from 28 to 34, the route
-// answers 200 where websearch_to_tsquery reads the query and 400 where it refuses it, and both
-// happen in every spelling. An OR in capitals is an operator on that stack too.
+// Postgres's tsquery parser holds each dash pending before one word as a NOT on a stack of 32
+// operators and refuses a query past it, so search answers 400 INVALID_QUERY exactly where Postgres
+// refuses the query as search gives it (searchWebsearchText), which a 500 answered before
+// (searchQueryTooComplex). A word that begins with two or more dashes is a plain word
+// (searchFlagWordsText), so the first two spellings write the dashes apart and the third puts a
+// quoted phrase after them. For each spelling and each count of dashes from 28 to 34, both
+// outcomes occur.
 func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	spellings := []func(dashes string) string{
-		func(d string) string { return "x OR y z " + d + "w" },
-		func(d string) string { return d + "w" },
+		func(d string) string { return "x OR y z " + strings.ReplaceAll(d, "-", "- ") + "w" },
+		func(d string) string { return strings.ReplaceAll(d, "-", "- ") + "w" },
 		func(d string) string { return "x OR " + d + `"w v"` },
 	}
 	for _, spelling := range spellings {
@@ -470,6 +471,19 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`well-known fact`, `well-known fact`, ``, []string{}},
 		{`search.go OR bm25`, `search.go bm25`, `'search.go' | 'bm25'`, []string{"or"}},
 		{`search.go or bm25`, `search.go or bm25`, ``, []string{}},
+		// A command-line flag is not an exclusion: this exact every-project query timed out on
+		// 2026-12-19 (search record 0e2a85b2), after the double dash made it an operator query.
+		{`prlimit --as=2147483648 data script cap 2 GiB exception`, `prlimit --as=2147483648 data script cap 2 GiB exception`, ``, []string{}},
+		{`alpha --flag`, `alpha --flag`, ``, []string{}},
+		{`alpha ---flag`, `alpha ---flag`, ``, []string{}},
+		{`alpha x=y`, `alpha x=y`, ``, []string{}},
+		{`alpha (--flag)`, `alpha (--flag)`, ``, []string{}},
+		{`alpha --first --second=2`, `alpha --first --second=2`, ``, []string{}},
+		{`alpha --url=https://x/a`, `alpha --url=https://x/a`, ``, []string{}},
+		// The flag is a word beside real operators too; the single dash and capital OR keep their
+		// meaning, and the flag's positive terms stay in the ranked text.
+		{`alpha --as=2147483648 -beta`, `alpha 2147483648`, `'alpha' & '2147483648' & !'beta'`, []string{"exclude"}},
+		{`alpha --flag OR beta`, `alpha flag beta`, `'alpha' & 'flag' | 'beta'`, []string{"or"}},
 		// A full-width space, which a Japanese input method types, is inside a word to
 		// websearch_to_tsquery, as an em space is: a plain word, not a phrase.
 		{"日本語\u3000テスト", "日本語\u3000テスト", ``, []string{}},
@@ -479,6 +493,15 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		// beside an operator its tokens are its conditions and what the query ranks by.
 		{`https://github.com/example/orrery/pull/42`, `https://github.com/example/orrery/pull/42`, ``, []string{}},
 		{`db.example.com:5432 replica`, `db.example.com:5432 replica`, ``, []string{}},
+		// A real search of every project on 2026-12-19 (record b1af3ea2, 19:31:12Z) ran 15 s down
+		// the narrow read and timed out: websearch_to_tsquery read its time `18:55` as two words,
+		// '18' & '55', where phraseto_tsquery reads '18' <-> '55', so the question read as one that
+		// writes an operator. Quoted as a colon word, it is a plain word and the search stays wide.
+		{`merge train window 2b merge train head into pull request 18:55`, `merge train window 2b merge train head into pull request 18:55`, ``, []string{}},
+		// A filename with a line number after the colon is one plain word too, as the parser reads
+		// it in an item's text, so the search finds the item that writes that exact reference
+		// (reported production query multiprocess_test.go:7906, 2026-12-19 23:43Z).
+		{`multiprocess_test.go:7906`, `multiprocess_test.go:7906`, ``, []string{}},
 		{`https://github.com/example/orrery/pull/42 -review`, `github.com/example/orrery/pull/42 github.com /example/orrery/pull/42`,
 			`'github.com/example/orrery/pull/42' <-> 'github.com' <-> '/example/orrery/pull/42' & !'review'`, []string{"phrase", "exclude"}},
 		{`review -http://example.com`, `review`, `'review' & !'example.com'`, []string{"exclude"}},
@@ -503,6 +526,28 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		if engine.ranked != c.ranked || engine.conditions != c.conditions || !slices.Equal(engine.operators(), c.operators) {
 			t.Errorf("q=%q: ranks by %q, conditions %q, operators %q; want %q, %q, %q",
 				c.q, engine.ranked, engine.conditions, engine.operators(), c.ranked, c.conditions, c.operators)
+		}
+	}
+}
+
+// The query's words, which the snippet window opens on and a search at a cut reads (searchReading),
+// keep a flag led by two or more dashes, as search ranks by it (searchFlagWordsText), and leave out
+// a word a single dash excludes.
+func TestTheQuerysWordsKeepAFlagAndLeaveOutAnExclusion(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		q     string
+		words []string
+	}{
+		{`prlimit --as=2147483648 data`, []string{"prlimit", "--as=2147483648", "data"}},
+		{`--as=2147483648 data`, []string{"--as=2147483648", "data"}},
+		{`---flag data`, []string{"---flag", "data"}},
+		{`alpha -beta`, []string{"alpha"}},
+		{`-- alpha`, []string{"alpha"}},
+		{`alpha or beta`, []string{"alpha", "beta"}},
+	} {
+		if got := readSearchQuery(c.q).words; !slices.Equal(got, c.words) {
+			t.Errorf("q=%q: the words are %q, want %q", c.q, got, c.words)
 		}
 	}
 }
@@ -1054,7 +1099,7 @@ func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, para
 // under searchBM25ReadPlanSettings, restored after the read by searchBM25ReadPlanReset, and over
 // pgx's simple protocol with its values written into its text, the name query among them where the
 // path's reads bind it (searchBM25ReadArguments, searchStatements.bm25ReadNames), so the plan is the
-// one a search's read takes. It is read under settings as well, set before the read's own, in a
+// one a search's read takes. It is read under settings as well, set after the read's own, in a
 // transaction of its own, after search_items_queue is drained (drainSearchItems).
 func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchBM25Path,
 	parameters searchParameters, settings ...string) json.RawMessage {
@@ -1069,7 +1114,7 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
 	}
-	for _, setting := range append(slices.Clone(settings), searchBM25ReadPlanSettings) {
+	for _, setting := range append([]string{searchBM25ReadPlanSettings}, settings...) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
@@ -1095,21 +1140,26 @@ func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters
 
 // searchItemsPlanNode is what the bm25 plan assertions read of one plan node: the relation it
 // reads and the name the statement gives it, the index it reads it through and under which
-// condition, the ordering an ordered index scan carries, and the filter it tests each row by.
+// condition, the ordering an ordered index scan carries, the filter it tests each row by, the name
+// of the subplan it begins (a CTE's plan is `CTE <name>`), and, set by searchItemsReads, the CTE it
+// runs in.
 type searchItemsPlanNode struct {
-	NodeType  string                `json:"Node Type"`
-	Relation  string                `json:"Relation Name"`
-	Alias     string                `json:"Alias"`
-	Index     string                `json:"Index Name"`
-	IndexCond string                `json:"Index Cond"`
-	OrderBy   string                `json:"Order By"`
-	Filter    string                `json:"Filter"`
-	Plans     []searchItemsPlanNode `json:"Plans"`
+	NodeType    string                `json:"Node Type"`
+	Relation    string                `json:"Relation Name"`
+	Alias       string                `json:"Alias"`
+	Index       string                `json:"Index Name"`
+	IndexCond   string                `json:"Index Cond"`
+	OrderBy     string                `json:"Order By"`
+	Filter      string                `json:"Filter"`
+	SubplanName string                `json:"Subplan Name"`
+	Plans       []searchItemsPlanNode `json:"Plans"`
+	cte         string
 }
 
 // searchItemsReads is every node of plan that reads search_items, each with the index it reads
 // it through: a scan of the table names its own index, and a bitmap heap scan the indexes its
-// bitmap index scans read (empty for a scan that reads the table through none).
+// bitmap index scans read (empty for a scan that reads the table through none). Each carries the
+// name of the CTE it runs in (`CTE condition_comment`), empty outside every CTE.
 func searchItemsReads(t testing.TB, plan json.RawMessage) []searchItemsPlanNode {
 	t.Helper()
 	var root searchItemsPlanNode
@@ -1117,10 +1167,14 @@ func searchItemsReads(t testing.TB, plan json.RawMessage) []searchItemsPlanNode 
 		t.Fatalf("decode the plan tree: %v", err)
 	}
 	var reads []searchItemsPlanNode
-	var walk func(node searchItemsPlanNode)
-	walk = func(node searchItemsPlanNode) {
+	var walk func(node searchItemsPlanNode, cte string)
+	walk = func(node searchItemsPlanNode, cte string) {
+		if strings.HasPrefix(node.SubplanName, "CTE ") {
+			cte = node.SubplanName
+		}
 		if node.Relation == "search_items" {
 			read := node
+			read.cte = cte
 			if node.NodeType == "Bitmap Heap Scan" {
 				var indexes []string
 				var bitmaps func(searchItemsPlanNode)
@@ -1150,10 +1204,10 @@ func searchItemsReads(t testing.TB, plan json.RawMessage) []searchItemsPlanNode 
 			reads = append(reads, read)
 		}
 		for _, child := range node.Plans {
-			walk(child)
+			walk(child, cte)
 		}
 	}
-	walk(root)
+	walk(root, "")
 	return reads
 }
 
@@ -1185,17 +1239,25 @@ func throughSearchItemsSearch(bitmap searchItemsPlanNode) bool {
 // of the name index over every kind that find the few names holding every word
 // (searchBM25EveryWordNames), each through its index condition, and the one read of those rows by
 // ctid (searchBM25FewTitlesScan). Beside them is one read of a candidate's text by its ctid (aliased
-// candidate_text), which a candidate no wide body scan scored is scored from. There is no other read
-// of the table: on the narrow path the index over every kind's text lends its statistics to the
-// read's order and is scanned by none, and the newest items a query of conditions alone reads are
-// no read of a query with words.
+// candidate_text), which a candidate no wide body scan scored is scored from. On the narrow path a
+// query that writes a condition reads the rows that hold the condition's words through the words
+// function (searchConditionWordsFunction), which no node of the read's own plan reads search_items
+// for, and each kind its own of them by ctid, at most one Tid Scan in that kind's CTE
+// (searchBM25ConditionFirst); a query that writes none plans those CTEs as reading nothing. There is
+// no other read of the table: on the narrow path the index over every kind's text lends its
+// statistics to the read's order and is scanned by none, and the newest items a query of conditions
+// alone reads are no read of a query with words.
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMessage, kinds searchKinds, path searchBM25Path) {
 	t.Helper()
+	conditionFirst := map[string]int{}
 	var want []string
 	named := false
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
+		}
+		if path == searchBM25Narrow {
+			conditionFirst[kind] = 0
 		}
 		body := searchBM25KindIndex(kind)
 		if path == searchBM25Wide {
@@ -1211,7 +1273,11 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 	var got []string
 	everyWord, byCtid, texts := 0, 0, 0
 	for _, read := range searchItemsReads(t, plan) {
+		kind, inCondition := strings.CutPrefix(read.cte, "CTE condition_")
+		_, asked := conditionFirst[kind]
 		switch {
+		case inCondition && asked && read.NodeType == "Tid Scan":
+			conditionFirst[kind]++
 		case read.NodeType == "Index Scan" && strings.Contains(read.OrderBy, "<@>"):
 			got = append(got, read.Index)
 		case named && read.NodeType == "Index Scan" && read.Index == searchBM25NameIndex && strings.Contains(read.IndexCond, "@@"):
@@ -1221,9 +1287,15 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 		case named && read.NodeType == "Tid Scan":
 			byCtid++
 		default:
-			t.Errorf("%s's bm25 read reads search_items by a %s of %q under %q ordered by %q, want an Index Scan ordered by its BM25 score, "+
-				"for the title list a Boolean scan of %s or a read by ctid, or a read of a candidate's text by ctid:\n%s",
-				name, read.NodeType, read.Index, read.IndexCond, read.OrderBy, searchBM25NameIndex, explaintest.Outline(t, plan))
+			t.Errorf("%s's bm25 read reads search_items by a %s of %q under %q ordered by %q in %q, want an Index Scan ordered by its BM25 score, "+
+				"for the title list a Boolean scan of %s or a read by ctid, a read of a candidate's text by ctid, or on the narrow path a "+
+				"kind's condition-first rows by ctid:\n%s",
+				name, read.NodeType, read.Index, read.IndexCond, read.OrderBy, read.cte, searchBM25NameIndex, explaintest.Outline(t, plan))
+		}
+	}
+	for kind, reads := range conditionFirst {
+		if reads > 1 {
+			t.Errorf("%s's bm25 read reads the condition-first rows of %s %d times, want at most once:\n%s", name, kind, reads, explaintest.Outline(t, plan))
 		}
 	}
 	slices.Sort(got)
