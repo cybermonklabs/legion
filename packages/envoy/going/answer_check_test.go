@@ -229,9 +229,14 @@ func TestTheShortAnswerBesideAChartItsReadCannotFillGivesTheCounts(t *testing.T)
 // shows only what its read returned, so a title that writes a number no read of the run returned
 // and the words do not write, such as the 5 of "Top 5 DEMO statuses", is refused with the sentence
 // that names the number and the field (BlockNumber), and the reply asked for again draws the block
-// without it. A title that writes the person's own number, such as the 7 of "closed in the last 7
-// days", an issue key, or a count the read returned stands as written. Either way the block the
-// run reports parses (ParseBlock), so the server draws it.
+// without it. A digit run joined to a word by a hyphen, either part of a decimal, and either end of
+// a range is such a number too. A title that writes the person's own number, such as the 7 of
+// "closed in the last 7 days", the weeks of "weeks 1-4" or a version the words write, as "Release
+// 1.2" beside "v1.2", a range of numbers the words write on their own, as "weeks 1-4" beside
+// "weeks 1 to 4", an issue key, a date, a month, a time, or a count the read returned stands as
+// written; an en dash joins a range as a hyphen does. A part of the person's number is not theirs:
+// beside "release 1.10" a title's 10, and beside "weeks 1-4" or "weeks 1–4" its 4, are refused.
+// Either way the block the run reports parses (ParseBlock), so the server draws it.
 func TestTheCheckRefusesABlockWritingANumberNoReadReturned(t *testing.T) {
 	t.Parallel()
 	const (
@@ -248,11 +253,31 @@ func TestTheCheckRefusesABlockWritingANumberNoReadReturned(t *testing.T) {
 		name, title string
 		// asked is the sentence the run asks again with, and "" where it asks none.
 		asked string
+		// words is the question where it is not words.
+		words string
 	}{
-		{"the person's own number", "DEMO issues closed in the last 7 days", ""},
-		{"an issue key", "Children of DEMO-12 by status", ""},
-		{"a count the read returned", "3 DEMO issues in progress", ""},
-		{"a number no read returned", "Top 5 DEMO statuses", fmt.Sprintf(going.BlockNumber, 5, "title")},
+		{name: "the person's own number", title: "DEMO issues closed in the last 7 days"},
+		{name: "the person's own range", title: "DEMO issues closed in weeks 1-4", words: "Chart the DEMO issues closed in weeks 1-4 by status."},
+		{name: "an issue key", title: "Children of DEMO-12 by status"},
+		{name: "a date", title: "DEMO issues by status since 2026-11-01"},
+		{name: "a time", title: "DEMO issues by status at 07:31Z"},
+		{name: "a date with a month's name", title: "DEMO issues by status since November 23, 2026"},
+		{name: "a count the read returned", title: "3 DEMO issues in progress"},
+		{name: "a number no read returned", title: "Top 5 DEMO statuses", asked: fmt.Sprintf(going.BlockNumber, 5, "title")},
+		{name: "a number joined to a word by a hyphen", title: "Top-5 DEMO statuses", asked: fmt.Sprintf(going.BlockNumber, 5, "title")},
+		{name: "a decimal", title: "4.5% of DEMO issues by status", asked: fmt.Sprintf(going.BlockNumber, 4, "title")},
+		{name: "a range", title: "DEMO statuses in weeks 1-4", asked: fmt.Sprintf(going.BlockNumber, 1, "title")},
+		{name: "the person's own version", title: "Release 1.2 DEMO statuses", words: "Chart the DEMO issues of v1.2 by status."},
+		{name: "the person's own version after a name", title: "Go 1.22 upgrade DEMO statuses", words: "Chart the DEMO issues of the go1.22 upgrade by status."},
+		{name: "a part of the person's version", title: "Top 10 DEMO statuses", words: "Chart the DEMO statuses for release 1.10.", asked: fmt.Sprintf(going.BlockNumber, 10, "title")},
+		{name: "an end of the person's range", title: "Top 4 DEMO statuses", words: "Chart the DEMO issues closed in weeks 1-4 by status.", asked: fmt.Sprintf(going.BlockNumber, 4, "title")},
+		{name: "a month", title: "DEMO issues by status since 2026-11"},
+		{name: "a range of the person's own numbers", title: "DEMO issues closed in weeks 1-4", words: "Chart the DEMO issues closed in weeks 1 to 4 by status."},
+		{name: "a range of the person's own numbers, one of them a count", title: "DEMO issues open 2-5 days by status", words: "Chart the DEMO issues open between 2 and 5 days by status."},
+		{name: "a range of the person's own years", title: "DEMO issues created 2026-2027 by status", words: "Chart the DEMO issues created in 2026 and 2027 by status."},
+		{name: "the person's own number with a leading zero", title: "DEMO issues closed in Week 07 by status", words: "Chart the DEMO issues closed in week 7 by status."},
+		{name: "the person's own range with an en dash", title: "DEMO issues closed in weeks 1–4", words: "Chart the DEMO issues closed in weeks 1-4 by status."},
+		{name: "an end of the person's range with an en dash", title: "Top 4 DEMO statuses", words: "Chart the DEMO issues closed in weeks 1–4 by status.", asked: fmt.Sprintf(going.BlockNumber, 4, "title")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -261,7 +286,7 @@ func TestTheCheckRefusesABlockWritingANumberNoReadReturned(t *testing.T) {
 				goingtest.Reply{Final: &goingtest.Final{Answer: counts, Block: chart(clean)}, Chunk: 5})
 			answerer := testAnswerer(t, model, going.AnswererConfig{})
 			stream := &answerStream{}
-			request := testReads().request(words, stream)
+			request := testReads().request(cmp.Or(c.words, words), stream)
 			request.Reads = map[string]going.ReadFunc{going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
 				return going.Read{Tables: map[string][]map[string]any{"statuses": {
 					{"status": "in_progress", "count": 3},
@@ -288,6 +313,75 @@ func TestTheCheckRefusesABlockWritingANumberNoReadReturned(t *testing.T) {
 			}
 			if _, err := going.ParseBlock(final.Block); err != nil {
 				t.Errorf("the chart the run reported does not parse, so the server draws none: %v", err)
+			}
+		})
+	}
+}
+
+// TestTheLastReplyLosesABlockWritingANumberNoReadReturnedAndKeepsItsAnswer: the reply to the run's
+// ask again is the run's last, which the server holds to its own rules (lastRules) as the check
+// holds a reply. A block whose title writes a number no read of the run returned is dropped there,
+// and the answer is judged beside no block: one the rules pass stands, and the reader is shown it,
+// as the check leaves the reader the words alone beside a block the server does not draw. An
+// answer that names the chart the dropped block was is refused, since no chart is drawn beside
+// it, and so is a blank answer, which leaves the reader nothing once the block goes: the reader is
+// given the server's own sentence. A block with no such number is drawn.
+func TestTheLastReplyLosesABlockWritingANumberNoReadReturnedAndKeepsItsAnswer(t *testing.T) {
+	t.Parallel()
+	const (
+		words  = "Chart the DEMO issues closed in the last 7 days by status."
+		counts = "DEMO has 3 issues in progress and 2 done."
+		named  = "The chart shows DEMO has 3 issues in progress and 2 done."
+		top    = "Top 5 DEMO statuses"
+		clean  = "DEMO issues by status"
+	)
+	chart := func(title string) goingtest.Block {
+		return goingtest.Block{Kind: going.BlockChart, Title: title,
+			Spec: `{"source":"read_progress","params":{"project":"DEMO"},"table":"statuses","x":"status","y":"count"}`}
+	}
+	read := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_read", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}}
+	for _, c := range []struct {
+		name, answer, title string
+		// shown is the answer the reader is shown and the run reports; kind is the kind of the
+		// block the run reports.
+		shown, kind string
+	}{
+		{name: "a number no read returned", answer: counts, title: top, shown: counts, kind: going.BlockNone},
+		{name: "a number no read returned, beside an answer that names the chart", answer: named, title: top, shown: going.UncheckedAnswer, kind: going.BlockNone},
+		{name: "a number no read returned, beside a blank answer", answer: "", title: top, shown: going.UncheckedAnswer, kind: going.BlockNone},
+		{name: "no such number", answer: counts, title: clean, shown: counts, kind: going.BlockChart},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			model := goingtest.NewModel(t, read,
+				goingtest.Reply{Final: &goingtest.Final{Answer: counts, Block: chart(top)}, Chunk: 5},
+				goingtest.Reply{Final: &goingtest.Final{Answer: c.answer, Block: chart(c.title)}, Chunk: 5})
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			request := testReads().request(words, stream)
+			request.Reads = map[string]going.ReadFunc{going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+				return going.Read{Tables: map[string][]map[string]any{"statuses": {
+					{"status": "in_progress", "count": 3},
+					{"status": "done", "count": 2},
+				}}}, nil
+			}}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			stream.ended(t)
+			requests := model.Requests()
+			if len(requests) != 3 {
+				t.Fatalf("model served %d calls, want the read, the reply and one ask again", len(requests))
+			}
+			askedAgain(t, requests, map[int]string{2: fmt.Sprintf(going.BlockNumber, 5, "title")})
+			// The text frames escape every punctuation byte, the full stop among them.
+			if got, want := stream.answer(), strings.ReplaceAll(c.shown, ".", `\.`); got != want {
+				t.Errorf("the reader was shown %q as the answer, want %q", got, want)
+			}
+			final := stream.reported(t).Final
+			if final == nil || final.Answer != c.shown || final.Block.Kind != c.kind {
+				t.Fatalf("the run reported %+v, want the answer %q beside a block of kind %s", final, c.shown, c.kind)
 			}
 		})
 	}

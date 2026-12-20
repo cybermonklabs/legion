@@ -79,11 +79,51 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+
+# The clickhouse-server row: the Image of the event store's image helper
+# (packages/envoy/internal/eventstoreimage), the ClickHouse the event store's container tests start
+# (telemetry_containers_test and the event_store_containers_test of cmd/dispatch and cmd/listener).
+oci.pull(
+    name = "ci_clickhouse_server",
+    digest = "sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
+# The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
+# start.
+oci.pull(
+    name = "ci_nats_2_15_4_alpine",
+    digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+
+# The connect-4.123.0 row: the ReaderImage of telemetrytest's image helper, the reader the event
+# store's container tests start.
+oci.pull(
+    name = "ci_redpanda_connect",
+    digest = "sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
 use_repo(
     oci,
     "ci_busybox",
+    "ci_clickhouse_server",
     "ci_nats_2_10",
+    "ci_nats_2_15_4_alpine",
     "ci_pgvector_textsearch",
+    "ci_redpanda_connect",
 )
 
 # The tools tests run as declared inputs, one repository for each CPU type, which
@@ -461,6 +501,15 @@ go_module_proxy_repository(
     ],
 )
 
+# The modules go-licenses links, as tools/pinned/go-licenses pins them: a tree of their own, which
+# //packages/envoy:merge_window_image hands its image build in place of a module proxy, so that
+# build reads no proxy.golang.org or sum.golang.org, and the shared tree every go-tool test holds
+# neither carries their zips nor changes its key when go-licenses is raised.
+go_module_proxy_repository(
+    name = "go_module_proxy_go_licenses",
+    srcs = ["@@//tools:pinned_go_licenses"],
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
@@ -570,6 +619,43 @@ http_archive(
     build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
     sha256 = "e82e23057f9d1a917cb3a41464f6e6b5ca65c7095d11df0b287626b399471931",
     urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
+)
+
+# Playwright's Chromium for Playwright 1.64.1, bun.lock's, as `playwright install chromium` lays it
+# out (playwright-core's browsers.json): Chrome for Testing 156.0.8078.4 (chromium revision 1248),
+# which chromium.executablePath() names; its headless shell (chromium-headless-shell 1248), which
+# Playwright launches for a headless page; and ffmpeg 1013, which records a page's video. For the
+# Dispatch browser targets that run Playwright on the host (bazel/tools/defs.bzl's
+# playwright_chromium tool, bazel/chromium.bzl). Each sha256 is that of the archive every address
+# after it serves: Playwright's own download hosts first, then Chrome for Testing's. A Playwright
+# release that installs other revisions moves each directory, the version in its addresses and its
+# digest together; until then each such target fails in e2e/global-setup.ts or at launch, naming the
+# executable it wants.
+playwright_browsers = use_repo_rule("//bazel:chromium.bzl", "playwright_browsers")
+
+playwright_browsers(
+    name = "playwright_chromium_linux_amd64",
+    archives = {
+        "chromium-1248": [
+            "43fd31766c7533a02dda2ded5ad50c2f861cd5400be7509c0abad71129f79d79",
+            "https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux64/chrome-linux64.zip",
+            "https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.4/linux64/chrome-linux64.zip",
+        ],
+        "chromium_headless_shell-1248": [
+            "c3e50596aef52c58f8fda3c6b3411c33d34c88b177b3ed1c2243359fd3b8ba20",
+            "https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux64/chrome-headless-shell-linux64.zip",
+            "https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.4/linux64/chrome-headless-shell-linux64.zip",
+        ],
+        "ffmpeg-1013": [
+            "ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679",
+            "https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip",
+            "https://playwright.download.prss.microsoft.com/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip",
+        ],
+    },
+    programs = [
+        "chromium-1248/chrome-linux64/chrome",
+        "chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell",
+    ],
 )
 
 # The source of each commit production Dispatch served that pi-legion's replay tests build a parser

@@ -8,12 +8,14 @@ import (
 )
 
 // mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
-// repository-cache-tls (20261219121232): every entry main held below it at main fe34fe7a, among
-// them stable-delivery-id (20261215201949), the floor's entry before it. Every new entry takes
-// the UTC second its script ran (scripts/daemon-contract-entry.sh), so a new entry sorts above
-// every merged one. A change that raises the floor (version.go's rule) adds here each merged entry
-// that then sorts below the new floor's entry, since a merged entry is never renamed
-// (CONTRIBUTING.md).
+// repository-cache-tls (20261219121232): every entry main held below it at main 495b150b, among
+// them one-call-completion (20261218082828), the floor's entry before it, and stable-delivery-id
+// (20261215201949), the floor's entry before that. Every new entry takes the UTC second its script
+// ran (scripts/daemon-contract-entry.sh), so a new entry sorts above every merged one; this
+// change's entries sort above every entry of main 495b150b, so its floor's entry sorts above
+// one-call-completion in a build with no stamp too. A change that raises the floor (version.go's
+// rule) adds here each merged entry that then sorts below the new floor's entry, since a merged
+// entry is never renamed (CONTRIBUTING.md).
 var mainEntriesBelowTheFloor = []int{
 	20261125161152, // gate-basis
 	20261125161436, // role-identities
@@ -40,7 +42,7 @@ var mainEntriesBelowTheFloor = []int{
 	20261129180443, // test-postgres-disk
 	20261129202346, // status-writes-name-their-reading
 	20261130013039, // reviewer-own-clone
-	20261130025255, // state-read-credential
+	20261130025255, // state-read-credential (main's, merged at 8e607bde)
 	20261130060630, // controller-notice-read
 	20261130065724, // architect-escalation
 	20261130090804, // stall-stopped
@@ -90,7 +92,7 @@ var mainEntriesBelowTheFloor = []int{
 	20261209015059, // step-run-waits
 	20261209115026, // watched-workflows-alert-route
 	20261209150614, // retired-merger-retries
-	20261211051455, // shown-claims-list
+	20261211051455, // shown-claims-list (main's, merged at 0096ac27)
 	20261211120656, // retired-activity
 	20261211144214, // retired-owed-bridge
 	20261213110235, // review-assignment
@@ -100,10 +102,17 @@ var mainEntriesBelowTheFloor = []int{
 	20261214162916, // open-steps-task-required
 	20261214231304, // repository-visibility
 	20261215031312, // gh-session-rest-budget-removed
-	20261215201949, // stable-delivery-id
+	20261215201949, // stable-delivery-id (main's #9914, merged at 91611d77)
 	20261216100342, // narrowed-github-credentials
-	20261217042417, // failed-inputs-on-main
+	20261217042417, // failed-inputs-on-main (main's #9982, with one-call-completion's text folded in)
+	20261218082828, // one-call-completion (main's #10082, merged at 7e7470c1; the floor before this one)
+	20261218082829, // declared-wait-line
+	20261218082830, // review-submission
+	20261218082831, // wait-id-without-slash
+	20261218082832, // completion-core-answers
+	20261218082835, // no-round-count
 	20261218203636, // parked-tree-adoption
+	20261219051005, // run-superseded
 }
 
 // floorEntry is the id of the entry this build numbers DaemonAPIFloor(), the floor's entry.

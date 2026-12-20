@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The engine names, in the working copy line each task opens with, the directory the runtime the
@@ -95,7 +96,7 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 				t.Fatalf("the working copy line of a record that holds no repository = %q, want %q", got, branchAlone)
 			}
 			const rest = "\nContinue root. Issue: LEGION-208. Phase: implementing."
-			engine := workflow.New(nil, cfg, quietLogger())
+			engine := workflow.New(nil, cfg, quietLogger(), workflowtest.Core)
 			if got, want := engine.WorkingCopyAtSend(branchAlone+rest, issue.Key, ghrepo.Repository{}), tc.unnamed+rest; got != want {
 				t.Fatalf("the task sent to a process whose launch named no repository = %q, want %q", got, want)
 			}
@@ -134,7 +135,7 @@ func TestLiveTaskUsesKeptPodWorkspace(t *testing.T) {
 			}
 			cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{Sandbox: config.SandboxConfig{Type: config.SandboxMicroVM, Virtual: block}}}}
 			w := &workflowRuntime{
-				engine:             workflow.New(nil, engineConfig(cfg, "", nil), quietLogger()),
+				engine:             workflow.New(nil, engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core),
 				virtualWorkspaceOf: func(runtime.Locator) (bool, error) { return tc.actual, nil },
 			}
 			c := supervise.Claim{Issue: "LEGION-208", WorkingRepository: &repo, Locator: &runtime.Locator{Sandbox: &runtime.SandboxLocator{}}}

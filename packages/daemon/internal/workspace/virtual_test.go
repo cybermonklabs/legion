@@ -1046,6 +1046,20 @@ func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
 
 	r := newVirtualRig(t)
 	working := r.provision()
+	// ReadWork asks Git about the work in the clone the workspace's place in the layout derives
+	// (layoutWorkspace), which in a pod is /legion's clone of a workspace under VirtualRoot. This
+	// rig's workspace root is a temporary directory, from which the layout derives a clone beside it,
+	// so that path is made to name the clone ProvisionVirtual filled.
+	derived, err := layoutWorkspace(working.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(derived.Clone), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(working.Clone, derived.Clone); err != nil {
+		t.Fatal(err)
+	}
 	if head, changed, work := read(t, working.Dir); changed || len(work) != 0 {
 		t.Fatalf("control: the read of a virtual workspace with no change found %s changed=%v, work %v", head, changed, work)
 	}

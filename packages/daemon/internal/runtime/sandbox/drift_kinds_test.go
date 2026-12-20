@@ -514,9 +514,11 @@ func numberOfEntry(t *testing.T, slug string) int {
 // an older daemon made runs a workspace-init that reaches its repository cache over plain HTTP with
 // no CA, which the cache no longer answers, so a pod whose clone is not whole fails its init when
 // it runs again, and only the floor carries such a pod to a new one. A pod with no record, a pod
-// recorded at the first floor, a pod recorded at the stable-delivery-id entry that held the floor
-// before, and a pod recorded one below the entry, as the daemon before it records its pods, give
-// the floor kind; a pod recorded at the entry gives none.
+// recorded at the first floor, at the state-read-credential entry, at the stable-delivery-id
+// entry, at the one-call-completion entry that held the floor before (whose plugin the floor still
+// replaces), and a pod recorded one below the entry, as the daemon before it records its pods,
+// give the floor kind; a pod recorded at the entry gives none. The entry's id sorts above
+// one-call-completion's, so a build with no stamp, as every go test is, numbers it above too.
 func TestTheShippedFloorIsTheRepositoryCacheTLS(t *testing.T) {
 	t.Parallel()
 	const first = 293
@@ -525,8 +527,12 @@ func TestTheShippedFloorIsTheRepositoryCacheTLS(t *testing.T) {
 		t.Fatalf("the shipped floor is %d, the repository-cache-tls entry %d, the first floor %d and the daemon %d; want the floor at that entry, above the first floor %d and at most the daemon",
 			floor, entry, api.DaemonAPIFirstFloor, api.DaemonAPIVersion(), first)
 	}
-	before := numberOfEntry(t, "stable-delivery-id")
-	for contract, below := range map[string]bool{"": true, strconv.Itoa(first): true, strconv.Itoa(before): true, strconv.Itoa(entry - 1): true, strconv.Itoa(entry): false} {
+	stateRead, stableDelivery, oneCall := numberOfEntry(t, "state-read-credential"), numberOfEntry(t, "stable-delivery-id"), numberOfEntry(t, "one-call-completion")
+	if oneCall >= entry {
+		t.Fatalf("one-call-completion is numbered %d, at or above the floor's entry %d: the floor would stand below a floor main raised", oneCall, entry)
+	}
+	for contract, below := range map[string]bool{"": true, strconv.Itoa(first): true, strconv.Itoa(stateRead): true,
+		strconv.Itoa(stableDelivery): true, strconv.Itoa(oneCall): true, strconv.Itoa(entry - 1): true, strconv.Itoa(entry): false} {
 		g, r2, loc := recordedAt(t, contract, shippedContracts)
 		if got := floorReasons(driftReasonsOf(t, g, r2, loc)); (len(got) == 1) != below {
 			t.Errorf("a pod recorded at %q under the shipped contracts gives %+v, want the floor kind: %v", contract, got, below)
