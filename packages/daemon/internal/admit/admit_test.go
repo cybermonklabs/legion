@@ -852,6 +852,61 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 	}
 }
 
+// An issue runs only at a generation above 0, and so does each run of it: the first admission of a
+// root records it at generation 1 (putNewRoot), each re-admission one above the last (readmit), and
+// each start and step run of the issue is of the issue's generation. A claim that serves generation
+// 0 serves no run (supervise.Claim.ServingAt), and the record's check admits generation 0
+// (issues.generation >= 0), so admission alone keeps a running issue off it. The root is admitted,
+// its gate is opened and its planner completes, which starts its implementer: the issue, each start
+// the outbox holds for it and each run the record holds of it stand above generation 0.
+func TestARunningIssueAndEachOfItsRunsStandAboveGenerationZero(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	const key, artifact = "LEGION-4002", "9c3e1b7a-5d2f-4a8e-b6c0-1e7f3a9d5b42"
+	apply(t, pool, admission, "admit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "fresh", Rank: "A", HandedOver: handed}, engine)
+	admitted := issue(t, pool, key)
+	if admitted.Generation == 0 || admitted.Phase != phase.Admitted {
+		t.Fatalf("the admitted root is at generation %d in %s, want a generation above 0 at admitted: generation 0 is the run a claim serving no run names",
+			admitted.Generation, admitted.Phase)
+	}
+	for _, step := range []struct {
+		id   string
+		fact intake.Fact
+	}{
+		{id: "register", fact: intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 1}},
+		{id: "approved", fact: intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
+		{id: "planned", fact: intake.HandoffComplete{Generation: admitted.Generation, Issue: key, Role: claim.RolePlanner, Claim: roleToken(t, key, claim.RolePlanner),
+			Summary: "planned", HandoffRecord: "plan", HandoffVersion: 1}},
+	} {
+		if result, err := applyRankedFact(t, context.Background(), pool, "api", step.id, step.fact, engine, admission); err != nil || result.Refusal != nil || result.Duplicate {
+			t.Fatalf("%s = %#v, %v", step.id, result, err)
+		}
+	}
+	if running := issue(t, pool, key); running.Phase != phase.Implementing || running.Generation != admitted.Generation {
+		t.Fatalf("the root after its planner's completion is at generation %d in %s, want generation %d in implementing",
+			running.Generation, running.Phase, admitted.Generation)
+	}
+	var runs, runsAtZero int
+	if err := pool.QueryRow(context.Background(), `select count(*), count(*) filter (where generation < 1) from step_starts where issue = $1`,
+		key).Scan(&runs, &runsAtZero); err != nil {
+		t.Fatalf("read the runs of %s: %v", key, err)
+	}
+	if runs < 2 || runsAtZero != 0 {
+		t.Fatalf("the runs of %s = %d, %d of them at generation 0; want the planner's and the implementer's at least, none at generation 0",
+			key, runs, runsAtZero)
+	}
+	var starts, startsAtZero int
+	if err := pool.QueryRow(context.Background(), `select count(*), count(*) filter (where (payload->>'generation')::bigint < 1) from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, key).Scan(&starts, &startsAtZero); err != nil {
+		t.Fatalf("read the starts of %s: %v", key, err)
+	}
+	if starts == 0 || startsAtZero != 0 {
+		t.Fatalf("the starts of %s = %d, %d of them at generation 0; want at least one, none at generation 0", key, starts, startsAtZero)
+	}
+}
+
 // A signed-off child reopened to todo belongs to its tree while the tree is live: it runs in that
 // tree (decision 11; the shipped admitOnTodo) and needs no label of its own. The workflow
 // re-enters it, and the waiting line starts the child's next generation under the open gate once
