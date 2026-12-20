@@ -223,7 +223,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
 			}
 			if st.today {
-				for _, call := range clientsStreamCalls(st.stream) {
+				for _, call := range clientsStreamCalls(st) {
 					b.service(holder(st.stream), ClientsAccount, call.subject, call.response)
 				}
 			}
@@ -345,24 +345,32 @@ type call struct {
 	response Response
 }
 
-// clientsStreamCalls are the calls today's clients make on stream, each a crossing into CLIENTS at
-// the containment cut: its info, stored-message and direct gets, a named consumer's create, info,
-// delete and pull, its consumer list and names, its acknowledgements, and the purge of the two
-// buckets whose delete markers the listeners collect. No stream create or update crosses: the
-// stream-configuration cut, before the containment cut, takes them from every client.
-func clientsStreamCalls(stream string) []call {
+// clientsStreamCalls are the calls today's clients make on st's stream, each a crossing into
+// CLIENTS at the containment cut: its info, stored-message and direct gets, a named consumer's
+// create, info, delete and pull, its consumer list and names, its acknowledgements, and the purge
+// of the two buckets whose delete markers the listeners collect. No stream create or update
+// crosses: the stream-configuration cut, before the containment cut, takes them from every client.
+// No consumer create crosses from STORE, where no ordinary principal creates a consumer: a push
+// consumer there could deliver onto any subject STORE's other streams capture, the context records'
+// keys among them.
+func clientsStreamCalls(st store) []call {
+	stream := st.stream
 	calls := []call{
 		{jsAPI + "STREAM.INFO." + stream, Response{}},
 		{jsAPI + "STREAM.MSG.GET." + stream, Response{}},
 		{jsAPI + "DIRECT.GET." + stream + ".>", Response{}},
-		{jsAPI + "CONSUMER.CREATE." + stream + ".>", Response{}},
-		{jsAPI + "CONSUMER.INFO." + stream + ".*", Response{}},
-		{jsAPI + "CONSUMER.DELETE." + stream + ".*", Response{}},
-		{jsAPI + "CONSUMER.MSG.NEXT." + stream + ".*", streamedResponse},
-		{jsAPI + "CONSUMER.LIST." + stream, Response{}},
-		{jsAPI + "CONSUMER.NAMES." + stream, Response{}},
-		{jsAck + stream + ".>", Response{}},
 	}
+	if st.containment != StoreAccount {
+		calls = append(calls, call{jsAPI + "CONSUMER.CREATE." + stream + ".>", Response{}})
+	}
+	calls = append(calls,
+		call{jsAPI + "CONSUMER.INFO." + stream + ".*", Response{}},
+		call{jsAPI + "CONSUMER.DELETE." + stream + ".*", Response{}},
+		call{jsAPI + "CONSUMER.MSG.NEXT." + stream + ".*", streamedResponse},
+		call{jsAPI + "CONSUMER.LIST." + stream, Response{}},
+		call{jsAPI + "CONSUMER.NAMES." + stream, Response{}},
+		call{jsAck + stream + ".>", Response{}},
+	)
 	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket {
 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})
 	}

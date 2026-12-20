@@ -1,0 +1,14 @@
+# nats-verify-fc-export-narrowed: flow-control-export judges only the context-source crossing's own rows.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/fc-export-to-clients
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -946,7 +946,7 @@
+ 	}
+ 	notifications := j.holder(bus.Stream)
+ 	j.exports(func(account, subject string, to []string) {
+-		if !natsgrant.OverlapsFlowControlForm(subject) {
++		if !natsgrant.OverlapsFlowControlForm(subject) || !slices.ContainsFunc(j.l.ContextSourceServices, func(s natslayout.ContextService) bool { return s.Subject == subject }) {
+ 			return
+ 		}
+ 		for _, name := range to {
