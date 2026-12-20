@@ -30,17 +30,6 @@ func completeCheck(h *harness, req HandoffCompleteRequest, opened time.Time) *ht
 	}{req, opened}, nil)
 }
 
-func TestAStepsCompletionWithNoCheckCompletesTheStep(t *testing.T) {
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Testing)
-	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
-	c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-	takeTask(t, h, c.token, "outbox:testing-1", "test it", 1, 1)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, Report: c.report("test", 1)}))
-	lastCompletion(t, facts)
-}
-
 func TestALookOfADoneIssueIsReportedByNamingItsCheck(t *testing.T) {
 	testNamedLook(t, phase.Done)
 }

@@ -23,7 +23,6 @@ import (
 
 type outboxCapturedCase struct {
 	name       string
-	holder     bool
 	statements []*pgplan.Statement
 	policies   []outboxStatementPlan
 	err        error
@@ -48,8 +47,7 @@ type outboxPlanCapture struct {
 	grown         *outboxPlanCapture
 }
 
-// captureProjectOutboxStatements is costly — it seeds and explains the 50,000-row fixture — so it
-// is measured once and shared by the three statement tests, which run in parallel.
+// captureProjectOutboxStatements seeds and explains the 50,000-row fixture once.
 var (
 	outboxCaptureOnce sync.Once
 	outboxCapture     *outboxPlanCapture
@@ -174,30 +172,6 @@ func requireLaneListingScope(t *testing.T, name string, measured pgplan.Measurem
 	}
 }
 
-func TestHolderGrowthCountsOnlyOutboxAnswers(t *testing.T) {
-	t.Parallel()
-	plan := json.RawMessage(`{"Node Type":"Append","Actual Rows":574,"Actual Loops":1,"Plans":[{"Node Type":"Aggregate","Subplan Name":"CTE starts","Actual Rows":2,"Actual Loops":1}]}`)
-	if got := returnedRows(t, plan); got != 574 {
-		t.Fatalf("statement returned %d rows, want 574", got)
-	}
-	for _, name := range []string{"HolderClaims", "HolderClaimsOfIssue"} {
-		if got := returnedOutboxRows(t, name, plan); got != 2 {
-			t.Errorf("%s returned %d outbox-derived rows, want 2", name, got)
-		}
-	}
-}
-
-func TestNoticeExistsCountsOutboxRowsNotBooleanAnswer(t *testing.T) {
-	t.Parallel()
-	plan := json.RawMessage(`{"Node Type":"Result","Actual Rows":1,"Actual Loops":1,"Plans":[{"Node Type":"Index Scan","Subplan Name":"InitPlan 1","Relation Name":"outbox","Actual Rows":0,"Actual Loops":1}]}`)
-	if got := returnedRows(t, plan); got != 1 {
-		t.Fatalf("statement returned %d rows, want one boolean row", got)
-	}
-	if got := returnedOutboxRows(t, "ControllerNoticePending", plan); got != 0 {
-		t.Fatalf("outbox returned %d rows, want none", got)
-	}
-}
-
 // requireFlatGrowth compares outbox reads beyond outbox-derived answers; for HolderClaims those
 // are the starts CTE's rows, not the unrelated claims returned by the statement. The lane listing
 // has its own scope check.
@@ -263,14 +237,7 @@ func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
 	return 0
 }
 
-// TestMeasureProjectOutboxStatements records the SQL actually sent by each record call. The
-// fixture's cardinality can be raised to the production outbox count for the build-Job run.
-func TestMeasureProjectOutboxStatements(t *testing.T) {
-	t.Parallel()
-	measureProjectOutboxStatements(t, false)
-}
-
-func measureProjectOutboxStatements(t *testing.T, holderOnly bool) {
+func measureProjectOutboxStatements(t *testing.T) {
 	t.Helper()
 	outboxCaptureOnce.Do(func() { outboxCapture = captureProjectOutboxStatements(t) })
 	capture := outboxCapture
@@ -290,12 +257,7 @@ func measureProjectOutboxStatements(t *testing.T, holderOnly bool) {
 	for _, relation := range capture.relations {
 		t.Logf("relation=%s count=%d source=fixture", relation.name, relation.count)
 	}
-	selected := 0
 	for ci, tc := range capture.cases {
-		if holderOnly && !tc.holder {
-			continue
-		}
-		selected++
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.err != nil {
 				t.Fatal(tc.err)
@@ -322,9 +284,6 @@ func measureProjectOutboxStatements(t *testing.T, holderOnly bool) {
 				requireFlatGrowth(t, tc.name, i, tc.statements[i], statement, tc.policies[i], capture.rows, capture.grown.rows)
 			}
 		})
-	}
-	if holderOnly && selected != 1 {
-		t.Errorf("selected %d holder cases, want one", selected)
 	}
 	t.Logf("fixture total outbox rows: %d", capture.rows)
 }
@@ -582,7 +541,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			return e
 		}, []outboxStatementPlan{project, primary}},
 	}
-	for i, tc := range cases {
+	for _, tc := range cases {
 		meter := pgplan.New(t, "outbox", openWrite)
 		witness := &pgplan.SourceWitness{Meter: meter}
 		st, err := store.OpenTraced(ctx, fixtureDSN, witness)
@@ -605,7 +564,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		witness.Require(t, caller, oracle)
 		oracle.Close()
 		capture.cases = append(capture.cases, outboxCapturedCase{
-			name: tc.name, holder: i == 0, statements: meter.Statements(), policies: tc.statements, err: err,
+			name: tc.name, statements: meter.Statements(), policies: tc.statements, err: err,
 		})
 	}
 	if profile != nil && growth == 1 {

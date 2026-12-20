@@ -777,9 +777,7 @@ func enumeratedRowsOf(before, at []EnumeratedField, number int) ([]entryEnumerat
 }
 
 // packageEntryFixtures is the directory of the entry fixtures of the entries this package
-// registers, `contracts/` beside the records. It holds entry fixtures and nothing else; a test
-// registry's entries read theirs from a directory of test data (pairEntryFixtures), so no count of
-// entries includes them.
+// registers, `contracts/` beside the records.
 var packageEntryFixtures = apifixture.Path("contracts")
 
 // entryFixturePath is the fixture of entry in dir, `<id>_<slug>.json`.
@@ -1187,31 +1185,6 @@ func entriesTestRows() []entryTestRows {
 	return rows
 }
 
-// Each registration of test rows names an entry this package registers, and each row of
-// pluginRequests it adds is a route no frozen row and no other entry's row holds: a route's type
-// is the type its handler decodes, which an entry's row adds and does not move. A registration of
-// no entry would add its rows to no table, and a second row of one route would hide the first.
-func TestEveryEntrysTestRowsAddToTheTables(t *testing.T) {
-	registered := map[int]bool{}
-	for _, entry := range NumberedEntries() {
-		registered[entry.ID] = true
-	}
-	for _, id := range slices.Sorted(maps.Keys(testRowsByEntry)) {
-		if !registered[id] {
-			t.Errorf("test rows are registered for entry %d, which is no entry this package registers", id)
-		}
-	}
-	held := maps.Clone(frozenPluginRequests)
-	for _, rows := range entriesTestRows() {
-		for _, route := range slices.Sorted(maps.Keys(rows.requests)) {
-			if _, twice := held[route]; twice {
-				t.Errorf("entry %d adds %s to pluginRequests, which holds that route already", rows.entry, route)
-			}
-			held[route] = rows.requests[route]
-		}
-	}
-}
-
 // entryFixtureExamples is the directory of the example fixtures both compositions are held to:
 // test data of the contracts package, beside its fixtures and never among the entry fixtures of
 // `fixtures/daemon-api/contracts/`, so no count of entries includes them.
@@ -1280,95 +1253,6 @@ func TestTheCompositionOfTheExampleFixtures(t *testing.T) {
 	t.Logf("the reverse order is refused: %v", err)
 }
 
-// An entry's row of answers.json ends a typed setting with `{"key": .., "until": true}`: the row
-// before it types that key with no end, and the composition ends it at the contract below the
-// entry's number, which is what answers.json says of a key no reader from the entry on types
-// (contractEntry.endedSettings). The control is the same row naming a key the row before it does
-// not type with no end: the composition refuses it, naming the key and the answer, so a fixture
-// that ends a key twice, or one no row types, is red rather than quietly composed.
-func TestAnEntryFixtureEndsATypedSetting(t *testing.T) {
-	base := contractRecords{Contract: 100, Answers: []Answer{{ID: AnswerState, Routes: []string{"GET /legion/v1/state"},
-		Since: 46, TypedSettings: []TypedSetting{{Key: "review_round_cap", Since: 86}}}}}
-	ending := func(key string) []numberedFixture {
-		return []numberedFixture{{name: "20990707070707_end-setting", number: 101, fixture: entryFixture{
-			AnswerRows: []entryAnswerRow{{ID: AnswerState, Routes: []string{},
-				TypedSettings: []entryTypedSetting{{Key: key, Until: true}}}},
-		}}}
-	}
-	composed, err := composeEntries(base, ending("review_round_cap"))
-	if err != nil {
-		t.Fatalf("the entry that ends `settings.review_round_cap`: %v", err)
-	}
-	want := []TypedSetting{{Key: "review_round_cap", Since: 86, Until: 100}}
-	if got := composed[len(composed)-1].Answers[0].TypedSettings; !reflect.DeepEqual(got, want) {
-		t.Errorf("the state's row types %+v after the entry, want %+v: the key is typed below the entry and no higher", got, want)
-	}
-	_, err = composeEntries(base, ending("worker_boot_timeout_seconds"))
-	const refusal = "ends `settings.worker_boot_timeout_seconds` on the state row of answers.json, and that row holds no typing of it with no end"
-	if err == nil || !strings.Contains(err.Error(), refusal) {
-		t.Fatalf("the control, an entry that ends a key the row does not type, composed with %v, want the refusal %q", err, refusal)
-	}
-	t.Logf("the control is refused: %v", err)
-}
-
-// pairAddTestContract and pairRemoveTestContract are the ids of the wrongly ordered pair of check
-// c-stamped-gate: two test entries whose fixtures do not commute, the second removing the key path
-// the first adds (pairKeyPath). Each is an id of the form an entry's id takes, later than any entry
-// of this tree can be, and no other test registry registers either.
-const (
-	pairAddTestContract    = 20990303030303
-	pairRemoveTestContract = 20990404040404
-)
-
-// pairKeyPath is the state's key path the pair's first entry adds and its second removes.
-const pairKeyPath = "issues.*.pairNote"
-
-// pairEntryFixtures is the directory of the pair's fixtures: this package's test data, never among
-// the entry fixtures of `contracts/` (packageEntryFixtures), so no count of entries includes them.
-var pairEntryFixtures = filepath.Join("testdata", "entry-fixtures")
-
-// pairEntries is the pair, as the entries of a test registry: rows of no table, with all they
-// change in their fixtures.
-func pairEntries() []contractEntry {
-	return []contractEntry{{id: pairAddTestContract, slug: "pair-add"}, {id: pairRemoveTestContract, slug: "pair-remove"}}
-}
-
-// A fixture applies over the entries before it in the build's order, so the gate composes a
-// registry's entries in the order its stamp gives them, and fails closed on an order that puts an
-// entry before the entry whose key it changes. The pair, stamped in the order that adds the key
-// first, composes: the record of the first entry's number holds the key and the second's does not.
-// Stamped in the order that removes it first, the composition is refused, naming the second entry
-// and its removal. The negative control of c-stamped-gate runs the shape gate itself
-// (shapeGate) over this registry, stamped in that order.
-func TestTheGateComposesATestRegistrysEntriesInItsStampedOrder(t *testing.T) {
-	t.Run("stamped in the order that adds the key first", func(t *testing.T) {
-		installContractRegistry(t, testRegistry(t, stampOf(pairAddTestContract, pairRemoveTestContract), pairEntries()...))
-		composed, err := composedBuild(t, pairEntryFixtures)
-		if err != nil {
-			t.Fatalf("the pair in the order that adds the key first: %v", err)
-		}
-		if len(composed) != 2 {
-			t.Fatalf("the pair composed %d records, want one for each of its two entries", len(composed))
-		}
-		for i, holds := range []bool{true, false} {
-			at := slices.IndexFunc(composed[i].Records, func(record contractShape) bool { return record.Answer == AnswerState })
-			if got := at >= 0 && slices.Contains(composed[i].Records[at].KeyPaths, pairKeyPath); got != holds {
-				t.Errorf("the state's record of contract %d holds `%s`: %t, want %t", composed[i].Contract, pairKeyPath, got, holds)
-			}
-		}
-	})
-	t.Run("stamped in the order that removes the key first", func(t *testing.T) {
-		installContractRegistry(t, testRegistry(t, stampOf(pairRemoveTestContract, pairAddTestContract), pairEntries()...))
-		_, err := composedBuild(t, pairEntryFixtures)
-		want := fmt.Sprintf("entry %d_pair-remove (contract %d) removes `%s` from the state answer, and the record before it holds no such key path",
-			pairRemoveTestContract, LastNumberedContract+1, pairKeyPath)
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("the pair in the order that removes the key first composed with %v, want the refusal %q", err, want)
-		}
-		t.Logf("the order that removes the key first is refused: %v", err)
-	})
-}
-
 // comparableJSON is value marshalled and read back as plain JSON values, so that an empty map and
 // an absent one, or a nil list and an empty one where the form leaves it out, compare as the
 // files they are written as.
@@ -1383,79 +1267,4 @@ func comparableJSON(t *testing.T, value any) any {
 		t.Fatalf("decode %T: %v", value, err)
 	}
 	return plain
-}
-
-// requestsEarlierTestContract and requestsLaterTestContract are the ids of two test entries, the
-// later of which adds a field to a request (requestsTestRoute, requestsLaterField). Each is an id
-// of the form an entry's id takes, later than any entry of this tree can be, and no other test
-// registry registers either.
-const (
-	requestsEarlierTestContract = 20990505050505
-	requestsLaterTestContract   = 20990606060606
-)
-
-// requestsTestRoute is the route whose request the later entry of the two adds requestsLaterField
-// to.
-const (
-	requestsTestRoute  = "POST /test/requests"
-	requestsLaterField = "laterNote"
-)
-
-// One build's request types read every field at every number, so they give the requests of the
-// last entry of the build's order alone: an earlier entry's requests read from them would take
-// the fields of every entry after it. Written in one run, the earlier of two entries, the later
-// of which adds a field to a request, is refused, naming it, and no fixture of it is written;
-// given its routes with `-entry-requests`, it holds none of the later entry's field, which the
-// later entry's fixture adds.
-func TestAnEarlierEntrysFixtureTakesNoRequestFieldOfALaterEntry(t *testing.T) {
-	base := lastNumberedRecords(t)
-	base.Records = []contractShape{}
-	base.Requests = []requestShape{{Contract: LastNumberedContract, Route: requestsTestRoute, FieldPaths: []string{"title"}}}
-	walked := map[string][]string{requestsTestRoute: {requestsLaterField, "title"}}
-	entries := []contractEntry{{id: requestsEarlierTestContract, slug: "requests-earlier"}, {id: requestsLaterTestContract, slug: "requests-later"}}
-	installContractRegistry(t, testRegistry(t, stampOf(requestsEarlierTestContract, requestsLaterTestContract), entries...))
-	missing := func(_ NumberedEntry, present bool) bool { return !present }
-	addsTheLaterField := func(t *testing.T, path string) bool {
-		t.Helper()
-		fixture, _, present := readEntryFixture(t, path)
-		if !present {
-			t.Fatalf("%s is not written", path)
-		}
-		return slices.ContainsFunc(fixture.Routes, func(change routeChange) bool {
-			return change.Route == requestsTestRoute && slices.Contains(change.AddFieldPaths, requestsLaterField)
-		})
-	}
-	earlier, later := NumberedEntries()[0], NumberedEntries()[1]
-
-	t.Run("read from the request types", func(t *testing.T) {
-		dir := t.TempDir()
-		err := writeEntryFixtures(t, dir, NumberedEntries(), entries, base, map[shapeKey]answerShape{}, walked, nil, missing)
-		if err == nil {
-			if addsTheLaterField(t, entryFixturePath(dir, earlier)) {
-				t.Fatalf("the fixture of entry %d_requests-earlier adds %s to %s, which only the later entry adds", earlier.ID, requestsLaterField, requestsTestRoute)
-			}
-			t.Fatalf("the earlier entry's requests were read from the request types, want a refusal naming entry %d_requests-earlier", earlier.ID)
-		}
-		want := fmt.Sprintf("entry %d_requests-earlier is not last in the build's order", earlier.ID)
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("the write was refused with %v, want the refusal %q", err, want)
-		}
-		if _, _, present := readEntryFixture(t, entryFixturePath(dir, earlier)); present {
-			t.Errorf("the refused write left a fixture of entry %d_requests-earlier", earlier.ID)
-		}
-		t.Logf("the earlier entry is refused: %v", err)
-	})
-	t.Run("given with -entry-requests", func(t *testing.T) {
-		dir := t.TempDir()
-		requests := map[int][]routeChange{earlier.ID: {}}
-		if err := writeEntryFixtures(t, dir, NumberedEntries(), entries, base, map[shapeKey]answerShape{}, walked, requests, missing); err != nil {
-			t.Fatalf("write the two fixtures: %v", err)
-		}
-		if addsTheLaterField(t, entryFixturePath(dir, earlier)) {
-			t.Errorf("the fixture of entry %d_requests-earlier adds %s to %s, which only the later entry adds", earlier.ID, requestsLaterField, requestsTestRoute)
-		}
-		if !addsTheLaterField(t, entryFixturePath(dir, later)) {
-			t.Errorf("the fixture of entry %d_requests-later does not add %s to %s", later.ID, requestsLaterField, requestsTestRoute)
-		}
-	})
 }

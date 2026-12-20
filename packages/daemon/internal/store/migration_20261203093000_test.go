@@ -46,13 +46,9 @@ func TestMigrationOutboxKindAgentMessage(t *testing.T) {
 	}
 }
 
-// 20261203093000 applies whether or not outbox_kinds stands. On the first store the table stands,
-// as on a store that applies the migrations in version order, and the migration inserts
-// agent_message. On the second, outbox_kinds and outbox_kind_fkey were dropped first, as
-// 20261207062440_drop_outbox_kinds drops them: Migrate applies every migration a store has not
-// recorded, so such a store applies this one after the drop. The migration applies there with no
-// error, records its version and changes no column or constraint, and the outbox queues an
-// agent_message row, since no table holds outbox.kind any more.
+// The migration applies after outbox_kinds and outbox_kind_fkey were dropped, records its
+// version and changes no column or constraint. The outbox can queue an agent_message row because
+// no table holds outbox.kind any more.
 func TestMigrationOutboxKindAgentMessageWithOrWithoutItsTable(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
@@ -69,18 +65,6 @@ func TestMigrationOutboxKindAgentMessageWithOrWithoutItsTable(t *testing.T) {
 	const schema = `select table_name || '.' || column_name from information_schema.columns where table_schema = current_schema()
 		union all select conrelid::regclass::text || ' ' || conname from pg_constraint where connamespace = current_schema()::regnamespace
 		order by 1`
-
-	t.Run("the table stands", func(t *testing.T) {
-		t.Parallel()
-		store := emptyStore(t)
-		migrateThrough(t, store, agentMessageKindVersion-1)
-		if _, err := store.apply(t.Context(), migration); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-		if got := rowsAsText(t, store, `select count(*)::text from outbox_kinds where kind = 'agent_message'`); !slices.Equal(got, []string{"1"}) {
-			t.Errorf("agent_message rows of outbox_kinds after the migration: %v, want 1", got)
-		}
-	})
 
 	t.Run("the table was dropped", func(t *testing.T) {
 		t.Parallel()

@@ -259,8 +259,7 @@ const (
 // release to do with it. It reads the project's live claims through claims_live, planned as
 // LiveClaims plans (storetext.LiveRead): under PostgreSQL's own random_page_cost, on a table whose
 // pg_class still counts the pages it had before autovacuum fell behind while its heap grew a
-// hundred times over, the planner read every page of claims each minute instead
-// (TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape).
+// hundred times over, the planner read every page of claims each minute instead.
 func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) {
 	what := "list the pods of " + project
 	var issues []string

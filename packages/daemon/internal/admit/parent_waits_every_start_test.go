@@ -1763,7 +1763,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// (record.RunEntry.MovedBack), so the tester's claim, which still serves the stopped entry
 	// (supervise's RetireStoppedTask leaves its ServedEntry), reports a completion behind an entry a
 	// move back raised, which rule 8 refuses HANDOFF_STALE_ENTRY whatever head it names
-	// (internal/api's TestParentWaitsHoldsEveryPhaseStart drives it through the route). Here the
+	// (internal/api's TestParentWaitsHoldsNoSlotAndComesBack drives it through the route). Here the
 	// return's entry is read as the mark rule 8 reads.
 	t.Run("a late completion of the stopped phase is refused during the wait, and the return raises the entry the route's fence refuses it behind", func(t *testing.T) {
 		pool, admission, token := pwStopTester(t)

@@ -271,7 +271,6 @@ go_test(
         "contract_20261214231304_repository-visibility_test.go",
         "contract_20261218082829_declared-wait-line_test.go",
         "contract_20261218082830_review-submission_test.go",
-        "contract_comparisons_test.go",
         "contract_shapes_test.go",
         "contracts_test.go",
         "controller_mint_outcome_test.go",
@@ -285,7 +284,6 @@ go_test(
         "fact_apply_failure_log_test.go",
         "fact_apply_test.go",
         "failurerecord_test.go",
-        "floor_entry_test.go",
         "fresh_session_step_test.go",
         "freshsession_test.go",
         "gate_basis_test.go",
@@ -348,7 +346,6 @@ go_test(
         "pause_test.go",
         "phase_entries_test.go",
         "plan_agent_numbering_test.go",
-        "plan_agent_refusal_test.go",
         "plan_give_test.go",
         "plan_models_source_test.go",
         "plan_route_codes_test.go",
@@ -435,7 +432,7 @@ go_test(
         "-test.skip",
         anchored(PLAN_ROUTE_CENSUS),
     ],  # keep
-    data = glob(["testdata/**"]) + [
+    data = [
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep

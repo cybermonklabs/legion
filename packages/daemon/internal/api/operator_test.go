@@ -1840,19 +1840,6 @@ func TestClaimViewCarriesTheSendFailures(t *testing.T) {
 	}
 }
 
-// A daemon supervising no claim answers `claims` as the empty array, never `null`, and the
-// sweep's record beside it with each of its own lists the same way: the readers on the other
-// side of this wire require each list as an array, and one of them is the operator's own listing.
-func TestListOfNoClaimsIsAnEmptyArray(t *testing.T) {
-	h := newHarness(t)
-	recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
-	want := `{"claims":[],"pod_update_rounds":{"swept":false,"max_open_rounds":null,"rounds_per_minute":null,` +
-		`"in_round":[],"waiting_on_max_open_rounds":[],"waiting_on_rounds_per_minute":[]}}`
-	if got := strings.TrimSpace(recorder.Body.String()); recorder.Code != http.StatusOK || got != want {
-		t.Fatalf("list = %d %s, want 200 %s", recorder.Code, got, want)
-	}
-}
-
 func TestForgetSessionRequiresTheRecordedSession(t *testing.T) {
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())

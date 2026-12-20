@@ -170,10 +170,8 @@ const recordedPullRequestRead = 1
 // tree that can: the constant is the count of the bounded reads one fact's handling makes, the
 // derivation multiplies it, and a read added to ConsumerSpec later compiles, runs and is bounded
 // at AckWait without a single existing test noticing that the limit no longer covers it. So the
-// row reads ConsumerSpec's own function fields, the way
-// packages/daemon/internal/api/settings_test.go reads config.Config's
-// (settingsConfigTypes, TestSettingsOfClassifiesEveryConfigField), and holds every one of them to
-// exactly one of three tables: a bounded read a review makes, a bounded read the handling of some
+// row reads ConsumerSpec's own function fields and holds every one of them to exactly one of
+// three tables: a bounded read a review makes, a bounded read the handling of some
 // other message makes, or no read at all. A field in none of them fails this row by name, so
 // whoever adds the read has to say which it is and bring boundedReadsPerFact with them.
 func TestEveryConsumerSpecReadIsCountedInTheHandlerLimit(t *testing.T) {

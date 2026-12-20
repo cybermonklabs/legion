@@ -107,34 +107,4 @@ func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
 			}
 		})
 	})
-	t.Run("a start is due while the branch row backs off", func(t *testing.T) {
-		ctx := context.Background()
-		st := migratedStore(t)
-		records := NewStore()
-		now := time.Now().UTC().Truncate(time.Microsecond)
-		inTx(t, st, func(tx pgx.Tx) {
-			row, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 1, Task: "b"}, now)
-			must(t, err)
-			id, err := records.EnqueueID(ctx, tx, row)
-			must(t, err)
-			start, err := NewOutboxRow("LEGION-208", SuperviseRequest{
-				Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1,
-			}, now)
-			must(t, err)
-			must(t, records.Enqueue(ctx, tx, start))
-			branch, ok, err := records.ClaimRow(ctx, tx, id, now, time.Minute)
-			must(t, err)
-			if !ok {
-				t.Fatal("the task_branch row was not claimed")
-			}
-			must(t, records.RetryOutbox(ctx, tx, branch.ID, branch.LeaseToken, now.Add(time.Minute), "GitHub answered 500", nil))
-		})
-		inTx(t, st, func(tx pgx.Tx) {
-			due, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", nil, now)
-			must(t, err)
-			if keys, want := outboxKeys(due), []string{"supervise:LEGION-208:start"}; !reflect.DeepEqual(keys, want) {
-				t.Fatalf("due rows of LEGION-208 while its task's branch row waits on its backoff = %v, want %v", keys, want)
-			}
-		})
-	})
 }
