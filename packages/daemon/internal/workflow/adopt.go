@@ -73,9 +73,9 @@ func (e *Engine) AdoptionRefusal(ctx context.Context, tx pgx.Tx, issue record.Is
 // linger has ended and that hold no slot, which the caller reads (below).
 //
 // The linger is the one still running, never Issue.Lingers, which answers whether a deadline was
-// ever armed: every close arms one (beginLinger) and nothing but a re-admission or a request on
-// the root clears it (admit's readmit and continueChange), so the broader reading would refuse
-// every member of every tree the daemon has ever closed, which is the whole of what C4 opens.
+// ever armed: every close arms one (beginLinger) and nothing but a re-admission clears it, so
+// the broader reading would refuse every member of every tree the daemon has ever closed, which
+// is the whole of what C4 opens.
 //
 // Status is the daemon's own status field, never DispatchStatus: it is what record.OutOfWorkflow
 // reads and what the linger's own hand-over of a closed tree's members reads, so the word, the

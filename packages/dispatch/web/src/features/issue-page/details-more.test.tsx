@@ -31,7 +31,6 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
   issueStepsQuery,
-  liveTextQueryOptions,
   userStateQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
@@ -175,9 +174,6 @@ function readsHeld(): QueryClient {
   client.setQueryData(["whoami"], { login: "alice" });
   // Details' Steps draws the issue's step records held here before its own read answers.
   client.setQueryData(issueStepsQuery(KEY).queryKey, { issue: KEY, tasks: [] });
-  // The text read the facts make as they draw a pending suggestion tied to the spec
-  // (`HELD_ANCHOR`), which a Reject of it is held to.
-  client.setQueryData(liveTextQueryOptions("spec-1").queryKey, { token: "sha256:spec-1" } as never);
   return client;
 }
 
@@ -1562,57 +1558,6 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     putIssueState.mockRestore();
     resolveComment.mockRestore();
     acceptComment.mockRestore();
-  }
-});
-
-// The facts' Reject of a suggestion tied to text is held to the whole document at the token the
-// facts read when they drew the suggestion (`readsHeld` holds that read), and goes to the held
-// reject's route: the facts draw no editor, so they name no block, the anchor's own least of all,
-// which a split can leave naming a block the suggestion no longer stands in. Control:
-// FocusedNodeFacts' Reject naming no anchor (`anchor: null`) sends it unheld to `rejectComment`,
-// and the row fails at its wait for `rejectCommentHeld`'s call.
-test("a comment's facts reject its suggestion held to the document as the facts read it", async () => {
-  const suggested = bobsComment("comment-9", {
-    anchor: HELD_ANCHOR,
-    suggestion: { accepted: null, replace_with: "the drafts store" },
-  });
-  const listComments = spyOn(api, "listComments").mockResolvedValue([suggested]);
-  const getMyState = spyOn(api, "getMyState").mockResolvedValue(readTo(0));
-  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({
-    ...suggested,
-    resolved: true,
-    suggestion: { accepted: false, replace_with: "the drafts store" },
-  } as never);
-  const client = readsHeld();
-  client.setQueryData(["comments", KEY], [suggested]);
-  client.setQueryData(["user-state"], readTo(0));
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <FocusedNodeProvider>
-          <Focus node={commentNode(suggested)} />
-          <FactsOverState />
-        </FocusedNodeProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    await screen.findByRole("button", { name: CONTROL_LABELS.reject });
-    const controls = document.querySelector<HTMLElement>("[data-focused-controls]");
-    if (controls === null) throw new Error("the comment's facts draw no controls");
-    await userEvent.click(within(controls).getByRole("button", { name: CONTROL_LABELS.reject }));
-    await waitFor(() =>
-      expect(rejectCommentHeld).toHaveBeenCalledWith(
-        "comment-9",
-        { document: "sha256:spec-1" },
-        keyedAttempt
-      )
-    );
-  } finally {
-    view.unmount();
-    listComments.mockRestore();
-    getMyState.mockRestore();
-    rejectCommentHeld.mockRestore();
   }
 });
 

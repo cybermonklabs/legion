@@ -1336,10 +1336,10 @@ const legionIssue = z.object({
   holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
   /** When this root's linger runs out, absent for every issue that is not a lingering root:
-   * only a root carries a linger, and a re-admission or a request on the root clears it. It is
-   * what keeps `holdReason`'s own suppression readable — a held issue of a lingering tree is
-   * served no reason, so without this an absent reason means either no reason or a tree that
-   * lingers, and a reader cannot tell which. */
+   * only a root carries a linger, and re-admission clears it. It is what keeps `holdReason`'s
+   * own suppression readable — a held issue of a lingering tree is served no reason, so without
+   * this an absent reason means either no reason or a tree that lingers, and a reader cannot
+   * tell which. */
   lingerUntil: timestamp.optional(),
   /** The keys of a labelled root's Dispatch parent chain, from its parent upward, absent for
    * every issue the record holds none for: a root that ran as a tree of its own, and every

@@ -31,9 +31,7 @@ func TestACarriedChildReadsNoReviewAssignmentOfItsOldTree(t *testing.T) {
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-208", "LEGION-209"
-			// The hand-over row stands only once the root's linger has ended: the linger's expiry
-			// writes it (workflow's lingerExpired).
-			until := fixedNow.Add(-time.Minute)
+			until := fixedNow.Add(time.Hour)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				ctx, records := context.Background(), record.NewStore()

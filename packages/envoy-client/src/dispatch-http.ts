@@ -56,7 +56,6 @@ import type {
   EditArtifactInput,
   EditArtifactResponse,
   EditAskInput,
-  EditPrecondition,
   FileRoundTripInput,
   GraphEdgeKind,
   GraphReferences,
@@ -651,24 +650,16 @@ function jsonHoldsCredential(payload: unknown, credentials: ReadonlySet<string>)
   return false;
 }
 
-/** Whether `error` is a Dispatch process's answer that it has no route for the request, as a
- *  process older than a route answers it: `404 NOT_FOUND` on `/api/v1` and every other path,
- *  `404 NO_ROUTE` on `/api/v2`, each with the message `NO_ROUTE_MESSAGE_PREFIX` starts
- *  (`writeNoRoute` in the server's router). A `404 NOT_FOUND` for a resource the server does not
- *  know says "not found" instead. */
+/** Whether `error` is a Dispatch process's answer that it has no route for the request (`404
+ *  NOT_FOUND`, `NO_ROUTE_MESSAGE_PREFIX`), as a process older than a route answers it; a `404
+ *  NOT_FOUND` for a resource the server does not know says "not found" instead. */
 export function isNoRoute(error: unknown): boolean {
   return (
     error instanceof DispatchServiceError &&
     error.status === 404 &&
-    isNoRouteCode(error.code) &&
+    error.code === "NOT_FOUND" &&
     error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)
   );
-}
-
-/** Whether `code` is one a Dispatch process answers a route it does not serve with: `NOT_FOUND`
- *  off `/api/v2`, `NO_ROUTE` on it (`isNoRoute`). */
-function isNoRouteCode(code: string | undefined): boolean {
-  return code === "NOT_FOUND" || code === "NO_ROUTE";
 }
 
 /**
@@ -1514,7 +1505,7 @@ function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
  *   before any handler or its keyed layer runs: its `401 BROKER_TOKEN_NOT_ACTIVE`
  *   (`brokerTokenActor`), a dead token to present afresh where `canTellDeadToken` (the credential
  *   can be told and has not been told yet in this call), else a refusal nothing judged for the
- *   key; and an old build's `404 NOT_FOUND`, or `404 NO_ROUTE` on `/api/v2`, "no route for …".
+ *   key; and an old build's `404 NOT_FOUND` "no route for …".
  * - An echoed 401 is no outcome of the key: the keyed layer releases the key on it, and it can
  *   come after the handler committed (`storedStatus`, request_keys.go), so the write may have
  *   landed (`uncommitted-401`).
@@ -1552,7 +1543,7 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
   }
   if (
     status === 404 &&
-    isNoRouteCode(answer.code) &&
+    answer.code === "NOT_FOUND" &&
     answer.error?.startsWith(NO_ROUTE_MESSAGE_PREFIX) === true
   ) {
     return "no-route";
@@ -3814,24 +3805,6 @@ export class DispatchClient {
       ["api", "v1", "comments", id, "reject"],
       WRITE_ROWS.rejectSuggestion,
       { actor }
-    );
-  }
-
-  /** `POST /api/v2/comments/{id}/rejections`: rejects a suggestion as `actor`, held to
-   *  `precondition` - the document's token, or the blocks the suggestion spans at their tokens -
-   *  which Dispatch refuses `409 PRECONDITION_FAILED`, writing nothing, where the document changed
-   *  there since, and writes the document's next version in the same request, refusing kept text
-   *  a concurrent change removed first `409 EDIT_LOST_TO_CONCURRENT_CHANGE`. */
-  async rejectSuggestionHeld(
-    id: string,
-    actor: Actor,
-    precondition: EditPrecondition
-  ): Promise<WithWriteRecipients<Comment>> {
-    return this.#write(
-      "POST",
-      ["api", "v2", "comments", id, "rejections"],
-      WRITE_ROWS.rejectSuggestionHeld,
-      { actor, precondition }
     );
   }
 

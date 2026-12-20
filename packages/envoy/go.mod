@@ -232,9 +232,8 @@ require (
 //   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
 //   (internal/dispatch/docs/websocket.go, classifyDrained).
 //
-// packages/daemon/go.mod and tools/go.mod hold this replace for their builds with no workspace;
-// moving the fork's version changes all three lines: Go refuses a workspace whose modules disagree
-// on a replace.
+// packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
+// fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the

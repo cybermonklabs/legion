@@ -11,7 +11,7 @@ import (
 // authorityEnvelopes is the envelopes the listener publishes for body, a delivery of event.
 func authorityEnvelopes(t *testing.T, event string, body map[string]any) []Envelope {
 	t.Helper()
-	return GithubEnvelopes(GithubEnvelopeInput{Body: testGithubEvent(event, body), Delivery: "00000000-3130-4000-8000-00000000aaaa", Event: event, EventID: "e", TraceID: "t"}, "@legion")
+	return GithubEnvelopes(GithubEnvelopeInput{Body: body, Delivery: "00000000-3130-4000-8000-00000000aaaa", Event: event, EventID: "e", TraceID: "t"}, "@legion")
 }
 
 // authorityAction is the delivery body of testdata/github-events/name with its action set to

@@ -595,12 +595,6 @@ type Machine struct {
 	testCommitCut  func() error
 	testHoldCommit func(backend uint32) error
 	testLandedRead func(backend uint32) error
-	// testBeforeCreateTx, when set, runs in Create after an attempt's reuse read found no grant
-	// to hand back and before that attempt's transaction begins, with the attempt's number
-	// (createChecked, lockForInsert). It exists only so a test can hold concurrent asks there
-	// until each has read, the window two asks for the same names both write a grant in, and count
-	// attempts; no production caller sets it.
-	testBeforeCreateTx func(attempt int)
 }
 
 // logger is the logger of every line the machine writes (Machine.Log): Log, or slog.Default() when
@@ -1012,9 +1006,7 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 // With narrowing, a body's github_app field, the request is served as the profile
 // gitHubAppProfile chooses, with narrowing's target, and one that would wait for a person or the
 // judge is refused before it is written. With replaces, the grant a successor request replaces
-// (CreateReplacing), it reads for its reuse as that method says. An ordinary request reads for its
-// reuse at most twice: a second time only where its first attempt found, under the names' locks, a
-// grant a concurrent ask wrote meanwhile (lockedForInsert).
+// (CreateReplacing), it reads for its reuse as that method says.
 func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
 	// Whether the session's person is a restricted member, asked here, on no transaction and
 	// before a live grant is looked for, so every read below — the reuse's re-check, the judge's
@@ -1130,8 +1122,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// those locks a grant it could reuse that its reuse did not read, one a successor request of
 	// the same grant wrote meanwhile (lockForInsert); it then reads for its reuse again, with
 	// every check, outside the locks, which is at most maxReplaceReads reads in all. An ordinary
-	// request looks for such a grant, one a concurrent ask for the same names wrote, under the
-	// locks of its first attempt alone, so it reads for its reuse at most twice (lockedForInsert).
+	// request takes its locks on its first read.
 	var tx pgx.Tx
 	assignee := ""
 	for attempt := 1; tx == nil; attempt++ {
@@ -1160,10 +1151,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			}
 			assignee = m.claimAssignee(ctx, enr, set, names, obj.Reason, facts)
 		}
-		if m.testBeforeCreateTx != nil {
-			m.testBeforeCreateTx(attempt)
-		}
-		if tx, err = m.lockForInsert(ctx, enrollmentID, sorted, lifetime, target, narrowing, replaces, read, attempt); err != nil {
+		if tx, err = m.lockForInsert(ctx, enrollmentID, sorted, lifetime, target, narrowing, replaces, read); err != nil {
 			return Request{}, err
 		}
 	}

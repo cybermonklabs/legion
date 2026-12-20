@@ -2,19 +2,18 @@
 
 package intaketest
 
-//ci:reads packages/envoy/scripts/fixtures/github/** GitHubFixture os.ReadFile, through fixturetest.Github, of the fixture its caller names, at any depth, or of the recorded body a scenario of that name is built from
+//ci:reads packages/envoy/scripts/fixtures/github/** GitHubFixture os.ReadFile of the fixture its caller names, at any depth
 
 import (
 	"bytes"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts/fixturetest"
 	"github.com/sjawhar/envoy/internal/verify"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -95,12 +94,13 @@ func SlackRequest(t testing.TB, url string, body []byte, at time.Time) *http.Req
 }
 
 // GitHubFixture is a GitHub webhook body of packages/envoy/scripts/fixtures/github, by its path
-// under that directory (recorded/<event>-<action>.json for a recorded payload), or the consumer
-// scenario fixturetest.Github builds from a recorded payload under that name, as
-// issue-comment-created.json names the scenario of the hand-written fixture it replaced.
+// under that directory (recorded/<event>-<action>.json for a recorded payload).
 func GitHubFixture(t testing.TB, name string) []byte {
 	t.Helper()
 	_, here, _, _ := runtime.Caller(0)
-	root := testcheckout.Runfile(filepath.Join(filepath.Dir(here), "..", "..", "..", "scripts", "fixtures", "github"))
-	return fixturetest.Github(t, root, strings.TrimSuffix(name, ".json"))
+	body, err := os.ReadFile(testcheckout.Runfile(filepath.Join(filepath.Dir(here), "..", "..", "..", "scripts", "fixtures", "github", name)))
+	if err != nil {
+		t.Fatalf("read the GitHub fixture %s: %v", name, err)
+	}
+	return body
 }

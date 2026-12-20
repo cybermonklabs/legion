@@ -30,8 +30,7 @@ const (
 	// not, so the minute's write is how an operator sees the daemon is up, not what keeps the
 	// hand-off alive.
 	heartbeatEvery = time.Minute
-	// notFoundRetry is how soon a route an older listener answers 404, or a listener that refuses
-	// the daemon's credential answers 401 or 403, is tried again.
+	// notFoundRetry is how soon a route an older listener answers 404 is tried again.
 	notFoundRetry = time.Minute
 	// failureBackoff is the first wait after any other failure (backoff.Wait), and failureMax the
 	// longest.
@@ -72,12 +71,8 @@ func entryOf(row store.AgentConversation) (Entry, string) {
 
 // agentTokenOfRole says whether token names an agent of role on project and issue: the role's own
 // agent (claim.RoleAgentName), or a numbered agent of it (claim.NumberedAgentRole), whose claim is
-// distinct from the role's first agent; or, for the controller, the project's controller token on
-// no issue (claim.ControllerToken).
+// distinct from the role's first agent.
 func agentTokenOfRole(token claim.Token, project, issue string, role claim.Role) bool {
-	if role == claim.RoleController {
-		return issue == "" && token == claim.ControllerToken(project)
-	}
 	_, agent, ok := token.Cut()
 	if !ok || !claim.IsRole(role) {
 		return false
@@ -117,18 +112,16 @@ type MirrorConfig struct {
 	Store Store
 	Clock Clock
 	Log   *slog.Logger
-	// Transport, when set, carries every registry write and presents the daemon's credential
-	// itself (the daemon's listener credential, as controller.ProberOptions.Transport takes it);
-	// nil is http.DefaultTransport. Each write has registrywrite's own timeout.
-	Transport http.RoundTripper
+	// Client is the HTTP client the registry writes go through (registrywrite.New); nil is one
+	// with a ten-second timeout.
+	Client *http.Client
 }
 
 // Mirror writes the project's `answering` key to the listener's Legion agent registry every
 // minute, and, with a Store, the history: once Run starts, every recorded conversation of the
 // project in batches (each at most 256 entries and 1 MiB), then the registrations Put hands it.
 // Nothing it does blocks the boot or a registration. Its writes go through a registrywrite.Writer:
-// a route an older listener answers 404 is logged once and tried again each minute, and so is a
-// credential the listener refuses (401 or 403), logged once at ERROR; any other
+// a route an older listener answers 404 is logged once and tried again each minute; any other
 // failure is tried again on a backoff. A write the listener refuses (400 or 409: an entry it
 // will never take; or a 500 with the code listenerwire.CodeMalformedRecord: a stored entry of the
 // session it cannot decode, which the writer logs once at ERROR and counts) is logged and dropped;
@@ -159,7 +152,7 @@ type lane struct {
 
 // NewMirror builds a mirror that writes nothing until Run.
 func NewMirror(cfg MirrorConfig) *Mirror {
-	return &Mirror{cfg: cfg, wake: make(chan struct{}, 1), writer: registrywrite.New(cfg.BaseURL, cfg.Token, cfg.Transport, cfg.Log)}
+	return &Mirror{cfg: cfg, wake: make(chan struct{}, 1), writer: registrywrite.New(cfg.BaseURL, cfg.Token, cfg.Client, cfg.Log)}
 }
 
 // Put queues the registration row for one PUT of its session, never waiting on the listener.
@@ -255,10 +248,7 @@ func (m *Mirror) writeAll(ctx context.Context) registrywrite.Outcome {
 	if !m.booted {
 		rows, err := m.cfg.Store.AgentConversations(ctx, m.cfg.Project)
 		if err != nil {
-			// A read the stop ended, by cancelling ctx, is no failure: Run returns next.
-			if ctx.Err() == nil {
-				m.cfg.Log.Warn("legion daemon could not read its conversation history for the agent registry; trying again", "error", err)
-			}
+			m.cfg.Log.Warn("legion daemon could not read its conversation history for the agent registry; trying again", "error", err)
 			return registrywrite.Failed
 		}
 		batches := m.batchesOf(rows)
@@ -382,8 +372,8 @@ func (m *Mirror) batchesOf(rows []store.AgentConversation) [][]Entry {
 }
 
 // schedule sets when the lane is next tried after a write that came to result at now: after every
-// in a success (0 for whenever there is something to write), each minute after a 404 or a refused
-// credential, which no retry soon changes, and on a backoff after any other failure.
+// in a success (0 for whenever there is something to write), each minute after a 404, and on a
+// backoff after any other failure.
 func (l *lane) schedule(now time.Time, result registrywrite.Outcome, every time.Duration) {
 	switch result {
 	case registrywrite.Sent, registrywrite.Refused:
@@ -391,7 +381,7 @@ func (l *lane) schedule(now time.Time, result registrywrite.Outcome, every time.
 		if every == 0 {
 			l.next = time.Time{}
 		}
-	case registrywrite.NotFound, registrywrite.CredentialRefused:
+	case registrywrite.NotFound:
 		l.failures, l.next = 0, now.Add(notFoundRetry)
 	default:
 		l.failures++

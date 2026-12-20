@@ -54,11 +54,6 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 	if !q.tlc() {
 		q.backend = s.rustBackend()
 		q.limits = fmt.Sprintf("samples=%s steps=%s threads=1", b.Samples, b.Steps)
-		if b.SimulateTimeout == 0 {
-			q.bounds.SimulateTimeout = checker.Timeout
-		} else {
-			q.limits += " timeout=" + b.SimulateTimeout.String()
-		}
 		q.args = []string{s.env["QUINT"], "run", "--backend=rust", "--n-threads=1", "--max-samples=" + b.Samples.String(), "--max-steps=" + b.Steps.String()}
 		return q, nil
 	}
@@ -127,7 +122,7 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 		args = append(args, "--main", module)
 	}
 	args = append(args, c.flags...)
-	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: q.bounds.SimulateTimeout})
+	out := q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: checker.Timeout})
 	if limitBeforeStart(ctx, out) {
 		seed = ""
 	}

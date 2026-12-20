@@ -128,9 +128,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	// carries.
 	handOverHeldChild := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine *workflow.Engine) record.Hold {
 		t.Helper()
-		// The hand-over row stands only once the root's linger has ended: the linger's expiry
-		// writes it (workflow's lingerExpired).
-		until := fixedNow.Add(-time.Minute)
+		until := fixedNow.Add(time.Hour)
 		parent := root
 		hold := record.Hold{From: phase.Testing, Reason: record.HoldEscalated}
 		inTx(t, pool, func(tx pgx.Tx) {
