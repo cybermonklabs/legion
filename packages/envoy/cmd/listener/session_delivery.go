@@ -1561,7 +1561,7 @@ func sessionConsumerFilter(sessionID string, topics []string) []string {
 // the order of topics, then those leaveOutLeakingMerges leaves out, in the order it finds them.
 //
 // A topic of GitHub's lane whose kind token is a wildcard (notifications.github.acme.widgets.>)
-// is followed as one filter for each kind but the CI copies' (contracts.GithubTopicWithoutCI),
+// is followed as the filters of each kind but the CI copies' (contracts.GithubTopicWithoutCI),
 // after the rest is decided, so what is left out is named as the row spells it: the copies carry
 // each CI delivery's body whole, the busiest subjects of the lane, and a session follows them only
 // by naming their kind (notifications.github.acme.widgets.ci.>).

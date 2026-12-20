@@ -193,7 +193,6 @@ func prepareAsDelivered(t *testing.T, w *workflowRuntime, fact intake.DispatchIs
 	return prepared, err
 }
 
-// githubFilterSubjects reads the consumer's filter subjects without changing them.
 func githubFilterSubjects(t *testing.T, stream jetstream.Stream) []string {
 	t.Helper()
 	consumer, err := stream.Consumer(context.Background(), "legion-go-LEGION-github")
@@ -204,7 +203,7 @@ func githubFilterSubjects(t *testing.T, stream jetstream.Stream) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return slices.Clone(info.Config.FilterSubjects)
+	return info.Config.FilterSubjects
 }
 
 func recordedIssue(t *testing.T, w *workflowRuntime, key string) *record.Issue {

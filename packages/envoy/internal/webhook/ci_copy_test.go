@@ -116,19 +116,7 @@ func githubLaneEnvelopes(t *testing.T, event, delivery string, body []byte) map[
 // notificationMessages are the messages the notification stream holds, oldest first.
 func (r *ciLaneRig) notificationMessages(t *testing.T) []*nats.RawStreamMsg {
 	t.Helper()
-	info, err := r.js.StreamInfo(bus.Stream, testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	var held []*nats.RawStreamMsg
-	for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
-		msg, err := r.js.GetMsg(bus.Stream, seq, testnats.MaxWait(t))
-		if err != nil {
-			t.Fatalf("read message %d of %s: %v", seq, bus.Stream, err)
-		}
-		held = append(held, msg)
-	}
-	return held
+	return r.streamMessages(t, bus.Stream)
 }
 
 // ciCopyStatusApp is the App whose webhook the CI rig takes a status from (WithStatusApp).

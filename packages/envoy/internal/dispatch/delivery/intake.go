@@ -520,7 +520,7 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 // with the rest.
 //
 // The durable uses multi-filter consumers. The server version requirement is natsversion's
-// (v2.11.12, v2.12.4, or v2.14.0 and later).
+// (natsversion.FixedReleases).
 var githubIntakeSubjects = contracts.GithubFiltersWithoutCI(contracts.GithubTopicPrefix + "*.*")
 
 // intakeMessageTimeout bounds how long one envelope's own handling may take -- its GitHub calls

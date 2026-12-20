@@ -38,7 +38,8 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 		t.Fatalf("open the jetstream API: %v", err)
 	}
 	for _, kind := range []string{"workflow_job.completed", "workflow_run.requested", "check_run.created", "check_suite.completed", "status.success", "merge_group.checks_requested", "pull_request.enqueued"} {
-		publishSubject(t, js, contracts.GithubCICopySubject("acme", "widgets", strings.Split(kind, ".")[0], strings.Split(kind, ".")[1]))
+		event, token, _ := strings.Cut(kind, ".")
+		publishSubject(t, js, contracts.GithubCICopySubject("acme", "widgets", event, token))
 	}
 	var wanted []string
 	for _, kind := range contracts.GithubTopicKinds {

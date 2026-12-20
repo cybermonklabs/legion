@@ -75,12 +75,13 @@ func githubKindToken(subject string) (kind string, more, ok bool) {
 }
 
 // GithubTopicWithoutCI is topic, a session's topic, as the filters that follow it but the copies
-// of CI deliveries: a topic of GitHub's lane whose kind token, the fifth, is `*`, or is covered by
-// a `>` at or before it, becomes one topic for each kind of GithubTopicKinds but GithubCIKind, the
-// kind in that token's place (with `.>` after it for a `>`, so every token after the kind is
-// followed). A `>` before the kind leaves `*` for each token up to it, since every GitHub subject
-// names an owner and a repository. Every other topic, one that names a kind, ci among them, and
-// one outside GitHub's lane, is itself. A session follows the copies only by naming the kind.
+// of CI deliveries: a topic of GitHub's lane whose kind token, the fifth, is `*` becomes one topic
+// for each kind of GithubTopicKinds but GithubCIKind, the kind in that token's place, and one whose
+// kind token is covered by a `>` at or before it becomes, for each such kind, the kind and the kind
+// followed by `.>` (GithubFiltersWithoutCI), so every token after the kind is followed. A `>`
+// before the kind leaves `*` for each token up to it, since every GitHub subject names an owner and
+// a repository. Every other topic, one that names a kind, ci among them, and one outside GitHub's
+// lane, is itself. A session follows the copies only by naming the kind.
 func GithubTopicWithoutCI(topic string) []string {
 	if !strings.HasPrefix(topic, GithubTopicPrefix) {
 		return []string{topic}
@@ -260,9 +261,12 @@ func githubCISummary(event, token string, body map[string]any) string {
 	owner, repo := githubRepo(body)
 	switch event {
 	case GithubWorkflowJob:
-		return workflowJobSummary(body)
+		return fmt.Sprintf("workflow_job %s %s/%s: %s run %s %s", token, owner, repo,
+			first(nestedString(body, event, "name"), 90), nestedNumberString(body, event, "run_id"), githubCIStatus(body, event))
 	case GithubWorkflowRun:
-		return workflowRunSummary(body)
+		return fmt.Sprintf("workflow_run %s %s/%s: %s run %s attempt %s %s %s", token, owner, repo,
+			first(nestedString(body, event, "name"), 90), nestedNumberString(body, event, "id"),
+			nestedNumberString(body, event, "run_attempt"), nestedString(body, event, "event"), githubCIStatus(body, event))
 	case "check_run":
 		return fmt.Sprintf("check_run %s %s/%s: %s check run %s %s", token, owner, repo,
 			first(nestedString(body, event, "name"), 90), nestedNumberString(body, event, "id"), githubCIStatus(body, event))
@@ -286,22 +290,4 @@ func githubCIStatus(body map[string]any, event string) string {
 		status += "/" + conclusion
 	}
 	return status
-}
-
-func workflowJobSummary(body map[string]any) string {
-	owner, repo := githubRepo(body)
-	return fmt.Sprintf("workflow_job %s %s/%s: %s run %s %s",
-		stringValue(body["action"]), owner, repo,
-		first(nestedString(body, GithubWorkflowJob, "name"), 90),
-		nestedNumberString(body, GithubWorkflowJob, "run_id"), githubCIStatus(body, GithubWorkflowJob))
-}
-
-func workflowRunSummary(body map[string]any) string {
-	owner, repo := githubRepo(body)
-	return fmt.Sprintf("workflow_run %s %s/%s: %s run %s attempt %s %s %s",
-		stringValue(body["action"]), owner, repo,
-		first(nestedString(body, GithubWorkflowRun, "name"), 90),
-		nestedNumberString(body, GithubWorkflowRun, "id"),
-		nestedNumberString(body, GithubWorkflowRun, "run_attempt"),
-		nestedString(body, GithubWorkflowRun, "event"), githubCIStatus(body, GithubWorkflowRun))
 }

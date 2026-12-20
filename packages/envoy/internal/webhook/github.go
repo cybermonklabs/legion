@@ -190,10 +190,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					delivery, event, action, topic, key, targetID, publishResult(duplicate, resent), resent, group)
 			}
 		}
-		copyInput := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
-		// A copy's github published line names the delivery's object and change, as the github
-		// delivery identity line does, beside the App it already names (target_id).
-		copyIdentity := fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey))
+		// The delivery's copy (githubOptions.publishCICopy), whose github published line names the
+		// delivery's object and change, as the github delivery identity line does, beside the App it
+		// already names (target_id).
+		publishCopy := func() (copied, ok bool) {
+			input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
+			return options.publishCICopy(answer, w, failures, publisher, input, body, targetType, targetID, func(key string) func(topic string, duplicate, resent bool) {
+				return publishedLine(key, fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey)))
+			})
+		}
 		// A pull request's CI events update durable state, and are published on GitHub's lane only
 		// as their copy, when the copies are on (githubOptions.publishCICopy), after the records,
 		// so a delivery is answered 2xx only once both are done. The summary loop publishes one
@@ -237,7 +242,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 			// A copy's own github published line logs it; the outcome stays what the records make
 			// it, as for every CI kind but workflow_job and workflow_run (below).
-			if _, ok := options.publishCICopy(answer, w, failures, publisher, copyInput, copyIdentity, body, targetType, targetID, publishedLine); !ok {
+			if _, ok := publishCopy(); !ok {
 				return
 			}
 			effect := "ignored"
@@ -274,7 +279,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return
 			}
 		}
-		copied, ok := options.publishCICopy(answer, w, failures, publisher, copyInput, copyIdentity, body, targetType, targetID, publishedLine)
+		copied, ok := publishCopy()
 		if !ok {
 			return
 		}

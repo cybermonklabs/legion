@@ -132,20 +132,13 @@ func recordedRun(t *testing.T, action string) []byte {
 // again.
 func runVariant(t *testing.T, body []byte, change func(body, run map[string]any)) []byte {
 	t.Helper()
-	var decoded map[string]any
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	run, ok := decoded["workflow_run"].(map[string]any)
-	if !ok {
-		t.Fatal("the body holds no workflow_run object")
-	}
-	change(decoded, run)
-	encoded, err := json.Marshal(decoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return encoded
+	return bodyVariant(t, body, func(decoded map[string]any) {
+		run, ok := decoded["workflow_run"].(map[string]any)
+		if !ok {
+			t.Fatal("the body holds no workflow_run object")
+		}
+		change(decoded, run)
+	})
 }
 
 // pullRequestRun is the documented completed run as a pull request's run: event pull_request,
@@ -198,16 +191,8 @@ func githubLaneTopics(t *testing.T, delivery string, body []byte) []string {
 // first.
 func (r *ciLaneRig) notificationSubjects(t *testing.T) []string {
 	t.Helper()
-	info, err := r.js.StreamInfo(bus.Stream, testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
 	var subjects []string
-	for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
-		msg, err := r.js.GetMsg(bus.Stream, seq, testnats.MaxWait(t))
-		if err != nil {
-			t.Fatalf("read message %d of %s: %v", seq, bus.Stream, err)
-		}
+	for _, msg := range r.notificationMessages(t) {
 		subjects = append(subjects, msg.Subject)
 	}
 	return subjects
@@ -216,27 +201,27 @@ func (r *ciLaneRig) notificationSubjects(t *testing.T) []string {
 // post sends body as a signed GitHub delivery of event under delivery and returns the answer.
 func (r *ciLaneRig) post(t *testing.T, event, delivery string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
-	req.Header.Set("X-GitHub-Delivery", delivery)
-	req.Header.Set("X-GitHub-Event", event)
-	req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
-	rec := httptest.NewRecorder()
-	r.handler.ServeHTTP(rec, req)
-	return rec
+	return serveSigned(r.handler, event, delivery, body, "", "")
 }
 
 // messages are the messages the CI events stream holds, oldest first.
 func (r *ciLaneRig) messages(t *testing.T) []*nats.RawStreamMsg {
 	t.Helper()
-	info, err := r.js.StreamInfo(topology.CIEventsStream, testnats.MaxWait(t))
+	return r.streamMessages(t, topology.CIEventsStream)
+}
+
+// streamMessages are the messages the stream named stream holds, oldest first.
+func (r *ciLaneRig) streamMessages(t *testing.T, stream string) []*nats.RawStreamMsg {
+	t.Helper()
+	info, err := r.js.StreamInfo(stream, testnats.MaxWait(t))
 	if err != nil {
-		t.Fatalf("read %s: %v", topology.CIEventsStream, err)
+		t.Fatalf("read %s: %v", stream, err)
 	}
 	var held []*nats.RawStreamMsg
 	for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
-		msg, err := r.js.GetMsg(topology.CIEventsStream, seq, testnats.MaxWait(t))
+		msg, err := r.js.GetMsg(stream, seq, testnats.MaxWait(t))
 		if err != nil {
-			t.Fatalf("read message %d of %s: %v", seq, topology.CIEventsStream, err)
+			t.Fatalf("read message %d of %s: %v", seq, stream, err)
 		}
 		held = append(held, msg)
 	}

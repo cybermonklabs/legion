@@ -788,11 +788,13 @@ func tokensContain(patternTokens, subjectTokens []string) bool {
 // JetStream requires of one consumer's filters, matching every subject any of them matched: a
 // subject another contains (SubjectContains) is dropped, and two that overlap without either
 // containing the other are replaced by their longest common prefix of whole tokens followed by `>`
-// (`>` alone when the first tokens differ), until no two overlap. Where that prefix would take a CI
-// delivery's copy on GitHub's lane and neither of the two does, they are replaced by the filters of
-// every other kind of the lane that contain both instead (mergeTokens). `X` and `X.>` do not overlap
-// (one matches X alone, the other only what lies under X), so both stay. The result is sorted and
-// holds each subject once, so the same set always reduces to the same list.
+// (`>` alone when the first tokens differ), until no two overlap. Two that both name the copies'
+// kind on GitHub's lane (contracts.NamesGithubCI) are replaced by the least filter that contains
+// both, which names it too. Where the common prefix would take a CI delivery's copy and neither of
+// the two does, they are replaced by the filters of every other kind of the lane that contain both
+// instead (mergeTokens). `X` and `X.>` do not overlap (one matches X alone, the other only what
+// lies under X), so both stay. The result is sorted and holds each subject once, so the same set
+// always reduces to the same list.
 //
 // A registration reduces its topics twice (sessionConsumerTarget), inside the request's own time
 // budget, and a session can register hundreds of them. So each subject is split into its tokens

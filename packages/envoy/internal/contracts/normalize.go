@@ -1093,16 +1093,12 @@ func githubSummary(event string, body map[string]any) string {
 			nestedString(body, "pusher", "name"),
 		)
 	case "workflow_run":
-		status := nestedString(body, "workflow_run", "status")
-		if conclusion := nestedString(body, "workflow_run", "conclusion"); conclusion != "" {
-			status += "/" + conclusion
-		}
 		summary = fmt.Sprintf(
 			"workflow %s %s run %s %s",
 			nestedString(body, "workflow_run", "name"),
 			nestedString(body, "workflow_run", "head_branch"),
 			nestedNumberString(body, "workflow_run", "id"),
-			status,
+			githubCIStatus(body, "workflow_run"),
 		)
 	case "check_run":
 		runID, _, ok := githubActionsJob(event, body)
@@ -1110,11 +1106,7 @@ func githubSummary(event string, body map[string]any) string {
 			summary = fmt.Sprintf("%s %s", event, action)
 			break
 		}
-		status := nestedString(body, "check_run", "status")
-		if conclusion := nestedString(body, "check_run", "conclusion"); conclusion != "" {
-			status += "/" + conclusion
-		}
-		summary = fmt.Sprintf("job %s run %s %s", first(nestedString(body, "check_run", "name"), 90), runID, status)
+		summary = fmt.Sprintf("job %s run %s %s", first(nestedString(body, "check_run", "name"), 90), runID, githubCIStatus(body, "check_run"))
 	case GitHubAuthorityKindRepository, GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories, GitHubAuthorityKindAuthorization:
 		summary = githubAuthoritySummary(event, repository, action, body)
 	default:

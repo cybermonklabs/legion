@@ -228,9 +228,9 @@ func (n *subjectNode) empty() bool {
 	return len(n.literal) == 0 && n.star == nil && len(n.full) == 0 && len(n.ends) == 0
 }
 
-// githubKindToken is the place, from 0, of the kind token of a subject of GitHub's lane,
+// githubKindDepth is the place, from 0, of the kind token of a subject of GitHub's lane,
 // notifications.github.<owner>.<repo>.<kind>: ci for a CI delivery's copy.
-const githubKindToken = 4
+const githubKindDepth = 4
 
 // match visits the keys of n's subtree that the subject's remaining tokens match: rest holds them,
 // exhausted reports that none remain, and depth is the place of rest's first token in the subject.
@@ -245,7 +245,7 @@ func (n *subjectNode) match(rest string, exhausted bool, depth int, ciCopy bool,
 		}
 		return nodes
 	}
-	if !ciCopy || depth > githubKindToken {
+	if !ciCopy || depth > githubKindDepth {
 		for key := range n.full {
 			visit(key)
 		}
@@ -254,7 +254,7 @@ func (n *subjectNode) match(rest string, exhausted bool, depth int, ciCopy bool,
 	if child := n.literal[token]; child != nil {
 		nodes += child.match(next, !more, depth+1, ciCopy, visit)
 	}
-	if n.star != nil && (!ciCopy || depth != githubKindToken) {
+	if n.star != nil && (!ciCopy || depth != githubKindDepth) {
 		nodes += n.star.match(next, !more, depth+1, ciCopy, visit)
 	}
 	return nodes
