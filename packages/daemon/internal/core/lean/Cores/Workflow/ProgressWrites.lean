@@ -974,14 +974,16 @@ theorem settled_finished {a : Bool} {t : Task} (hd : t.state = TaskDone ∨ t.st
   have hr : t.state ≠ TaskRunning := by rcases hd with h | h <;> rw [h] <;> decide
   have hp : t.state ≠ TaskPassed := by rcases hd with h | h <;> rw [h] <;> decide
   have hwa : t.wait ≠ WaitAttestation := by rw [hw]; decide
-  refine ⟨⟨?_, Or.inl hw, fun h => absurd h hr, fun h => ?_, fun h => absurd h hp, fun h => absurd h hwa⟩,
-    fun h => hr h.1, by rw [hw]; decide⟩
+  have hwv : t.wait ≠ WaitVerifying := by rw [hw]; decide
+  refine ⟨⟨?_, Or.inl hw, fun h => absurd h hr, fun h => ?_, fun h => absurd h hp,
+    fun h => absurd h (not_or.2 ⟨hwa, fun h' => hr h'.1⟩)⟩, fun h => hr h.1, by rw [hw]; decide⟩
   · rcases hd with h | h
     · exact Or.inr (Or.inr (Or.inr h))
     · exact Or.inr (Or.inr (Or.inl h))
-  · rcases h with h | h
+  · rcases h with h | h | h
     · exact absurd h hp
     · exact absurd h hwa
+    · exact absurd h hwv
 
 /-- A task passed at its line's end, waiting for nothing, on a plan that attests, is settled. -/
 theorem settled_passed {a : Bool} {t : Task} (hp : t.state = TaskPassed) (hw : t.wait = "") (ha : a = true)
@@ -989,7 +991,7 @@ theorem settled_passed {a : Bool} {t : Task} (hp : t.state = TaskPassed) (hw : t
   have hr : t.state ≠ TaskRunning := by rw [hp]; decide
   have hwa : t.wait ≠ WaitAttestation := by rw [hw]; decide
   exact ⟨⟨Or.inr (Or.inl hp), Or.inl hw, fun h => absurd h hr, fun _ => ha, fun _ => ⟨hend, hlen⟩,
-    fun h => absurd h hwa⟩, fun h => hr h.1, by rw [hw]; decide⟩
+    fun h => absurd h (not_or.2 ⟨hwa, fun h' => hr h'.1⟩)⟩, fun h => hr h.1, by rw [hw]; decide⟩
 
 /-- A task running at a step and waiting for its attestation, on a plan that attests, is settled where it merges if
 it implements. -/
@@ -997,8 +999,8 @@ theorem settled_waiting {a : Bool} {t : Task} (hr : t.state = TaskRunning) (hw :
     (hs : (stepAt t t.«at»).2 = true) (ha : a = true) (hm : implements t = true → merges t = true) :
     Settled a t := by
   have hp : t.state ≠ TaskPassed := by rw [hr]; decide
-  exact ⟨⟨Or.inl hr, Or.inr ⟨hr, Or.inr (Or.inr hw)⟩, fun _ => Or.inl hs, fun _ => ha, fun h => absurd h hp,
-    fun _ => hm⟩, fun h => by rw [h.2] at hw; exact absurd hw (by decide), by rw [hw]; decide⟩
+  exact ⟨⟨Or.inl hr, Or.inr (Or.inl ⟨hr, Or.inr (Or.inr hw)⟩), fun _ => Or.inl hs, fun _ => ha,
+    fun h => absurd h hp, fun _ => hm⟩, fun h => by rw [h.2] at hw; exact absurd hw (by decide), by rw [hw]; decide⟩
 
 /-- The fields outside the tasks that `Carried` and a held start read, the same in `x` as in `s`. -/
 def Frame (s x : State) : Prop :=
@@ -1100,12 +1102,14 @@ theorem carried_idle {s s' : State} {t' u : Task} (hF : Frame s s') (hi' : Idle 
   have hph : phaseAt t' = phaseAt u := by unfold phaseAt; rw [stepAt_line hl, hat]
   have hpst : t'.state ≠ TaskPassed := by rw [hi'.1]; decide
   have hwa : t'.wait ≠ WaitAttestation := by rw [hi'.2]; decide
+  have hwv : t'.wait ≠ WaitVerifying := by rw [hi'.2]; decide
   refine (carried_iff s' t').2 ⟨⟨Or.inl hi'.1, Or.inl hi'.2, fun _ => Or.inl hs', fun h => ?_,
-    fun h => absurd h hpst, fun h => absurd h hwa⟩, fun _ hm => ?_, fun _ => ?_,
+    fun h => absurd h hpst, fun h => absurd h (not_or.2 ⟨hwa, fun h' => hwv h'.2⟩)⟩, fun _ hm => ?_, fun _ => ?_,
     fun _ h => by rw [hi'.2] at h; exact absurd h (by decide)⟩
-  · rcases h with h | h
+  · rcases h with h | h | h
     · exact absurd h hpst
     · exact absurd h hwa
+    · exact absurd h hwv
   · exact mergeHeld_keeps hp hc (hM hu (hph.symm.trans hm))
   · rcases hI hu with h | h | h | ⟨h1, h2, h3⟩ | ⟨h1, h2⟩ | h
     · exact Or.inl (startOwed_of ho hid hat h)
