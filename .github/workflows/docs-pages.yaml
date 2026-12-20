@@ -74,8 +74,7 @@ jobs:
 
   # Says whether the run is on main, for deploy's `if:`, which cannot test that itself: GitHub
   # compares `github.ref` with a string ignoring case, so a branch named `Main` would deploy.
-  # .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main says more. It holds
-  # no permission and checks nothing out.
+  # It holds no permission and checks nothing out.
   ref:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5

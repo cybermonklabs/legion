@@ -1,7 +1,7 @@
 package approvalreaders
 
 import (
-	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -12,10 +12,13 @@ import (
 )
 
 // testAnchors is the inventory of the tree at testdata: an anchor in each declaration and file
-// the tree allows, one whose text starts before the declaration it runs into, one of a test file,
-// and two that cite text their file does not hold.
+// the tree allows, one of the model package's directory whose text stands in a file of it other
+// than model.go, one whose text starts before the declaration it runs into, one of a test file,
+// and three that cite text their file or directory does not hold.
 var testAnchors = []Anchor{
 	{"G1", "envoy/internal/dispatch/model/model.go", "type MyReviewRow struct {"},
+	{"G10", "envoy/internal/dispatch/model/", "type MyReviewSummary struct {"},
+	{"G16", "envoy/internal/dispatch/model/", "type GoneReviewRow struct {"},
 	{"G2", "envoy/internal/dispatch/docs/approval_review.go", "const ReviewColumns ="},
 	{"G6", "envoy/internal/dispatch/docs/ledger.go", "type Ledger struct {"},
 	{"G4", "envoy/internal/dispatch/api/display_trees.go", "type artifactReviewRead struct {"},
@@ -42,10 +45,13 @@ var testAnchors = []Anchor{
 // another name of the package, that selects from it in capitals across lines, a constant
 // expression of a local constant, in capitals across lines, that names it, and the text of a
 // package Excluded does not name. An anchor that cites text its file does not hold, or none, is
-// reported at the file's package clause. The review's own declaration, anchored declarations and
-// files, one in which an anchor's text starts and runs past its end, a generic type that holds no
-// review, a variable of a *docs.Ledger, an index named after the table, a table of another
-// schema, a test file, an anchor of a test file and a package under internal/lint are not.
+// reported at the file's package clause, and one of a package directory whose text no non-test
+// file of it holds at the package clause of its first file by name. The review's own declaration,
+// anchored declarations and files, one in which the text of an anchor of its package's directory
+// stands, in a file other than model.go, one in which an anchor's text starts and runs past its
+// end, a generic type that holds no review, a variable of a *docs.Ledger, an index named after
+// the table, a table of another schema, a test file, an anchor of a test file and a package under
+// internal/lint are not.
 func TestAHolderOrAReaderOfTheReviewWithNoAnchorIsReported(t *testing.T) {
 	t.Parallel()
 	const dispatch = report.ModulePath + "/internal/dispatch/"
@@ -54,8 +60,9 @@ func TestAHolderOrAReaderOfTheReviewWithNoAnchorIsReported(t *testing.T) {
 		report.ModulePath+"/internal/lint/reviewrule", report.ModulePath+"/internal/other")
 }
 
-// Each file Anchors names is a file of the module, so an anchor whose file was moved or deleted
-// fails here rather than in the pass of a package that is gone.
+// Each file Anchors names is a file of the module, and each package directory a package of it with
+// a non-test Go file, so an anchor whose file or package was moved or deleted fails here rather
+// than in the pass of a package that is gone.
 func TestEveryAnchorNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
 	for _, anchor := range Anchors {
@@ -64,7 +71,15 @@ func TestEveryAnchorNamesAFileOfTheModule(t *testing.T) {
 			t.Errorf("approvalreaders.Anchors holds anchor %s of %s, which is no file of this module (%s...)", anchor.ID, anchor.File, fileRoot)
 			continue
 		}
-		linttest.RequireFiles(t, fmt.Sprintf("the anchor %s of approvalreaders.Anchors", anchor.ID), relative)
+		if dir, ok := strings.CutSuffix(relative, "/"); ok {
+			linttest.RequirePackages(t, report.ModulePath+"/"+dir)
+			continue
+		}
+		if info, err := os.Stat(linttest.FromTest(relative)); err != nil {
+			t.Errorf("approvalreaders.Anchors holds anchor %s of %s: %v", anchor.ID, anchor.File, err)
+		} else if !info.Mode().IsRegular() {
+			t.Errorf("approvalreaders.Anchors holds anchor %s of %s, which is not a regular file", anchor.ID, anchor.File)
+		}
 	}
 }
 
