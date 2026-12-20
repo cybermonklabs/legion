@@ -374,7 +374,6 @@ go_test(
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
-        "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
