@@ -274,15 +274,8 @@ theorem evidenceOf_put_ne (ev : List Attestation) (a : Attestation) {task attest
 theorem namedFailed_fields (X : State) (T : Task) {a b : Row} (h1 : a.verdict = b.verdict) (h2 : a.role = b.role)
     (h3 : a.failedTasks = b.failedTasks) (h4 : a.decision.state = b.decision.state) :
     namedFailed X T a = namedFailed X T b := by
-  unfold namedFailed rowSendsBack
-  rw [h1, h2, h3, h4]
-
-/-- `namedFailed` reads of the state only whether it attests and the tasks' shapes. -/
-theorem namedFailed_state {X Y : State} (ha : X.attests = Y.attests)
-    (hsh : X.tasks.map DoneOnly.shape = Y.tasks.map DoneOnly.shape) (T : Task) (row : Row) :
-    namedFailed X T row = namedFailed Y T row := by
-  unfold namedFailed
-  rw [DoneOnly.attestedInputs_shape ha hsh rfl]
+  unfold namedFailed rowSendsBack reportFails
+  simp only [h1, h2, h3, h4]
 
 theorem getD_map_eq {α β : Type} [Inhabited α] (f : α → β) (l : List α) (i : Nat) :
     f (l.getD i default) = (l.map f).getD i (f default) := by
@@ -306,6 +299,22 @@ theorem onMainFailure_state {X Y : State} (hids : X.tasks.map (·.id) = Y.tasks.
     onMainFailure X ids = onMainFailure Y ids := by
   unfold onMainFailure
   simp only [taskOf_map onMain hids hm]
+
+/-- `namedFailed` reads of the state only whether it attests, the tasks' shapes, and whether each task's work is on
+main: whether GitHub decides the step (`githubDecides`, INFRA-3570 spec v135, "A review round"). -/
+theorem namedFailed_state {X Y : State} (ha : X.attests = Y.attests)
+    (hsh : X.tasks.map DoneOnly.shape = Y.tasks.map DoneOnly.shape) (hm : X.tasks.map onMain = Y.tasks.map onMain)
+    (T : Task) (row : Row) :
+    namedFailed X T row = namedFailed Y T row := by
+  have hids : X.tasks.map (·.id) = Y.tasks.map (·.id) := by
+    have := congrArg (List.map Prod.fst) hsh
+    simpa [List.map_map, Function.comp_def, DoneOnly.shape] using this
+  have hg : ∀ ids, githubDecides X T ids = githubDecides Y T ids := fun ids => by
+    unfold githubDecides
+    rw [onMainFailure_state hids hm]
+  unfold namedFailed rowSendsBack reportFails
+  rw [DoneOnly.attestedInputs_shape ha hsh rfl]
+  simp only [hg]
 
 /-- A write at one index of a value `f` reads as the old one's keeps the list's image under `f`. -/
 theorem map_set_same {α β : Type} [Inhabited α] (f : α → β) :
@@ -400,10 +409,10 @@ theorem readsFailure_of (hn : reportedFailureNames s r ≠ []) : ReadsFailure s 
 
 /-- The failure read on a state that keeps what `namedFailed` reads, of the completed row, is the statement's. -/
 theorem names_on (hR : ReadsFailure s r) {X : State} (ha : X.attests = s.attests)
-    (hsh : X.tasks.map DoneOnly.shape = s.tasks.map DoneOnly.shape) :
+    (hsh : X.tasks.map DoneOnly.shape = s.tasks.map DoneOnly.shape) (hm : X.tasks.map onMain = s.tasks.map onMain) :
     namedFailed X (Case.task s r) (completedRow s t r) = reportedFailureNames s r := by
   obtain ⟨f1, f2, f3, f4⟩ := completedRow_namedFields (s := s) (t := t) (r := r)
-  rw [namedFailed_fields X _ f1 f2 f3 f4, namedFailed_state ha hsh, reportedFailureNames_eq hR]
+  rw [namedFailed_fields X _ f1 f2 f3 f4, namedFailed_state ha hsh hm, reportedFailureNames_eq hR]
 
 /-- Whether `report` reads a failure of work on main alone (`mergedOf`) is whether the statement's names are all on
 main. -/
@@ -416,11 +425,11 @@ theorem mergedOf_eq (hc : Case.current s r = true) (hR : ReadsFailure s r) :
     obtain ⟨a1, a2, a3, a4⟩ := takenSt_reads (t := t) hc (Or.inl hst)
     simp only [mergedOf, hV, ↓reduceIte]
     unfold reviewSt
-    rw [recordMergedDefects_fst, names_on hR a1 a2, onMainFailure_state a3 a4]
+    rw [recordMergedDefects_fst, names_on hR a1 a2 a4, onMainFailure_state a3 a4]
   · simp only [mergedOf, hV, Bool.false_eq_true, ↓reduceIte]
     obtain ⟨a1, a2, a3, a4⟩ := stepTaken_reads (t := t) hc
     unfold testFailSt
-    rw [recordMergedDefects_fst, names_on hR a1 a2, onMainFailure_state a3 a4]
+    rw [recordMergedDefects_fst, names_on hR a1 a2 a4, onMainFailure_state a3 a4]
 
 /-- A current report whose failure names tasks, all on main, reads a failure that goes on (`MergedFailed`). -/
 theorem mergedFailed_of (hc : Case.current s r = true) (hn : reportedFailureNames s r ≠ [])
@@ -507,11 +516,11 @@ theorem Prem.valid (h : Prem s r) : Workflow.Valid s r := ⟨h.taken, h.current�
 
 theorem Prem.merged (h : Prem s r) : MergedFailed s t r := mergedFailed_of h.current h.named h.onMain
 
-/-- Under the premises, `report` is the settle of `preSettle`, and the failure's stepping holds the closes and then the
-defects. -/
+/-- Under the premises, `report` is the settle of `preSettle`, and the failure's stepping holds the closes, then the
+defects, then the tell to the step's agent that its fail stands (`failTellsOf`, spec v135 "Work on main"). -/
 theorem report_eq (h : Prem s r) :
     report s t r = ((settleAttestations (preSettle s t r)).s, (settleAttestations (preSettle s t r)).effects) ∧
-    Same (failSt s t r).effects (closes s r ++ defectsOf s t r) := by
+    Same (failSt s t r).effects (closes s r ++ defectsOf s t r ++ failTellsOf s t r) := by
   obtain ⟨hS, pre, hpre, hp⟩ := merged_goes_on (t := t) h.valid h.late h.merged
   refine ⟨?_, hS⟩
   rw [hpre, hp]
