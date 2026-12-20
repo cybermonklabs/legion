@@ -51,11 +51,15 @@ func markerOfKind(kind, mailbox string) native.FanoutMarker {
 	switch kind {
 	case native.MarkerRegistration:
 		marker.SourceStreamID, marker.SourceSeq = "src-1", 40
+		marker.RegistrationOrigin, marker.RegistrationRevision = "c0ffee00c0ffee00c0ffee00c0ffee00", 7
+		marker.NotificationsStreamID = "1f0e2d3c4b5a69788796a5b4c3d2e1f0"
 	case native.MarkerRebuildComplete:
 		marker.RecoveryID = "restore-2026-12-01T08:00Z"
 	case native.MarkerTerm:
 		marker.FencePartition, marker.FenceSeq = 0, 0
 		marker.ExpectedSeq, marker.Nonce = 4480, "00112233445566778899aabbccddeeff"
+	case native.GapKindContextUnknown:
+		marker.GapContext, marker.GapLoss = strings.Repeat("e", 64), strings.Repeat("d", 64)
 	default:
 		marker.GapStreamID, marker.GapFirstSeq = "src-1", 17
 	}
@@ -71,9 +75,10 @@ func storedMarker(headers native.Headers) native.Headers {
 }
 
 // markerInputOf is the builder input that a stored marker of the frame contract's vectors names on
-// mailbox: its kind from Envoy-Marker and Envoy-Gap-Kind, and its identity and registration record
-// from its own lines. The inputs the stored lines do not name (the recovery id, a gap's stream and
-// first sequence, the fence) reach only the writer's lines.
+// mailbox: its kind from Envoy-Marker and Envoy-Gap-Kind, and its identity, its registration record
+// and a context_unknown marker's context and loss from its own lines. The inputs the stored lines do
+// not name (a registration's identity, the recovery id, a gap's stream and first sequence, the
+// fence) reach only the writer's lines.
 func markerInputOf(t *testing.T, stored native.Headers, mailbox string) native.FanoutMarker {
 	t.Helper()
 	lines := stored.Map()
@@ -94,6 +99,10 @@ func markerInputOf(t *testing.T, stored native.Headers, mailbox string) native.F
 			t.Fatalf("the vector's registration marker names no %s", native.HeaderSourceSeq)
 		}
 		marker.SourceStreamID, marker.SourceSeq = strings.Join(lines[native.HeaderSourceStreamID], ""), seq
+	}
+	if marker.Kind == native.GapKindContextUnknown {
+		marker.GapContext = strings.Join(lines[native.HeaderGapContext], "")
+		marker.GapLoss = strings.Join(lines[native.HeaderGapLoss], "")
 	}
 	return marker
 }
@@ -211,8 +220,8 @@ func TestEveryFanoutMarkerDecodesWithTheContractsDecoder(t *testing.T) {
 			t.Errorf("%s: BuildFanoutMarkerHeader(%+v): %v", name, marker, err)
 			return
 		}
-		if got, want := encodedBlock(t, storedMarker(built)), encodedBlock(t, stored); !bytes.Equal(got, want) {
-			t.Errorf("%s: the built %s marker without its writer lines is\n%q\nwant the vector's\n%q", name, marker.Kind, got, want)
+		if got, want := encodedBlock(t, storedMarker(built)), encodedBlock(t, storedMarker(stored)); !bytes.Equal(got, want) {
+			t.Errorf("%s: the built %s marker without its writer lines is\n%q\nwant the vector's without them\n%q", name, marker.Kind, got, want)
 			return
 		}
 		compared[marker.Kind]++
@@ -295,13 +304,19 @@ func TestEachFanoutMarkerIDIsAFunctionOfItsKindsInputsAndItsMailbox(t *testing.T
 			switch kind {
 			case native.MarkerRegistration:
 				base.SourceStreamID, base.SourceSeq = "src-1", 40
+				base.RegistrationOrigin, base.RegistrationRevision = "c0ffee00c0ffee00c0ffee00c0ffee00", 7
+				base.NotificationsStreamID = "1f0e2d3c4b5a69788796a5b4c3d2e1f0"
 				changes["another record sequence"] = func(m *native.FanoutMarker) { m.SourceSeq = 41 }
 				changes["another record stream"] = func(m *native.FanoutMarker) { m.SourceStreamID = "src-2" }
+				changes["another registration revision"] = func(m *native.FanoutMarker) { m.RegistrationRevision = 8 }
 			case native.MarkerRebuildComplete:
 				base.RecoveryID = "restore-1"
 				changes["another recovery"] = func(m *native.FanoutMarker) { m.RecoveryID = "restore-2" }
 			case native.MarkerTerm:
 				base.FencePartition, base.FenceSeq, base.ExpectedSeq = 0, 0, 4480
+			case native.GapKindContextUnknown:
+				base.GapContext, base.GapLoss = strings.Repeat("e", 64), strings.Repeat("d", 64)
+				changes["another loss"] = func(m *native.FanoutMarker) { m.GapLoss = strings.Repeat("c", 64) }
 			default:
 				base.GapStreamID, base.GapFirstSeq = "src-1", 17
 				changes["another first sequence"] = func(m *native.FanoutMarker) { m.GapFirstSeq = 18 }
