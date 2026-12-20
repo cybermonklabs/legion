@@ -429,3 +429,145 @@ func TestACompletionIsScopedToItsClaimsRun(t *testing.T) {
 	}
 	completion(t, answer)
 }
+
+// entriesOfOneTaskFixture seeds LEGION-211 in testing with a plan of one task, c, run by one tester
+// agent, with no task attestations, under the workflow core (Options.Completions). Where twice, c's
+// line holds two tester steps: its first ran under entry 1 and passed at first-head, which c's tester
+// row at that step holds, and c stands at its second step, whose run is entry 2, open. Otherwise c's
+// line holds its one tester step, at which c stands, its run entry 1, open, and no row. It answers the
+// harness and the tester's live claim, serving c's open run.
+func entriesOfOneTaskFixture(t *testing.T, twice bool) (*harness, liveClaim) {
+	t.Helper()
+	h, _ := newHandoffHarnessWith(t, newHandoffGitHub(t), nil, nil, func(o *Options) {
+		o.Completions = coreRunner(o.Pool, o.Record, handoffEngine())
+	})
+	const key = "LEGION-211"
+	seedIssueAt(t, h, key, phase.Testing)
+	records := record.NewStore()
+	ctx := context.Background()
+	at := 1
+	if twice {
+		at = 2
+	}
+	var token claim.Token
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: time.Now()}
+		tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: at}}}
+		var steps []record.PlanStep
+		for position := 1; position <= at; position++ {
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: position, Role: "tester", Type: "testing", Agent: "tester"})
+		}
+		var err error
+		if token, err = record.StepRunClaim(testProject, key, claim.RoleTester, steps[0], true); err != nil {
+			return err
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		return records.MarkRunStarted(ctx, tx, key, 1, key, time.Now(), false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tester := newLiveClaimAs(t, h, key, claim.RoleTester, token)
+	// The tester serves c's stored runs, not the default run the issue seed opened, which ends first.
+	var run record.Run
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		seeded, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, open := range seeded {
+			if _, _, err := records.EndRun(ctx, tx, open.Ref, ""); err != nil {
+				return err
+			}
+		}
+		started := time.Now()
+		task := storedTaskID(t, tx, records, key, 1, "c")
+		for position := 1; position <= at; position++ {
+			run, err = records.StartRun(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.RunStart{
+				Claim: token, StartedAt: started, Entry: record.RunEntry{Entry: int64(position), Task: "Test c."},
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()),
+						Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(claim.RoleTester),
+						Agent: string(token), Generation: ref.Generation(), StartedAt: &started}
+				},
+			})
+			if err != nil {
+				return err
+			}
+			if position == at {
+				break
+			}
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: token, StepTask: "c", StepPlace: position,
+				HandoffCommit: "first-head", Verdict: "pass", Summary: "c's first test passes"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tester.worksTask(t, supervise.RequestDeliver{ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: phase.Testing,
+		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: run.Ref.Task().String()})
+	return h, tester
+}
+
+// testerRowsOfC is each tester row of LEGION-211's task c, by the place of c's step it keeps.
+func testerRowsOfC(t *testing.T, h *harness) map[int]record.PhaseRow {
+	t.Helper()
+	rows := map[int]record.PhaseRow{}
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		phases, err := record.NewStore().Phases(ctx, tx, "LEGION-211")
+		for _, row := range phases {
+			if row.Role == claim.RoleTester && row.StepTask == "c" {
+				rows[row.StepPlace] = row
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// INFRA-6532, the second clause of the input contract whose first clause TestACompletionIsScopedToItsClaimsRun
+// holds: the row a report reads is its own run's. The workflow core reads a report's row at the place where its
+// task gives the report's role one, with the run there of the role's highest entry (rolePlace, rowAt and
+// entryRun, core/workflow/step.go:96-98), and where the task gives the role no place, the row of the role's run
+// of the highest entry (roleEntryRun, :99-103); the route names the claim's own run's task, so the role has a
+// place on it. Here c ran a tester step twice: entry 1 at its first step, whose row holds that pass at
+// first-head, and entry 2, open, at its second step, where c stands. The completion of entry 2 at second-head
+// writes its report into the row of its own entry's step, the second, and leaves the first step's row as entry
+// 1 left it. Each case reads the rows before the route's answer, so a completion the core refused shows as a
+// row it did not write. The control: c with a single tester step and entry, whose completion writes the row at
+// that step.
+func TestACompletionReadsTheRowOfItsOwnEntry(t *testing.T) {
+	complete := func(t *testing.T, twice bool) (map[int]record.PhaseRow, *httptest.ResponseRecorder) {
+		t.Helper()
+		h, tester := entriesOfOneTaskFixture(t, twice)
+		answer := h.complete(HandoffCompleteRequest{Summary: "c passes", Verdict: "pass", Commit: "second-head",
+			Report: tester.report("test", 1), GrantID: tester.grant(t)})
+		return testerRowsOfC(t, h), answer
+	}
+	t.Run("two entries", func(t *testing.T) {
+		rows, answer := complete(t, true)
+		if got := rows[2]; got.HandoffCommit != "second-head" {
+			t.Errorf("the completion of entry 2 left the row of c's second step, its own entry's, at %q; want its report there at second-head", got.HandoffCommit)
+		}
+		if got := rows[1]; got.HandoffCommit != "first-head" {
+			t.Errorf("the completion of entry 2 left the row of c's first step, entry 1's, at %q; want first-head, as entry 1's pass left it: a report reads its own entry's row", got.HandoffCommit)
+		}
+		completion(t, answer)
+	})
+	t.Run("control: a single entry", func(t *testing.T) {
+		rows, answer := complete(t, false)
+		if got := rows[1]; got.HandoffCommit != "second-head" {
+			t.Errorf("control: the completion of c's one entry left the row of its step at %q; want its report there at second-head", got.HandoffCommit)
+		}
+		completion(t, answer)
+	})
+}

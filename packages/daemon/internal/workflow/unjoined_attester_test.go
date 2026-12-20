@@ -216,12 +216,13 @@ func TestReviewedTaskWithNoImplementerAttestsAnInput(t *testing.T) {
 }
 
 // Fact.lean's EngineWrite.runStarted contract: when the run's start is written, no task holds joined
-// inputs where it holds no joined head, and no run is of a task that has not started or waits for its
-// join. The join writes the inputs with the joined head (SetJoinedHeads, task_copy.go:116), and no join
-// is answered before the move that starts the run. A task's step runs only once its join is answered,
-// and the start clears the step's wait just before it inserts the run (startWith,
-// effects_starts.go:156-164), so the run clause also reads, of a task with needs, the joined head its
-// join's answer wrote (joinLanded). Each case reads the tasks twice: at the run's start, as the member's
+// inputs where it holds no joined head. The join writes the inputs with the joined head (SetJoinedHeads,
+// task_copy.go:116), and no join is answered before the move that starts the run. The test also reads,
+// at each reading, startRun's witness (EngineWrite.startRun): a run is of a task that stands at the
+// run's place, running and waiting for nothing. A task's step runs only once its join is answered, and
+// the start clears the step's wait just before it inserts the run (startWith, effects_starts.go:156-164),
+// so of a task with needs that check also reads the joined head its join's answer wrote (joinLanded).
+// Each case reads the tasks twice: at the run's start, as the member's
 // first step leaves them before any join it asked is answered (firstStepRaw), and once each such join
 // is answered (joinsEnd), so a write at the start that a later join writes over is read too. A member's
 // one task joins nothing. In the second case the member's run attests, a is done at head-a, and x needs
