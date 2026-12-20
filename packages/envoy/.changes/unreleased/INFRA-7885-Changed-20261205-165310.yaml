@@ -3,14 +3,14 @@ body: |-
   Dispatch's GitHub loops read only what changed. The delivery reconcile reads no jobs of a
   completed run whose jobs a listing stored after that attempt of the run ended, using the new
   `delivery_runs.jobs_final_attempt` and `delivery_runs.jobs_final_digest` columns that migration
-  `20261219075635` adds as the proof: the attempt, and a digest of the run's stored jobs as that
+  `20261220034021` adds as the proof: the attempt, and a digest of the run's stored jobs as that
   listing left them. `jobs_complete` and `jobs_complete_attempt` cannot prove it, since a jobs write
   sets them from a listing made while the run ran too and neither holds a digest. The reconcile
   reads once more a run whose jobs the job intake listed while it ran, a re-run once its new attempt
   ends, and a run whose stored jobs a later write changed, and the first passes after the deploy
   read each completed run's jobs once more. It logs
   `msg="dispatch delivery: reconcile workflow run jobs"` with `jobs_read` and `jobs_skipped`. The
-  by-hand script `20261219075635_delivery_runs_jobs_final_attempt.down.sql` puts back
+  by-hand script `20261220034021_delivery_runs_jobs_final_attempt.down.sql` puts back
   `delivery_runs_changed` as it stood before the migration, drops both proof columns and deletes
   its version row in one statement, so a failed version delete under psql autocommit preserves the
   function, both columns and the version row.
@@ -24,10 +24,11 @@ body: |-
   came back from a `304`, and a listing that fails at its page cap fails there behind such a page
   too. The GitHub proxy and the merge window's branch rules, whose callers keep their own
   validators, and the merge-group cancel's repository reads and run listings stay unconditional;
-  the cancel's client shares the process's one answer store. The rate reading's
-  core reads are conditional too and read the core counter off a `304`'s own rate-limit headers;
-  only its `GET /rate_limit`, which GitHub does not count, stays unconditional. The process logs
-  `msg="github conditional reads"` with `not_modified` and `kept_bytes`.
+  the cancel's client and the merge bot's writer share the process's one answer store. The rate
+  reading's core reads are conditional too and read the core counter off a `304`'s own
+  rate-limit headers; only its `GET /rate_limit`, which GitHub does not count, stays
+  unconditional. The process logs `msg="github conditional reads"` with `not_modified` and
+  `kept_bytes`.
 time: 2026-12-05T16:53:10Z
 custom:
     Issue: INFRA-7885

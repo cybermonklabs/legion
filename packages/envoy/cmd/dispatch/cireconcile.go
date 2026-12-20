@@ -91,8 +91,8 @@ func (r *registeredInstance) get() string {
 // id rather than be handed it. counted is the process's one count of its calls to GitHub, which
 // the pass's client counts on for the rate reading (nil counts none). conditional is the process's
 // one store of the answers its GitHub clients keep for their conditional reads
-// (githubapp.ConditionalReads), which the pass's client keeps its answers in beside the API's and
-// the redelivery sweep's (nil gives the client a store of its own).
+// (githubapp.ConditionalReads), which the pass's client keeps its answers in beside the process's
+// other App clients (nil gives the client a store of its own).
 //
 // requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at

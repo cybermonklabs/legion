@@ -417,7 +417,7 @@ func linkCommitMessages(ctx context.Context, client *Client, token string) ([]st
 // linkPullFiles is ListPullRequestFiles of the stand-in's pull request: each file by its name.
 func linkPullFiles(ctx context.Context, client *Client, _ string) ([]string, error) {
 	var names []string
-	err := client.ListPullRequestFiles(ctx, "acme", "widgets", 7, 10, nil, func(body []byte) error {
+	err := client.ListPullRequestFiles(ctx, "acme", "widgets", 7, 100, 10, nil, func(body []byte) error {
 		var files []struct {
 			Filename string `json:"filename"`
 		}
