@@ -295,9 +295,11 @@ theorem merger_report_refused :
       (step mergeOwed (NewReport 200 mergerReport)).2.map (·.refuse.code) = ["MERGE_NO_PULL_REQUEST"] :=
   ⟨by inv_dec (fun _ => 0), by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
-/-- `mergeOwed` with the issue's own pull request open at `hp`. -/
+/-- `mergeOwed` with the merging task's own pull request open at `hp` (its record task named, so the report of `m` loads
+it, `Progress.loadFor`). -/
 def mergeOwedOpen : State :=
-  { mergeOwed with pullRequest := { (default : PullRequest) with head := "hp", state := PullRequestOpen } }
+  { mergeOwed with
+    pullRequest := { (default : PullRequest) with head := "hp", state := PullRequestOpen, task := "m" } }
 
 /-- The state the merger's report leaves of `mergeOwedOpen`: taken, the merger's row completed at 200. -/
 def mergeTaken : State := (step mergeOwedOpen (NewReport 200 mergerReport)).1
