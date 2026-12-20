@@ -172,6 +172,18 @@ export type Check = {
    *  state. */
   picture?: boolean;
   nativeOrder?: number;
+  /**
+   * The case is the notice a runtime's publisher sends of how its native row, a reply, ended: its
+   * row stands right after the row of `reply`, the reply's id, and its body is its frame's own
+   * words, which must hold `words`, the ending as the reply's record names it.
+   */
+  replyEnding?: {
+    reply: (row: TranscriptRow) => string;
+    words: (row: TranscriptRow) => string;
+  };
+  /** Why the session wrote no native row of the case where its select finds none, which its
+   *  report names after `no native journal witness`. */
+  unseen?: string;
 };
 
 type Selected = {
@@ -556,6 +568,17 @@ function firstLine(row: Row): string {
   return normalize(end < 0 ? words : words.slice(0, end));
 }
 
+/** The body of a notice's frame `parts`, its text parts after its source heading, where they hold
+ *  `words`, the ending of a reply as the reply's record names it; none where they do not. */
+function endingBody(parts: readonly Fields[], words: string): string[] | undefined {
+  const body = parts.slice(1);
+  if (words === "" || body.length === 0 || body.some((part) => part.type !== "text")) {
+    return undefined;
+  }
+  const said = body.map((part) => text(part.text));
+  return said.join("\n").includes(words) ? said : undefined;
+}
+
 /**
  * Why the rows the thread draws of a case's carriers (`carriers`, `Check.carriers`) fail the case.
  * The thread draws a transcript row under its uuid (`u:<uuid>`, or `e:<uuid>` as an event), and a
@@ -642,7 +665,7 @@ export function assess(
   web: Web,
   compactions: ReadonlySet<string> = new Set()
 ): Result {
-  const { row, hook, tool, body } = selected;
+  const { row, hook, tool } = selected;
   if (!row && !hook) {
     return { count: 0, index: -1, source: false, wireKeys: [], transport: false, rows: [] };
   }
@@ -756,6 +779,12 @@ export function assess(
   const wire = matches[0];
   const message = fields(wire?.message);
   const parts = blocks(message.parts);
+  // A notice its runtime words itself is held to its frame's own body, which must say the ending
+  // the reply's record names.
+  const body =
+    row !== undefined && check.replyEnding !== undefined
+      ? endingBody(parts, check.replyEnding.words(row))
+      : selected.body;
   const wireText = asText(parts);
   const callParts = parts.filter((part) => part.type === "tool-call");
   const slot = tool ? callParts.findIndex((part) => part.toolCallId === tool.id) : -1;
@@ -818,6 +847,7 @@ export function assess(
     ? carrierProblems(selected.carriers, rows, frames, dispatch, matchesDom)
     : undefined;
   const dom = rows[index];
+  const reply = row !== undefined ? check.replyEnding?.reply(row) : undefined;
   const domText = dom?.text.map(normalize) ?? [];
   const first = wireText[0];
   const displayBody = body?.join("\n") || null;
@@ -1111,6 +1141,8 @@ export function assess(
     ...(projected && { domDigest: digest(projected) }),
     ...(carried !== undefined && { carried }),
     ...(pictureDrawn !== undefined && { pictureDrawn }),
+    ...(reply !== undefined &&
+      dom !== undefined && { follows: { reply, above: rows[index - 1]?.id ?? null } }),
   };
 }
 
@@ -1125,6 +1157,9 @@ export type Result = Observed & {
   carried?: string[];
   /** For a picture case on the head, whether its row drew each picture's bytes. */
   pictureDrawn?: boolean;
+  /** For the notice of a reply's ending (`Check.replyEnding`), the reply's id, and the id of the
+   *  row drawn right above the notice's, null where none is. */
+  follows?: { reply: string; above: string | null };
 };
 
 /** How many characters of a row's drawn words its record keeps, for a person to read where its
@@ -1303,6 +1338,12 @@ export function problems(observed: Result, expected: Baseline): Failure[] {
   }
   if (observed.pictureDrawn === false) {
     failures.push("the row did not draw its picture's bytes");
+  }
+  const { follows } = observed;
+  if (follows !== undefined && follows.above !== follows.reply) {
+    failures.push(
+      `drawn below ${follows.above ?? "no row"}, not right after its reply's row ${follows.reply}`
+    );
   }
   return [
     ...(observed.transport ? [] : [{ text: "no matching frame", class: "unseen" as const }]),
@@ -2682,7 +2723,13 @@ async function preparePhase({
         const record = recorded[index];
         if (typeof record === "string") fail(record);
         if (!row && !(baseline && check.hook)) {
-          failures.push({ text: "no native journal witness", class: "unseen" });
+          failures.push({
+            text:
+              check.unseen === undefined
+                ? "no native journal witness"
+                : `no native journal witness: ${check.unseen}`,
+            class: "unseen",
+          });
         }
         if (attachment) fail(...attachment.failures);
         if (check.hook && !hook) {

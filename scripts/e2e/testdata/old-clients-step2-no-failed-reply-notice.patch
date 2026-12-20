@@ -1,0 +1,12 @@
+diff --git a/packages/pi-shared/src/agent-stream-frames.ts b/packages/pi-shared/src/agent-stream-frames.ts
+--- a/packages/pi-shared/src/agent-stream-frames.ts
++++ b/packages/pi-shared/src/agent-stream-frames.ts
+@@ -370,6 +370,8 @@
+   if (message?.role !== "assistant") return undefined;
+   const words = replyEnding(message.host);
+   const id = words === undefined ? undefined : failedReplyEventId(raw);
++  // Negative control of c-old-clients step 2: the head's plugin sends no failed-reply notice.
++  if (id !== undefined) return undefined;
+   return words === undefined || id === undefined
+     ? undefined
+     : { content: words, id, origin: "Oh My Pi", role: "event", timestamp: message.timestamp };

@@ -527,6 +527,24 @@ ts_control_test(
     patch = "e2e/testdata/old-clients-step1-ask-failed-call-completed.patch",
 )
 
+# Job test-arm64: live-conversation.ts's control of c-old-clients step 2, applied to a copy of the
+# tree and pi-shared type-checked, as the plugins the run's stack builds from that copy are
+# (scripts/e2e/docs/live-conversation.md, scripts/e2e/docs/control-patches.md).
+ts_control_test(
+    name = "control_live_conversation_old_clients_step2_no_failed_reply_notice",
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "--noEmit",
+    ],
+    data = ["//packages/pi-shared:typecheck_files"],
+    directory = "packages/pi-shared",
+    driver = "e2e/live-conversation.ts",
+    patch = "e2e/testdata/old-clients-step2-no-failed-reply-notice.patch",
+)
+
 # Job test-arm64: every control patch under scripts/e2e/testdata and scripts/e2e/controls, at any
 # depth, has one control test, which applies it to a copy of the package it mutates and builds the
 # copy, or a reason here that it has none (scripts/e2e/docs/control-patches.md).
@@ -541,6 +559,7 @@ control_inventory_test(
         ":control_live_conversation_old_clients_ask_failed_call_completed_patch",
         ":control_live_conversation_old_clients_drops_envoy_notice_patch",
         ":control_live_conversation_old_clients_goal_mode_twice_patch",
+        ":control_live_conversation_old_clients_step2_no_failed_reply_notice_patch",
         ":control_live_conversation_send_order_case1_patch",
         ":control_live_conversation_send_order_case3_patch",
         "//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue",

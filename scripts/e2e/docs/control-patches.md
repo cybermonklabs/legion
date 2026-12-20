@@ -19,7 +19,7 @@ The test runs in the test legs of `ci.yaml`, which select it from the graph like
   A patch that names a file the package does not hold, or that adds or removes a file, fails.
   The copy compiles against the archives of the package's dependencies that the graph already holds, so a run compiles the mutated package alone, not the binary the driver links.
 
-- A TypeScript control: a `ts_control_test` of `bazel/controls.bzl` in `scripts/BUILD.bazel`, a `bun_script_test` that applies the patch in its copy of the tree, then runs the type checks the driver runs, or that the web build a person makes for the driver runs: the dashboard's app program, pi-shared's program for `history-page-omits-python`, which the stack builds the plugins from, and for `signin-scopes` contracts and cipher-client first.
+- A TypeScript control: a `ts_control_test` of `bazel/controls.bzl` in `scripts/BUILD.bazel`, a `bun_script_test` that applies the patch in its copy of the tree, then runs the type checks the driver runs, or that the web build a person makes for the driver runs: the dashboard's app program, pi-shared's program for `history-page-omits-python` and `old-clients-step2-no-failed-reply-notice`, which the stack builds the plugins from, and for `signin-scopes` contracts and cipher-client first.
   It runs neither the dashboard's bundle build nor, for `signin-scopes`, contracts' `gen:go` and the Go builds after it.
 
 A failure names the control: `control <driver>-<control>: ... does not apply`, or the compiler's error in the build of `control_<driver>_<control>`.
@@ -44,5 +44,6 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3` | `//scripts:control_live_conversation_send_order_*` |
 | | `history-page-omits-python` | `//scripts:control_live_conversation_history_page_omits_python` |
 | | `old-clients-step1-drops-envoy-notice`, `old-clients-step1-goal-mode-twice`, `old-clients-step1-ask-drops-question-notice`, `old-clients-step1-ask-failed-call-completed` | `//scripts:control_live_conversation_old_clients_*` |
+| | `old-clients-step2-no-failed-reply-notice` | `//scripts:control_live_conversation_old_clients_step2_no_failed_reply_notice` |
 
 Two patches under those directories have no control test, each for the reason `excluded` gives: `hook-prompt-two-builds-legacy.patch` applies only to the archived base tree, and `daemon-go-job-planted.patch` only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.

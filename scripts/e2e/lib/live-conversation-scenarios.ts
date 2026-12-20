@@ -452,6 +452,46 @@ export function exactPiReply(row: TranscriptRow, reply: string): boolean {
   return parts.length === 1 && parts[0]?.type === "text" && parts[0].text === reply;
 }
 
+/** Whether `row` is an Oh My Pi reply whose record says it ended on an error, naming the error. */
+export function endedOnError(row: TranscriptRow): boolean {
+  const message = fields(row.message);
+  return (
+    row.type === "message" &&
+    message.role === "assistant" &&
+    message.stopReason === "error" &&
+    nonempty(message.errorMessage).length > 0
+  );
+}
+
+/**
+ * The notice the head's Oh My Pi plugin sends of the phase's reply that ended on an error
+ * (`failedReplyEvent` in packages/pi-shared/src/agent-stream-frames.ts), a row of a kind `main`'s
+ * web knows (c-old-clients step 2): an event under `Oh My Pi`, its id `e:omp:failed:` and the
+ * reply's own, drawn right after the reply's row, its body its frame's own words, which say the
+ * error as the reply's record names it: in the words Oh My Pi keeps to show it where it keeps
+ * them, else in its message.
+ */
+export function failedReplyNotice(operation: string): Check {
+  return {
+    ...event(
+      "failed-reply notice",
+      operation,
+      "Oh My Pi",
+      endedOnError,
+      undefined,
+      (row) => `e:omp:failed:${piAssistantId(row)}`
+    ),
+    replyEnding: {
+      reply: piAssistantId,
+      words: (row) => {
+        const message = fields(row.message);
+        return nonempty(message.errorDisplayMessage)[0] ?? text(message.errorMessage);
+      },
+    },
+    unseen: "the phase holds no reply that ended on an error for the notice to follow",
+  };
+}
+
 function picture(operation: string, input: string): Check {
   return {
     ...words(
@@ -2020,6 +2060,12 @@ export async function scenarios(
       custom("continue-reminder"),
       customBody
     ),
+    // The reply the proxy cuts ends on an error. A run of the head's plugins on an older web
+    // (c-old-clients step 2) judges the notice of it without a gateway too, where no reply fails
+    // and the case fails unseen, since that run must judge every row of a kind the web knows.
+    ...(process.env.ANTHROPIC_BASE_URL || (view.olderDispatch && !baseline)
+      ? [failedReplyNotice(continuation)]
+      : []),
   ]);
 
   await arm("Oh My Pi native Prewalk and Vibe");

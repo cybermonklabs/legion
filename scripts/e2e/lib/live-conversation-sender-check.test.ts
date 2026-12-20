@@ -121,6 +121,7 @@ import {
 import {
   bashTitle,
   customBody,
+  failedReplyNotice,
   piAssistantId,
   pictureSendRow,
   servesHistoryPages,
@@ -4181,6 +4182,256 @@ test("A head that drops an event row fails on a web that predates event rows and
     "0 matching rendered rows, where main's web draws 1",
   ]);
 });
+
+// The turn the proxy cut in c-old-clients step 1's run at 85f52678, as its Oh My Pi session file
+// recorded it (lines 108 and 110 to 112, other fields left out and the continued reply's words cut
+// after its second line), and the rows `main`'s view drew of it, with the notice the head's plugin
+// sends of the failed reply, in the shape of packages/pi-envoy/test/fixtures/failed-reply.frames.json.
+const cutOperation = "interrupt Pi provider stream after real text";
+const cutPrompt =
+  "CONVERSATION-PI-TRANSPORT-INTERRUPT. Count from 1 to 100 in words, one number per line. Do not use tools.";
+const cutAt = 1797759644636;
+const cutError =
+  "ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()";
+const cutReminder =
+  "<system-injection>\nThe provider connection dropped mid-response: your last turn was cut off after the text above, possibly mid-sentence. The user already saw that text.\nContinue exactly where it stopped. Do not repeat, restate, or summarize what you already wrote.\nAttempt #1/3\n</system-injection>";
+const cutTurn: Fields[] = [
+  {
+    type: "message",
+    id: "a0beb800",
+    message: {
+      role: "user",
+      content: [{ type: "text", text: cutPrompt }],
+      timestamp: 1797759644581,
+    },
+  },
+  {
+    type: "message",
+    id: "1043e91c",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "One" }],
+      stopReason: "error",
+      timestamp: cutAt,
+      errorId: 136192,
+      errorMessage: cutError,
+    },
+  },
+  {
+    type: "custom_message",
+    customType: "continue-reminder",
+    content: cutReminder,
+    display: false,
+    id: "71ca785e",
+  },
+  {
+    type: "message",
+    id: "352c5b5f",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "Two\nThree" }],
+      stopReason: "stop",
+      timestamp: 1797759645358,
+    },
+  },
+];
+/** The cut turn's records, the failed reply's changed by `reply`. */
+function cutRecords(reply: Fields = {}): Fields[] {
+  return cutTurn.map((entry, index) =>
+    index === 1 ? { ...entry, message: { ...fields(entry.message), ...reply } } : entry
+  );
+}
+/** Those records as the journal reads them, each with its line. */
+function cutJournal(reply: Fields = {}): TranscriptRow[] {
+  return cutRecords(reply).map((entry, index) => ({ ...entry, line: index + 1 }));
+}
+const noticeId = `e:omp:failed:a${cutAt}`;
+const reminderId = "e:omp:71ca785e";
+const cutReply = (id: string, said: string): [Fields, Row] => {
+  const sent = frame(id, said);
+  return [
+    { ...sent, message: { ...fields(sent.message), role: "assistant", model: "claude-haiku-4-5" } },
+    { ...row(id, said), model: "claude-haiku-4-5", testId: "agent-message-assistant" },
+  ];
+};
+const [promptFrame, promptRow] = [
+  frame("u1797759644581", cutPrompt),
+  row("u1797759644581", cutPrompt),
+];
+const [replyFrame, replyRow] = cutReply(`a${cutAt}`, "One");
+const [laterFrame, laterRow] = cutReply("a1797759645358", "Two\nThree");
+const noticeFrame = eventFrame(noticeId, "Oh My Pi", `Error: ${cutError}`);
+const noticeRow = eventDrawn(noticeId, "Oh My Pi", `Error: ${cutError}`);
+const reminderFrame = eventFrame(reminderId, "Oh My Pi continued-turn reminder", cutReminder);
+const reminderRow = eventDrawn(reminderId, "Oh My Pi continued-turn reminder", cutReminder);
+const cutFrames = [promptFrame, replyFrame, noticeFrame, reminderFrame, laterFrame];
+const cutPage = [promptRow, replyRow, noticeRow, reminderRow, laterRow];
+// `main`'s web from f048df29 on: older than the head's, with event rows.
+const withEventRows: Web = { olderDispatch: true, predatesEventRows: false };
+
+test("The failed-reply notice's case takes the phase's reply whose record says it ended on an error, names the notice and its place by the reply's own id, and reads the error's words from that record", () => {
+  const notice = failedReplyNotice(cutOperation);
+  const rows = cutJournal();
+  const failed = rows[1];
+  if (failed === undefined || typeof notice.id !== "function") throw new Error("no failed reply");
+  expect(notice.select?.(rows)).toBe(failed);
+  expect(notice.id(failed)).toBe(noticeId);
+  expect(notice.replyEnding?.reply(failed)).toBe(`a${cutAt}`);
+  expect(notice.replyEnding?.words(failed)).toBe(cutError);
+  // Oh My Pi shows an error in the words its record keeps to show it, where it keeps them.
+  const shown = cutJournal({ errorDisplayMessage: "ECONNRESET: the connection closed" })[1];
+  expect(shown && notice.replyEnding?.words(shown)).toBe("ECONNRESET: the connection closed");
+  // A cut that left the reply whole, a reply the person stopped and an error that names no words
+  // end on no error the notice says.
+  for (const ended of [
+    { stopReason: "stop", errorMessage: undefined },
+    { stopReason: "aborted", errorMessage: "Request was aborted" },
+    { stopReason: "error", errorMessage: "" },
+  ]) {
+    expect(notice.select?.(cutJournal(ended))).toBeUndefined();
+  }
+});
+
+test("On main's web a failed reply's notice is an event row under Oh My Pi right after the reply's row, in its frame's words, which say the error the reply's record names, and fails missing, misplaced or reworded", () => {
+  const notice = failedReplyNotice(cutOperation);
+  const judge = (drawn: Row[], sent: Fields[] = cutFrames, web: Web = withEventRows) =>
+    wordsOf(
+      problems(
+        assess(
+          notice,
+          { row: notice.select?.(cutJournal()) },
+          drawn,
+          capturedOf(sent),
+          "shown",
+          new Set(),
+          false,
+          web
+        ),
+        "shown"
+      )
+    );
+  expect(judge(cutPage)).toEqual([]);
+  // The head's web draws it so too.
+  expect(judge(cutPage, cutFrames, webOf(false))).toEqual([]);
+  // Missing: the head's plugin sent no notice, or `main`'s web drew none of the one it sent.
+  const unsent = cutPage.filter((drawn) => drawn !== noticeRow);
+  expect(
+    judge(
+      unsent,
+      cutFrames.filter((sent) => sent !== noticeFrame)
+    )
+  ).toEqual(["no matching frame", "0 matching rendered rows, expected one"]);
+  expect(judge(unsent)).toEqual(["0 matching rendered rows, expected one"]);
+  // Misplaced: below the continued-turn reminder, above the reply, or first.
+  const misplaced = (above: string) =>
+    `drawn below ${above}, not right after its reply's row a${cutAt}`;
+  expect(judge([promptRow, replyRow, reminderRow, noticeRow, laterRow])).toEqual([
+    misplaced(reminderId),
+  ]);
+  expect(judge([promptRow, noticeRow, replyRow, reminderRow, laterRow])).toEqual([
+    misplaced("u1797759644581"),
+  ]);
+  expect(judge([noticeRow, promptRow, replyRow, reminderRow, laterRow])).toEqual([
+    misplaced("no row"),
+  ]);
+  // Reworded: the row in other words than its frame's, a frame that does not say the error the
+  // reply's record names, and the notice under another sender.
+  const page = (drawn: Row) => cutPage.map((shown) => (shown === noticeRow ? drawn : shown));
+  const frames = (sent: Fields) => cutFrames.map((each) => (each === noticeFrame ? sent : each));
+  expect(judge(page(eventDrawn(noticeId, "Oh My Pi", "Error: the connection closed")))).toEqual([
+    wrongShape,
+  ]);
+  const otherError = "Error: the provider refused the request";
+  expect(
+    judge(
+      page(eventDrawn(noticeId, "Oh My Pi", otherError)),
+      frames(eventFrame(noticeId, "Oh My Pi", otherError))
+    )
+  ).toEqual([wrongShape]);
+  const said = `Error: ${cutError}`;
+  expect(
+    judge(
+      page(eventDrawn(noticeId, "Oh My Pi runtime", said)),
+      frames(eventFrame(noticeId, "Oh My Pi runtime", said))
+    )
+  ).toEqual([wrongShape]);
+});
+
+test("The failed-reply notice is judged on main's web live, after a reload and in the earlier turns, where it fails out of its place, and a phase whose cut left no failed reply fails it unseen, naming why", async () => {
+  const write = (name: string, rows: readonly Fields[]) => {
+    const file = join(temporary(), name);
+    writeFileSync(file, `${rows.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+    return new Journal(file);
+  };
+  const journal = write("pi.jsonl", cutTurn);
+  const notice = failedReplyNotice(cutOperation);
+  const live = (from: Journal) =>
+    checkPhase({
+      baseline: false,
+      cases: [notice],
+      journal: from,
+      mode: "frame",
+      phase: "Oh My Pi continuation",
+      scope: (rows) => rows,
+      view: Object.assign(drawnTwice(cutPage, cutFrames, cutFrames), withEventRows),
+    });
+  // One of the 201 visible cards that push the turn out of the replay, which the replay draws.
+  const padId = "c1797759700000:pad";
+  const padding: Reading = {
+    rows: [row(padId, "Envoy message from conversation-driver: pad")],
+    frames: [{ frame: frame(padId, "pad"), mode: "replay" }],
+  };
+  const earlier = (page: Row[]) => {
+    const pages = {
+      rows: [...page, ...padding.rows],
+      frames: cutFrames.map((sent) => ({ frame: sent, mode: "page" as const })),
+    };
+    const [check] = earlierTurnsCases([
+      { cases: [notice], scope: (rows) => rows, failed: new Map() },
+    ]);
+    if (check === undefined) throw new Error("the phase gave no case");
+    return checkPhase({
+      baseline: false,
+      cases: [check.check],
+      journal,
+      mode: "replay",
+      pages: 1,
+      phase: "Oh My Pi, Load earlier turns",
+      scope: (rows) => rows,
+      view: Object.assign(
+        snapshotView([
+          { opening: padding, earlier: pages },
+          { opening: structuredClone(padding), earlier: structuredClone(pages) },
+        ]),
+        withEventRows
+      ),
+    });
+  };
+  // Each judgement that fails waits its bound for the rows it fails, so they wait side by side.
+  const [shown, paged, misplaced, whole] = await Promise.all([
+    live(journal),
+    earlier(cutPage),
+    earlier([promptRow, replyRow, reminderRow, noticeRow, laterRow]),
+    live(write("pi-whole.jsonl", cutRecords({ stopReason: "stop" }))),
+  ]);
+  expect(shown.map(({ kind, failures }) => [kind, failures])).toEqual([
+    ["failed-reply notice", []],
+  ]);
+  expect(paged.map(({ kind, failures }) => [kind, failures])).toEqual([
+    ["failed-reply notice", []],
+    ["earlier turns", []],
+  ]);
+  const below = `drawn below ${reminderId}, not right after its reply's row a${cutAt}`;
+  expect(misplaced.find(({ kind }) => kind === "failed-reply notice")?.failures).toEqual([
+    `opening replay and its pages: ${below}`,
+    `reload replay and its pages: ${below}`,
+  ]);
+  const unseen =
+    "no native journal witness: the phase holds no reply that ended on an error for the notice to follow";
+  const [report] = whole;
+  expect(report?.failures).toEqual([unseen]);
+  expect(report?.failureClasses).toEqual({ [unseen]: "unseen" });
+}, 90_000);
 
 test("Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers", () => {
   const request = (route: string, status: number) =>
