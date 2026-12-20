@@ -247,6 +247,10 @@ type Options struct {
 	// in this process alone, and the key every token this pod mints for a minted capability's
 	// grant is bound to. Nil refuses every request to such a host, since no proof can be made.
 	DPoPKey *ecdsa.PrivateKey
+	// WriteKeys is where the key of each write to GitHub's API is held (github_keyed.go): the
+	// broker's Postgres, which every pod shares, so two identical writes that reach two pods at
+	// once are still one attempt. Nil keys no write, which a test of anything else leaves it.
+	WriteKeys WriteKeys
 }
 
 // Server is the broker's proxy port: one HTTP CONNECT proxy whose password is a placeholder of a
@@ -296,6 +300,8 @@ type Server struct {
 	azureAuthority string
 	// gitHubAPIHost is Options.GitHubAPIHost, or githubname.APIHost if none was given.
 	gitHubAPIHost string
+	// writeKeys is Options.WriteKeys.
+	writeKeys WriteKeys
 
 	// outer serves the bound listener: CONNECT and absolute-URL proxy requests. inner serves
 	// what the outer one decrypted, through innerLn.
@@ -452,6 +458,7 @@ func New(o Options) *Server {
 	if s.gitHubAPIHost == "" {
 		s.gitHubAPIHost = githubname.APIHost
 	}
+	s.writeKeys = o.WriteKeys
 	s.upstream = &http.Transport{
 		// The whole check-and-dial, so that a request to a bound host reaches the address
 		// this proxy resolved and checked for the name and no other: net/http hands this the

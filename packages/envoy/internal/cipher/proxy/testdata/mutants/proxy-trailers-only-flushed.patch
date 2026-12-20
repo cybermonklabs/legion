@@ -6,7 +6,7 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -995,9 +995,7 @@
+@@ -1657,9 +1657,7 @@
  // at all: the call fails with "server closed the stream without sending trailers" and not with
  // the service's own status.
  func (w *statusWriter) FlushError() error {
@@ -14,6 +14,7 @@
 -		return nil
 -	}
 +	// MUTANT: an answer with no body is flushed as any other is.
- 	return http.NewResponseController(w.ResponseWriter).Flush()
- }
+ 	err := http.NewResponseController(w.ResponseWriter).Flush()
+ 	if err != nil {
+ 		w.failed.Store(true)
  
