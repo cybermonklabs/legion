@@ -925,7 +925,7 @@ async function shellOnAProject() {
 
 // The shell starts the Markdown engine's load after the first paint of a route whose first screen
 // draws Markdown (`markdown` in `route-data.ts`), and on no other route, which then downloads none
-// of it (dispatch://INFRA-5939's page-weight report: 358,109 bytes of each such route's first load).
+// of it.
 test("a route without the markdown flag starts no warm-up", async () => {
   const { done, warm } = await shellOnAProject();
   try {

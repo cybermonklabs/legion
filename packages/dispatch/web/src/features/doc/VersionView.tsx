@@ -229,9 +229,9 @@ export function VersionView({
       }
       if (baseline === undefined) return;
       // The baseline is drawn - or parsed, where its answer carried no reading - by the shared
-      // headless engine, which loads the first time the page draws Markdown: awaiting that load
-      // marks a version opened straight by its own URL too, rather than racing the load and
-      // marking nothing.
+      // headless engine, which the shell warms after the first paint: awaiting that load marks a
+      // version opened straight by its own URL too, rather than racing the warm-up and marking
+      // nothing.
       await warmMarkdownRenderer().catch(() => undefined);
       if (!mounted) return;
       editor.setChangeDecorations(changeMarksAgainst(baseline, editor.view.state.doc));

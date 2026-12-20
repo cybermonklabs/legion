@@ -731,9 +731,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // A route whose first screen draws Markdown runs the Markdown engine after its first paint, in
   // parallel with its reads: the first route's chunk `main.tsx` has already fetched without
   // running it, and a move inside the app fetches it here. A route that draws none downloads none
-  // of the engine (dispatch://INFRA-5939's page-weight report: 358,109 bytes of each such route's
-  // first load).
-  // The load is idempotent (`loadEngine` keeps the one promise), so a timer left by a move away
+  // of the engine. The load keeps its one promise (`loadEngine`), so a timer left by a move away
   // starts nothing new and needs no clearing.
   useEffect(() => {
     if (!routeDrawsMarkdownAt(pathname)) return;

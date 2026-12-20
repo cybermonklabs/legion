@@ -1,8 +1,8 @@
 /** @stack stub
  *  Which of the shell's lazy chunks a page's first load fetches: the margin's code only on a route
  *  where the margin draws, and the Markdown engine's only on a route whose first screen draws
- *  Markdown, where its load starts before the issue read (dispatch://INFRA-5939's page-weight
- *  report). Each reads what the browser fetches over one fixed answer, so each runs against a
+ *  Markdown, where its load starts before the issue read. Each reads what the browser fetches
+ *  over one fixed answer, so each runs against a
  *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
  *  layer"). */
 import { expect, type Page, type Request } from "@playwright/test";

@@ -17,9 +17,8 @@ import { MARGIN_COLUMN_CLASS, type MarginLayout, useMarginLayout } from "./useMa
  * rule for what it draws is the margin's own (`useMarginLayout.ts`, which this file reads without
  * loading the margin). On a desktop route that has no margin - the Inbox, a project, Settings,
  * Agents - the margin draws nothing (`Margin.tsx`), so the shell mounts none and fetches none of
- * its code there: 109,071 to 147,910 bytes of each such route's first load
- * (dispatch://INFRA-5939's page-weight report). It mounts on the first route where the margin
- * draws: one with a margin, the new issue page's Details, or any route below the compact layout.
+ * its code there. It mounts on the first route where the margin draws: one with a margin, the new
+ * issue page's Details, or any route below the compact layout.
  *
  * It stays mounted from then on, as it always was once it arrived: the tab, the open thread and
  * the composer the reader left behind on an issue are still there when they come back to it

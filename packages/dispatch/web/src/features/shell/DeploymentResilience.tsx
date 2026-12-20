@@ -326,8 +326,7 @@ function holdsUnkeptInput(): boolean {
  * (`holdsUnkeptInput`), and has a recovery reload left; any other retired page offers Reload, even
  * where the reader dismissed the notice before, since its live updates have stopped. It loads no
  * chunk ahead of a deploy: a long-lived tab that then needs a chunk the new build no longer serves
- * reloads (`installChunkFailureRecovery`), so a page that draws no Markdown downloads none of the
- * Markdown engine (dispatch://INFRA-5939's page-weight report: 358,109 bytes of its first load).
+ * reloads (`installChunkFailureRecovery`).
  */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);

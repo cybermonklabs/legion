@@ -51,8 +51,7 @@ async function moveTo(path: string): Promise<void> {
 }
 
 // A route with no margin draws none on a desktop (`Margin.tsx` returns null there), so it fetches
-// none of the margin's code either (dispatch://INFRA-5939's page-weight report: 109,071 to 147,910
-// bytes of each such route's first load). The first route that has a margin loads it.
+// none of the margin's code either. The first route that has a margin loads it.
 test("a desktop route with no margin loads none of the margin's code; the first route with one does", async () => {
   // A desktop window: no compact or phone query holds, as in `Margin.test.tsx`'s row of the
   // desktop margin on a route with none.

@@ -155,10 +155,9 @@ function loadEngine(): Promise<MarkdownEngine> {
   return created;
 }
 
-/** Loads the headless Proof chunk, for a caller that must wait until Markdown can be drawn or
- *  parsed; it reads no schema from a server, since the manifest is this build's own. Nothing loads
- *  it ahead: a page that draws no Markdown downloads none of it, and the parse worker is not
- *  loaded here either, so a page that draws no long body downloads none of that. */
+/** Loads the headless Proof chunk before Markdown-bearing UI needs to render; it reads no schema
+ *  from a server, since the manifest is this build's own. The parse worker is not loaded here: a
+ *  page that draws no long body downloads none of it. */
 export async function warmMarkdownRenderer(): Promise<void> {
   await loadEngine();
 }

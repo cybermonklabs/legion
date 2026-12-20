@@ -46,7 +46,7 @@ void preloadRouteAt(window.location.pathname);
 // A page whose first screen draws Markdown fetches the Markdown engine's chunk here too, without
 // running it, so the chunk downloads beside the page's own and before its reads, and running it
 // costs the first render nothing; the shell runs it after the first paint (`app.tsx`). A page that
-// draws none downloads none of it (dispatch://INFRA-5939's page-weight report).
+// draws none downloads none of it.
 if (markdownEngineUrl && routeDrawsMarkdownAt(location.pathname)) {
   document.head.append(
     Object.assign(document.createElement("link"), { href: markdownEngineUrl, rel: "modulepreload" })

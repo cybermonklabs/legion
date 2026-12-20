@@ -84,8 +84,7 @@ const minute = 60_000;
 // A tab whose build a deploy retired reloads on the first chunk it can no longer fetch
 // (`installChunkFailureRecovery`), so this component loads nothing ahead of a deploy: the shell
 // starts the Markdown engine's load only on a route whose first screen draws Markdown (`main.tsx`,
-// `app.tsx`), and a page that draws none downloads none of it (dispatch://INFRA-5939's page-weight
-// report: 358,109 bytes of each such route's first load).
+// `app.tsx`), and a page that draws none downloads none of it.
 test("starts no Markdown engine load at startup", async () => {
   const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined);
   const view = render(<DeploymentResilience />);

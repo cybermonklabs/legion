@@ -35,10 +35,10 @@ export interface RouteEntry {
    *  lib/browser-timings.ts, which app.tsx holds this value to); a route with none is not timed
    *  as a screen. */
   readonly screen?: string;
-  /** The route's first screen draws Markdown, so the shell starts the Markdown engine's load
-   *  before the first render when it is the first route (`main.tsx`) and after a move to it
-   *  (`app.tsx`), beside the page's own chunk and reads; every other route downloads none of the
-   *  engine (dispatch://INFRA-5939's page-weight report). */
+  /** The route's first screen draws Markdown, so the shell fetches the Markdown engine's chunk
+   *  before the first render when it is the first route (`main.tsx`) and runs the engine after
+   *  the first paint of it or of a move to it (`app.tsx`); every other route downloads none of
+   *  the engine. */
   readonly markdown?: true;
 }
 
