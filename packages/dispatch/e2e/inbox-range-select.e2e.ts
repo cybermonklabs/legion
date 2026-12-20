@@ -27,6 +27,7 @@ import {
 } from "./inbox-pane";
 import {
   asSession,
+  COMPACT_VIEWPORT_WIDTH,
   replyRowId,
   seedBulkReplyThreads,
   seedCommentThread,
@@ -55,11 +56,13 @@ const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 /** The route one ask's snooze is written to. */
 const SNOOZE_PATH = /^\/api\/v1\/me\/asks\/([^/]+)\/snooze$/;
 
-/** The Inbox, 900 pixels tall, by default at a width that draws the reading column. */
+/** The Inbox, 900 pixels tall, by default beside the reading column at 1280 px: the rows here read
+ *  every band's heading, and from the split width to 1279 px the column draws no heading over the
+ *  first band. */
 async function inboxPage(
   context: BrowserContext,
   address = "/",
-  width = SPLIT_WIDTH
+  width = COMPACT_VIEWPORT_WIDTH
 ): Promise<Page> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
