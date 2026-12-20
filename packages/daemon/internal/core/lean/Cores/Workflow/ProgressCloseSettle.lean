@@ -778,7 +778,7 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
       -- the waiting rejoin takes an attester on main too (`Step.lean:500`): at the fixpoint it does not stand here
       have hmv : SettleAttest.MovesOn Z.s (SettleAttest.settleAt Z j).s v :=
         ⟨hws, fun h => Bool.false_ne_true ((hrule.2.1 (Or.inr ⟨h.1, hws, h.2⟩)).symm.trans hfaV),
-          fun _ h _ => by rw [hon] at h; exact absurd h (by decide)⟩
+          fun _ h _ => by simp [githubDecides, hon] at h⟩
       obtain ⟨hg, hshut⟩ := hrule.2.2 hmv
       -- its own coverage fails: where the check read for `v` holds, `id` is `task`, another task on main
       have hcovv : attesterCovered S v v.id = false := by

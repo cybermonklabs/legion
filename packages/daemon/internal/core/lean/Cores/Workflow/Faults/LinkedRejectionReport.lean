@@ -591,7 +591,7 @@ theorem control_movesOn :
     FactActs step 210 [] [] b1 [] acts1 ∧
       (step b1 reported).2.any (·.kind == EffectRoleMessage) = true ∧
       (step b1 reported).2.any (fun e => e.kind == EffectEndStep && e.step.result == ResultPassed) = true ∧
-      (step b1 reported).1.told.any (·.key == "L-7:3:c:1:0:o/r#13:l1") = true ∧
+      (step b1 reported).1.told.any (·.key == "L-7:3:c:1:1:o/r#13:l1") = true ∧
       copied1.evidence.map (fun a => (a.task, a.verdict)) = [("a", VerdictPass)] ∧
       (copied1.tasks.getD 1 default).wait = WaitAttestation ∧
       ¬ Close.ReviewRoundOpen copied1 (copied1.tasks.getD 1 default) :=
