@@ -1271,8 +1271,16 @@ func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 		}
 	}
 	if wholeIssues != 1 || wholeCurrent != 1 || walked != 0 {
-		t.Errorf("the pass after a move of the admission block read the project's issues whole %d times and the daemon's report whole %d times, and walked the trees for its issues %d times; want 1, 1 and 0",
-			wholeIssues, wholeCurrent, walked)
+		var open, computed int64
+		if err := run.database.Pool.QueryRow(t.Context(), `select (select count(*) from issue_facts where project_key = $1 and closed_at is null),
+			coalesce((select computed_rows from issue_facts_computed where project_key = $1), 0)`, project).Scan(&open, &computed); err != nil {
+			t.Fatal(err)
+		}
+		t.Errorf("the pass after a move of the admission block read the project's issues whole %d times and the daemon's report whole %d times, and walked the trees for its issues %d times; want 1, 1 and 0 (the project holds %d open rows and its last whole read answered %d)",
+			wholeIssues, wholeCurrent, walked, open, computed)
+		for _, statement := range statements {
+			t.Logf("sent, answering %d rows: %.160s", statement.Rows, compactSQL(statement.SQL))
+		}
 	}
 	if difference := wholeDifference(t, run); difference != "" {
 		t.Errorf("after the pass that read the project whole for a move of the admission block, the stored rows are not the whole computation:\n%s", difference)
