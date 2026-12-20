@@ -91,6 +91,7 @@ exports_files(
         "check-private-names.sh",
         "ci-targets/targets.py",
         "ci-tools.sh",
+        "ci_images.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
         "dispatch-browser-built-inputs.sh",

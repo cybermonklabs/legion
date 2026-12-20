@@ -948,6 +948,7 @@ exports_files(
         "//:__pkg__",
         "//.github/scripts:__pkg__",
         "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 

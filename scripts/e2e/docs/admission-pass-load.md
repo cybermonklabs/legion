@@ -221,6 +221,8 @@ Its report keeps the refresher's read, lock-wait and lock-held medians where the
 
 `scripts/e2e/admission-pass-load.yaml` is the Job, in the form of `packages/envoy/internal/dispatch/legion/legionbench/r8.yaml`: gVisor, the worker image by digest, the pool's Spot class, 8 CPUs and 32 GiB requested and limited.
 Its opening comment lists the inputs it renders and the command that renders it; the build farm's label domain and bucket are inputs this file does not name.
+The renderer requires `OWNER`, the login of the person responsible for the run, and `PROJECT`, or `LEGION_PROJECT` when `PROJECT` is empty.
+It checks both against `^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$` before emitting a manifest and writes them on the Job and its pod template.
 
 From an issue pod, follow the deployment's heavy-work page for a Job in `builds`:
 

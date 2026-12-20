@@ -89,7 +89,11 @@
 #                                   volume claim at /scratch, where the tree, the caches and the
 #                                   report go.
 #   --label <key=value>             repeatable: a label on the Job's metadata and on its pod
-#                                   template's, as the namespace's admission requires.
+#                                   template's. owner=<login> is required and has no default.
+#                                   project=<key> overrides LEGION_PROJECT, which supplies project
+#                                   when no --label does. Both values must match
+#                                   ^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$; missing or invalid values
+#                                   are refused before cluster access and are never rewritten.
 #   --annotation <key=value>        repeatable: an annotation on both, the same way.
 #   --out gs://<bucket>/<prefix>    required: where the Job writes <prefix>/<run>/report.tgz, <run>
 #                                   being this run's own id.
@@ -152,7 +156,8 @@
 #     --image <ref>@sha256:<digest> --commit <head> --merge-main \
 #     --spec packages/dispatch/e2e/<file>.e2e.ts \
 #     --namespace <namespace> --kubeconfig <path> --node-selector <key=value> \
-#     --storage-class <class> --label <key=value> … --annotation <key=value> … \
+#     --storage-class <class> --label owner=<login> --label project=<key> \
+#     --label <key=value> … --annotation <key=value> … \
 #     --out gs://<bucket>/<prefix> > "$log" 2>&1 < /dev/null
 #   flock "$log" cat "$log"     # waits for the run to end, then prints everything it printed
 set -euo pipefail
@@ -210,6 +215,7 @@ usage: scripts/e2e/dispatch-spec-job.sh --image <ref>@sha256:<64 hex>
                                         --namespace <namespace> [--kubeconfig <path>]
                                         --node-selector <key=value>[,<key=value>…]
                                         --storage-class <name>
+                                        --label owner=<login> [--label project=<key>]
                                         [--label <key=value>]… [--annotation <key=value>]…
                                         --out gs://<bucket>/<prefix>
                                         [--prefix <name->] [--dry-run]
@@ -234,7 +240,10 @@ usage: scripts/e2e/dispatch-spec-job.sh --image <ref>@sha256:<64 hex>
   --kubeconfig     the kubeconfig of the cluster the Job is created on.
   --node-selector  the compute class the pod selects; it must admit runtimeClassName: gvisor.
   --storage-class  the storage class of the disk volume at /scratch.
-  --label          a label on the Job and on its pod template; repeatable.
+  --label          a label on the Job and on its pod template; repeatable. owner=<login> is
+                   required with no default. project=<key> overrides LEGION_PROJECT; one is
+                   required. Both values must match ^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$.
+                   Missing or invalid values are refused before cluster access, never rewritten.
   --annotation     an annotation on the Job and on its pod template; repeatable.
   --out            the Cloud Storage prefix the report is written under.
   --prefix         the Job's metadata.generateName, ending in a hyphen.
@@ -390,17 +399,30 @@ map_yaml() { # map_yaml <indent> <field> [<key=value>…]: one map field's YAML,
     printf '%s  %s: %s\n' "$indent" "${pair%%=*}" "$(yaml_quote "${pair#*=}")"
   done
 }
+owner_project_shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
+owner_project_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 for pair in "${labels[@]}"; do
   [[ $pair == *=* ]] || refuse "the label $pair is no key=value pair"
   key=${pair%%=*}
   [[ $key =~ $qualified ]] || refuse "the label key $key is no label key"
   [ "$key" != dispatch-spec-run ] || refuse "the label dispatch-spec-run is this harness's own"
+  case "$key" in
+    owner | project)
+      [[ ${pair#*=} =~ $owner_project_shape ]] || refuse "--label $pair breaks the rule of a label value: $owner_project_rule"
+      ;;
+  esac
   if ! [[ ${pair#*=} =~ $label_value ]] || [ "${#pair}" -gt $((${#key} + 64)) ]; then
     refuse "the label value of $key is no label value: at most 63 letters, digits, -, _ and ."
   fi
   [ -z "${seen["label:$key"]:-}" ] || refuse "the label $key is given twice"
   seen["label:$key"]=1
 done
+[ -n "${seen["label:owner"]:-}" ] || refuse "--label owner=<login> is required and has no default: $owner_project_rule"
+if [ -z "${seen["label:project"]:-}" ]; then
+  [ -n "${LEGION_PROJECT:-}" ] || refuse "--label project=<key> is required where LEGION_PROJECT is unset or empty: $owner_project_rule"
+  [[ $LEGION_PROJECT =~ $owner_project_shape ]] || refuse "LEGION_PROJECT=$LEGION_PROJECT breaks the rule of a label value: $owner_project_rule"
+  labels+=("project=$LEGION_PROJECT")
+fi
 for pair in "${annotations[@]}"; do
   [[ $pair == *=* ]] || refuse "the annotation $pair is no key=value pair"
   key=${pair%%=*}

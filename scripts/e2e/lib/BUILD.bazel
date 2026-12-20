@@ -8,6 +8,9 @@ _E2E_LIB_DATA = glob(
     exclude = ["**/*.test.ts"],
 ) + [
     "//:reads_scripts_e2e_lib",
+    # dispatch-browser-timing-labels.test.ts copies it beside drive.sh, which reads the
+    # browser image through its canonical_reference.
+    "//.github/scripts:ci_images.py",
     # daemon-go-job-run.sh fetches the nats-server row with it and nats-server.sh's
     # fetch_nats_release that same row; source-scan.ts reads the release of the shfmt row with its
     # ci-tools.sh, and fetches that release with it outside Bazel.
@@ -18,13 +21,23 @@ _E2E_LIB_DATA = glob(
     "//packages/contracts:api_documents",
     "//packages/contracts:srcs",
     "//packages/daemon:docker/worker.Dockerfile",
+    # job-harness-label-values.test.ts renders pack-memory-job.sh, which holds its probe to
+    # lines of shim/commands.go, and repository-cache-burst-job.sh, which reads the fake GCS
+    # double's sources and the daemon module's go directive.
+    "//packages/daemon:go.mod",
     "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
+    "//packages/daemon/internal/repocache/fakegcs:all_files",
+    "//packages/daemon/internal/repocache/fakegcs/cmd/fakegcs:all_files",
+    "//packages/daemon/internal/shim:all_files",
     # live-conversation-sender-check.test.ts checks frames with the web app's frame guard.
     "//packages/dispatch:reads_scripts_e2e_lib",
     # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:test_support",
+    "//packages/envoy/infra:README.md",
     "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    "//packages/envoy/internal/dispatch/legion/legionbench:r7.yaml",
+    "//packages/envoy/internal/dispatch/legion/legionbench:r8.yaml",
     "//packages/pi-envoy:reads_scripts_e2e_lib_shell",
     "//packages/pi-legion:reads_scripts_e2e_lib",
     # live-conversation-sender-check.test.ts imports the live proof's steps, whose scenarios
