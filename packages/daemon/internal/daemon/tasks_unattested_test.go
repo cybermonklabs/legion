@@ -209,7 +209,7 @@ func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 	}
 	stored := func(what string, want ...int) {
 		t.Helper()
-		if versions, _, _ := r.planRows(); !slices.Equal(versions, want) {
+		if versions, _, _ := r.storedPlans(); !slices.Equal(versions, want) {
 			t.Errorf("%s: the store holds versions %v of %s, want %v", what, versions, r.key, want)
 		}
 	}
@@ -246,8 +246,9 @@ func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 }
 
 // planRecord is what the rig's issue holds of its plans at a moment: the versions issue_plans holds,
-// in order, how many rows plan_tasks and plan_steps hold (planRows), and each plan_refused_unattested
-// and plan_would_refuse line the daemon's JSON log holds for it (planEventLines).
+// in order, how many rows plan_tasks and plan_steps hold (storedPlans), and each
+// plan_refused_unattested and plan_would_refuse line the daemon's JSON log holds for it
+// (planEventLines).
 type planRecord struct {
 	versions        []int
 	tasks, steps    int
@@ -257,7 +258,7 @@ type planRecord struct {
 // planRecordNow is what the store and the daemon's log hold of the rig's issue's plans now.
 func (r *tasksRig) planRecordNow() planRecord {
 	r.t.Helper()
-	versions, tasks, steps := r.planRows()
+	versions, tasks, steps := r.storedPlans()
 	return planRecord{versions: versions, tasks: tasks, steps: steps,
 		refused: r.planEventLines("plan_refused_unattested"), warned: r.planEventLines("plan_would_refuse")}
 }
@@ -274,9 +275,10 @@ func (r *tasksRig) planEventLines(event string) []string {
 	return lines
 }
 
-// planRows is each version issue_plans holds for the rig's issue, in order, and how many rows
-// plan_tasks and plan_steps hold for it.
-func (r *tasksRig) planRows() (versions []int, tasks, steps int) {
+// storedPlans is each version issue_plans holds for the rig's issue, in order, and how many rows
+// plan_tasks and plan_steps hold for it. It is not named planRows: tasksRig embeds ownerStepsRig,
+// whose planRows the e2e drivers call through tasksRig.
+func (r *tasksRig) storedPlans() (versions []int, tasks, steps int) {
 	r.t.Helper()
 	ctx := context.Background()
 	rows, err := r.st.Pool().Query(ctx, `select version from issue_plans where issue = $1 order by generation, version`, r.key)
