@@ -8469,6 +8469,11 @@
       "name": "Workflow.Faults.UnstoodWaits.merged_moves",
       "module": "Cores.Workflow.Faults.UnstoodWaits",
       "test": "TestLean_Faults_UnstoodWaits_merged_moves"
+    },
+    {
+      "name": "Workflow.Faults.ReviewRouteWaits.review_case",
+      "module": "Cores.Workflow.Faults.ReviewRouteWaits",
+      "test": "TestLean_Faults_ReviewRouteWaits_review_case"
     }
   ],
   "faults": [
@@ -10848,6 +10853,16 @@
       "test": "TestLean_Faults_UnstoodWaits_refutes_mainWait",
       "valid": "Workflow.Faults.UnstoodWaits.move_controls",
       "valid_test": "TestLean_Faults_UnstoodWaits_move_controls"
+    },
+    {
+      "id": "review-route-unstood-skip",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewRouteWaits",
+      "refutes": "Workflow.Faults.UnstoodWaits.rule",
+      "witness": "Workflow.Faults.ReviewRouteWaits.refutes_review",
+      "test": "TestLean_Faults_ReviewRouteWaits_refutes_review",
+      "valid": "Workflow.Faults.ReviewRouteWaits.review_controls",
+      "valid_test": "TestLean_Faults_ReviewRouteWaits_review_controls"
     }
   ]
 }

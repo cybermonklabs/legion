@@ -3215,3 +3215,20 @@ func TestLean_Faults_UnstoodWaits_report_stands(t *testing.T) {
 func TestLean_Faults_UnstoodWaits_refutes_time(t *testing.T) {
 	faultsUnstoodWaits.Check(t, "Workflow.Faults.UnstoodWaits.refutes_time")
 }
+
+var faultsReviewRouteWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReviewRouteWaits",
+	"Workflow.Faults.ReviewRouteWaits.review_case",
+	"Workflow.Faults.ReviewRouteWaits.review_controls",
+	"Workflow.Faults.ReviewRouteWaits.refutes_review")
+
+func TestLean_Faults_ReviewRouteWaits_review_case(t *testing.T) {
+	faultsReviewRouteWaits.Check(t, "Workflow.Faults.ReviewRouteWaits.review_case")
+}
+
+func TestLean_Faults_ReviewRouteWaits_review_controls(t *testing.T) {
+	faultsReviewRouteWaits.Check(t, "Workflow.Faults.ReviewRouteWaits.review_controls")
+}
+
+func TestLean_Faults_ReviewRouteWaits_refutes_review(t *testing.T) {
+	faultsReviewRouteWaits.Check(t, "Workflow.Faults.ReviewRouteWaits.refutes_review")
+}

@@ -569,6 +569,7 @@ MODULES = {
         "Cores.Workflow.Faults.ReviewReturnRefused2",
         "Cores.Workflow.Faults.ReviewReturnSol",
         "Cores.Workflow.Faults.ReviewReturnWholeSol",
+        "Cores.Workflow.Faults.ReviewRouteWaits",
         "Cores.Workflow.Faults.RevokeLoop",
         "Cores.Workflow.Faults.RevokeOnMain",
         "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
@@ -1078,6 +1079,10 @@ MODULES = {
     "Cores.Workflow.Faults.ReviewReturnWholeSol": [
         "Cores.Workflow.Faults.ReviewReturnSol",
         "Cores.Workflow.Rows.ReturnWhole",
+    ],
+    "Cores.Workflow.Faults.ReviewRouteWaits": [
+        "Cores.Workflow.Faults.UnstoodWaits",
+        "Cores.Workflow.ProgressStallsReview",
     ],
     "Cores.Workflow.Faults.RevokeLoop": [
         "Cores.Workflow.Witnesses.RevokeInputs",
