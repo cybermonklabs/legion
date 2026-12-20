@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  A session that asks again, with no `--ttl`, for exactly the names, the target and the GitHub
+  narrowing of a live grant it holds now gets that grant back whenever the grant lasts at least as
+  long as the default lifetime the ask would get. An `agent-secrets` ask for a human-tier secret
+  with no `--ttl`, whose default is 15 minutes, beside a live 9-hour grant is answered at once with
+  the same request and grant: no new request, no card for a person and nothing for the judge. The
+  grant keeps its own expiry, so the ask extends nothing. An ask with no `--ttl` for a secret whose
+  grants last until the session ends is answered only by a grant with no expiry. An ask that
+  names a lifetime with `--ttl` is answered as before: by a live grant whose request asked for that
+  very lifetime, however little of it is left, and otherwise it asks again, since `agent-secrets`
+  accepts a granted answer only for the lifetime its `--ttl` named. Every other check of a reuse
+  still applies, and a grant whose own lifetime is now over a max-grant added or lowered since its
+  approval is ended at that ask, as its next release would end it. The rollout bridge for requests
+  written before migration 0013 is removed: no request it matched can still be live or pending.
+time: 2026-12-06T17:57:12Z
+custom:
+    Issue: INFRA-6454

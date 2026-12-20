@@ -422,8 +422,8 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docume
 // within one session), and returns, sorted and once each, every other document of each document's
 // owner whose latest version holds the block of one of that document's asks with no ask of its own
 // under that block's id (copiesOf). A document's latest version is read for the block's opener as
-// copyOpenerArgs spells it, from askOpenerMark on. One that quotes the opener elsewhere, in
-// code, is settled for nothing.
+// copyOpenerArgs spells it, from pmdoc.WaitingOpenerMark on. One that quotes the opener elsewhere,
+// in code, is settled for nothing.
 // The caller has taken no pending row and appended no event. A copy's settlement waits on the row
 // this marks holding its own owner lock and room lock, which the caller never takes, and deletes
 // its own row before it appends an event, so the two can wait on each other in only one direction.
@@ -558,7 +558,7 @@ func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
 	waiting := pmdoc.WaitingTypes()
 	prefixes := make([]string, len(waiting))
 	for i, typeName := range waiting {
-		prefixes[i] = "%" + likeLiteral(askOpenerMark(typeName))
+		prefixes[i] = "%" + likeLiteral(pmdoc.WaitingOpenerMark(typeName))
 	}
 	count := len(ends) * len(blockIDs) * len(prefixes)
 	ids = make([]string, 0, count)

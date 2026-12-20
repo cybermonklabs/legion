@@ -78,6 +78,7 @@ import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/h
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -2896,8 +2897,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     // The host starts a run before that run's messages (`agent_start`,
-    // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:6981-6987`), so the hidden
+    // `packages/agent/src/agent-loop.ts:730-732, 797-808`). The start clears the end it saved for
+    // the run it continues (`AgentSession`, `agent-session.ts:6999-7005`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -3500,9 +3501,11 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // timer of this process (`withBound` in @legion/pi-shared/daemon-client), so the row holds the
     // clock they run on (Bun's fake timers) and moves it bound by bound: each request is still open
     // a millisecond before its bound and is cut off at it, so a raised bound fails the row.
+    const stopRowGuardMs = OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000;
     test(
       "a phase worker's session_stop finishes inside its bound when the daemon answers no route",
       async () => {
+        useRowGuard(stopRowGuardMs);
         const owed = answersNever();
         const activity = answersNever();
         const worker = await bootStalling({ owed: owed.route, activity: activity.route });
@@ -3578,7 +3581,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
             .map((warning) => warning.context?.error)
         ).toEqual([`no answer within ${ACTIVITY_REPORT_BOUND_MS}ms`]);
       },
-      OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000
+      stopRowGuardMs
     );
 
     // No handler waits for a report sent between turns, so the turn-end bound does not cut it
@@ -4733,16 +4736,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     /** Lets what a tick started run to its end: the interval callback awaits neither the activity
      * report nor the schedule's tick, so a few turns of the event loop stand in for the awaits
-     * the production caller does not make. It waits on no duration — three `setTimeout(0)` turns
-     * cover the measurement's own file reads and the send's fetch — and a test asserting that
-     * something happened waits on that event instead; this is for asserting that nothing did.
+     * the production caller does not make. It waits on no duration — three turns of the event
+     * loop (`turn`, after its I/O is read in) cover the measurement's own file reads and the send's
+     * fetch — and a test asserting that something happened waits on that event instead; this is
+     * for asserting that nothing did.
      */
     const drain = async (): Promise<void> => {
-      for (let turn = 0; turn < 3; turn += 1) {
-        const passed = Promise.withResolvers<void>();
-        setTimeout(passed.resolve, 0);
-        await passed.promise;
-      }
+      for (let pass = 0; pass < 3; pass += 1) await turn();
     };
 
     interface CapabilitySession {

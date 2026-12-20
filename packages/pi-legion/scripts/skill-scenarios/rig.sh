@@ -53,8 +53,8 @@
 #                                                  its pack, which holds its label's built-from
 #                                                  from the map, and then its row, which names
 #                                                  the pack's sha256 (store_scored_run)
-#                                                  scored-job.sh --smoke uses one held case and
-#                                                  the plain stand-in through this same path.
+#                                                  A smoke (SKILL_SCENARIOS_SMOKE=1) runs one held
+#                                                  case on the plain stand-in through this same path.
 #                                                  It stores smoke.json under smoke/, never a
 #                                                  normal row, and fails on a missing launch stage.
 #
@@ -70,8 +70,8 @@
 #                                                  into <dir>/built-from, or a rig error row
 #                                                  naming each fault; each entry no run's object
 #                                                  named; then, but for forward runs, the cells,
-#                                                  each case at the count the Job's own logs name
-#                                                  for it
+#                                                  each case at the count its `rig.sh cell` line
+#                                                  in the logs names for it
 #   rig.sh rows      [<scenario>]                  each scored run's row.json, then each entry of
 #                                                  its reach, without scoring it again
 #   rig.sh cell      <scenario> <label> <case> <count>
@@ -235,7 +235,7 @@
 #                   `label-texts.sh daemon` runs the label's TestRigDaemonLive, whose daemon
 #                   launches the pane (run_forward, below). Scored by forwardOnly, one run at a time
 #                   (`score.ts runs --run`), and decided in cells (`rig.sh forward-cell`).
-#                   scored-job.sh selects the worlds of each label. The forward-only head also
+#                   A caller selects the worlds of each label. The forward-only head also
 #                   runs merge-stacked, whose GitHub fixture exposes a non-default base.
 #                   A control with no manifest refuses before profiling or launch.
 #
@@ -274,8 +274,8 @@
 # its port. The NATS container binds a loopback address of the batch's own, which
 # packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off Linux).
 #
-# A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which
-# scored-job.sh gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
+# A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which the
+# caller gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
 # runs' databases stay on that server; the pod's end removes them.
 #
 # Operator input (no default in this repository), for `profile`, `judge` and `judge-omp`:
@@ -451,8 +451,7 @@
 #                                 in, keyed by its commit and digest, in place of the work
 #                                 directory's label-texts/ (cmd_source_features) and each
 #                                 checkout's directory under it (load_label), so the original head
-#                                 read before the controls is not built again for `head`;
-#                                 scored-job.sh sets it
+#                                 read before the controls is not built again for `head`
 #   SKILL_SCENARIOS_PREBUILT_TEXTS  absolute directory of the current checkout's three e2e-tagged
 #                                 Go test executables, named workflow.test, daemon.test and api.test
 #   SKILL_SCENARIOS_PREBUILT_KEY   label-texts.sh key of the tree the executables were built from
@@ -467,10 +466,19 @@
 #   SKILL_SCENARIOS_SOURCE_FEATURES  the original source head's feature record, which
 #                                 `source-features` writes before any control's tree exists: it
 #                                 alone decides every arm's sets (owner-cases.ts ownerCasesSet),
-#                                 and a control's run without it is refused (run_owner_cases);
-#                                 scored-job.sh sets it
+#                                 and a control's run without it is refused (run_owner_cases)
 # For forward-only and forward-owner:
 #   SKILL_SCENARIOS_FORWARD_WORLD  the run's world, a directory name of worlds/<scenario>/ (required)
+#   SKILL_SCENARIOS_CASES         the directory of the world's staged version-1 case bundles,
+#                                 `<case>.json` each, kept outside the checkout: batch-scored's
+#                                 count is their number, and each bundle takes one run of the
+#                                 family below (batch_case_cell)
+#   SKILL_SCENARIOS_CASE_FAMILY   claude or gpt, with SKILL_SCENARIOS_CASES: the family slot each
+#                                 bundle's run takes, so the two families of one store key never
+#                                 collide
+#   SKILL_SCENARIOS_SMOKE         1, with SKILL_SCENARIOS_CASES: one held bundle, count 1, the
+#                                 claude slot and the plain stand-in; it writes smoke.json and no
+#                                 row (scored_attempt)
 #   SKILL_SCENARIOS_PATH_CHECK     1: batch-scored builds the label with `label-texts.sh build
 #                                 --compile` (build_label_texts)
 #   SKILL_SCENARIOS_PATH_CONTROL   intercept: the request's paneDaemon is intercept-report, the
@@ -850,7 +858,7 @@ install_model_route() {
 # the entry or on the block. A block named after a built-in provider holds that provider's whole
 # catalog under its key, and a copied model that takes the block's baseUrl narrows that baseUrl to
 # the model's api: every model of another api keeps its vendor's host, with the key (Oh My Pi's
-# model-registry.ts, `baseUrlApis`; scored-job.sh says more). So a model takes the block's baseUrl
+# model-registry.ts, `baseUrlApis`). So a model takes the block's baseUrl
 # only when it speaks anthropic-messages, which every model of Anthropic's catalog speaks, and an
 # openai-responses model names a baseUrl of its own. It reads its key with
 # `!cat <absolute file>`, which a judge's container mounts read-only, or with
@@ -1768,10 +1776,10 @@ cmd_live_read() {
 }
 
 services_env=$work/services/env
-# The Postgres SKILL_SCENARIOS_POSTGRES_URL names, written by services_up and read by own_dispatch,
-# which runs in a process of its own (`rig.sh run`): a run takes the Postgres its batch brought up,
-# never one its own environment names. The file is 0600, since the URL can carry a password, and
-# its absence is how a run knows its batch started a container instead.
+# The Postgres SKILL_SCENARIOS_POSTGRES_URL names, written by services_up and read by batch_pg_url,
+# which a run calls in a process of its own (`rig.sh run`): a run takes the Postgres its batch
+# brought up, never one its own environment names. The file is 0600, since the URL can carry a
+# password, and its absence is how a run knows its batch started a container instead.
 services_postgres=$work/services/postgres-url
 
 # start_listener serves the Envoy listener on a port the kernel chose, held from that choice until
@@ -1780,7 +1788,9 @@ services_postgres=$work/services/postgres-url
 # (ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1): a controller's launch keeps its tick as the daemon
 # publishes a controller notice, naming none, before the controller holds its role, and a
 # controller reads a notice back as the daemon's only when it names none (rig_launch_test.go,
-# rigLaunchSession).
+# rigLaunch). An owner-cases owner's catch-up is not kept: the rig publishes it live once the owner
+# holds its role (owner-cases.sh owner_cases_publish_notice), so the owner's card carries no
+# kept_at, as a head daemon's does.
 start_listener() {
   ENVOY_API_TOKEN="$(<"$S/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_MACHINE_ID="$tag" NATS_URLS="$nats_url" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1 \
@@ -2236,39 +2246,36 @@ services_down() {
 # with `seed.ts SEED` (project or brainstorm). It makes a database named after the run's directory
 # in the batch's Postgres and starts Dispatch on it from CHECKOUT's run-server.sh (start_dispatch),
 # which stop_run stops. It records the Postgres, the database and the server in $R/dispatch.json,
-# which score.ts reads, and sets dispatch_port, and pg_url, a login to the batch's Postgres, which
-# label_texts gives the label's entry: the given server's URL, or the container's socket as the
-# postgres database. The batch's Postgres is the server $services_postgres names, and the batch's
-# own container when that file is absent. On a given server, services_up checks the URL with
-# run_database_url_env, which takes the variable's name; here own_dispatch calls run_database_url
-# (scripts/e2e/lib/loopback-dsn.sh) on the URL read from that file, with the run's database as its
-# dbname. Dispatch's pgx driver reads the resulting keyword/value connection string.
+# which score.ts reads, and sets dispatch_port, and pg_url, a login to the batch's Postgres
+# (batch_pg_url), which label_texts gives the label's entry. On a given server, services_up checks
+# the URL with run_database_url_env, which takes the variable's name; here own_dispatch calls
+# run_database_url (scripts/e2e/lib/loopback-dsn.sh) on that URL, with the run's database as its
+# dbname. Dispatch's pgx driver reads the resulting keyword/value connection string. In the batch's
+# own container, the run's database is reached through pg_url's socket and login.
 own_dispatch() {
-  local seed=$1 database=run_${R##*/} postgres socket url event_start event_sql
+  local seed=$1 database=run_${R##*/} postgres url event_start event_sql
   database=${database//-/_}
   # Postgres folds an unquoted name to lower case, and a URL's name is read as written.
   database=${database,,}
   # Postgres cuts a longer name to 63 bytes, and two runs whose names agree that far would share it.
   [ "${#database}" -le 63 ] || fail "the run's database name $database is longer than Postgres's 63 bytes"
+  batch_pg_url
   if [ -f "$services_postgres" ]; then
-    postgres=$(<"$services_postgres")
+    postgres=$pg_url
     run_database_url url SKILL_SCENARIOS_POSTGRES_URL "$postgres" "$database" "this run creates a database there" || fail "$url"
     # A given server must let its login make a database. Nothing here checks that: the refusal a
     # server without the right gives is Postgres's own, in the run's fixture.log.
     pg_sql "$postgres" "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
       fail "CREATE DATABASE $database on $(safe_url "$postgres") failed; see $R/fixture.log"
-    pg_url=$postgres
     postgres=$(safe_url "$postgres")
   else
-    # The container's id, and the directory of its socket that services_up mounted; an inspect that
-    # answers nothing leaves both empty for the refusal below.
-    read -r postgres socket < <(docker inspect -f \
-      '{{.Id}} {{range .Mounts}}{{if eq .Destination "/var/run/postgresql"}}{{.Source}}{{end}}{{end}}' "$tag-pg") || true
-    [ -n "$postgres" ] && [ -n "$socket" ] || fail "no Postgres container $tag-pg with its socket for the run's Dispatch"
+    # The container's id, which dispatch.json names; an inspect that answers nothing leaves it
+    # empty for the refusal below.
+    postgres=$(docker inspect -f '{{.Id}}' "$tag-pg") || true
+    [ -n "$postgres" ] || fail "no Postgres container $tag-pg for the run's Dispatch"
     docker exec "$tag-pg" psql -U postgres -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
       fail "CREATE DATABASE $database failed; see $R/fixture.log"
-    pg_url="postgres:///postgres?host=$socket&user=postgres&sslmode=disable"
-    url="postgres:///$database?host=$socket&user=postgres&sslmode=disable"
+    url="postgres:///$database?${pg_url#*\?}"
   fi
   start_dispatch "$url" "${2:-}" "${@:3}"
   # The batch's NATS stream keeps each message ID for its duplicate window. Dispatch uses the
@@ -2295,6 +2302,22 @@ own_dispatch() {
     (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$seed") >>"$R/fixture.log" 2>&1 ||
       fail "seed.ts $seed failed; see $R/fixture.log"
   fi
+}
+
+# batch_pg_url sets pg_url, a login to the batch's Postgres, which label_texts gives the label's
+# entry: the server $services_postgres names, else the batch's own container's socket as the
+# postgres database. own_dispatch calls it for a run with a Dispatch of its own; a run with none (an
+# owner-cases session) calls it itself. Without it the label's world entry gets an empty
+# LEGION_TEST_PG_DSN, TestRigWorld skips, and label-texts.sh exits 1.
+batch_pg_url() {
+  local socket
+  if [ -f "$services_postgres" ]; then
+    pg_url=$(<"$services_postgres")
+    return
+  fi
+  socket=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/run/postgresql"}}{{.Source}}{{end}}{{end}}' "$tag-pg") || true
+  [ -n "$socket" ] || fail "no Postgres container $tag-pg with its socket for the batch's runs"
+  pg_url="postgres:///postgres?host=$socket&user=postgres&sslmode=disable"
 }
 
 # seed_dispatch SCENARIO seeds the run's own issue, and the owner's message when the scenario has
@@ -4923,9 +4946,9 @@ stored_run_fields() {
 # Then a line for each run, and the cells at COUNT (score.ts cells; a control form's cell keeps its
 # own count, and owner-cases' cells, each arm's, are over the run cases the counts name, so a Job
 # that ran some cases or one family is checked on the cells of those alone). A forward Job's runs
-# are in no cell here: its cell decisions come from scored-job.sh's forward-cell output, not this
-# command. Each case's count comes from the Job's own cell line for that case, never from the
-# caller: a Job runs each case to its form's runs unless it is told one count. It exits 0 only when
+# are in no cell here: its cell decisions come from `rig.sh forward-cell`, not this command. Each
+# case's count comes from the `rig.sh cell` line of that case in the logs, never from the caller of
+# this check: a Job runs each case to a count of its own. It exits 0 only when
 # every run is as stored, no entry was left out, every case the names hold has one count in the
 # logs that no scored run of it goes beyond (its scored runs counted as its scenario's row's quota
 # names, scored_scenario), every case a cell line names has a run,
@@ -4958,12 +4981,12 @@ cmd_check_stored() {
   local key outcome filled eligible case_var case_reader run_command cell_command quota arms gateway_429 label_features
   scored_names=$(bun "$here/scored-scenarios.ts" | paste -sd'|') && [ -n "$scored_names" ] ||
     fail "scored-scenarios.ts could not list the scored scenarios"
-  # A cell line of the Job's own names the case it ran and the count it ran that case to:
-  # `scored-job <scenario> <group> <case>, label <label>: ... count <n>[;,]`. A Job runs each case
-  # to its form's runs unless it is told one count, so a head Job runs A three times, B three times
-  # and C once: one number for the whole Job would read an honest Job as broken at 3 or a short
-  # one as clean at 1. Each label and case takes its own count from the Job's log.
-  local cell_count_re='^scored-job ('"$scored_names"') [a-z0-9-]+ ([A-Za-z0-9-]+), label ([A-Za-z0-9_-]+): .* count ([0-9]+)[;,]'
+  # The `rig.sh cell` line of a case in the Job's logs names the case and the count the Job ran it
+  # to: `cell <scenario> <label> <case>: ... count <n>[;,]`. A Job runs each case to a count of its
+  # own, so a head Job of owner-walk runs A three times, B three times and C once: one number for
+  # the whole Job would read an honest Job as broken at 3 or a short one as clean at 1. Each label
+  # and case takes its own count from the Job's log.
+  local cell_count_re='^cell ('"$scored_names"') ([A-Za-z0-9_-]+) ([A-Za-z0-9-]+): .* count ([0-9]+)[;,]'
   local object_re='^runs/(('"$scored_names"')-[A-Za-z0-9_-]+)\.(tar\.gz|row\.json)$'
   local store_re="^(stored|got) (${object_re:1:-1}) sha256 ([0-9a-f]{64})$"
   shift
@@ -5035,7 +5058,7 @@ cmd_check_stored() {
   for log in "$@"; do
     while IFS= read -r line; do
       [[ $line =~ $cell_count_re ]] && [ "${BASH_REMATCH[1]}" = "$scenario" ] || continue
-      key=${BASH_REMATCH[3]}$'\t'${BASH_REMATCH[2]}
+      key=${BASH_REMATCH[2]}$'\t'${BASH_REMATCH[3]}
       case " ${saw[$key]:-} " in
         *" ${BASH_REMATCH[4]} "*) ;;
         *) saw[$key]="${saw[$key]:+${saw[$key]} }${BASH_REMATCH[4]}" ;;

@@ -24,6 +24,7 @@ go_test(
         "apply_in_test.go",
         "fact_turn_test.go",
         "keep_before_carry_test.go",
+        "point_lock_test.go",
         "point_time_test.go",
         "points_test.go",
         "reentrant_test.go",

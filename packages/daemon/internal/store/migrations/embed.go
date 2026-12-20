@@ -67,6 +67,13 @@ const TaskCopies = 20261202072600
 // it would leave each to write the check again beside the foreign key.
 const OutboxKinds = 20261203030347
 
+// PhaseCompletedAtBackfill is the version of 20261220043735_phase_completed_at_backfill.up.sql,
+// which gives each phases row that holds a completion at the zero time a completion time, and
+// whose header carries that release's way back (WayBack): the one spelling of it every test that
+// runs the migration's statements or its way back names, in the store, the record, the engine and
+// the core's runner.
+const PhaseCompletedAtBackfill = 20261220043735
+
 // ErrNoWayBack is what WayBack answers, wrapped with the migration's file name, for a migration
 // whose header says it carries no way back: a rollback past it runs nothing for it.
 var ErrNoWayBack = errors.New("the migration carries no way back")
