@@ -206,6 +206,11 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
      The first pass removes such a file that no process holds at any age, and a clock pass removes it after 15 minutes.
      The daemon's other removals of stale git locks remove it at any age, as they remove their `.lock` files, with no read of `/proc`: `workspace-init`'s (`workspace.RemoveStaleGitLocks`) and the repository cache's (`workspace.RemoveStaleCacheLocks`).
 
+5. The launcher, as the container's PID 1 alone, runs the pod's watchman, jj's file monitor for the issue's workspace, for the life of the container ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod), `internal/launcher/watchman.go`).
+   It starts it right after the lock sweep's first pass, before any role, and no role's start waits for it.
+   watchman runs in `legion launcher watchman`, the init of a user, mount, PID and IPC namespace of its own (in a microVM pod a user, mount and IPC namespace) covered as the pack's is, since any client of its socket can have it run a command, and every role reaches the socket.
+   That init has watchman watch the workspace and waits for the crawl to end, then makes the socket every role is told, `WATCHMAN_SOCK=/var/run/legion/watchman/sock`, and then makes one snapshot of the working copy through watchman; a role's jj that comes before the socket finds none and walks the tree, as it does with no watchman.
+
 The pod's disk is declared in the pod template itself, as a generic ephemeral volume (`issuePod.disk`, `podkind.go`):
 `ReadWriteOnce`, of `runtime.kubernetes.issue_volume` (50Gi by default) and `storage_class`.
 Kubernetes creates its claim when the pod starts, names it `<pod>-issue` after the pod and the volume, makes the pod its owner, and deletes it when the pod goes;
@@ -782,9 +787,11 @@ A new clone runs these steps, in this order:
 
 - `configuration`, the git worktree's lock and the clone's git configuration;
 
-- `checkout`, the wait for a checkout's place and `jj sparse reset`.
+- `checkout`, the wait for a checkout's place and `jj sparse reset`;
 
-On a clone that is already there, the provision runs `workspace-delete` after `stale-locks` where a directory is left aside, as on a new clone, and `update-stale` (`jj workspace update-stale`) where the issue's workspace is there, and then `jj-configuration`, `github-delta`, `ref-pruning`, `jj-import` (`jj git import`) and `jj-track`; then, for a workspace that was there, `checkout-check`, whether its checkout finished, and `workspace-reset` where it did not and the workspace still carries the checkout marker (below); then `workspace-registration`, which restores the workspace's git worktree where the workspace is there and adds it where not; then `configuration`; then, after a `workspace-reset`, `workspace-delete`, the delete of the old workspace's directory; and where the workspace is new or holds no sparse pattern, `checkout`.
+- `jj-fsmonitor`, the clone's jj setting that makes the pod's watchman jj's file monitor (`fsmonitor.backend = "watchman"`), the provision's last jj command ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod)).
+
+On a clone that is already there, the provision runs `workspace-delete` after `stale-locks` where a directory is left aside, as on a new clone, and `update-stale` (`jj workspace update-stale`) where the issue's workspace is there, and then `jj-configuration`, `github-delta`, `ref-pruning`, `jj-import` (`jj git import`) and `jj-track`; then, for a workspace that was there, `checkout-check`, whether its checkout finished, and `workspace-reset` where it did not and the workspace still carries the checkout marker (below); then `workspace-registration`, which restores the workspace's git worktree where the workspace is there and adds it where not; then `configuration`; then, after a `workspace-reset`, `workspace-delete`, the delete of the old workspace's directory; where the workspace is new or holds no sparse pattern, `checkout`; and last `jj-fsmonitor`.
 
 Within `workspace-registration`, right after `jj workspace add` registers a fresh workspace and before any later step of the provision, `Provision` writes `.jj/legion-checkout` without following a link, and the marker stays until a `jj sparse reset` succeeds, after which `Provision` removes it.
 A stop between the checkout's end and that removal leaves the marker on a whole workspace, which `checkout-check` removes at the next pod start, before any role starts; a tmux launch likewise provisions a whole workspace that still carries the marker before its pane starts.
