@@ -142,7 +142,10 @@ func goalJobMinutes(r *goalRecord, name string, from, to time.Time) string {
 	if err := json.Unmarshal(r.JobMinutes, &doc); err != nil {
 		return fmt.Sprintf("UNKNOWN (the job-minutes file is not job-minutes.sh's output: %v)", err)
 	}
-	if !strings.EqualFold(doc.Repo, r.Repo) {
+	switch {
+	case doc.Repo == "":
+		return "UNKNOWN (the job-minutes file names no repository)"
+	case !strings.EqualFold(doc.Repo, r.Repo):
 		return fmt.Sprintf("UNKNOWN (the job-minutes file is for %s, not %s)", doc.Repo, r.Repo)
 	}
 	i := slices.IndexFunc(doc.Windows, func(w goalJobMinutesWindow) bool { return w.From.Equal(from) && w.To.Equal(to) })

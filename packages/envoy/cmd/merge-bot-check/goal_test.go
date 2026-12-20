@@ -276,7 +276,7 @@ func TestGoalReadsAKeyAbsentAndAKeySetToNull(t *testing.T) {
 		{"main-record-data-null", func(r *goalRecord) { r.Landed[0].Publications[0].Data = nil }, nil, 3, "landed commit landed-c record: main record has no read_through"},
 		{"main-record-data-absent", nil, func(m map[string]any) { delete(goalJSONRow(goalJSONRow(m, "landed", 0), "publications", 0), "data") },
 			3, "landed commit landed-c record: read main record artifact 701: artifact 701 has no recorded bytes"},
-		{"job-minutes-null", nil, func(m map[string]any) { m["job_minutes"] = nil }, 0, "runner job-minutes, the window: UNKNOWN (the job-minutes file is for , not acme/widgets)"},
+		{"job-minutes-null", nil, func(m map[string]any) { m["job_minutes"] = nil }, 0, "runner job-minutes, the window: UNKNOWN (the job-minutes file names no repository)"},
 		{"job-minutes-absent", nil, nil, 0, "runner job-minutes, the window: UNKNOWN (no --job-minutes-file was given)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
