@@ -17,8 +17,8 @@ import (
 // through the machines' Deps that openSupervision builds. The planner's completion starts the
 // implementer's step, which the workflow core owes. The runtime refuses that worker's first spawn
 // and holds its second, and while the second is held the store holds the refusal as the start error
-// of the implementer step's owed start (core_start_errors), which the controller point and the
-// outage issue quote. A machine whose Deps.RecordStartFailure is nil records nothing there.
+// of the implementer step's owed start (core_start_errors), which the alert point and the outage
+// issue quote. A machine whose Deps.RecordStartFailure is nil records nothing there.
 func TestTheDaemonRecordsAFailedStartAgainstTheStepsLiveObligation(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
