@@ -13,8 +13,8 @@ import (
 
 // SessionPlacingNames are the variables that decide where Oh My Pi keeps the session a resume
 // reads: its config root and agent directory, under which a file session lives (PI_CONFIG_DIR,
-// PI_CODING_AGENT_DIR, and OMP_CONFIG_ROOT, which from the pinned Oh My Pi on replaces the config
-// root the agent directory and file sessions live under), its session store (OMP_SESSION_STORAGE),
+// PI_CODING_AGENT_DIR, and OMP_CONFIG_ROOT, which replaces the config root the agent directory and
+// file sessions live under), its session store (OMP_SESSION_STORAGE),
 // and the session database's URL, by pointer or by value (OMP_SESSION_SQL_DSN_FILE,
 // OMP_SESSION_SQL_DSN). The Sandbox runtime refuses the same names in an operator's pod, from
 // ompdirs', ompsessions' and podsafety's constants (sandbox.CheckPod), and
@@ -72,8 +72,8 @@ const ClaudeConfigDirVariable = "CLAUDE_CONFIG_DIR"
 var ClaudeDisabledFeatures = []string{"CLAUDE_CODE_DISABLE_CRON"}
 
 // SessionExclusiveVariable is the variable that holds a resumed Oh My Pi to the session it was
-// told to resume. From the pinned Oh My Pi on, a session another live process still holds moves
-// the resuming process onto a new session id, which the daemon never recorded: under the SQL
+// told to resume. A session another live process still holds moves the resuming process onto a new
+// session id, which the daemon never recorded: under the SQL
 // store, which holds a lease per session, the resume first waits up to 35 s for the holder's lease;
 // under the file store a tmux pane keeps, it moves at its first write. Set to
 // SessionExclusiveValue, nothing moves: that resume ends the process non-zero, and so do a lease
