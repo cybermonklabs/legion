@@ -71,11 +71,6 @@ type keySetRead struct {
 // subplan only while its estimated rows, at their width, fit in hash_mem, a multiple of work_mem,
 // and its estimates grow with the issues, so that plan is the one the server's statement gets over
 // Tenfold's issues. A plain /api/v2 read runs the plan made for its arguments alone.
-//
-// At 06e6d430 the none arm is `key not in (select key from priority_inherited…)` inside the priority
-// arm's disjunction, and a plain /api/v2 read runs at the database's work_mem: under the last plan
-// each /api/v2 walking text scans priority_inherited again for each issue that it tests, and the
-// stored text reads priority_keys again for each issue under every level and none.
 func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -25,8 +25,9 @@
 #                 loops); each text with its parameters kept once. Each kept statement (a stream's
 #                 declared cursor standing for its fetches) is prepared and run under EXPLAIN
 #                 (ANALYZE, BUFFERS) with those parameters, once under plan_cache_mode
-#                 force_custom_plan and once under force_generic_plan, in a transaction it rolls
-#                 back, and its time and shared buffers are recorded; a form the build refuses is
+#                 force_custom_plan and once under force_generic_plan, at the work_mem its read's
+#                 transaction set where it set one (a plain /api/v2 read's), in a transaction it
+#                 rolls back, and its time and shared buffers are recorded; a form the build refuses is
 #                 recorded with its status, its error code and the count of listing statements it
 #                 sent. Then run-step.sh issue-lists --probe with the mix at the sum of its rates
 #                 (10.98 requests a second, which the mix's header names), 1,000 sessions, writes at
@@ -1331,11 +1332,11 @@ statement_filter='fromjson? // empty
       or (($text | test("^with\\b")) and ($text | test("\\b(insert|update|delete)\\b") | not)))
   | select(($text | test("^fetch\\b")) or (.sql | test("\\bissues\\b"; "i")))'
 
-# window_statements BEFORE AFTER: statement_filter over the bytes the stack Postgres's jsonlog
-# gained from the sizes BEFORE to the sizes AFTER (jsonlog_sizes before and after the window): of
-# each file AFTER names, its bytes past the size BEFORE gives it (from its start for a file not yet
-# written then) up to its size AFTER, so each window reads its own bytes and not the whole log.
-window_statements() {
+# window_bytes BEFORE AFTER: the bytes the stack Postgres's jsonlog gained from the sizes BEFORE to
+# the sizes AFTER (jsonlog_sizes before and after the window): of each file AFTER names, its bytes
+# past the size BEFORE gives it (from its start for a file not yet written then) up to its size
+# AFTER, so each window reads its own bytes and not the whole log.
+window_bytes() {
   local size file from
   while read -r size file; do
     [ -n "$file" ] || continue
@@ -1343,7 +1344,24 @@ window_statements() {
     from=${from:-0}
     ((size > from)) || continue
     dd if="$file" iflag=skip_bytes,count_bytes skip="$from" count=$((size - from)) bs=1M status=none
-  done <<<"$2" | jq -R -c "$statement_filter"
+  done <<<"$2"
+}
+
+# window_statements BEFORE AFTER: statement_filter over window_bytes.
+window_statements() {
+  window_bytes "$1" "$2" | jq -R -c "$statement_filter"
+}
+
+# window_work_mem BEFORE AFTER: the work_mem that the window's last statement of database dispatch
+# that sets one for its own transaction names (set_config('work_mem', '<value>', true), as
+# api's inPlainReadSnapshot sends it), or nothing where none does: the statements a request reads
+# in that transaction run at that work_mem, so their EXPLAIN must too, where Postgres would
+# otherwise plan them at the database's own and choose plans the server does not run.
+# shellcheck disable=SC2016 # jq's program, whose $-words are its own
+window_work_mem() {
+  window_bytes "$1" "$2" | jq -R -r 'fromjson? // empty
+    | select((.dbname // "") == "dispatch" and (.application_name // "") != "psql")
+    | .message | capture("set_config\\(\\s*'"'"'work_mem'"'"'\\s*,\\s*'"'"'(?<v>[^'"'"']+)'"'"'\\s*,\\s*true\\s*\\)").v' | tail -n 1
 }
 
 # keep_form_statements WINDOW BACKGROUND: of the statements of a form's window (the file WINDOW,
@@ -1438,10 +1456,11 @@ form_headers() {
 # first page (PAGE first), as the form's name, or its last (PAGE last), as MIX_FORM-last, with the
 # form's headers (form_headers). It keeps the answer's body (<form>.body), the statements of the
 # request's window of the stack Postgres's jsonlog and those kept as its own (<form>.window.jsonl
-# and <form>.statements.json), and its line of forms.jsonl, and sends it with the User-Agent of its
-# name, so its line of Dispatch's log is its own.
+# and <form>.statements.json), the work_mem its read's transaction set (window_work_mem, null where
+# it set none), and its line of forms.jsonl, and sends it with the User-Agent of its name, so its
+# line of Dispatch's log is its own.
 explain_request() {
-  local mix_form=$1 page=$2 rate=$3 path=$4 who=$5 encoding=$6 trees=$7 form=$1 before after status bytes ttfb total code
+  local mix_form=$1 page=$2 rate=$3 path=$4 who=$5 encoding=$6 trees=$7 form=$1 before after status bytes ttfb total code work_mem
   [ "$page" = first ] || form=$mix_form-last
   form_headers "$form" "$who" "$encoding" "$trees" "$work/tmp/explain-headers"
   before=$(jsonlog_sizes)
@@ -1454,13 +1473,14 @@ explain_request() {
     fail "could not read the statements of the form $form from the stack Postgres's jsonlog"
   keep_form_statements "$dir/$form.window.jsonl" "$dir/background.statements.jsonl" >"$dir/$form.statements.json" ||
     fail "could not keep the form $form's own statements (explain/$form.window.jsonl)"
+  work_mem=$(window_work_mem "$before" "$after") || fail "could not read the work_mem of the form $form's read from the stack Postgres's jsonlog"
   code=$({ gzip -dc <"$dir/$form.body" 2>/dev/null || cat -- "$dir/$form.body"; } | jq -r '.error.code // .code // empty' 2>/dev/null || true)
   jq -c --arg form "$form" --arg mix_form "$mix_form" --arg page "$page" --arg rate "$rate" --arg path "$path" --arg who "$who" \
     --arg encoding "$encoding" --arg trees "$trees" --arg status "${status:-000}" --arg bytes "${bytes:-0}" --arg ttfb "${ttfb:-0}" \
-    --arg total "${total:-0}" --arg code "$code" \
+    --arg total "${total:-0}" --arg code "$code" --arg work_mem "$work_mem" \
     '{form: $form, mix_form: $mix_form, page: $page, rate: ($rate | tonumber), path: $path, identity: $who, encoding: $encoding,
       trees: ($trees == "true"), status: ($status | tonumber), bytes: ($bytes | tonumber), first_byte_s: ($ttfb | tonumber),
-      total_s: ($total | tonumber), error_code: $code} + .' "$dir/$form.statements.json" >>"$dir/forms.jsonl" ||
+      total_s: ($total | tonumber), error_code: $code, work_mem: (if $work_mem == "" then null else $work_mem end)} + .' "$dir/$form.statements.json" >>"$dir/forms.jsonl" ||
     fail "could not record the form $form (explain/$form.statements.json)"
   note "explain: $form answered $status, $bytes bytes: $(jq -r '"\(.statements | map(select(.sql | test("^\\s*fetch\\s"; "i") | not)) | length) statements and \(.fetches) fetches of its own, of the window'"'"'s \(.window_reads) reads (\(.dropped_as_loops) dropped as the loops'"'"', \(.dropped_as_repeats) as repeats)"' "$dir/$form.statements.json")"
 }
@@ -1529,7 +1549,7 @@ explain_forms() {
       printf '# The forms'"'"' statements before the load, run %s\n\n' "$run"
     fi
     printf 'Dispatch %s (the %s), on a clone of the seeded template; %s.\n\n' "$dispatch_commit" "$side" "$version"
-    printf 'How: one request of each form of %s%s, one at a time, with the form'"'"'s identity, encoding and trees header. A form'"'"'s statements are the "execute" lines of database dispatch in the stack Postgres'"'"'s jsonlog (log_min_duration_statement = 0 for this phase alone) from the request'"'"'s start to 2 s after its answer that are reads (after leading whitespace and comments the text starts with select, with and no insert, update or delete in it, declare, or fetch) and name issues or fetch; less each whose text, without its parameters, the same filter read in a request-free window of 10 s before the forms (Dispatch'"'"'s own loops); each text with its parameters kept once (Fetches counts a stream'"'"'s fetches before that). Each but a cursor'"'"'s fetch (the declared cursor'"'"'s query stands for them) is prepared and run under EXPLAIN (ANALYZE, BUFFERS) with the logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, in a transaction rolled back. Shared buffers are the plan'"'"'s hit + read. A refused form sent no listing statement where its count is 0. A loop'"'"'s read that the request-free window missed and that ran in a form'"'"'s window is listed with that form.\n\n' "$mixes" "$how_pages"
+    printf 'How: one request of each form of %s%s, one at a time, with the form'"'"'s identity, encoding and trees header. A form'"'"'s statements are the "execute" lines of database dispatch in the stack Postgres'"'"'s jsonlog (log_min_duration_statement = 0 for this phase alone) from the request'"'"'s start to 2 s after its answer that are reads (after leading whitespace and comments the text starts with select, with and no insert, update or delete in it, declare, or fetch) and name issues or fetch; less each whose text, without its parameters, the same filter read in a request-free window of 10 s before the forms (Dispatch'"'"'s own loops); each text with its parameters kept once (Fetches counts a stream'"'"'s fetches before that). Each but a cursor'"'"'s fetch (the declared cursor'"'"'s query stands for them) is prepared and run under EXPLAIN (ANALYZE, BUFFERS) with the logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, at the work_mem the read'"'"'s transaction set where the window holds its set_config of work_mem (a plain /api/v2 read'"'"'s), in a transaction rolled back. Shared buffers are the plan'"'"'s hit + read. A refused form sent no listing statement where its count is 0. A loop'"'"'s read that the request-free window missed and that ran in a form'"'"'s window is listed with that form.\n\n' "$mixes" "$how_pages"
     cat -- "$dir/table.md"
     printf '\n%s statement plans did not EXPLAIN.\n' "$explain_errors"
   } >"$out/explain.md"
@@ -1546,7 +1566,7 @@ explain_forms() {
 # and generic, into DIR: forms.jsonl, plans.jsonl and each request's and statement's files. The
 # plans that did not EXPLAIN are added to explain_errors.
 explain_pass() {
-  local dir=$1 pages=$2 rate form who path encoding trees before after last item sql args plan i n=0
+  local dir=$1 pages=$2 rate form who path encoding trees before after last item sql args plan i work_mem n=0
   shift 2
   mkdir -p -- "$dir"
   stack_psql postgres -c "alter system set log_destination = 'stderr,jsonlog'" -c 'alter system set log_min_duration_statement = 0' \
@@ -1581,19 +1601,22 @@ explain_pass() {
   stack_psql postgres -c 'alter system reset log_min_duration_statement' -c 'alter system reset log_destination' \
     -c 'select pg_reload_conf()' >/dev/null || fail "could not turn the stack Postgres's statement log off"
 
-  # Each statement but a cursor's fetches, the declared cursor as its own query.
-  jq -c '.form as $f | .statements | to_entries[] | select(.value.sql | test("^\\s*fetch\\s"; "i") | not)
-    | {form: $f, i: .key, args: .value.args,
+  # Each statement but a cursor's fetches, the declared cursor as its own query, with the work_mem
+  # of its form's read where that read set one.
+  jq -c '.form as $f | (.work_mem // "") as $w | .statements | to_entries[] | select(.value.sql | test("^\\s*fetch\\s"; "i") | not)
+    | {form: $f, i: .key, args: .value.args, work_mem: $w,
        sql: (.value.sql | sub("^\\s*declare\\s+\\S+\\s+no\\s+scroll\\s+cursor\\s+for\\s+"; ""; "i"))}' "$dir/forms.jsonl" >"$dir/todo.jsonl" ||
     fail "could not list the forms' statements (${dir#"$out"/}/forms.jsonl)"
   : >"$dir/plans.jsonl"
   while IFS= read -r item; do
     form=$(jq -r .form <<<"$item") i=$(jq -r .i <<<"$item") args=$(jq -r .args <<<"$item") sql=$(jq -r .sql <<<"$item")
+    work_mem=$(jq -r .work_mem <<<"$item")
     for plan in custom generic; do
       note "explain: $form statement $i, the $plan plan"
       {
         printf 'set plan_cache_mode = force_%s_plan;\n' "$plan"
         printf "set statement_timeout = '%s';\n" "$explain_statement_timeout"
+        [ -z "$work_mem" ] || printf "set work_mem = '%s';\n" "$work_mem"
         printf 'prepare issue_list_form as %s;\n' "$sql"
         printf 'begin;\n'
         if [ -n "$args" ]; then
@@ -1604,7 +1627,8 @@ explain_pass() {
         printf 'rollback;\n'
       } >"$dir/$form.$i.$plan.sql"
       if stack_psql dispatch -f "$dir/$form.$i.$plan.sql" >"$dir/$form.$i.$plan.json" 2>"$dir/$form.$i.$plan.err"; then
-        jq -c --arg form "$form" --argjson i "$i" --arg plan "$plan" --arg file "${dir#"$out"/}/$form.$i.$plan.json" "$plan_terms"' .[0] | {form: $form, statement: $i, plan: $plan,
+        jq -c --arg form "$form" --argjson i "$i" --arg plan "$plan" --arg work_mem "$work_mem" --arg file "${dir#"$out"/}/$form.$i.$plan.json" "$plan_terms"' .[0] | {form: $form, statement: $i, plan: $plan,
+          work_mem: (if $work_mem == "" then null else $work_mem end),
           execution_ms: ."Execution Time", planning_ms: ."Planning Time",
           shared_hit: .Plan."Shared Hit Blocks", shared_read: .Plan."Shared Read Blocks",
           planning_shared_hit: (.Planning."Shared Hit Blocks" // 0), planning_shared_read: (.Planning."Shared Read Blocks" // 0),
@@ -1919,7 +1943,7 @@ run_load() {
 # ---- v2-explain --------------------------------------------------------------------------------
 
 # v2_explain_how: how explain-v2.md and explain-v2.json read what they give, which both print.
-v2_explain_how="How: one request of each form of routes-INFRA-7548-v2-tenfold.txt and of routes-INFRA-7548-v2-priority-gate.txt (a form both name once) at its first page, and one of its last page as a form of its own, <form>-last, where its first page is not its last (offset= the last multiple of the page's limit below the first page's total, or, where the total is null, changed_after= the first page's changed_through), one at a time, on a clone of the seeded template; then the forms of routes-INFRA-7548-v2-priority-gate.txt so again with the boot fills of priority_members and issue_resolved not done (The query-plan gate's priority forms, below); each statement of a request (explain.md says which are its own) but a cursor's fetches prepared and run under EXPLAIN (ANALYZE, BUFFERS) with its logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, in a transaction rolled back. The server time is elapsed_ms, db_ms and db_calls of the request's line of Dispatch's log (explain-dispatch.log, and explain-not-done-dispatch.log for the pass with the fills not done, by its User-Agent loadgen-issue-list/<form>). Shared hit and read are the top node's buffers, which count every node below it, and the rows the top node's actual rows times its loops. A statement's terms are each CTE, InitPlan and SubPlan that hangs off its main plan's tree, and the main plan: a term's time is its node's actual total time times its actual loops, and its share that time as a percentage of the statement's execution time. A node's time holds every node's below it, and PostgreSQL runs a CTE's plan where its CTE Scan first reads it, so a CTE's time is also inside the time of the term that scans it, the main plan or another CTE: each share is of the whole execution, and the shares do not add up to 100."
+v2_explain_how="How: one request of each form of routes-INFRA-7548-v2-tenfold.txt and of routes-INFRA-7548-v2-priority-gate.txt (a form both name once) at its first page, and one of its last page as a form of its own, <form>-last, where its first page is not its last (offset= the last multiple of the page's limit below the first page's total, or, where the total is null, changed_after= the first page's changed_through), one at a time, on a clone of the seeded template; then the forms of routes-INFRA-7548-v2-priority-gate.txt so again with the boot fills of priority_members and issue_resolved not done (The query-plan gate's priority forms, below); each statement of a request (explain.md says which are its own) but a cursor's fetches prepared and run under EXPLAIN (ANALYZE, BUFFERS) with its logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, at the work_mem the read's transaction set where the request's window holds its set_config of work_mem (a plain /api/v2 read's: the record's work_mem), in a transaction rolled back. The server time is elapsed_ms, db_ms and db_calls of the request's line of Dispatch's log (explain-dispatch.log, and explain-not-done-dispatch.log for the pass with the fills not done, by its User-Agent loadgen-issue-list/<form>). Shared hit and read are the top node's buffers, which count every node below it, and the rows the top node's actual rows times its loops. A statement's terms are each CTE, InitPlan and SubPlan that hangs off its main plan's tree, and the main plan: a term's time is its node's actual total time times its actual loops, and its share that time as a percentage of the statement's execution time. A node's time holds every node's below it, and PostgreSQL runs a CTE's plan where its CTE Scan first reads it, so a CTE's time is also inside the time of the term that scans it, the main plan or another CTE: each share is of the whole execution, and the shares do not add up to 100."
 
 # v2_gate_mix is the route mix of the query-plan gate's priority forms (priority=none and every
 # priority level, as four readers), which v2-explain reads after the v2 mix: each of its forms is
@@ -1961,12 +1985,14 @@ SQL
 # v2_fill_states FILE WHEN: the cursor and done of each fill of fills_v2 that the stack's database
 # dispatch holds, a JSON line each ({when, table, cursor, done}) appended to FILE.
 v2_fill_states() {
-  local table present
+  local table present reading
   for table in "${fills_v2[@]}"; do
     present=$(stack_psql dispatch -c "select to_regclass('public.$table') is not null") || fail "could not read whether the stack's database holds $table"
     [ "$present" = t ] || continue
-    stack_psql dispatch -c "select json_build_object('when', '$2', 'table', '$table', 'cursor', cursor, 'done', done) from $table" >>"$1" ||
+    reading=$(stack_psql dispatch -c "select json_build_object('cursor', cursor, 'done', done) from $table") ||
       fail "could not read $table in the stack's database"
+    jq -c --arg when "$2" --arg table "$table" '{when: $when, table: $table} + .' <<<"$reading" >>"$1" ||
+      fail "could not write the reading of $table ($reading)"
   done
 }
 

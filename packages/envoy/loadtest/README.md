@@ -4474,7 +4474,8 @@ mode, which the script's header describes in full:
   leading whitespace and comments) that name `issues` or fetch, less each whose text, without its
   parameters, a request-free window of 10 s before the forms read (Dispatch's own loops), each text
   with its parameters once. It runs each under `EXPLAIN (ANALYZE, BUFFERS)` with its parameters,
-  once on a custom plan and once on a generic one, in a transaction it rolls back (`explain.md`; a
+  once on a custom plan and once on a generic one, at the `work_mem` the read's transaction set
+  where the log holds its `set_config` of `work_mem` (a plain `/api/v2` read's), in a transaction it rolls back (`explain.md`; a
   refused form records 0 listing statements). Then `run-step.sh issue-lists --probe` with
   the mix at `--requests 10.98`, 1,000 sessions, writes at 20.6 a second (ten times production's
   ~177,700 a day), a 5-minute warm-up, a 30-minute window and `LOADTEST_MAX_BUSY_BEFORE=1`; then
