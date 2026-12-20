@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+// The ranks run released, daemon, controller, operator, weakest first: the controller's suspension
+// outranks the daemon's, which is a park, a linger, a close or a carry of the claim's issue, since
+// it holds against every rule, and ranks under the operator's.
+func TestSuspensionRankPutsTheControllerUnderTheOperator(t *testing.T) {
+	t.Parallel()
+	ordered := []SuspendSource{SuspendedByReleased, SuspendedByDaemon, SuspendedByController, SuspendedByOperator}
+	for i, source := range ordered {
+		if got, want := suspensionRank(source), i+1; got != want {
+			t.Errorf("suspensionRank(%q) = %d, want %d", source, got, want)
+		}
+	}
+}
+
 // A start or a delivery that meets a suspension that holds waits, and RuleHoldError says why: it
 // names the source that holds the agent, landed or held for its turn, and wraps that holder's own
 // wait, which says whose resume lifts it. A controller's hold named as the operator's would send

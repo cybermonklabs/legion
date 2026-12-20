@@ -36,8 +36,11 @@ import (
 // attempt short of its limit (budgetResets names each that may). Delete a check here when the
 // compiler comes to hold it.
 //
-// The test follows the text from the sources that the negative control of the check
-// c-the-outcome-is-not-a-string names (refusalWords):
+// The negative control of the check c-the-outcome-is-not-a-string, in dispatch://INFRA-3136's
+// verification.md, names each shape of a match this test claims to find, and
+// TestOutcomeSourceFindsEachPlantedShape plants each one in a copy of one of these four packages
+// and holds the analysis here to finding it. The test follows the text from the sources named in
+// the negative control (refusalWords):
 //
 //   - within one function, and through a variable that ranges over a list or a map of the texts;
 //   - into the parameters of the package's own declared functions (assignments);
@@ -437,7 +440,8 @@ func outcomeImporter(t *testing.T, fileset *gotoken.FileSet) types.Importer {
 }
 
 // checkOutcomeSource type-checks the source in dir as the package path (testtypes.CheckPackage):
-// one of the packages this test reads.
+// one of the packages this test reads, from its own directory or from a copy with a shape
+// planted in it (plantShape), which the analysis then reads as it reads that package.
 func checkOutcomeSource(t *testing.T, fileset *gotoken.FileSet, imports types.Importer, path, dir string) *goSource {
 	t.Helper()
 	checked, err := testtypes.CheckPackage(fileset, imports, path, dir)

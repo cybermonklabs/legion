@@ -9,7 +9,12 @@
 package launcher
 
 import (
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 
 	"github.com/sjawhar/legion/daemon/internal/startwalk"
 )
@@ -68,6 +73,18 @@ var heldStarts = map[string]heldStart{
 //
 // The walk is internal/startwalk's: variable type analysis over the program, with its rules for
 // the callbacks the standard library makes and for functions stored in package variables.
+//
+// It cannot pass by reading nothing, nor with a rule of its own broken: its control plants starts
+// the launcher would reach, and must see each named (plantedStarts): a bare cmd.Run in
+// newCheckInstall; one in a package variable's function that newCheckInstall hands to
+// context.AfterFunc; procgroup.NoReaper handed to procgroup.Run in place of the guard's starter;
+// the install's run of the check as it was before the guard took it (a bare cmd.Run in
+// leakguard.verifyServed); a closure only sync.Once.Do calls; a start made through each other
+// shape Go gives it: a method value called, a method value handed to a helper, to errgroup.Go and
+// to sync.OnceValue, a method expression, and a method promoted from an embedded *exec.Cmd and
+// called through an interface; a writer only fmt calls; a method value stored in a package
+// variable; and functions an init stores into a package variable's field and element. And a
+// command only formatted, which starts nothing, must stay unnamed.
 func TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt(t *testing.T) {
 	t.Parallel()
 	t.Run("this tree", func(t *testing.T) {
@@ -89,10 +106,179 @@ func TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt(t *testin
 		}
 		for call := range heldStarts {
 			if len(sites[call]) == 0 {
-				t.Errorf("heldStarts allows %s, which the walk no longer reaches. Remove it only if the code that started it is gone: if that code is still there, the walk has gone blind to it", call)
+				t.Errorf("heldStarts allows %s, which the walk no longer reaches. Remove it only if the code that started it is gone: if that code is still there, the walk has gone blind to it, and the control subtest names the rule that broke", call)
 			}
 		}
 	})
+	t.Run("planted starts are named", func(t *testing.T) {
+		overlay := map[string][]byte{}
+		plant(t, overlay, "leakcheck.go", "\tif dir == \"\" {\n\t\tdir = leakguard.InstallDir\n\t}\n",
+			"\tif dir == \"\" {\n\t\tdir = leakguard.InstallDir\n\t}\n"+
+				"\t_ = exec.Command(\"/bin/true\").Run()\n"+
+				"\t_ = context.AfterFunc(context.Background(), plantedCallback)\n"+
+				"\tplantedStarts()\n")
+		plant(t, overlay, "leakcheck.go", "", "\nvar plantedCallback = func() { _ = exec.Command(\"/bin/false\").Run() }\n")
+		// The defect this check came from: the install's run of the check with a bare cmd.Run, in
+		// another package the launcher calls.
+		plant(t, overlay, "../leakguard/install.go", "procgroup.Err(procgroup.Run(cmd, start))",
+			"procgroup.Err(cmd.Run())")
+		planted, err := filepath.Abs(filepath.Join(testcheckout.Dir(t), "planted_starts.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		overlay[planted] = []byte(plantedStartsSource)
+		starts := launcherProcessStarts(t, overlay)
+		for _, want := range []struct{ what, caller string }{
+			{"the bare cmd.Run in newCheckInstall", launcherPackage + ".newCheckInstall"},
+			{"the package variable's start handed to context.AfterFunc", launcherPackage + ".init$"},
+			{"procgroup.NoReaper in place of the guard's starter", "github.com/sjawhar/legion/daemon/internal/procgroup.NoReaper"},
+			{"the install's run as it was before the guard", "github.com/sjawhar/legion/daemon/internal/leakguard.verifyServed"},
+			{"a closure only sync.Once.Do calls", launcherPackage + ".plantedClosure$1"},
+			{"a method value called", launcherPackage + ".plantedMethodValue"},
+			{"a method value handed to a helper", launcherPackage + ".plantedHelperValue"},
+			{"a method value handed to errgroup.Go", launcherPackage + ".plantedErrgroup"},
+			{"a method value handed to sync.OnceValue", launcherPackage + ".plantedOnceValue"},
+			{"a method expression", launcherPackage + ".plantedMethodExpression"},
+			{"a method promoted from an embedded *exec.Cmd, called through an interface", launcherPackage + ".plantedPromoted"},
+			{"a writer handed to fmt.Fprint as an io.Writer", "(" + launcherPackage + ".plantedWriter).Write"},
+			{"a method value stored in a package variable", launcherPackage + ".plantedStoredBound"},
+			{"a function stored into a package variable's field in an init", launcherPackage + ".plantedFieldStart"},
+			{"a function stored into a package variable's element in an init", launcherPackage + ".plantedElementStart"},
+		} {
+			// Every start the walk answers is a process start, a promoted method's wrapper
+			// included, whose own name is its receiver's, so a row is matched by its caller.
+			named := slices.ContainsFunc(starts, func(start startwalk.Start) bool {
+				return start.Caller == want.caller || strings.HasSuffix(want.caller, "$") && strings.HasPrefix(start.Caller, want.caller)
+			})
+			if !named {
+				t.Errorf("the check did not name %s, so it could pass over a real one; it named: %v", want.what, starts)
+			}
+		}
+		// Formatting a command puts it into an interface and starts nothing, so it must not be
+		// named, or the gate would go red on a log line.
+		for _, start := range starts {
+			if start.Caller == launcherPackage+".plantedFormatted" {
+				t.Errorf("the check named %v, a command only formatted, which starts nothing", start)
+			}
+		}
+	})
+}
+
+// plantedStartsSource is the file the control adds to the launcher's package: one function per
+// shape a start can take beyond a plain call, each called from plantedStarts, which the control
+// calls from newCheckInstall.
+const plantedStartsSource = `package launcher
+
+import (
+	"fmt"
+	"os/exec"
+	"sync"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
+)
+
+func plantedStarts() {
+	plantedClosure()
+	plantedMethodValue()
+	plantedHelperValue()
+	plantedErrgroup()
+	plantedOnceValue()
+	plantedMethodExpression()
+	plantedPromoted()
+	plantedFormatted()
+	plantedInterfaceHanded()
+	plantedStoredBound()
+	plantedFieldStored()
+	plantedNoReaper()
+}
+
+func plantedFormatted() { _ = fmt.Sprint(exec.Command("/bin/true")) }
+
+// plantedNoReaper hands procgroup.Run the start of a process that does not reap, where every child
+// of the launcher's own starts through the guard's starter (pidGuard.starter).
+func plantedNoReaper() { _ = procgroup.Run(exec.Command("/bin/true"), procgroup.NoReaper) }
+
+func plantedClosure() {
+	var once sync.Once
+	once.Do(func() { _ = exec.Command("/bin/true").Run() })
+}
+
+func plantedMethodValue() {
+	run := exec.Command("/bin/true").Run
+	_ = run()
+}
+
+func plantedHelperValue() { plantedRun(exec.Command("/bin/true").Run) }
+
+func plantedRun(run func() error) { _ = run() }
+
+func plantedErrgroup() {
+	var group errgroup.Group
+	group.Go(exec.Command("/bin/true").Run)
+	_ = group.Wait()
+}
+
+func plantedOnceValue() { _ = sync.OnceValue(exec.Command("/bin/true").Run)() }
+
+func plantedMethodExpression() {
+	run := (*exec.Cmd).Run
+	_ = run(exec.Command("/bin/true"))
+}
+
+type plantedEmbedded struct{ *exec.Cmd }
+
+func plantedPromoted() {
+	var runner interface{ Run() error } = plantedEmbedded{exec.Command("/bin/true")}
+	_ = runner.Run()
+}
+
+type plantedWriter struct{}
+
+func (plantedWriter) Write(p []byte) (int, error) {
+	_ = exec.Command("/bin/true").Run()
+	return len(p), nil
+}
+
+func plantedInterfaceHanded() { fmt.Fprint(plantedWriter{}, "x") }
+
+var plantedBound = exec.Command("/bin/true").Run
+
+func plantedStoredBound() { _ = sync.OnceValue(plantedBound)() }
+
+// plantedMarker is the result type of the two functions an init stores below: a func() would be
+// among the callees variable type analysis gives some dependency's own dynamic call of a func()
+// (gRPC's, which the launcher reaches), and the walk would reach it that way with the store rule
+// removed.
+type plantedMarker struct{}
+
+var plantedTable struct{ onStart func() plantedMarker }
+
+var plantedArray [1]func() plantedMarker
+
+// Named rather than literal, so their names do not depend on how many init functions the package
+// has; each is stored by the init alone and reached only through the store.
+func plantedFieldStart() plantedMarker { _ = exec.Command("/bin/true").Run(); return plantedMarker{} }
+
+func plantedElementStart() plantedMarker { _ = exec.Command("/bin/false").Run(); return plantedMarker{} }
+
+func init() {
+	plantedTable.onStart = plantedFieldStart
+	plantedArray[0] = plantedElementStart
+}
+
+func plantedFieldStored() {
+	_ = sync.OnceValue(plantedTable.onStart)()
+	_ = sync.OnceValue(plantedArray[0])()
+}
+`
+
+// plant is startwalk.Plant in this package's files, importing os/exec and procgroup where the
+// file does not.
+func plant(t *testing.T, overlay map[string][]byte, file, anchor, replacement string) {
+	t.Helper()
+	startwalk.Plant(t, overlay, file, anchor, replacement, "os/exec", "github.com/sjawhar/legion/daemon/internal/procgroup")
 }
 
 // launcherProcessStarts walks the launcher's process from launcher.Run and launcher.RoleInit, with
