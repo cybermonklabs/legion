@@ -25,7 +25,14 @@ body: |-
   body through a pooled buffer, with the same bytes. The shared listener roster starts its next
   fetch ahead of the stored answer's expiry, by twice the process's last fetch and at most half the
   5 s TTL, so the next answer is usually stored before the reads need it; no read gets an answer
-  older than the TTL, and a listener silence never replaces a stored answer still inside its TTL.
+  older than the TTL, and a listener silence never replaces a stored answer still inside its TTL:
+  an early fetch whose listener fails, times out or is refilling stores nothing, and the first read
+  after the answer's expiry fetches again. A commit that inserts a reply, changes a message's
+  `in_reply_to`, `target`, `author` or `issue_key`, deletes a message or writes a read-by-id row
+  settles `user_agent_unread` under transaction advisory locks of a class of its own, at most 256
+  per transaction, one for each stripe of the thread roots its writes reach, so a concurrent change
+  of a thread's ancestry never leaves a kept count stale; such a commit at an isolation level other
+  than READ COMMITTED is refused with SQLSTATE 55000.
 time: 2026-12-03T18:45:01Z
 custom:
   Issue: pr6945

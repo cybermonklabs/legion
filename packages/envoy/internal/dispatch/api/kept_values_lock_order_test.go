@@ -17,15 +17,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// kept_values_lock_order_test.go holds the kept values' triggers to one order of the rows they
-// lock at a commit: two transactions that each move the same two rows of agent_activity, or of
-// user_agent_unread, through writes in opposite orders, and commit at once, both commit. No
-// caller retries a deadlock (SQLSTATE 40P01), so the one Postgres breaks would answer 500.
+// kept_values_lock_order_test.go holds the kept values' triggers to one order of what they lock
+// at a commit: two transactions that each move the same two rows of agent_activity, or of
+// user_agent_unread, or need the same two ancestry guards, through writes in opposite orders, and
+// commit at once, both commit. No caller retries a deadlock (SQLSTATE 40P01), so the one Postgres
+// breaks would answer 500.
 //
-// Each round makes the two commits meet: a third transaction holds the kept row the first
-// transaction's first write moves, the first commit queues behind it, the second commit takes what
-// it can and queues too, and the hold ends. A commit that locked its rows in the order its writes
-// came would then hold the row the other waits for while it waits for the other's.
+// Each round makes the two commits meet: a third transaction holds what the first commit needs
+// first (the kept row the first transaction's first write moves, or priority_members_lock, which
+// each settlement takes before its guards), the first commit queues behind it, the second commit
+// takes what it can and queues too, and the hold ends. A commit that locked in the order its
+// writes came would then hold what the other waits for while it waits for the other's.
 
 // lockOrderRounds is how many rounds each test runs, every one of which must end with both
 // transactions committed.
@@ -178,4 +180,46 @@ func TestTwoRepliesToTwoPeopleInOppositeOrdersBothCommit(t *testing.T) {
 		t.Errorf("%d of %d rounds of two transactions replying to alice and bob in opposite orders deadlocked at their commits", deadlocked, lockOrderRounds)
 	}
 	requireUnreadKept(t, rig.database, "the rounds of replies in opposite orders")
+}
+
+// Two transactions each move one person's direct message to another session and reply in the
+// other's thread, the first moving carol's and replying to dave's and the second moving dave's and
+// replying to carol's, and commit at once: in every round both commit, and user_agent_unread then
+// holds what the walk answers. Each settlement takes the guard of the message it moves exclusive
+// and the guard of the one it replies under shared (kept_values_settle), the two in different
+// stripes, so the two settlements want both stripes in opposite modes; taken in one order of
+// their stripes, neither holds one the other waits for while it waits for the other's.
+func TestTwoTransactionsMovingAndReplyingInTwoThreadsInOppositeOrdersBothCommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newAncestryRig(t)
+	rig.ascending(t, rig.differentStripes(t), "carol's", "dave's")
+	if err := errors.Join(
+		rig.root(ctx, rig.database.Pool, "carol's", "carol", "s1"), rig.answer(ctx, rig.database.Pool, "carol's answer", "carol's"),
+		rig.root(ctx, rig.database.Pool, "dave's", "dave", "s1"), rig.answer(ctx, rig.database.Pool, "dave's answer", "dave's"),
+	); err != nil {
+		t.Fatalf("set up the threads: %v", err)
+	}
+	targets := []string{"session:s2", "session:" + counterSession}
+	moveAndReply := func(round int, moved, answered string) lockOrderWrite {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `update messages set target = $2 where id = $1::uuid`, rig.id(moved), targets[round%2]); err != nil {
+				return fmt.Errorf("move %s to %s: %w", moved, targets[round%2], err)
+			}
+			return rig.answer(ctx, tx, fmt.Sprintf("round %d's answer to %s", round, answered), answered)
+		}
+	}
+	deadlocked := 0
+	for round := range lockOrderRounds {
+		holder := beginRowTx(t, rig.database)
+		execAll(t, holder, "hold priority_members_lock", `select public.priority_members_lock()`)
+		if commitInOppositeOrders(t, rig.database, holder, round,
+			moveAndReply(round, "carol's", "dave's"), moveAndReply(round, "dave's", "carol's")) > 0 {
+			deadlocked++
+		}
+	}
+	if deadlocked > 0 {
+		t.Errorf("%d of %d rounds of two transactions moving and replying in carol's and dave's threads in opposite orders deadlocked at their commits", deadlocked, lockOrderRounds)
+	}
+	requireUnreadKept(t, rig.database, "the rounds of moves and replies in opposite orders")
 }

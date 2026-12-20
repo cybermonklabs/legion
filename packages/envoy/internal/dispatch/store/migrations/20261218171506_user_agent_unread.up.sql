@@ -10,9 +10,11 @@
 -- user_agent_reply_read (20261218171507 through 20261218171510), each in a migration of its own,
 -- and by the boot's fill (store.FillUserAgentUnread) for what was stored before them. Each write
 -- those triggers watch fires two, as 20261218171501's do: an immediate one owes the pairs its row
--- can move a count (user_agent_unread_owe), and a constraint trigger deferred to the commit
--- settles them (kept_values_settle). Every writer counts through user_agent_unread_refresh under
--- the pair's row lock, so concurrent writers of one pair never lose a change.
+-- can move a count (user_agent_unread_owe) and, for a write of messages or user_agent_reply_read,
+-- the messages whose roots decide those pairs (user_agent_unread_owe_seed), and a constraint
+-- trigger deferred to the commit settles them (kept_values_settle), resolving those roots afresh
+-- under guards of their own. Every writer counts through user_agent_unread_refresh under the pair's
+-- row lock, so concurrent writers of one pair never lose a change.
 --
 -- Both tables are new and declare no foreign key; the release before neither reads nor writes
 -- them.
@@ -143,7 +145,7 @@ $$;
 -- the message's own pair when it is a root, a person's direct message to a session (the test
 -- user_agent_unread_root_pair applies to the root it finds), and the pair of its root when it is
 -- a reply (user_agent_unread_root_pair), or no row otherwise. The triggers on messages call it
--- for the row before and the row after a change.
+-- for the row before a change.
 create function user_agent_unread_pair_of(in_reply_to uuid, issue_key text, target text, author jsonb)
 returns table(login text, session_id text) language sql stable as $$
   select lower($4->>'id'), substr($3, length('session:') + 1)
@@ -203,6 +205,185 @@ begin
   perform public.kept_values_owed_ready();
   insert into pg_temp.user_agent_unread_owed (login, session_id) values (of_login, of_session)
     on conflict (login, session_id) do nothing;
+end;
+$$;
+
+-- user_agent_unread_owe_seed records in the transaction's owed set (kept_values_owed_ready,
+-- 20261218171501) a message whose root kept_values_settle resolves afresh at the commit, guards and
+-- counts: of_seed is the message; of_reader the login of a reply read by id, whose root's pair
+-- counts only where it is that login's, or '' for any; of_exclusive whether the guard is taken
+-- exclusive; of_old_view whether the root is the one the message's chain reached before the
+-- transaction (user_agent_unread_link's old view) rather than the one it reaches now. A null seed
+-- owes nothing.
+create function user_agent_unread_owe_seed(of_seed uuid, of_reader text, of_exclusive boolean, of_old_view boolean)
+returns void language plpgsql as $$
+begin
+  if of_seed is null then
+    return;
+  end if;
+  perform public.kept_values_owed_ready();
+  insert into pg_temp.user_agent_unread_seeds (seed, reader, exclusive_guard, old_view)
+    values (of_seed, of_reader, of_exclusive, of_old_view)
+    on conflict do nothing;
+end;
+$$;
+
+-- user_agent_unread_stripe is the stripe of the guard of a root or cycle whose id is of_root: one
+-- of 256, the low eight bits of its hash (abs of a bigint hash overflows on the least one).
+create function user_agent_unread_stripe(of_root uuid) returns integer language sql immutable as $$
+  select (pg_catalog.hashtextextended($1::text, 0) & 255)::integer
+$$;
+
+-- user_agent_unread_link is one step of a climb up in_reply_to: the parent of the message of_node,
+-- and whether the climb ends there with no root (link_ends). The fresh view reads messages in the
+-- statement's snapshot, where a missing message ends the climb. The old view reads a message the
+-- transaction saved (user_agent_unread_parents, 20261218171507) from that row instead: by its first
+-- old parent, for one the transaction moved, retargeted or deleted, or as an end, for a reply it
+-- inserted, which has no chain before the transaction.
+create function user_agent_unread_link(of_node uuid, old_view boolean, out link_parent uuid, out link_ends boolean)
+language plpgsql stable as $$
+declare
+  saved_inserted boolean;
+begin
+  if old_view then
+    select p.parent, p.inserted into link_parent, saved_inserted
+      from pg_temp.user_agent_unread_parents p
+     where p.node = of_node;
+    if found then
+      link_ends := saved_inserted;
+      return;
+    end if;
+  end if;
+  select m.in_reply_to into link_parent from public.messages m where m.id = of_node;
+  link_ends := not found;
+end;
+$$;
+
+-- user_agent_unread_root_of climbs from start_id by user_agent_unread_link, however deep, and
+-- answers the root it reaches; where the climb runs into a cycle, the least id among the cycle's
+-- own members, never a message on the way into it, so every climb into one cycle answers one id;
+-- and null where the climb ends with no root. It finds the cycle as user_agent_unread_root_pair
+-- does (Brent's detection), and then walks the cycle once from the id it kept, which is on it,
+-- for its least member.
+create function user_agent_unread_root_of(start_id uuid, old_view boolean) returns uuid language plpgsql stable as $$
+declare
+  v_id uuid := start_id;
+  v_link record;
+  v_mark uuid;
+  v_least uuid;
+  v_steps integer := 0;
+  v_reach integer := 1;
+begin
+  loop
+    select l.link_parent, l.link_ends into v_link from public.user_agent_unread_link(v_id, old_view) l;
+    if v_link.link_ends then
+      return null;
+    end if;
+    if v_link.link_parent is null then
+      return v_id;
+    end if;
+    if v_least is not null then
+      if v_link.link_parent = v_mark then
+        return v_least;
+      end if;
+      v_least := least(v_least, v_link.link_parent);
+      v_id := v_link.link_parent;
+    elsif v_link.link_parent = v_mark then
+      v_least := v_mark;
+      v_id := v_mark;
+    else
+      v_id := v_link.link_parent;
+      v_steps := v_steps + 1;
+      if v_steps = v_reach then
+        v_mark := v_id;
+        v_steps := 0;
+        v_reach := v_reach * 2;
+      end if;
+    end if;
+  end loop;
+end;
+$$;
+
+-- user_agent_unread_roots answers, for each distinct seed of the owed set in the old view or the
+-- fresh one, the root or cycle user_agent_unread_root_of answers for it, in one pass over the
+-- statement's snapshot: it reads each message the seeds' climbs pass once (`union` drops a
+-- message a second climb reaches, and so ends at a cycle), and hands each root down to every
+-- message under it, so the end-to-end reset's delete of every message, which owes each one, costs
+-- one read per message rather than one climb. Only a seed whose climb reaches no root, into a
+-- cycle or to an end, climbs again, through user_agent_unread_root_of, the one function that names
+-- a cycle's representative.
+create function user_agent_unread_roots(old_view boolean) returns table(start_id uuid, root_id uuid)
+language plpgsql stable as $$
+begin
+  return query
+    with recursive starts as (
+      select distinct s.seed from pg_temp.user_agent_unread_seeds s
+       where s.old_view = user_agent_unread_roots.old_view
+    ),
+    linked(node, parent, ends) as (
+      select starts.seed, link.link_parent, link.link_ends
+        from starts
+        cross join lateral public.user_agent_unread_link(starts.seed, user_agent_unread_roots.old_view) link
+      union
+      select linked.parent, link.link_parent, link.link_ends
+        from linked
+        cross join lateral public.user_agent_unread_link(linked.parent, user_agent_unread_roots.old_view) link
+       where linked.parent is not null and not linked.ends
+    ),
+    rooted(node, top) as (
+      select linked.node, linked.node from linked where linked.parent is null and not linked.ends
+      union all
+      select linked.node, rooted.top from linked join rooted on linked.parent = rooted.node
+       where not linked.ends
+    )
+    select starts.seed,
+           coalesce(rooted.top, public.user_agent_unread_root_of(starts.seed, user_agent_unread_roots.old_view))
+      from starts left join rooted on rooted.node = starts.seed;
+end;
+$$;
+
+-- user_agent_unread_direct_pair is the (canonical login, session_id) pair of the message of_root
+-- where it is, in the statement's snapshot, a person's direct message to a session, and two nulls
+-- otherwise.
+create function user_agent_unread_direct_pair(of_root uuid, out pair_login text, out pair_session text)
+language plpgsql stable as $$
+begin
+  select lower(m.author->>'id'), substr(m.target, length('session:') + 1)
+    into pair_login, pair_session
+    from public.messages m
+   where m.id = of_root
+     and m.in_reply_to is null
+     and m.issue_key is null
+     and m.target like 'session:%'
+     and m.author->>'kind' = 'user';
+end;
+$$;
+
+-- user_agent_unread_discovered is kept_values_settle's discovery: for each seed of the owed set,
+-- the stripe of its root or cycle (user_agent_unread_roots, in the seed's view) and whether the
+-- seed takes it exclusive, and the root's pair, where the root is a direct message now and, for a
+-- reply read by id, that pair's login is the reader's. A read by id takes its guard whatever the
+-- root's login, since a change of the root's author can make the read count. It is volatile and the
+-- settle runs it as a statement of its own, so each call reads a snapshot taken after every guard
+-- the settle holds by then.
+create function user_agent_unread_discovered()
+returns table(guard_stripe integer, guard_exclusive boolean, owed_login text, owed_session text)
+language plpgsql volatile as $$
+begin
+  return query
+    with walked as (
+      select r.start_id, r.root_id, false as old_view from public.user_agent_unread_roots(false) r
+      union all
+      select r.start_id, r.root_id, true from public.user_agent_unread_roots(true) r
+    )
+    select public.user_agent_unread_stripe(w.root_id),
+           s.exclusive_guard,
+           case when s.reader = '' or d.pair_login = s.reader then d.pair_login end,
+           case when s.reader = '' or d.pair_login = s.reader then d.pair_session end
+      from pg_temp.user_agent_unread_seeds s
+      join walked w on w.start_id = s.seed and w.old_view = s.old_view
+      cross join lateral public.user_agent_unread_direct_pair(w.root_id) d
+     where w.root_id is not null;
 end;
 $$;
 

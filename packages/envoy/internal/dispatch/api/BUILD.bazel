@@ -1987,6 +1987,7 @@ go_test(
         "typed_block_trees_test.go",
         "typed_nodes_catch_up_test.go",
         "types_creatable_test.go",
+        "unread_ancestry_test.go",
         "unread_counter_test.go",
         "upload_lock_test.go",
         "upload_precondition_test.go",
