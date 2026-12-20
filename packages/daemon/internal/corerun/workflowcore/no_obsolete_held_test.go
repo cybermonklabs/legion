@@ -26,8 +26,8 @@ func TestNoObsoleteHeldState(t *testing.T) {
 		issue record.Issue
 	}{
 		{"hold 7: a task the record holds for its worker's failed claim reads as running", planned(record.TaskHeld, ""), record.Issue{}},
-		{"hold 7: a task the record holds escalated reads as running", planned(record.TaskHeld, record.HoldEscalated), record.Issue{}},
-		{"hold 2: a task the record holds for its children reads as running", planned(record.TaskHeld, record.HoldForChildren), record.Issue{}},
+		{"hold 7: a task the record holds escalated reads as running", planned(record.TaskHeld, record.HoldReason("escalated")), record.Issue{}},
+		{"hold 2: a task the record holds for its children reads as running", planned(record.TaskHeld, record.HoldReason("children")), record.Issue{}},
 		{"hold 7: the one task of a held issue with no plan rows reads as running", line{steps: record.TodaysSteps, phases: phase.Order},
 			record.Issue{Phase: phase.Implementing, Hold: &record.Hold{From: phase.Implementing}}},
 		{"control: a running task reads as running", planned(record.TaskRunning, ""), record.Issue{}},

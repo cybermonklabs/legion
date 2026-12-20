@@ -159,7 +159,10 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // step that waits for nothing after one has no wait left to write. A move into a running step at
 // another place whose step waits for nothing, or into verifying at the merge by a merge already
 // made, is its carrier's (owe_task, take_merge), which enters the place through the engine's own
-// move (deferMove), else written as any move where no carrier enters it. A move past the task's last
+// move (deferMove), else written as any move where no carrier enters it. A take at the place the
+// task already stands is the boot's conversion of a task an earlier release held for its children at
+// its merge (EventConvertLegacyMerge, after the engine wrote the row running there): its carrier
+// enters the merge the same way, so Save leaves that move to it too. A move past the task's last
 // step is kept for the apply's settle, which starts each task it made ready (queueReady). The task
 // of a run with no plan rows has no row, and the step moves it nowhere.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
@@ -191,7 +194,8 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
-			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
+			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) &&
+				(task.At != before.At || task.State == workflow.TaskVerifying && before.State == workflow.TaskRunning) &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 			default:

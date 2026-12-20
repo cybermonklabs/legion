@@ -240,6 +240,11 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.Needs = slices.Clone(l.task.Needs)
 	t.PassedHead, t.JoinedHead, t.JoinedInputs = l.task.PassedHead, l.task.JoinedHead, inputsOf(l.task.JoinedInputs)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
+	// A held task's step waits for nothing: a stop ends the wait (record.Store.StopTask), and a stop
+	// or hold an earlier release wrote, which can keep one, waits for nothing either.
+	if t.State == workflow.TaskHeld {
+		t.Wait = ""
+	}
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
 		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)

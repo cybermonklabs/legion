@@ -1451,7 +1451,7 @@ func (s *planTaskScan) task() (PlanTask, error) {
 // converts: an unknown stop, with an episode of its own (store migration
 // 20261219212319_task_stop_cause).
 func unknownHeld(task PlanTask) bool {
-	return task.State == TaskHeld && task.HoldReason == HoldForChildren && task.Place.Kind == PlaceMerge
+	return task.State == TaskHeld && task.HoldReason == HoldReason("children") && task.Place.Kind == PlaceMerge
 }
 
 // stopCauseOf is the cause task's row stops it for: the cause it stores, where a writer of this
