@@ -60,31 +60,32 @@ type rankBotRuleHit struct {
 // pull requests as fx.Want, at the first group and after each edit. The families, each in either
 // direction: pull request number, which is also readiness order; the issue's own creation; its
 // effective creation, where an issue that inherits takes its dependant's; its own board place; its
-// key (project, then number in the project); and the key's number alone. Then: each project first;
-// a turn per project, starting from each project; numeric level in either direction; and, after
-// each edit, each issue edited so far first or last with the others in Want's order. A rule that
-// leaves a tie breaks it by Want's order, by pull request number or creation either way, or by own
-// place.
+// key (project, then number in the project, rankBotKeyNumbers); the key's number alone; and its
+// numeric level at that point. Then: each project first; a turn per project, starting from each
+// project; and, after each edit, each issue edited so far first or last with the others in Want's
+// order. A rule that leaves a tie breaks it by Want's order, by pull request number or creation
+// either way, or by own place.
 func rankBotRules(fx rankBotFixture) []rankBotRuleHit {
 	byName := map[string]rankBotIssue{}
-	created, key, perProject := map[string]int{}, map[string]int{}, map[string]int{}
-	var pulls []string
+	created, key := map[string]int{}, rankBotKeyNumbers(fx)
+	var pulls, projects []string
 	for i, issue := range fx.Filed {
 		byName[issue.Name] = issue
 		created[issue.Name] = i
-		perProject[issue.Project]++
-		key[issue.Name] = perProject[issue.Project]
+		if !slices.Contains(projects, issue.Project) {
+			projects = append(projects, issue.Project)
+		}
 		if issue.Pull != 0 {
 			pulls = append(pulls, issue.Name)
 		}
 	}
+	slices.Sort(projects)
 	effective := maps.Clone(created)
 	for _, issue := range fx.Filed {
 		if issue.WaitedOnBy != "" {
 			effective[issue.Name] = created[issue.WaitedOnBy]
 		}
 	}
-	projects := slices.Sorted(maps.Keys(perProject))
 	rank := map[string]int{}
 	for i, name := range fx.Want {
 		rank[name] = i
@@ -116,6 +117,7 @@ func rankBotRules(fx rankBotFixture) []rankBotRuleHit {
 		{"own-place", func(n string) []int { return []int{place(n)} }},
 		{"key", func(n string) []int { return []int{slices.Index(projects, byName[n].Project), key[n]} }},
 		{"key-number", func(n string) []int { return []int{key[n]} }},
+		{"level", func(n string) []int { return []int{levels[n]} }},
 	}
 	sorted := func(by func(string) []int, dir int, tie func(string) int) []string {
 		out := slices.Clone(pulls)
@@ -176,9 +178,6 @@ func rankBotRules(fx rankBotFixture) []rankBotRuleHit {
 				}, 1, t.of))
 				check(at, "project-turns-"+p, t.name, turns(i, t.of))
 			}
-			for _, dir := range []int{1, -1} {
-				check(at, "level"+sign[dir], t.name, sorted(func(n string) []int { return []int{levels[n]} }, dir, t.of))
-			}
 		}
 		for _, e := range edited {
 			kind := "lowered"
@@ -199,6 +198,18 @@ func rankBotRules(fx rankBotFixture) []rankBotRuleHit {
 	return hits
 }
 
+// rankBotKeyNumbers answers each issue's number in its project's keys, as Dispatch gives them when
+// the step files fx.Filed in order into projects of its own: 1, 2, ... in each project. readersBot
+// requires the keys Dispatch gives to be these.
+func rankBotKeyNumbers(fx rankBotFixture) map[string]int {
+	numbers, perProject := map[string]int{}, map[string]int{}
+	for _, issue := range fx.Filed {
+		perProject[issue.Project]++
+		numbers[issue.Name] = perProject[issue.Project]
+	}
+	return numbers
+}
+
 // rankBotFamilies answers the families of hits, each once, in order.
 func rankBotFamilies(hits []rankBotRuleHit) []string {
 	families := map[string]bool{}
@@ -212,16 +223,17 @@ func rankBotFamilies(hits []rankBotRuleHit) []string {
 // orders the c-rank-readers-bot step's pull requests as Dispatch does, at the first group or after an
 // edit: a bot that sorted by that rule would pass the step.
 func TestRankBotFixtureDefeatsEverySimpleRule(t *testing.T) {
+	t.Parallel()
 	if hits := rankBotRules(readersBotFixture); len(hits) > 0 {
 		t.Fatalf("these rules order the step's pull requests as Dispatch does, so a bot that sorts by any of them passes c-rank-readers-bot: %+v", hits)
 	}
 }
 
-// TestRankBotRulesFindPlantedFixtures runs rankBotRules over the step's three earlier fixtures, each
-// of which a bot rule passed in review of cybermonklabs/legion#11109, and requires the families each
-// lets through. Each fixture has G1, G2 and G3 at places 10, 20 and 30, and E at place 90, waited on
-// by T of A at place 5, filed last.
+// TestRankBotRulesFindPlantedFixtures runs rankBotRules over three planted fixtures, each of which
+// some simple rules order as Want, and requires exactly the families each lets through. Each has G1,
+// G2 and G3 at places 10, 20 and 30, and E at place 90, waited on by T of A at place 5, filed last.
 func TestRankBotRulesFindPlantedFixtures(t *testing.T) {
+	t.Parallel()
 	alternating := []rankBotIssue{
 		{Name: "G2", Project: "B", Level: 1, Place: 20, Pull: 1},
 		{Name: "E", Project: "B", Level: 2, Place: 90, Pull: 2, WaitedOnBy: "T"},
@@ -230,11 +242,11 @@ func TestRankBotRulesFindPlantedFixtures(t *testing.T) {
 		{Name: "T", Project: "A", Level: 2, Place: 5},
 	}
 	for _, c := range []struct {
-		head string
+		name string
 		fx   rankBotFixture
 		want []string
 	}{
-		{"e5b92039", rankBotFixture{
+		{"descending sorts", rankBotFixture{
 			Filed: []rankBotIssue{
 				{Name: "G3", Project: "A", Level: 1, Place: 30, Pull: 1},
 				{Name: "G2", Project: "B", Level: 2, Place: 20, Pull: 2},
@@ -244,19 +256,19 @@ func TestRankBotRulesFindPlantedFixtures(t *testing.T) {
 			},
 			Want: []string{"E", "G1", "G2", "G3"},
 		}, []string{"eff-created-", "key-number-", "level-", "number-", "own-created-", "project-turns-B"}},
-		{"0098de02", rankBotFixture{
+		{"edits at the ends", rankBotFixture{
 			Filed: alternating,
 			Want:  []string{"E", "G1", "G2", "G3"},
 			Edits: []rankBotEdit{{Name: "G3", Level: 1}, {Name: "E", Level: 3}},
 		}, []string{"key-number-", "level-", "lowered-E-first", "project-turns-B", "raised-G3-last"}},
-		{"507c1636", rankBotFixture{
+		{"alternating projects", rankBotFixture{
 			Filed: alternating,
 			Want:  []string{"E", "G1", "G2", "G3"},
 			Edits: []rankBotEdit{{Name: "G1", Level: 1}, {Name: "G2", Level: 3}},
 		}, []string{"key-number-", "project-turns-B"}},
 	} {
 		if got := rankBotFamilies(rankBotRules(c.fx)); !slices.Equal(got, c.want) {
-			t.Errorf("the fixture at %s lets through %v, want %v", c.head, got, c.want)
+			t.Errorf("the %s fixture lets through %v, want %v", c.name, got, c.want)
 		}
 	}
 }

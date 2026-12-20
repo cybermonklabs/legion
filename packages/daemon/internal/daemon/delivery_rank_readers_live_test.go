@@ -271,6 +271,7 @@ func (p *deliveryRankProof) readersBot() {
 	byName := map[string]rankBotIssue{}
 	filed := map[string]scratchIssue{}
 	waitsOn := map[string][]string{}
+	numbers := rankBotKeyNumbers(fx)
 	for _, issue := range fx.Filed {
 		if _, early := filed[issue.WaitedOnBy]; early {
 			p.t.Fatalf("the fixture files %s, which %s waits on, after %s", issue.Name, issue.WaitedOnBy, issue.WaitedOnBy)
@@ -280,7 +281,12 @@ func (p *deliveryRankProof) readersBot() {
 			fields = map[string]any{"blocked_by": keys}
 		}
 		byName[issue.Name] = issue
-		filed[issue.Name] = projects[issue.Project].file(fmt.Sprintf("%s: P%d at place %d", issue.Name, issue.Level, issue.Place), issue.Level, fields)
+		project := projects[issue.Project]
+		filed[issue.Name] = project.file(fmt.Sprintf("%s: P%d at place %d", issue.Name, issue.Level, issue.Place), issue.Level, fields)
+		// The checker's key families read rankBotKeyNumbers, so the keys Dispatch gives must be those.
+		if want := fmt.Sprintf("%s-%d", project.cfg.Project, numbers[issue.Name]); filed[issue.Name].Key != want {
+			p.t.Fatalf("Dispatch keyed %s as %s, but rankBotKeyNumbers, which TestRankBotFixtureDefeatsEverySimpleRule reads, gives %s", issue.Name, filed[issue.Name].Key, want)
+		}
 		if issue.WaitedOnBy != "" {
 			waitsOn[issue.WaitedOnBy] = append(waitsOn[issue.WaitedOnBy], filed[issue.Name].Key)
 		}
