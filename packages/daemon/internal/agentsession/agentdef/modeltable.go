@@ -10,7 +10,8 @@ import (
 )
 
 // ModelTable is a deployment's model table as its YAML file or configuration key writes it: each
-// provider with its models, and the roles.
+// provider with its models, and the roles. It is the harness's one source of what it knows of a
+// model, its context window included; the harness reads no other harness's configuration.
 type ModelTable struct {
 	Providers map[string]TableProvider `yaml:"providers"`
 	Roles     map[string][]string      `yaml:"roles"`
@@ -72,61 +73,4 @@ func (t ModelTable) Deployment() Deployment {
 		d.Providers[name] = provider
 	}
 	return d
-}
-
-// FillContextWindows gives each model of d whose window is unknown the window a dev box's Oh My
-// Pi models.yml names for it (a provider's modelOverrides or models entry's contextWindow). It
-// sets no window d knows and adds no model d does not list.
-func (d Deployment) FillContextWindows(ompModels []byte) error {
-	windows, err := ompContextWindows(ompModels)
-	if err != nil {
-		return err
-	}
-	for name, p := range d.Providers {
-		for id, entry := range p.Models {
-			if w := windows[name][id]; entry.ContextWindow == 0 && w > 0 {
-				entry.ContextWindow = w
-				p.Models[id] = entry
-			}
-		}
-	}
-	return nil
-}
-
-// ompContextWindows is the contextWindow each model of an Oh My Pi models.yml names, by provider
-// and model id. Its other keys, which the harness does not use, are left unread.
-func ompContextWindows(data []byte) (map[string]map[string]int, error) {
-	var file struct {
-		Providers map[string]struct {
-			ModelOverrides map[string]struct {
-				ContextWindow int `yaml:"contextWindow"`
-			} `yaml:"modelOverrides"`
-			Models []struct {
-				ID            string `yaml:"id"`
-				ContextWindow int    `yaml:"contextWindow"`
-			} `yaml:"models"`
-		} `yaml:"providers"`
-	}
-	if err := yaml.Unmarshal(data, &file); err != nil {
-		return nil, fmt.Errorf("models.yml: %w", err)
-	}
-	out := map[string]map[string]int{}
-	set := func(provider, id string, window int) {
-		if window <= 0 {
-			return
-		}
-		if out[provider] == nil {
-			out[provider] = map[string]int{}
-		}
-		out[provider][id] = window
-	}
-	for provider, p := range file.Providers {
-		for _, m := range p.Models {
-			set(provider, m.ID, m.ContextWindow)
-		}
-		for id, m := range p.ModelOverrides {
-			set(provider, id, m.ContextWindow)
-		}
-	}
-	return out, nil
 }
