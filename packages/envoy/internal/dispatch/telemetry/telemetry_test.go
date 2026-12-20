@@ -288,7 +288,7 @@ func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
 	// Not parallel: it reads Run's lines through the process's default logger.
 	var logged logtest.Recorder
 	logtest.SetDefault(t, &logged)
-	fake := &fakeClickHouse{failAt: "INSERT INTO events.project_visibility", failures: 1}
+	fake := &fakeClickHouse{failAt: "INSERT INTO events.project_visibility (", failures: 1}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 	var reads atomic.Int32

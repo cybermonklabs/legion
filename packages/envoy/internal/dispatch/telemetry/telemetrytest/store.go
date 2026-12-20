@@ -54,10 +54,13 @@ var (
 // schemaGrants are what the schema login holds: what DISPATCH_CLICKHOUSE_SCHEMA_USER's row of the
 // settings table says the migrations need, and no more, so a migration that needs another grant
 // fails here before it fails a deployment. It holds no CREATE SETTINGS PROFILE: the migrations put
-// the readers' limits on their roles.
+// the readers' limits on their roles. It holds ALTER ROLE on the two reader roles alone, one grant
+// each, which a migration needs to change their settings.
 var schemaGrants = []string{
 	"GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW ON events.* TO legion_schema WITH GRANT OPTION",
 	"GRANT CREATE ROLE, CLUSTER ON *.* TO legion_schema",
+	"GRANT ALTER ROLE ON legion_reader TO legion_schema",
+	"GRANT ALTER ROLE ON legion_dispatch_reader TO legion_schema",
 }
 
 // Options names servers already running, or the images Start runs. All empty, Start runs the
@@ -81,6 +84,26 @@ type Options struct {
 	// WithoutCI starts the store with no CI stream and no clickhouse-ci durable, as a deployment
 	// is until its CI lane is switched on; Store.ProvisionCI makes them later.
 	WithoutCI bool
+	// ClickHouseMemory caps the ClickHouse container Start runs, in bytes, and its server at 80%
+	// of that, clickhouse/legion.xml's share of its 1 GiB; 0 for those 1 GiB. A test given running
+	// servers takes theirs.
+	ClickHouseMemory int64
+}
+
+// serverMemoryCap is clickhouse/legion.xml's cap on the server: 80% of its container's 1 GiB.
+const serverMemoryCap = "<max_server_memory_usage>858993459</max_server_memory_usage>"
+
+// sizedServerConfig is clickhouse/legion.xml with its server capped at 80% of memory bytes, or as
+// it is where memory is 0.
+func sizedServerConfig(t testing.TB, memory int64) string {
+	t.Helper()
+	if memory == 0 {
+		return serverConfig
+	}
+	if !strings.Contains(serverConfig, serverMemoryCap) {
+		t.Fatalf("clickhouse/legion.xml holds no %s to size", serverMemoryCap)
+	}
+	return strings.Replace(serverConfig, serverMemoryCap, fmt.Sprintf("<max_server_memory_usage>%d</max_server_memory_usage>", memory*4/5), 1)
 }
 
 // EnvOptions are the Options the environment names, so every package whose tests run the store
@@ -131,8 +154,8 @@ func Start(t testing.TB, options Options) *Store {
 		natsURL: natsURL, clickHouseNative: options.ClickHouseNative, log: filepath.Join(t.TempDir(), "reader.log")}
 	if clickHouse == "" || natsURL == "" {
 		servers := startContainers(t, helper.StartArgs{Kind: helper.KindStore,
-			ClickHouseImage: options.ClickHouseImage, ServerConfig: serverConfig, UsersConfig: usersConfig,
-			NATSImage: options.NATSImage, NATSConfig: natsConfig}, "the store's servers")
+			ClickHouseImage: options.ClickHouseImage, ServerConfig: sizedServerConfig(t, options.ClickHouseMemory), UsersConfig: usersConfig,
+			ClickHouseMemory: options.ClickHouseMemory, NATSImage: options.NATSImage, NATSConfig: natsConfig}, "the store's servers")
 		t.Cleanup(func() { stopContainers(t, servers.ID, "the store's servers") })
 		clickHouse, natsURL = servers.ClickHouseURL, servers.NATSURL
 		reader.natsURL, reader.clickHouseNative = servers.NATSURL, servers.ClickHouseNative
