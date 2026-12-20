@@ -90,8 +90,8 @@ jobs:
     if: ${{ inputs.attest_digest == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # One group per commit, never cancelled: dispatch-worker-image.sh finds the run of a commit,
-    # and a cancelled build would leave it reading a run that pushed no image.
+    # Publishing builds group by commit: a newer pending build can replace one, but not a running one.
+    # dispatch-worker-image.sh finds a successful or active run if GitHub replaces its pending build.
     concurrency:
       group: ${{ inputs.publish && format('worker-image-{0}', github.sha) || format('worker-image-probe-{0}', github.run_id) }}
       cancel-in-progress: false
@@ -208,6 +208,7 @@ jobs:
           provenance: false
           push: ${{ inputs.publish }}
           cache-from: type=gha,scope=worker-image
+          # Only main writes this cache; branch builds must not supply layers to a release build.
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
           tags: ${{ steps.meta.outputs.tags }}
           # org.opencontainers.image.source is the Dockerfile's LABEL (the in-repo convention).

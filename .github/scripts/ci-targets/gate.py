@@ -42,9 +42,8 @@ HELD_LABEL = "merge-window:held"
 PUSH_ACTIONS = ("opened", "reopened", "synchronize", "ready_for_review")
 LABEL_ACTIONS = ("labeled", "unlabeled")
 APPROVED = "APPROVED"
-# The required check, and the names a run that tested nothing posts its verdict under instead. Never
-# a failed ci-ok for an untested head: a Legion reviewer holds its approval on a red required check,
-# and only the approval starts the tests.
+# An untested head awaiting approval normally posts a different name, so its reviewer can approve it.
+# Stale events and holds may still fail ci-ok to prevent an old pass admitting the head.
 CHECK = "ci-ok"
 NOT_TESTED = {
     "draft": "ci-ok (not tested: a draft)",
@@ -191,8 +190,8 @@ def decide_run(kind, event_head, draft, state, head_runs):
     INFRA-6469 (dispatch://INFRA-6469/ask/22e20d53-124b-4d57-930a-a5d3e84e8ab8) as the row before
     the last, and a draft's run first. check is the name ci-ok posts its verdict under: the plain
     ci-ok only where the run tests, re-posts the head's standing pass, or must fail it (an older
-    head; a hold over a head whose ci-ok passed); else a name of its own, so no failed ci-ok stands
-    for a head that was not tested. head is the pull request's current head (the event's where the
+    head or a hold over a pass or possible pass); other runs use a different name so an unapproved
+    head can receive approval. head is the pull request's current head (the event's where the
     state is unread or the run is a draft's), run the run that the decision names."""
     if draft:
         return ("draft", NOT_TESTED["draft"], event_head, None, f"the pull request was a draft when this run's event "

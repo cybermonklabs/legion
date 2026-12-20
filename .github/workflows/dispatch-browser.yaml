@@ -2,9 +2,10 @@ name: Dispatch browser suite
 
 # The full browser lane, which .github/workflows/dispatch-browser-nightly.yaml runs on main's tip
 # every night. ci.yaml runs the same Bazel targets in its test legs.
-# A job's budget is the sum of its steps' measured maxima plus 15 per cent, rounded up to the next
-# whole minute; a shard or alone job pins no `defaults.run.shell`, so a `run:` with no `shell:`
-# here runs under `sh -e` and must stay POSIX.
+# A step's budget is its measured maximum plus 15 per cent, rounded up to a whole minute with a
+# two-minute floor; a job's budget sums step budgets and the measured maxima of steps without one.
+# The shard browser step uses a hang guard based on runner spread instead. A shard or alone job pins
+# no `defaults.run.shell`, so a `run:` with no `shell:` here runs under `sh -e` and must stay POSIX.
 on:
   workflow_call:
     inputs:
@@ -26,8 +27,8 @@ jobs:
     container:
       image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:6ae6a8dcbb0a19860e7e52cc7ee6123b04f5e0453b819cd39f1aceae8f28a743
       options: &browser_options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
-    # 56 minutes: the measured steps sum to 47 min 12 s, leaving 528 s for the two steps no
-    # census has read.
+    # 56 minutes: step budgets and measured maxima total 47 min 12 s, leaving 528 s for two
+    # steps with no census.
     timeout-minutes: 56
     strategy:
       fail-fast: false
@@ -99,7 +100,7 @@ jobs:
     container:
       image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6ae6a8dcbb0a19860e7e52cc7ee6123b04f5e0453b819cd39f1aceae8f28a743
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
-    # 22 minutes: 47 s above the sum of this job's measured maxima.
+    # 22 minutes: 47 s above the sum of step budgets and measured maxima of the other steps.
     timeout-minutes: 22
     strategy:
       fail-fast: false

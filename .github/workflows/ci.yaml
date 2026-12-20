@@ -172,6 +172,7 @@ jobs:
         if: github.event_name == 'pull_request'
         continue-on-error: true
         run: .github/scripts/check-changelog-fragments.py "$(cat "$RUNNER_TEMP/ci-targets/base.txt")" HEAD
+      # setup-bazel's host go runs the graph checks' `go list`.
       # Bazel already fetches this Go SDK, so reusing it avoids a second toolchain download.
       - name: Set up Bazel and bazel-diff
         uses: ./.github/actions/setup-bazel
