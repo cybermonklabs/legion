@@ -93,6 +93,10 @@ exports_files(
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
         "ci-graph.sh",
+        # The merge window's tests read the held label these two name
+        # (packages/envoy/internal/dispatch/mergewindow).
+        "ci-targets/gate.py",
+        "ci-targets/pr-state.sh",
         "ci-targets/targets.py",
         "ci-tools.sh",
         "dispatch-browser-alone-record.sh",

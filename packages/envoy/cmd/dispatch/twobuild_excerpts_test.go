@@ -50,11 +50,13 @@ const (
 	// under (duty.leaseNamespace, the four bytes of "LOOP"); the second key is hashtext(name).
 	excerptLeaseNamespace int32 = 0x4C4F4F50
 	// previousRefsFormsLease is the lease the release before runs its forms duty under. That duty
-	// drains refs_forms_owed, the Decisions page's queues and refs_store_forms_owed. Older builds
-	// run under decisionsRefsFormsLease or legacyRefsFormsLease. This build's forms drain runs
-	// under docs.RefsFormsLease, which none of them takes. A row that holds the forms drain of a
-	// database an earlier build serves holds all four names (formsLeases).
-	previousRefsFormsLease  = "refs-forms-store"
+	// drains refs_forms_owed, the Decisions page's queues, refs_store_forms_owed and
+	// refs_result_forms_owed. Older builds run under storeRefsFormsLease, decisionsRefsFormsLease
+	// or legacyRefsFormsLease. This build's forms drain runs under docs.RefsFormsLease, which none
+	// of them takes. A row that holds the forms drain of a database an earlier build serves holds
+	// all five names (formsLeases).
+	previousRefsFormsLease  = "refs-forms-result"
+	storeRefsFormsLease     = "refs-forms-store"
 	decisionsRefsFormsLease = "refs-forms-decisions"
 	legacyRefsFormsLease    = "refs-forms"
 
@@ -204,8 +206,8 @@ func (o processOutputs) String() string {
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
 // formsLeases holds each name a build of the pair can take the forms drain's lease by: this
-// build's docs.RefsFormsLease and all three earlier names.
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
+// build's docs.RefsFormsLease and all four earlier names.
+var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
 
 // holdExcerptWorkerLeases takes, on one dedicated session of database, the session-level two-key
 // advisory locks of the three background drains (reference-excerpts, block-index and the forms
@@ -1437,8 +1439,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	rewindBehind := func(side *excerptSide, docID string, v1Row storedExcerptRow) {
 		t.Helper()
 		// The owed queues this side's schema holds, in the order the rewind empties them. The
-		// delete from refs_forms_owed relays its row into the Decisions, store and result forms
-		// queues at the end of its statement. Each queue's drain (docs.drainFormsDocument)
+		// delete from refs_forms_owed relays its row into the Decisions, store forms, result forms
+		// and one source queues at the end of its statement. Each queue's drain (docs.drainFormsDocument)
 		// re-indexes the document at its latest version,
 		// which writes back the block_refs this rewind deleted: the side whose drain ran first
 		// would answer the mention from its block. So the relayed rows go too, each in a
@@ -1452,6 +1454,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			"refs_store_forms_owed",
 			// kept for one release: result-forms-ref-repair
 			"refs_result_forms_owed",
+			// kept for one release: one-source-ref-repair
+			"refs_one_source_owed",
 		} {
 			if hasTable(t, side.database, queue) {
 				owedQueues = append(owedQueues, queue)

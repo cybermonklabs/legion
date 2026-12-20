@@ -86,6 +86,17 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   repository's mode needs failed for that repository, or when no broker is configured: stage
   needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
   `GITHUB_MERGE_BOT_LAND` profiles and `GITHUB_DISPATCH_CHECKS`. Off and print need no broker.
+- `DISPATCH_MERGE_WINDOW_CI_GATE` names repositories of `DISPATCH_MERGE_WINDOW_REPOS`, comma
+  separated, trimmed, lowercased and each named once, whose pull requests the merge window labels
+  `merge-window:held` while their verdict is held. After each decision there the window adds the
+  label to a held pull request and removes it from a free or unread one, also where another
+  writer changed it, through the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile, on the
+  session the bot's writes use; a write GitHub refused is sent again by the next pass. A pass
+  spends at most 20 seconds on label writes; a write left over then is sent by the next pass. A gated
+  start with no broker, or whose broker does not serve that profile with a token that reads each
+  gated repository, refuses startup. When a repository leaves the setting, the window removes the
+  label of each open pull request whose last counted write (one GitHub took, or an add of unknown
+  outcome) was its own add, and no other.
 
 A repository leaves `land` through `drain`: move it to `drain`, wait until it is drained, then move
 it on to `off` or `print`. Off and print run no landing step, so a landing left in flight there
@@ -165,6 +176,15 @@ request with no Dispatch issue, has no acceptance requirement.
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
+
+One exception holds while no check of the issue names branches (`branches`): a `before_merge`
+check that names no branch keeps no pull request out where its answer at the head is no result,
+and either CI proves no part of it or the CI read of it at the head is the case `absent`. This is
+the owner's interim of INFRA-7964, until checks name their branches. A fail at the head, a pass
+and a fail at one commit, a read that failed, a CI run that has not finished, a run the window's
+snapshot cannot decide, and a head at which Dispatch read no run of the check still keep the pull
+request out. The interim ends for an issue once any of its checks names branches. The results
+routes still answer such a check.
 
 In stage and land mode the issue's design gate is a readiness fact as well, until main's ruleset
 requires `Legion verification`: that check carries the gate once it is required, and the bot then
@@ -319,11 +339,26 @@ normalized-error or test-name matching.
 Missing, unreadable, incomplete or inconsistent job artifacts and changed-file reads produce
 unknown evidence, not success. The cause reader excludes the aggregate `ci-ok` job from failed
 targets; other failed jobs need their own artifact and must have failed only in `Judge this leg`.
+A target that failed to build names no member where the file marks its failure class as
+infrastructure, or gives it no class or no log line: the cause is unknown, and the group splits.
+Infrastructure is every class but the action's own error, `spawn.NON_ZERO_EXIT`
+(`ownFailureClasses` in `merge-bot-check`'s `failed_targets.go`): a remote, cache, file-system,
+sandbox, worker, out-of-memory, timeout or lost-input failure, an internal error, or a class Bazel
+adds later. A member's own compile
+error still names that member, and the comment on its issue prints the failing action's log line.
+One rule marks the whole file infrastructure, so it names no member and the cause is unknown: the
+leg's Bazel exit was other than 0, 1 or 3, so not every target ran to a result, or a target of the
+leg's verdict failed to build with an infrastructure class, no class or no log line. The writer
+reads every target of the verdict for it, before it leaves out a target whose inputs did not read
+whole and before it cuts the file to the reader's limit, so neither can drop the mark. In GitHub's
+merge queue, ci-ok reads the same file, so an infrastructure failure that no member reaches fails
+ci-ok, and GitHub removes the group's pull request from the queue rather than merge it on a run
+that did not test it.
 
 The reader finds a failed job's file only in an artifact named `bazel-failed-<check run id>` that
-holds `failed-targets.json`. `ci.yaml` does not upload one yet, so today every red run's cause is
-unknown: the group splits, and a one-unit group ends `unknown`. `leaves` and `lands` start only
-when `ci.yaml`'s legs upload that file (#9728). Flaky-test retries need each failed target's input
+holds `failed-targets.json`. `ci.yaml`'s test legs upload it on a merge group and on the bot's
+staging run, after a failed verdict (`.github/ci-notes/ci-job-test-arm64.md`, "The failed
+targets"); a red run with no such file has an unknown cause. Flaky-test retries need each failed target's input
 keys in that file and `main`'s flaky-test record as well, and neither has a producer yet. Cancelled
 and setup-only work runs again without the file, since the job listing alone shows those.
 
@@ -632,9 +667,10 @@ from the operation descriptions and response schemas:
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
   heads. Missing membership, entry evidence or tests does not imply agreement.
 - `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
-  terminal updates. It returns an empty list when none started. Departure test details and issue
-  comment links require visibility of the linked project; this is not a blanket redaction of
-  retry target/key fields. The operator's
+  terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
+  day they started. It returns an empty list when none started (or ended). Departure test details
+  and issue comment links require visibility of the linked project; this is not a blanket
+  redaction of retry target/key fields. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
 - `GET /api/v2/merge-bot/tree-checks` reads stored tested-tree check intents created on that day,
   including later phase updates. The bot creates no tree check; the route returns an empty list
@@ -667,11 +703,24 @@ and the time it decided, and every Dispatch process deletes the rows older than 
 `GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
 oldest first. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
-UTC day's changes of the issues the caller may see, oldest first. Both routes write nothing.
+UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of an
+acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such
+write of that UTC day, its node, `plan` or `acceptance`, its issue and the time Dispatch stamped
+it with, for the issues the caller may see, oldest first. These routes write nothing.
+
+In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each write of
+`merge-window:held` (`merge_window_label_writes`): the pull request, the head it judged, `add` or
+`remove`, its time and its outcome (`written`; `absent` for a removal of a label the pull request
+did not hold; `failed` for a write GitHub refused or one never sent; or `unknown` for one with no
+answer that tells whether it landed). The next pass sends again each label a failed write, or one
+of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
+other write past 30 days is deleted.
+`GET /api/v2/merge-window/labels?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's writes,
+oldest first, and writes nothing.
 
 ## Operator checks
 
-`merge-bot-check --help` lists its seven subcommands. Each subcommand's `--help` describes its
+`merge-bot-check --help` lists its subcommands. Each subcommand's `--help` describes its
 inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
@@ -690,6 +739,8 @@ retains the collected evidence, including an unsuccessful check.
   `required-set` does.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
 - `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
+- `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
+  seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
 Their `--json` option prints the complete wire record. These commands write nothing to GitHub.
