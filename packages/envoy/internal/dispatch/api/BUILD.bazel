@@ -224,6 +224,7 @@ go_library(
         "priority_members_fill.go",
         "priority_page.go",
         "priority_queries.go",
+        "priority_side.go",
         "project_artifacts.go",
         "project_controller.go",
         "project_default_assignee.go",

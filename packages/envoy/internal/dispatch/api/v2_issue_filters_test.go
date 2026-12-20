@@ -2054,6 +2054,9 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		// stored is a text the server sends once the fills of priority_members and issue_resolved
 		// read done, which the rows read after every other row, with the fills recorded done.
 		stored bool
+		// drops is a stored text that tests priority= against priority_drop. A stored row's
+		// priority= reads hold the server to its side: priority_drop where drops, else priority_keys.
+		drops bool
 		// ordered is a text of another order than the status order (v2Order), read by
 		// orderCreds alone, a reader who reads PB and one who does not: its arms are its text's
 		// in the status order, which every credential reads. A stored one is also read with
@@ -2270,6 +2273,14 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			})
 		}
 	}
+	// Each stored text is written for each side of the stored rows a priority= read tests
+	// (prioritySideDrops), and both answer the same issues.
+	for _, row := range slices.Clone(inventory) {
+		if row.stored {
+			row.name, row.drops = strings.Replace(row.name, "_stored", "_stored_drops", 1), true
+			inventory = append(inventory, row)
+		}
+	}
 	// Every text but a count's and a changed_after set's is written in each order (v2Order): its row
 	// read with sort= answers that row's issues in that order. A plain unpinned page with
 	// route_status is cut in SQL against the roster: in the one board order it reads the routed keys
@@ -2308,7 +2319,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			}
 			everyProject := o.order.rank() && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
 			for _, name := range names {
-				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, ordered: true, expected: expected}
+				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, ordered: true, expected: expected}
 				if everyProject && !strings.HasSuffix(name, "_count") {
 					every := ordered
 					every.name = "plain_every_project_" + strings.TrimPrefix(name, "plain_")
@@ -2336,14 +2347,15 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		}
 	}
 
-	// Each text is read with priority= of the hidden middle's level and with priority=none, and with
-	// advances=access-01, which p and q state above PB, and advances=none, by a credential that
-	// reads PB and by one that does not, the two ways a credential reads a chain through PB, and
-	// answers exactly the items whose resolved_priority or advances, as that credential reads them,
-	// match. A stored row is read so once the fills read done, and also with
-	// advances=access-01&own=true: the member, who sees both projects, reads the stored tables, and
-	// the outsider, who sees every project but PB, reads them less each row an issue of PB cuts,
-	// which answers what the walk answers.
+	// Each text is read with priority= of the hidden middle's level, with priority=none, with the
+	// four levels and with every level and none, and with advances=access-01, which p and q state
+	// above PB, and advances=none, by a credential that reads PB and by one that does not, the two
+	// ways a credential reads a chain through PB, and answers exactly the items whose
+	// resolved_priority or advances, as that credential reads them, match. A stored row is read so
+	// once the fills read done, its priority= reads on its own side of the stored rows, and also
+	// with advances=access-01&own=true: the member, who sees both projects, reads the stored
+	// tables, and the outsider, who sees every project but PB, reads them less each row an issue of
+	// PB cuts, which answers what the walk answers.
 	level := *issues[corpus.HiddenMiddle].Priority
 	priorityCreds := map[string]bool{"member-browser": true, "outsider-personal-token": true}
 	checkRow := func(row textRow) {
@@ -2434,13 +2446,29 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 					if !priorityCreds[cred.name] || (row.ordered && !row.stored) {
 						return
 					}
-					for _, filter := range []string{strconv.Itoa(int(level)), "none"} {
-						target := withQuery(row.target, "priority="+filter)
+					if row.stored {
+						rig.served.prioritySide = prioritySideKeep
+						if row.drops {
+							rig.served.prioritySide = prioritySideDrop
+						}
+						defer func() { rig.served.prioritySide = prioritySideOfStatistics }()
+					}
+					for _, set := range []struct {
+						query  string
+						levels []int16
+						none   bool
+					}{
+						{"priority=" + strconv.Itoa(int(level)), []int16{level}, false},
+						{"priority=none", nil, true},
+						{"priority=0&priority=1&priority=2&priority=3", []int16{0, 1, 2, 3}, false},
+						{"priority=0&priority=1&priority=2&priority=3&priority=none", []int16{0, 1, 2, 3}, true},
+					} {
+						target := withQuery(row.target, set.query)
 						got, total := read(target)
 						var kept []storedIssueMeta
 						for _, m := range want {
 							priority, _ := oracleReadablePriority(issues, m.Key, seesOf(cred))
-							if priority == nil && filter == "none" || priority != nil && strconv.Itoa(int(*priority)) == filter {
+							if priority == nil && set.none || priority != nil && slices.Contains(set.levels, *priority) {
 								kept = append(kept, m)
 							}
 						}

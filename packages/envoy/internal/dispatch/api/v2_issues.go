@@ -826,17 +826,19 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	// A page of an unpinned request without route_status reads priority= and advances= from
 	// priority_members and issue_resolved once the fill of each filter it names reads done
 	// (issueChainFilterTermsV2Stored), as GET /api/v1/issues reads the stored membership
-	// (listingSource). Such a page, and one whose filters test only the issue's own columns (open,
-	// the windows, label), counts its issues beside its page in one pass over them: a stored page's
-	// count in a statement of its own would walk the reader's chain a second time.
+	// (listingSource), and tests priority= against the smaller side of the stored rows
+	// (prioritySideDrops). Such a page, and one whose filters test only the issue's own columns
+	// (open, the windows, label), counts its issues beside its page in one pass over them: a stored
+	// page's count in a statement of its own would walk the reader's chain a second time.
 	plainPage := !filters.Pinned && routeStatus == ""
 	stored := plainPage && (namesAdvances || namesPriority) &&
 		(!namesAdvances || s.priorityMembersFilled(r.Context())) && (!namesPriority || s.issueResolvedFilled(r.Context()))
+	drops := stored && namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
 	counted := plainPage && !index && parent == "" && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
 	read := v2PlainRead{
 		texts: v2IssueListTextKey{
 			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index,
-			stored: stored, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
+			stored: stored, drops: drops, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,

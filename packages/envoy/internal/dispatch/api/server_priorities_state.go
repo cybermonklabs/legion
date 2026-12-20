@@ -23,4 +23,11 @@ type serverPrioritiesState struct {
 	// once the fill is done (issueResolvedFilled): a done read is kept for the process's life, a
 	// not-done one for a second.
 	issueResolved fillRecordRead
+	// priorityShares is what this process has read of the planner's statistics of
+	// issue_resolved's priorities, which pick the side of the stored rows a stored priority= read
+	// tests (prioritySideDrops), read again at most once a priorityShareReread.
+	priorityShares priorityShareRead
+	// prioritySide, which only a test sets, holds every stored priority= read to one side, which
+	// must answer what the other answers (prioritySideDrops).
+	prioritySide prioritySide
 }
