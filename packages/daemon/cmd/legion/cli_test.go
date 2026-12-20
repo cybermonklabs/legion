@@ -183,7 +183,7 @@ var legionCommands = [][]string{
 	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"}, {"review-read", "ls"},
 	{"merge-history-report"}, {"reopened-report"},
 	{"tree-waits"},
-	{"harness"}, {"harness", "hooks"}, {"harness", "hooks", "run"},
+	{"harness"}, {"harness", "gateway"}, {"harness", "run"}, {"harness", "hooks"}, {"harness", "hooks", "run"},
 	{"harness", "mcp"}, {"harness", "mcp", "list"}, {"harness", "mcp", "login"},
 }
 
@@ -198,6 +198,7 @@ var legionHidden = [][]string{
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
 	{"git-credential"}, {"git"}, {"jj"}, {"gh"},
 	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
+	{"harness", "tool"}, {"harness", "toolwrap"},
 }
 
 // The conformance case's two lists are newRoot's commands, split by Hidden, cobra's own help and
