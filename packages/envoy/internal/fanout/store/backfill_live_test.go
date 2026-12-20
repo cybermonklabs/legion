@@ -198,7 +198,7 @@ func TestTheBackfillReadsNoTransferKey(t *testing.T) {
 			mu.Unlock()
 		}
 	}))
-	owner, err := store.Acquire(testnats.Context(t), conn, admitted(t, jetStream(t, conn), config(0, holderA)))
+	owner, err := store.Acquire(testnats.Context(t), conn, config(0, holderA))
 	if err != nil {
 		t.Fatalf("acquire partition 0: %v", err)
 	}

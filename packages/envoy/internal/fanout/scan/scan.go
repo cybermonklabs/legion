@@ -6,23 +6,22 @@
 // # One partition's owner
 //
 // A partition's owner acquires the partition in the store's ordered steps (Contend, then the
-// Acquisition's TakeOwnerKey, InstallCopyFence, InstallMailboxFence and Activate), with a
-// soft-limit writer of each stream of its own: each partition owner is one declared writer of
-// ENVOY_MAILBOXES and of ENVOY_NOTIFICATIONS (internal/softlimit). It then recovers: the copy
-// writer reads where the partition's rebuild starts and ends (store.CopyWriter.Recover), the owner
-// reads the partition's state from envoy_fanout as of its checkpoint, and the writer hands it each
-// source of the rebuild (Partition.RebuildStep), the Partition being the rebuild's arm
-// (store.RebuildArm); Start then opens its durable and readers. From then on it processes its
-// durable's sources serially, in stream order, through the protocol core (protocol.Partition) and
-// the store, admission included. A writer hold that comes with a restore has the live owner
-// recover in place under its own term while both fences still name it (Partition.RecoverAfterHold),
-// rebuilding to the source it had reached. The owner of partition 0 also runs the authority writer
-// (store.AuthorityWriter), and counts each source once in the stored series (Arm.Stored). Each owner
-// runs its presence and positions readers, each through the partition's provisioned reader durable
-// (ReaderDurable) reset to the position its checkpoint names, the backfill executor and its absence
-// checks, which request the retirement of each context absent past the limit. No owner keeps a
-// connection, consumer or durable for any recipient: one storage connection serves every partition
-// of a replica, and one durable on ENVOY_NOTIFICATIONS and one on each bucket each partition.
+// Acquisition's TakeOwnerKey, InstallCopyFence, InstallMailboxFence and Activate). It then
+// recovers: the copy writer reads where the partition's rebuild starts and ends
+// (store.CopyWriter.Recover), the owner reads the partition's state from envoy_fanout as of its
+// checkpoint, and the writer hands it each source of the rebuild (Partition.RebuildStep), the
+// Partition being the rebuild's arm (store.RebuildArm); Start then opens its durable and readers.
+// From then on it processes its durable's sources serially, in stream order, through the protocol
+// core (protocol.Partition) and the store. A writer hold that comes with a restore has the live
+// owner recover in place under its own term while both fences still name it
+// (Partition.RecoverAfterHold), rebuilding to the source it had reached. The owner of partition 0
+// also runs the authority writer (store.AuthorityWriter), and counts each source once in the stored
+// series (Arm.Stored). Each owner runs its presence and positions readers, each through the
+// partition's provisioned reader durable (ReaderDurable) reset to the position its checkpoint
+// names, the backfill executor and its absence checks, which request the retirement of each
+// context absent past the limit. No owner keeps a connection, consumer or durable for any
+// recipient: one storage connection serves every partition of a replica, and one durable on
+// ENVOY_NOTIFICATIONS and one on each bucket each partition.
 //
 // # A source's two steps
 //
@@ -33,19 +32,16 @@
 // each delivery that checkpoint covers. Run takes both steps in turn, CommitStep once each
 // checkpoint interval, so a checkpoint carries every source settled in its second.
 //
-// # Soft limits
+// # Full streams and the unsettled window
 //
-// A copy or marker its admission refuses, or that the stream refuses for a passing cause, leaves
-// its source unsettled under its copy id, stored again under the same id later: the partition
-// copies nothing past it, and the checkpoint stays at the last source before the first unsettled
-// one. While the partition is held so, its owner goes on deciding sources and looks past the
-// waiting ones for a role-service sender notice, whose copies settle from ENVOY_MAILBOXES'
-// reserve: it stores a notice only while no earlier unsettled source owes an unstored copy or
-// marker to the notice's session, in any of its contexts, so that session's mailboxes keep source
-// order; otherwise the notice waits behind that source. A control write partition 0 could not
-// store, a write of an authority pass, holds the partition the same way, past the last source it
-// had decided when the write was refused, until a pass stores. Writes go on in source order once
-// capacity returns.
+// A copy or marker the stream refuses, ENVOY_MAILBOXES full among the causes, leaves its source
+// unsettled under its copy id, stored again under the same id later: the partition copies nothing
+// past it, and the checkpoint stays at the last source before the first unsettled one, so nothing
+// is dropped. A control write partition 0 could not store, a write of an authority pass, holds the
+// partition the same way, past the last source it had decided when the write was refused, until a
+// pass stores. While the partition is held so, its owner goes on deciding sources until it holds
+// Config.Batch decided sources that are not settled, and pulls no further source until an earlier
+// one settles. Writes go on in source order once the stream accepts.
 //
 // # Context records
 //
@@ -82,7 +78,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -102,8 +97,8 @@ func Durable(partition uint32) string {
 const AckWait = 30 * time.Second
 
 // MaxAckPending is the most deliveries partition's durable leaves unacknowledged at once: the
-// sources an owner holds between two checkpoints, and those it holds unsettled at a soft limit,
-// whose look-ahead for sender notices reaches no further.
+// sources an owner holds between two checkpoints, and those it holds unsettled while a full stream
+// refuses their copies, at most Config.Batch.
 const MaxAckPending = 10000
 
 // ConsumerConfig is partition's durable on ENVOY_NOTIFICATIONS as provisioning declares it: named
@@ -150,10 +145,6 @@ type Config struct {
 	Partitions uint32
 	// Holder is the replica, by its pod name, which every record of its terms names.
 	Holder string
-	// Mailboxes and Notifications are the bounds of each partition owner's writer of
-	// ENVOY_MAILBOXES and of ENVOY_NOTIFICATIONS: each stream's soft limit S, the reading age τ
-	// and the writer bytes B_w, each required.
-	Mailboxes, Notifications softlimit.Settings
 	// ContextCap is the deployment's context cap, which each copy's Envoy-Session-Contexts keeps
 	// (store.WriterConfig.ContextCap).
 	ContextCap int
@@ -185,7 +176,9 @@ type Config struct {
 	// RetryEvery is how long an owner waits before it stores an unsettled source's copies again,
 	// and reads again for a source the core holds; 0 for DefaultRetryEvery.
 	RetryEvery time.Duration
-	// Batch is how many deliveries one pull asks for, 0 for DefaultBatch.
+	// Batch is the most decided sources each owner holds that are not settled: one that holds Batch
+	// pulls no further source until an earlier one settles, and a pull asks for no more deliveries
+	// than the room left. 0 for DefaultBatch.
 	Batch int
 	// Clock is the clock the owners' intervals run on; nil is clock.Real.
 	Clock clock.Clock
@@ -215,14 +208,6 @@ func (cfg Config) check() error {
 	case cfg.RetryEvery < 0 || cfg.ContendEvery < 0 || cfg.Batch < 0:
 		return errors.New("scan: an interval or the batch of the arm's configuration is negative")
 	}
-	for _, s := range []struct {
-		name     string
-		settings softlimit.Settings
-	}{{"Mailboxes", cfg.Mailboxes}, {"Notifications", cfg.Notifications}} {
-		if err := s.settings.Check(); err != nil {
-			return fmt.Errorf("scan: the arm's %s admission: %w", s.name, err)
-		}
-	}
 	return nil
 }
 
@@ -250,6 +235,9 @@ type Counts struct {
 	// RefusedSenderNotices counts decoder refusals at the addressed owner during live processing,
 	// not recovery replay; each owner's activation starts at zero.
 	RefusedSenderNotices uint64
+	// MaxUnsettled is, by partition, the most decided sources that were not settled at once in any
+	// activation of the partition's owner the replica ran, which Batch bounds.
+	MaxUnsettled map[uint32]int
 }
 
 func (c *Counts) add(o Counts) {
@@ -261,6 +249,12 @@ func (c *Counts) add(o Counts) {
 	c.UnconfirmedDuplicates += o.UnconfirmedDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
 	c.RefusedSenderNotices += o.RefusedSenderNotices
+	for partition, n := range o.MaxUnsettled {
+		if c.MaxUnsettled == nil {
+			c.MaxUnsettled = map[uint32]int{}
+		}
+		c.MaxUnsettled[partition] = max(c.MaxUnsettled[partition], n)
+	}
 }
 
 // Arm runs the replica's acquired partitions. A local damage hold prevents the replica from

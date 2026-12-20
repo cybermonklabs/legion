@@ -48,7 +48,6 @@ func newConfirmingOwner(t *testing.T) *confirmingOwner {
 func routedConfig(holder string) scan.Config {
 	return scan.Config{
 		Partitions: 2, Holder: holder,
-		Mailboxes: unboundedAdmission, Notifications: unboundedAdmission,
 		ContextCap: contextCap, ScopePermits: native.ScopePermits, Visibility: privateProjects{},
 	}
 }

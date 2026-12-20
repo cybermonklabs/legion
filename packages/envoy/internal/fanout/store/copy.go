@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -75,17 +74,8 @@ type WriterConfig struct {
 // A source's Nats-Msg-Id that native.SourcePublicationID refuses counts as no id; its copy instead
 // uses the source's stream position and increments MsgIDRefused once by that position.
 //
-// Each store is admitted first through the owner's admission of ENVOY_MAILBOXES
-// (Config.Mailboxes), by its stored size: a copy, a marker and a store again under a nonce as an
-// ordinary write, which stops at the stream's soft limit, and the copy of a sender notice
-// (protocol.Write.Settling) as a settling write from the stream's reserve. A write the admission
-// refuses is not published, and Store answers the *softlimit.Refusal (softlimit.ErrRefused): its
-// caller keeps the source unsettled, stores nothing of the partition past it but what may settle,
-// and stores the same write again, under the same id, once a reading shows room. Each publication's
-// answer goes back to the admission: an acknowledgement, or a duplicate answer verified as the
-// write's own, as stored; a refusal by the stream, or a duplicate answer of another message, as not
-// stored; and no answer as neither, so the write stays counted until its store again, under the
-// same Nats-Msg-Id, takes its place.
+// A copy or marker the stream refuses, ENVOY_MAILBOXES full among the causes, is Store's error:
+// its caller keeps the source unsettled and stores the same write again, under the same id.
 //
 // Each write names, in Envoy-Mailbox-Predecessor, the message before it on its mailbox subject
 // and that message's write time, and a write on a subject that holds no message names none; the
@@ -103,8 +93,7 @@ type WriterConfig struct {
 // time, and takes only an acknowledgement that is not a duplicate. A deposed leader's older answer,
 // a "no message" answer while the subject holds one among them, fails the marker's expectation, and
 // the writer reads and stores again, so the term's first write names a predecessor the leader
-// checked. The marker holds no data and decides nothing, so it gives up the fence's condition, and
-// it is admitted with the write it comes before, as that write's class.
+// checked. The marker holds no data and decides nothing, so it gives up the fence's condition.
 type CopyWriter struct {
 	owner  *Owner
 	js     jetstream.JetStream
@@ -302,7 +291,6 @@ func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) 
 		source = m.Gap.Seq
 	}
 	return w.store(ctx, mailboxWrite{
-		class:   softlimit.Ordinary,
 		mailbox: m.Mailbox,
 		id:      markerID,
 		source:  source,
@@ -318,14 +306,12 @@ func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) 
 }
 
 // mailboxWrite is one copy or marker the writer stores: its mailbox, its id, the source of
-// ENVOY_NOTIFICATIONS it names (0 for none), its admission class, its header for an identity, a
-// mailbox-fence sequence and a nonce ("" for none), its body, and whether a stored message is this
-// write.
+// ENVOY_NOTIFICATIONS it names (0 for none), its header for an identity, a mailbox-fence sequence
+// and a nonce ("" for none), its body, and whether a stored message is this write.
 type mailboxWrite struct {
 	mailbox string
 	id      string
 	source  uint64
-	class   softlimit.Class
 	header  func(identity string, fenceSeq uint64, nonce string) (native.Headers, error)
 	data    []byte
 	ours    func(msg bus.SubjectMessage) bool
@@ -367,12 +353,7 @@ func (w *CopyWriter) copyOf(ctx context.Context, write protocol.Write, src proto
 	if err != nil {
 		return mailboxWrite{}, fmt.Errorf("store: the copy id of the source at %d in %s: %w", write.Source.Seq, in.MailboxSubject, err)
 	}
-	class := softlimit.Ordinary
-	if write.Settling {
-		class = softlimit.Settling
-	}
 	return mailboxWrite{
-		class:   class,
 		mailbox: write.Mailbox,
 		id:      copyID,
 		source:  write.Source.Seq,
@@ -416,8 +397,7 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
 var errDuplicateUnconfirmed = fmt.Errorf("%w: the duplicate answer did not identify this copy", ErrUndecided)
 
 // storeUnder publishes mw under nonce ("" for none), after reading ENVOY_MAILBOXES' identity again
-// where a writer hold may have come since the last read and admitting it through the owner's
-// admission of ENVOY_MAILBOXES as mw's class says, and answers the sequence that holds it.
+// where a writer hold may have come since the last read, and answers the sequence that holds it.
 // Only a matching exact-sequence read confirms a duplicate. A missing, failed or mismatched read
 // cannot settle the source or move the mailbox tip, regardless of whether that sequence is gone.
 func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce string) (uint64, error) {
@@ -440,35 +420,26 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 		return 0, err
 	}
 	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
-	admitted, err := w.owner.cfg.Mailboxes.Admit(mw.class, h.Get(jetstream.MsgIDHeader), softlimit.StoredSize(pub.Subject, pub.Header, pub.Data))
-	if err != nil {
-		return 0, fmt.Errorf("store: store %s on %s: %w", mw.id, mw.mailbox, err)
-	}
 	published := w.owner.clock.Now()
 	ack, err := w.js.PublishMsg(ctx, pub)
 	if err != nil {
-		answer(admitted, err)
 		return 0, fmt.Errorf("store: store %s on %s: %w", mw.id, mw.mailbox, bus.Reconnecting(err))
 	}
 	if ack.Stream != native.MailboxStream {
-		admitted.NotStored()
 		return 0, fmt.Errorf("store: %s on %s was stored in %s, not %s", mw.id, mw.mailbox, ack.Stream, native.MailboxStream)
 	}
 	if !ack.Duplicate {
-		admitted.Stored()
 		w.tips[mw.mailbox] = w.acknowledgedTip(ack.Sequence, published)
 		return ack.Sequence, nil
 	}
 	msg, err := w.client.MessageAt(ctx, native.MailboxStream, ack.Sequence)
 	switch {
 	case err != nil:
-		admitted.NotStored()
 		w.unconfirmedDuplicates.Add(1)
 		w.owner.log.Warn("a duplicate answer could not be identified; the source stays unsettled until its persisted-nonce republish is confirmed",
 			"mailbox", mw.mailbox, "copy_id", mw.id, "seq", ack.Sequence, "error", err)
 		return 0, fmt.Errorf("store: read duplicate %s on %s at %d: %w: %w", mw.id, mw.mailbox, ack.Sequence, errDuplicateUnconfirmed, err)
 	case msg.Subject == mw.mailbox && mw.ours(msg):
-		admitted.Stored()
 		// A copy a former owner stored, which this owner stores again, is a duplicate below the
 		// term marker, which stays the newest message.
 		if ack.Sequence >= tip.seq {
@@ -476,7 +447,6 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 		}
 		return ack.Sequence, nil
 	}
-	admitted.NotStored()
 	w.foreignDuplicates.Add(1)
 	return 0, fmt.Errorf("store: %s on %s at %d: %w", mw.id, mw.mailbox, ack.Sequence, errDuplicateUnconfirmed)
 }
@@ -605,9 +575,9 @@ func (w *CopyWriter) tipOf(ctx context.Context, mw mailboxWrite) (mailboxTip, er
 
 // storeTermMarker reads mw's mailbox subject's last message at the stream's leader, at Q (0 where
 // the leader answers none), and stores a term marker there expecting Q, under a fresh nonce,
-// naming Q and its stored time, admitted as mw's class, and answers the marker as the mailbox's tip,
-// at the writer's clock when its acknowledgement arrived. A refused expectation or a duplicate
-// answer is errTermMarkerRefused.
+// naming Q and its stored time, and answers the marker as the mailbox's tip, at the writer's clock
+// when its acknowledgement arrived. A refused expectation or a duplicate answer is
+// errTermMarkerRefused.
 func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mailboxTip, error) {
 	var expected mailboxTip
 	last, err := w.client.LastBySubject(ctx, native.MailboxStream, mw.mailbox)
@@ -636,30 +606,21 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
 		return mailboxTip{}, err
 	}
 	pub := &nats.Msg{Subject: mw.mailbox, Header: h}
-	admitted, err := w.owner.cfg.Mailboxes.Admit(mw.class, h.Get(jetstream.MsgIDHeader), softlimit.StoredSize(pub.Subject, pub.Header, pub.Data))
-	if err != nil {
-		return mailboxTip{}, fmt.Errorf("store: store the term marker on %s: %w", mw.mailbox, err)
-	}
 	published := w.owner.clock.Now()
 	ack, err := w.js.PublishMsg(ctx, pub)
 	var refused *jetstream.APIError
 	switch {
 	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
-		answer(admitted, err)
 		return mailboxTip{}, fmt.Errorf("%w: %s's last sequence is no longer %d: %w", errTermMarkerRefused, mw.mailbox, expected.seq, err)
 	case err != nil:
-		answer(admitted, err)
 		return mailboxTip{}, fmt.Errorf("store: store the term marker on %s: %w", mw.mailbox, bus.Reconnecting(err))
 	case ack.Stream != native.MailboxStream:
-		admitted.NotStored()
 		return mailboxTip{}, fmt.Errorf("store: the term marker on %s was stored in %s, not %s", mw.mailbox, ack.Stream, native.MailboxStream)
 	case ack.Duplicate:
 		// Each publish takes a fresh nonce, so a duplicate answer names no store of this one, and the
 		// leader checked no expectation for it.
-		admitted.NotStored()
 		return mailboxTip{}, fmt.Errorf("%w: answered as a duplicate at %d", errTermMarkerRefused, ack.Sequence)
 	}
-	admitted.Stored()
 	return w.acknowledgedTip(ack.Sequence, published), nil
 }
 

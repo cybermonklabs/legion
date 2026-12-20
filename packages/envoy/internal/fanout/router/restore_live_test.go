@@ -47,7 +47,7 @@ func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 	w := startWorld(t, 2, fanouttest.Options{})
 	ctx, cancel := context.WithTimeout(testnats.Context(t), 45*time.Second)
 	defer cancel()
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	ownerConn, ownerProxy := w.rig.ConnectFanout(t, 0, reconnecting()...)
 	o, err := router.ActivateOwner(ctx, ownerConn, cfg, 1)
 	if err != nil {
@@ -168,7 +168,7 @@ func TestARouterStopsAtARestoreThatTakesItsOwnerKeyBack(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	ctx, cancel := context.WithTimeout(testnats.Context(t), 45*time.Second)
 	defer cancel()
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	ownerConn, _ := w.rig.ConnectFanout(t, 0)
 	o, err := router.ActivateOwner(ctx, ownerConn, cfg, 0)
 	if err != nil {

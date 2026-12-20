@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -84,12 +85,13 @@ func deleteSubject(stream string) string {
 	return "$JS.API.STREAM.MSG.DELETE." + stream
 }
 
-// Each fence holds exactly one version between its owner's writes. An owner's acquisition stores
-// one version of each, with no Nats-TTL, since ENVOY_MAILBOXES keeps a message with no TTL for
-// ever, and no Nats-Msg-Id. The refresh at the daily tick of the owner's Run, on the fake clock it
-// takes and with no wait, stores a new version of each that names the one it replaced, deletes
-// that one, and records both new sequences in the owner key: a copy under the old mailbox-fence
-// sequence is refused, and one under the new is stored.
+// Each mailbox fence holds exactly one version between its owner's writes. An owner's acquisition
+// stores one version of each fence, with no Nats-TTL, since ENVOY_MAILBOXES keeps a message with no
+// TTL for ever, and no Nats-Msg-Id. The refresh at the daily tick of the owner's Run, on the fake
+// clock it takes and with no wait, stores a new version of each that names the one it replaced,
+// deletes the mailbox fence's replaced version and keeps the copy fence's, and records both new
+// sequences in the owner key: a copy under the old mailbox-fence sequence is refused, and one under
+// the new is stored.
 func TestARefreshedMailboxFenceKeepsExactlyOneVersion(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -115,7 +117,15 @@ func TestARefreshedMailboxFenceKeepsExactlyOneVersion(t *testing.T) {
 	fake.AwaitArmedAt(t, "the next daily fence refresh, armed once this one's work is done", start.Add(48*time.Hour))
 
 	for _, fence := range fenceKinds {
-		v := w.requireVersions(t, fence.stream, fence.subject(p), 1)[0]
+		terms := []uint64{1}
+		if fence.stream == bus.Stream {
+			terms = []uint64{1, 1}
+		}
+		got := w.requireVersions(t, fence.stream, fence.subject(p), terms...)
+		if got[0].seq != installed[fence.name] && fence.stream == bus.Stream {
+			t.Fatalf("the copy fence's first version is at %d after the refresh, want the installed one at %d kept", got[0].seq, installed[fence.name])
+		}
+		v := got[len(got)-1]
 		want := listenerwire.FanoutFence{Term: 1, Holder: holderA, Phase: listenerwire.FanoutPhaseActive, FenceSeq: installed[fence.name]}
 		if v.seq != fence.of(a).Seq || v.seq <= installed[fence.name] || v.fence.Term != want.Term || v.fence.Holder != want.Holder ||
 			v.fence.Phase != want.Phase || v.fence.FenceSeq != want.FenceSeq || v.header.Get(native.HeaderNatsTTL) != "" {
@@ -130,9 +140,47 @@ func TestARefreshedMailboxFenceKeepsExactlyOneVersion(t *testing.T) {
 	}
 }
 
-// An owner deletes nothing but older versions of its own fence subjects, each by its sequence
-// once a read at the stream's leader shows the version there. A message stored just below the
-// version a refresh stores, in each stream, and another partition's fence versions, stay stored.
+// The copy fence deletes nothing: its versions leave ENVOY_NOTIFICATIONS by age. A's refresh
+// stores a new copy-fence version beside the one it replaced, B's takeover stores its own beside
+// both, each naming the version before it, and neither A nor B sends a delete on
+// ENVOY_NOTIFICATIONS. Each still deletes its mailbox fence's replaced version, so the mailbox
+// fence holds one version after each write.
+func TestACopyFenceWriteDeletesNothing(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	a, _, aProxy := w.acquire(t, 0, config(p, holderA))
+	installed := w.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 1)[0]
+	if err := a.RefreshFences(testnats.Context(t)); err != nil {
+		t.Fatalf("A's refresh: %v", err)
+	}
+	if sent := aProxy.TakeSubjects(t); slices.Contains(sent, deleteSubject(bus.Stream)) {
+		t.Fatalf("A's acquisition and refresh sent a delete on %s: %v", bus.Stream, sent)
+	}
+	refreshed := w.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 1, 1)
+	if refreshed[0].seq != installed.seq || refreshed[1].seq != a.CopyFence().Seq || refreshed[1].fence.FenceSeq != installed.seq {
+		t.Fatalf("the copy fence after A's refresh holds %+v, want A's first version at %d and its refreshed one at %d naming it", refreshed, installed.seq, a.CopyFence().Seq)
+	}
+	if got := w.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 1); got[0].seq != a.MailboxFence().Seq {
+		t.Fatalf("the mailbox fence after A's refresh holds %+v, want A's refreshed version at %d alone", got, a.MailboxFence().Seq)
+	}
+
+	b, _, bProxy := w.acquire(t, 1, config(p, holderB))
+	if sent := bProxy.TakeSubjects(t); slices.Contains(sent, deleteSubject(bus.Stream)) {
+		t.Fatalf("B's takeover sent a delete on %s: %v", bus.Stream, sent)
+	}
+	taken := w.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 1, 1, 2)
+	if taken[0].seq != installed.seq || taken[1].seq != refreshed[1].seq || taken[2].seq != b.CopyFence().Seq || taken[2].fence.FenceSeq != refreshed[1].seq {
+		t.Fatalf("the copy fence after B's takeover holds %+v, want A's two versions at %d and %d and B's at %d naming A's newest", taken, installed.seq, refreshed[1].seq, b.CopyFence().Seq)
+	}
+	if got := w.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 2); got[0].seq != b.MailboxFence().Seq {
+		t.Fatalf("the mailbox fence after B's takeover holds %+v, want B's version at %d alone", got, b.MailboxFence().Seq)
+	}
+}
+
+// An owner deletes nothing but older versions of its own mailbox-fence subject, each by its
+// sequence once a read at the stream's leader shows the version there, and no copy-fence version. A
+// message stored just below the version a refresh stores, in each stream, and another partition's
+// fence versions, stay stored.
 // Then ENVOY_MAILBOXES starts again from nothing, a stand-in for a restore from a snapshot that
 // holds none of the fence's versions, and the writer's messages fill it up to the sequence the
 // owner's mailbox fence was stored at, which the owner still holds: the owner's writes under it are
@@ -202,7 +250,12 @@ func TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects(t *testing.T) {
 		t.Fatalf("A's refresh: %v", err)
 	}
 	for _, fence := range fenceKinds {
-		v := w.requireVersions(t, fence.stream, fence.subject(0), 1)[0]
+		terms := []uint64{1}
+		if fence.stream == bus.Stream {
+			terms = []uint64{1, 1}
+		}
+		got := w.requireVersions(t, fence.stream, fence.subject(0), terms...)
+		v := got[len(got)-1]
 		if v.seq != below[fence.name]+1 {
 			t.Fatalf("%s's new version is at %d, want it just above the test message at %d", fence.name, v.seq, below[fence.name])
 		}
@@ -274,7 +327,8 @@ func TestAMissingMailboxFenceRefusesStaleWritesUntilReinstalled(t *testing.T) {
 	w.requireStored(t, native.MailboxStream, "the copy stored under the fence", first.Sequence)
 }
 
-// The schedule of each fence's writes: before an owner stores a new version it deletes every
+// The schedule of a mailbox fence's writes, the one fence whose writes delete: before an owner
+// stores a new version it deletes every
 // version older than the fence's current one, a former owner's leftover among them; then it
 // stores; then it deletes the version it replaced. A's refresh stores its new version and stops
 // before it deletes the one it replaced, so its leftover stays beside the new version. B takes the
@@ -286,7 +340,7 @@ func TestAMissingMailboxFenceRefusesStaleWritesUntilReinstalled(t *testing.T) {
 // alone. The writer's message stored just below each stored version stays stored.
 func TestARefreshStoppedAfterItsStoreThenATakeoverNeverHoldsThreeVersions(t *testing.T) {
 	w := startWorld(t)
-	for i, fence := range fenceKinds {
+	for i, fence := range fenceKinds[1:] {
 		t.Run(fence.name, func(t *testing.T) {
 			p := uint32(i)
 			a, _, aProxy := w.acquire(t, 0, config(p, holderA))
@@ -352,7 +406,8 @@ func TestARefreshStoppedAfterItsStoreThenATakeoverNeverHoldsThreeVersions(t *tes
 	}
 }
 
-// A delete before a store that never gets an answer stores nothing. A's refresh stores its new
+// A mailbox-fence delete before a store that never gets an answer stores nothing. A's refresh stores
+// its new
 // version and stops before it deletes the one it replaced, which stays beside the new version. B
 // takes the partition over, and its first write, the delete of A's leftover, is held back, and so
 // is that delete sent again: B's install fails unavailable (store.ErrUnavailable), and the fence
@@ -361,7 +416,7 @@ func TestARefreshStoppedAfterItsStoreThenATakeoverNeverHoldsThreeVersions(t *tes
 // on, A's leftover is gone and A's newest version stays.
 func TestAnUnansweredDeleteBeforeAStoreStoresNothing(t *testing.T) {
 	w := startWorld(t)
-	for i, fence := range fenceKinds {
+	for i, fence := range fenceKinds[1:] {
 		t.Run(fence.name, func(t *testing.T) {
 			p := uint32(i)
 			a, _, aProxy := w.acquire(t, 0, config(p, holderA))
@@ -409,8 +464,8 @@ func TestAnUnansweredDeleteBeforeAStoreStoresNothing(t *testing.T) {
 // replaced, a copy conditional on the mailbox-fence version it replaced, and a new version of
 // either fence over the version it replaced (each on Nats-Expected-Last-Subject-Sequence); the
 // confirmation of a context's head key on a revision below the key's newest; and the delete of a
-// message of either stream that a delete took already. Each write under its current condition,
-// through the same import, is stored.
+// message of ENVOY_MAILBOXES, the one stream fan-out deletes in, that a delete took already. Each
+// write under its current condition, through the same import, is stored.
 func TestEveryConditionHoldsAcrossTheImport(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -463,14 +518,12 @@ func TestEveryConditionHoldsAcrossTheImport(t *testing.T) {
 		t.Fatalf("the head key's confirmation on its revision %d: %v", stored.Sequence, err)
 	}
 
-	for _, stream := range []string{bus.Stream, native.MailboxStream} {
-		seq := w.beside(t, stream, p)
-		if err := deleteAs(t, client, stream, seq); err != nil {
-			t.Fatalf("delete the message at %d of %s: %v", seq, stream, err)
-		}
-		if err := deleteAs(t, client, stream, seq); err == nil {
-			t.Fatalf("a delete of the message at %d of %s, which a delete took already, was answered as done", seq, stream)
-		}
+	seq := w.beside(t, native.MailboxStream, p)
+	if err := deleteAs(t, client, native.MailboxStream, seq); err != nil {
+		t.Fatalf("delete the message at %d of %s: %v", seq, native.MailboxStream, err)
+	}
+	if err := deleteAs(t, client, native.MailboxStream, seq); err == nil {
+		t.Fatalf("a delete of the message at %d of %s, which a delete took already, was answered as done", seq, native.MailboxStream)
 	}
 }
 

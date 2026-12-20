@@ -159,7 +159,7 @@ func TestAFirstStartReadsEveryPresenceAndCountsNoRetainedPosition(t *testing.T) 
 	positions.Write(t, func(p *native.NativePosition) {
 		p.Outcome, p.ReadSeq, p.MailboxSeq, p.SourceStreamID, p.SourceSeq = native.OutcomeHandled, 5, 5, w.notifications, 5
 	})
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	w.startRouter(t, 0, cfg)
 	owners, _ := w.startOwners(t, 0, cfg, 0)
 
@@ -199,8 +199,8 @@ func TestASuccessorResetsBothReadersToTheCheckpointAndTakesBothWrites(t *testing
 	sid := w.sessionIn(t, "ses_successor", 0)
 	w.register(t, sid, ctxN(1), alpha)
 	positions := w.positionWriter(t, sid, ctxN(1))
-	w.startRouter(t, 0, w.config("router", unbounded))
-	a := w.activate(t, 1, w.config("replica-a", unbounded), 0)
+	w.startRouter(t, 0, w.config("router"))
+	a := w.activate(t, 1, w.config("replica-a"), 0)
 	w.awaitMarker(t, sid, ctxN(1))
 	before := w.fullCheckpoint(t, 0)
 	held := a.proxy.Withhold("$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(0), "")
@@ -224,7 +224,7 @@ func TestASuccessorResetsBothReadersToTheCheckpointAndTakesBothWrites(t *testing
 		t.Fatalf("the checkpoint before the writes names the positions reader at %v, want below %d", before.PositionsSeq, position)
 	}
 
-	owners, _ := w.startOwners(t, 2, w.config("replica-b", unbounded), 0)
+	owners, _ := w.startOwners(t, 2, w.config("replica-b"), 0)
 	testwait.Until(t, "the successor to count the handled write's receipt and hold the presence", func() (uint64, bool) {
 		nudge(t)
 		receipts := owners[0].Counts().Receipts
@@ -248,8 +248,8 @@ func TestASuccessorTakesThePresenceAPausedOwnersPullTook(t *testing.T) {
 	for _, sid := range []string{first, second, passed, after} {
 		w.register(t, sid, ctxN(1), alpha)
 	}
-	w.startRouter(t, 0, w.config("router", unbounded))
-	a := w.activate(t, 1, w.config("replica-a", unbounded), 0)
+	w.startRouter(t, 0, w.config("router"))
+	a := w.activate(t, 1, w.config("replica-a"), 0)
 	for _, sid := range []string{first, second, passed, after} {
 		w.awaitMarker(t, sid, ctxN(1))
 	}
@@ -260,7 +260,7 @@ func TestASuccessorTakesThePresenceAPausedOwnersPullTook(t *testing.T) {
 	paused, _ := w.rig.ConnectFanout(t, 1)
 	pulled := fanouttest.PausedPull(t, paused, native.PresenceBucket, 0)
 
-	w.startOwners(t, 2, w.config("replica-b", unbounded), 0)
+	w.startOwners(t, 2, w.config("replica-b"), 0)
 	fanouttest.PutPresence(t, w.ops, first, "instance-a")
 	took, err := pulled.NextMsgWithContext(testwait.Context(t))
 	if err != nil {
@@ -325,12 +325,12 @@ func TestARestoreOfEitherBucketWhileTheOwnerRunsIsReadAsTheRestoreAsks(t *testin
 	snap := fanouttest.SnapshotBucket(t, w.ops, native.PositionsBucket)
 	positions.Write(t, handled(w.notifications, 2))
 	kept.Write(t, handled(w.notifications, 2))
-	w.startRouter(t, 0, w.config("router", unbounded))
+	w.startRouter(t, 0, w.config("router"))
 	nudge := w.nudger()
 
 	near := protocol.AbsenceLimit - 10*time.Minute
 	former := clocktest.New(time.Now())
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	cfg.Clock, cfg.CheckpointEvery = former, 100*time.Millisecond
 	a := w.activate(t, 1, cfg, 0)
 	w.awaitMarker(t, sid, ctxN(1))
@@ -349,7 +349,7 @@ func TestARestoreOfEitherBucketWhileTheOwnerRunsIsReadAsTheRestoreAsks(t *testin
 	a.crash()
 
 	clk := clocktest.New(time.Now())
-	cfg = w.config("replica-b", unbounded)
+	cfg = w.config("replica-b")
 	cfg.Clock, cfg.CheckpointEvery = clk, 100*time.Millisecond
 	owners, _ := w.startOwners(t, 2, cfg, 0)
 	before := w.fullCheckpoint(t, 0)

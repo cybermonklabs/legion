@@ -78,7 +78,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 
 		b, _, _ := w.acquire(t, 1, config(p, holderB))
 		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseActive, b)
-		w.requireVersions(t, copyStream, copySubject(p), 2)
+		w.requireVersions(t, copyStream, copySubject(p), 1, 2)
 		w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
 
 		// A never installed a mailbox fence, so the copy it would write expects the subject to hold
@@ -97,7 +97,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 		_, err := a.Activate(testnats.Context(t))
 		requireStop(t, "A's activation after B acquired", err, store.ErrActivationRefused)
 		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseActive, b)
-		w.requireVersions(t, copyStream, copySubject(p), 2)
+		w.requireVersions(t, copyStream, copySubject(p), 1, 2)
 		w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
 	})
 
@@ -312,7 +312,7 @@ func TestAcquisitionDecidesEachCase(t *testing.T) {
 			t.Fatalf("C's activation: %v", err)
 		}
 		w.requireOwner(t, p, 2, holderC, listenerwire.FanoutPhaseActive, owner)
-		w.requireVersions(t, copyStream, copySubject(p), 2)
+		w.requireVersions(t, copyStream, copySubject(p), 1, 2)
 		w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
 	})
 

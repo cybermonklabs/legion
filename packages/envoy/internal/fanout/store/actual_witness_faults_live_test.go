@@ -196,7 +196,7 @@ func TestTheRawStateBranchEndsInsideTheFenceBranchAtA45msRoundTrip(t *testing.T)
 	}
 	trace := &fanouttest.SocketTrace{}
 	conn, proxy := w.rig.ConnectFanout(t, 1, trace.Dialer())
-	b, err := store.NewContender(ctx, conn, admitted(t, jetStream(t, conn), config(0, holderB)))
+	b, err := store.NewContender(ctx, conn, config(0, holderB))
 	if err != nil {
 		t.Fatalf("a contender for partition 0 as %s: %v", holderB, err)
 	}

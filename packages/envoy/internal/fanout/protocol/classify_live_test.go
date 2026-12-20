@@ -230,8 +230,8 @@ func TestOnlyTheKeptSessionFamilyIsASenderNotice(t *testing.T) {
 			t.Fatalf("the notice is copied to %q, want each context of its sender", to)
 		}
 		for _, w := range writesOf(got.Writes, protocol.WriteCopy) {
-			if !w.Settling || w.OriginProject != "INFRA" {
-				t.Errorf("the notice's copy to %s is settling %t with origin project %q, want settling with INFRA", names[w.Context], w.Settling, w.OriginProject)
+			if w.OriginProject != "INFRA" {
+				t.Errorf("the notice's copy to %s has origin project %q, want INFRA", names[w.Context], w.OriginProject)
 			}
 		}
 
@@ -248,11 +248,6 @@ func TestOnlyTheKeptSessionFamilyIsASenderNotice(t *testing.T) {
 			result := step(t, p, src)
 			if result.Class == protocol.ClassSenderNotice {
 				t.Errorf("%s with a notice's header and body is classed a sender notice", src.Subject)
-			}
-			for _, w := range writesOf(result.Writes, protocol.WriteCopy) {
-				if w.Settling {
-					t.Errorf("%s's copy to %s is a settling write", src.Subject, names[w.Context])
-				}
 			}
 		}
 	})

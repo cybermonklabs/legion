@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -324,4 +325,57 @@ func HoldDelete(proxy *testnats.Proxy, stream string, seq uint64) *testnats.With
 // request by which fan-out deletes the message at seq, {"seq":<seq>,"no_erase":true}.
 func deleteOf(stream string, seq uint64) (subject, contains string) {
 	return "$JS.API.STREAM.MSG.DELETE." + stream, fmt.Sprintf(`{"seq":%d,`, seq)
+}
+
+// Deletes are the requests of exchanges, a replica's trace of its storage connection, that delete a
+// message of stream.
+func Deletes(exchanges []Exchange, stream string) []Exchange {
+	subject, _ := deleteOf(stream, 0)
+	var out []Exchange
+	for _, e := range exchanges {
+		if e.Subject == subject {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// RequireCopyFenceKept fails t unless the copy fence on subject still holds the crashed owner's
+// version at crashed, which no delete took, below a newer version, the new owner's.
+func RequireCopyFenceKept(t testing.TB, leader *bus.Client, subject string, crashed uint64) {
+	t.Helper()
+	got := FenceVersions(t, leader, bus.Stream, subject)
+	if !slices.Contains(got, crashed) || got[len(got)-1] <= crashed {
+		t.Fatalf("%s holds versions at %v once the takeover copied, want the crashed owner's at %d kept below the new owner's", subject, got, crashed)
+	}
+}
+
+// LogTakeovers logs, for each slot of renewed, from exchanges, a surviving replica's trace of its
+// storage connection: the slot's last liveness renewal before the kill, the liveness read of the
+// slot's key at which the survivor found it gone and when it wrote that read, and when the survivor
+// wrote the slot's owner key, its takeover's first write, each from the renewal.
+func LogTakeovers(t testing.TB, exchanges []Exchange, renewed map[uint32]time.Time) {
+	t.Helper()
+	for _, slot := range slices.Sorted(maps.Keys(renewed)) {
+		read, n := DirectLastGet(LivenessStream, LivenessSubject(store.LivenessKey(slot))), 0
+		var gone, owner *Exchange
+		for i := range exchanges {
+			e := &exchanges[i]
+			if gone == nil && e.Subject == read {
+				n++
+				if last, ok := e.Last(); ok && strings.HasPrefix(last.Status, "NATS/1.0 404") {
+					gone = e
+				}
+			}
+			if gone != nil && owner == nil && e.Subject == StateSubject(store.OwnerKey(slot)) {
+				owner = e
+			}
+		}
+		if gone == nil || owner == nil {
+			t.Logf("the survivor's trace holds no liveness read that found the key %s gone, or no owner-key write after it", store.LivenessKey(slot))
+			continue
+		}
+		t.Logf("the key %s: last renewal before the kill at %s; found gone at the survivor's liveness read %d, written %v after the renewal; the takeover's owner-key write %v after it",
+			store.LivenessKey(slot), renewed[slot].Format(time.RFC3339Nano), n, gone.WroteAt.Sub(renewed[slot]), owner.WroteAt.Sub(renewed[slot]))
+	}
 }

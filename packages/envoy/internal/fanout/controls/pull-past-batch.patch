@@ -1,0 +1,18 @@
+Control pull-past-batch of fanout-v-soft-limit: the scan arm's owner pulls a whole Batch each time
+its taken sources are decided, however many decided sources it holds unsettled, so its durable
+delivers past Batch unsettled sources while a full stream refuses their copies.
+It must fail TestAPartitionHoldsAtMostBatchSourcesUnsettled:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAPartitionHoldsAtMostBatchSourcesUnsettled$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1037,7 +1037,8 @@ func (p *Partition) batch() int { return cmp.Or(p.cfg.Batch, DefaultBatch) }
+ 
+ // room is how many more sources the owner may take: Config.Batch less the decided sources it holds
+ // unsettled and those it has taken and not decided yet.
+-func (p *Partition) room() int { return p.batch() - p.unsettled() - len(p.incoming) }
++// Control pull-past-batch: the owner takes a whole Batch whatever it holds unsettled.
++func (p *Partition) room() int { return p.batch() }
+ 
+ // receive takes the partition's next sources. Where sources wait behind a gap whose read decided
+ // nothing, it pulls nothing: it waits until readAt, at most wait, and then reads the gap again

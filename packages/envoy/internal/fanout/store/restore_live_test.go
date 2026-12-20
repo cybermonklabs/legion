@@ -500,7 +500,7 @@ func TestAContenderAfterAnEnvoyFanoutRestoreTakesATermAboveEveryFence(t *testing
 	if b.Term() != 2 || c.Term() != 3 {
 		t.Fatalf("B and C hold terms %d and %d, want 2 and 3", b.Term(), c.Term())
 	}
-	r.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 3)
+	r.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 1, 2, 3)
 	r.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 3)
 	r.restore(t, stateStream, snap, "fanout-state-restored", "restore-state-1")
 	r.requireOwner(t, p, 1, holderA, listenerwire.FanoutPhaseActive, a)
@@ -510,7 +510,7 @@ func TestAContenderAfterAnEnvoyFanoutRestoreTakesATermAboveEveryFence(t *testing
 		t.Fatalf("D acquires at term %d, want 4, above the term 3 both fences' versions name", d.Term())
 	}
 	r.requireOwner(t, p, 4, holderD, listenerwire.FanoutPhaseActive, d)
-	r.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 4)
+	r.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 1, 2, 3, 4)
 	r.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 4)
 
 	for _, former := range []struct {

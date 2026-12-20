@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -53,8 +52,7 @@ type Router struct {
 	reconnects          uint64
 	violation           error
 
-	// running ends the router's intervals and its writer's readings; halted is closed once they have
-	// ended.
+	// running ends the router's intervals; halted is closed once they have ended.
 	running  context.Context
 	halt     context.CancelFunc
 	halted   chan struct{}
@@ -108,12 +106,11 @@ type routedSource struct {
 }
 
 // ActivateRouter acquires the router slot of cfg on conn, a connection as fan-out's storage user,
-// and returns the router ready for its first source. It makes its writer of ENVOY_NOTIFICATIONS,
-// through which its copy fence is admitted, and takes its first reading; acquires the slot in
-// every step (store.Acquire) and keeps the slot's intervals from then on, its liveness among them;
-// reads both streams' identities, its checkpoint, witnessed by an unchanged rewrite, and the
-// follows of every context the owners committed, up to that witness (recoverRouter); opens its
-// durable; and commits its first checkpoint, the one it recovered, so its later batches accept it.
+// and returns the router ready for its first source. It acquires the slot in every step
+// (store.Acquire) and keeps the slot's intervals from then on, its liveness among them; reads both
+// streams' identities, its checkpoint, witnessed by an unchanged rewrite, and the follows of every
+// context the owners committed, up to that witness (recoverRouter); opens its durable; and commits
+// its first checkpoint, the one it recovered, so its later batches accept it.
 func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, error) {
 	return activateRouter(ctx, conn, cfg, false)
 }
@@ -148,21 +145,6 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 			r.Close()
 		}
 	}()
-	writer, err := softlimit.New(bus.Stream, cfg.Notifications, func(ctx context.Context) (uint64, error) {
-		status, err := cfg.ClockSkew.Read(ctx, r.client, bus.Stream, "")
-		return status.Bytes, err
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := writer.Read(ctx); err != nil {
-		r.log.Warn("the router's first reading of its stream failed", "stream", bus.Stream, "error", err)
-	}
-	runs.Add(1)
-	go func() {
-		defer runs.Done()
-		_ = writer.Run(running)
-	}()
 	acquire := store.Acquire
 	if ifFree {
 		acquire = store.AcquireIfFree
@@ -170,7 +152,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 	owner, err := acquire(ctx, conn, store.Config{
 		Partition: store.RouterSlot, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
-		Clock: cfg.Clock, Logger: cfg.Logger, Notifications: writer, ClockSkew: cfg.ClockSkew,
+		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew,
 	})
 	if err != nil {
 		return nil, err
@@ -394,7 +376,7 @@ func (r *Router) Counts() Counts {
 
 // CopyStep is the first of a source's two steps. It takes the router's next source (receive) and
 // routes it to the owner of each partition it concerns, which takes it after every source routed
-// to it before, decides it, stores every copy and marker its admission allows and confirms; it
+// to it before, decides it, stores every copy and marker the stream accepts and confirms; it
 // returns once each has. Neither any checkpoint nor any acknowledgement moves: CommitStep moves
 // them. It returns once it has routed one source, or once ctx ends.
 func (r *Router) CopyStep(ctx context.Context) error {
@@ -422,14 +404,14 @@ func (r *Router) CopyStep(ctx context.Context) error {
 // CommitStep is the second of a source's two steps. It asks the owner of each partition a routed
 // source concerns for a checkpoint through the last source routed, and waits for each: an owner
 // answers once its copies and a checkpoint that passes every source routed to it are durable, or,
-// where a source waits unsettled at a soft limit, with the checkpoint before it. An owner no source
-// since the router's last checkpoint concerns is asked once, and not again where it does not
-// answer within the route bound, so its checkpoint keeps beside the router's, which does not wait
-// on its answer. The router then commits its own checkpoint through the last source below the
-// first one an owner has not checkpointed, a source no partition concerns included, and holds each
-// delivery since the last CommitStep, acknowledging each the committed checkpoint covers
-// (store.Owner.Hold), and the rest at the commit that covers them. A step with nothing routed since
-// the last commits nothing, and still holds the deliveries.
+// where a source waits unsettled because a full stream refuses its copies, with the checkpoint
+// before it. An owner no source since the router's last checkpoint concerns is asked once, and not
+// again where it does not answer within the route bound, so its checkpoint keeps beside the
+// router's, which does not wait on its answer. The router then commits its own checkpoint through
+// the last source below the first one an owner has not checkpointed, a source no partition
+// concerns included, and holds each delivery since the last CommitStep, acknowledging each the
+// committed checkpoint covers (store.Owner.Hold), and the rest at the commit that covers them. A
+// step with nothing routed since the last commits nothing, and still holds the deliveries.
 func (r *Router) CommitStep(ctx context.Context) error {
 	if err := r.stopped(ctx); err != nil {
 		return err
@@ -553,12 +535,12 @@ func (r *Router) Run(ctx context.Context) error {
 	}
 }
 
-// Drain ends the router's term in order: it stops its intervals and its writer's readings, hands
-// back every delivery it has not acknowledged (release, store.Owner.Release), so the next router
-// receives each at once, and takes its liveness key out where it still names this term, so another
-// replica takes the router over at once. It commits nothing more: the owners a commit step asks may
-// be draining beside it, and the next router routes again each source routed since this one's last
-// checkpoint, which every owner past it answers at once.
+// Drain ends the router's term in order: it stops its intervals, hands back every delivery it has
+// not acknowledged (release, store.Owner.Release), so the next router receives each at once, and
+// takes its liveness key out where it still names this term, so another replica takes the router
+// over at once. It commits nothing more: the owners a commit step asks may be draining beside it,
+// and the next router routes again each source routed since this one's last checkpoint, which
+// every owner past it answers at once.
 func (r *Router) Drain(ctx context.Context) error {
 	r.Close()
 	<-r.halted
@@ -586,8 +568,8 @@ func (r *Router) Drain(ctx context.Context) error {
 	return nil
 }
 
-// Close stops the router's intervals and its writer's readings. The router then renews nothing,
-// and its liveness key ages out.
+// Close stops the router's intervals. The router then renews nothing, and its liveness key ages
+// out.
 func (r *Router) Close() {
 	r.haltOnce.Do(r.halt)
 }

@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/serviceboot"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -164,8 +163,9 @@ func newArm(conn *nats.Conn, v values, js jetstream.JetStream, logger *slog.Logg
 	return a, nil
 }
 
-// logCounts logs what a's owners, and a router arm's routers, counted, what it runs, and the
-// replica's newest reading of its clock's skew (clockSkew).
+// logCounts logs what a's owners, and a router arm's routers, counted, what it runs, each
+// partition's most unsettled sources (max_unsettled, a JSON object from partition to count), and
+// the replica's newest reading of its clock's skew (clockSkew).
 func logCounts(logger *slog.Logger, a layoutArm) {
 	switch a := a.(type) {
 	case *scan.Arm:
@@ -173,15 +173,26 @@ func logCounts(logger *slog.Logger, a layoutArm) {
 		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "stored", c.Stored, "receipts", c.Receipts,
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
 			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
-			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices, clockSkew(a.ClockSkew()))
+			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices,
+			maxUnsettled(c.MaxUnsettled), clockSkew(a.ClockSkew()))
 	case *router.Arm:
 		c := a.Counts()
 		logger.Info("fan-out prototype counts", "partitions", a.Owned(), "routing", a.Routing(), "stored", c.Stored,
 			"routes", c.Routes, "router_terms", c.RouterTerms, "receipts", c.Receipts,
 			"refused_receipts", c.RefusedReceipts, "delivered_again", c.DeliveredAgain,
 			"foreign_duplicates", c.ForeignDuplicates, "unconfirmed_duplicates", c.UnconfirmedDuplicates,
-			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices, clockSkew(a.ClockSkew()))
+			"msg_id_refused", c.MsgIDRefused, "refused_sender_notices", c.RefusedSenderNotices,
+			maxUnsettled(c.MaxUnsettled), clockSkew(a.ClockSkew()))
 	}
+}
+
+// maxUnsettled is the attribute max_unsettled: by partition, the most decided sources its owners
+// held unsettled at once, {} where the replica ran none.
+func maxUnsettled(byPartition map[uint32]int) slog.Attr {
+	if byPartition == nil {
+		byPartition = map[uint32]int{}
+	}
+	return slog.Any("max_unsettled", byPartition)
 }
 
 // clockSkew is the gauge envoy_fanout_clock_skew_seconds: skew's newest reading, server minus
@@ -216,22 +227,17 @@ func dial(v values, logger *slog.Logger) (*nats.Conn, error) {
 }
 
 // armConfig is the owners' configuration of v, which the router arm's router runs with too: its
-// partition count and holder, the soft limits, τ and B_w of both streams, the context cap, the
-// agent-input cut, partition 0's authority writer reading v's projects from Cipher as the
-// projected token the token file holds, and the contracts' scope predicate with the private
-// projects bucket's visibility; every interval the store's and the arm's own constant. Each owner
-// reads envoy_context_records through the store's head-record adapter, from the first epoch of
-// the bucket's source.
+// partition count and holder, its Batch, the context cap, the agent-input cut, partition 0's
+// authority writer reading v's projects from Cipher as the projected token the token file holds, and
+// the contracts' scope predicate with the private projects bucket's visibility; every interval the
+// store's and the arm's own constant. Each owner reads envoy_context_records through the store's
+// head-record adapter, from the first epoch of the bucket's source.
 func armConfig(v values, js jetstream.JetStream, logger *slog.Logger) scan.Config {
-	admission := func(softLimit, writerBytes uint64) softlimit.Settings {
-		return softlimit.Settings{SoftLimit: softLimit, ReadingAge: v.readingAge, WriterBytes: writerBytes}
-	}
 	return scan.Config{
 		Partitions:      v.partitions,
 		Holder:          v.holder,
-		Mailboxes:       admission(v.mailboxesSoftLimit, v.mailboxesWriterBytes),
-		Notifications:   admission(v.notificationsSoftLimit, v.notificationsWriterBytes),
 		ContextCap:      v.contextCap,
+		Batch:           v.batch,
 		ScopePermits:    native.ScopePermits,
 		Visibility:      &privateProjects{js: js},
 		AgentInputAfter: v.agentInputAfter,

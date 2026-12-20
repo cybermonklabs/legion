@@ -45,8 +45,8 @@ func TestTheRouterCopiesEveryEligibleSourceOnceInOrderAcrossARouterCrash(t *test
 		{sid: s2, ctx: ctxN(1), topics: []string{alpha}},
 	}
 
-	_, ownersA := w.startOwners(t, 0, w.config("owners-a", unbounded))
-	_, routerA := w.startRouter(t, 1, w.config("router-a", unbounded))
+	_, ownersA := w.startOwners(t, 0, w.config("owners-a"))
+	_, routerA := w.startRouter(t, 1, w.config("router-a"))
 	for _, box := range boxes {
 		w.register(t, box.sid, box.ctx, box.topics...)
 	}
@@ -93,7 +93,7 @@ func TestTheRouterCopiesEveryEligibleSourceOnceInOrderAcrossARouterCrash(t *test
 	routerA.drained(t)
 
 	// The second router commits its activation's checkpoint and none after it.
-	cfg := w.config("router-b", unbounded)
+	cfg := w.config("router-b")
 	cfg.CheckpointEvery = time.Hour
 	_, routerB := w.startRouter(t, 2, cfg)
 	first, _ := publish(10)
@@ -101,7 +101,7 @@ func TestTheRouterCopiesEveryEligibleSourceOnceInOrderAcrossARouterCrash(t *test
 		w.awaitCopies(t, "under the second router", box.sid, box.ctx, box.want...)
 	}
 	ownersA.crash(t)
-	w.startOwners(t, 0, w.config("owners-b", unbounded))
+	w.startOwners(t, 0, w.config("owners-b"))
 	publish(15)
 	for _, box := range boxes {
 		w.awaitCopies(t, "after the owners' crash", box.sid, box.ctx, box.want...)
@@ -114,7 +114,7 @@ func TestTheRouterCopiesEveryEligibleSourceOnceInOrderAcrossARouterCrash(t *test
 		t.Fatalf("the router's durable holds every source through %d acknowledged when the second router crashed, want none from %d", got, first)
 	}
 
-	arm, _ := w.startArm(t, 1, w.config("replica-c", unbounded))
+	arm, _ := w.startArm(t, 1, w.config("replica-c"))
 	testwait.Until(t, "replica C to take the router over once the second router's liveness aged out", func() (bool, bool) {
 		return arm.Routing(), arm.Routing()
 	})
@@ -134,24 +134,24 @@ func TestTheRouterCopiesEveryEligibleSourceOnceInOrderAcrossARouterCrash(t *test
 // durable copy and a checkpoint that passes it. With partition 1's owner gone, the router routes
 // the source, partition 0's owner copies it, and for three checkpoint intervals neither the
 // router's checkpoint nor its durable's acknowledgements pass it. Once a new owner takes partition 1
-// over, it copies the source and both pass it. Then that owner's copies wait at the mailbox soft
-// limit: the next such source, and a source no partition concerns after it, are routed, partition
-// 0's owner copies the first, partition 1's owner confirms its copy step with the copy unstored
-// and keeps its checkpoint before it, and for three checkpoint intervals neither the router's
-// checkpoint nor its acknowledgements pass it. Once capacity returns, partition 1's copy is stored,
-// and the router's checkpoint and acknowledgements pass both sources. Partition 0's authority
-// writer passes once, as its owner takes the partition, and not again in the test: a pass record
-// concerns every partition, and the router routes no later source until every owner a source
-// concerns has confirmed it, which partition 1's cannot while it is gone.
+// over, it copies the source and both pass it. Then ENVOY_MAILBOXES is full, so the stream refuses
+// every copy: the next such source, and a source no partition concerns after it, are routed, each
+// owner confirms its copy step with its copy unstored and keeps its checkpoint before it, and for
+// three checkpoint intervals neither the router's checkpoint nor its acknowledgements pass it. Once
+// the stream accepts again, both copies are stored, and the router's checkpoint and
+// acknowledgements pass both sources. Partition 0's authority writer passes once, as its owner
+// takes the partition, and not again in the test: a pass record concerns every partition, and the
+// router routes no later source until every owner a source concerns has confirmed it, which
+// partition 1's cannot while it is gone.
 func TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms(t *testing.T) {
 	const partitions = 2
 	w := startWorld(t, partitions, fanouttest.Options{MailboxesMaxBytes: hardLimit})
 	s0, s1 := w.sessionIn(t, "ses_ack", 0), w.sessionIn(t, "ses_ack", 1)
-	cfg0 := w.config("owner-0", unbounded)
+	cfg0 := w.config("owner-0")
 	cfg0.Authority.PassEvery = time.Hour
 	w.startOwners(t, 0, cfg0, 0)
-	_, owner1 := w.startOwners(t, 1, w.config("owner-1", unbounded), 1)
-	w.startRouter(t, 2, w.config("router", unbounded))
+	_, owner1 := w.startOwners(t, 1, w.config("owner-1"), 1)
+	w.startRouter(t, 2, w.config("router"))
 	testwait.Until(t, "partition 0's first pass record", func() (int, bool) {
 		passes := len(w.messagesOn(t, bus.Stream, native.AuthorityPassSubject))
 		return passes, passes > 0
@@ -184,24 +184,28 @@ func TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms(t *testi
 	requireUnacknowledged("with partition 1's owner gone", gone)
 	w.requireCopies(t, "with partition 1's owner gone", s1, ctxN(1))
 
-	owners, _ := w.startOwners(t, 1, w.config("owner-1-again", held), 1)
+	w.startOwners(t, 1, w.config("owner-1-again"), 1)
 	w.awaitCopies(t, "once a new owner took partition 1 over", s1, ctxN(1), gone)
 	w.awaitCheckpoint(t, store.RouterSlot, gone)
 	w.awaitAckFloor(t, gone)
 
-	w.fill(t, 96<<10)
-	awaitMailboxAlert(t, owners[0])
+	w.fillUp(t)
 	waiting := w.topic(t, alpha)
 	quiet := w.topic(t, gamma)
-	w.awaitCopies(t, "with partition 1's copies at the soft limit", s0, ctxN(1), gone, waiting)
-	requireUnacknowledged("with partition 1's copies at the soft limit", waiting)
-	w.requireCopies(t, "with partition 1's copies at the soft limit", s1, ctxN(1), gone)
-	if got := w.checkpointOf(t, 1); got >= waiting {
-		t.Fatalf("partition 1's checkpoint is at %d with its copy of %d unstored, want it below", got, waiting)
+	requireUnacknowledged("with ENVOY_MAILBOXES full", waiting)
+	for _, sid := range []string{s0, s1} {
+		w.requireCopies(t, "with ENVOY_MAILBOXES full", sid, ctxN(1), gone)
+	}
+	for p := range uint32(partitions) {
+		if got := w.checkpointOf(t, p); got >= waiting {
+			t.Fatalf("partition %d's checkpoint is at %d with its copy of %d unstored, want it below", p, got, waiting)
+		}
 	}
 
 	w.purgeFiller(t)
-	w.awaitCopies(t, "once capacity returned", s1, ctxN(1), gone, waiting)
+	for _, sid := range []string{s0, s1} {
+		w.awaitCopies(t, "once the stream accepts again", sid, ctxN(1), gone, waiting)
+	}
 	w.awaitCheckpoint(t, store.RouterSlot, quiet)
 	w.awaitAckFloor(t, quiet)
 }
@@ -214,8 +218,8 @@ func TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms(t *testi
 func TestAnOwnerRefusesARouteBelowTheRouterTermItLastRead(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_term", 0)
-	w.startOwners(t, 0, w.config("owner", unbounded))
-	routerA, runA := w.startRouter(t, 1, w.config("router-a", unbounded))
+	w.startOwners(t, 0, w.config("owner"))
+	routerA, runA := w.startRouter(t, 1, w.config("router-a"))
 	w.register(t, sid, ctxN(1))
 	w.awaitMarker(t, sid, ctxN(1))
 	first := w.directMail(t, sid)
@@ -223,7 +227,7 @@ func TestAnOwnerRefusesARouteBelowTheRouterTermItLastRead(t *testing.T) {
 	termA := routerA.Term()
 	runA.crash(t)
 
-	routerB, runB := w.startRouter(t, 2, w.config("router-b", unbounded))
+	routerB, runB := w.startRouter(t, 2, w.config("router-b"))
 	if routerB.Term() <= termA {
 		t.Fatalf("the second router took term %d, want one above the first router's %d", routerB.Term(), termA)
 	}
@@ -264,7 +268,7 @@ func TestTheRouterKeepsOneDurableWhateverTheSessions(t *testing.T) {
 	}
 	slices.Sort(presence)
 	slices.Sort(positions)
-	arm, _ := w.startArm(t, 0, w.config("replica-a", unbounded))
+	arm, _ := w.startArm(t, 0, w.config("replica-a"))
 	testwait.Until(t, "the replica to run the router and every partition", func() (string, bool) {
 		owned := arm.Owned()
 		return fmt.Sprintf("routing %t, partitions %v", arm.Routing(), owned), arm.Routing() && len(owned) == partitions

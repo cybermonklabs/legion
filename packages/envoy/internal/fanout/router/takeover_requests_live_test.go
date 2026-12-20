@@ -48,15 +48,15 @@ func (w *world) takeoverOverMailboxLeftover(t *testing.T) mailboxLeftoverTakeove
 	t.Helper()
 	sid := w.sessionIn(t, "ses_takeover", 1)
 	w.register(t, sid, ctxN(1), alpha)
-	w.startRouter(t, 2, w.config("replica-r", unbounded))
-	w.startOwners(t, 2, w.config("replica-c", unbounded), 0)
+	w.startRouter(t, 2, w.config("replica-r"))
+	w.startOwners(t, 2, w.config("replica-c"), 0)
 	for _, slot := range []uint32{store.RouterSlot, 0} {
 		testwait.Until(t, fmt.Sprintf("slot %d's liveness", slot), func() (string, bool) {
 			msg, err := w.ops.Leader(fanouttest.LivenessStream).LastBySubject(testnats.Context(t), fanouttest.LivenessStream, fanouttest.LivenessSubject(store.LivenessKey(slot)))
 			return string(msg.Data), err == nil
 		})
 	}
-	armA, a := w.startArm(t, 0, w.config("replica-a", unbounded))
+	armA, a := w.startArm(t, 0, w.config("replica-a"))
 	testwait.Until(t, "replica A to own partition 1 alone", func() (string, bool) {
 		owned := armA.Owned()
 		return fmt.Sprintf("routing %t, partitions %v", armA.Routing(), owned), !armA.Routing() && slices.Equal(owned, []uint32{1})
@@ -69,7 +69,7 @@ func (w *world) takeoverOverMailboxLeftover(t *testing.T) mailboxLeftoverTakeove
 
 	trace := &fanouttest.SocketTrace{}
 	conn, proxy := w.rig.ConnectFanout(t, 1, trace.Dialer())
-	w.startArmOn(t, conn, proxy, w.config("replica-b", unbounded))
+	w.startArmOn(t, conn, proxy, w.config("replica-b"))
 	w.awaitCopies(t, "after replica B's takeover", sid, ctxN(1), src)
 	return mailboxLeftoverTakeover{
 		window:   fanouttest.TakeoverWindow(t, trace.Exchanges(), 1, mailboxOf(t, sid, ctxN(1)), src),

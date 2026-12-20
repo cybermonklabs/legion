@@ -80,7 +80,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 				contexts[n] = w.heads.Context(sid, native.ProjectScopePerson, false, contextProjects(t, n)...)
 			}
 			bConn, bProxy := w.rig.ConnectFanout(t, 1)
-			aCfg := w.config("replica-a", unbounded)
+			aCfg := w.config("replica-a")
 			aCfg.Authority.PassEvery = time.Hour
 			a := w.startArm(t, 0, aCfg)
 			w.awaitOwned(t, a.Arm, "replica A to own the partition")
@@ -139,7 +139,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			if row.failedCheckpoint {
 				replaced = append(replaced, bProxy.NoMessageAnswers(t, fanouttest.MessageGet(fanouttest.StateStream), checkpointRead, 1))
 			}
-			cfg := w.config("replica-b", unbounded)
+			cfg := w.config("replica-b")
 			cfg.CheckpointEvery = time.Hour
 			cfg.Authority.PassEvery = time.Hour
 			b := w.startArmOn(t, bConn, bProxy, cfg)
@@ -182,7 +182,7 @@ func startGapRig(t *testing.T) *gapRig {
 	w := startWorld(t, 1, fanouttest.Options{})
 	r := &gapRig{world: w, sid: w.sessionIn(t, "ses_gap", 0)}
 	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 1)
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	cfg.CheckpointEvery = time.Hour
 	cfg.Authority.PassEvery = time.Hour
 	a := w.startArm(t, 0, cfg)
@@ -226,7 +226,7 @@ func (b *bRun) ended() bool {
 // until the test ends.
 func (r *gapRig) startB(t *testing.T, logs *logtest.Recorder, clk clock.Clock) *bRun {
 	t.Helper()
-	cfg := r.config("replica-b", unbounded)
+	cfg := r.config("replica-b")
 	cfg.Authority.PassEvery = time.Hour
 	cfg.Logger = slog.New(logs)
 	cfg.Clock = clk
@@ -312,7 +312,7 @@ func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
 	b := r.startB(t, &logs, nil)
 
 	fanouttest.RequireReplaced(t, "B's first read of the gap at f", at)
-	reread := fanouttest.AwaitRereads(t, "B's reads of the gap at f", at, r.config("replica-b", unbounded).RetryEvery, func() bool {
+	reread := fanouttest.AwaitRereads(t, "B's reads of the gap at f", at, r.config("replica-b").RetryEvery, func() bool {
 		return b.ended() || len(r.copiedSources(t, r.sid, ctxN(1))) > 1
 	})
 	m3 := r.directMail(t, r.sid)
@@ -432,7 +432,7 @@ func TestARecordNoReadReturnsStopsTheOwnerWithAnAlert(t *testing.T) {
 			r.deleteF(t)
 			m2 := r.directMail(t, r.sid)
 			var logs logtest.Recorder
-			cfg := r.config("replica-b", unbounded)
+			cfg := r.config("replica-b")
 			cfg.Authority.PassEvery = time.Hour
 			cfg.Logger = slog.New(&logs)
 			r.startArmOn(t, r.bConn, r.bProxy, cfg)
@@ -453,7 +453,7 @@ func (r *gapRig) damageB(t *testing.T) (b *replica, advance func(time.Duration),
 	at = r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), testnats.UntilReleased)
 	held := clocktest.Held()
 	var logs logtest.Recorder
-	cfg := r.config("replica-b", unbounded)
+	cfg := r.config("replica-b")
 	cfg.Authority.PassEvery = time.Hour
 	cfg.Logger = slog.New(&logs)
 	cfg.Clock = clocktest.WithNow(clock.Real(), held.Now)
@@ -528,12 +528,12 @@ func TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver(t *testing.T) {
 			w.register(t, sid, ctxN(1), alpha)
 			aConn, aProxy := w.rig.ConnectFanout(t, 0)
 			held := aProxy.Withhold(row.subject, "")
-			a := w.startArmOn(t, aConn, aProxy, w.config("replica-a", unbounded))
+			a := w.startArmOn(t, aConn, aProxy, w.config("replica-a"))
 			testwait.Receive(t, "A's write to be held back", held.Held())
 			a.crash(t)
 			by := time.Now().Add(fanouttest.RetryBound)
 
-			b := w.startArm(t, 1, w.config("replica-b", unbounded))
+			b := w.startArm(t, 1, w.config("replica-b"))
 			awaitBy(t, by, "replica B to take the partition over", func() bool { return slices.Equal(b.Owned(), []uint32{0}) })
 			w.awaitMarker(t, sid, ctxN(1))
 			mail := w.directMail(t, sid)
@@ -587,7 +587,7 @@ func TestAStateBucketRestoredFromBeforeTheFirstAcquisitionIsAcquiredAboveEveryFe
 	if err != nil {
 		t.Fatalf("snapshot %s: %v", fanouttest.StateStream, err)
 	}
-	a := w.startArm(t, 0, w.config("replica-a", unbounded))
+	a := w.startArm(t, 0, w.config("replica-a"))
 	w.awaitOwned(t, a.Arm, "replica A to own the partition")
 	m1 := w.directMail(t, sid)
 	w.awaitCopies(t, "A's copy", sid, ctxN(1), m1)
@@ -595,7 +595,7 @@ func TestAStateBucketRestoredFromBeforeTheFirstAcquisitionIsAcquiredAboveEveryFe
 
 	restoreStream(t, w.ops, fanouttest.StateStream, snap)
 	by := time.Now().Add(fanouttest.RetryBound)
-	b := w.startArm(t, 1, w.config("replica-b", unbounded))
+	b := w.startArm(t, 1, w.config("replica-b"))
 	awaitBy(t, by, "replica B to acquire the partition", func() bool { return slices.Equal(b.Owned(), []uint32{0}) })
 	m2 := w.directMail(t, sid)
 	awaitBy(t, by, "B's copy of a direct message", func() bool {
@@ -641,7 +641,7 @@ func startTakeoverRig(t *testing.T) *takeoverRig {
 	w := startWorld(t, 1, fanouttest.Options{})
 	r := &takeoverRig{world: w, sid: w.sessionIn(t, "ses_absent", 0)}
 	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 1)
-	r.a = w.startArm(t, 0, w.config("replica-a", unbounded))
+	r.a = w.startArm(t, 0, w.config("replica-a"))
 	w.awaitOwned(t, r.a.Arm, "replica A to own the partition")
 	w.register(t, r.sid, ctxN(1), alpha)
 	w.awaitCheckpoint(t, 0, w.register(t, r.sid, ctxN(2), alpha))
@@ -670,7 +670,7 @@ func (r *takeoverRig) skipContext(t *testing.T, n int) *testnats.ReplacedAnswers
 // startB starts replica B on the rig's connection, logging into the rig's logs.
 func (r *takeoverRig) startB(t *testing.T) *replica {
 	t.Helper()
-	cfg := r.config("replica-b", unbounded)
+	cfg := r.config("replica-b")
 	cfg.Logger = slog.New(&r.logs)
 	return r.startArmOn(t, r.bConn, r.bProxy, cfg)
 }
@@ -813,7 +813,7 @@ func TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck(t *testing.T) 
 	read := fanouttest.DirectLastGet(fanouttest.LivenessStream, liveness)
 	first := proxy.Withhold(read, "")
 	index := proxy.Withhold(fanouttest.StreamInfo(fanouttest.LivenessStream), fanouttest.IndexRead(liveness))
-	cfg := w.config("replica-b", unbounded)
+	cfg := w.config("replica-b")
 	cfg.Clock = clocktest.TimeoutsAtGiveUp(t, clocktest.New(time.Now()))
 	b := w.startArmOn(t, conn, proxy, cfg)
 	testwait.Receive(t, "B's first read of the liveness key", first.Held())
@@ -838,7 +838,7 @@ func TestAContenderStartsEveryFreePartitionTogether(t *testing.T) {
 		indexes[p] = proxy.Withhold(fanouttest.StreamInfo(fanouttest.LivenessStream),
 			fanouttest.IndexRead(fanouttest.LivenessSubject(store.LivenessKey(p))))
 	}
-	b := w.startArmOn(t, conn, proxy, w.config("replica-b", unbounded))
+	b := w.startArmOn(t, conn, proxy, w.config("replica-b"))
 	for p, index := range indexes {
 		if _, ok := testwait.Within(index.Held(), openingReadsWait); !ok {
 			t.Fatalf("partition %d's acquisition sent no opening index read while the others wait: free partitions must start together", p)
@@ -863,7 +863,7 @@ func TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert(t *testing.T) {
 	for _, operation := range []string{"DEL", "PURGE"} {
 		t.Run(operation, func(t *testing.T) {
 			w := startWorld(t, 1, fanouttest.Options{})
-			a := w.startArm(t, 0, w.config("replica-a", unbounded))
+			a := w.startArm(t, 0, w.config("replica-a"))
 			w.awaitOwned(t, a.Arm, "replica A to own the partition")
 			a.drain(t)
 			key := store.LivenessKey(0)
@@ -884,7 +884,7 @@ func TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert(t *testing.T) {
 			conn, proxy := w.rig.ConnectFanout(t, 1)
 			again := proxy.RecordAnswers(fanouttest.MessageGet(fanouttest.LivenessStream), fanouttest.LastRead(subject))
 			var logs logtest.Recorder
-			cfg := w.config("replica-b", unbounded)
+			cfg := w.config("replica-b")
 			cfg.Logger = slog.New(&logs)
 			b := w.startArmOn(t, conn, proxy, cfg)
 			testwait.Until(t, "B to take the partition or alert on its liveness marker", func() ([]uint32, bool) {

@@ -24,7 +24,7 @@ import (
 func startSkewed(t *testing.T, logs *logtest.Recorder) (*world, *router.Arm, *running, *fanouttest.ServerClock) {
 	t.Helper()
 	w := startWorld(t, 1, fanouttest.Options{})
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	cfg.Authority.PassEvery = time.Hour
 	cfg.Logger = slog.New(logs)
 	arm, r := w.startArm(t, 0, cfg)

@@ -100,7 +100,7 @@ func TestEveryHeadOfARestoreIntoTheStoreAccountIsARecordOfItsEpoch(t *testing.T)
 		t.Fatalf("a head whose first field carries another prefix's hash reads as %+v, %v; want no record", rec, err)
 	}
 
-	w.startArm(t, 0, w.config("replica-a", unbounded))
+	w.startArm(t, 0, w.config("replica-a"))
 	sA, sB, sC := w.topic(t, alpha), w.topic(t, bravo), w.topic(t, charlie)
 	w.awaitCopies(t, "the registration of epoch 1", before, ctxN(1), sA)
 	w.awaitCopies(t, "the registration and the follow of epoch 2", after, ctxN(1), sB, sC)
@@ -118,7 +118,7 @@ func TestAnOwnerHoldsAHeadWhoseKeyItsStreamListsButDoesNotHandOver(t *testing.T)
 	sid := w.sessionIn(t, "ses_unavailable", 0)
 	key := fanouttest.TopicKey(t, sid, contextOf(t, sid, ctxN(1)), alpha)
 	var logs logtest.Recorder
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	cfg.Logger = slog.New(&logs)
 	arm := w.startArm(t, 0, cfg)
 	missing := fanouttest.NoMessageForKey(t, arm.proxy, key, testnats.UntilReleased)

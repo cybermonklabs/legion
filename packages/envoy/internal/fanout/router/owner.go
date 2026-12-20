@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 
 	"github.com/nats-io/nats.go"
@@ -15,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -45,8 +45,10 @@ type Owner struct {
 	// routerTerm is the router term the owner last read from the router's owner key; a route of a
 	// lower term is refused.
 	routerTerm uint64
-	// waiting are the copy steps answered once the owner has decided their source.
-	waiting []waiter
+	// waiting are the copy steps answered once the owner has decided their source; held back are
+	// the copy steps of sources the owner has not taken, kept while it holds Batch unsettled
+	// (scan.Partition.Full) and served in order once an earlier source settles.
+	waiting, heldBack []waiter
 }
 
 // waiter is a copy step of source seq, answered once the owner has decided it.
@@ -185,10 +187,6 @@ func (o *Owner) Err() error { return o.p.Err() }
 // Counts are what the owner counted (scan.Partition.Counts).
 func (o *Owner) Counts() scan.Counts { return o.p.Counts() }
 
-// Fill is the owner's newest reading of ENVOY_MAILBOXES and of ENVOY_NOTIFICATIONS
-// (scan.Partition.Fill).
-func (o *Owner) Fill() (mailboxes, notifications softlimit.Fill) { return o.p.Fill() }
-
 // handle takes a route the subscription received to Run's goroutine.
 func (o *Owner) handle(msg *nats.Msg) {
 	var route Route
@@ -204,8 +202,9 @@ func (o *Owner) handle(msg *nats.Msg) {
 
 // Run serves the routes of the owner's partition until ctx ends or the owner stops, and answers
 // why: each copy and commit step in the order received, and between them a turn of the owner's
-// work (scan.Partition.Turn), so a held source is read for again and an unsettled one stored again;
-// once each checkpoint interval it checks absence (scan.Partition.CheckAbsence).
+// work (scan.Partition.Turn), so a held source is read for again and an unsettled one stored again,
+// then each copy step held back at a full window, while there is room; once each checkpoint
+// interval it checks absence (scan.Partition.CheckAbsence).
 func (o *Owner) Run(ctx context.Context) error {
 	every := o.cfg.checkpointEvery()
 	absenceAt := o.clock.Now().Add(every)
@@ -224,6 +223,11 @@ func (o *Owner) Run(ctx context.Context) error {
 			return err
 		}
 		o.answer()
+		for len(o.heldBack) > 0 && !o.p.Full() {
+			next := o.heldBack[0]
+			o.heldBack = o.heldBack[1:]
+			o.serve(ctx, next.msg)
+		}
 		if now := o.clock.Now(); !now.Before(absenceAt) {
 			if err := o.p.CheckAbsence(ctx, now); err != nil {
 				return err
@@ -306,17 +310,25 @@ func (o *Owner) readRouterTerm(ctx context.Context) (uint64, error) {
 }
 
 // copy serves a copy step of route.Seq: a source the owner has already is answered once it is
-// decided; a route naming a source the owner has not taken is answered behind; any other source is
-// read at ENVOY_NOTIFICATIONS' leader and handed to the owner in turn, and answered once decided.
-// A source the stream no longer holds, which a read shows by answering a message above it, is
-// passed over. A read that fails, or that answers no message, is left unanswered, for the router to
-// send again.
+// decided; a route naming a source the owner has not taken is answered behind; a source past those
+// while the owner holds Batch sources unsettled (scan.Partition.Full) is held back unanswered, its
+// newest copy step kept, so the router routes nothing past it until an earlier source settles; any
+// other source is read at ENVOY_NOTIFICATIONS' leader and handed to the owner in turn, and answered
+// once decided. A source the stream no longer holds, which a read shows by answering a message
+// above it, is passed over. A read that fails, or that answers no message, is left unanswered, for
+// the router to send again.
 func (o *Owner) copy(ctx context.Context, msg *nats.Msg, route Route) {
 	switch {
 	case route.Seq <= o.p.Seen():
 		o.waiting = append(o.waiting, waiter{seq: route.Seq, msg: msg})
 	case route.After > o.p.Seen():
 		o.respond(msg, o.confirmation(StatusBehind, o.p.Seen(), ""))
+	case o.p.Full():
+		if i := slices.IndexFunc(o.heldBack, func(w waiter) bool { return w.seq == route.Seq }); i >= 0 {
+			o.heldBack[i].msg = msg
+		} else {
+			o.heldBack = append(o.heldBack, waiter{seq: route.Seq, msg: msg})
+		}
 	default:
 		src, held, err := o.read(ctx, route.Seq)
 		switch {

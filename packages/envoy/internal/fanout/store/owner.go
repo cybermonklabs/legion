@@ -64,10 +64,11 @@ type Owner struct {
 	missed      uint64
 	missedFirst time.Time
 
-	// retirementMu serializes retirement requests and resolution of their uncertain publications.
-	// A caller whose context ended can resolve its pending request on its next call.
+	// retirementMu serializes retirement requests and resolution of their uncertain publications;
+	// retirements holds the copy fence each uncertain publication was sent under. A caller whose
+	// context ended can resolve its pending request on its next call.
 	retirementMu sync.Mutex
-	retirements  map[retirementKey]pendingRetirement
+	retirements  map[retirementKey]Fence
 }
 
 // progress is the checkpoint and state the next batch writes: the checkpoint encoded, its source
@@ -382,12 +383,12 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 // RefreshFences stores a new version of both fences, the copy fence and then the mailbox fence,
 // through the protocol that installed them. It confirms first that the owner key is still at the
 // owner's revision, by writing the owner's record again at that revision, which the key's leader
-// alone judges; installs each fence as a contender does (install), a settling write from its
-// stream's reserve, deleting every older version before it stores and the version it replaced
-// after; and records both new sequences in the owner key. The same call repairs a fence whose
-// versions are gone, or whose current version is a former owner's late install. A write it cannot
-// make stops the owner (ErrFenceWriteFailed); a fence that holds a higher term's version, or an
-// owner key that moved, stops it superseded; and ENVOY_MAILBOXES under another identity than the
+// alone judges; installs each fence as a contender does (install), the copy fence deleting no
+// version and the mailbox fence deleting every older version before it stores and the version it
+// replaced after; and records both new sequences in the owner key. The same call repairs a fence
+// whose versions are gone, or whose current version is a former owner's late install. A write it
+// cannot make stops the owner (ErrFenceWriteFailed); a fence that holds a higher term's version, or
+// an owner key that moved, stops it superseded; and ENVOY_MAILBOXES under another identity than the
 // owner's (Owner.mailboxes), which a delete of a mailbox-fence version reads first, stops it
 // restored (ErrRestored). While the replica's clock skew holds its writes (ClockSkew.Held) it
 // writes nothing and stops nothing, and answers the hold.
@@ -413,7 +414,7 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
 	} {
 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
-		seq, err := install(ctx, o.h, fence.f, o.mailboxes, version, o.cfg.admission(fence.f.Stream), &deletes, o.log)
+		seq, err := install(ctx, o.h, fence.f, o.mailboxes, version, &deletes, o.log)
 		if errors.Is(err, ErrRestored) {
 			return o.stopLocked(ErrRestored, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
 		}

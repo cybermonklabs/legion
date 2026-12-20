@@ -80,7 +80,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			w := startWorld(t, 1, fanouttest.Options{})
 			sid := w.sessionIn(t, "ses_loss", 0)
 			w.register(t, sid, ctxN(1), alpha)
-			armA, a := w.startArm(t, 0, w.config("replica-a", unbounded))
+			armA, a := w.startArm(t, 0, w.config("replica-a"))
 			testwait.Until(t, "replica A to run the router and the partition", func() (string, bool) {
 				owned := armA.Owned()
 				return fmt.Sprintf("routing %t, partitions %v", armA.Routing(), owned), armA.Routing() && slices.Equal(owned, []uint32{0})
@@ -98,7 +98,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			}
 			testwait.Pause(time.Until(renewed.Add(fanouttest.SurvivorStart)))
 
-			cfg := w.config("replica-b", unbounded)
+			cfg := w.config("replica-b")
 			cfg.ContendEvery = row.contendEvery
 			var logs logtest.Recorder
 			cfg.Logger = slog.New(&logs)
@@ -175,7 +175,7 @@ func testFourPartitionsResumeTogether(t *testing.T) {
 		sessions[p] = w.sessionIn(t, fmt.Sprintf("ses_four_%d", p), p)
 		w.register(t, sessions[p], ctxN(1), alpha)
 	}
-	armA, a := w.startArm(t, 0, w.config("replica-a", unbounded))
+	armA, a := w.startArm(t, 0, w.config("replica-a"))
 	w.awaitAll(t, armA, "replica A to run the router and all four partitions")
 	for _, sid := range sessions {
 		w.awaitMarker(t, sid, ctxN(1))
@@ -208,7 +208,7 @@ func testFourPartitionsResumeTogether(t *testing.T) {
 		lostMailbox[p] = fanouttest.LoseDeleteAnswers(proxy, native.MailboxStream, mailboxFences[p], 1)
 	}
 	testwait.Pause(time.Until(earliest.Add(fanouttest.SurvivorStart)))
-	cfg := w.config("replica-b", unbounded)
+	cfg := w.config("replica-b")
 	cfg.ContendEvery = 0
 	armB, _ := w.startArmOn(t, conn, proxy, cfg)
 	for p, sid := range sessions {
@@ -249,7 +249,7 @@ func TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader(t *tes
 	w.rig.MoveLeader(t, w.ops.JetStream(native.MailboxStream), native.MailboxStream, lost)
 	sid := w.sessionIn(t, "ses_lost_leader", 0)
 	w.register(t, sid, ctxN(1), alpha)
-	armA, a := w.startArm(t, 0, w.config("replica-a", unbounded))
+	armA, a := w.startArm(t, 0, w.config("replica-a"))
 	testwait.Until(t, "replica A to run the router and the partition", func() (string, bool) {
 		owned := armA.Owned()
 		return fmt.Sprintf("routing %t, partitions %v", armA.Routing(), owned), armA.Routing() && slices.Equal(owned, []uint32{0})
@@ -259,7 +259,7 @@ func TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader(t *tes
 	a.crash(t)
 	src := w.directMail(t, sid)
 
-	cfg := w.config("replica-b", unbounded)
+	cfg := w.config("replica-b")
 	cfg.ContendEvery = 0
 	var logs logtest.Recorder
 	cfg.Logger = slog.New(&logs)

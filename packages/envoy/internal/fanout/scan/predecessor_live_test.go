@@ -24,7 +24,7 @@ func (w *world) mailboxOwner(t *testing.T, member int, holder string, ttl time.D
 	t.Helper()
 	conn, proxy := w.rig.ConnectFanout(t, member, func(o *natsgo.Options) error { o.AllowReconnect = true; return nil }, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(10*time.Millisecond))
 	proxy.SetLatency(90 * time.Millisecond)
-	cfg := w.config(holder, unbounded)
+	cfg := w.config(holder)
 	cfg.TTL, cfg.Clock = ttl, now
 	cfg.CheckpointEvery = time.Second
 	cfg.FenceRefreshEvery, cfg.Authority.PassEvery = time.Hour, time.Hour

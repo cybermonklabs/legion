@@ -19,14 +19,17 @@
 //
 // # Fences
 //
-// Each fence is one subject whose last sequence every write it guards expects. A fence's versions
-// are written in one order: before an owner stores a new version, it deletes every version older
-// than the fence's current one, a former owner's leftover among them; then it stores; then it
-// deletes the version it replaced. So a fence holds at most two versions while a write is under
-// way, and one between writes. The owner deletes only by sequence ($JS.API.STREAM.MSG.DELETE), and
-// only once a read at the stream's leader shows that sequence holding the fence's own subject and a
-// fence version below the one it keeps or stores; it never purges, since NATS grants the delete
-// for a whole stream, and the stream holds every other writer's messages beside the fence.
+// Each fence is one subject whose last sequence every write it guards expects, so a write under
+// any version but the newest is refused. An owner deletes no copy-fence version: each leaves
+// ENVOY_NOTIFICATIONS at the stream's age. ENVOY_MAILBOXES keeps every message without a TTL for
+// ever, so the mailbox fence's versions are written in one order: before an owner stores a new
+// version, it deletes every version older than the fence's current one, a former owner's leftover
+// among them; then it stores; then it deletes the version it replaced. So a mailbox fence holds at
+// most two versions while a write is under way, and one between writes. The owner deletes only by
+// sequence ($JS.API.STREAM.MSG.DELETE), and only once a read at the stream's leader shows that
+// sequence holding the fence's own subject and a fence version below the one it keeps or stores;
+// it never purges, since NATS grants the delete for a whole stream, and the stream holds every
+// other writer's messages beside the fence.
 //
 // # State batches and the acknowledgement bound
 //
@@ -49,15 +52,13 @@
 // first and purges, by a marker that leaves after a second, once its checkpoint settles the source
 // that owed the write, so no count of such nonces stalls a partition.
 //
-// # Soft-limit admission
+// # Full streams
 //
-// Every write into ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS is admitted first through the owner's
-// writer of that stream (internal/softlimit; Config.Mailboxes and Config.Notifications), by its
-// stored size. Each fence creation and replacement is a settling write from the stream's reserve,
-// so at a soft limit an owner still refreshes its fences and a contender still installs both. Each
-// copy, marker and store again under a nonce is an ordinary write, which stops at the soft limit,
-// but a sender notice's copy, which settles. A refused ordinary write is not published, and its
-// store answers the *softlimit.Refusal, so the arm keeps the source unsettled under its copy id.
+// Each stream and bucket an owner writes has a byte limit of its own and discards new writes past
+// it: a full stream answers a write with an error and stores nothing. A copy or marker a full
+// stream refuses answers the refusal from its store, so the arm keeps the source unsettled under
+// its copy id and stores it again, in source order, once the stream accepts: nothing is dropped,
+// and the checkpoint stays below the first unsettled source.
 //
 // # Recovery
 //

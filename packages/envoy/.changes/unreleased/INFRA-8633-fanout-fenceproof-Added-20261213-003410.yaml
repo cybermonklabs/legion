@@ -10,7 +10,7 @@ body: |-
   and owner's term, as an ordinary write under the copy fence with no message id. An uncertain
   publication is read back at the stream leader; before a resend the owner renews its copy fence
   and reads again, so a delayed original cannot add a second request. A copy-fence refusal stops
-  the stale retirement writer. The id and admission inventories exercise this writer.
+  the stale retirement writer. The id inventory exercises this writer.
 time: 2026-12-13T00:34:10Z
 custom:
     Issue: INFRA-8633

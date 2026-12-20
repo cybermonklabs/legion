@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -30,10 +29,9 @@ var ErrUnconfirmed = errors.New("store: the head key settles no position of the 
 // revision of the registration's identity and its change's where the head names none, every other
 // member kept, lost included, written on the head key of envoy_context_records conditional on
 // rec.Revision, the registration's revision, with no Nats-Msg-Id, no landing check and no sync
-// (bus.Client.PublishIfLastSubjectSequence). Admission takes it as a settling write on the
-// reservation that catch-up made when it admitted the registration, which already holds the bytes
-// of the head the bucket's source stores in ENVOY_NOTIFICATIONS: no reading, no further charge, and
-// no refusal at the soft limit.
+// (bus.Client.PublishIfLastSubjectSequence). A write the stream refuses for any other cause, the
+// bucket's stream full among them, is its error: the caller holds the source and confirms it again
+// on the same revision, so the confirmation is stored before the registration applies.
 //
 // Before it writes, the owner reads the head key at the bucket stream's leader, and over a head that
 // carries a loss mark it writes nothing and applies nothing (lost). A refusal on that revision means
@@ -88,14 +86,9 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 		if err := o.Err(); err != nil {
 			return nil, err
 		}
-		admitted, err := o.cfg.Notifications.Admit(softlimit.Settling, "", softlimit.StoredSize(src.Subject, src.Header, value))
-		if err != nil {
-			return nil, fmt.Errorf("store: admit the confirmation on %s: %w", subject, err)
-		}
 		attempt, cancel := context.WithTimeout(ctx, o.h.js.Options().DefaultTimeout)
 		_, err = o.h.client.PublishIfLastSubjectSequence(attempt, ContextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, "", rec.Revision)
 		cancel()
-		answer(admitted, err)
 		switch {
 		case err == nil:
 			return &atOwn, nil

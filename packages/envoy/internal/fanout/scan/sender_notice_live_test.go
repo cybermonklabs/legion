@@ -69,7 +69,7 @@ func TestTheScanArmRefusesMalformedSenderNoticesAndPassesTheirSources(t *testing
 		w.register(t, sid, ctxN(2))
 	}
 	w.register(t, other, ctxN(1), "notifications.>")
-	cfg := w.config("notice-owner", unbounded)
+	cfg := w.config("notice-owner")
 	cfg.Authority.PassEvery = time.Hour
 	a := w.startArm(t, 0, cfg)
 	w.awaitOwned(t, a.Arm, "the sender-notice arm to own both partitions")

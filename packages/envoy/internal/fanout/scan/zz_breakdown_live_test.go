@@ -18,7 +18,7 @@ func TestZZTakeoverBreakdown(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_loss", 0)
 	w.register(t, sid, ctxN(1), alpha)
-	a := w.startArm(t, 0, w.config("replica-a", unbounded))
+	a := w.startArm(t, 0, w.config("replica-a"))
 	w.awaitOwned(t, a.Arm, "replica A to own the partition")
 	w.awaitMarker(t, sid, ctxN(1))
 	mailboxFence := fanouttest.LastOn(t, w.ops.Leader(native.MailboxStream), native.MailboxStream, native.MailboxFenceSubject(0)).Sequence
@@ -27,7 +27,7 @@ func TestZZTakeoverBreakdown(t *testing.T) {
 	src := w.directMail(t, sid)
 	leftover, copyFence := fanouttest.StoreLeftover(t, w.ops.Leader(bus.Stream), w.ops.JetStream(bus.Stream), bus.Stream, native.CopyFenceSubject(0))
 	testwait.Pause(time.Until(renewed.Add(fanouttest.SurvivorStart)))
-	cfg := w.config("replica-b", unbounded)
+	cfg := w.config("replica-b")
 	cfg.ContendEvery = 0
 	trace := &fanouttest.SocketTrace{}
 	conn, proxy := w.rig.ConnectFanout(t, 1, trace.Dialer())

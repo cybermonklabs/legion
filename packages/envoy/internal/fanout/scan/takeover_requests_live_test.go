@@ -47,12 +47,12 @@ func (w *world) takeoverOverMailboxLeftover(t *testing.T) mailboxLeftoverTakeove
 	t.Helper()
 	sid := w.sessionIn(t, "ses_takeover", 1)
 	w.register(t, sid, ctxN(1), alpha)
-	w.startPartition(t, 2, w.config("replica-c", unbounded), 0)
+	w.startPartition(t, 2, w.config("replica-c"), 0)
 	testwait.Until(t, "replica C's liveness of partition 0", func() (string, bool) {
 		msg, err := w.ops.Leader(fanouttest.LivenessStream).LastBySubject(testnats.Context(t), fanouttest.LivenessStream, fanouttest.LivenessSubject(store.LivenessKey(0)))
 		return string(msg.Data), err == nil
 	})
-	a := w.startArm(t, 0, w.config("replica-a", unbounded))
+	a := w.startArm(t, 0, w.config("replica-a"))
 	testwait.Until(t, "replica A to own partition 1", func() ([]uint32, bool) {
 		owned := a.Owned()
 		return owned, slices.Equal(owned, []uint32{1})
@@ -65,7 +65,7 @@ func (w *world) takeoverOverMailboxLeftover(t *testing.T) mailboxLeftoverTakeove
 
 	trace := &fanouttest.SocketTrace{}
 	conn, proxy := w.rig.ConnectFanout(t, 1, trace.Dialer())
-	w.startArmOn(t, conn, proxy, w.config("replica-b", unbounded))
+	w.startArmOn(t, conn, proxy, w.config("replica-b"))
 	w.awaitCopies(t, "after replica B's takeover", sid, ctxN(1), src)
 	return mailboxLeftoverTakeover{
 		window:   fanouttest.TakeoverWindow(t, trace.Exchanges(), 1, mailboxOf(t, sid, ctxN(1)), src),
