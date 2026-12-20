@@ -1577,6 +1577,14 @@ theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
       -- while a task verifies the rejoin holds the task: the wait writes only its wait
       · rw [heq]
         exact hkeep _ (KeepsMerged.waitVerifying hy) (SettleFrame.waitVerifying_frame y _)
+      -- while a task verifies the rejoin is `y` or the wait for that verifying
+      rcases Bool.eq_false_or_eq_true (aTaskVerifies y.s.tasks) with hv | hv
+      · rcases SettleAttest.rejoin_of_verifying y (taskIndex y.s.tasks t.id).1 hv with e | e
+        · rw [e]
+          exact ⟨r, hR, hDmono, hy, fun u hu hud =>
+            hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
+        · rw [e]
+          exact hkeep _ (KeepsMerged.waitVerifying hy) (SettleFrame.waitVerifying_frame y _)
       cases hok' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
           (firstAttesting (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default))).2
       · rw [SettleAttest.rejoin_noop y _ hok']
@@ -1596,7 +1604,10 @@ theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
         rw [← MergedNeverBack.implements_of_line hline, MergedNeverBack.implements_of_line hlt]; exact himp
       have htasks : (Workflow.rejoinAttester y k).s.tasks =
           y.s.tasks.set k (SettleAttest.Rejoined (y.s.tasks.getD k default)) := by
-        rw [SettleAttest.rejoin_full y k hi hok']; rfl
+        rw [SettleAttest.rejoin_full y k hi hok']
+        unfold SettleAttest.rejoinedFrom
+        simp only [hv, Bool.false_eq_true, ↓reduceIte]
+        try rfl
       have hyl : y.s.tasks.length = r.length := hy.2.1
       have hrk : k < r.length := by rw [← hyl]; exact hti
       refine ⟨r.set k (SettleAttest.Rejoined (r.getD k default)), ⟨by simp [hR.1], fun i => ?_⟩, fun i hi' => ?_,
