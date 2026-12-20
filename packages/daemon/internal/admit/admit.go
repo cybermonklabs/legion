@@ -972,7 +972,8 @@ const todoWakeDelay = 30 * time.Second
 // counting a slot a waiting issue will take as taken. The cap counts the issues the daemon has
 // started, so the line it counts against is a line of issues, children included. A candidate
 // promotion passes over because it waits on an unfinished Dispatch issue (blockers.LineWaitsOn)
-// will take none, and neither will one that already holds a row or whose phase keeps none
+// or on its worker's declared wait (record.LineEntry.WaitingOn) will take none, and neither will
+// one that already holds a row or whose phase keeps none
 // (slotFor), so none of them hides free capacity from the project: the controller hears of the
 // slot and may hand Legion work that can actually run. A candidate already holding a row is no
 // taker: the line carries holders (the kinds record.LineEntry.Holds names), and counting such a
@@ -1002,7 +1003,8 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 	held := record.HoldersOf(issues, own)
 	taking := 0
 	for _, candidate := range judged.line {
-		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || !slotFor(candidate, facts) || rule.StartsOutsideCap(candidate.Issue) {
+		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || candidate.WaitingOn != "" || !slotFor(candidate, facts) ||
+			rule.StartsOutsideCap(candidate.Issue) {
 			continue
 		}
 		taking++
@@ -2516,6 +2518,20 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 				return fmt.Errorf("hold the carried start of %s at generation %d on its open children: %w", stored.Key, stored.Generation, err)
 			}
 		}
+		// The carry ends each wait of a step for its agent with the generation that opened it, so the
+		// start each such wait kept goes on to the new generation here, whole, for the workflow core to
+		// decide again. The issue is read after the hold above, whose new wait on open children may
+		// hold one of those starts.
+		resumed, err := a.store.Issue(ctx, tx, stored.Key)
+		if err != nil {
+			return err
+		}
+		if resumed == nil {
+			return fmt.Errorf("start the carried waits for agents of %s: its new generation is not recorded", stored.Key)
+		}
+		if err := a.engine.StartCarriedAgentWaits(ctx, tx, *resumed, oldGeneration); err != nil {
+			return fmt.Errorf("start the carried waits for agents of re-admitted orphan %s at generation %d: %w", stored.Key, stored.Generation, err)
+		}
 		return nil
 	}
 	// Only the old tree's own root coming back cancels its pending hand-overs and frees its slots
@@ -2782,15 +2798,16 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 }
 
 // releaseSlotsForWaits takes back the row of every issue of this project that holds one and
-// waits on another issue (record.LineFacts.Waits, the pass's own judgement by blockers.waitsOf),
-// and reports the issues it took one from. It is the release for a wait, beside releaseSlots,
-// which frees the row of an issue that needs none at all (record.NeedsSlot): an issue this one
-// frees goes on working and keeps its place in the line, so it takes a row again by itself in
-// that place once the promotion sees its wait end and a row is free (promoteHolds), which is why
-// the two are written apart and why this one marks the issue.
+// waits on another issue or on its worker's declared wait (record.LineFacts.Waits, the pass's own
+// judgement by blockers.waitsOf), and reports the issues it took one from. It is the release for
+// a wait, beside releaseSlots, which frees the row of an issue that needs none at all
+// (record.NeedsSlot): an issue this one frees goes on working and keeps its place in the line, so
+// it takes a row again by itself in that place once the promotion sees its wait end and a row is
+// free (promoteHolds), which is why the two are written apart and why this one marks the issue.
+// The return from a declared wait takes its row whether or not one is free (capHold).
 // The cap counts the issues Legion is working on, and an issue waiting for another issue to
-// finish is not one of them, so its row goes to the line and it stands there for a row of its
-// own again. Nothing else of it moves —
+// finish, or whose worker waits, is not one of them, so its row goes to the line and it stands
+// there for a row of its own again. Nothing else of it moves —
 // no claim is suspended, no phase changes, no Dispatch status is written.
 //
 // The release is one statement an issue (record.Store.ReleaseSlotForWait): the delete of the row
@@ -2983,7 +3000,7 @@ func (r retroHeldRead) same(other retroHeldRead) bool {
 // hold still holds it, so no release can start its retro. The movement keeps the run apart: the
 // move that enters a hold and the release that ends it each write it, so a parent held again is
 // read again. A change beneath it is a write of its tree, whose settle reads it already
-// (workflow's releaseHeldParents).
+// (workflow's settleBeside, the workflow core's releaseHeldRetro).
 func (a *Admission) readsHeldRetro(key string, read retroHeldRead) bool {
 	if read.holds.None() {
 		return true
@@ -3541,6 +3558,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				moves.pass(candidate, place, record.PassedWaits)
 				continue
 			}
+			// A candidate whose worker's declared wait still stands is passed over in the same
+			// way: the wait's end (its time, news or new work) owes the pass that promotes it.
+			if candidate.WaitingOn != "" {
+				moves.pass(candidate, place, record.PassedDeclaredWait)
+				continue
+			}
 			// A candidate that already holds a row, or that stands in a phase keeping none,
 			// takes no slot and so is never held by the cap: a root another tree handed to
 			// Legion carrying the phase it ran there opens its tree at once on the row it
@@ -3931,8 +3954,11 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 }
 
 // capHold is why the cap's half holds entry, the word the pass's record gives for it, and "" where
-// the cap lets it through (capLets). A cap that admits nothing holds every entry. An entry that
-// takes no slot is never held. An entry that starts outside the cap is held by the P0 bound alone
+// the cap lets it through (capLets). An issue that returns from its worker's declared wait
+// (record.LineFacts.DeclaredWaitReturns) is never held: its row went to the line for a wait inside
+// its admitted run, and a return within an admitted run needs no spare slot. A cap that admits
+// nothing holds every other entry. An entry that takes no slot is never held. An entry that
+// starts outside the cap is held by the P0 bound alone
 // (record.PassedP0Bound), at every kind of pass. Any other entry that takes a slot is decided by
 // the rule's own half of admission by signals (record.SlotRule.SignalsLet) where the pass was
 // given a snapshot (UseSignals), which holds it at a tick's pass (record.PassedTick), by a signal
@@ -3940,6 +3966,9 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 // (record.PassedCap); without one it starts while the holders the cap counts leave a row free. It
 // gives no slot back: a holder is never judged here.
 func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {
+	if _, returns := facts.DeclaredWaitReturns[entry.Issue.Key]; returns && entry.Kind == record.LineWaitingOnIssue {
+		return ""
+	}
 	if a.cap <= 0 {
 		return record.PassedCap
 	}
@@ -4793,15 +4822,16 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			continue
 		}
 		// The member's step starts again with the tree, whatever the promotion starts of it: a
-		// phase worker's start above began its run already, and accepting's (whose agent is the
-		// owner of the member's acceptance, its own architect, record.OwnerClaim, which the catch-up
-		// at that architect's launch tells the acceptance), held's (whose hold starts none) and a role workflow.StartFor
-		// finds already started begin it here. The store's run mark decides (workflow's
-		// StartStepRecord): a run still open goes on and gets no second start — the one a start
-		// above began, and the merge step of a member held from merging, which the linger left
-		// open and the hold's retry goes on with. No step starts for a member R9 moved to
-		// awaiting_children above, which never reaches here, nor there for a member its plan
-		// holds, a stopped task or a parent held for its children.
+		// phase worker's start above is handed to the workflow core, whose entry opens its run at
+		// the fact's settle (StartPromotedWorker), so no run of that task is begun here;
+		// accepting's (whose agent is the owner of the member's acceptance, its own
+		// architect, record.OwnerClaim, which the catch-up at that architect's launch tells the
+		// acceptance), held's (whose hold starts none) and a role workflow.StartFor finds already
+		// started begin it here. The store's run mark decides (workflow's StartStepRecord): a run
+		// still open goes on and gets no second start — the merge step of a member held from
+		// merging, which the linger left open and the hold's retry goes on with. No step starts for
+		// a member R9 moved to awaiting_children above, which never reaches here, nor there for a
+		// member its plan holds, a stopped task or a parent held for its children.
 		if err := a.engine.StartStepRecord(ctx, tx, member); err != nil {
 			return err
 		}
@@ -5582,6 +5612,9 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		if err := a.store.FinishOutbox(ctx, tx, owed.ID, owed.LeaseToken); err != nil {
 			return finished, fmt.Errorf("finish the start %s owed a worker it can no longer reach: %w", owed.Issue, err)
 		}
+		if err := a.engine.OwedStartFinished(ctx, tx, owed); err != nil {
+			return finished, err
+		}
 		finished = true
 		pg.OnCommit(ctx, func() {
 			a.log.Info("admission: finished a held start whose issue has moved past it", "issue", owed.Issue, "row", owed.ID,
@@ -5601,6 +5634,9 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		}
 		if err := a.store.FinishOutbox(ctx, tx, owed.ID, owed.LeaseToken); err != nil {
 			return finished, fmt.Errorf("finish the start %s owed a stopped worker: %w", owed.Issue, err)
+		}
+		if err := a.engine.OwedStartFinished(ctx, tx, owed); err != nil {
+			return finished, err
 		}
 		finished = true
 		pg.OnCommit(ctx, func() {

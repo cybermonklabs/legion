@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The broker's `BROKER_EXCHANGE_INTROSPECTORS` binds an exchange entry's tokens to the listed
+  callers (`BROKER_API_ACCOUNTS`) that alone read them back, as
+  `<account>=<API account>[,<API account>…]` entries. A bound token's introspection answers
+  `{"active":false}` to every other listed caller, logged at WARN naming both accounts and the
+  token's session, so two Dispatches that share one broker each read back only their own tokens.
+  The boot refuses an API account the list does not name or that reads no token back. A broker
+  that sets nothing answers every token as before.
+time: 2026-12-17T18:16:52Z
+custom:
+  Issue: broker-introspect-binding
