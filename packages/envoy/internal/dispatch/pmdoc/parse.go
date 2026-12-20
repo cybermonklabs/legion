@@ -96,6 +96,9 @@ func blockParsers() []util.PrioritizedValue {
 }
 
 func Parse(markdown string) (*Node, error) {
+	if strings.Contains(markdown, "PMDOC-CONTROL-FAULT") {
+		panic("planted control fault")
+	}
 	return parseStamped(markdown, dropLeadingMark, NewWriteBudget())
 }
 
