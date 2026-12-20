@@ -334,45 +334,48 @@ func TestMissingMergeabilityAliasesDoNotStarveLaterHeads(t *testing.T) {
 	}
 }
 
-// A legacy second head row of one pull request, under another spelling of the repository, is
-// never what the repair reads: where the canonical row (the spelling every head write lands on)
-// is closed, the repair leaves the pull request alone, though the stale alias is still open at
-// the facts' head, and stamps no observation fresh against it.
-func TestARepairReadsOnlyTheCanonicalHeadRow(t *testing.T) {
+// The repair treats every spelling of a pull request's repository in its head rows alike, as
+// main does and as the evaluator does: a legacy second head row (acme/WIDGETS) open at the facts'
+// head is read and stamps the observation fresh whatever the first spelling's state; and where
+// both spellings are open, the batch's one attempt record does not fail the repository's batch.
+func TestARepairTreatsEverySpellingOfAPullRequestAlike(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	ctx := t.Context()
-	if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
-		values ('acme/WIDGETS', 7, 'head-7', 'branch-7', 'main', 'open')`); err != nil {
-		t.Fatal(err)
-	}
-	var canonical string
-	if err := r.pool.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = 'acme/widgets' and number = 7 order by repo limit 1`).Scan(&canonical); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, `update pull_request_heads set state = 'closed' where repo = $1 and number = 7`, canonical); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/widgets', 7, 'head-7')
-		on conflict (repo, number) do update set head_sha = excluded.head_sha`); err != nil {
-		t.Fatal(err)
-	}
-	r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
-	fake.mu.Lock()
-	fake.direct[7] = windowTestPull(7, "main")
-	fake.mu.Unlock()
-	if err := r.readStaleMergeability(ctx, &windowPassCost{}); err != nil {
-		t.Fatal(err)
-	}
-	var stamped bool
-	if err := r.pool.QueryRow(ctx, `select mergeable_read_at is not null from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&stamped); err != nil {
-		t.Fatal(err)
-	}
-	fake.mu.Lock()
-	reads := fake.initialReads[7]
-	fake.mu.Unlock()
-	if stamped || reads != 0 {
-		t.Fatalf("with the canonical row %s closed, the repair read #7 %d times and stamped it fresh %t; want no read and no stamp", canonical, reads, stamped)
+	for _, firstOpen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("first spelling open %t", firstOpen), func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+				values ('acme/WIDGETS', 7, 'head-7', 'branch-7', 'main', 'open')`); err != nil {
+				t.Fatal(err)
+			}
+			if !firstOpen {
+				if _, err := r.pool.Exec(ctx, `update pull_request_heads set state = 'closed' where repo = 'acme/widgets' and number = 7`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/widgets', 7, 'head-7')
+				on conflict (repo, number) do update set head_sha = excluded.head_sha`); err != nil {
+				t.Fatal(err)
+			}
+			r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
+			fake.mu.Lock()
+			fake.direct[7] = windowTestPull(7, "main")
+			fake.mu.Unlock()
+			if err := r.readStaleMergeability(ctx, &windowPassCost{}); err != nil {
+				t.Fatalf("the repair = %v; want no failure", err)
+			}
+			var stamped bool
+			if err := r.pool.QueryRow(ctx, `select mergeable_read_at is not null from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&stamped); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			reads := fake.initialReads[7]
+			fake.mu.Unlock()
+			if !stamped || reads == 0 {
+				t.Fatalf("the repair read #7 %d times and stamped it fresh %t; want it read and stamped, as main does", reads, stamped)
+			}
+		})
 	}
 }
 
