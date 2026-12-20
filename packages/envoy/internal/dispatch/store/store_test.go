@@ -333,6 +333,9 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_forms_owed",
 		"refs_store_forms_owed",
 		"refs_result_forms_owed",
+		"refs_one_source_owed",
+		"refs_one_source_seed_owed",
+		"refs_one_source_seed_cursor",
 		"refs_decisions_forms_owed",
 		"refs_decisions_forms_seed_owed",
 		"comment_blocks",
@@ -394,6 +397,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_forms_owed_enqueued",
 		"refs_store_forms_owed_enqueued",
 		"refs_result_forms_owed_enqueued",
+		"refs_one_source_owed_enqueued",
+		"refs_one_source_seed_owed_enqueued",
 		"refs_decisions_forms_owed_enqueued",
 		"refs_decisions_forms_seed_owed_enqueued",
 		"comment_blocks_node_id",
@@ -1585,7 +1590,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	started := time.Now()
-	code := m.Run()
+	code := testwait.Run(m)
 	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.

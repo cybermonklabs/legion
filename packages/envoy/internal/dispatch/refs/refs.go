@@ -187,8 +187,9 @@ func (r Replacement) Held() []Target {
 }
 
 // SettlingForms is the replacement settling the source's rows of the forms queues too
-// (RefsFormsOwed, and RefsResultFormsOwed, RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a
-// delete from it relays into), in the statements that settle the whole grammar's
+// (RefsFormsOwed, and RefsOneSourceOwed, RefsResultFormsOwed, RefsStoreFormsOwed and
+// RefsDecisionsFormsOwed, which a delete from it relays into), in the statements that settle the
+// whole grammar's
 // (queueSettleSourceOwed), so the settle costs the write no more than a statement after the first.
 // A writer asks for it only where the replacement is the last of the writes that index the
 // source's whole text - the blocks it holds, an ask's parts - queued after every delete that index
@@ -291,11 +292,11 @@ func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*
 // re-index queue (RefsGrammarOwed), which a write settles once it has read the source's own text
 // with the whole grammar, and, with forms, of the row it owes the forms queue (RefsFormsOwed) too,
 // in the same statement, and of the rows it owes the queues a delete from that one relays into
-// (RefsResultFormsOwed, RefsStoreFormsOwed and RefsDecisionsFormsOwed, with
-// RefsDecisionsFormsSeedOwed, the bootstrap half of the last) in a statement after that one: a
-// write passes forms only once it has indexed the source's whole text, its blocks too, after every
-// delete that index made, which is the statement order of its write phase. The delete from
-// RefsFormsOwed relays each row it removes into those three live queues, whoever sends it, at
+// (RefsOneSourceOwed, RefsResultFormsOwed, RefsStoreFormsOwed and RefsDecisionsFormsOwed, with
+// the bootstrap queues RefsOneSourceSeedOwed and RefsDecisionsFormsSeedOwed) in a statement after
+// that one: a write passes forms only once it has indexed the source's whole text, its blocks too,
+// after every delete that index made, which is the statement order of its write phase. The delete
+// from RefsFormsOwed relays each row it removes into those four live queues, whoever sends it, at
 // the end of its statement, so the rows it relays are cleared by a statement that comes after it
 // (settleRelayedFormsStatement), never by one beside it in a common table expression, which would
 // run before the relay and leave the row for good. It
@@ -327,6 +328,7 @@ func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms b
 	// kept for one release: decisions-ref-repair
 	// kept for one release: store-forms-ref-repair
 	// kept for one release: result-forms-ref-repair
+	// kept for one release: one-source-ref-repair
 	if forms {
 		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", fromKind, fromID),
 			settleRelayedFormsStatement, fromKind, id)
