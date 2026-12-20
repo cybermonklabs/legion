@@ -831,6 +831,12 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
     ).toHaveCount(0);
     const followers = await openAgentsFollowing(page, 1);
     await expect(followers).toBeVisible();
+    const more = header.getByRole("button", { exact: true, name: "More" });
+    await more.click();
+    await expect(more).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+    await expect(followers).toBeVisible();
     const unsubscribe = followers.getByRole("button", { name: "Unsubscribe" });
     await unsubscribe.click();
     const confirmation = page.getByRole("dialog", { name: "Unsubscribe" });

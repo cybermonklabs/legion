@@ -195,7 +195,13 @@ export function IssueHeader({
   useEffect(() => {
     if (!subscribersOpen) return;
     const close = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || inputMethodKey(event) || dialogOpen()) {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        inputMethodKey(event) ||
+        dialogOpen() ||
+        moreButton.current?.getAttribute("aria-expanded") === "true"
+      ) {
         return;
       }
       const focusInList = followersList.current?.contains(document.activeElement) === true;
