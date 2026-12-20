@@ -590,8 +590,11 @@ func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
 // it was, for the CI reconcile to find and read the head whole; a put before the expiry moves it
 // later, and a head's first put sets it: #70's row held an expiry a minute past, #77's one half an
 // hour on, which the put's expiry, an hour on, replaces, and #79's, the barrier's, none before its
-// first put. The control is a watch that moves the expiry at every put, under which #70's moves an
-// hour on.
+// first put. #70's row then holds -infinity and no stamp, as the CI reconcile leaves a head it
+// left unread with its record gone (cireconcile's clearExpiry), and a put of a running job keeps
+// both and still marks the issues that hold #70. The controls are a watch that moves the expiry
+// at every put, under which #70's moves an hour on, and a guard that takes -infinity as one with
+// no expiry, under which the last put moves #70's an hour on.
 func TestTheRecordWatchLeavesAnExpiryThatPassedBeforeThePut(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
@@ -625,6 +628,22 @@ func TestTheRecordWatchLeavesAnExpiryThatPassedBeforeThePut(t *testing.T) {
 		if at, kept := r.expiresAt(number); !kept || !at.Equal(want) {
 			t.Errorf("#%d's expiry is %s (kept %t), want its latest put plus the bucket's hour, %s", number, at, kept, want)
 		}
+	}
+
+	if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set ci_record_expires_at = '-infinity', ci_read_sha = null where repo = $1 and number = $2`,
+		marksRepo, watchedPull); err != nil {
+		t.Fatalf("leave acme/tools#%d unread at -infinity: %v", watchedPull, err)
+	}
+	r.row("a put of a running job at #70, unread at -infinity", true, func() {
+		r.record(watchedPull, watchH1, "job-b", 902, "in_progress", "")
+	})
+	var passed, unread bool
+	if err := r.pool.QueryRow(r.ctx, `select ci_record_expires_at = '-infinity', ci_read_sha is null from pull_request_heads where repo = $1 and number = $2`,
+		marksRepo, watchedPull).Scan(&passed, &unread); err != nil {
+		t.Fatalf("read the expiry of acme/tools#%d: %v", watchedPull, err)
+	}
+	if !passed || !unread {
+		t.Errorf("#70 after the put holds -infinity %t and no stamp %t, want both: a put leaves the -infinity the CI reconcile left", passed, unread)
 	}
 }
 

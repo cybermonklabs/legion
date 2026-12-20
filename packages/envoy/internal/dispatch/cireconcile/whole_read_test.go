@@ -276,6 +276,44 @@ func TestAWholeReadMarksTheHeadsIssuesOwed(t *testing.T) {
 	h.requireMarks(after, map[string]int{issue: 1}, "a whole read a settle asked for, which wrote the head's record")
 }
 
+// A whole read a settle asked for marks the head's issues owed even where its write changes
+// nothing, as where an earlier pass wrote the record whole and stopped before its mark, and keeps
+// the request until that mark lands: a pass whose mark fails leaves the request set, and the next
+// pass, which reads the head whole again and writes nothing new, marks the issue and clears it.
+// The controls are a pass that marks only a write that changed the record, and one that clears
+// the request whether or not its mark landed: either leaves the issue with no mark and no request.
+func TestAWholeReadKeepsItsRequestUntilItsMarkLands(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	pull := head(68)
+	h.listHeads(pull)
+	h.post("check_run", webhookFor("check_run", actionsRun(pull, 1, "ci-ok"), pull.number), "carried-68")
+	h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
+	h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
+	h.pass()
+	issue := h.issueInRepository(gitHubRepository, pull.number)
+	h.askWholeRead(pull)
+	h.pass()
+	if record := h.recordOf(pull, pull.number); record == nil || !record.RunsWhole || !record.SuiteFacts["900"].Known() {
+		t.Fatalf("after the first whole read the record is %+v, want its runs whole and suite 900's facts", record)
+	}
+
+	h.askWholeRead(pull)
+	h.failMarkOnce(issue)
+	after := h.lastMark()
+	h.pass()
+	h.requireMarks(after, map[string]int{}, "a whole read whose mark failed")
+	if asked := h.wholeReadAsked(pull); asked != pull.sha {
+		t.Fatalf("after a whole read whose mark failed the request names %q, want %.7s", asked, pull.sha)
+	}
+
+	h.pass()
+	h.requireMarks(after, map[string]int{issue: 1}, "the whole read after the one whose mark failed, which wrote nothing new")
+	if asked := h.wholeReadAsked(pull); asked != "" {
+		t.Fatalf("after the whole read whose mark landed the request names %.7s, want it cleared", asked)
+	}
+}
+
 // A whole read of a head whose record holds no run of a GitHub Actions suite that the head's
 // listing of workflow runs does not give, as a first read holds none, leaves that suite held as
 // listed with no facts, so the read after it, asked for again, lists nothing for it. The control
