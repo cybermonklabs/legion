@@ -431,6 +431,37 @@ refused dns "DNS lookup failed" || fail "a failed DNS lookup did not report its 
 ! grep -qF SECRET-TOKEN "$work/dns.err" || fail "a failed DNS lookup exposed its credential" dns
 printf 'PASS: a failed DNS lookup reports its reason without exposing credentials\n'
 
+# The two patterns TQ10958b found with escaped parentheses and dots at 802805d9.
+for diag_case in auth lock; do
+  whole_clone "diag-$diag_case" yes yes
+  mkdir "$work/diag-$diag_case-bin"
+  case "$diag_case" in
+  auth) err_line='git@github.com: Permission denied (publickey).' ;;
+  lock) err_line="error: cannot lock ref 'refs/tags/legion-envoy-v30.11.0': Unable to create '/work/src/.git/shallow.lock': File exists." ;;
+  esac
+  cat >"$work/diag-$diag_case-bin/git" <<DIAGEOF
+#!/usr/bin/env bash
+for word in "\$@"; do
+  if [[ "\$word" == ls-remote ]]; then
+    echo "$err_line" >&2
+    exit 128
+  fi
+done
+exec "$(command -v git)" "\$@"
+DIAGEOF
+  chmod +x "$work/diag-$diag_case-bin/git"
+  status=0
+  PATH="$work/diag-$diag_case-bin:$PATH" "$work/diag-$diag_case/packages/envoy/scripts/dispatch-build-prepare.sh" resolve previous \
+    >"$work/diag-$diag_case.out" 2>"$work/diag-$diag_case.err" || status=$?
+  case "$diag_case" in
+  auth) refused "diag-$diag_case" "authentication or access was refused" ||
+    fail "an authentication error was not classified" "diag-$diag_case" ;;
+  lock) refused "diag-$diag_case" "Git reported a lock conflict" ||
+    fail "a lock error was not classified" "diag-$diag_case" ;;
+  esac
+done
+printf 'PASS: authentication and lock errors are classified by their diagnostic\n'
+
 # A fetch that exits successfully can still leave a ref different from the advertised snapshot.
 by_sha_checkout incomplete --filter=blob:none
 mkdir "$work/incomplete-bin"

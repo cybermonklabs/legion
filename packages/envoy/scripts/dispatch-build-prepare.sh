@@ -144,11 +144,11 @@ git_failure() {
     printf 'the remote command timed out'
   elif grep -qiE 'could not resolve host|name or service not known|temporary failure in name resolution' "$file"; then
     printf 'DNS lookup failed'
-  elif grep -qiE 'authentication failed|permission denied \\(publickey\\)|could not read username|access denied|returned error: (401|403)' "$file"; then
+  elif grep -qiE 'authentication failed|permission denied \(publickey\)|could not read username|access denied|returned error: (401|403)' "$file"; then
     printf 'authentication or access was refused'
   elif grep -qiE 'not our ref|unadvertised object|no such remote ref|could not find remote ref' "$file"; then
     printf 'the remote did not provide a requested ref'
-  elif grep -qiE 'cannot lock ref|unable to create.*\\.lock|another git process' "$file"; then
+  elif grep -qiE 'cannot lock ref|unable to create.*\.lock|another git process' "$file"; then
     printf 'Git reported a lock conflict'
   elif grep -qiE 'repository .* not found|does not appear to be a git repository' "$file"; then
     printf 'the remote repository was not found or is inaccessible'
