@@ -548,10 +548,6 @@ Moved to [`docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md`](kuber
 
 Moved to [`docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md`](kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker).
 
-#### The controller's own Dispatch credential: `controller_only_exchange`
-
-Moved to [`docs/kubernetes/the-controllers-own-dispatch-credential-controller_only_exchange.md`](kubernetes/the-controllers-own-dispatch-credential-controller_only_exchange.md#the-controllers-own-dispatch-credential-controller_only_exchange).
-
 #### The daemon's own Envoy credential: no `envoy_token_file`
 
 Moved to [`docs/kubernetes/the-daemons-own-envoy-credential-no-envoy_token_file.md`](kubernetes/the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file).
