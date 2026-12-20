@@ -167,18 +167,29 @@ def check_search_query(qid, text, filters):
         raise RunRefused("set: query id is empty")
     if not isinstance(text, str) or not isinstance(filters, dict):
         raise RunRefused(f"query {qid}: expected text and filters")
-    unknown = filters.keys() - {"project"}
+    unknown = filters.keys() - {"project", "author", "since"}
     if unknown:
         raise RunRefused(f"query {qid}: unknown filter {', '.join(sorted(unknown))}")
-    project = filters.get("project")
-    if project is not None and not isinstance(project, str):
-        raise RunRefused(f"query {qid}: expected a project string")
+    for name, value in filters.items():
+        if value is not None and not isinstance(value, str):
+            raise RunRefused(f"query {qid}: expected a {name} string")
     try:
         text.encode("utf-8")
-        if project is not None:
-            project.encode("utf-8")
+        for value in filters.values():
+            if value is not None:
+                value.encode("utf-8")
     except UnicodeError as error:
         raise RunRefused(f"query {qid}: cannot encode search parameters as UTF-8") from error
+
+
+def search_parameters(qid, text, filters, limit, *, keywords_only=False):
+    """Build the same filtered search for pool capture and scored runs."""
+    check_search_query(qid, text, filters)
+    parameters = {"q": text, "limit": limit}
+    parameters.update((key, value) for key, value in filters.items() if value is not None)
+    if keywords_only:
+        parameters["keywords_only"] = "true"
+    return parameters
 
 
 def _run_input(path, *, half="all", set_issue=REFERENCE_SET_ISSUE):
@@ -336,11 +347,7 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
     lines = []
     last_start = None
     for qid, text, filters in queries:
-        parameters = {"q": text, "limit": limit}
-        if filters.get("project") is not None:
-            parameters["project"] = filters["project"]
-        if mode == "keywords_only":
-            parameters["keywords_only"] = "true"
+        parameters = search_parameters(qid, text, filters, limit, keywords_only=mode == "keywords_only")
         requests = []
         for attempt in range(2):
             # Searches start at least pace_s apart; a retry also waits retry_wait_s after the

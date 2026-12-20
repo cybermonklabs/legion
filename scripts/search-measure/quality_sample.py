@@ -30,10 +30,12 @@ from urllib.parse import urlencode
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import ItemReads, SetArtifacts, write_artifact
+from quality_freeze_judge import FreezeCheckpoint, grade_pairs, sample_records
 from quality_gate import case_wordings, fold_query
 from quality_judge import (
-    DEFAULT_KEY_ENV, DEFAULT_WORKERS, check_judging, grade_runs, parse_models_under_test, prepare_judgments,
+    DEFAULT_KEY_ENV, DEFAULT_WORKERS, Judge, _sample_pairs, check_judging, kappa_text, parse_models_under_test,
 )
+from quality_run import search_parameters
 from quality_score import ScoreRefused
 from quality_set import (
     REFERENCE_SET_ISSUE, ClassRule, Query, QuerySet, SetRefused, classify, held_out, read_set, read_set_header,
@@ -456,6 +458,12 @@ def pool_candidates(row, full, keywords, resolved):
     return candidates
 
 
+def judge_candidates(candidates):
+    """Keep unresolved document slugs for the unreadable list, not for ItemReads."""
+    return {(qid, key): hit for qid, by_key in candidates.items() for key, hit in by_key.items()
+            if not key.startswith("docslug:")}
+
+
 def frozen_rows(drafts, candidates, grades, resolved):
     """The frozen rows: each draft with its pool of graded candidates and its unreadable items.
 
@@ -574,11 +582,8 @@ def _write(path, rows):
 
 def _search_hits(client, row, keywords_only, wait_s=10):
     """A query's top POOL_TOP hits from production's search, and the last error if every try failed."""
-    parameters = {"q": row["text"], "limit": POOL_TOP}
-    if (row.get("filters") or {}).get("project"):
-        parameters["project"] = row["filters"]["project"]
-    if keywords_only:
-        parameters["keywords_only"] = "true"
+    parameters = search_parameters(row["id"], row["text"], row.get("filters") or {}, POOL_TOP,
+                                   keywords_only=keywords_only)
     error = None
     for attempt in range(3):
         try:
@@ -610,42 +615,61 @@ def freeze(args):
     header = freeze_header(read_set_header(prior)["class_rule"],
                            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                            prompt_hash=args.prompt_hash, based_on_sha256=hashlib.sha256(prior).hexdigest())
+    if args.pool_record:
+        header["pool_replay"] = json.loads(Path(args.pool_record).read_text(encoding="utf-8"))
     slugs = {item for row in drafts for item in row.get("opened") or row.get("named") or [] if item.startswith("docslug:")}
     listings = {}
     for key in sorted({item[len("docslug:"):].partition("/")[0] for item in slugs}):
         if _ISSUE_KEY.fullmatch(key):
             listings[key] = client.get(f"/api/v1/issues/{key}/artifacts")
     resolved = resolve_docslugs(slugs, listings)
-    candidates, failed = {}, 0
-    for number, row in enumerate(drafts, 1):
-        full, full_error = _search_hits(client, row, False)
-        keywords, keywords_error = _search_hits(client, row, True)
-        failed += bool(full_error) + bool(keywords_error)
-        candidates[row["id"]] = pool_candidates(row, full, keywords, resolved)
-        time.sleep(args.pace)
-        if number % 50 == 0:
-            print(f"searched {number} of {len(drafts)} queries", file=sys.stderr, flush=True)
+    pool_file = Path(args.pool_file)
+    if pool_file.exists():
+        # A rerun after the judge stopped grades the pool the first run searched, not a new one.
+        saved = json.loads(pool_file.read_text(encoding="utf-8"))
+        candidates, failed = {qid: dict(pairs) for qid, pairs in saved["candidates"].items()}, saved["failed"]
+        print(f"read the pool of {len(candidates)} queries from {pool_file}", file=sys.stderr, flush=True)
+    else:
+        candidates, failed = {}, 0
+        for number, row in enumerate(drafts, 1):
+            full, full_error = _search_hits(client, row, False)
+            keywords, keywords_error = _search_hits(client, row, True)
+            failed += bool(full_error) + bool(keywords_error)
+            candidates[row["id"]] = pool_candidates(row, full, keywords, resolved)
+            time.sleep(args.pace)
+            if number % 50 == 0:
+                print(f"searched {number} of {len(drafts)} queries", file=sys.stderr, flush=True)
+        pool_file.write_text(json.dumps({"failed": failed, "candidates": {
+            qid: list(by_key.items()) for qid, by_key in candidates.items()}}), encoding="utf-8")
+    missing = {row["id"] for row in drafts} - candidates.keys()
+    if missing:
+        raise ValueError(f"{pool_file} has no pool for {len(missing)} draft queries; move it aside to search again")
     resolved_rows = frozen_rows(drafts, {}, {}, resolved)
     query_set = QuerySet(header, [_query(row) for row in resolved_rows])
     setup = check_judging(query_set, artifacts, models_under_test=args.model_under_test, sample_data=b"",
                           gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env, workers=args.workers)
-    if not setup.set_judge:
+    if not setup.set_judge or setup.prompt.hash != args.prompt_hash:
         raise ValueError(f"the judge prompt on {REFERENCE_SET_ISSUE} is not hash {args.prompt_hash}; nothing graded")
-    setup = prepare_judgments(setup, b"")
-    with tempfile.TemporaryDirectory() as cache:
+    with tempfile.TemporaryDirectory() as cache, FreezeCheckpoint(args.checkpoint) as checkpoint:
         items = ItemReads(client, cache)
-        pairs = {(qid, key): hit for qid, by_key in candidates.items() for key, hit in by_key.items()}
-        judged = grade_runs(query_set, items, pairs, setup)
+        queries = {query.id: query for query in query_set.queries}
+        pairs = judge_candidates(candidates)
+        judged = grade_pairs(Judge(setup.model, setup.prompt), items, queries, pairs, setup.gateway,
+                             setup.workers, checkpoint)
         grades = defaultdict(dict)
         for (qid, key), grade in judged.grades.items():
             grades[qid][key] = grade
         rows = frozen_rows(drafts, candidates, grades, resolved)
-        # The second judge of c1-set grades 200 pairs drawn from the frozen pools.
-        graded_set = QuerySet(header, [_query(row, row["pool"]) for row in rows])
-        second = check_judging(graded_set, artifacts, models_under_test=args.model_under_test, sample_data=b"",
-                               gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env,
-                               workers=args.workers)
-        agreement = grade_runs(graded_set, items, {}, prepare_judgments(second, b""))
+        # The second judge grades the same text for 200 randomly selected pooled pairs.
+        original = {(row["id"], key): grade for row in rows for key, grade in row["pool"].items()}
+        selected = _sample_pairs(original)
+        if len(selected) != 200:
+            raise ValueError(f"second judge needs 200 pooled pairs, found {len(selected)}")
+        second_pairs = {pair: pairs.get(pair) for pair in selected}
+        second = grade_pairs(Judge(setup.second_model, setup.prompt), items, queries, second_pairs, setup.gateway,
+                             setup.workers, checkpoint)
+        sample = sample_records(second.grades, setup.second_model)
+        agreement = kappa_text(original, second.grades)
     data = gzip.compress("".join(json.dumps(line, ensure_ascii=False) + "\n"
                                  for line in [{"meta": header}, *rows]).encode())
     frozen = read_set(data, REFERENCE_SET_ISSUE)
@@ -658,12 +682,17 @@ def freeze(args):
                                                        for part, (n, held) in sorted(parts.items())))
     print(f"{sum(len(query.pool) for query in frozen.queries)} pooled grades, "
           f"{sum(len(query.unreadable) for query in frozen.queries)} unreadable opened or named items, "
-          f"{failed} failed searches, {judged.calls + agreement.calls} judge calls")
-    print(f"second judge {agreement.second_model}: {agreement.agreement}")
+          f"{failed} failed searches, {judged.calls + second.calls} judge calls, "
+          f"{judged.reused + second.reused} exact-input judgments reused")
+    print(f"second judge {setup.second_model}: {agreement}")
+    sample_path = Path(args.sample_out)
+    sample_path.write_text("".join(json.dumps(row) + "\n" for row in sample), encoding="utf-8")
     if args.upload:
+        sample_name = "judge2-sample-v3.jsonl"
+        write_artifact(REFERENCE_SET_ISSUE, sample_name, sample_path, token=artifacts.file_token(sample_name))
         name = "set-v3.jsonl.gz"
         write_artifact(REFERENCE_SET_ISSUE, name, Path(args.out), token=artifacts.file_token(name))
-        print(f"Uploaded {name} to {REFERENCE_SET_ISSUE}")
+        print(f"Uploaded {sample_name} and {name} to {REFERENCE_SET_ISSUE}")
 
 
 
@@ -695,6 +724,14 @@ def main(argv=None, store=None):
     frozen.add_argument("--gateway-key-env", default=DEFAULT_KEY_ENV)
     frozen.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     frozen.add_argument("--pace", type=float, default=0.5, help="seconds between two queries' searches")
+    frozen.add_argument("--pool-file", required=True, metavar="POOL.json",
+                        help="where the searched pool is kept; a rerun reads it and grades the same pool")
+    frozen.add_argument("--pool-record", metavar="RECORD.json",
+                        help="record a correction to the saved pool in the set header")
+    frozen.add_argument("--checkpoint", required=True, metavar="CHECKPOINT.sqlite",
+                        help="persist each judgment by query, item and exact filled-prompt hash")
+    frozen.add_argument("--sample-out", required=True, metavar="SAMPLE.jsonl",
+                        help="where the second judge's 200-pair sample is written")
     frozen.add_argument("--out", required=True)
     frozen.add_argument("--upload", action="store_true", help="upload the frozen version to the set's issue")
     args = parser.parse_args(argv)

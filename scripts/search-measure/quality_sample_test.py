@@ -3,7 +3,11 @@
 import gzip
 import hashlib
 import json
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from quality_gate import fold_query
 from quality_sample import (
@@ -289,6 +293,33 @@ class FreezeTest(unittest.TestCase):
     def setUp(self):
         self.rule = ClassRule.parse(CLASS_RULE)
 
+    def test_pool_search_replays_author_and_since(self):
+        from urllib.parse import parse_qs, urlsplit
+        from quality_sample import _search_hits
+
+        class Client:
+            def __init__(self):
+                self.queries = []
+
+            def get(self, path):
+                self.queries.append(parse_qs(urlsplit(path).query))
+                return {"results": []}
+
+        client = Client()
+        author = {"id": "A", "text": "parcel", "filters": {"project": "ACME", "author": "sami@theorem.dev"}}
+        since = {"id": "B", "text": "parcel", "filters": {"since": "2026-12-17T08:00:00Z"}}
+        for row in (author, since):
+            for keywords in (False, True):
+                self.assertEqual(_search_hits(client, row, keywords), ([], None))
+        self.assertEqual(client.queries, [
+            {"q": ["parcel"], "limit": ["10"], "project": ["ACME"], "author": ["sami@theorem.dev"]},
+            {"q": ["parcel"], "limit": ["10"], "project": ["ACME"], "author": ["sami@theorem.dev"],
+             "keywords_only": ["true"]},
+            {"q": ["parcel"], "limit": ["10"], "since": ["2026-12-17T08:00:00Z"]},
+            {"q": ["parcel"], "limit": ["10"], "since": ["2026-12-17T08:00:00Z"], "keywords_only": ["true"]},
+        ])
+
+
     def test_document_slugs_resolve_against_their_owners_documents(self):
         listings = {"ACME-7": [{"id": "d1", "kind": "doc", "slug": "spec", "name": "spec.md"},
                                {"id": "d2", "kind": "doc", "slug": "notes-md", "name": "notes.md"},
@@ -330,6 +361,22 @@ class FreezeTest(unittest.TestCase):
         self.assertEqual(query_set.queries[0].asked_at, "2026-12-01T10:00:00.000Z")
         self.assertEqual(header["judge_prompt_hash"], "6288ad93f06f")
 
+    def test_unresolved_document_slug_is_not_sent_to_judge(self):
+        from quality_sample import judge_candidates
+
+        candidates = {"a1": {"issue:ACME-1": {"kind": "issue", "id": "ACME-1"},
+                             "docslug:JASON-15/trials-html": None,
+                             f"doc:{UUID}": None}}
+        pairs = judge_candidates(candidates)
+        self.assertEqual(pairs, {("a1", "issue:ACME-1"): {"kind": "issue", "id": "ACME-1"},
+                                 ("a1", f"doc:{UUID}"): None})
+        row = {"id": "a1", "part": "a", "text": "x", "source": "test",
+               "opened": ["docslug:JASON-15/trials-html", f"doc:{UUID}"]}
+        [frozen] = frozen_rows([row], candidates, {"a1": {f"doc:{UUID}": 2}}, {})
+        self.assertEqual(frozen["unreadable"], ["docslug:JASON-15/trials-html"])
+        self.assertEqual(frozen["pool"], {f"doc:{UUID}": 2})
+
+
     def test_a_part_c_row_gains_its_context(self):
         row = {"id": "r1", "part": "c", "text": "parcel label", "cut": False, "class": "short", "filters": {},
                "caller": "person", "held_out": False, "unreadable": [], "opened": ["issue:ACME-1"],
@@ -337,6 +384,71 @@ class FreezeTest(unittest.TestCase):
         [frozen] = frozen_rows([row], {"r1": {"issue:ACME-1": None}}, {"r1": {"issue:ACME-1": 3}}, {})
         self.assertEqual(frozen["context"], {"text": "parcel label", "found": True, "source": "search record r1"})
         self.assertEqual(frozen["pool"], {"issue:ACME-1": 3})
+
+    def test_freeze_checkpoints_both_judges_and_writes_the_readable_sample(self):
+        from quality_judge import JudgePrompt, sample_grades
+        from quality_sample import freeze
+        from quality_set_test import data, header
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            prompt = JudgePrompt("system", "{query}|{project}|{context}|{item_text}")
+            row = {"id": "q1", "part": "a", "text": "parcel", "cut": False, "class": "short",
+                   "filters": {}, "caller": "agent", "host": "host", "held_out": held_out("q1"),
+                   "opened": [], "unreadable": [], "asked_at": "2026-12-01T10:00:00Z", "source": "test",
+                   "context": {"text": "parcel", "found": True, "session_id": "s", "call_id": "c",
+                               "called_at": "2026-12-01T10:00:00Z", "matches": 1}}
+            draft = root / "draft.jsonl"
+            draft.write_text(json.dumps(row) + "\n", encoding="utf-8")
+            pool = root / "pool.json"
+            pool.write_text(json.dumps({"failed": 0, "candidates": {"q1": [
+                [f"issue:ACME-{n}", None] for n in range(1, 211)]}}), encoding="utf-8")
+            record = root / "record.json"
+            record.write_text(json.dumps({"reason": "replayed", "records": ["q1"]}), encoding="utf-8")
+            args = SimpleNamespace(draft=[str(draft)], based_on=2, prompt_hash=prompt.hash, pool_file=str(pool),
+                                   pool_record=str(record), model_under_test=(), gateway_url=None,
+                                   gateway_key_env="TEST_KEY", workers=2, pace=0, checkpoint=str(root / "grades.sqlite"),
+                                   out=str(root / "set.gz"), sample_out=str(root / "sample.jsonl"), upload=False)
+
+            class Artifacts:
+                files = {"set-v2.jsonl.gz": "set-v2-jsonl-gz"}
+
+                def __init__(self, *args):
+                    pass
+
+                def read_file(self, name):
+                    return data(meta=header(2))
+
+            class Items:
+                def __init__(self, *args):
+                    pass
+
+                def text(self, key, block_id=None, snippet=None):
+                    return key
+
+            calls = []
+
+            def grade(judge, filled, url, key):
+                calls.append((judge.model, filled))
+                return {"grade": int(filled.rsplit("-", 1)[1]) % 4}, 1
+
+            setup = SimpleNamespace(set_judge=True, prompt=prompt, model="claude-opus-5-5",
+                                    second_model="openai/gpt-6.2-sol", gateway=SimpleNamespace(url="x", key="x"),
+                                    workers=2)
+            with patch("quality_sample.REFERENCE_SET_ISSUE", "ACME-1"), \
+                    patch("quality_sample.ReadOnlyDispatch"), patch("quality_sample.SetArtifacts", Artifacts), \
+                    patch("quality_sample.ItemReads", Items), patch("quality_sample.check_judging", return_value=setup), \
+                    patch("quality_freeze_judge._gateway_grade", side_effect=grade):
+                freeze(args)
+                self.assertEqual(len(calls), 410)
+                frozen = read_set((root / "set.gz").read_bytes(), "ACME-1")
+                self.assertEqual(frozen.meta["pool_replay"], {"reason": "replayed", "records": ["q1"]})
+                self.assertEqual(len(frozen.queries[0].pool), 210)
+                model, sample = sample_grades((root / "sample.jsonl").read_bytes(), query_set=frozen)
+                self.assertEqual(model, "openai/gpt-6.2-sol")
+                self.assertEqual(len(sample), 200)
+                freeze(args)
+                self.assertEqual(len(calls), 410, "rerun must reuse every exact-input judgment")
 
 
 if __name__ == "__main__":

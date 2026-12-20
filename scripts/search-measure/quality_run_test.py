@@ -71,6 +71,23 @@ class RunnerTest(unittest.TestCase):
         self.a = {"id": "Q1", "text": "find a parcel", "filters": {"project": "ACME"}}
         self.b = {"id": "Q2", "text": "a box", "filters": {}}
 
+    def test_replays_author_and_since_in_both_search_modes(self):
+        author = {"id": "A", "text": "parcel", "filters": {"project": "ACME", "author": "sami@theorem.dev"}}
+        since = {"id": "B", "text": "parcel", "filters": {"since": "2026-12-17T08:00:00Z"}}
+        write_rows(self.set_path, self.meta, author, since)
+        for mode in ("full", "keywords_only"):
+            with self.subTest(mode=mode):
+                self.server.requests.clear()
+                self.server.answers = [(200, {"results": []}), (200, {"results": []})]
+                run_set(self.set_path, self.url, self.bearer, mode, 0, "trial", self.out, retry_wait_s=0)
+                keyword = {"keywords_only": ["true"]} if mode == "keywords_only" else {}
+                self.assertEqual([request[2] for request in self.server.requests], [
+                    {"q": ["parcel"], "limit": ["50"], "project": ["ACME"],
+                     "author": ["sami@theorem.dev"], **keyword},
+                    {"q": ["parcel"], "limit": ["50"], "since": ["2026-12-17T08:00:00Z"], **keyword},
+                ])
+
+
     def test_retry_pace_saved_shape_and_scores(self):
         write_rows(self.set_path, self.meta, self.a, self.b)
         self.server.answers = [

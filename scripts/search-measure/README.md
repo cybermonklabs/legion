@@ -125,6 +125,8 @@ A final 4xx response, redirect, or transport error stops the run without writing
 The error gives the query ID and failure class and, when available, the HTTP status.
 An HTTP 200 response with invalid JSON or no JSON object also stops the run and identifies the query.
 `--limit N` collects from 1 to 50 results per query; the default is 50.
+The runner replays each query's `project`, `author` and `since` filters when present, in both modes.
+It refuses an unsupported filter rather than silently changing the search.
 `--set-issue KEY` identifies a canonical set's owning issue for validation; the default is the reference set's issue.
 
 - `score` grades saved answers and reports metrics and paired differences for the selected runs.
@@ -390,11 +392,11 @@ There is no provider registry, provider parser, capture CLI request, model selec
 Each day is read page by page from the last item read (`after`), as the route asks a reader of a day to.
 It keeps a record only when `caller_kind` is `user`, `source` is a search route rather than `answerer`, and `opened_hits` names at least one item (`kind` and `id`), in either the keystroke or full tier.
 Hits that name only a rank give no item, duplicate opened items are dropped in first-open order, and records whose opened hits name no item are counted apart and left out.
-Each kept record becomes a row in the query set's query format: `id` is the search record's id, `part` is `"c"`, `text` is `words` as written, `cut` is `words_cut`, `class` comes from the newest frozen set's `class_rule`, `caller` is `"person"`, `held_out` comes from the set's fixed hash, `unreadable` is `[]`, and `opened` lists the opened item keys.
+Each kept record becomes a row in the query set's query format: `id` is the search record's id, `part` is `"c"`, `text` is `words` as written, `cut` is `words_cut`, `class` comes from the newest frozen set's `class_rule`, `caller` is `"person"`, `held_out` comes from the set's fixed hash, `unreadable` is `[]`, and `opened` lists the opened item keys. `asked_at` holds the search time and `source` identifies the search record.
 Candidate rows carry no `pool` and no grade.
 In `filters`, `number_project` stays only on a search whose words are a bare issue number above 0 and that names no project filter, because there it picks the project whose issue of that number leads the results; on every other search it narrows nothing and is removed.
 When the remaining filters name one project (`projects` with one key and `project_count` equal to 1), those two members become `"project": <key>`, and every other member stays as recorded.
-`score_set.py`'s runner accepts only `project` in `filters` today (`check_search_query` in `quality_run.py`) and refuses a query with any other filter, so a row carrying `number_project`, several `projects`, `status`, `author`, `since`, `until`, `kinds` or `as_of` is handled or dropped when a set version takes it.
+`score_set.py`'s runner accepts `project`, `author` and `since` in `filters` (`check_search_query` in `quality_run.py`) and refuses a query with any other filter, so a row carrying `number_project`, several `projects`, `status`, `until`, `kinds` or `as_of` is handled or dropped when a set version takes it.
 Before any read, the command refuses `--to` earlier than `--from` and refuses a last day whose end plus two minutes is later than now (UTC), so searches that take up to 30 seconds to store their records are not missed.
 Each run writes a new version of `set-part-c-candidates.jsonl` on the set's issue holding only that run's days, or uploads nothing and exits 0 when no row is kept.
 The set reader never reads `set-part-c-candidates.jsonl` as a set: its name is no `set-v<N>.jsonl.gz`, and its rows carry no `pool`.
@@ -402,6 +404,17 @@ The set reader never reads `set-part-c-candidates.jsonl` as a set: its name is n
 ```bash
 python3 scripts/search-measure/quality_candidates.py --from 2026-11-30 --to 2026-12-02
 ```
+
+`quality_sample.py agent` draws agent searches from the transcript store by class and host.
+It derives each query ID from its session and call ID, excludes the supplied prior-set and ruling-search wordings, and writes draft part (a) rows to the requested private file.
+`quality_sample.py people` converts reviewed source links and named items into draft part (b) rows.
+Both write rows without pools; do not commit them to the repository.
+
+`quality_sample.py freeze` reads the drafts and the saved pool, resolves document slugs where possible, and grades the pool using the set's judge.
+It leaves an unresolved document slug in the row's `unreadable` list rather than sending it to the item reader.
+The SQLite checkpoint saves each completed judgment with its model, query ID, item key and hash of the filled judge prompt; a rerun reuses only an exact match.
+The frozen set and the separate 200-pair second-judge sample are written to the paths supplied by `--out` and `--sample-out`.
+The optional `--upload` flag publishes both to the set's issue.
 
 ## A run, end to end
 
