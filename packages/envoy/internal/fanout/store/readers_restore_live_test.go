@@ -1,14 +1,16 @@
 //go:build natslive
 
 // The owner's readers of envoy_presence and envoy_session_positions across a restore of either
-// bucket while they run: made again empty under a new identity, restored from a snapshot under a
-// new identity with a recovery record, or restored from a snapshot that keeps the identity it held.
-// Each restore is the operator's (fanouttest.RestoreBucket, fanouttest.RecreateBucket,
-// fanouttest.Reidentify), which makes the reader durables again as provisioning does.
+// bucket while they run, made again empty under a new identity or restored from a snapshot under a
+// new identity with a recovery record, and across a stale answer of the bucket's leader that names
+// the reader's identity with a lower last sequence. Each restore is the operator's
+// (fanouttest.RestoreBucket, fanouttest.RecreateBucket, fanouttest.Reidentify), which makes the
+// reader durables again as provisioning does.
 
 package store_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -84,26 +86,55 @@ func TestAPresenceBucketMadeAgainEmptyWhileTheReaderRunsIsReadWhole(t *testing.T
 	}
 }
 
-// envoy_presence is restored, while the owner's reader runs at the bucket's sixth sequence, from a
-// snapshot of its first two that keeps the identity it held, with no recovery record, and a session
-// then writes its presence at the third, below the reader's position. The reader takes the lower
-// last sequence under its identity for a restore and reads the bucket whole: with the session's
-// context left a minute short of the absence limit, no check of absence two minutes after the
-// reader's first owes a retirement, and the core comes to hold the session's presence.
-func TestAPresenceBucketRestoredBelowTheReadersPositionUnderItsIdentityIsReadWhole(t *testing.T) {
+// staleInfo is the first of answers, each an answer of envoy_presence's leader to a stream info,
+// whose last sequence is below below, failing the test unless there is one and it names identity.
+func staleInfo(t *testing.T, answers []testnats.Answer, identity string, below uint64) testnats.Answer {
+	t.Helper()
+	for _, answer := range answers {
+		var info struct {
+			Config struct {
+				Metadata map[string]string `json:"metadata"`
+			} `json:"config"`
+			State struct {
+				LastSeq uint64 `json:"last_seq"`
+			} `json:"state"`
+		}
+		if err := json.Unmarshal(answer.Data, &info); err != nil {
+			t.Fatalf("decode a recorded stream info of %s: %v", native.PresenceBucket, err)
+		}
+		if info.State.LastSeq < below {
+			if got := info.Config.Metadata[bus.StreamIDMetadataKey]; got != identity {
+				t.Fatalf("the recorded stream info at last sequence %d names the identity %q, want %q", info.State.LastSeq, got, identity)
+			}
+			return answer
+		}
+	}
+	t.Fatalf("no recorded stream info of %s has a last sequence below %d", native.PresenceBucket, below)
+	return testnats.Answer{}
+}
+
+// envoy_presence's leader answers a check of absence, and the reader's own read of the bucket after
+// it, with an earlier answer of the reader's identity whose last sequence is below the reader's
+// position, as a deposed leader answers from its older store: a purge never lowers a stream's last
+// sequence, so only such a stale answer shows a lower one under an identity. The check weighs
+// nothing on it, and the reader resets to read the bucket whole. A returned session's newest
+// presence is stored at the leader meanwhile, its delivery held back: the check, two minutes after
+// the reader's first on a clock its former owner left a minute short of the absence limit, owes no
+// retirement, and once the leader answers again the reader reads the bucket whole and the core
+// comes to hold the session's presence.
+func TestALowerLastSequenceUnderTheReadersIdentityResetsTheReader(t *testing.T) {
 	w := startWorld(t)
 	const partitions = readerPartitions
-	sid := sessionOf(t, "ses_present", 0, partitions)
+	sid := sessionOf(t, "ses_returned", 0, partitions)
 	filler := sessionOf(t, "ses_filler", 1, partitions)
 	for range 2 {
 		w.putPresence(t, filler, "instance-filler")
 	}
-	snap := fanouttest.SnapshotBucket(t, w.ops, native.PresenceBucket)
-	for range 4 {
-		w.putPresence(t, filler, "instance-filler")
-	}
-	owner, _, _ := w.acquire(t, 0, config(0, holderA))
-	reader, err := owner.ReadPresence(testnats.Context(t), partitions, scan.ReaderDurable(native.PresenceBucket, 0), store.ReaderPosition{})
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	info := "$JS.API.STREAM.INFO.KV_" + native.PresenceBucket
+	recorded := proxy.RecordAnswers(info, "")
+	durable := scan.ReaderDurable(native.PresenceBucket, 0)
+	reader, err := owner.ReadPresence(testnats.Context(t), partitions, durable, store.ReaderPosition{})
 	if err != nil {
 		t.Fatalf("the owner's presence reader: %v", err)
 	}
@@ -113,17 +144,46 @@ func TestAPresenceBucketRestoredBelowTheReadersPositionUnderItsIdentityIsReadWho
 	if writes, err := reader.CheckAbsence(testnats.Context(t), core, now); err != nil || len(writes) > 0 {
 		t.Fatalf("the first absence check answers %v, %v; want nothing before the clock has counted", writes, err)
 	}
+	for range 4 {
+		w.putPresence(t, filler, "instance-filler")
+	}
+	if writes, err := reader.CheckAbsence(testnats.Context(t), core, now); err != nil || len(writes) > 0 {
+		t.Fatalf("the absence check at the same time answers %v, %v; want nothing", writes, err)
+	}
 	before := reader.Applied()
+	stale := staleInfo(t, recorded.Answers(), before.StreamID, before.Seq)
 
-	fanouttest.RestoreBucket(t, w.ops, native.PresenceBucket, snap, partitions, "", "")
-	if got := w.streamID(t, "KV_"+native.PresenceBucket); got != before.StreamID {
-		t.Fatalf("the restored bucket's identity is %s, want the snapshot's %s", got, before.StreamID)
+	held := proxy.Withhold("$JS.API.CONSUMER.MSG.NEXT.KV_"+native.PresenceBucket+"."+durable, "")
+	testwait.Receive(t, "a pull of the reader, held back", held.Held())
+	w.putPresence(t, sid, "instance-a")
+	answered := proxy.StaleAnswers(info, "", testnats.UntilReleased, stale)
+	writes, err := reader.CheckAbsence(testnats.Context(t), core, now.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("the absence check answered stale: %v", err)
 	}
-	if presence := w.putPresence(t, sid, "instance-a"); presence >= before.Seq {
-		t.Fatalf("the session's presence is stored at %d, want below the reader's position %d", presence, before.Seq)
+	for _, write := range writes {
+		t.Fatalf("the absence check whose stream info was answered with a last sequence below the reader's %d owes a %s of %s/%s: it took that answer for the tail", before.Seq, write.Kind, write.Session, write.Context)
 	}
-	w.putPresence(t, filler, "instance-filler")
-	checkUntilPresent(t, reader, core, sid, now.Add(2*time.Minute))
+	testwait.Until(t, "the reader's own read of the bucket after the check, answered stale too", func() (int, bool) {
+		n := answered.Requests()
+		return n, n >= 2
+	})
+	answered.Release()
+	held.Release()
+	// Each pull held back takes a delivery the reader never hears of once released; the reader
+	// reads them again once a later delivery shows it the skipped ones.
+	testwait.Until(t, "an absence check after the reader read the bucket whole", func() (bool, bool) {
+		w.putPresence(t, filler, "instance-filler")
+		writes, err := reader.CheckAbsence(testnats.Context(t), core, now.Add(2*time.Minute))
+		if err != nil {
+			t.Fatalf("an absence check: %v", err)
+		}
+		for _, write := range writes {
+			t.Fatalf("an absence check owes a %s of %s/%s: it weighed absence before the reader read %s's presence", write.Kind, write.Session, write.Context, sid)
+		}
+		_, ok := core.State().Presence[sid]
+		return ok, ok
+	})
 }
 
 // envoy_session_positions is restored from a snapshot under a new identity with a recovery record

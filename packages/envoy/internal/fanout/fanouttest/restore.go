@@ -32,13 +32,11 @@ func SnapshotBucket(t testing.TB, ops Operators, bucket string) testnats.StreamS
 }
 
 // RestoreBucket deletes bucket's stream and restores snap in its place, as the operator of its
-// account, which keeps the snapshot's messages at their sequences and its configuration, its
-// identity among it, and makes the reader durables of the partitions below partitions again. Where
-// identity is not "", it then writes the restore's recovery record, naming recoveryID, the
-// snapshot's identity as the previous one and the restored stream's last sequence as
-// restored_through, with identity as the stream's identity, and returns the record as a link of
-// the stream's chain; where identity is "", the stream keeps the snapshot's identity and no record
-// is written, as a restore that left its record out does, and the link is the zero one.
+// account, which keeps the snapshot's messages at their sequences and its configuration; then writes
+// the restore's recovery record, naming recoveryID, the snapshot's identity as the previous one and
+// the restored stream's last sequence as restored_through, with identity as the stream's identity;
+// and makes the reader durables of the partitions below partitions again. It returns the record as
+// a link of the stream's chain.
 func RestoreBucket(t testing.TB, ops Operators, bucket string, snap testnats.StreamSnapshot, partitions uint32, identity, recoveryID string) listenerwire.RecoveryLink {
 	t.Helper()
 	stream := "KV_" + bucket
@@ -49,10 +47,7 @@ func RestoreBucket(t testing.TB, ops Operators, bucket string, snap testnats.Str
 		t.Fatalf("restore %s: %v", stream, err)
 	}
 	awaitCopies(t, ops, stream)
-	var link listenerwire.RecoveryLink
-	if identity != "" {
-		link = Reidentify(t, ops, bucket, identity, recoveryID)
-	}
+	link := Reidentify(t, ops, bucket, identity, recoveryID)
 	provisionReadersOf(t, ops, stream, partitions)
 	return link
 }

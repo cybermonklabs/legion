@@ -196,7 +196,7 @@ func (r *reader) checkBucket() error {
 		r.signaled.Store(true)
 		return err
 	}
-	r.owner.log.Info("a reader's bucket was restored while its owner runs; it reads the bucket again as the restore asks",
+	r.owner.log.Info("a reader's bucket stream no longer holds its position, a restore or a stale answer of its leader; it resets as a restore asks",
 		"bucket", r.bucket, "identity", status.ID, "last", status.LastSequence, "was", r.identity, "at", r.at, "from", from)
 	replaced := status.ID != r.identity
 	r.identity, r.from, r.at = status.ID, from, from-1
@@ -480,7 +480,7 @@ func (p *PresenceReader) CheckAbsence(ctx context.Context, core *protocol.Partit
 	if !holds(tail, position) {
 		p.mu.Unlock()
 		p.r.signaled.Store(true)
-		owner.log.Warn("envoy_presence's stream no longer holds the presence reader's position, a restore of the bucket; the reader reads it again as the restore asks, and the owner checks absence again at its next check",
+		owner.log.Warn("envoy_presence's stream no longer holds the presence reader's position, a restore of the bucket or a stale answer of its leader; the reader resets as a restore asks, and the owner checks absence again at its next check",
 			"identity", tail.ID, "last", tail.LastSequence, "reader", position.StreamID, "at", position.Seq)
 		return nil, nil
 	}
