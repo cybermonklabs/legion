@@ -94,7 +94,7 @@ func FanoutLivenessFixedSettings() Store {
 const fanoutNotificationsStream = "ENVOY_NOTIFICATIONS"
 
 // FanoutCount is how many of one persisted kind fan-out keeps, the factor by which a capacity term
-// multiplies the kind's encoded maximum.
+// multiplies the kind's byte bound.
 type FanoutCount string
 
 // The counts of fan-out's persisted kinds.
@@ -113,28 +113,50 @@ const (
 	FanoutPerUnsettledCopy FanoutCount = "per unsettled copy"
 	// FanoutOne is one in all.
 	FanoutOne FanoutCount = "one"
-	// FanoutPerWrite is one for each write, which its stream keeps for the stream's age.
+	// FanoutPerWrite is one for each write until its stream's age or its per-message TTL expires.
 	FanoutPerWrite FanoutCount = "per write the stream keeps"
+	// The counts of mailbox markers, each accumulated over the markers' 72-hour TTL.
+	// FanoutPerConfirmedRegistration is R_reg: one registration marker for each confirmed
+	// registration.
+	FanoutPerConfirmedRegistration FanoutCount = "R_reg: confirmed registrations over 72 hours"
+	// FanoutPerNewContext is R_ctx: one context_unknown marker before each new context's first
+	// commit.
+	FanoutPerNewContext FanoutCount = "R_ctx: new contexts over 72 hours"
+	// FanoutPerRebuiltMailbox is R_rebuild: one rebuild_complete marker in each mailbox subject
+	// written after each restore.
+	FanoutPerRebuiltMailbox FanoutCount = "R_rebuild: mailbox subjects written after restores over 72 hours"
+	// FanoutPerOwnerTermMailbox is R_term: one term marker in each mailbox subject written in each
+	// owner term, and in each in-place recovery that changes the mailbox identity.
+	FanoutPerOwnerTermMailbox FanoutCount = "R_term: mailbox subjects written per owner term over 72 hours"
+	// FanoutPerGapMarker is R_gap: every repository_withheld, retention and stream_replaced marker
+	// stored, counted per mailbox, with no copy subtracted, since a recovery stores each gap in
+	// every registered mailbox whatever sources that context followed.
+	FanoutPerGapMarker FanoutCount = "R_gap: gap markers stored per mailbox over 72 hours"
 )
 
-// FanoutPersistedKind is one kind of key or record that fan-out persists, with its capacity term:
-// how many of it fan-out keeps and the encoded maximum of each, from which its store's row in the
-// provisioning table is sized.
+// FanoutPersistedKind is one row of fan-out's persisted-kind inventory, with the counts and byte
+// bound from which its store's row in the provisioning table is sized.
 type FanoutPersistedKind struct {
 	// Store is the bucket or stream that holds the kind.
 	Store string
 	// Form is the kind's key in a bucket, or its subject in a stream, with each variable token in
 	// angle brackets: <partition> is a partition's number, and router is the read-once arm's slot.
 	Form string
-	// Count is how many of the kind fan-out keeps.
+	// Count is how many records of this row fan-out keeps, with each kind's term in Counts where set.
 	Count FanoutCount
-	// MaxBytes is the encoded maximum of one value or record body, the listenerwire constant that
-	// its encoded-maximum test measures; 0 where listenerwire states none.
+	// Counts is the count of each record kind a row of several kinds holds, by kind; nil for a row
+	// of one kind, which Count alone counts.
+	Counts map[string]FanoutCount
+	// MaxBytes bounds one encoded value or record body, excluding headers and storage overhead.
+	// It is 0 for a bodyless record or an unstated bound.
 	MaxBytes int
-	// Unresolved names the input that an unstated maximum waits for, and is empty where MaxBytes is
-	// stated.
+	// StoredMaxBytes bounds the complete stored record, including its subject, header block and
+	// storage overhead, under contextCap. It is nil where only the value or body is bounded.
+	StoredMaxBytes func(contextCap int) (int, error)
+	// Unresolved names missing measured inputs or unstated bounds, and is empty when none are
+	// missing.
 	Unresolved string
-	// Source is where Count and MaxBytes come from.
+	// Source is where the count, byte bounds and unresolved inputs come from.
 	Source string
 }
 
@@ -142,9 +164,9 @@ type FanoutPersistedKind struct {
 // each with its capacity term: in FanoutStateBucket each partition's owner key and checkpoint, each
 // context's state, each project's authority state on each partition, each nonce key, and the
 // router slot's owner key and checkpoint; in FanoutLivenessBucket each partition's key and the
-// router slot's; both fences of each partition and the router slot's copy fence; and the control
-// records fan-out stores in ENVOY_NOTIFICATIONS: its authority changes, its pass records and its
-// owners' retirement requests. Each call returns fresh values, which a caller may change.
+// router slot's; both fences of each partition and the router slot's copy fence; mailbox markers
+// in ENVOY_MAILBOXES; and authority changes, pass records and owners' retirement requests in
+// ENVOY_NOTIFICATIONS. Each call returns fresh values, which a caller may change.
 func FanoutPersistedKinds() []FanoutPersistedKind {
 	return []FanoutPersistedKind{
 		{
@@ -196,6 +218,21 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 			Source: "listenerwire.FanoutFence at FanoutFenceMaxBytes; one subject for each partition, which keeps one version with no TTL, and two while its owner replaces it",
 		},
 		{
+			Store: native.MailboxStream, Form: native.SessionMailboxPrefix + "<sid>.<ctx>", Count: FanoutPerWrite,
+			StoredMaxBytes: fanoutMailboxMarkerStoredMaxBytes,
+			Counts: map[string]FanoutCount{
+				native.MarkerRegistration:        FanoutPerConfirmedRegistration,
+				native.GapKindContextUnknown:     FanoutPerNewContext,
+				native.MarkerRebuildComplete:     FanoutPerRebuiltMailbox,
+				native.MarkerTerm:                FanoutPerOwnerTermMailbox,
+				native.GapKindRepositoryWithheld: FanoutPerGapMarker,
+				native.GapKindRetention:          FanoutPerGapMarker,
+				native.GapKindStreamReplaced:     FanoutPerGapMarker,
+			},
+			Unresolved: "R_reg (confirmed registrations accumulated over 72 hours): the registration census count is unmeasured; R_ctx (new contexts accumulated over 72 hours, one context_unknown before each first commit): the new-context census count is unmeasured; R_rebuild (mailbox subjects written after each restore accumulated over 72 hours): restores and the mailboxes each writes are unmeasured; R_term (mailbox subjects written in each owner term accumulated over 72 hours, plus each in-place recovery that changes the mailbox identity): the deciding run's takeovers and deployment rollouts/failovers are unmeasured; R_gap (repository_withheld, retention and stream_replaced markers stored per mailbox accumulated over 72 hours): restores, retention passes and withheld sources, with the registered mailboxes each reaches, are unmeasured",
+			Source:     "dispatch://INFRA-8633/comment/c72e4b86-1141-41dd-84d0-844ef7312bcc and dispatch://INFRA-8633/comment/8c9dd265-504a-448b-8272-91997b6233d0; every listenerwire.FanoutMarkerKinds kind, encoded by native.BuildFanoutMarkerHeader, has no body and a header bounded by native.CopyHeaderMaxBytes(cap); 22 + maximum session mailbox subject (2,006) + 4 + native.CopyHeaderMaxBytes(cap) + 8 = 6,843 + 65 * cap complete stored bytes; native.FanoutCopyTTL keeps each marker 72 hours; the marker part is 10 * (R_reg + R_ctx + R_rebuild + R_term + R_gap) * (6,843 + 65 * cap) bytes; R_gap counts every gap marker per mailbox with no session copy subtracted, since store's recoverCheckpoint and storeInRegistered store each recovery gap in every registered mailbox",
+		},
+		{
 			Store: fanoutNotificationsStream, Form: native.AuthorityRecordPrefix + "<owner>.<repo>", Count: FanoutPerWrite,
 			Unresolved: "the encoded maximum of listenerwire.CatchupRepositoryAuthorityRecord, which listenerwire does not state: its list of projects has no bound of its own",
 			Source:     "one record for each change of a repository's set, and one for each repository with a set in force at least once each 24 hours (protocol.AuthorityRewriteInterval), each kept for ENVOY_NOTIFICATIONS' age",
@@ -210,4 +247,13 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 			Source: "listenerwire.CatchupOwnerRetirementRequest at CatchupOwnerRetirementRequestMaxBytes, measured by TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes; one request for each context of a session absent past the 72-hour absence bound, and again each hour in which no retirement lands while the session stays absent, each kept for ENVOY_NOTIFICATIONS' age",
 		},
 	}
+}
+
+func fanoutMailboxMarkerStoredMaxBytes(contextCap int) (int, error) {
+	header, err := native.CopyHeaderMaxBytes(contextCap)
+	if err != nil {
+		return 0, err
+	}
+	const mailboxSubjectMaxBytes = len(native.SessionMailboxPrefix) + native.NativeSessionIDMaxBytes + 1 + 64
+	return 22 + mailboxSubjectMaxBytes + 4 + header + 8, nil
 }
