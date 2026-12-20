@@ -219,15 +219,10 @@ const legionIssueJourney: Walkthrough<Seeded> = {
       open: async (page, seeded) => {
         await linkPullRequest(seeded.next, DELIVERY_DATE);
         await page.goto(`/issues/${seeded.next.key}`);
-        // The pull request is a row of the header's Details, which is closed until the reader
-        // opens it.
-        const details = header(page).getByRole("button", { exact: true, name: "Details" });
-        await expect(details).toHaveAttribute("aria-expanded", "false");
-        await details.click();
-        await expect(details).toHaveAttribute("aria-expanded", "true");
+        // The pull request is one link in the issue's head, its repository and number.
         await expect(
           header(page)
-            .getByTestId("issue-details")
+            .locator("[data-header-pull-request]")
             .getByText(`#${DELIVERY_DATE.pullRequest.number}`)
         ).toBeVisible();
         await expect(page.getByRole("heading", { name: "Acceptance criteria" })).toBeVisible();
