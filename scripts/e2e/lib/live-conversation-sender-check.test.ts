@@ -30,7 +30,6 @@ import {
   type Check,
   checkPhase,
   dispatchLogRefusals,
-  displayRecordsWanted,
   drawnBelowReplay,
   drawnLines,
   earlierTurnsCases,
@@ -39,27 +38,20 @@ import {
   type HistoryProbeRecord,
   journalOrderInversions,
   literalTagsExposed,
-  MainReference,
-  mainCompactions,
   misplacedAmongRows,
   noteWatchedRows,
-  PAGE_ROWS,
   pageRecord,
   problems,
   type Report,
   type Result,
   type RowWatch,
-  referenceProblems,
-  reloadChanges,
   replayedRowIds,
   replaySize,
-  reportLines,
   rowWatchProblems,
   type SendTake,
   sessionWindows,
   takePlaceInversions,
   transcriptWindow,
-  unjudgedWords,
   windowReport,
 } from "./live-conversation-check";
 import {
@@ -102,6 +94,16 @@ import {
   terminalSettings,
 } from "./live-conversation-native-terminal";
 import { modelWords } from "./live-conversation-pi-terminal";
+import {
+  displayRecordsWanted,
+  MainReference,
+  mainCompactions,
+  PAGE_ROWS,
+  referenceProblems,
+  reloadChanges,
+  reportLines,
+  unjudgedWords,
+} from "./live-conversation-reference";
 import {
   blocks,
   type Fields,
@@ -1981,7 +1983,7 @@ test("A reference of another run, one lacking a case, or one without each row ma
         id: "u:run-a",
         style: "agent-message-user",
         source: null,
-        firstWords: "CONVERSATION-CC-FG: run the held Bash call, then reply.",
+        drawnWords: "CONVERSATION-CC-FG: run the held Bash call, then reply.",
         model: false,
         words: { drawn: "drawn-digest", frame: "frame-digest", own: true },
       },
@@ -3066,6 +3068,110 @@ test("Against main's drawing, a row of the page no case takes keeps main's words
   );
 }, 90_000);
 
+test("Against main's drawing, a row the head's web restyles on purpose, an old plugin's Envoy card, keeps its place on the page and is judged by its case's event check alone", async () => {
+  const words = "Reply CONVERSATION-PI-ENVOY-ACK. Do not call tools.";
+  const source = "Envoy message from conversation-driver";
+  const id = "c1796811670648:5d2c2db5-aa48-43f9-8e3a-a20ec2cdd43d";
+  const file = join(temporary(), "pi.jsonl");
+  writeFileSync(
+    file,
+    `${JSON.stringify({ type: "custom_message", customType: "envoy-message", id: "e1", display: true, content: words })}\n`
+  );
+  const card: Check = {
+    baseline: "shown",
+    eventBody: () => [words],
+    id,
+    kind: "visible Envoy card",
+    marker: "CONVERSATION-PI-ENVOY",
+    operation: "Envoy direct send to Pi",
+    piCard: true,
+    role: "user",
+    select: (rows) => rows[0],
+    source,
+    testId: "agent-message-user",
+  };
+  const sent = [frame(id, `${source}:\n\n${words}`)];
+  // main's web draws the card as the person's row; the head's as an event row naming its sender.
+  const asPerson = row(id, `${source}:\n\n${words}`);
+  const asEvent: Row = {
+    ...row(id, words),
+    event: { source: `${source}:`, body: words, expanded: null },
+    testId: "agent-message-event",
+  };
+  const phase = "Oh My Pi native inputs";
+  const journal = new Journal(file);
+  const reports = await checkPhase({
+    baseline: true,
+    cases: [card],
+    journal,
+    mode: "frame",
+    phase,
+    reference: referenceOf(phase, [card], await journal.read(), [asPerson], sent, sent),
+    scope: (taken) => taken,
+    view: drawnTwice([asEvent], sent, sent),
+  });
+  expect(reports.map(({ kind, failures }) => [kind, failures])).toEqual([
+    [card.kind, []],
+    [PAGE_ROWS, []],
+  ]);
+}, 30_000);
+
+test("Against main's drawing, a pair of page rows whose words no rule compares, as a reply no case takes, is kept on the page's report and printed for a person to judge", async () => {
+  const file = join(temporary(), "claude.jsonl");
+  writeFileSync(file, `${JSON.stringify({ type: "attachment", uuid: "a1" })}\n`);
+  const date = "Claude Code date context";
+  const dated = claudeEvent("model-facing attachment (date)", date, 1);
+  const reply = (said: string) => ({
+    ...row("r1", said),
+    model: "model-a",
+    testId: "agent-message-assistant",
+  });
+  const dateFrame = eventFrame("e:a1", date, "Today's date is 2026-12-20.");
+  const dateRow = eventDrawn("e:a1", date, "Today's date is 2026-12-20.");
+  // The head's model, or its web, left out the reply's second paragraph.
+  const whole = "The first paragraph.\n\nThe second paragraph.";
+  const cut = "The first paragraph.";
+  const mainSent = [dateFrame, frame("r1", whole)];
+  const headSent = [dateFrame, frame("r1", cut)];
+  const phase = "Claude Code native inputs";
+  const journal = new Journal(file);
+  const reports = await checkPhase({
+    baseline: true,
+    cases: [dated],
+    journal,
+    mode: "frame",
+    phase,
+    reference: referenceOf(
+      phase,
+      [dated],
+      await journal.read(),
+      [dateRow, reply(whole)],
+      mainSent,
+      mainSent
+    ),
+    scope: (taken) => taken,
+    view: drawnTwice([dateRow, reply(cut)], headSent, headSent),
+  });
+  const page = reports.find(({ kind }) => kind === PAGE_ROWS);
+  const said = "The first paragraph. The second paragraph.";
+  const pair = (when: string) => ({
+    when,
+    row: 2,
+    of: 2,
+    main: { frame: "r1", words: said },
+    head: { frame: "r1", words: cut },
+  });
+  expect(page?.failures).toEqual([]);
+  expect(page?.wordsNotCompared).toEqual([pair("live"), pair("reload replay")]);
+  const line = (when: string) =>
+    `Words not compared: ${phase} / ${PAGE_ROWS}, ${when}, row 2 of 2: main r1 "${said}" | head r1 "${cut}"`;
+  expect(page && reportLines(page, "")).toEqual([
+    `shown ${phase} / ${PAGE_ROWS}`,
+    line("live"),
+    line("reload replay"),
+  ]);
+}, 30_000);
+
 test("Against main's drawing, a compaction's row is its own case's alone in the run that records main's drawing too, so a summary of main's that quotes a case's words counts there as the head's does not", async () => {
   const prompt = "Use Bash once with `printf CONVERSATION-CC-FG`, then reply.";
   const file = join(temporary(), "claude.jsonl");
@@ -3207,6 +3313,11 @@ test("Against a hand-built fixture of main's recorded reference, the head's draw
   expect(dropped[PAGE_ROWS]).toContain(
     'reload replay: row 11 of the page is not drawn, where main\'s web draws e:omp:331cf151 "Legion workspace notice:"'
   );
+  // The settle report names what kept each observation from settling.
+  expect(dropped["settled conversation"]).toEqual([
+    `the live observation did not settle while ${card.kind}, ${PAGE_ROWS} failed`,
+    `the reload observation did not settle while ${card.kind}, ${PAGE_ROWS} failed`,
+  ]);
   // The head's frame of the notice holds the words main's frame held, so its row must be drawn in
   // the words main's web drew, by the digest main's run recorded.
   expect(rewritten[card.kind]).toEqual([

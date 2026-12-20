@@ -18,10 +18,10 @@ import {
   failureStatus,
   type HeldTurnWitness,
   type JudgedPhase,
-  type MainReference,
   type Report,
 } from "./live-conversation-check";
 import { startNativeTerminal, startStandInModel } from "./live-conversation-native-terminal";
+import type { MainReference } from "./live-conversation-reference";
 import {
   blocks,
   claudeInput,

@@ -244,7 +244,7 @@ A failed native operation of its phase fails it here too, and a failed padding f
 The busy Send, which the pinned baseline draws above an earlier row live, is expected at its journal place there, since those observations read the replay and its pages alone, where the baseline draws a stored Send at that place.
 Each session's `earlier turns` report records, for the opening replay and after the reload, the presses, whether they reached the session's start, the rows the opening drew and the size of the replay it opened on (`replay`: its frames, its messages and their bytes as JSON, `replaySize`), and the padding's rows, characters and model calls.
 The control of this step is the head with [`testdata/history-page-omits-python.patch`](../testdata/history-page-omits-python.patch) applied to `buildHistoryPage` in `packages/pi-shared/src/agent-stream-history.ts`, so that a history page leaves out the Oh My Pi Python execution and keeps every other row.
-Run from a scratch checkout of the head with the patch applied, so that the stack builds the plugins from it, the regular proof must exit 2 and fail the Python execution case of `Oh My Pi, Load earlier turns`, and no other case of that phase:
+Run from a scratch checkout of the head with the patch applied, so that the stack builds the plugins from it, the regular proof must exit 2 and fail the Python execution case of `Oh My Pi, Load earlier turns`, and no other case of that phase, and the phase's settle report (`settled conversation`) names that case and no other:
 
 ```sh
 git apply scripts/e2e/testdata/history-page-omits-python.patch
@@ -671,10 +671,12 @@ The driver prints those lines only after its stack has run, so the test reads th
 It adds no report of the page to a run that neither records `main`'s drawing nor reads one, and adds it, failing nothing, to the run that records it (`recordsReference`).
 `Against main's drawing, an observation waits for the head's page to draw main's rows, so a row drawn late fails nothing` runs `checkPhase` on a page whose second reply the head draws only from its third read, and requires no failure.
 `Against main's drawing, a row of the page no case takes keeps main's words and its frame's order, so a reworded row, or two swapped rows of one style and heading, fail` refuses a notice no case takes drawn in other words than its frame's, and two notices of one heading swapped, whose frames then stand in the other order.
+`Against main's drawing, a row the head's web restyles on purpose, an old plugin's Envoy card, keeps its place on the page and is judged by its case's event check alone` runs `checkPhase` on an old plugin's visible Envoy card that `main`'s web draws as the person's row and the head's as an event row, and requires no failure.
+`Against main's drawing, a pair of page rows whose words no rule compares, as a reply no case takes, is kept on the page's report and printed for a person to judge` (`pageUnjudgedWords`) runs `checkPhase` on a reply whose second paragraph the head leaves out, requires no failure, and requires the pair live and after the reload in the page report's `wordsNotCompared` and its lines (`reportLines`).
 `Against main's drawing, a compaction's row is its own case's alone in the run that records main's drawing too, so a summary of main's that quotes a case's words counts there as the head's does not` (`frameCompactions`) records `main`'s drawing with `checkPhase` from a page whose summary quotes the prompt whole, judges a head whose summary does not quote it against that record, and requires no failure.
 `Against a hand-built fixture of main's recorded reference, the head's drawing of an old plugin's hidden Envoy card passes, and a head that drops or rewords one of main's rows fails` reads `testdata/old-clients/hidden-envoy-card.json`, a fixture built by hand on `main`'s recorded reference of that case.
 From that report come the case's recorded fields and its first row's word digests; built by hand from the run's trace are each observation's rows, with their places, frame times and drawn words, the second row's digests, and both pages, cut to their first 11 rows.
-It passes the head's drawing, and refuses the notice row dropped and that row drawn in other words than the digest the reference run recorded.
+It passes the head's drawing, and refuses the notice row dropped, with a settle report that names the case and the page's report as what kept each observation from settling, and that row drawn in other words than the digest the reference run recorded.
 `On main's web, a head event is drawn once under its id, heading first` takes a compaction summary whose words that web renders as markdown, and refuses it drawn twice, its frame or its row under another id, and a first line that is not the heading alone.
 `Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers` passes a 200, a 101 and unrelated warnings, and refuses a 409, a 400, a 503, an error and a warning about a frame.
 `The older Codex host's step refuses each 4xx or 5xx answer in its part of Dispatch's log, and excuses a reference run's probe answers only as the driver excuses them` (`oldPluginRefusals`) refuses a 409 that Dispatch logs at INFO in the head run, even the probe's, and in the reference run excuses as many of its session's history 409s as the page saw the probe answered 409, and none where a page error, a probe answered 500, a failed probe or no probe answer stands beside them.
@@ -915,6 +917,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --baseline --plugins
   --main-reference "$REFERENCE/report.json" --web-dist "$HEAD_WEB"  # expect exit 0
 ```
 
+The comparison is `lib/live-conversation-reference.ts` (`MainReference`, `referenceProblems`, `pageProblems`, `unjudgedWords`, `reportLines`); `lib/live-conversation-check.ts` reads each row it compares (`assess`, `pageRecord`).
 Each case is joined to the reference's case of the same phase, kind and operation, in the order the cases come, never by a row's id, which differs from run to run.
 A case the baseline expects missing takes every row of its source heading in both runs, so the other events of that heading are among its rows wherever `main` drew them.
 A case `main` drew must be drawn as many times as `main` drew it, and each of its rows is paired with `main`'s row of the same order: at the same place, with its frame in the same order among the case's rows, by the time of the row each frame draws, in the same style, under the same source heading, with its words.
@@ -943,9 +946,13 @@ A case `main` drew stands where `main`'s rows stand, so that pairing, live and a
 Across the reload its rows are paired by order: wherever `main`'s count, or a row's place, style, source heading or drawn words, stayed the same from the live observation to the reload's, the head's must stay the same too, and only what `main`'s web itself changed may change.
 Every row the page draws, taken by a case or not, is paired too: in the reference run and in step 1 alone, each phase adds a report of every row its page drew in each observation (`rows of the page`).
 Step 1 pairs each row with `main`'s row of the same order, each that is no Send's in its style and under its source heading, and every row, Send rows too, in its words as a case's row is: where both frames hold the same words, the drawn words must be the same, elsewhere each row must hold its own frame's words exactly where `main`'s did, and a model's row whose frames differ is not compared on its words.
+A Send row is not compared on its style, and not on its words where its observation holds no frame of it.
+A row a case takes that this web app draws in another style on purpose, as below, keeps its place and order on the page and is judged by that case's event check alone.
 Each pair's frames must stand in the order `main`'s did, by each row's own frame time; two frames of one time in either run reverse nothing.
 It fails a row added or lost anywhere, below every case's rows too, naming each row drawn otherwise by its id and first words.
+Each pair of the page whose words no rule compares, as a model's reply, is kept on the page's report (`wordsNotCompared`) and printed as a case's is.
 An observation does not settle until the page draws `main`'s rows, so a row the head draws late fails nothing.
+An observation that does not settle while cases still fail names them, and the page's report where it fails, in the phase's settle report; one that does not settle for a cause of its own names none.
 Two changes are this web app's on purpose:
 
 - A row that is not the person's and that this web app draws as an event row, as it does an old plugin's Oh My Pi Envoy card, keeps `main`'s count and place and is judged by this web app's own event check.

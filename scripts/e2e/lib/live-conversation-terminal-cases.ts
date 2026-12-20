@@ -6,7 +6,6 @@ import {
   type Check,
   checkPhase,
   failureStatus,
-  type MainReference,
   type Report,
   windowReport,
 } from "./live-conversation-check";
@@ -18,6 +17,7 @@ import {
   startNativeTerminal,
 } from "./live-conversation-native-terminal";
 import { type PiTerminal, startPiTerminal } from "./live-conversation-pi-terminal";
+import type { MainReference } from "./live-conversation-reference";
 import {
   blocks,
   fields,

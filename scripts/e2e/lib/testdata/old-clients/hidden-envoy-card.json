@@ -133,7 +133,7 @@
                 "id": "c1797729775594:7a518723-fab5-4150-a140-ba2bf740d2d2",
                 "style": "agent-message-event",
                 "source": "Envoy message from dispatch:",
-                "firstWords": "Envoy message from dispatch:",
+                "drawnWords": "Envoy message from dispatch:",
                 "model": false,
                 "words": {
                   "drawn": "cbba0664d1eab5c6572de1340e4a193d1a184b95d8b5ce9255e1807183b8161a"
@@ -143,7 +143,7 @@
                 "id": "e:omp:dispatch-first",
                 "style": "agent-message-event",
                 "source": "Envoy Dispatch instructions:",
-                "firstWords": "Envoy Dispatch instructions:",
+                "drawnWords": "Envoy Dispatch instructions:",
                 "model": false,
                 "words": {
                   "drawn": "07437c60c48280f0d5896cca0878d950fbee00e05e1f95bed4caea2f690f4cf8"
@@ -153,7 +153,7 @@
                 "id": "e:omp:f622d946",
                 "style": "agent-message-event",
                 "source": "Envoy Dispatch answers context:",
-                "firstWords": "Envoy Dispatch answers context:",
+                "drawnWords": "Envoy Dispatch answers context:",
                 "model": false,
                 "words": {
                   "drawn": "98796af8cab1e05fcf729a1d1eef1924e15ca137b6ff99dbf64c560789a1722b"
@@ -163,7 +163,7 @@
                 "id": "e:omp:e2d17526",
                 "style": "agent-message-event",
                 "source": "Oh My Pi date and directory reminder:",
-                "firstWords": "Oh My Pi date and directory reminder:",
+                "drawnWords": "Oh My Pi date and directory reminder:",
                 "model": false,
                 "words": {
                   "drawn": "0aafb72f767e3af893a61ec1487da565d9fc27188a534ed5a016288c95fe3be7"
@@ -173,7 +173,7 @@
                 "id": "e:omp:87e8228a",
                 "style": "agent-message-event",
                 "source": "Envoy notice:",
-                "firstWords": "Envoy notice: 1 Envoy message above arrived with no turn to ",
+                "drawnWords": "Envoy notice: 1 Envoy message above arrived with no turn to read it: read it and act on it.",
                 "model": false,
                 "frameAt": 1797729775665,
                 "words": {
@@ -186,7 +186,7 @@
                 "id": "a1797729775689",
                 "style": "agent-message-assistant",
                 "source": null,
-                "firstWords": "CONVERSATION-PI-ANSWER-ACK",
+                "drawnWords": "CONVERSATION-PI-ANSWER-ACK",
                 "model": true,
                 "words": {
                   "drawn": "388665ffd5bd9a2e842381f17966b4f37cc0dc5f94444e1aa2da0e5afb21250e"
@@ -196,7 +196,7 @@
                 "id": "e:omp:7cc4b0d6",
                 "style": "agent-message-event",
                 "source": "Oh My Pi Python execution:",
-                "firstWords": "Oh My Pi Python execution:",
+                "drawnWords": "Oh My Pi Python execution:",
                 "model": false,
                 "words": {
                   "drawn": "afb6f3cf4609b0ed3dfb6e26efb80869748d14547642d44e57d34bc945d312f1"
@@ -206,7 +206,7 @@
                 "id": "e:omp:88c6973f",
                 "style": "agent-message-event",
                 "source": "Oh My Pi plug-in or hook context:",
-                "firstWords": "Oh My Pi plug-in or hook context:",
+                "drawnWords": "Oh My Pi plug-in or hook context:",
                 "model": false,
                 "words": {
                   "drawn": "ed5d0973e889ce6c4b9c91770bfd5caabbec8c916d500e6fab06881ce6249f16"
@@ -216,7 +216,7 @@
                 "id": "e:omp:6ef64b3b",
                 "style": "agent-message-event",
                 "source": "Oh My Pi plug-in or hook context:",
-                "firstWords": "Oh My Pi plug-in or hook context:",
+                "drawnWords": "Oh My Pi plug-in or hook context:",
                 "model": false,
                 "words": {
                   "drawn": "ed5d0973e889ce6c4b9c91770bfd5caabbec8c916d500e6fab06881ce6249f16"
@@ -226,7 +226,7 @@
                 "id": "e:omp:e38b3ac9",
                 "style": "agent-message-event",
                 "source": "Envoy notice:",
-                "firstWords": "Envoy notice: CONVERSATION-CTX-ENVOY-HIDDEN",
+                "drawnWords": "Envoy notice: CONVERSATION-CTX-ENVOY-HIDDEN",
                 "model": false,
                 "frameAt": 1797729776814,
                 "words": {
@@ -239,7 +239,7 @@
                 "id": "e:omp:331cf151",
                 "style": "agent-message-event",
                 "source": "Legion workspace notice:",
-                "firstWords": "Legion workspace notice:",
+                "drawnWords": "Legion workspace notice:",
                 "model": false,
                 "words": {
                   "drawn": "ad1c52e08faffabfe193624ef5e75d1ca8a24cf6accaefb7754e23fc8276d87c"
@@ -254,7 +254,7 @@
                 "id": "c1797729775594:7a518723-fab5-4150-a140-ba2bf740d2d2",
                 "style": "agent-message-event",
                 "source": "Envoy message from dispatch:",
-                "firstWords": "Envoy message from dispatch:",
+                "drawnWords": "Envoy message from dispatch:",
                 "model": false,
                 "words": {
                   "drawn": "cbba0664d1eab5c6572de1340e4a193d1a184b95d8b5ce9255e1807183b8161a"
@@ -264,7 +264,7 @@
                 "id": "e:omp:dispatch-first",
                 "style": "agent-message-event",
                 "source": "Envoy Dispatch instructions:",
-                "firstWords": "Envoy Dispatch instructions:",
+                "drawnWords": "Envoy Dispatch instructions:",
                 "model": false,
                 "words": {
                   "drawn": "07437c60c48280f0d5896cca0878d950fbee00e05e1f95bed4caea2f690f4cf8"
@@ -274,7 +274,7 @@
                 "id": "e:omp:f622d946",
                 "style": "agent-message-event",
                 "source": "Envoy Dispatch answers context:",
-                "firstWords": "Envoy Dispatch answers context:",
+                "drawnWords": "Envoy Dispatch answers context:",
                 "model": false,
                 "words": {
                   "drawn": "98796af8cab1e05fcf729a1d1eef1924e15ca137b6ff99dbf64c560789a1722b"
@@ -284,7 +284,7 @@
                 "id": "e:omp:e2d17526",
                 "style": "agent-message-event",
                 "source": "Oh My Pi date and directory reminder:",
-                "firstWords": "Oh My Pi date and directory reminder:",
+                "drawnWords": "Oh My Pi date and directory reminder:",
                 "model": false,
                 "words": {
                   "drawn": "0aafb72f767e3af893a61ec1487da565d9fc27188a534ed5a016288c95fe3be7"
@@ -294,7 +294,7 @@
                 "id": "e:omp:87e8228a",
                 "style": "agent-message-event",
                 "source": "Envoy notice:",
-                "firstWords": "Envoy notice: 1 Envoy message above arrived with no turn to ",
+                "drawnWords": "Envoy notice: 1 Envoy message above arrived with no turn to read it: read it and act on it.",
                 "model": false,
                 "frameAt": 1797729775665,
                 "words": {
@@ -307,7 +307,7 @@
                 "id": "a1797729775689",
                 "style": "agent-message-assistant",
                 "source": null,
-                "firstWords": "CONVERSATION-PI-ANSWER-ACK",
+                "drawnWords": "CONVERSATION-PI-ANSWER-ACK",
                 "model": true,
                 "words": {
                   "drawn": "388665ffd5bd9a2e842381f17966b4f37cc0dc5f94444e1aa2da0e5afb21250e"
@@ -317,7 +317,7 @@
                 "id": "e:omp:7cc4b0d6",
                 "style": "agent-message-event",
                 "source": "Oh My Pi Python execution:",
-                "firstWords": "Oh My Pi Python execution:",
+                "drawnWords": "Oh My Pi Python execution:",
                 "model": false,
                 "words": {
                   "drawn": "afb6f3cf4609b0ed3dfb6e26efb80869748d14547642d44e57d34bc945d312f1"
@@ -327,7 +327,7 @@
                 "id": "e:omp:88c6973f",
                 "style": "agent-message-event",
                 "source": "Oh My Pi plug-in or hook context:",
-                "firstWords": "Oh My Pi plug-in or hook context:",
+                "drawnWords": "Oh My Pi plug-in or hook context:",
                 "model": false,
                 "words": {
                   "drawn": "ed5d0973e889ce6c4b9c91770bfd5caabbec8c916d500e6fab06881ce6249f16"
@@ -337,7 +337,7 @@
                 "id": "e:omp:6ef64b3b",
                 "style": "agent-message-event",
                 "source": "Oh My Pi plug-in or hook context:",
-                "firstWords": "Oh My Pi plug-in or hook context:",
+                "drawnWords": "Oh My Pi plug-in or hook context:",
                 "model": false,
                 "words": {
                   "drawn": "ed5d0973e889ce6c4b9c91770bfd5caabbec8c916d500e6fab06881ce6249f16"
@@ -347,7 +347,7 @@
                 "id": "e:omp:e38b3ac9",
                 "style": "agent-message-event",
                 "source": "Envoy notice:",
-                "firstWords": "Envoy notice: CONVERSATION-CTX-ENVOY-HIDDEN",
+                "drawnWords": "Envoy notice: CONVERSATION-CTX-ENVOY-HIDDEN",
                 "model": false,
                 "frameAt": 1797729776814,
                 "words": {
@@ -360,7 +360,7 @@
                 "id": "e:omp:331cf151",
                 "style": "agent-message-event",
                 "source": "Legion workspace notice:",
-                "firstWords": "Legion workspace notice:",
+                "drawnWords": "Legion workspace notice:",
                 "model": false,
                 "words": {
                   "drawn": "ad1c52e08faffabfe193624ef5e75d1ca8a24cf6accaefb7754e23fc8276d87c"

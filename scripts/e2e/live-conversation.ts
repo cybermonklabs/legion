@@ -315,7 +315,8 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     { senderOriginScenario },
     { sendOrderScenario },
     { copiedRowsScenario },
-    { dispatchLogRefusals, historyProbeExcused, MainReference, reportLines, sessionWindows },
+    { dispatchLogRefusals, historyProbeExcused, sessionWindows },
+    { MainReference, reportLines },
     { claudeQuestionScenario },
   ] = await Promise.all([
     import("./lib/live-conversation-browser"),
@@ -325,6 +326,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     import("./lib/live-conversation-send-order"),
     import("./lib/live-conversation-copied-rows"),
     import("./lib/live-conversation-check"),
+    import("./lib/live-conversation-reference"),
     import("./lib/live-conversation-terminal-cases"),
   ]);
   const mergeBase = await driverMergeBase(
