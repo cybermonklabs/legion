@@ -6490,8 +6490,11 @@ keeps the base entries' deny of Dispatch's lane, GitHub's lane and the CI lane.
 `WebhookListenerHostPermissions(machineID)` is the grant of the user of the listener that
 receives GitHub's webhook, whose `ENVOY_WEBHOOKS` names `github`: `ListenerHostPermissions(machineID)`
 with GitHub's lane, `notifications.github.>`, and the CI lane, `notifications.ci.>`, taken off its
-publish deny, and with the calls the listener makes on the `ENVOY_CI_EVENTS` stream last in its
-publish: the stream's info, `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, and create,
+publish deny; then, in its publish, the calls of the listener's own durable `listener-ci-repairs` on
+`ENVOY_NOTIFICATIONS`, its info, create, pulls (`$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs`)
+and acknowledgements (`$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>`), with no delete of it,
+through which it reads Dispatch's CI repair answers; and last the calls the listener makes on the
+`ENVOY_CI_EVENTS` stream: the stream's info, `$JS.API.STREAM.INFO.ENVOY_CI_EVENTS`, and create,
 `$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS`, then, for each durable the topology table declares on
 that stream ([Topology](#envoy-infra-topology)), ClickHouse's `clickhouse-ci`, its info and
 create, as the topology service's grant names them. The listener's start reads the stream's info
