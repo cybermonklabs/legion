@@ -1,0 +1,20 @@
+# proxy-account-node-ids-unbounded: a call naming any number of repositories by node id alone is
+# looked up, each one under each routed secret of the grant, before the call itself, spending the
+# installation's budget, rather than refused GITHUB_ACCOUNT_UNNAMED past eight.
+# must fail: TestManyNodeIDsAreRefusedUnasked
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index a0676fa4da3..485972b4248 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -275,7 +275,8 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, body
+ 		return githubAccount{}, refusal
+ 	}
+ 	if len(names) == 0 {
+-		if names = nodeIDNames(body); len(names) > maxNodeRepositories {
++		// MUTANT: any number of node ids is looked up.
++		if names = nodeIDNames(body); false && len(names) > maxNodeRepositories {
+ 			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, fmt.Sprintf("this request names more than %d repositories by node id alone, more than the broker asks GitHub about for one call; %s", maxNodeRepositories, nameRepository)}
+ 		}
+ 	}

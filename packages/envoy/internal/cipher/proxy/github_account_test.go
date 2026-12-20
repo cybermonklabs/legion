@@ -588,6 +588,53 @@ func TestNoSecondChooserRuns(t *testing.T) {
 	}
 }
 
+// TestManyNodeIDsAreRefusedUnasked: each repository a call names by node id alone is one owner
+// lookup at GitHub under each routed secret, spent from the installation's own budget, so a call
+// naming more than eight of them is refused 400 GITHUB_ACCOUNT_UNNAMED before any lookup; the same
+// ids beside a Cipher-Repository header are never read, and the call goes on. The named revert:
+// proxy-account-node-ids-unbounded.
+func TestManyNodeIDsAreRefusedUnasked(t *testing.T) {
+	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*"}, "acme"))
+	var ids []string
+	for repository := range int64(9) {
+		ids = append(ids, `"`+proxyrulestest.GitHubNodeID("PR", 1000+repository, 1)+`"`)
+	}
+	body := graphQL(`query($ids:[ID!]!){nodes(ids:$ids){id}}`, `{"ids":[`+strings.Join(ids, ",")+`]}`)
+	answer, text := rr.call(http.MethodPost, "/graphql", body, rr.holder(routedApp, "acme"))
+	checkRefused(t, rr.rig, "nine repositories by node id", answer, text, http.StatusBadRequest, refusedUnnamed, "more than 8", "Cipher-Repository: OWNER/REPO")
+	if calls := rr.standCalls(0); len(calls) != 0 {
+		t.Errorf("the stand saw %+v; want no lookup and no call", calls)
+	}
+	if answer, text := rr.call(http.MethodPost, "/graphql", body, rr.holder(routedApp, "acme"), "Cipher-Repository", "acme/a"); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the same call naming acme/a answered %d %s; want it carried", answer.StatusCode, text)
+	}
+	if calls := rr.standCalls(0); len(calls) != 1 || calls[0].Path != "/graphql" || calls[0].Installation != 7001 {
+		t.Errorf("the stand saw %+v; want the one call under acme's installation and no lookup", calls)
+	}
+}
+
+// TestAnOwnerLookupGitHubDidNotAnswerIsNoUnknownRepository: GITHUB_REPOSITORY_UNKNOWN says that
+// every routed secret was shown nothing (404). A lookup GitHub answered otherwise - here 401, every
+// token of the stand ended - says nothing of whose the repository is, so the call is answered 502
+// UPSTREAM_UNREACHABLE naming what GitHub said, is sent nowhere, and the answer is not held. The
+// named revert: proxy-account-lookup-failure-unknown.
+func TestAnOwnerLookupGitHubDidNotAnswerIsNoUnknownRepository(t *testing.T) {
+	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*"}, "acme"))
+	rr.stand.EndTokens()
+	read := graphQL(`query($id:ID!){node(id:$id){id}}`, `{"id":"`+proxyrulestest.GitHubNodeID("PR", 101, 7)+`"}`)
+	answer, body := rr.call(http.MethodPost, "/graphql", read, rr.holder(routedApp, "acme"))
+	if answer.StatusCode != http.StatusBadGateway || !strings.Contains(body, "repository id 101") || !strings.Contains(body, "401") {
+		t.Fatalf("the node read answered %d %q; want 502 naming repository id 101 and GitHub's 401", answer.StatusCode, body)
+	}
+	if refusals := rr.logs.refusals(); len(refusals) != 0 {
+		t.Errorf("the proxy logged the refusals %v; want none: GitHub not answering is no refusal of the call", refusals)
+	}
+	calls := rr.standCalls(0)
+	if len(calls) != 1 || calls[0].Path != "/repositories/101" || calls[0].Status != http.StatusUnauthorized {
+		t.Errorf("the stand saw %+v; want the one lookup answered 401 and no read", calls)
+	}
+}
+
 // refusingGrants is the fake grants with the broker's scope-token check: each token a call carried
 // that GitHub answered 401 is sent on refused, and nothing is dropped.
 type refusingGrants struct {
