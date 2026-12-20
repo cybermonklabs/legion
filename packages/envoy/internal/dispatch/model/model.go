@@ -182,6 +182,13 @@ type Credential struct {
 	// token as, which a successor's reply is held to (api's callerPrincipal and
 	// actsForSuccessorPrincipal). Empty for every other credential.
 	Principal string
+	// PersonPod is a broker-issued token the secrets broker minted for a person's pod
+	// (ciphertoken.Caller.PersonPod): an agent in that person's pod, acting for them. It writes
+	// what any of the person's agents writes, and is refused where a route records a person's own
+	// decision rather than a write made for them: the answer, the approval, the decline and the
+	// hand-on of that person's ask, and the close of another session's approval request
+	// (recordAnswer, recordDecline, handAskOn, recordResolution). False for every other credential.
+	PersonPod bool
 	// Projects is the credential's list, sorted: a broker token's ciphertoken.Caller.Projects, and
 	// nil for every other credential until a later slice sets a personal token's
 	// agent_tokens.projects. Empty is a credential that names none. What a list decides is
@@ -2183,12 +2190,14 @@ type CheckStateChangedEventPayload struct {
 	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
 	// issue across all its heads.
 	Serial int64 `json:"serial"`
-	// Quiet marks an event that publishes a state a release that withheld check.state_changed
-	// stored before this process's settler started, unchanged since: the backlog the first start
-	// of a release that appends the event publishes (api's checkStatesBacklog). events.Quiet reads
-	// it, so the event wakes nobody and no follower of the issue is shown it as a card; the
-	// stream, the event log and the Legion daemon read it as every other. A change of state never
-	// sets it.
+	// Quiet marks an event that tells a follower of no change it can act on: a state a release
+	// that withheld check.state_changed stored before this process's settler started, unchanged
+	// since, the backlog the first start of a release that appends the event publishes (api's
+	// checkStatesBacklog); or a state of no result before any CI run of its check ended, on a head
+	// that held no state, such as each check of a push's new head, or after a state of no result
+	// there (api's noResultYet). events.Quiet reads it, so the event wakes nobody and no follower
+	// of the issue is shown it as a card; the stream, the event log and the Legion daemon read it
+	// as every other. Any other change of state never sets it.
 	Quiet bool `json:"quiet,omitempty"`
 }
 

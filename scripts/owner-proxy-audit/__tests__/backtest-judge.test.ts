@@ -19,7 +19,7 @@ afterEach(() => {
   }
 });
 
-test("an answer the runner would refuse is never scored: a bad act, an empty or marker-only question, a verdict with needs, malformed needs, an entry too large, no JSON", () => {
+test("an answer the judge's caller would refuse is never scored: a bad act, an empty or marker-only question, a verdict with needs, malformed needs, an entry too large, no JSON", () => {
   const refused = [
     { ...CLOSE_ANSWER, act: undefined },
     { ...CLOSE_ANSWER, act: { ...CLOSE_ANSWER.act, status: "finished" } },
@@ -34,7 +34,7 @@ test("an answer the runner would refuse is never scored: a bad act, an empty or 
   for (const json of refused) expect(refusalOf(judgedAs(json), ITEM, "ACME")).not.toBeNull();
   const prose = { verdict: null, text: "Done.", excluded: null, models: [] };
   expect(refusalOf(prose, ITEM, "ACME")).not.toBeNull();
-  // Controls: the runner takes each of these.
+  // Controls: the judge's caller takes each of these.
   const taken = [
     CLOSE_ANSWER,
     askAnswer(`Does Ada review acme/graph#4?\n\n${graphAskLine(ITEM)}`),
