@@ -130,14 +130,12 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	testwait.Receive(t, "the relay to wait after its restart lost the main connection", waiting)
 	// The session-consumer connection is back once it answers. The relay's restart reaches this
 	// wait once the main connection's loss answers, which needs nothing of the session-consumer
-	// connection, so a read here can meet the reconnect ForceReconnect started in either of two
-	// states, and both answer the client's loss: a read made while nats.go still reconnects is
-	// refused unsent, and a read sent once the connection is back can still be ended as lost when
-	// the bus reads the reconnect's status after the read began (its status reader runs on a
-	// goroutine of its own, conn_lives.go). On a loaded machine the second ended the row with "the
-	// request was lost with its NATS connection: … nats: connection closed". So a read the
-	// reconnect cut off is sent again once the connection is connected (bus.Reconnected), as the
-	// listener's own consumer calls send theirs, within the test's bound.
+	// connection, so a read here can be made while nats.go still runs the reconnect ForceReconnect
+	// started. The session consumers' client answers a request made while its connection is down
+	// with the loss at once, unsent, rather than waiting for the reconnect (withLossAtOnce,
+	// connForRequest), so such a read is refused with the client's loss. So a read the reconnect cut
+	// off is sent again once the connection is connected (bus.Reconnected), as the listener's own
+	// consumer calls send theirs, within the test's bound.
 	ctx := testwait.Context(t)
 	_, err = rig.deps.consumers.consumers.Info(ctx, sessionID)
 	for bus.Reconnected(ctx, err) {
