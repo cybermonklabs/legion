@@ -67,8 +67,7 @@ import (
 )
 
 // WindowReconcileInterval is the merge window reconcile's period: how long a lost event goes
-// unrepaired at most. One pass's repository reads are bound to windowPassTimeout, and its file
-// reads to at most windowFileChooseTimeout and windowFileReadsLeast past that, all inside it.
+// unrepaired at most. One pass takes at most windowPassMost, which leaves windowPassMargin of it.
 const WindowReconcileInterval = 5 * time.Minute
 
 // WindowGraphQLTimePerMinute is the GraphQL processing time the window reconcile allows itself
@@ -138,10 +137,6 @@ type WindowReconcile struct {
 	// moment its one timer is armed for. Nil in production; a test reads through it where the
 	// loop's timer stands.
 	waiting func(at time.Time, ok bool)
-	// filesChosen runs after a complete pass has chosen the pull requests whose changed files it
-	// reads (readPassFiles), before the first read. Nil in production; a test moves its clock there,
-	// as choosing takes time on the real one.
-	filesChosen func()
 	// fileChoosing runs before a complete pass chooses each repository's pull requests whose files
 	// it reads (readPassFiles). Nil in production; a test moves its clock there, as choosing takes
 	// time on the real one, so the choosing's bound (windowFileChooseTimeout) is in force.
@@ -297,24 +292,30 @@ const (
 	windowReconcileLease = "merge-window-reconcile"
 	// windowPassTimeout bounds one complete Pass's repository reads and repair, and one Refresh, on
 	// the reconcile's clock. A Pass's file reads end at most windowFileChooseTimeout and
-	// windowFileReadsLeast later.
+	// windowFileReadsLeast later (windowPassMost).
 	windowPassTimeout = 4 * time.Minute
 	// Leave the rest of the pass or refresh for repository and event reads.
 	windowMergeableTimeout = time.Minute
 	// windowFileReadsLeast is the least time a complete pass's file reads have (readPassFiles):
 	// they run until the later of the pass's deadline and windowFileReadsLeast after their choosing
 	// ends, so neither the repositories' reads, which on 2026-12-20 took every pass's four minutes,
-	// nor the choosing can leave them less. With windowFileChooseTimeout it is below
-	// WindowReconcileInterval less windowPassTimeout, so a pass still ends before the next is due;
-	// the lease is a session advisory lock with no expiry (duty.Exclusive), so the longer pass
-	// overlaps no other process's.
-	windowFileReadsLeast = 45 * time.Second
+	// nor the choosing can leave them less. It is above windowFileReadTimeout, so the first read of
+	// every pass meets its own bound before their end. The lease is a session advisory lock with no
+	// expiry (duty.Exclusive), so the longer pass overlaps no other process's.
+	windowFileReadsLeast = 35 * time.Second
 	// windowFileChooseTimeout bounds a complete pass's choosing of the pull requests whose files it
 	// reads (passFileHeads): ReadWindow and the failed reads of each repository, about 970 open pull
 	// requests in cybermonklabs/legion on 2026-12-20. A choosing it cuts short reads the files of the
-	// repositories it chose before the cut; the others wait for the next pass, and only
-	// files_choosing at the bound on the pass's log line shows it.
+	// repositories it chose before the cut; the others wait for the next pass, a WARN names them,
+	// and files_choosing on the pass's log line stands at the bound.
 	windowFileChooseTimeout = 10 * time.Second
+	// windowPassMost is the longest one complete pass takes on the reconcile's clock: its repository
+	// reads and repair, the choosing of its file reads, and their least time.
+	windowPassMost = windowPassTimeout + windowFileChooseTimeout + windowFileReadsLeast
+	// windowPassMargin is the part of WindowReconcileInterval a pass at its longest leaves before the
+	// next is due, the margin a pass had before its file reads took time of their own: a pass that
+	// starts up to that late still ends before the next begins.
+	windowPassMargin = WindowReconcileInterval - windowPassMost
 	// windowWakeGap is the least time from the start of one pass or refresh to the start of the
 	// next, whatever woke it: the moves of a busy queue fold into one read every two seconds.
 	windowWakeGap = 2 * time.Second
@@ -1304,8 +1305,12 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 // the most GitHub answers on one page of its list. It records each with an approval at any commit
 // or reviews beyond the first page, so readPull can finish their reviews within windowReviewPages,
 // and in a repository WithEveryPullRequest names every pull request the list answers. It answers
-// the numbers it read, whether or not their reads failed: readRetained reads none of them again in
-// the pass. No query asks for statusCheckRollup.
+// the numbers whose reads wrote or failed: readRetained reads none of them again in the pass. A
+// read an event fenced off wrote nothing, so its number is not answered, and readRetained reads it
+// directly in the same pass where it holds an approval, a queue place or reviews marked unread:
+// neither the refresh nor the fenced read's own ask reads a pull request whose reviews are marked
+// unread (notifyFencedReviewRead), so without that read the mark would stay while events kept
+// reaching its row during each pass's list. No query asks for statusCheckRollup.
 //
 // A pull request whose read fails does not stop the list: readPull has recorded what it could of
 // it, its reviews unread where a page of them failed, and readOpen reads and records every pull
@@ -1368,8 +1373,10 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 			if !every && !pull.approved() && !pull.Reviews.PageInfo.HasNextPage {
 				continue
 			}
-			_, err := r.readPull(ctx, answered, pull, started, cost)
-			seen[pull.Number] = true
+			wrote, err := r.readPull(ctx, answered, pull, started, cost)
+			if wrote || err != nil {
+				seen[pull.Number] = true
+			}
 			if err == nil {
 				continue
 			}

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"unicode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // windowWritersOnly is nodes, a page of reviews, as GitHub answers it to query: with
@@ -191,6 +193,34 @@ func TestAReviewEventsApprovalCountsOnceAWritersOnlyReadReturnsIt(t *testing.T) 
 	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED"}; !slices.Equal(got, want) {
 		t.Fatalf("ReadWindow's reviews after the writers-only read = %q, want %q", got, want)
 	}
+}
+
+// An approval a review event recorded and no writers-only read has returned leaves the pull
+// request's reviews unread in what ReadWindow answers, and says so: the reviews' cause names the
+// reviewer and that no writers-only read has returned the approval, which the check run shows, so a
+// "Not judged" verdict on it names why. legion#10482's reviews were unread from 14:11Z to 14:30Z on
+// 2026-12-20 with no cause shown. Fails where the reviews are marked unread with no cause.
+func TestAnUnconfirmedApprovalNamesItsCause(t *testing.T) {
+	t.Parallel()
+	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+	recordWindowApproval(t, r, "alice", 7, 1)
+	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range read.PullRequests {
+		if p.Head.Number != 7 {
+			continue
+		}
+		if p.Facts == nil || !slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
+			t.Fatalf("#7's facts = %+v; want its reviews unread", p.Facts)
+		}
+		if cause := p.Facts.UnreadCauses[mergewindow.UnreadReviews]; !strings.Contains(cause, "alice") || !strings.Contains(cause, "no writers-only read") {
+			t.Fatalf("#7's reviews are unread with the cause %q; want it to name alice's approval that no writers-only read has returned", cause)
+		}
+		return
+	}
+	t.Fatal("ReadWindow answered no #7")
 }
 
 // A refresh reads directly only an approval no writers-only read has returned: once the read of
