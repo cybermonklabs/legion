@@ -155,11 +155,12 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
     if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
-    if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
-      continue
+    let unstood := row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person)
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    if !implements t && (unstood || rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
+      continue
+    if unstood && step.phase != Reviewing then
       continue
     if step.phase == Reviewing && !onMain t &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
@@ -331,7 +332,7 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
-  row := { row with completed := «at», failedTasks := r.failedTasks }
+  row := { row with completed := max «at» 1, failedTasks := r.failedTasks }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row
