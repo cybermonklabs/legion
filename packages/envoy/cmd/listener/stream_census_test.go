@@ -852,7 +852,7 @@ func TestTheCensusMeasuresTheStoredSizeByFamily(t *testing.T) {
 	}
 	var fetched []bus.CensusMessage
 	testwait.Until(t, "the census's fetches to hand over every stored message", func() (int, bool) {
-		batch, err := pull.Fetch()
+		batch, err := pull.Fetch(ctx)
 		if err != nil {
 			t.Fatalf("fetch the census: %v", err)
 		}

@@ -4219,7 +4219,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		body.SessionID = strings.TrimSpace(body.SessionID)
 		noteRegistrationBody(w, body)
-		d.records.panicAt(censusHookPanicBeforeStatus)
+		d.records.testHooks().registrationDecoded()
 		if body.SessionID == "" {
 			refusals.writeError(w, r, refusedSessionIDMissing, http.StatusBadRequest, "session_id is required", "session_id")
 			return
@@ -4744,7 +4744,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	d.census.registered(body, len(record.Topics))
 	logger.Info("listener subscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics), slog.Int("port", body.Port), slog.Bool("self_subscribed", body.SelfSubscribed), slog.String("dir", body.Dir), slog.String("plugin", body.Plugin), slog.String("plugin_version", body.PluginVersion), slog.String("host", body.Host), slog.String("client_instance_id", body.ClientInstanceID))
 	writeJSON(w, http.StatusOK, answer)
-	d.records.panicAt(censusHookPanicAfterCommit)
+	d.records.testHooks().registrationAnswered()
 }
 
 // registerV1Routes builds the /v1 routes over the listener's dependencies, which main hands over

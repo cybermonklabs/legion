@@ -1194,12 +1194,17 @@ func (r keptLaneReader) NextStoredMessage(ctx context.Context, subject string, s
 
 // keepForNextHolder keeps item for role's next live holder and hands the role's lanes to whoever
 // holds the role now (runKeptRoleDrain), and returns what it kept and whether it kept anything
-// (keepRoleMessage). It is the one keep both give-up paths take - the publish route's
-// (roleSend.noHolder) and the role lane's (keepRoleLaneMessage) - so no give-up path can store a
-// copy without offering it to the role's current holder: a holder whose claim landed, or who
-// answered again, while the keep's caller was resolving the holder it did not find. The handover
-// resolves that holder itself and, when the role has no live holder, walks each lane with no
-// holder and stops at the first copy inside its window on that lane.
+// (keepRoleMessage). It is the one keep every give-up path takes - the publish route's
+// (roleSend.noHolder), the send route's (keepRoleSend) and the role lane's (keepRoleLaneMessage) -
+// so no give-up path can store a copy without offering it to the role's current holder: a holder
+// whose claim landed, or who answered again, while the keep's caller was resolving the holder it
+// did not find. The handover resolves that holder itself and, when the role has no live holder,
+// walks each lane with no holder and stops at the first copy inside its window on that lane.
+//
+// An HTTP request's keep passes request: once keepsNothing passes, the keep marks that the request
+// reached its producer's publish (record.publishing) and passes the request's logical publish and
+// original EventID (sender.eventID) to keepRoleMessageObserved, so a request refused by
+// keepsNothing counts no logical publish. Internal keeps pass nil and carry no request observer.
 //
 // One message is not kept at all, and leaves its caller's give-up exactly as it was before the
 // kept lane: one whose role no claim can be keyed by (roles.ValidClaimKey: a role token of the
@@ -1216,11 +1221,18 @@ func (r keptLaneReader) NextStoredMessage(ctx context.Context, subject string, s
 // An edge listener keeps nothing (cfg.edge) and answers errEdgeKeepsNothing: its grant publishes
 // no kept role lane (natsgrant.Edge), so its give-up is the one a keep that kept nothing leaves,
 // the publish route's 404 with its refusal's exception.
-func keepForNextHolder(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep) (keptRoleCopy, error) {
+func keepForNextHolder(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep, request *keepRequest) (keptRoleCopy, error) {
 	if err := keepsNothing(cfg, role); err != nil {
 		return keptRoleCopy{}, err
 	}
-	kept, err := keepRoleMessage(cfg, role, item, keep)
+	var kept keptRoleCopy
+	var err error
+	if request == nil {
+		kept, err = keepRoleMessage(cfg, role, item, keep)
+	} else {
+		request.record.publishing()
+		kept, err = keepRoleMessageObserved(cfg, role, item, keep, request.record.publication, request.eventID)
+	}
 	if err != nil {
 		return keptRoleCopy{}, err
 	}
@@ -1228,23 +1240,9 @@ func keepForNextHolder(cfg listenerDeliveryHandlerConfig, role string, item cont
 	return kept, nil
 }
 
-// keepForRequest is keepForNextHolder for an HTTP send or publish request (keepRoleSend,
-// roleSend.noHolder): once keepsNothing passes, it marks that the request reached its producer's
-// publish (record.publishing) and passes the request's logical publish and original EventID
-// (sender.eventID) to keepRoleMessageObserved. A request refused by keepsNothing before any
-// publish counts no logical publish. Internal keeps call keepForNextHolder directly and carry no
-// request observer.
-func keepForRequest(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep, record *requestRecord, sender requestSender) (keptRoleCopy, error) {
-	if err := keepsNothing(cfg, role); err != nil {
-		return keptRoleCopy{}, err
-	}
-	record.publishing()
-	kept, err := keepRoleMessageObserved(cfg, role, item, keep, record.publication, sender.eventID)
-	if err != nil {
-		return keptRoleCopy{}, err
-	}
-	startHandover(cfg, role, runKeptRoleDrain)
-	return kept, nil
+type keepRequest struct {
+	record  *requestRecord
+	eventID string
 }
 
 // keepsNothing is why keepForNextHolder keeps nothing for role at this listener, decided before
@@ -1334,7 +1332,7 @@ var errEdgeKeepsNothing = errors.New("an edge listener keeps no role message: it
 // nothing is reported false, and the caller's own give-up, its exception, its metric and its line,
 // stands exactly as it was.
 func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, reason roleKeepReason, holder string) bool {
-	kept, err := keepForNextHolder(cfg, role, item, bus.Keep{})
+	kept, err := keepForNextHolder(cfg, role, item, bus.Keep{}, nil)
 	if err != nil {
 		return false
 	}

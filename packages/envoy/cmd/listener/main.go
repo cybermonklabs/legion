@@ -2571,7 +2571,10 @@ func main() {
 		}
 		shutdownListener(logger, parts, listenerLoops{})
 	}
-	// The durable is bound: the census store makes its first call from here (startCensusStore).
+	// The durable is bound: the census store starts here, and makes no call of its own before.
+	// The session consumers' grant it waits for may be known already: the start's create of
+	// ClickHouse's durable asked the server before the bind (ensureClickHouseDurable), and the
+	// census takes that answer while it stands (holdsConsumerGrant).
 	census.startAfterBind()
 	deps.Store(ready)
 	logger.Info("envoy-listener ready (NATS connected)")
@@ -3005,7 +3008,7 @@ func listenerStopHTTPGrace() time.Duration {
 // so the runtime's restart policy restores the listener.
 func shutdownListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
 	stopListener(logger, parts, loops)
-	parts.records.reach(censusHookExit)
+	parts.records.testHooks().exiting()
 	os.Exit(1)
 }
 
@@ -3024,11 +3027,8 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if parts.stopWakes != nil {
 		parts.stopWakes()
 	}
-	// The census sends no fetch from here on. A fetch in flight takes no context and returns
-	// within a third of the durable's PinnedTTL and a second: it holds nothing the census counted,
-	// the batch it returns is left for the next holder, and nothing below waits for it unless the
-	// census owes the record of a batch whose commit could not be made, which it makes once that
-	// fetch has returned (censusStore.drain).
+	// Cancel the census fetch without cancelling its commits: a fetch holds nothing counted,
+	// and the census must record what it owes before the session-consumer connection drains.
 	parts.census.stopCounting()
 	parts.handovers.end()
 

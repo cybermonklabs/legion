@@ -283,8 +283,8 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 }
 
 // keepRoleSend keeps item, a send marked with its role whose target no longer holds the role or
-// is not live, for the role's next live holder, with the keep the publish route's role
-// send takes (keepForNextHolder), which also hands the role's kept lane to whoever holds the role
+// is not live, for the role's next live holder, with the keep every give-up takes
+// (keepForNextHolder), which also hands the role's kept lane to whoever holds the role
 // now: a live holder that took the role while the send was on its way receives it at once. It
 // answers the 202 listenerwire.KeptSendResponse with the copy the lane holds, which the record's
 // line names too, as the publish route's kept answer does (roleSend.kept): whole for its own
@@ -306,10 +306,10 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // that failed costs the sender one, since the wake stands (senderCharge.keepFailed), one made
 // while the listener has no NATS connection for the whole of the keep's window among them: its
 // publish waits for a reconnect and sends nothing, and it is the bus-unavailable 503 with
-// Retry-After: 1. Once keepsNothing passes, keepForRequest marks that the request reached its
+// Retry-After: 1. Once keepsNothing passes, the keep marks that the request reached its
 // producer's publish and observes the keep's JetStream publish under the request's operation.
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
-	kept, err := keepForRequest(*d.delivery, item.Role, *item, keep, record, sender)
+	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep, &keepRequest{record: record, eventID: sender.eventID})
 	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
 		charge.keepFailed(err)

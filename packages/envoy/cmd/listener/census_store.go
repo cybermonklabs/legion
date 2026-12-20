@@ -129,11 +129,10 @@ func startCensusStore(relays *sessionRelays, replicas int, listInterval time.Dur
 	return c
 }
 
-// startAfterBind starts the store's open in the background (openOnceGranted), whose probe of the
-// session consumers' grant is the census's first request. main calls it once, after the
-// listener's first bind of its own durable (bindListenerDurable) has succeeded; a rebind of the
-// self-health monitor's does not call it again. A store stopped before it (stopWatch) starts
-// nothing, and a nil store, an edge listener's, starts nothing.
+// A failed durable bind must send no census request. main therefore calls startAfterBind only
+// after that bind succeeds. ClickHouse's durable create probes the session consumers' grant
+// before the bind (ensureClickHouseDurable); while that answer is cached, the census's first
+// request opens its bucket, not another grant probe. A self-health rebind does not restart it.
 func (c *censusStore) startAfterBind() {
 	if c == nil {
 		return
@@ -213,8 +212,8 @@ func censusStoreMoveHook(store *censusstate.Store, logger *logging.Logger) func(
 	}
 }
 
-// stopCounting has the census send no fetch from here on, at the start of a shutdown; it waits
-// for nothing. A nil store, an edge listener's, stops nothing.
+// stopCounting cancels the census fetch in flight at the start of a shutdown, without cancelling
+// its commits; it waits for nothing. A nil store, an edge listener's, stops nothing.
 func (c *censusStore) stopCounting() {
 	if c == nil {
 		return
@@ -224,12 +223,12 @@ func (c *censusStore) stopCounting() {
 
 // drain waits for the census to record what it owes before the stop (censusFrontier.drain): a batch
 // it counted, committed and acknowledged, and the messages of one whose commit could not be made,
-// so the listener that takes the count next counts none of them. The wait has no deadline of its
-// own and ends once that record lands, once the census no longer holds the count, or with the
-// process. A shutdown calls it before it drains the session-consumer connection, which carries the
-// batch's acknowledgements, and before the main client's drain and the store's retirement
-// (stopWatch), which carry its commits and end the engine's context. A nil store, an edge
-// listener's, drains nothing.
+// so the listener that takes the count next counts none of them. It waits for no fetch in flight,
+// which holds nothing counted. The wait has no deadline of its own and ends once that record
+// lands, once the census no longer holds the count, or with the process. A shutdown calls it
+// before it drains the session-consumer connection, which carries the batch's acknowledgements,
+// and before the main client's drain and the store's retirement (stopWatch), which carry its
+// commits and end the engine's context. A nil store, an edge listener's, drains nothing.
 func (c *censusStore) drain() {
 	if c == nil {
 		return

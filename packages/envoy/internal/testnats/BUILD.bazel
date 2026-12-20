@@ -199,7 +199,6 @@ go_test(
     embed = [":testnats"],
     race = "on",  # keep
     deps = [
-        "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/testwait",
         "@com_github_docker_docker//api/types/container",
         "@com_github_docker_go_connections//nat",

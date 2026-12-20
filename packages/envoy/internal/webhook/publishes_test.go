@@ -10,24 +10,29 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // requirePublishCounts requires the webhook's counts, every logical publish of them under
-// jetstream: GitHub and Slack publish only to the stream, so core and other hold none.
+// jetstream: GitHub and Slack select the stream, so every other transport holds none.
 func requirePublishCounts(t *testing.T, met *metrics.Registry, logical, records, retries int) {
 	t.Helper()
 	rr := httptest.NewRecorder()
 	met.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	for cell, want := range map[string]int{
-		`envoy_logical_publishes_total{producer="webhook",transport="jetstream"}`: logical,
-		`envoy_logical_publishes_total{producer="webhook",transport="core"}`:      0,
-		`envoy_logical_publishes_total{producer="webhook",transport="other"}`:     0,
-		`envoy_logical_publish_records_total{producer="webhook"}`:                 records,
-		`envoy_logical_publish_retries_total{producer="webhook"}`:                 retries,
+		`envoy_logical_publishes_total{producer="webhook",transport="jetstream"}`:  logical,
+		`envoy_logical_publishes_total{producer="webhook",transport="core"}`:       0,
+		`envoy_logical_publishes_total{producer="webhook",transport="other"}`:      0,
+		`envoy_logical_publishes_total{producer="webhook",transport="unobserved"}`: 0,
+		`envoy_logical_publish_records_total{producer="webhook"}`:                  records,
+		`envoy_logical_publish_retries_total{producer="webhook"}`:                  retries,
 	} {
 		if !strings.Contains(rr.Body.String(), fmt.Sprintf("%s %d\n", cell, want)) {
 			t.Errorf("%s must equal %d; scrape:\n%s", cell, want, rr.Body.String())
@@ -81,6 +86,33 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 			t.Fatalf("stream holds %d envelopes of the refused delivery, want none", len(held))
 		}
 		requirePublishCounts(t, met, 0, 0, 0)
+	})
+	t.Run("refused by the CI lane before its publish", func(t *testing.T) {
+		rig := newCILaneRig(t, smallStream)
+		met := metrics.New()
+		rig.handler = GitHubHandler("s", "@legion", "", rig.client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil),
+			WithCILane(rig.client, met.NewCounter(ciLaneCounter, "test")), WithPublishes(bus.NewPublishes(met)))
+		// workflow_job has no GitHub-lane envelope, and the lane refuses each of these before it
+		// builds one, so neither delivery publishes anything.
+		for _, refused := range []struct {
+			name, delivery string
+			body           []byte
+		}{
+			{"a delivery id that is no GUID", "not-a-guid", recordedJob(t, "completed")},
+			{"a run's body sent as a job", uuid.NewString(), recordedRun(t, "completed")},
+		} {
+			if rec := rig.post(t, contracts.GithubWorkflowJob, refused.delivery, refused.body); rec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("%s: status = %d %q, want 422", refused.name, rec.Code, rec.Body.String())
+			}
+		}
+		if held := rig.messages(t); len(held) != 0 {
+			t.Fatalf("%s holds %d messages of the refused deliveries, want none", topology.CIEventsStream, len(held))
+		}
+		requirePublishCounts(t, met, 0, 0, 0)
+		if rec := rig.post(t, contracts.GithubWorkflowJob, uuid.NewString(), recordedJob(t, "completed")); rec.Code != http.StatusOK {
+			t.Fatalf("the job under its GUID: status = %d %q, want 200", rec.Code, rec.Body.String())
+		}
+		requirePublishCounts(t, met, 1, 1, 0)
 	})
 	t.Run("one envelope and Slack callback", func(t *testing.T) {
 		client := githubStream(t)

@@ -118,7 +118,7 @@ func TestCaptureTheConsumerListAnswers(t *testing.T) {
 			t.Fatalf("open the census: %v", err)
 		}
 		pin := testwait.Until(t, "the census to be pinned to its one client", func() (string, bool) {
-			messages, err := pull.Fetch()
+			messages, err := pull.Fetch(ctx)
 			if err != nil || len(messages) == 0 {
 				return fmt.Sprint(err), false
 			}

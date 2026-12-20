@@ -25,7 +25,10 @@ import (
 // test acknowledges on as their programs would, beside a session's consumer and the census
 // durable. The test keeps its own count of each acknowledgement and of each message it made
 // uncountable, and reads /metrics after each read of the consumer list it drives, of the listeners
-// that run alone; it reads the committed checkpoint from NATS at the crash barriers.
+// that run alone; it reads the committed checkpoint from NATS at the crash barriers and beside each
+// read of the floor epoch's start, which holds through restarts and takeovers and moves on at a
+// deleted checkpoint and at a replaced stream. While one listener's census store is held at an
+// older checkpoint than the holder's, each serves the epoch start and the totals of its own.
 
 const (
 	// floorLivePayload is the max_payload of the run's server: the checkpoint, which the padding
@@ -58,6 +61,23 @@ type floorLive struct {
 	wire           *censusWire
 	wake, unlisted *floorConsumer
 	counts         map[string]*floorCount
+}
+
+// durables makes the run's durables on the stream: the two it acknowledges on, a session's
+// consumer beside them, and the padding durables whose filters make the checkpoint chunks.
+func (r *floorLive) durables(t *testing.T) {
+	t.Helper()
+	r.wake = r.rig.durable(t, floorWake, []string{floorWakeSubject})
+	r.unlisted = r.rig.durable(t, floorUnlisted, []string{floorLiveUnlistedSubject})
+	session, _ := bus.SessionConsumerName(floorLiveSession)
+	r.rig.durable(t, session, []string{floorLiveUnlistedSubject})
+	for pad := range floorLivePads {
+		var filters []string
+		for i := range floorLivePadFilters {
+			filters = append(filters, fmt.Sprintf("notifications.team.floor-pad-%d-%03d", pad, i))
+		}
+		r.rig.durable(t, fmt.Sprintf("legion-go-pad%d-github", pad), filters)
+	}
 }
 
 // count is the run's count of value.
@@ -134,6 +154,85 @@ func (r *floorLive) read(t *testing.T, what string, listener *censusListener) fl
 	t.Helper()
 	floorListRead(t, listener)
 	return r.require(t, what, listener)
+}
+
+// requireEpoch fails unless the committed checkpoint starts a nonzero epoch, at want where want is
+// set, and holds the run's own count, and each of listeners serves that epoch start and those
+// totals from one scrape; it answers the epoch start. listeners[0] holds the count, and is held
+// before its fetch while the run reads, so no commit lands between the reads of the checkpoint and
+// the scrapes.
+func (r *floorLive) requireEpoch(t *testing.T, what string, want time.Time, listeners ...*censusListener) time.Time {
+	t.Helper()
+	hold, _ := listeners[0].Control.HeldAt(t, listenertest.BarrierCensusBeforeFetch)
+	defer listeners[0].Control.Release(t, hold.ID)
+	read, state := r.rig.checkpoint(t)
+	if state.EpochStartedAt.IsZero() || (!want.IsZero() && !state.EpochStartedAt.Equal(want)) {
+		t.Fatalf("%s: checkpoint revision %d starts its epoch at %s, want the nonzero committed epoch %s", what, read.Revision, state.EpochStartedAt, want)
+	}
+	for value, count := range r.counts {
+		requireCounted(t, what, state, value, count.passed, count.uncounted)
+	}
+	for _, listener := range listeners {
+		if got, ok := r.servesEpoch(t, listener, state.EpochStartedAt, r.want()); !ok {
+			t.Fatalf("%s: %s from one scrape, want checkpoint revision %d's epoch %s and totals %v", what, got, read.Revision, state.EpochStartedAt, r.want())
+		}
+	}
+	after, _ := r.rig.checkpoint(t)
+	if after.Revision != read.Revision || after.Record.Nonce != read.Record.Nonce {
+		t.Fatalf("%s: the committed checkpoint changed from revision %d to %d while reading the listeners", what, read.Revision, after.Revision)
+	}
+	return state.EpochStartedAt
+}
+
+// servesEpoch reports whether one scrape of listener serves the epoch start epoch together with
+// totals, and what it served.
+func (r *floorLive) servesEpoch(t *testing.T, listener *censusListener, epoch time.Time, totals floorServedTotals) (string, bool) {
+	t.Helper()
+	body := listener.Metrics(t)
+	got, served := listenertest.SampleOf(t, body, floorEpochMetric)
+	gotTotals := r.floorTotalsOf(t, body)
+	return fmt.Sprintf("%s serves epoch %v (served %t) and totals %v", listener.machineID, got, served, gotTotals),
+		served && got == float64(epoch.UnixNano())/1e9 && equalTotals(gotTotals, totals)
+}
+
+// floorReading reads each of listeners' /metrics once and answers the Design's reading of the floor
+// totals: the largest of each total among the listeners that serve the newest epoch start. Beside it,
+// across is the largest across every listener, which a reading must not take.
+func (r *floorLive) floorReading(t *testing.T, listeners ...*censusListener) (newest, across floorServedTotals) {
+	t.Helper()
+	type served struct {
+		epoch  float64
+		totals floorServedTotals
+	}
+	var all []served
+	var latest float64
+	for _, listener := range listeners {
+		body := listener.Metrics(t)
+		epoch, ok := listenertest.SampleOf(t, body, floorEpochMetric)
+		if !ok {
+			t.Fatalf("%s serves no floor epoch start", listener.machineID)
+		}
+		all = append(all, served{epoch, r.floorTotalsOf(t, body)})
+		latest = max(latest, epoch)
+	}
+	largest := func(into, totals floorServedTotals) {
+		for value, cells := range totals {
+			if into[value] == nil {
+				into[value] = map[string]float64{}
+			}
+			for name, n := range cells {
+				into[value][name] = max(into[value][name], n)
+			}
+		}
+	}
+	newest, across = floorServedTotals{}, floorServedTotals{}
+	for _, s := range all {
+		largest(across, s.totals)
+		if s.epoch == latest {
+			largest(newest, s.totals)
+		}
+	}
+	return newest, across
 }
 
 // floorListRead has listener's census read the consumer list once, from a list taken after the
@@ -267,17 +366,7 @@ func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.
 	wire.caughtUp(t)
 	rig := &floorCountRig{ctx: wire.ctx, url: uri, js: wire.js, stream: wire.stream, admin: wire.admin}
 	run := &floorLive{rig: rig, wire: wire, counts: map[string]*floorCount{}}
-	run.wake = rig.durable(t, floorWake, []string{floorWakeSubject})
-	run.unlisted = rig.durable(t, floorUnlisted, []string{floorLiveUnlistedSubject})
-	session, _ := bus.SessionConsumerName(floorLiveSession)
-	rig.durable(t, session, []string{floorLiveUnlistedSubject})
-	for pad := range floorLivePads {
-		var filters []string
-		for i := range floorLivePadFilters {
-			filters = append(filters, fmt.Sprintf("notifications.team.floor-pad-%d-%03d", pad, i))
-		}
-		rig.durable(t, fmt.Sprintf("legion-go-pad%d-github", pad), filters)
-	}
+	run.durables(t)
 	wake, other := run.count(floorWakeValue), run.count(metrics.Other)
 	b := startCensusListener(t, uri, "floor-b", env...)
 	holder, second := censusHolderOf(t, wire, a, b)
@@ -295,6 +384,7 @@ func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.
 	}
 	run.read(t, "the baseline", holder)
 	requireChunked(t, rig, uri)
+	epochStart := run.requireEpoch(t, "the baseline", time.Time{}, holder)
 
 	// The first matching message held, the later ones acknowledged, then the held one: matching
 	// messages interleaved with others the filter does not match.
@@ -355,6 +445,7 @@ func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.
 	run.takeOver(t, second)
 	survivor := run.require(t, "F12: after the successor took over", second)
 	run.requireHandover(t, "F12", kept, survivor, map[string]uint64{floorWakeValue: 2}, nil)
+	run.requireEpoch(t, "F12: after takeover", epochStart, second)
 
 	// F13: the counting listener publishes a commit and is killed: the successor counts later
 	// acknowledgements and never the batch again.
@@ -375,6 +466,14 @@ func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.
 			}
 		}
 	}
+	run.requireEpoch(t, "F15: both listeners from one checkpoint", epochStart, holder, again)
+
+	// An ordinary restart deletes nothing: the listener started again serves the same epoch start,
+	// and it is the one that takes the count at F13.
+	again.Stopped(t)
+	again = startCensusListener(t, uri, "floor-a", env...)
+	run.awaitServed(t, "after the ordinary restart", again)
+	run.requireEpoch(t, "after the ordinary restart", epochStart, holder, again)
 	step("F12 and F15")
 	batch = rig.storeN(t, floorWakeSubject, 2)
 	run.wake.acked(t, batch...)
@@ -392,6 +491,7 @@ func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.
 	wake.passed++
 	survivor = run.read(t, "F13: after the successor counted one more", holder)
 	run.requireHandover(t, "F13", kept, survivor, map[string]uint64{floorWakeValue: 1}, nil)
+	run.requireEpoch(t, "F13: after takeover", epochStart, holder)
 	step("F13")
 
 	// F11: the durable made again while no listener counts. The checkpoint holds its generation,
@@ -418,6 +518,7 @@ func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.
 	holder = late
 	survivor = run.require(t, "F11: after the listener behind the gate took over", holder)
 	run.requireHandover(t, "F11", kept, survivor, nil, map[string]map[string]uint64{floorWakeValue: {floorUncountedRecreated: 3}})
+	run.requireEpoch(t, "F11: after takeover", epochStart, holder)
 	step("F11")
 	batch = rig.storeN(t, floorWakeSubject, 2)
 	run.wake.acked(t, batch...)
@@ -530,6 +631,7 @@ func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.
 	t.Logf("the move: %s", run.requirePositions(t, standby))
 	run.require(t, "the move: the new holder", standby)
 	holder, standby = standby, holder
+	run.requireEpoch(t, "the move: both listeners from one checkpoint", epochStart, holder, standby)
 	step("the move")
 
 	// The gap: the holder stops on a quiet stream and its pin lapses, and the server pins no
@@ -587,7 +689,155 @@ func TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter(t *testing.
 	run.require(t, fmt.Sprintf("the gap: once %d reads of the new holder reached the stream's last sequence %d", reads, info.State.LastSeq), holder)
 	run.read(t, "the gap: at a later read", holder)
 	run.requirePositions(t, holder)
+	run.requireEpoch(t, "the gap: after takeover", epochStart, holder)
 	step("the gap")
+
+	// Two epochs at once: a listener started beside the holder is held before its census store
+	// takes a record of the floor checkpoint (floor-before-heard), the checkpoint is deleted while
+	// both run, and the holder commits a new epoch. Each listener serves an epoch start with the
+	// totals of the one checkpoint it holds: the holder the new epoch's, the held listener the old
+	// epoch's, until its release.
+	beside := startCensusListener(t, uri, "floor-a", env...)
+	run.awaitServed(t, "two epochs: beside the holder", beside)
+	run.requireEpoch(t, "two epochs: before the deletion", epochStart, holder, beside)
+	oldCheckpoint, _ := rig.checkpoint(t)
+	oldTotals := run.want()
+	seq = beside.Control.Seq(t)
+	heard := beside.Control.Arm(t, listenertest.BarrierFloorBeforeHeard, listenertest.Selector{})
+	released := false
+	t.Cleanup(func() {
+		if _, exited := beside.ExitCode(); !released && !exited {
+			beside.Control.Release(t, heard.ID)
+		}
+	})
+	if err := kv.Delete(rig.ctx, censusstate.FloorKey); err != nil {
+		t.Fatalf("two epochs: delete the floor checkpoint while both listeners run: %v", err)
+	}
+	if reached := beside.Control.AwaitReached(t, seq, heard); reached.Floor == nil || reached.Floor.Revision <= oldCheckpoint.Revision {
+		t.Fatalf("two epochs: %s's census store was held at %+v, want the deletion after the checkpoint's revision %d", beside.machineID, reached.Floor, oldCheckpoint.Revision)
+	}
+	for _, count := range run.counts {
+		count.passed = 0
+		clear(count.uncounted)
+	}
+	// The holder's first read after the deletion finds its commit refused and the key empty; a
+	// later read commits the new epoch.
+	testwait.Until(t, "two epochs: the holder to commit a new epoch over the deleted checkpoint", func() (string, bool) {
+		floorListRead(t, holder)
+		read, err := rig.admin.ReadFloor(rig.ctx)
+		return fmt.Sprintf("revision %d, a checkpoint %t (%v)", read.Revision, read.Record != nil, err), err == nil && read.Record != nil
+	})
+	waking := rig.storeN(t, floorWakeSubject, 2)
+	run.wake.acked(t, waking...)
+	run.wake.awaitFloor(t, waking[1])
+	wake.passed += 2
+	run.read(t, "two epochs: the holder counts in the new epoch", holder)
+	newEpoch := run.requireEpoch(t, "two epochs: the holder", time.Time{}, holder)
+	if !newEpoch.After(epochStart) {
+		t.Fatalf("two epochs: the holder's new epoch %s is not newer than %s", newEpoch, epochStart)
+	}
+	if got, ok := run.servesEpoch(t, beside, epochStart, oldTotals); !ok {
+		t.Fatalf("two epochs: held before the deletion, %s from one scrape, want the old epoch %s and its totals %v", got, epochStart, oldTotals)
+	}
+	if newest, across := run.floorReading(t, holder, beside); !equalTotals(newest, run.want()) || !equalTotals(across, oldTotals) {
+		t.Fatalf("two epochs: the reading takes %v among the newest epoch's listeners and %v across both, want the new epoch's %v and, across both, the old epoch's larger %v", newest, across, run.want(), oldTotals)
+	}
+	beside.Control.Release(t, heard.ID)
+	released = true
+	want := run.want()
+	testwait.Until(t, "two epochs: the released listener to serve the new epoch and its totals", func() (string, bool) {
+		return run.servesEpoch(t, beside, newEpoch, want)
+	})
+	run.requireEpoch(t, "two epochs: both listeners in the new epoch", newEpoch, holder, beside)
+	epochStart = newEpoch
+	step("two epochs at once")
+
+	// The lost checkpoint: with every listener stopped, the floor checkpoint is deleted. The
+	// listener started next commits a new epoch, whose start is newer and whose totals count only
+	// what the run acknowledges after that epoch's baseline.
+	beside.Stopped(t)
+	holder.Stopped(t)
+	if err := kv.Delete(rig.ctx, censusstate.FloorKey); err != nil {
+		t.Fatalf("delete the floor checkpoint while every listener is stopped: %v", err)
+	}
+	for _, count := range run.counts {
+		count.passed = 0
+		clear(count.uncounted)
+	}
+	holder = startCensusListener(t, uri, "floor-a", env...)
+	run.takeOver(t, holder)
+	run.read(t, "the baseline after checkpoint deletion", holder)
+	resetEpoch := run.requireEpoch(t, "the baseline after checkpoint deletion", time.Time{}, holder)
+	if !resetEpoch.After(epochStart) {
+		t.Fatalf("checkpoint deletion: the restarted epoch %s is not newer than %s", resetEpoch, epochStart)
+	}
+	countResetBatch := func(what string, wakeN, otherN int) {
+		t.Helper()
+		waking := rig.storeN(t, floorWakeSubject, wakeN)
+		others := rig.storeN(t, floorLiveUnlistedSubject, otherN)
+		run.wake.acked(t, waking...)
+		run.wake.awaitFloor(t, waking[len(waking)-1])
+		run.unlisted.acked(t, others...)
+		run.unlisted.awaitFloor(t, others[len(others)-1])
+		wake.passed += uint64(wakeN)
+		other.passed += uint64(otherN)
+		run.read(t, what, holder)
+		run.requireEpoch(t, what, resetEpoch, holder)
+	}
+	countResetBatch("after checkpoint deletion: only the new batch", 2, 3)
+	step("the lost floor checkpoint")
+
+	// The replaced stream: with every listener stopped, the notification stream is deleted and made
+	// again under a new identity, read as the listener reads it (bus.StreamIDMetadataKey), while the
+	// old stream's floor checkpoint stays. The durables went with the old stream, so the run makes
+	// them again, with new consumer handles.
+	holder.Stopped(t)
+	retained, _ := rig.checkpoint(t)
+	oldStream, err := wire.consumers.StreamID(rig.ctx)
+	if err != nil || oldStream == "" || retained.Record.Stream != oldStream {
+		t.Fatalf("before stream replacement: identity %q (%v), checkpoint stream %q; want the old stream's checkpoint retained", oldStream, err, retained.Record.Stream)
+	}
+	if err := rig.js.DeleteStream(rig.ctx, bus.Stream); err != nil {
+		t.Fatalf("delete the notification stream while every listener is stopped: %v", err)
+	}
+	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t))
+	if err != nil {
+		t.Fatalf("create the replacement notification stream: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	newStream, err := wire.consumers.StreamID(rig.ctx)
+	if err != nil || newStream == "" || newStream == oldStream {
+		t.Fatalf("the replacement notification stream has identity %q (%v), want a new nonempty identity other than %q", newStream, err, oldStream)
+	}
+	if still, _ := rig.checkpoint(t); still.Revision != retained.Revision || still.Record.Nonce != retained.Record.Nonce || still.Record.Stream != oldStream {
+		t.Fatalf("after the stream's replacement the floor checkpoint is revision %d of the stream %q, want the retained revision %d of %q", still.Revision, still.Record.Stream, retained.Revision, oldStream)
+	}
+	run.durables(t)
+	for _, count := range run.counts {
+		count.passed = 0
+		clear(count.uncounted)
+	}
+	holder = startCensusListener(t, uri, "floor-a", env...)
+	run.takeOver(t, holder)
+	run.read(t, "the baseline on the replacement stream", holder)
+	replacementEpoch := run.requireEpoch(t, "the baseline on the replacement stream", time.Time{}, holder)
+	if !replacementEpoch.After(resetEpoch) {
+		t.Fatalf("stream replacement: the restarted epoch %s is not newer than %s", replacementEpoch, resetEpoch)
+	}
+	if read, _ := rig.checkpoint(t); read.Record.Stream != newStream {
+		t.Fatalf("the replacement stream's floor checkpoint names %q, want the new identity %q", read.Record.Stream, newStream)
+	}
+	resetEpoch = replacementEpoch
+	countResetBatch("on the replacement stream: only the new batch", 3, 2)
+	step("the replacement notification stream")
+
+	// The final restart deletes nothing: the epoch start and its totals stay.
+	holder.Stopped(t)
+	holder = startCensusListener(t, uri, "floor-a", env...)
+	run.takeOver(t, holder)
+	run.read(t, "the final restart without deleting state", holder)
+	run.requireEpoch(t, "the final restart retains the epoch and its totals", replacementEpoch, holder)
+	step("the final restart")
 }
 
 // requirePositions waits until listener, after a read of the consumer list, serves each value's

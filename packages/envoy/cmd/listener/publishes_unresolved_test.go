@@ -43,7 +43,7 @@ func TestARequestOwnedKeepWithFailedReadBackWarnsOnce(t *testing.T) {
 	// The no-holder path keeps its native 404 when its keep fails.
 	pending.answer(t).requireStatus(t, "request-owned keep with failed ownership read", http.StatusNotFound)
 	requireLogicalChange(t, "request-owned keep with failed ownership read", met, bus.ProducerListenerPublish, before, logicalCounts{jetstream: 1, retries: 1})
-	requireUnresolvedPublish(t, &logs, bus.ProducerListenerPublish, subject, bus.KeptMsgID(bus.PublishDedupePrefix+key, role), "readback_failed", 1)
+	requireUnresolvedPublish(t, &logs, 0, bus.ProducerListenerPublish, subject, bus.KeptMsgID(bus.PublishDedupePrefix+key, role), "readback_failed", 1)
 }
 
 func TestAListenerUnansweredAtFinishWarnsOnceWithoutInferringStorage(t *testing.T) {
@@ -53,6 +53,7 @@ func TestAListenerUnansweredAtFinishWarnsOnceWithoutInferringStorage(t *testing.
 	const sender, target = "ses_finish_sender", "ses_finish_target"
 	for _, route := range logicalRoutes(sender, target) {
 		t.Run(route.name, func(t *testing.T) {
+			from := len(logs.Records())
 			uri := testnats.URL(t)
 			relay := testnats.StartReplyHoldRelay(t, uri, route.subject)
 			client := setupPublishTestClientOn(t, relay.URL())
@@ -71,7 +72,7 @@ func TestAListenerUnansweredAtFinishWarnsOnceWithoutInferringStorage(t *testing.
 			if route.producer == bus.ProducerListenerSend {
 				dedupe = contracts.AgentSendDedupeKey(target, key)
 			}
-			requireUnresolvedPublish(t, &logs, route.producer, route.subject, bus.ForwardMsgID(dedupe, route.subject), "no_readback", 1)
+			requireUnresolvedPublish(t, &logs, from, route.producer, route.subject, bus.ForwardMsgID(dedupe, route.subject), "no_readback", 1)
 		})
 	}
 }
@@ -135,5 +136,5 @@ func TestACoreForwardFollowedByARequestOwnedKeepCountsOneMixedPublish(t *testing
 	}
 	awaitKeptHandoversIdle(t, rig.deps.delivery, role)
 	requireLogicalChange(t, "core forward followed by request-owned keep", met, bus.ProducerListenerPublish, before, logicalCounts{other: 1, records: 1})
-	requireUnresolvedPublish(t, &logs, bus.ProducerListenerPublish, subject, bus.ForwardMsgID(roleForwardDedupePrefix+bus.PublishDedupePrefix+key, subject), "no_readback", 1)
+	requireUnresolvedPublish(t, &logs, 0, bus.ProducerListenerPublish, subject, bus.ForwardMsgID(roleForwardDedupePrefix+bus.PublishDedupePrefix+key, subject), "no_readback", 1)
 }

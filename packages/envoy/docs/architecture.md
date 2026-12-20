@@ -516,7 +516,7 @@ No label holds a session id, a role name, a topic or a hook URL: each label belo
 There are two exceptions: the JetStream API counter bank's counters, which serve each combination from its first count in the lifetime ("The counter bank", below), and a series with labels kept whole, which serves each tuple of its whole values from that tuple's first count ("Labels kept whole", below).
 A fleet reading adds the listeners' counters and each gauge the table reads by "sum", and takes the largest of each gauge it reads by "maximum".
 The committed totals `envoy_stream_messages_uncounted_total`, `envoy_service_durable_floor_passed_messages_total` and `envoy_service_durable_uncounted_total` are the exception to both rules.
-Each is one count of the stream, which every listener that holds its committed record serves, so a fleet reading takes its largest value and never adds them.
+Each is one count of the stream, which every listener that holds its committed record serves, so a fleet reading takes its largest value and never adds them, and only among the listeners that serve the newest record: for U, the newest census baseline time ("Reading the census", below); for the two floor totals, the newest floor epoch start ("Service durables", below).
 A listener serves these totals and the two census baseline gauges only from a committed record it holds, and serves no sample, not 0, before it holds one.
 A listener that may not run the census ("The counting listener", below) serves no `envoy_stream_` series, and no `envoy_service_durable_` series but the acknowledgements.
 A reading takes the JetStream API counter bank's series per process lifetime, between two cuts of that lifetime ("The counter bank", below).
@@ -543,7 +543,7 @@ A reading takes the JetStream API counter bank's series per process lifetime, be
 | `envoy_stream_message_recipients_max` | listener | gauge | `family`; `kind` | the largest recipients observation of the last 2 minutes, 0 for a window with none ("Maximum gauges", below) | maximum |
 | `envoy_stream_message_size_bytes` | listener | histogram | `family` | the stored size of each stored message the census counts: its subject, headers and data; the histogram's count is the count of stored messages a reading takes | sum of the buckets |
 | `envoy_stream_message_size_bytes_max` | listener | gauge | `family` | the largest stored size of the last 2 minutes, 0 for a window with none | maximum |
-| `envoy_stream_messages_uncounted_total` | listener | counter | none | U, the census record's committed count of stream sequences the stream removed before the census read them ("Each batch", below) | maximum across the listeners of one baseline, never the sum ("Reading the census", below) |
+| `envoy_stream_messages_uncounted_total` | listener | counter | none | U, the census record's committed count of stream sequences the stream removed before the census read them ("Each batch", below) | maximum across the listeners that serve the newest baseline time, never the sum ("Reading the census", below) |
 | `envoy_stream_census_baseline_sequence` | listener | gauge | none | the stream sequence at which the committed record's count starts (`baseline_sequence`), served with U from one snapshot | one value for each baseline: a new value names a new baseline |
 | `envoy_stream_census_baseline_timestamp_seconds` | listener | gauge | none | the UTC wall-clock time at which the census wrote the committed record's baseline (`baseline_written_at`), served with U from one snapshot | as the baseline sequence |
 | `envoy_stream_census_resets_total` | listener | counter | none | each new count the census starts after it lost its record, counted by the one listener whose new record wins ("A new baseline and a lost record", below) | sum |
@@ -551,8 +551,9 @@ A reading takes the JetStream API counter bank's series per process lifetime, be
 | `envoy_stream_census_list_reads_total` | listener | counter | none | each read of the stream's consumer list the census makes, every `ENVOY_STREAM_CENSUS_LIST_INTERVAL` | sum |
 | `envoy_service_durable_acknowledgements_total` | listener, Dispatch | counter | `durable`: the values of "Service durables", below; `outcome`: `acked`, `terminal`, `other` | each acknowledgement a program sends for a durable of its own, when it sends it, as `acked`, and each message a term or the delivery limit ends, as `terminal`: the listener counts `listener`, and Dispatch counts `delivery-events`, `delivery-jobs` and `legion-state-events` | sum |
 | `envoy_dispatch_intake_give_ups_total` | Dispatch | counter | `durable` | each envelope Dispatch's intake acknowledges after `headWriteMaxDeliveries` deliveries, which counts as `acked` too | sum |
-| `envoy_service_durable_floor_passed_messages_total` | listener | counter | `durable` | the committed total of stored messages, matching the durable's filter, that the advances of its acknowledgement floor passed: no count of acknowledgements ("Service durables", below) | maximum for each `durable`, never the sum |
-| `envoy_service_durable_uncounted_total` | listener | counter | `durable`; `reason`: `unread`, `bound`, `recreated`, `other` | the committed total of messages the floor counting could not count, by reason | maximum for each `durable` and `reason`, never the sum |
+| `envoy_service_durable_floor_passed_messages_total` | listener | counter | `durable` | the committed total of stored messages, matching the durable's filter, that the advances of its acknowledgement floor passed: no count of acknowledgements ("Service durables", below) | maximum for each `durable` among the listeners that serve the newest epoch start, never the sum |
+| `envoy_service_durable_uncounted_total` | listener | counter | `durable`; `reason`: `unread`, `bound`, `recreated`, `other` | the committed total of messages the floor counting could not count, by reason | maximum for each `durable` and `reason` among the listeners that serve the newest epoch start, never the sum |
+| `envoy_service_durable_floor_epoch_start_seconds` | listener | gauge | none | the UTC Unix time at which the committed floor checkpoint's epoch began, served from the same snapshot as its totals | the newest value across listeners names the epoch whose totals a reading takes; a changed timestamp starts a new count with unknown coverage before it |
 | `envoy_service_durable_pending_sequences` | listener | gauge | none | the matching sequences the census holder keeps for the floor counting, at most 1,000,000 | per listener, against that bound |
 | `envoy_service_durable_ack_floor` | listener | gauge | `durable` | the lowest acknowledgement floor (`AckFloor.Stream`) among the durables of the value, from the last read of the consumer list; only the census holder serves it, and only while it holds the pin: a listener that loses its hold stops serving every sample of it at once, and after a pin lapses on a quiet stream, no listener serves it until the next stored message pins one | the holder's sample: no other listener serves one; a missing sample is no observation, never a zero or a durable that stopped |
 | `envoy_census_record_sequence_issued` | listener | gauge | none | the highest census record sequence number the process issued, each number issued before its record is written ("Census records") | per process, read with that process's lifetime below |
@@ -573,7 +574,7 @@ A reading takes the JetStream API counter bank's series per process lifetime, be
 | `envoy_session_topics_max` | listener | gauge | none | the largest topic count of the last 2 minutes, 0 for a window with none | maximum |
 | `envoy_role_sends_total` | listener | counter | `path`: `publish`, `send_mark`, `core_lane`, `other`; `caller`: `session`, `daemon`, `dispatch`, `service`, `shared_token`, `core_unverified`, `other` | each role send, by its path and its caller's class, each with one log line that names its caller ("Role sends", below) | sum |
 | `envoy_relay_replies_total` | listener | counter | `word`: `received`, `progress`, `done`, `nak`, `other` | each reply on a relay frame's reply subject, once, by its word ("Relay replies", below) | sum |
-| `envoy_logical_publishes_total` | listener, Dispatch | counter | `producer`: `listener_publish`, `listener_send`, `webhook`, `dispatch_outbox`, `other`; `transport`: `core`, `jetstream`, `other` | each listener request at producer entry with its envelope, each webhook handling once an envelope entered its publisher, and each outbox event's first committed guarded transition to published ("Logical publishes", below) | sum of process-local counters, subject to the process-end limit below |
+| `envoy_logical_publishes_total` | listener, Dispatch | counter | `producer`: `listener_publish`, `listener_send`, `webhook`, `dispatch_outbox`, `other`; `transport`: `core`, `jetstream`, `unobserved`, `other` | each listener request at producer entry with its envelope, each webhook handling once an envelope entered its publisher, and each outbox event's first committed guarded transition to published ("Logical publishes", below) | sum of process-local counters, subject to the process-end limit below |
 | `envoy_logical_publish_records_total` | listener, Dispatch | counter | `producer` | each native non-Duplicate acknowledgement, including partial successes, and each qualifying existing listener ownership match, once per subject and message id; unknown followed by Duplicate proves no record ("Logical publishes", below) | sum of process-local counters, not an atomic cut with the other publication series |
 | `envoy_logical_publish_retries_total` | listener, Dispatch | counter | `producer` | each server-answered refusal or native Duplicate acknowledgement; an unanswered send and a local no-send add neither a record nor a retry | sum of process-local counters, not an atomic cut with the other publication series |
 | `envoy_jetstream_api_attempts_total` | listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail, `envoy-infra topology`, `envoy-infra buckets` | counter | `family`: each family of "JetStream API families and callers", below; `origin`: `sdk`, `raw`, `other`; `caller`: the callers of the same section | each JetStream API request attempt: A of the counter bank ("JetStream API requests", below) | per process lifetime, between two cuts ("The counter bank", below) |
@@ -965,8 +966,12 @@ A listener that takes over the count restores each durable's pending runs and th
 
 Both totals are committed cumulative totals of the stream, not increments of one process ("The census bucket", below).
 Each listener serves the totals of the newest committed checkpoint it holds, so a listener that does not count serves them too.
-A reading takes `max by (durable)` of the messages the floor passed and `max by (durable, reason)` of the `uncounted`, and computes a window's change on those logical totals.
-It never sums listeners, and never takes each pod's `increase` before it selects the logical total.
+A reading first takes the newest `envoy_service_durable_floor_epoch_start_seconds` across listeners, then `max by (durable)` of the messages the floor passed and `max by (durable, reason)` of the `uncounted` among the listeners that serve that epoch start, and computes a window's change on those logical totals.
+After a new epoch, a listener that still holds the old checkpoint serves the old epoch's larger totals, so a maximum over every listener would take the old epoch.
+A reading never sums listeners, never takes each pod's `increase` before it selects the logical total, and never joins totals across different epoch starts.
+Each listener serves `envoy_service_durable_floor_epoch_start_seconds` from the same committed checkpoint snapshot as both floor totals.
+A missing checkpoint, one holding no state of any format, or one naming another notification stream identity starts a new epoch: its totals restart and its start time moves.
+When the start changes, a reading names a new epoch with unknown coverage before it.
 A listener's growth across a change of counting listener is its final total less the logical total it took over, not its total since its process started at 0.
 
 `envoy_service_durable_ack_floor{durable}` is the position series: each durable's `AckFloor.Stream`, never its consumer sequence, from each paged read of the consumer list (`CONSUMER.LIST`, 256 consumers a page, every `ENVOY_STREAM_CENSUS_LIST_INTERVAL`, 5 minutes by default).
@@ -990,16 +995,34 @@ The listener's own durable is counted by its acknowledgements where the listener
 
 ### Labels kept whole
 
-A label whose values a reading needs whole keeps each value, with no list in code and no `other`: the registration and live-session series' `plugin` and `plugin_version`, and the webhook series' `route`, `event` and `hook`.
-None of them holds a session id, a role name, a topic or a hook URL, and each has few values, so its series stay few:
+The registration and live-session series preserve the plugin and version that the session names, and the webhook delivery counter preserves its route, event and hook, within the forms and combination limits below.
+No label holds a session id, a role name, a topic or a hook URL.
+A value outside its form becomes `other` in that label alone.
 
-| Label | Its values | Expected count |
+| Label | Its form | Expected values |
 | --- | --- | --- |
-| `plugin` | the plugin a registration names | 3: the deployed plugins |
-| `plugin_version` | the build of its plugin a registration names | one for each deployed version of each plugin |
-| `route` | the webhook route: `github` or `slack` | 2 |
-| `event` | a GitHub delivery's `X-GitHub-Event`; a Slack delivery's kind, `contracts.SlackKind`: `mention` or `message` | 19: the 17 events of the action list (below) and the 2 Slack kinds |
-| `hook` | a GitHub delivery's `X-GitHub-Hook-ID`, a header the signature does not cover; `none` for a Slack delivery | 2 expected: the App's one webhook and `none`; a verified body sent with another hook id adds that id |
+| `plugin` | empty or printable ASCII, at most 64 bytes | the deployed plugins |
+| `plugin_version` | empty or printable ASCII, at most 64 bytes | the deployed builds of each plugin |
+| `route` | the handler sets `github` or `slack` | 2 |
+| `event` | lowercase ASCII letters, digits and underscores, at most 64 bytes | the App's GitHub events and Slack's `mention` and `message` |
+| `hook` | empty, `none`, or at most 20 decimal digits | the App's webhook id and Slack's `none` |
+
+`envoy_registrations_total` and `envoy_live_sessions` share one table of at most 1,024 pairs of plugin and version per listener process, so the two stay in step: a pair the counter names is a pair the gauge names.
+OpenTelemetry's [cardinality limit](https://opentelemetry.io/docs/specs/otel/metrics/sdk/#cardinality-limits) is per metric; this shared table departs from it to keep that agreement.
+A new pair past that cap becomes `(other, other)` in both metrics.
+The registration counter has at most 3,075 samples: 1,024 admitted pairs and one overflow pair, each with its three `resume` values.
+The live-session gauge has at most 1,025 samples and adds every live session whose pair was refused to its overflow sample, so its sum still counts the live sessions.
+
+`envoy_webhook_deliveries_total` admits at most 64 combinations of route, event and hook per listener process.
+Slack's two fixed combinations, `(slack, message, none)` and `(slack, mention, none)`, occupy two slots from the start.
+A new combination past that cap becomes `(route, other, other)`: the handler's route keeps its value.
+The combination whose client-chosen labels are all `other` consumes no slot in either table, whether supplied directly or produced by form checks.
+A combination whose event is `other`, by its form, past the cap or as sent, carries the action `other`, or `none` where its payload has no action: its event no longer names the schema its actions come from.
+The webhook counter has at most 8,592 samples: each of the 62 remaining combinations can serve the 21 actions of `pull_request`, plus `none` and `other`, with six results (138 samples); the two Slack combinations and the GitHub overflow combination each serve `none` and `other` with six results (12 samples).
+Each table logs one WARN on its first form or combination-limit refusal, and none on a later one, naming the metric that first refused, the cause and the original refused values, each limited to 64 bytes in that log: one for webhook deliveries and one shared by registrations and live sessions.
+The route-only webhook refusal and body-size metrics have no client-chosen event or hook label: their routes remain the two handler values.
+The refusal counter has at most six samples (two routes, three reasons), the body-size histogram 22 (two routes, eight explicit buckets plus `+Inf`, sum and count), and its maximum gauge two.
+The CI observation metric keeps its four fixed outcome values.
 
 A registration from a client that predates the plugin fields names no plugin and no version, and counts under the empty value of each; the listener trims both before it counts or stores them, so a value of spaces alone is the empty value too.
 `envoy_live_sessions` reads the plugin and version the session's stored registration names, the same trimmed values.
@@ -1007,9 +1030,9 @@ A registration from a client that predates the plugin fields names no plugin and
 A whole value is not known before it comes, so a series with labels kept whole serves no sample of a tuple of whole values before that tuple's first count.
 From that count on, the tuple serves every value of the series' other labels that the tuple can take, from their lists in code, `other` among them, each at 0 until counted (`metrics.WholeLabels`).
 For `envoy_webhook_deliveries_total`, a tuple's `action` values are its event's own actions from the action list (below), with `none` and `other`, each with every `result`: a first delivery of `issues` serves the 16 actions of `issues`, `none` and `other` with each of the six results, and no action of another event, so a tuple serves only the series its event can count.
-An event outside the action list, and a Slack kind, serve `none` and `other` alone.
+An event outside the action list, an event counted as `other`, and a Slack kind serve `none` and `other` alone.
 `envoy_webhook_refused_total` serves every `reason`, and `envoy_webhook_body_bytes` and its maximum their one series, for each `route` from its first count.
-`envoy_live_sessions` is read at each collection, so it serves one sample for each tuple of plugin and version that this machine's live sessions name at that collection, and none for a tuple no live session names.
+`envoy_live_sessions` is read at each collection, so it serves one sample for each admitted pair with live sessions, plus one summed overflow sample when needed, and none for a pair no live session names.
 
 ### Webhook deliveries
 
@@ -1033,7 +1056,7 @@ A Slack delivery's `action` and `hook` are `none`.
 
 A delivery that the route refuses before its signature verifies counts in `envoy_webhook_refused_total{route, reason}` instead, with no event and no hook, so a refused delivery adds no event or hook value.
 Its `reason` is `missing_headers` for a GitHub delivery with no `X-GitHub-Delivery` or no `X-GitHub-Event` header (400), `invalid_signature` for a signature that does not check (401, `verify.Github` or `verify.Slack`), or `other`.
-The signature covers the body alone, so a delivery whose signature verifies counts under the event and the hook its unsigned `X-GitHub-Event` and `X-GitHub-Hook-ID` headers give, kept whole: a verified body sent again with other headers counts under the values those headers give.
+The signature covers the body alone: a verified body sent again with other unsigned `X-GitHub-Event` and `X-GitHub-Hook-ID` headers can choose other event and hook values, subject to the forms and combination limit in "Labels kept whole".
 `envoy_webhook_body_bytes{route}` observes the body size of each delivery that `envoy_webhook_deliveries_total` counts.
 
 `envoy_ci_observations_total{outcome}` counts each check observation of a webhook delivery that the CI record folds (`cistore.Store.Record` for a check run, `cistore.Store.RecordSuite` for a check suite), by what the record's rules decided (`cistore.Decision`): `new` for a check run or a suite the record did not hold, `transition` for a held one whose state the record took as new (a newer run of the check's name, an older run the record keeps beside it, or a later state of the same run or suite), `repeat` for an observation the record holds already or holds a newer one of, a redelivery, a duplicate or a late copy, and one that restores only a field an earlier writer dropped (a run's App or start, a suite's pull request listing), and `other` for a decision outside the list.
@@ -1043,7 +1066,7 @@ An observation whose write fails counts nothing here; its delivery counts as `fa
 
 The `action` label takes its values from one list in code (`internal/webhook/githubactions.go`): for each event of `appEvents`, every action that `octokit/webhooks`' schema names at the pinned commit `aa80c24a3f55354465b8b1438d33dd5602956d0d`.
 An event's actions are the names of its files `payload-schemas/api.github.com/<event>/<action>.schema.json`, and an event whose directory holds only `event.schema.json` has no action, so its deliveries count as `none`.
-An action outside the list counts as `other`, so `other` takes only an action that the schema does not name.
+An action outside the list counts as `other`, so for a combination that keeps its event, `other` takes only an action that the schema does not name.
 `appEvents` is the union of the events that the App's webhook delivers and the events that an approved spec subscribes the App to, each entry with its source beside it:
 
 | Event | Source |
@@ -1086,7 +1109,7 @@ The process whose write landed counts it, inside the bounded bucket call (`bus.B
 
 - `reaped`: a record the session reaper deleted past the gone horizon (`session.SessionRegistry.ReapSessions`), at the revision the pass judged; a delete the bucket refused, because the session registered again or another listener's pass deleted the record first, counts none.
 
-- `other`: the fixed list's value for anything else; nothing counts it now.
+- `other`: the fixed list's value for anything else.
 
 No local cache expiry, prune, change replay or reconcile counts a start or an end.
 A record the bucket's maximum age drops is in no count: JetStream delivers no notice of that expiry, and each listener's copy drops the row on its own; this happens when no reaper deletes the record between the gone horizon and that age (by default the horizon plus one hour, `session.BucketMaxAge`).
@@ -1102,17 +1125,17 @@ With no evidence, expired evidence or the binding not held, it reports no sample
 
 Positive binding evidence comes from two places:
 
-- Each successful bind or rebind, which publishes its evidence into the listener's holder for its binds before its unchanged `setOwned(true)` ("Relay log records", below).
+- Each successful bind or rebind, which publishes its evidence into the listener's holder for its binds before its `setOwned(true)` ("Relay log records", below).
 
 - Each successful `ConsumerInfo` read of the machine's durable, for the current binding generation and subscription subject, that does not find the durable unbound (`durableUnbound`), stamped with the time the read started on the monotonic clock, not the time it completed.
   An answer for an older binding generation or another subscription subject is ignored.
 
 A failed read never renews the evidence, and neither does a probe that returns nil after an unclassified error or an interrupted confirmation wait, nor a health pass that stops at a cache failure.
-The 90-second bound is checked each time `/metrics` collects the gauges, not by the self-health monitor, and no probe is added for it.
+The 90-second bound is checked each time `/metrics` collects the gauges, not by the self-health monitor.
 Ninety seconds allows the monitor's 30-second cadence and a normally bounded probe, without taking that cadence as a deadline.
 So after an unclean loss of the binding, the old process's contribution stays only until 90 seconds after its last positive evidence, and its first collection after that reports none; until then, a fleet reading can count the machine's sessions in both processes.
 While confirmation fails or is skipped, a holder's gauges can undercount once its evidence expires.
-The evidence and its expiry change no delivery: every return, wait, retry, rebuild and `setOwned` transition of the binding stays as it was, and an expiry sends no NATS request and changes no relay state.
+The evidence and its expiry change no delivery: an expiry sends no NATS request and changes no relay state.
 
 ### Deregistrations
 
@@ -1175,13 +1198,18 @@ The count changes neither the outcome counts nor how the relay handles a reply.
 
 - `other`: a producer outside the list.
 
-A listener request reaches its producer's publish at its first call of one with its envelope: the send or topic publish (`publishHeld`), a role forward (`sendToRole`), a hand-off's publish to a Legion daemon (`handOffToLegion`), or a request-owned keep for a role's next holder once `keepsNothing` passes (`keepRoleSend`, `roleSend.noHolder` through `keepForRequest`).
+A listener request reaches its producer's publish at its first call of one with its envelope: the send or topic publish (`publishHeld`), a role forward (`sendToRole`), a hand-off's publish to a Legion daemon (`handOffToLegion`), or a request-owned keep for a role's next holder once `keepsNothing` passes (`keepRoleSend`, `roleSend.noHolder` through `keepForNextHolder` with the request).
 From that call it counts one logical publish, whether the publish stored anything, was refused, sent nothing, or got no acknowledgement: the count does not wait on storage, an acknowledgement or a send.
 A request the handler answers before such a call counts none: one refused for its method or its body, and every refusal of the route's own before it, such as a send to a session no store knows, a topic that reaches no session, a sender over its limit, a keep `keepsNothing` refuses before any publish (at an edge listener or for an unkeepable role), or a role publish the listener answers from the forward it already stored for the same key, with nothing forwarded.
 A request refused before reaching its handler does not count either.
 
 `transport` is `core` when the operation selected only core NATS and `jetstream` when it selected only JetStream.
-An operation that used both transports counts once under `other`, never once per transport; an operation that selected neither also uses `other`.
+Each native publish entry reports the transport it selected before any check that can end it unsent (`publishAckOn`, `publishStoredAck`, `PublishRetained`, `PublishCI` and `startStoredForward` in `internal/bus`), so an operation that ends before its send, with no connection or on a refused subject, still counts that transport.
+An operation that selected both known transports counts once under `other`, never once per transport.
+An operation whose selected transport was not observed uses `unobserved`, which takes precedence over either known transport and their mixture.
+It is not a send that nobody saw.
+In the outbox it has two sources: a role destination an earlier hold recorded, and a committed event with no send at all, which includes every event with no destination, such as an ownerless event (below).
+For the listener and the webhooks it is a publication that counted and then ended before any publish entry selected a transport; a delivery the CI lane refuses before it builds its envelope (`errCILaneNoGUID`, `errCILaneNoObject`) counts no publication at all.
 `envoy_logical_publish_records_total{producer}` counts native evidence of stored records across envelope, topic, rename and session copies.
 A native non-Duplicate acknowledgement adds one record without a readback.
 `envoy_logical_publish_retries_total{producer}` adds one retry for each server-answered refusal, including stream-full, and each native Duplicate acknowledgement.
@@ -1207,19 +1235,24 @@ The outbox retains that evidence across scans while this process holds the publi
 Neither `settleEvent`, `done.published`, the first send nor `backOffAttempt` is that counting point.
 The end of the hold reports unresolved outcomes and drops their evidence, since the next holder may publish those events.
 A later hold cannot recover ownership from that discarded evidence.
-An event whose sends span two holds takes its `transport` from the sends of the hold that commits it.
+The committing hold uses the transports its own native sends selected.
+A destination with no role forward recorded by an earlier hold proves `jetstream`: the outbox sends topic and session destinations only through `window.PublishAsync`.
+A role destination recorded by an earlier hold makes the logical publication `unobserved`, whether that hold forwarded, kept or skipped it: its recorded role subject does not distinguish those paths.
+A committed event with no native send and no earlier recorded destination uses `unobserved` too: an event with no destination, such as an ownerless event, commits published with no send.
+No transport or ownership evidence is retained across holds, and transport classification emits no WARN.
 A fallback pass's held copy is a destination of an event whose own logical publication its batch counts: the copy's records and retries count under `dispatch_outbox`, and it adds no logical publish. It shares its event's pending evidence when this hold has it; otherwise its evidence lasts only the pass.
 There is no given-up publication: reaching `DeadLetterAttempts` logs and continues retrying.
 A pending event can therefore have partial records and proven retries but no logical publication yet.
 A CI-only webhook delivery, an ignored one and one refused before its first publish, as an envelope that fails validation is, publish no envelope and add no logical publish.
 A repeated HTTP delivery is a new handling and another logical publish, which can store no record, since the stream deduplicates it.
 Internal wakes, internal kept copies (`keepRoleLaneMessage`, takeover copies, handover copies, withdrawal marks and the async drain), cursors, resume records, exceptions and frames are no logical publishes, carry no request observer, and add no records or retries; the census counts their stored records ("Recipients of a stored message", below).
-A request-owned keep for a role's next holder (`keepRoleSend`, `roleSend.noHolder`) publishes over JetStream under the request's observer, so a keep-only request counts under `jetstream` with its stored record or retry, and a role publish that tried a core forward before falling back to keep counts under `other`.
+A request-owned keep for a role's next holder (`keepRoleSend`, `roleSend.noHolder`) publishes over JetStream under the request's observer, so a keep-only request counts under `jetstream` with its stored record or retry, and a role publish that tried a core forward, sent or not, before falling back to keep counts under `other`.
 
 These counters are process-local and do not form a common atomic multi-counter cut.
 A process exit can lose outcomes before their native observation, an outbox commit before its logical publication is counted, and increments after the last externally retained sample.
 With no retained sample, an exit can lose the process's whole counting lifetime.
 Scrape cadence, process-lifetime metadata, an HTTP write and WARN logs provide no numeric time or count loss bound.
+The counters are no durable ledger of publications, and a reading joins no lifetimes and claims no exact attribution to a producer across these gaps.
 The stored-message census remains the source of stored-message totals, with its independent coverage rules.
 
 ### JetStream API requests
@@ -1248,7 +1281,7 @@ A counted use of a listing method of the legacy context (`ConsumerNames`, `Consu
 So `migrateLegacyConsumerFilters` lists consumers with a paginated request of this repository's own, `$JS.API.CONSUMER.NAMES` with its offset (`bus.StreamConsumerNamesSubject`), on the connection that ensures the stream, which at a start is the one the client is installing, before it is the client's, under the ensure's context and the client's request wait.
 Each page is a raw attempt of the caller `stream_subjects` and one operation of that caller, as each page of a bucket's key list is: the list is one request a page, and no operation of the inventory holds the whole list.
 A coded, denied or unanswered page, and an answer that holds less than the page its count says it holds, returns its failure to the migration, which never reads a failed list as an empty one.
-The listener's and Dispatch's grants hold the read of the names, `bus.StreamConsumerNamesSubject` (`natsgrant.Listener`, `natsgrant.Dispatch`), and no other grant does.
+The listener's and Dispatch's grants hold the read of the names, `bus.StreamConsumerNamesSubject` (`natsgrant.Listener`, `natsgrant.Dispatch`); of the programs that start a stream, no other's grant does. The measurement grants (`natsgrant.Measure`, `natsgrant.JSRead`) and the operator hold's release (`operatorReleased`) hold it too, for reads of their own.
 Dispatch's grant reads no consumer but its own durables and its listener's.
 The listener beside `envoy-dispatch` shares that grant and owns the stream (`bus.ConnectOwningStream`), so a start of it that migrates a stream still carrying the role lanes lists the names and returns the refusal of the first other consumer's info to its caller, rather than taking the consumers it may not read for none.
 `envoy-dispatch` itself connects with `bus.Connect` and does not attempt the stream migration.
@@ -1280,12 +1313,12 @@ So a recorder of `$JS.API.>` (`internal/jsapitap`) gives each request to its pro
 `ENVOY_INBOX_PREFIX` is passed unchanged to `bus.WithInboxPrefix` on every connection of those programs, and `DISPATCH_NATS_INBOX_PREFIX` to Dispatch's publisher, intakes and sweep client.
 When either is unset or empty, an ordinary connection keeps NATS's default and an edge listener keeps `natsgrant.EdgeInboxPrefix(machineID)`.
 A hub whose grant admits Dispatch's replies under `_INBOX.>` alone (`natsgrant.Dispatch`) admits a Dispatch prefix inside it, `_INBOX.<name>`, and no other.
-An explicit edge prefix must lie within that machine's existing inbox grant for the connection to work: no grant widens, no prefix is rewritten and no new startup refusal is added.
+An explicit edge prefix must lie within that machine's existing inbox grant for the connection to work.
 Tests give separate processes distinct children of that edge root; a push consumer is adopted only when its deliver subject fits the connection's own inbox prefix.
 Session receipt subjects do not take either configured API inbox prefix.
 The listener's session relay and connection probe use a plain `_INBOX.<nuid>` from `nats.NewInbox()` on a non-edge listener, followed by the session id and the random reply token (`bus.SessionReplySubject`).
-This keeps replies inside the session's unchanged `_INBOX.*.<session id>.>` publish grant (`bus.SessionReplies`, `natsgrant.Session`) and the listener's `_INBOX.>` subscribe grant.
-At the edge, both use the machine's existing receipt family and a new nuid (`natsgrant.EdgeRelayReplyPrefix(machineID)`), followed by the session id and token; sessions answer frames over their relay socket, and the edge's unchanged grant publishes every machine's receipts and subscribes only its own.
+This keeps replies inside the session's `_INBOX.*.<session id>.>` publish grant (`bus.SessionReplies`, `natsgrant.Session`) and the listener's `_INBOX.>` subscribe grant.
+At the edge, both use the machine's existing receipt family and a new nuid (`natsgrant.EdgeRelayReplyPrefix(machineID)`), followed by the session id and token; sessions answer frames over their relay socket, and the edge's grant publishes every machine's receipts and subscribes only its own.
 Every other inbox keeps the configured prefix, so the recorder still attributes API requests by process.
 
 The exempt-program inventory has three entries:
@@ -1295,13 +1328,12 @@ The exempt-program inventory has three entries:
 - `envoy-probe` uses `bus.Dial`, a core subscription and receipt publishes, and sends no JetStream API request. The JetStream work caused by its HTTP calls counts in the listener. A recorder test completes both receipt paths and the probe's exit with no API request under its connection's prefix; a control that adds one API call fails that test.
 
 Dispatch's agent-stream connection and the broker also use `bus.Dial` and are no API clients.
-Consumer-name administration is no command mode of `envoy-infra` today; a later mode that calls JetStream joins the counted programs in its own change.
 `TestEveryCommandThatLinksTheBusIsCountedOrExempt` (`cmd/dispatch`) drives each counted mode as a real process, on a NATS of its own with an inbox prefix of its own, and finds the bank's lifetime and cut series on its `/metrics`, every request the server received under that prefix counted, and no request under another.
 Each `envoy-infra` mode runs there as an nkey user holding its grant, and the row reads it while the test holds it after its requests.
 For `topology`, the test holds the hub's answer to the run's last request at a relay.
 For `buckets create`, with `--break-glass` or without, it holds the answer to its last bucket create.
 For `buckets check`, it holds the writer proof's host query.
-The `topology` rows also check each count of the lifetime exactly.
+The `topology` rows and the `buckets create` row also check each count of the lifetime exactly.
 envoy-mcp's first launch is started on a port the test holds, so it finds the port taken after its NATS connect.
 Each launch takes its replies under a prefix of its own, recorded from before it starts, and only the launch that serves is read against its bank.
 It holds every other command under `cmd` and `infra/cmd` whose build links `internal/bus` or nats.go (`go list`) to a named exemption: the three above; `cipherd`, whose NATS auth service is `bus.Dial` and core only; `dispatch-grant`, which renders a grant and connects to nothing; `dispatch-freeze-test`, which runs HNSW freeze proofs on a scratch Postgres and the `envoy-dispatch` servers it starts with `DISPATCH_NATS_DISABLED=1`, and makes no NATS request; `merge-bot-check`, which checks the merge bot's evidence from GitHub's and Dispatch's HTTP APIs, files and git, and makes no NATS request; the Pulumi plugin `pulumi-resource-envoy-infra`, which renders grants, settings and subjects and connects to no NATS; and Dispatch's subcommands other than `redeliver-webhooks`, which branch before the server's bus starts.
@@ -1321,7 +1353,7 @@ The one exception is the listener's kept lane, which passes `kept_lane` at each 
 | --- | --- |
 | `none` | Every SDK request, from a context's trace, and no raw request or operation. |
 | `durable` | The operations of a legacy context's consumer methods: `AddConsumer`, `UpdateConsumer`, `ConsumerInfo`, `DeleteConsumer` and `Subscribe`. The raw request of `Client.UpdateExistingConsumer`, with its operation. The raw requests of a naming family's adoption and correction of a consumer (`Client.ConsumerAdoptable`, `Client.ConsumerInfo`, `Client.UpdateConsumer`), each with its operation, whichever family asks: the listener's own durable's, and a session family's adoption of its candidate. The operation of the create of ClickHouse's durable at the listener's start (`Client.EnsureClickHouseDurable`), whose `CONSUMER.CREATE` is an SDK request of a typed context. |
-| `kv` | The operations of a legacy context's bucket and message methods: `KeyValue`, `CreateKeyValue`, `AccountInfo` (the first request of a bucket's create), `GetMsg` and `GetLastMsg` (a key's read from the stream's leader). Each raw page of a bucket's key list (`KeyValue.StoredKeys`, which `HeldEntries` reads through) and each raw request of a records copy (`internal/bus/kvrecords`), each with its operation; no program of this module reaches either today, and library tests prove them. Each request of the session consumers' selection store (`Client.SelectionStore`, `consumernames.KVStore`): a record's or the sentinel's read, a raw `STREAM.MSG.GET` with an operation of kind `api`, and a write to a key, a publish that counts no API request, with an operation of kind `publish`; the fresh naming mode's records, the fixed mode's read of the cutover marker and the census's reads of the listeners' durables' records among them. |
+| `kv` | The operations of a legacy context's bucket and message methods: `KeyValue`, `CreateKeyValue`, `AccountInfo` (the first request of a bucket's create), `GetMsg` and `GetLastMsg` (a key's read from the stream's leader). Each raw page of a bucket's key list (`KeyValue.StoredKeys`, which `HeldEntries` and `internal/kvwatch`'s scans read through: Dispatch's webhook redelivery sweep and `redeliver-webhooks`, and the CI record's webhook marks) and each raw request of a records copy (`internal/bus/kvrecords`, which no program of this module reaches, and library tests prove), each with its operation. Each request of the session consumers' selection store (`Client.SelectionStore`, `consumernames.KVStore`): a record's or the sentinel's read, a raw `STREAM.MSG.GET` with an operation of kind `api`, and a write to a key, a publish that counts no API request, with an operation of kind `publish`; the fresh naming mode's records, the fixed mode's read of the cutover marker and the census's reads of the listeners' durables' records among them. |
 | `stream_subjects` | The operations of a legacy context's stream methods, `AddStream`, `UpdateStream`, `StreamInfo` and `PurgeStream`, whichever stream they name: the notification stream's ensure, migration and subject reads, and a bucket stream's create, raise and reads. Each raw `CONSUMER.NAMES` page of the migration (above), with its operation. Each raw `STREAM.INFO` of `bus.ServedStreamConfig`, `envoy-infra buckets create`'s read of a bucket's stream, and each raw `STREAM.CREATE` of a copied bucket's create-only open on a client's own context (`bus.CreateMissingCopiedBucket`), each with its operation. The kept lane's discovery operation counts under `kept_lane`, while its SDK request stays `none`. |
 | `stream_state` | The raw `STREAM.INFO` of the notification stream's identity and sequences (`StreamID`, `StreamIDAndLastSequence`, `FirstStoredSequence`, and the stream read `SessionConsumers` shares), with its operation, but for the kept-role sweep's reads, which count under `kept_lane`. |
 | `stored_read` | Each raw stored-message read of the notification stream, a `STREAM.MSG.GET` (`NextStoredMessage`, `LastStoredMessage`, `StoredMessageExists`, `FirstStoredMessageSince` and every read built on them, Dispatch's outbox's read of a lane's drain cursor, `ReadKeptRoleCursor`, among them), and the filtered `STREAM.INFO` of `LastStoredSequence`, each with its operation, but for the kept lane's reads, which count under `kept_lane`. |
@@ -1332,7 +1364,7 @@ The one exception is the listener's kept lane, which passes `kept_lane` at each 
 | `kept_lane` | The listener's kept lane's requests and operations. **Writes onto the lane:** the keep (`storeKeptRoleCopy`); takeover copies (`keepTakenRoleFrame`), including the session relay's copies (`relayCopyFrame`) and late-forward copies (`lateFrameWithdrawn`); withdrawal marks (`withdrawLateForward`). **Deliveries to a session:** the walk's forwards to the holder (`walkKeptRole`), and takeover handover copies onto the successor's agent subject (`handOverDirectFrame`). **Reads and bookkeeping:** lane-head reads (`readKeptLaneHead`), the walk's stored reads and copy read-backs (`readKeptRoleAt`), cursor writes and reads, dead letters, expiry notices, lane discovery's operation (`KeptRoleForLaneSubjectsBy`), and the kept-role sweep's stream-state reads, walk of the kept copies and wake report, with that report's read-back of a shared copy JetStream already holds (`storeKeyedWake`). |
 | `topology` | Each raw request of `envoy-infra topology apply` and `check`, from `internal/topology`'s one sender (`request`): the `STREAM.INFO`, `STREAM.CREATE` and `STREAM.UPDATE` of each declared store and the `CONSUMER.INFO` and `CONSUMER.CREATE` of each declared consumer, each with its operation, counted where the command passes its connection through `CountedIn`. The webhook listener's create of the CI lane's stream at its start goes through `bus.Client.APIRequester`, the requester it hands `internal/topology`'s `CreateOnly`, and counts here too, one raw request and one operation for each request. No other program sends one. |
 | `spent_proofs`, `mcp_bridge`, `tail` | They stay in the list, and no request counts them: the spent-proof bucket's calls count as `kv`, envoy-mcp's publishes through JetStream as `stored_publish`, and natstail makes no operation. |
-| `other` | The list's catch-all, which no path counts today. |
+| `other` | The list's catch-all. |
 
 The kept lane's SDK requests still have `origin="sdk"`, `caller="none"`: lane discovery's `STREAM.INFO` and the role and session bucket reads that resolve the holder, including the claim checks before the walk forwards each copy.
 Lane discovery's operation counts once under `kept_lane`; the bucket operations keep `kv`.
@@ -1341,12 +1373,12 @@ The takeover records the sweep reads and the takeover passes it runs retain thei
 
 An ordinary API reply's `code` is its JSON `error.err_code`, one of the numeric codes of the pinned nats-server v2.15.1's schema (`server/errors.json`, 227 codes), and `none` for a reply with no coded error.
 A `DIRECT.GET` reply's code comes from its `Status` header alone, `404`, `408`, `412`, `413` or `500`, and `none` with no status; its body is the stored message, which is never parsed for an error, even when it is JSON that holds an `error` object.
-The pinned server also answers `204`, only at the end of a batched direct get or of a multi-last direct get (`MultiLastFor`, with or without `batch`), and `429`; no counted caller sends either form, so `204` and `429` count as `other`, and a later caller that sends either form adds `204` to the list in its own change.
+The pinned server also answers `204`, only at the end of a batched direct get or of a multi-last direct get (`MultiLastFor`, with or without `batch`), and `429`; no counted caller sends either form, so `204` and `429` count as `other`.
 A code outside these lists is `other`.
 A returned SDK local error never counts a refusal, in a compound operation either.
 For a raw request alone, the send call's own no-publish result proves a refusal, by its `cause`: `draining` for a draining connection (`ErrConnectionDraining`), `max_payload` for a payload over the server's maximum (`ErrMaxPayload`), and `reconnect_buffer` for a full reconnect buffer (`ErrReconnectBufExceeded`).
 A later confirmation, permission, timeout or decoding error proves nothing about the publish, and counts no refusal.
-The cause `other` is the list's catch-all: no path counts it today, and a new refusal path either gets a cause of its own or counts `other`.
+The cause `other` is the list's catch-all.
 
 ### The counter bank
 
@@ -1386,7 +1418,7 @@ An attempt's report and an SDK answer's reports also name the request's subject;
 An operation's answer is one its goroutine counted, or one counted on a goroutine that `Bounded`, `boundedBeside` or `refusedByRecord` started for its call while the goroutine that started it still waited for it; those three hand the operation over, and end the hand-over when they return, through a hook that does nothing in a normal build.
 An answer or an outcome such a call counts after its waiter returned is linked to no operation.
 Normal builds compile no-op hooks, add no per-request state or tracker, refuse observation settings, and serve no `/test/` route.
-The ordered-consumer reset proof (`l-v-jsapi` J10) uses the legacy context's real idle heartbeat (`nats.IdleHeartbeat`, default 5 s) and joins each wire reset generation's deliver inbox (`SUB` on `testnats.StartProxy`, excluding the initial subscription and the request-reply wildcard) to the `RequestSent` decorator's hook-return report after the bank's counting hook runs.
+The ordered-consumer reset proof (`TestJetStreamRequestObservationsKeepTheirSourcesAndCuts`'s J10) uses the legacy context's real idle heartbeat (`nats.IdleHeartbeat`, default 5 s) and joins each wire reset generation's deliver inbox (`SUB` on `testnats.StartProxy`, excluding the initial subscription and the request-reply wildcard) to the `RequestSent` decorator's hook-return report after the bank's counting hook runs.
 
 ## Recipients of a stored message
 
@@ -1399,7 +1431,6 @@ A consumer whose one filter is `notifications.>` has its filters rewritten witho
 The census sends no frame to a session and runs no delivery handler: it reads, counts and acknowledges, so a kept copy it reads starts no role delivery.
 Its own `bus` helper makes the census durable, not `consumerFilterSubjects`.
 `migrateLegacyConsumerFilters` rewrites only a consumer whose one filter is `notifications.>`, and the session sweep reads only `s-` consumers, so neither changes the census durable.
-The publish route's count (`recipientCounts`) and its answer do not change.
 
 For each message it counts, the census observes the message's family ("Subject families", above), its stored size (its subject, headers and data), and its number of distinct eligible recipients of each kind:
 
@@ -1446,7 +1477,7 @@ From that bind on, it starts the census only once `sessionDelivery.holdsConsumer
 While it answers no, the listener serves no `envoy_stream_` series and no `envoy_service_durable_` series except `envoy_service_durable_acknowledgements_total`.
 Its process lifetime and census-record sequence metrics remain served.
 A listener that connects as a Host or Dispatch user holds none of those calls, so it never creates or pulls the census.
-The census also needs its store in the private bucket `envoy_census` ("The census bucket", below): every start reads or writes its record before it counts, so without the store the census counts nothing, and delivery goes on as before.
+The census also needs its store in the private bucket `envoy_census` ("The census bucket", below): every start reads or writes its record before it counts, so without the store the census counts nothing.
 
 The census durable uses JetStream's pinned-client priority policy: `PriorityPolicy: pinned_client`, one priority group, `census`, and a `PinnedTTL` of 30 s (a test build sets `-X main.censusPinnedTTLBuild=<d>`, at least 3 s).
 The server gives every message to the one pinned listener, and pins another when that one stops pulling or when the consumer's leader moves.
@@ -1455,8 +1486,8 @@ A listener knows it holds the count when the pin id of its census messages (`Nat
 A list read that names the census `missing` gives no entry to compare, so that read counts no floor.
 
 The census holds at most 256 unacknowledged messages (`MaxAckPending`), and its `AckWait` equals its `PinnedTTL`, since a change of pin delivers nothing again: a batch its holder did not acknowledge comes back to the next holder at about the time the pin moves.
-The holder fetches at most 256 messages at a time with `Fetch`, and asks the server to wait at most a third of `PinnedTTL` (`FetchMaxWait`).
-nats.go ends a fetch at most one second past that wait, so a fetch returns within a third of `PinnedTTL` and a second.
+The holder fetches at most 256 messages at a time with `Fetch(ctx)`, bounded by a context deadline at a third of `PinnedTTL` (`FetchContext`).
+The SDK sets the server's expiry before that deadline so its timeout answer can arrive; cancelling the fetch removes its reply subscription.
 It uses no `Consume` and no prefetch, so no message waits in a client buffer, and each fetch has at most one commit.
 A holder with nothing to read pulls again as soon as its fetch returns, since the server keeps a pin only while the pinned client pulls.
 Between two fetches the holder makes each read of the consumer list that is due (`censusFrontier.pullBatches`, `listTick`), and the floor counting runs at that read (`floorCounter.tick`).
@@ -1468,9 +1499,11 @@ The floor-passed counts of the gap are not lost: the counting resumes at the nex
 A fetch with an old pin id can be answered 423, which nats.go returns as `ErrPinIDMismatch`: the holder takes it as a loss of its hold, reads the record again at its next pin gain, and neither exits nor reports a delivery failure.
 At a change of the consumer's leader the server clears the waiting pulls and the pin, keeps the pending messages, and pins the next listener it delivers to, so both listeners keep running and pulling.
 A listener stopped with `SIGTERM` stops pulling, commits and acknowledges the batch it counted, and records the messages of a batch whose commit could not be made and that the server has not delivered again, observing none of them a second time; then it exits, so a clean change of holder counts each message once (`censusFrontier.drain`, `recordObserved`).
+At the start of a stop, the listener cancels a census fetch in flight without cancelling the context used for commits, so an idle fetch does not spend the session-consumer drain's HTTP window.
 The stop's wait for that record is not bounded by the HTTP stop's budget and has no deadline of its own.
 It ends once the record lands; once the listener no longer holds the count by its pin rule, as after a pause longer than the pin or a move of the census consumer's leader, where the next holder counts those messages again; or when the platform kills the process.
 Where nothing fails it takes milliseconds, and the later steps of the stop share what is left of the HTTP budget.
+The census's acknowledgements ride the session-consumer connection, so the session-consumer drain waits for this one: a census commit that cannot land within the HTTP window, as on a slow or unreachable census bucket, delays it, and that drain then closes the connection without a drain, with its WARN, and the server delivers again the messages whose acknowledgements were not sent.
 
 ### Each batch
 
@@ -1526,7 +1559,7 @@ So a change of holder counts each message once, with one bound:
 
 - A holder that ends after its start commit leaves its awaited list to the next holder.
 
-- A listener that resumes after its pin moved counts nothing more: its pin check fails, or its commit is refused, since the new holder's start commit moved the record's revision.
+- A listener that resumes after its pin moved counts nothing more: its batch pin check fails, its list-read pin check prevents the removal pass and tail rule, or its commit is refused after the new holder's start moved the record's revision.
 
 ### The start rule
 
@@ -1553,7 +1586,8 @@ An earlier holder can commit F = d with an awaited message and end before it cou
 The joined list holds at most 256 distinct sequences, which the listener checks before the commit.
 A list over that bound makes no commit, counts nothing and acknowledges nothing, and is never truncated.
 The server delivers the awaited messages again once the census's `AckWait` runs out, and each counts once then, in its batch.
-At each read of the consumer list, the listener that holds a pin id proves the removal of awaited sequences with the same helper, before it runs the tail rule (below).
+At each read of the consumer list, the listener reads the census record, the stream's last sequence L, and then the durable's info.
+It requires `PinnedClientID` to equal its own pin before it proves the removal of awaited sequences with the same helper, or runs the tail rule below.
 It does so also while a batch it left unacknowledged waits to come again and its next start rule has not run: each commit is fenced on the record it read, and the unacknowledged batch keeps the tail rule from committing.
 A proved removal leaves the list and adds one to U in one commit, except a sequence this listener keeps in mind ("Each batch", step 3), which leaves the list as counted.
 A get that proves nothing keeps its sequence, and every later awaited sequence, on the list.
@@ -1562,7 +1596,7 @@ The start and that periodic pass compare and update the same revision, so they c
 ### The tail rule
 
 A removal at the stream's end, with no later message, leaves no hole for a batch to see.
-So at each read of the consumer list, in the batch loop's own goroutine and between two batches, so that no commit runs beside it, the holder reads first the stream's last sequence L and then the census durable's info.
+So at each read of the consumer list, in the batch loop's own goroutine between two batches, the holder uses the last sequence L and the durable's info read after it, under that pin check.
 A message stored between the two reads then shows as pending and stops the rule.
 Where the census durable still pins this listener, has nothing to deliver and nothing unacknowledged (`num_pending` and `num_ack_pending` both 0), and L is above F, those counts are only a hint, since a stream leader and a consumer leader can be at different replication positions.
 Before it moves F, the holder asks the stream's leader, which alone answers that request, for the next stored message at or after F + 1 (`STREAM.MSG.GET` with `seq` F + 1 and `next_by_subj` `>`).
@@ -1634,9 +1668,8 @@ Neither path recovers an erased baseline.
 Each listener serves U, `envoy_stream_census_baseline_sequence` and `envoy_stream_census_baseline_timestamp_seconds` from one immutable snapshot of the committed record it last read, so a scrape never mixes two records and makes no NATS request.
 It serves the three from the record of the bucket incarnation it watches.
 It serves none of them while that incarnation holds no record, and none from an incarnation it no longer watches.
-So after a new count, the largest U across listeners is the new count's.
-U is one committed total that every listener can serve: a reading takes its largest value across the listeners that serve the same baseline sequence and time, never the sum.
-Where listeners serve different baselines, a reading does not join their U as one exact total.
+U is one committed total that every listener can serve, but while listeners serve different records, one that still holds the older record serves its larger U.
+So a reading takes U only from the listeners that serve the newest `envoy_stream_census_baseline_timestamp_seconds`, and its largest value among them, never the sum.
 A reading that crosses a new baseline names it, with unknown coverage before it, and never joins the two parts as one exact count.
 
 The histograms and `envoy_stream_messages_stored_total` are each listener's own counts, and a reading sums them across listeners.
@@ -1652,11 +1685,13 @@ It keeps that state out of consumer metadata too, whose updates have no compare-
 | Key | What it holds | Layout | Version | Writer |
 | --- | --- | --- | --- | --- |
 | `census/frontier` | the census record ("Recipients of a stored message", above): the notification stream's identity, `baseline_sequence`, `baseline_written_at`, the frontier F, the awaited list of at most 256 sequences, the committed `uncounted` total U, and the commit's nonce | one value, smaller than one NATS message, written whole with no chunks | a version in its format | the census holder; the first record and a new count's record at revision 0 of the key |
-| `floor-v1` | the floor checkpoint ("Service durables", above): the notification stream's identity, an owner token and the commit's nonce, then the floor counting's state: the stream sequence through which the holder read the stream for it (the stream's last sequence at that read), each tracked durable's name, `Created`, filter, counted frontier, last floor and pending matching sequences (as delta-encoded runs), and the cumulative totals of each fixed label | a `kvchunk` manifest under the key, with its chunks under `=chunk.<generation>.<index>` when the checkpoint is larger than one value | `v1` in its key, and a version in its format and in its state's | the census holder that owns the checkpoint |
+| `floor-v1` | the floor checkpoint ("Service durables", above): the notification stream's identity, an owner token and the commit's nonce, then the floor counting's state: its epoch's `epoch_started_at`, the stream sequence through which the holder read the stream for it, each tracked durable's name, `Created`, filter, counted frontier, last floor and pending matching sequences (as delta-encoded runs), and the cumulative totals of each fixed label | a `kvchunk` manifest under the key, with its chunks under `=chunk.<generation>.<index>` when the checkpoint is larger than one value | `v1` in its key, and a version in its format and in its state's | the census holder that owns the checkpoint |
 
 A record of a format version the listener does not support stops its observer, and the listener never reads that record as zero.
 A record that does not parse, or that does not match its key, is no zero record either.
 A new notification stream identity starts a new checkpoint epoch.
+The floor checkpoint's state keeps `epoch_started_at`, the first writer's real UTC wall-clock time sampled before the epoch's first commit.
+Ordinary commits and takeovers preserve it; an absent or unreadable state starts a new epoch with restarted totals, and the winning commit logs `floor checkpoint new epoch` with that time and unknown earlier coverage.
 
 Each write is a compare-and-set: `KeyValue.UpdateWithin` at the exact revision the writer read, revision 0 included, which matches only a key with no entry at all, so a delete marker refuses it.
 It is sent under the writer's context and ends with it.
@@ -1903,7 +1938,7 @@ A missing `client_instance_id_empty` is no evidence of an empty instance id.
 An edge listener writes a `relay_socket_opened` record right after each successful WebSocket upgrade, and a `relay_socket_closed` record at every end of such a socket.
 Both hold `session_id` and `pairing`, a number the process mints at the open only to pair the two, from one counter across every session.
 A closed record also holds `ended_by`: `listener`, with the close frame's `code` and `reason`, or `client_or_connection` for a client's close frame, a lost connection or a write that failed.
-A socket upgraded while the listener stops, before it is attached, records the listener's `1012` `stopping` close before that close frame is written, and the frame is unchanged.
+A socket upgraded while the listener stops, before it is attached, records the listener's `1012` `stopping` close before that close frame is written.
 
 ### Process and stopping records
 

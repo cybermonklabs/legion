@@ -2195,16 +2195,23 @@ func (r *liveAPIRig) parkBackgroundAnswers(t *testing.T) *parkedHold {
 }
 
 // releaseBackgroundAnswers releases parked's hold and returns, once the bank has counted every answer
-// the hold took, how many it took: the window it runs in counts them all.
+// the hold took, how many of them answered the KV watchers' STREAM.INFO lane: the window it runs in
+// counts them all. The hold takes every SDK STREAM.INFO answer, the notification stream's lane's
+// too, so the count it returns keeps to the lane's subjects, as parkBackgroundAnswers does, and is
+// the count of the lane's answers the window holds.
 func (r *liveAPIRig) releaseBackgroundAnswers(t *testing.T, parked *parkedHold) uint64 {
 	t.Helper()
+	lane := r.background.lanes[0]
 	control := r.listener.Control
 	seq := control.Seq(t)
 	control.Release(t, parked.hold.ID)
-	var held uint64
+	var held, laneHeld uint64
 	for _, event := range control.Events(t, parked.seq) {
 		if event.Kind == listenertest.EventReached && event.Hold == parked.hold.ID {
 			held++
+			if event.API != nil && lane.subjects.holds(event.API.Subject) {
+				laneHeld++
+			}
 		}
 	}
 	for after := seq; ; {
@@ -2226,7 +2233,7 @@ func (r *liveAPIRig) releaseBackgroundAnswers(t *testing.T, parked *parkedHold) 
 			}
 		}
 		if released == held && counted >= released+passed {
-			return held
+			return laneHeld
 		}
 		control.Await(t, after, fmt.Sprintf("the %d answers the hold took to be counted", held), func(event listenertest.Event) bool {
 			return event.Family == backgroundInfo.Family && event.Origin == backgroundInfo.Origin &&
@@ -2248,18 +2255,22 @@ func (r *liveAPIRig) parkBackgroundRequests(t *testing.T) *parkedHold {
 }
 
 // releaseBackgroundRequests releases parked's hold and returns, once every request it held went out
-// and the bank counted an answer to every attempt of the KV watchers' STREAM.INFO lane, how many
-// requests it held: the window it runs in receives and answers them all.
+// and the bank counted an answer to every attempt of the KV watchers' STREAM.INFO lane, how many of
+// the requests it held were that lane's: the window it runs in receives and answers them all. The
+// hold takes every SDK STREAM.INFO request, so the count keeps to the lane's subjects.
 func (r *liveAPIRig) releaseBackgroundRequests(t *testing.T, parked *parkedHold) uint64 {
 	t.Helper()
 	lane := r.background.lanes[0]
 	control := r.listener.Control
 	seq := control.Seq(t)
 	control.Release(t, parked.hold.ID)
-	var held uint64
+	var held, laneHeld uint64
 	for _, event := range control.Events(t, parked.seq) {
 		if event.Kind == listenertest.EventReached && event.Hold == parked.hold.ID {
 			held++
+			if event.API != nil && lane.subjects.holds(event.API.Subject) {
+				laneHeld++
+			}
 		}
 	}
 	for after := seq; ; {
@@ -2272,7 +2283,7 @@ func (r *liveAPIRig) releaseBackgroundRequests(t *testing.T, parked *parkedHold)
 		}
 		c := lane.counts(r.counts, 0, r.scrapeEvents(t))
 		if released == held && c.attempts == c.resolved {
-			return held
+			return laneHeld
 		}
 		control.Await(t, after, fmt.Sprintf("the %d requests the hold took to be answered", held), func(event listenertest.Event) bool {
 			return event.Family == backgroundInfo.Family && event.Origin == backgroundInfo.Origin &&

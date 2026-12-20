@@ -1855,8 +1855,11 @@ func requireTrafficWarning(t *testing.T, listener *listenertest.Listener, produc
 	requirePublishWarning(t, listener.Output.String(), producer, subject, messageID, cause, count)
 }
 
-// Listener records are JSON, while the bus's default slog bridge and Dispatch's
-// text handler write key=value fields. Fixture identities contain no whitespace.
+// requirePublishWarning counts every unresolved-ownership WARN of producer in output, the log of a
+// process that ran one step alone, whatever its subject, and requires count of them, each naming
+// subject, messageID and cause: a WARN on another copy of the publication is one more, not one
+// left out. Listener records are JSON, while the bus's default slog bridge and Dispatch's text
+// handler write key=value fields. Fixture identities contain no whitespace.
 func requirePublishWarning(t *testing.T, output, producer, subject, messageID, cause string, count int) {
 	t.Helper()
 	var matches int
@@ -1880,16 +1883,16 @@ func requirePublishWarning(t *testing.T, output, producer, subject, messageID, c
 				}
 			}
 		}
-		if attributes["producer"] != producer || attributes["subject"] != subject {
+		if attributes["producer"] != producer {
 			continue
 		}
 		matches++
-		if attributes["level"] != "WARN" || attributes["message_id"] != messageID || attributes["cause"] != cause {
+		if attributes["level"] != "WARN" || attributes["subject"] != subject || attributes["message_id"] != messageID || attributes["cause"] != cause {
 			t.Errorf("unresolved WARN fields=%v, want producer=%s subject=%s message_id=%s cause=%s", attributes, producer, subject, messageID, cause)
 		}
 	}
 	if matches != count {
-		t.Fatalf("unresolved WARN count for %s on %s=%d, want %d", producer, subject, matches, count)
+		t.Fatalf("unresolved WARN count for %s=%d, want %d, on %s", producer, matches, count, subject)
 	}
 	t.Logf("unresolved WARN producer=%s subject=%s message_id=%s cause=%s count=%d", producer, subject, messageID, cause, matches)
 }

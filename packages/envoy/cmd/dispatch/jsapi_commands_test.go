@@ -525,9 +525,9 @@ func serveTopologyMode(word string) func(t *testing.T, prefix string) servedMode
 // stand-in for ssh answers (startHeldSSH), and the row reads it while the stand-in holds its proof's
 // host query, after its every request. create's read of each bucket's stream and its creates are
 // raw requests of the bus's caller stream_subjects, and its other requests, and check's, SDK
-// requests through the bus, under the bus's own operation callers, which the row reads by the
-// recorder's bounds. The run takes its replies under bucketsInbox, and leaves the row's prefix
-// unused.
+// requests through the bus, under the bus's own operation callers. create's row checks each count
+// of its lifetime exactly (bucketsCreateDeltas); check's reads them by the recorder's bounds. The run
+// takes its replies under bucketsInbox, and leaves the row's prefix unused.
 func serveBucketsMode(heldCreate string, args ...string) func(t *testing.T, prefix string) servedMode {
 	return func(t *testing.T, _ string) servedMode {
 		hub, seed := grantedHub(t, natsgrant.Permissions{Publish: []string{"$JS.API.>"}, Subscribe: []string{bucketsInbox + ".>"}})
@@ -541,6 +541,10 @@ func serveBucketsMode(heldCreate string, args ...string) func(t *testing.T, pref
 		} else {
 			ssh = startHeldSSH(t, 1)
 			args = append(slices.Clip(args), "--host", "writer-host", "--ssh", ssh.program)
+		}
+		var want map[string]uint64
+		if heldCreate != "" {
+			want = bucketsCreateDeltas(uint64(len(bus.CopiedBuckets())))
 		}
 		recorder := testnats.RecordJSAPI(t, hub, bucketsInbox)
 		name := "envoy-infra buckets " + strings.Join(args, " ")
@@ -564,7 +568,36 @@ func serveBucketsMode(heldCreate string, args ...string) func(t *testing.T, pref
 			}
 			t.Logf("%s: inbox prefix %s; served metrics %s; its proof's host query held", name, bucketsInbox, metrics)
 		}
-		return servedMode{scrape: func() string { return scrapeMetrics(t, metrics) }, finish: finish, recorder: recorder, prefix: bucketsInbox, held: true}
+		return servedMode{scrape: func() string { return scrapeMetrics(t, metrics) }, finish: finish, recorder: recorder, prefix: bucketsInbox, held: true, want: want}
+	}
+}
+
+// bucketsCreateDeltas is what `envoy-infra buckets create` counts from its lifetime's start to the
+// hub's held answer to the last of its n creates, on a hub that holds no copied bucket and no
+// notification stream. Its client's start reads the notification stream's subjects, an SDK
+// STREAM.INFO the hub answers not found under a stream_subjects operation. Each bucket's judge
+// read is a raw STREAM.INFO of the caller stream_subjects (bus.ServedStreamConfig), answered not
+// found. Each create then looks the bucket up (an SDK STREAM.INFO answered not found, a kv
+// operation that returns the bus's not-found error), asks the account's info (an SDK INFO, a kv
+// operation), and sends its raw STREAM.CREATE of the caller stream_subjects, one operation of that
+// caller. Each of the first n-1 creates' answers comes back, and the lookup that waits for the
+// member to hold the bucket (a kv operation) reads its stream twice; the last create's answer is
+// held, so it has its attempt and nothing else.
+func bucketsCreateDeltas(n uint64) map[string]uint64 {
+	return map[string]uint64{
+		"A STREAM.INFO sdk none":                   1 + n + 2*(n-1),
+		"R STREAM.INFO sdk none 10059":             1 + n,
+		"R STREAM.INFO sdk none none":              2 * (n - 1),
+		"O stream_subjects api coded_error 10059":  1 + n,
+		"A STREAM.INFO raw stream_subjects":        n,
+		"R STREAM.INFO raw stream_subjects 10059":  n,
+		"O kv api returned_error none":             n,
+		"A INFO sdk none":                          n,
+		"R INFO sdk none none":                     n,
+		"O kv api success none":                    n + n - 1,
+		"A STREAM.CREATE raw stream_subjects":      n,
+		"R STREAM.CREATE raw stream_subjects none": n - 1,
+		"O stream_subjects api success none":       n - 1,
 	}
 }
 

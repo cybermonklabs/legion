@@ -79,6 +79,12 @@ const (
 	// barrierFloorAfterPublish: the listener serves the totals of the commit that landed. It waits
 	// on the census's own context. Reached with no hold, it records a passed event.
 	barrierFloorAfterPublish = "floor-after-publish"
+	// barrierFloorBeforeHeard: in the census store, before its copy takes a record of the floor
+	// checkpoint its watcher delivered (censusstate.BeforeFloorHeard), on the watcher's goroutine;
+	// its reached event names the record's revision. The listener serves the checkpoint it took
+	// before, its epoch start with its totals, until the release. It waits until the release or
+	// the listener's stop.
+	barrierFloorBeforeHeard = "floor-before-heard"
 	// barrierRegistrationAfterMarkBeforeEntryWrite: in each pass of a registration (registerPass),
 	// after the pass set the session's machine mark where its previous entry named another machine
 	// id, and before its entry write, holding the session's registration and consumer locks. A
@@ -105,6 +111,7 @@ var observationBarrierNames = []string{
 	barrierFloorBeforeCommit,
 	barrierFloorAfterCommitBeforePublish,
 	barrierFloorAfterPublish,
+	barrierFloorBeforeHeard,
 	barrierRegistrationAfterMarkBeforeEntryWrite,
 	barrierAPIAttemptRecorded,
 	barrierAPIAnswerBeforeAccounting,
@@ -270,7 +277,8 @@ type observedCensus struct {
 // observedFloor is what the floor counting reports at one of its commit's boundaries: the nonce and
 // revision of the floor checkpoint the commit writes over at floor-before-commit (both empty where
 // the bucket holds none), and of the commit that landed at floor-after-commit-before-publish and
-// floor-after-publish.
+// floor-after-publish. At floor-before-heard it is the revision alone of the record the census
+// store's watcher delivered.
 type observedFloor struct {
 	Nonce    string `json:"nonce,omitempty"`
 	Revision uint64 `json:"revision,omitempty"`

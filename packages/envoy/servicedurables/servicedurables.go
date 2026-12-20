@@ -4,7 +4,7 @@
 // service durable. A name that holds a key counts under its form with the key left out, so no
 // value holds a machine id or a project key and a new machine or project adds no series.
 //
-// The package is public and holds no import, so the programs that make these durables in other
+// The package is public and imports no package of this module, so the programs that make these durables in other
 // modules (the Legion daemon, packages/daemon/internal/intake) hold their names to it in their own
 // tests. Which consumer of the stream is a service durable at all, and so takes a value here, is
 // internal/bus's IsServiceDurable: a session's consumer, a passed-over counter, an operator's

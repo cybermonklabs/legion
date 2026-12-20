@@ -35,6 +35,7 @@ var censusSeriesNames = []string{
 var serviceDurableSeriesNames = []string{
 	"envoy_service_durable_acknowledgements_total",
 	"envoy_service_durable_floor_passed_messages_total",
+	"envoy_service_durable_floor_epoch_start_seconds",
 	"envoy_service_durable_uncounted_total",
 	"envoy_service_durable_pending_sequences",
 	"envoy_service_durable_ack_floor",

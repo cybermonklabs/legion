@@ -20,6 +20,40 @@ type censusSeries struct {
 	deregistrations *metrics.FixedCounter
 	topics          *metrics.FixedHistogram
 	roleSends       *metrics.FixedCounter
+	plugins         *metrics.LabelBound
+}
+
+// The bound on the plugin and plugin_version a registration names, which every series that
+// carries them shares (pluginLabels): at most pluginPairLimit pairs, each value of at most
+// pluginValueBytes. pluginPairLimit is well above the builds one listener's lifetime sees, since a
+// plugin can release many versions a week and a version can be a commit hash, so a new build keeps
+// its name.
+const (
+	pluginPairLimit  = 1024
+	pluginValueBytes = 64
+)
+
+// pluginLabels is met's bound on plugin and plugin_version, the one bound envoy_registrations_total
+// and envoy_live_sessions share, so a client that registers again and again under new values
+// grows neither series past pluginPairLimit pairs.
+func pluginLabels(met *metrics.Registry) *metrics.LabelBound {
+	return met.LabelBound(pluginPairLimit,
+		metrics.BoundLabel{Name: "plugin", Form: pluginValue},
+		metrics.BoundLabel{Name: "plugin_version", Form: pluginValue})
+}
+
+// pluginValue reports whether value is a plugin or version the series may keep: empty, as a client
+// that predates the plugin fields names, or printable ASCII of at most pluginValueBytes.
+func pluginValue(value string) bool {
+	if len(value) > pluginValueBytes {
+		return false
+	}
+	for i := range len(value) {
+		if value[i] < ' ' || value[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 func newCensusSeries(met *metrics.Registry) *censusSeries {
@@ -44,6 +78,7 @@ func newCensusSeries(met *metrics.Registry) *censusSeries {
 			"envoy_role_sends_total", "Role sends by entry path and caller class",
 			metrics.Label{Name: "path", Values: []string{"publish", "send_mark", "core_lane"}},
 			metrics.Label{Name: "caller", Values: []string{"session", "daemon", "dispatch", "service", "shared_token", "core_unverified"}}),
+		plugins: pluginLabels(met),
 	}
 }
 
@@ -55,7 +90,8 @@ func (c *censusSeries) registered(body *listenerwire.SubscribeRequest, topics in
 	if body.Delivery != nil && body.Delivery.Resume != nil {
 		resume = "yes"
 	}
-	c.registrations.Inc(strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion), resume)
+	pair := c.plugins.Admit("envoy_registrations_total", strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion))
+	c.registrations.Inc(pair[0], pair[1], resume)
 	c.topics.Observe(float64(topics))
 }
 
@@ -202,7 +238,39 @@ func (c *bindingContributions) rolesHeld() (int64, bool) {
 	return count, true
 }
 
+// registerBindingContributions registers envoy_live_sessions, live's samples with their plugin and
+// version within the bound envoy_registrations_total shares (pluginLabels), and envoy_roles_held.
 func registerBindingContributions(met *metrics.Registry, live func() []metrics.GaugeSample, roles func() (int64, bool)) {
-	met.NewGaugeSetFunc("envoy_live_sessions", "This machine's live sessions while binding ownership and positive evidence are current", live)
+	plugins := pluginLabels(met)
+	met.NewGaugeSetFunc("envoy_live_sessions", "This machine's live sessions while binding ownership and positive evidence are current",
+		func() []metrics.GaugeSample { return boundPlugins(plugins, live()) })
 	met.NewOptionalGaugeFunc("envoy_roles_held", "Roles held by this machine's live sessions while binding ownership and positive evidence are current", roles)
+}
+
+// boundPlugins is samples, each labelled by plugin and plugin_version, with each pair as plugins
+// admits it, the samples of one admitted pair summed into one, since a gauge set answers each label
+// set once.
+func boundPlugins(plugins *metrics.LabelBound, samples []metrics.GaugeSample) []metrics.GaugeSample {
+	if len(samples) == 0 {
+		return nil
+	}
+	counts := make(map[[2]string]int64, len(samples))
+	for _, sample := range samples {
+		var pair [2]string
+		for _, label := range sample.Labels {
+			switch label[0] {
+			case "plugin":
+				pair[0] = label[1]
+			case "plugin_version":
+				pair[1] = label[1]
+			}
+		}
+		plugins.Admit("envoy_live_sessions", pair[:]...)
+		counts[pair] += sample.Value
+	}
+	bounded := make([]metrics.GaugeSample, 0, len(counts))
+	for pair, count := range counts {
+		bounded = append(bounded, metrics.GaugeSample{Labels: [][2]string{{"plugin", pair[0]}, {"plugin_version", pair[1]}}, Value: count})
+	}
+	return bounded
 }

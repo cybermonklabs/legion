@@ -205,11 +205,13 @@ func TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver(t *test
 	}
 
 	// C2, a kill: the stopped listener started again, the prefix of C counted and acknowledged by
-	// the survivor, which then counts the batch after it, is held before its record and killed.
+	// the survivor, which then counts the batch after it, is held before its record and killed. The
+	// successor's count is read before the batch: while the counting listener is held it pulls
+	// nothing, so the successor can take the pin and count part of C before the kill returns.
 	restarted := r.start(t, r.ids[holder])
 	counting := other
-	prefix, batch, rest := r.killedBatch(t, counting)
 	from := restarted.Stored(t, "team")
+	prefix, batch, rest := r.killedBatch(t, counting)
 	r.caughtUp(t)
 	if grown := restarted.Stored(t, "team") - from; grown != len(batch)+len(rest) {
 		t.Fatalf("the successor counted %d messages of C, want the killed batch's %d and the rest's %d, and none of the %d of the acknowledged prefix", grown, len(batch), len(rest), len(prefix))

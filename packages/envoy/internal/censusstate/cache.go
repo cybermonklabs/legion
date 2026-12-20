@@ -78,6 +78,9 @@ func (c cache) BeginRead(read kvwatch.Read) {
 // before it (decodeLocked). It logs a value it could not read, which removed the key's record.
 func (c cache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	s := c.s
+	if hold := BeforeFloorHeard; hold != nil && entry.Key == FloorKey {
+		hold(entry.Revision)
+	}
 	s.mu.Lock()
 	var unreadable error
 	if kvchunk.IsChunkKey(entry.Key) {
@@ -93,6 +96,13 @@ func (c cache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 			slog.String("key", entry.Key), slog.Uint64("revision", entry.Revision), slog.String("error", unreadable.Error()))
 	}
 }
+
+// BeforeFloorHeard, when not nil, is called on the watcher's goroutine with the revision of each
+// record of FloorKey the watcher delivers, before the copy takes it; nil, as everywhere but the
+// listener's observation build, calls nothing. A call that waits keeps the store serving the
+// checkpoint it took before, so a test holds one listener at an older floor epoch than another. It
+// is called before mu is taken, so the store's own commits and every reader go on while it waits.
+var BeforeFloorHeard func(revision uint64)
 
 // CompleteRead removes every record and chunk the read found no evidence of: the bucket no longer
 // holds that key.

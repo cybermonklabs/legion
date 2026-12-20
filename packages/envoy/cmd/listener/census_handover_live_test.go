@@ -65,6 +65,10 @@ func TestTheCensusCountsOnceAcrossALeaderMoveAndALostRecord(t *testing.T) {
 	if err := wire.js.DeleteKeyValue(wire.ctx, bus.CensusBucket); err != nil {
 		t.Fatalf("delete the census bucket: %v", err)
 	}
+	// The holder's first request once released reads the deleted bucket's stream, which the code
+	// under test sends once, so every member applies the removal first
+	// (docs/testing/a-request-after-a-delete-on-a-cluster.md).
+	cluster.AwaitMetaApplied(t)
 	wire.purged(t, jetstream.WithPurgeSequence(held[2]+1))
 	testwait.Until(t, fmt.Sprintf("the census durable's acknowledgement floor to pass the purged batch through %d", held[2]), func() (string, bool) {
 		info, err := wire.consumers.CensusInfo(wire.ctx)

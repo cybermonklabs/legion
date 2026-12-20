@@ -517,6 +517,14 @@ func (r *acksRig) requireSessionAcknowledged(t *testing.T) {
 // sent it, so the server can hold an answer a moment before the program's count shows it: the
 // bodies compared are read once every count has grown at least as far as the test expects, and
 // then must have grown exactly that far.
+//
+// The counts are exact because each durable's acknowledgement window is far above its handling and
+// its acknowledgement's trip (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md):
+// the listener's durable waits consumerAckWait, 60 s in this build, and Dispatch's intake durables
+// intakeTuning.ackWait, a message timeout for each outstanding message plus a minute. Each handling
+// here takes milliseconds, and an acknowledgement's trip to the server was measured at 517 ms at its
+// largest, so a repeat the counts would see needs a whole window to pass before the acknowledgement
+// lands. The limit's repeated deliveries are the NAKs the test makes, counted as the terminal end.
 func (r *acksRig) requireCounts(t *testing.T, listenerBefore, dispatchBefore string) {
 	t.Helper()
 	want := map[[3]string]float64{}

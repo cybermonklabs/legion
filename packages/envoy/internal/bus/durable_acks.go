@@ -52,8 +52,7 @@ func (a *DurableAcks) Ack(durable string) {
 }
 
 // Term counts a term the program sent for a message of the durable named durable, as
-// DurableTerminal: the server delivers that message no more. No program sends a term today: the
-// listener and Dispatch answer with an acknowledgement or a NAK alone.
+// DurableTerminal: the server delivers that message no more.
 func (a *DurableAcks) Term(durable string) {
 	a.count(durable, DurableTerminal)
 }

@@ -9,14 +9,9 @@
 package main
 
 import (
-	"bufio"
 	"log/slog"
-	"net"
 	"net/http"
-	"os"
-	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -84,8 +79,8 @@ type censusRecords struct {
 	replica  string
 	pending  atomic.Int64
 	pairings atomic.Uint64
-	// hooks are the test build's holds (censusRecordHooksBuild), nil in every other build.
-	hooks *censusRecordHooks
+	// hooks are where the observation build holds, panics or signals (censusRecordHooks).
+	hooks censusRecordHooks
 	// stop ends the process-record ticker, which closes ticked once it has returned.
 	stop, ticked chan struct{}
 }
@@ -112,12 +107,12 @@ func registerCensusRecordSequence(met *metrics.Registry, process *metrics.Proces
 }
 
 // write issues the next record sequence number and only then writes the record of kind with
-// attrs, after the keys every record carries. held is the record the test build may hold between
-// the two (censusHookRecordHeld).
+// attrs, after the keys every record carries. held is a registration's record, which the
+// observation build may hold between the two (censusRecordHooks.recordIssued).
 func (c *censusRecords) write(kind string, held bool, attrs ...slog.Attr) {
 	stamp := c.process.Issue()
 	if held {
-		c.hooks.reach(censusHookRecordHeld)
+		c.hooks.recordIssued()
 	}
 	c.logger.Info(censusRecordMessage, append([]slog.Attr{
 		slog.String("kind", kind),
@@ -128,9 +123,9 @@ func (c *censusRecords) write(kind string, held bool, attrs ...slog.Attr) {
 	}, attrs...)...)
 }
 
-// tick writes a process record at every interval until stop. The test build may hold it once a
-// record is written, before it waits for the next tick, so it issues no number while held
-// (censusHookProcessTicker).
+// tick writes a process record at every interval until stop. The observation build may hold it
+// once a record is written, before it waits for the next tick, so it issues no number while held
+// (censusRecordHooks.processRecorded).
 func (c *censusRecords) tick(interval time.Duration) {
 	defer close(c.ticked)
 	ticker := time.NewTicker(interval)
@@ -141,7 +136,7 @@ func (c *censusRecords) tick(interval time.Duration) {
 			return
 		case <-ticker.C:
 			c.write(censusRecordProcess, false)
-			c.hooks.reach(censusHookProcessTicker)
+			c.hooks.processRecorded()
 		}
 	}
 }
@@ -150,15 +145,15 @@ func (c *censusRecords) tick(interval time.Duration) {
 // it stops the process-record ticker and waits for its goroutine, so a write in progress has
 // finished, then names the pending producers, whether the HTTP server's Shutdown returned with no
 // error (shutdownErr), and final, true only when Shutdown completed and nothing is pending, the
-// one case in which this record is the process's last. The test build may hold it after the
-// ticker's end, before it reads the count (censusHookStoppingBeforePending).
+// one case in which this record is the process's last. The observation build may hold it after
+// the ticker's end, before it reads the count (censusRecordHooks.stoppingBeforePending).
 func (c *censusRecords) stopping(shutdownErr error) {
 	if c == nil {
 		return
 	}
 	close(c.stop)
 	<-c.ticked
-	c.hooks.reach(censusHookStoppingBeforePending)
+	c.hooks.stoppingBeforePending()
 	pending := c.pending.Load()
 	completed := shutdownErr == nil
 	c.write(censusRecordStopping, false, slog.Int64("pending", pending), slog.Bool("shutdown_completed", completed), slog.Bool("final", completed && pending == 0))
@@ -178,21 +173,12 @@ func (c *censusRecords) leave() {
 	}
 }
 
-// socketLeft says, in the test build, that the relay socket opened under pairing has left the
-// pending count (censusHookSocketLeft); it holds nothing.
-func (c *censusRecords) socketLeft(pairing uint64) {
-	if c != nil {
-		c.hooks.signal(censusHookSocketLeft, slog.Uint64("pairing", pairing))
+// testHooks is c's hooks (censusRecordHooks), and none for a nil writer.
+func (c *censusRecords) testHooks() censusRecordHooks {
+	if c == nil {
+		return noCensusRecordHooks{}
 	}
-}
-
-// reach holds the caller where the test build armed hook: a relay socket after its upgrade and
-// before attach (censusHookSocketBeforeAttach), or the process's exit after its stopping record
-// (censusHookExit).
-func (c *censusRecords) reach(hook censusRecordHook) {
-	if c != nil {
-		c.hooks.reach(hook)
-	}
+	return c.hooks
 }
 
 // socketOpened writes the relay_socket_opened record of a socket of sessionID whose upgrade
@@ -225,30 +211,25 @@ func (c *censusRecords) socketClosed(pairing uint64, sessionID string, code int,
 // registrationRoute is the registration route's handler next behind the record wrapper: the
 // wrapper joins the pending count before any other work, and its deferred function writes one
 // registration record on a return and while a panic unwinds, with no recover and no status of its
-// own. The test build's hold of a request before it enters the wrapper stands outside it, and so
-// does its one registration served by next alone (censusHookWithoutWrapper), which a test compares
-// the wrapper with.
+// own. The observation build's hold of a request before it enters the wrapper stands outside it,
+// and so does its one registration served by next alone, which a test compares the wrapper with
+// (censusRecordHooks.registrationRoute).
 func (c *censusRecords) registrationRoute(next http.Handler) http.Handler {
 	if c == nil {
 		return next
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c.hooks.reach(censusHookBeforeWrapper)
-		if c.hooks.take(censusHookWithoutWrapper) {
-			next.ServeHTTP(w, r)
-			return
-		}
+	return c.hooks.registrationRoute(func(w http.ResponseWriter, r *http.Request) {
 		c.join()
 		note := &registrationNote{}
 		returned := false
 		defer func() {
-			c.hooks.reach(censusHookBeforeIssue)
+			c.hooks.recordBeforeIssue()
 			c.registration(note, returned)
 			c.leave()
 		}()
 		next.ServeHTTP(&registrationWriter{ResponseWriter: w, note: note}, r)
 		returned = true
-	})
+	}, next)
 }
 
 // registration writes the record of a registration the route's handler answered: committed with
@@ -278,14 +259,6 @@ func (c *censusRecords) registration(note *registrationNote, returned bool) {
 			slog.Bool("client_instance_id_empty", note.instanceEmpty))
 	}
 	c.write(censusRecordRegistration, true, attrs...)
-}
-
-// panicAt panics where the test build armed hook, a hold of one registration: before any status
-// (censusHookPanicBeforeStatus) or after its 200 is written (censusHookPanicAfterCommit).
-func (c *censusRecords) panicAt(hook censusRecordHook) {
-	if c != nil && c.hooks.take(hook) {
-		panic("census record hook: " + string(hook))
-	}
 }
 
 // registrationNote is what the record wrapper learns of one registration: the first status the
@@ -364,185 +337,3 @@ func noteRegistrationAnswer(w http.ResponseWriter, value any) {
 		note.refusalCode = string(answer.Reason)
 	}
 }
-
-// censusRecordHooksBuild turns the census records' test holds on in a test build, which sets it
-// with -ldflags "-X main.censusRecordHooksBuild=on". It is empty in every other build, which holds
-// nothing and reads no standard input.
-var censusRecordHooksBuild string
-
-// censusRecordHook is one hold of the test build, which a test arms with a line "arm <hook>" on
-// the process's standard input; the first reach of it after that is held until "release <hook>".
-type censusRecordHook string
-
-const (
-	// censusHookBeforeWrapper holds a registration request behind authentication, before it
-	// enters the record wrapper.
-	censusHookBeforeWrapper censusRecordHook = "registration-before-wrapper"
-	// censusHookPanicBeforeStatus panics in a registration before any status.
-	censusHookPanicBeforeStatus censusRecordHook = "registration-panic-before-status"
-	// censusHookPanicAfterCommit panics in a registration after its 200 is written.
-	censusHookPanicAfterCommit censusRecordHook = "registration-panic-after-commit"
-	// censusHookWithoutWrapper serves one registration by the route's handler alone, without the
-	// record wrapper, which then neither joins the pending count nor writes a record.
-	censusHookWithoutWrapper censusRecordHook = "registration-without-wrapper"
-	// censusHookBeforeIssue holds a registration's record before its number is issued.
-	censusHookBeforeIssue censusRecordHook = "registration-before-issue"
-	// censusHookRecordHeld holds a registration's record after its number is issued and before
-	// it is written.
-	censusHookRecordHeld censusRecordHook = "registration-record-held"
-	// censusHookProcessTicker holds the process-record ticker once it has written a process
-	// record, before it waits for its next tick.
-	censusHookProcessTicker censusRecordHook = "process-record-ticker"
-	// censusHookSocketInUpgrade holds a relay socket inside its upgrade, once its connection is
-	// hijacked and before the upgrade answers.
-	censusHookSocketInUpgrade censusRecordHook = "socket-in-upgrade"
-	// censusHookSocketBeforeAttach holds a relay socket after its upgrade and before attach.
-	censusHookSocketBeforeAttach censusRecordHook = "socket-before-attach"
-	// censusHookSocketLeft is no hold and is never armed: each relay socket writes its line, with
-	// the socket's pairing, once its deferred leave of the pending count has run.
-	censusHookSocketLeft censusRecordHook = "socket-left"
-	// censusHookStoppingBeforePending holds the stopping record once the process-record ticker
-	// has ended, before it reads the pending count.
-	censusHookStoppingBeforePending censusRecordHook = "stopping-before-pending"
-	// censusHookExit holds the process's exit after its stopping record.
-	censusHookExit censusRecordHook = "exit"
-)
-
-// censusRecordHookLine is the message of the line a hold writes when it is armed, reached and
-// released, and of the line a signal writes, its hook and step in their fields.
-const censusRecordHookLine = "census record hook"
-
-// censusRecordHooks are the test build's holds: armed holds no reach has caught yet, and holds
-// caught and waiting for their release, by hook. A nil censusRecordHooks holds nothing.
-type censusRecordHooks struct {
-	logger *logging.Logger
-	mu     sync.Mutex
-	armed  map[censusRecordHook]chan struct{}
-	held   map[censusRecordHook]chan struct{}
-}
-
-// startCensusRecordHooks is the test build's holds, reading their commands from standard input,
-// or nil when the build did not set censusRecordHooksBuild. A value other than on stops the binary.
-func startCensusRecordHooks(logger *logging.Logger) *censusRecordHooks {
-	switch censusRecordHooksBuild {
-	case "":
-		return nil
-	case "on":
-	default:
-		panic("main.censusRecordHooksBuild is " + strconv.Quote(censusRecordHooksBuild) + ", want on or empty")
-	}
-	h := &censusRecordHooks{logger: logger, armed: map[censusRecordHook]chan struct{}{}, held: map[censusRecordHook]chan struct{}{}}
-	go func() {
-		lines := bufio.NewScanner(os.Stdin)
-		for lines.Scan() {
-			command, hook, _ := strings.Cut(strings.TrimSpace(lines.Text()), " ")
-			switch command {
-			case "arm":
-				h.arm(censusRecordHook(hook))
-			case "release":
-				h.release(censusRecordHook(hook))
-			}
-		}
-	}()
-	return h
-}
-
-// arm arms hook for its next reach.
-func (h *censusRecordHooks) arm(hook censusRecordHook) {
-	h.mu.Lock()
-	h.armed[hook] = make(chan struct{})
-	h.mu.Unlock()
-	h.logger.Info(censusRecordHookLine, slog.String("hook", string(hook)), slog.String("step", "armed"))
-}
-
-// release lets the reach hook holds go on, or disarms hook where no reach caught it yet.
-func (h *censusRecordHooks) release(hook censusRecordHook) {
-	h.mu.Lock()
-	released, held := h.held[hook]
-	if held {
-		delete(h.held, hook)
-		close(released)
-	} else {
-		delete(h.armed, hook)
-	}
-	h.mu.Unlock()
-}
-
-// take reports whether hook is armed and disarms it, for a hook that holds nothing.
-func (h *censusRecordHooks) take(hook censusRecordHook) bool {
-	if h == nil {
-		return false
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	_, armed := h.armed[hook]
-	delete(h.armed, hook)
-	return armed
-}
-
-// armedFor reports whether hook is armed, leaving it armed.
-func (h *censusRecordHooks) armedFor(hook censusRecordHook) bool {
-	if h == nil {
-		return false
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	_, armed := h.armed[hook]
-	return armed
-}
-
-// reach holds the caller where hook is armed, until its release.
-func (h *censusRecordHooks) reach(hook censusRecordHook) {
-	if h == nil {
-		return
-	}
-	h.mu.Lock()
-	released, armed := h.armed[hook]
-	if armed {
-		delete(h.armed, hook)
-		h.held[hook] = released
-	}
-	h.mu.Unlock()
-	if !armed {
-		return
-	}
-	h.logger.Info(censusRecordHookLine, slog.String("hook", string(hook)), slog.String("step", "held"))
-	<-released
-	h.logger.Info(censusRecordHookLine, slog.String("hook", string(hook)), slog.String("step", "released"))
-}
-
-// signal writes the line of hook at step signalled, with attrs after its fields, and holds
-// nothing.
-func (h *censusRecordHooks) signal(hook censusRecordHook, attrs ...slog.Attr) {
-	if h == nil {
-		return
-	}
-	h.logger.Info(censusRecordHookLine, append([]slog.Attr{slog.String("hook", string(hook)), slog.String("step", "signalled")}, attrs...)...)
-}
-
-// upgradeWriter is w for a relay socket's upgrade: where the test build armed
-// censusHookSocketInUpgrade, a writer whose Hijack holds once the connection is hijacked.
-func (c *censusRecords) upgradeWriter(w http.ResponseWriter) http.ResponseWriter {
-	if c == nil || !c.hooks.armedFor(censusHookSocketInUpgrade) {
-		return w
-	}
-	return &hijackHeld{ResponseWriter: w, hooks: c.hooks}
-}
-
-// hijackHeld is a relay socket's writer in the test build whose Hijack hijacks the connection and
-// then holds at censusHookSocketInUpgrade.
-type hijackHeld struct {
-	http.ResponseWriter
-	hooks *censusRecordHooks
-}
-
-func (w *hijackHeld) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
-	if err == nil {
-		w.hooks.reach(censusHookSocketInUpgrade)
-	}
-	return conn, rw, err
-}
-
-// Unwrap is the writer under the hold.
-func (w *hijackHeld) Unwrap() http.ResponseWriter { return w.ResponseWriter }

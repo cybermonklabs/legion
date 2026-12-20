@@ -34,6 +34,7 @@ const (
 	BarrierFloorBeforeCommit                     = "floor-before-commit"
 	BarrierFloorAfterCommitBeforePublish         = "floor-after-commit-before-publish"
 	BarrierFloorAfterPublish                     = "floor-after-publish"
+	BarrierFloorBeforeHeard                      = "floor-before-heard"
 	BarrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
 )
 
@@ -54,6 +55,7 @@ var Barriers = []string{
 	BarrierFloorBeforeCommit,
 	BarrierFloorAfterCommitBeforePublish,
 	BarrierFloorAfterPublish,
+	BarrierFloorBeforeHeard,
 	BarrierRegistrationAfterMarkBeforeEntryWrite,
 	BarrierAPIAttemptRecorded,
 	BarrierAPIAnswerBeforeAccounting,
@@ -68,6 +70,31 @@ var Barriers = []string{
 	BarrierConsumerNamesBeforePage,
 	BarrierConsumerNamesAfterFailure,
 }
+
+// The census records' hooks of the listener's observation build, as the control server's
+// census-record-hooks routes name them (cmd/listener's census_record_hooks_control.go says where
+// each is): holds, which wait from a reach until their release, the two panics of a registration,
+// one registration served without the record wrapper, and the line each relay socket writes once
+// it has left the pending count, which no test arms.
+const (
+	CensusHookBeforeWrapper         = "registration-before-wrapper"
+	CensusHookPanicBeforeStatus     = "registration-panic-before-status"
+	CensusHookPanicAfterCommit      = "registration-panic-after-commit"
+	CensusHookWithoutWrapper        = "registration-without-wrapper"
+	CensusHookBeforeIssue           = "registration-before-issue"
+	CensusHookRecordHeld            = "registration-record-held"
+	CensusHookProcessTicker         = "process-record-ticker"
+	CensusHookSocketInUpgrade       = "socket-in-upgrade"
+	CensusHookSocketBeforeAttach    = "socket-before-attach"
+	CensusHookSocketLeft            = "socket-left"
+	CensusHookStoppingBeforePending = "stopping-before-pending"
+	CensusHookExit                  = "exit"
+)
+
+// CensusHookLine is the message of the log line a census records' hook writes when a hold catches
+// a reach and when it releases it (step held, released) and when a relay socket has left the
+// pending count (step signalled, with the socket's pairing), its hook and step in their fields.
+const CensusHookLine = "census record hook"
 
 // The kinds of the control stream's events (Event.Kind).
 const (
@@ -188,7 +215,8 @@ type CensusReport struct {
 // FloorReport is what the floor counting reports at one of its commit's boundaries: the nonce and
 // revision of the floor checkpoint the commit writes over at floor-before-commit (both empty where
 // the bucket holds none), and of the commit that landed at floor-after-commit-before-publish and
-// floor-after-publish.
+// floor-after-publish. At floor-before-heard it is the revision alone of the record the census
+// store's watcher delivered.
 type FloorReport struct {
 	Nonce    string `json:"nonce,omitempty"`
 	Revision uint64 `json:"revision,omitempty"`
@@ -287,6 +315,20 @@ func (c *Control) Holds(t testing.TB) []Hold {
 func (c *Control) Release(t testing.TB, id string) {
 	t.Helper()
 	c.call(t, http.MethodPost, "/test/holds/"+url.PathEscape(id)+"/release", nil, http.StatusNoContent, nil)
+}
+
+// ArmCensusHook arms the census records' hook for its next reach (CensusHookBeforeWrapper and the
+// rest).
+func (c *Control) ArmCensusHook(t testing.TB, hook string) {
+	t.Helper()
+	c.call(t, http.MethodPost, "/test/census-record-hooks/"+url.PathEscape(hook)+"/arm", nil, http.StatusNoContent, nil)
+}
+
+// ReleaseCensusHook lets the reach the census records' hook holds go on, or disarms the hook where
+// no reach took it yet.
+func (c *Control) ReleaseCensusHook(t testing.TB, hook string) {
+	t.Helper()
+	c.call(t, http.MethodPost, "/test/census-record-hooks/"+url.PathEscape(hook)+"/release", nil, http.StatusNoContent, nil)
 }
 
 // Events is every event numbered after after, as the listener holds them now.

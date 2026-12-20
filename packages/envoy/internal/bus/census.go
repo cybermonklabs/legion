@@ -46,11 +46,8 @@ const CensusPriorityGroup = "census"
 // most these to the next.
 const CensusMaxAckPending = 256
 
-// CensusMinPinnedTTL is the shortest PinnedTTL MakeCensusConsumer takes: the floor of a test
-// build's shorter one, where a deployment's listener gives 30 s. A third of it is each fetch's
-// maximum wait (CensusPull.Fetch), and nats.go ends a fetch at most a second past its wait, so a
-// holder that fetches again as soon as a fetch returns sends its next pull, which keeps its pin,
-// within a third of the PinnedTTL and a second: at this floor, within two of its three seconds.
+// CensusMinPinnedTTL leaves room for idle pulls to renew the pin: each fetch is bounded at a
+// third of the durable's PinnedTTL, with the SDK's server-expiry margin inside that bound.
 const CensusMinPinnedTTL = 3 * time.Second
 
 // ErrCensusConsumerNotFound is returned by a census call on a stream that holds no census durable:
@@ -229,19 +226,24 @@ func (m CensusMessage) Ack() error {
 }
 
 // Fetch takes the census's next messages, at most CensusMaxAckPending, with one pull request
-// through CensusPriorityGroup under the pin id nats.go holds for this pull, waiting at most a
-// third of the durable's PinnedTTL (nats.go's Fetch with FetchMaxWait). It uses no Consume and
-// asks for nothing ahead, so no message waits in a client buffer past this batch. It returns once
-// the batch is full or its wait has passed, which nats.go bounds by the wait and one second more,
-// with the messages in the order the server delivered them, which is stream order.
+// through CensusPriorityGroup under the pin id nats.go holds for this pull. FetchContext cancels
+// the reply subscription when ctx ends, so stopping a listener need not wait for a pull that
+// holds nothing counted. Its deadline bounds the wait at a third of the durable's PinnedTTL;
+// nats.go leaves a margin before that deadline for the server's expiry answer. It uses no Consume
+// and asks for nothing ahead, so no message waits in a client buffer past this batch.
 //
 // The server's 423 answer to a pin id it no longer pins is returned as ErrCensusHoldLost. Any
-// other error the batch ended with, such as a move of the durable's leader, is returned as it is,
-// named ErrReconnecting where nats.go refused the pull while it reconnects the connection
-// (Reconnecting). An error returns no message: one the server delivered to a batch that failed
-// stays unacknowledged and is delivered again once the durable's AckWait has passed.
-func (p *CensusPull) Fetch() ([]CensusMessage, error) {
-	batch, err := p.consumer.Fetch(CensusMaxAckPending, jetstream.FetchMaxWait(p.maxWait), jetstream.FetchPriorityGroup(CensusPriorityGroup))
+// other error the batch ended with, such as a move of the durable's leader or cancellation, is
+// returned as it is, named ErrReconnecting where nats.go refused the pull while it reconnects the
+// connection (Reconnecting). An error returns no message: one the server delivered to a batch
+// that failed stays unacknowledged and is delivered again once the durable's AckWait has passed.
+func (p *CensusPull) Fetch(ctx context.Context) ([]CensusMessage, error) {
+	fetchCtx, cancel := context.WithTimeout(ctx, p.maxWait)
+	defer cancel()
+	if err := fetchCtx.Err(); err != nil {
+		return nil, fmt.Errorf("bus: fetch the census: %w", err)
+	}
+	batch, err := p.consumer.Fetch(CensusMaxAckPending, jetstream.FetchContext(fetchCtx), jetstream.FetchPriorityGroup(CensusPriorityGroup))
 	if err != nil {
 		return nil, fmt.Errorf("bus: fetch the census: %w", Reconnecting(err))
 	}

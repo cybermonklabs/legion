@@ -170,7 +170,7 @@
   {
     "Package": "cmd/listener",
     "Function": "startRoleForward",
-    "Helper": "Client.StartRequestStoredWithin",
+    "Helper": "Client.StartRequestStoredWithinBy",
     "Calls": 2,
     "RecoversIn": "sendToRole retries with the same message ID; finishRoleForward releases its slot and answers delivery_failed",
     "Kind": "write-twice-safe",
@@ -217,7 +217,7 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "Client.KeptRoleForLaneSubjects",
+    "Function": "Client.KeptRoleForLaneSubjectsBy",
     "Helper": "RequestOnConnection",
     "Calls": 1,
     "RecoversIn": "cmd/listener.keptRoleLanes; lets the role's guard go, waits for Reconnected within roleKeepDrainWindow and reads again",
@@ -278,7 +278,7 @@
   {
     "Package": "internal/bus",
     "Function": "Client.consumerRequest",
-    "Helper": "requestGated",
+    "Helper": "Client.request",
     "Calls": 1,
     "RecoversIn": "listener.relockAfterReconnect, relay.connectionLost or sweep/list loops; releases locks before Reconnected",
     "Kind": "write",

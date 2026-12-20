@@ -14,10 +14,12 @@ body: |-
   give-up (`envoy_dispatch_intake_give_ups_total`), and the census holder counts the messages each
   other durable's acknowledgement floor passes into the same bucket
   (`envoy_service_durable_floor_passed_messages_total`, `envoy_service_durable_uncounted_total`,
-  `envoy_service_durable_ack_floor`, `envoy_service_durable_pending_sequences`). The listener also
-  writes a census record of each registration, relay socket, its process and its stop, numbered
-  within its process lifetime, and serves `envoy_census_record_sequence_issued` beside that
-  lifetime (`envoy_jetstream_api_lifetime_id`, `envoy_jetstream_api_lifetime_start_seconds`).
+  `envoy_service_durable_ack_floor`, `envoy_service_durable_pending_sequences`), with
+  `envoy_service_durable_floor_epoch_start_seconds` identifying the committed counting epoch;
+  a reading takes the totals of the listeners that serve the newest epoch start.
+  The listener also writes a census record of each registration, relay socket, its process and
+  its stop, numbered within its process lifetime, and serves `envoy_census_record_sequence_issued`
+  beside that lifetime (`envoy_jetstream_api_lifetime_id`, `envoy_jetstream_api_lifetime_start_seconds`).
   Only listener grants hold the bucket (`natsgrant.Census`): a deployment carries the grant in the
   hub's static listener authorization and in the NATS auth service. Without the bucket grant,
   the census counts nothing and delivery is unchanged. A listener without the session-consumer
@@ -28,7 +30,7 @@ body: |-
   The listener serves registration (`envoy_registrations_total`), deregistration-result
   (`envoy_session_deregistrations_total`), session-start/end (`envoy_session_starts_total`,
   `envoy_session_ends_total`), topics-per-registration (`envoy_session_topics`,
-  `envoy_session_topics_max`) and role-send (`envoy_role_sends_total`) metrics, with whole
+  `envoy_session_topics_max`) and role-send (`envoy_role_sends_total`) metrics, with bounded
   plugin/version labels and fixed result, path and caller lists. Live-session
   (`envoy_live_sessions`) and held-role (`envoy_roles_held`) gauges contribute only while the
   process owns its machine's durable binding, has positive binding evidence less than 90 seconds
@@ -36,8 +38,7 @@ body: |-
   Native lifecycle counts include successful calls whose callers stopped waiting; renewals, refused
   calls, repeated absent stops and local expiry do not create lifecycle events. Bucket MaxAge expiry
   is uncounted, so starts minus ends is not a live-session count. Each role send logs its caller
-  class and principal or session. The observation-only build can move metric freshness and run the
-  production durable probe without changing delivery ownership or native deadlines.
+  class and principal or session.
 
   The listener counts verified webhook deliveries (`envoy_webhook_deliveries_total`), header and
   signature refusals (`envoy_webhook_refused_total`), body sizes (`envoy_webhook_body_bytes`)
@@ -45,9 +46,18 @@ body: |-
   observations (`envoy_ci_observations_total`). Relay replies count by word in
   `envoy_relay_replies_total`.
 
+  Client-chosen labels have length and form checks. Registration and live-session metrics share
+  a limit of 1,024 plugin/version pairs, and the webhook delivery counter admits at most 64
+  route/event/hook combinations. Excess combinations count under `other`, with one warning per
+  table; the live-session gauge sums overflow sessions rather than dropping them.
+
   The listener and Dispatch serve `envoy_logical_publishes_total`,
   `envoy_logical_publish_records_total` and `envoy_logical_publish_retries_total` for logical
-  publications, stored records and retries.
+  publications, stored records and retries. An outbox publication whose transport the committing
+  hold did not see counts as `unobserved`: a role destination an earlier hold recorded, or an
+  event committed with no send, such as an ownerless event. A listener or webhook publication that
+  ends before any publish entry selected a transport counts as `unobserved` too. `other` means both
+  transports were selected.
 
   The listener, Dispatch, Dispatch's `redeliver-webhooks` mode, envoy-mcp, natstail, and
   `envoy-infra topology` and `envoy-infra buckets` (on `ENVOY_METRICS_ADDR`) serve a
@@ -56,6 +66,16 @@ body: |-
   `envoy_jetstream_operation_outcomes_total`, `envoy_jetstream_api_unresolved_balance`,
   `envoy_jetstream_api_cut_timestamp_seconds` and `envoy_jetstream_api_cut_valid`.
   The balance is unresolved observation evidence, not requests in flight.
+
+  New settings: `ENVOY_INBOX_PREFIX` (the listener's, envoy-mcp's and natstail's API inbox prefix)
+  and `DISPATCH_NATS_INBOX_PREFIX` (Dispatch's), so a recorder can tell each program's requests
+  apart; `ENVOY_STREAM_CENSUS_LIST_INTERVAL` (the census's consumer-list cadence, 5 minutes by
+  default); and `ENVOY_METRICS_ADDR` for natstail and `redeliver-webhooks`, the address their bank
+  is served on. The listener's NATS user takes the census bucket's calls, and the listener's and
+  Dispatch's users the read of a page of the notification stream's consumer names, so each hub's
+  listener and Dispatch users are rendered again before this build runs. A start's role-lane
+  migration now fails on a refused page of the stream's consumer names, where it read the page as
+  empty before.
 time: 2026-12-10T11:51:48Z
 custom:
     Issue: stream-census-durable-counts

@@ -65,7 +65,7 @@ func listenerConsumerAckWait() time.Duration {
 }
 
 // consumerMaxDeliverBuild is a test build's delivery limit of the listener's durable, as
-// strconv.Atoi reads it, which l-v-acks (cmd/dispatch's TestEachAcknowledgementIsCountedWhereItIsSent)
+// strconv.Atoi reads it, which cmd/dispatch's TestEachAcknowledgementIsCountedWhereItIsSent
 // sets with -ldflags "-X main.consumerMaxDeliverBuild=3", so a message whose every delivery the
 // listener answers with a NAK reaches the last delivery the limit allows within seconds. It is
 // empty in every other build, whose durables take consumerMaxDeliver.

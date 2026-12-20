@@ -2,9 +2,11 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,7 +92,7 @@ func requireOutboxPublishes(t *testing.T, met *metrics.Registry, copies *issueCo
 			t.Errorf("%s must equal %d; scrape:\n%s", cell, want, rr.Body.String())
 		}
 	}
-	for _, other := range []string{"core", "jetstream", "other"} {
+	for _, other := range []string{"core", "jetstream", "other", "unobserved"} {
 		if other == transport {
 			continue
 		}
@@ -142,6 +144,30 @@ func (w cancelAfterTopicWindow) PublishAsync(item contracts.Envelope) <-chan err
 		return answered(err)
 	}
 	return answer
+}
+
+// refuseSubject is the client with each of its windows refusing one subject before anything is
+// sent, so the event's other destinations reach the stream and the event backs off with them
+// recorded.
+type refuseSubject struct {
+	*bus.Client
+	subject string
+}
+
+func (p refuseSubject) WindowUntil(deadline func() time.Time) bus.Sender {
+	return refuseSubjectWindow{Sender: p.Client.WindowUntil(deadline), subject: p.subject}
+}
+
+type refuseSubjectWindow struct {
+	bus.Sender
+	subject string
+}
+
+func (w refuseSubjectWindow) PublishAsync(item contracts.Envelope) <-chan error {
+	if item.Topic == w.subject {
+		return answered(errors.New("the test refuses this subject before sending it"))
+	}
+	return w.Sender.PublishAsync(item)
 }
 
 func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *testing.T) {
@@ -327,4 +353,131 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 		}
 		requireOutboxPublishes(t, met, copies, "jetstream", 1, 2, 1)
 	})
+}
+
+// A later hold counts the transports of its own sends, jetstream for each topic or session
+// destination an earlier hold recorded, and unobserved for each role destination an earlier hold
+// recorded, whether that hold forwarded, kept or skipped it. A hold that recorded a role
+// destination itself still knows its transport.
+func TestOutboxPublicationCountsTheTransportsOfDestinationsAnEarlierHoldRecorded(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, route, transport            string
+		forward, anotherProcess, sameHold bool
+		// refusedCopy blocks the first hold by refusing the author's copy before it is sent, in
+		// place of a mention still being sent: a copy kept for an unheld role waits for any live
+		// mention of the comment (roleCopyWaitsForAMention), so the first hold would keep nothing.
+		// The later hold then sends that copy.
+		refusedCopy bool
+		// records counts the first hold's native records, the project-keyed owner copy aside.
+		records int
+	}{
+		{name: "topic", transport: "jetstream", records: 1},
+		{name: "topic and core forward", route: "role:reviewer", transport: "unobserved", forward: true, records: 2},
+		{name: "topic and kept role", route: "role:reviewer", transport: "unobserved", refusedCopy: true, records: 2},
+		{name: "topic and skipped role", route: "role:-reviewer", transport: "unobserved", records: 1},
+		{name: "same hold observes the core forward", route: "role:reviewer", transport: "other", forward: true, sameHold: true, records: 2},
+		{name: "same hold observes the kept role", route: "role:reviewer", transport: "jetstream", refusedCopy: true, sameHold: true, records: 2},
+		{name: "another process commits the topic", transport: "jetstream", anotherProcess: true, records: 1},
+		{name: "another process commits the core forward", route: "role:reviewer", transport: "unobserved", forward: true, anotherProcess: true, records: 2},
+		{name: "another process commits the kept role", route: "role:reviewer", transport: "unobserved", refusedCopy: true, anotherProcess: true, records: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRoleRig(t)
+			rig.database, _ = frozenDatabaseClock(t, rig.database)
+			if row.forward {
+				rig.claim(t, "reviewer", "ses_cross_hold", session.SessionEntry{SelfSubscribed: true})
+			}
+			copies := watchIssueCopies(t, rig)
+			var route *string
+			if row.route != "" {
+				route = &row.route
+			}
+			seedIssue(t, rig.database, "T-1", route)
+			author := contracts.LegacyAgentSubject("s1")
+			root := seedComment(t, rig.database, "T-1", model.Actor{Kind: "session", ID: "s1"}, "A draft", nil)
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			comment := model.Comment{IssueKey: new("T-1"), Body: "@s1 review this", ReplyTo: &root}
+			if !row.refusedCopy {
+				comment.Mentions = mentionOf("s1")
+			}
+			comment.ID = seedComment(t, rig.database, "T-1", alice, comment.Body, &root)
+			event := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+				Payload: model.CommentEventPayload{Comment: comment},
+			})
+			if !row.refusedCopy {
+				seedMentionDelivery(t, rig.database, comment.ID, "s1", "pending")
+			}
+			o, met := logicalOutbox(t, rig)
+			if row.refusedCopy {
+				o.deps.Publisher = refuseSubject{Client: rig.client, subject: author}
+			}
+			ctx := poolguard.WithTransactionTracking(testwait.Context(t))
+			o.scan(ctx, unfenced{})
+			if publishedAt(t, rig.database, event.ID) != nil {
+				t.Fatal("the first hold published an event it was blocked from completing")
+			}
+			_, _, recorded := eventState(t, rig.database, event.ID)
+			if !slices.Contains(recorded, "notifications.dispatch.issue.T-1.comment.created") || slices.Contains(recorded, author) {
+				t.Fatalf("the first hold recorded %v, want the owner topic and not %s", recorded, author)
+			}
+			if roleTopic := contracts.RoleTopicPrefix + strings.TrimPrefix(row.route, "role:"); row.route != "" && !slices.Contains(recorded, roleTopic) {
+				t.Fatalf("the first hold recorded %v, want its role destination %s", recorded, roleTopic)
+			}
+			requireOutboxPublishes(t, met, copies, row.transport, 0, row.records, 0)
+			before, err := rig.client.JS().StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !row.sameHold {
+				o.deps.publications.endHold()
+			}
+			if row.anotherProcess {
+				o = holding(t, o.deps)
+			}
+			o.deps.Publisher = rig.client
+			if !row.refusedCopy {
+				if _, err := rig.database.Pool.Exec(ctx, `update comment_deliveries set state = 'sent' where comment_id = $1`, comment.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dueNow(t, rig.database, event.ID)
+			o.scan(ctx, unfenced{})
+			if publishedAt(t, rig.database, event.ID) == nil {
+				t.Fatal("the later hold did not commit the event")
+			}
+			after, err := rig.client.JS().StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sends, records := uint64(0), row.records
+			if row.refusedCopy {
+				sends, records = 1, records+1
+			}
+			if got := after.State.LastSeq - before.State.LastSeq; got != sends {
+				t.Fatalf("the later hold stored %d messages, want %d", got, sends)
+			}
+			if got := storedCopies(t, rig.client, author); got != sends {
+				t.Fatalf("%s holds %d copies, want the later hold's %d", author, got, sends)
+			}
+			requireOutboxPublishes(t, met, copies, row.transport, 1, records, 0)
+		})
+	}
+}
+
+func TestOutboxAnOwnerlessEventCountsAnUnobservedLogicalPublication(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	copies := watchIssueCopies(t, rig)
+	event := appendEvent(t, rig.database, rig.broker, model.Event{
+		Type: "priority.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityCreated},
+	})
+	o, met := logicalOutbox(t, rig)
+	o.scan(testwait.Context(t), unfenced{})
+	if publishedAt(t, rig.database, event.ID) == nil {
+		t.Fatal("the ownerless event did not commit published")
+	}
+	requireOutboxPublishes(t, met, copies, "unobserved", 1, 0, 0)
 }

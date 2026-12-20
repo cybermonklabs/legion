@@ -446,7 +446,7 @@ const (
 const durableRetryDelay = 30 * time.Second
 
 // durableRetryDelayBuild is a test build's durableRetryDelay, as time.ParseDuration reads it, which
-// l-v-acks (cmd/dispatch's TestEachAcknowledgementIsCountedWhereItIsSent) sets with -ldflags
+// cmd/dispatch's TestEachAcknowledgementIsCountedWhereItIsSent sets with -ldflags
 // "-X main.durableRetryDelayBuild=1s" beside consumerMaxDeliverBuild, so the deliveries of a message
 // every one of which the listener answers with a NAK take seconds rather than minutes. It is empty
 // in every other build, and a build that set it to no positive duration stops at the start.

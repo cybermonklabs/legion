@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -611,6 +612,53 @@ func TestARecreatedDurableCountsItsUnseenIntervalUncounted(t *testing.T) {
 	_, state = rig.checkpoint(t)
 	requireCounted(t, "after the new generation acknowledged", state, floorWakeValue, 1, map[string]uint64{floorUncountedRecreated: 3})
 	a.served(t, "after the new generation acknowledged", floorUncountedSeries(floorWakeValue, floorUncountedRecreated), 3)
+}
+
+// A sequence above the replacement's first floor that the old generation read, and that the stream
+// removes before the read that meets the replacement, is one no floor passed and no read hands
+// over: it counts once as unread where it may match. With the old filter, that is a message the old
+// generation held pending, and not one it read and found unmatched; with a filter that matches
+// more, it is every such sequence, whose match the holder cannot know. The replacement's floor
+// passes them later and counts none of them again.
+func TestARemovedSequenceAboveARecreatedDurablesFirstFloorCountsUnread(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		what, filter string
+		unread       uint64
+	}{
+		{"made again with its filter", floorWakeSubject, 1},
+		{"made again with a filter that matches more", "notifications.team.>", 2},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			t.Parallel()
+			rig := newFloorCountRig(t)
+			wake := rig.durable(t, floorWake, []string{floorWakeSubject})
+			a := rig.holder(t, "a")
+			a.read(t)
+			stored := rig.storeN(t, floorWakeSubject, 3)
+			other := rig.store(t, floorOtherSubject)
+			pending := rig.store(t, floorWakeSubject)
+			unmatched := rig.store(t, floorOtherSubject)
+			last := rig.store(t, floorWakeSubject)
+			a.read(t)
+			wake.acked(t, stored...)
+			wake.config.FilterSubject = row.filter
+			wake.remade(t, other+1)
+			rig.deleted(t, pending, unmatched)
+			a.read(t)
+
+			uncounted := map[string]uint64{floorUncountedRecreated: 3, floorUncountedUnread: row.unread}
+			_, state := rig.checkpoint(t)
+			requireCounted(t, "at the read that met the durable made again", state, floorWakeValue, 0, uncounted)
+			requireDurable(t, "at the read that met the durable made again", state, floorWake, other, other, []uint64{last})
+			wake.acked(t, last)
+			wake.awaitFloor(t, last)
+			a.read(t)
+			_, state = rig.checkpoint(t)
+			requireCounted(t, "once the new generation's floor passed the removed sequences", state, floorWakeValue, 1, uncounted)
+			a.served(t, "once the new generation's floor passed the removed sequences", floorUncountedSeries(floorWakeValue, floorUncountedUnread), row.unread)
+		})
+	}
 }
 
 // F6. A matching sequence the holder read, which the stream removes before the floor passes it,
@@ -1311,5 +1359,122 @@ func TestANonHolderServesTheNewestCommittedTotals(t *testing.T) {
 	})
 	if got, ok := listenertest.SampleOf(t, string(otherMet.Text(floorUncountedMetric)), floorUncountedSeries(floorWakeValue, floorUncountedUnread)); !ok || got != 0 {
 		t.Fatalf("the listener serves the unread total %v (served: %t), want the committed 0", got, ok)
+	}
+}
+
+// Losing the checkpoint loses the totals it held, so a reader needs a committed epoch identity
+// beside the replacement totals, including on a listener that does not hold the count.
+func TestAFloorCheckpointTheBucketDoesNotHoldStartsALoggedNewEpoch(t *testing.T) {
+	t.Parallel()
+	rig := newFloorCountRig(t)
+	wake := rig.durable(t, floorWake, []string{floorWakeSubject})
+	a := rig.holder(t, "a")
+	a.read(t)
+	first, _ := rig.checkpoint(t)
+	firstEpoch := requireFloorEpoch(t, a, first)
+	requireNewEpochLogged(t, a, first)
+	stored := rig.store(t, floorWakeSubject)
+	a.read(t)
+	wake.acked(t, stored)
+	wake.awaitFloor(t, stored)
+	a.read(t)
+	_, state := rig.checkpoint(t)
+	requireCounted(t, "before the checkpoint was deleted", state, floorWakeValue, 1, nil)
+	requireNewEpochLogged(t, a, first)
+	if epoch := requireFloorEpoch(t, a, first); !epoch.Equal(firstEpoch) {
+		t.Fatalf("an ordinary commit moved the epoch from %s to %s", firstEpoch, epoch)
+	}
+
+	kv, err := rig.js.KeyValue(rig.ctx, bus.CensusBucket)
+	if err != nil {
+		t.Fatalf("open the census bucket: %v", err)
+	}
+	if err := kv.Delete(rig.ctx, censusstate.FloorKey); err != nil {
+		t.Fatalf("delete the floor checkpoint: %v", err)
+	}
+	b := rig.holder(t, "b")
+	gate := b.hold(barrierFloorAfterCommitBeforePublish)
+	t.Cleanup(gate.open)
+	done := b.readAsync(t)
+	gate.await(t)
+	if body := string(b.met.Text(floorPassedMetric, "envoy_service_durable_floor_epoch_start_seconds")); strings.Contains(body, "\nenvoy_service_durable_floor_epoch_start_seconds ") || strings.Contains(body, "\n"+floorPassedMetric+"{") {
+		t.Fatalf("the holder published its new epoch or totals before publication:\n%s", body)
+	}
+	gate.open()
+	testwait.Receive(t, "the new epoch's commit to publish", done)
+	renewed, state := rig.checkpoint(t)
+	requireCounted(t, "in the epoch over the deleted checkpoint", state, floorWakeValue, 0, nil)
+	requireNewEpochLogged(t, b, renewed)
+	renewedEpoch := requireFloorEpoch(t, b, renewed)
+	if !renewedEpoch.After(firstEpoch) {
+		t.Fatalf("the replacement epoch started at %s, want after %s", renewedEpoch, firstEpoch)
+	}
+	testwait.Until(t, "the non-holder to serve the new epoch and its zero totals together", func() (string, bool) {
+		body := string(a.met.Text(floorPassedMetric, "envoy_service_durable_floor_epoch_start_seconds"))
+		epoch, hasEpoch := listenertest.SampleOf(t, body, "envoy_service_durable_floor_epoch_start_seconds")
+		passed, hasPassed := listenertest.SampleOf(t, body, floorPassedSeries(floorWakeValue))
+		return body, hasEpoch && hasPassed && epoch == float64(renewedEpoch.UnixNano())/1e9 && passed == 0
+	})
+}
+
+// requireNewEpochLogged fails unless h logged one new epoch of the floor checkpoint, the one read
+// holds, naming its stream and revision.
+func requireNewEpochLogged(t *testing.T, h *floorHolder, read censusstate.FloorRead) {
+	t.Helper()
+	lines := h.logs.Lines("floor checkpoint new epoch")
+	if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, fmt.Sprintf(`"revision":%d`, read.Revision)) || !strings.Contains(lines, fmt.Sprintf(`"stream":%q`, read.Record.Stream)) {
+		t.Fatalf("%s logged the new epochs %q, want one at revision %d of the stream %s", h.name, lines, read.Revision, read.Record.Stream)
+	}
+}
+
+// requireFloorEpoch fails unless read's state names its epoch's start and h serves that start,
+// and answers it.
+func requireFloorEpoch(t *testing.T, h *floorHolder, read censusstate.FloorRead) time.Time {
+	t.Helper()
+	var state struct {
+		EpochStartedAt time.Time `json:"epoch_started_at"`
+	}
+	if err := json.Unmarshal(read.Record.State, &state); err != nil {
+		t.Fatalf("read the checkpoint's epoch start: %v", err)
+	}
+	if state.EpochStartedAt.IsZero() {
+		t.Fatal("the committed floor checkpoint has no epoch start")
+	}
+	got, ok := h.sample(t, "envoy_service_durable_floor_epoch_start_seconds")
+	if !ok || got != float64(state.EpochStartedAt.UnixNano())/1e9 {
+		t.Fatalf("epoch series = %v, served %t; want the checkpoint's %s", got, ok, state.EpochStartedAt)
+	}
+	return state.EpochStartedAt
+}
+
+func TestAFloorStateRequiresItsCommittedEpochStart(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, raw string
+		valid     bool
+	}{
+		{"timed", `{"version":1,"epoch_started_at":"2026-12-20T13:00:00Z","floor_passed":{"other":7}}`, true},
+		{"missing start", `{"version":1,"floor_passed":{"other":7}}`, false},
+		{"bad time", `{"version":1,"epoch_started_at":"not-a-time"}`, false},
+		{"future", `{"version":2,"epoch_started_at":"2026-12-20T13:00:00Z"}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			state, err := decodeFloorState(json.RawMessage(row.raw))
+			totals, totalsErr := decodeFloorTotals(json.RawMessage(row.raw))
+			if !row.valid {
+				if err == nil || totalsErr == nil {
+					t.Fatalf("invalid state %s read as state %+v (%v), totals %+v (%v)", row.raw, state, err, totals, totalsErr)
+				}
+				return
+			}
+			if err != nil || totalsErr != nil {
+				t.Fatalf("read timed state: %v, totals: %v", err, totalsErr)
+			}
+			wantStart := time.Date(2026, time.December, 20, 13, 0, 0, 0, time.UTC)
+			if !state.clone().EpochStartedAt.Equal(wantStart) || !totals.epochStart.Equal(wantStart) || totals.passed["other"] != 7 {
+				t.Fatalf("timed state = %+v, totals = %+v; want epoch %s and passed total 7", state, totals, wantStart)
+			}
+		})
 	}
 }

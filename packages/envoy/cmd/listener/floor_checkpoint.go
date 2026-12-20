@@ -32,7 +32,8 @@ var (
 // holder has read the stream for it, each durable it tracks by its consumer name, and the
 // cumulative totals of each fixed `durable` value, which only a commit of the whole state moves.
 type floorState struct {
-	Version int `json:"version"`
+	Version        int       `json:"version"`
+	EpochStartedAt time.Time `json:"epoch_started_at"`
 	// ReadFrontier is the stream's last sequence when the holder last read the stream for the
 	// floor counting: every sequence at or below it was read, as a stored message or a hole.
 	ReadFrontier uint64                   `json:"read_frontier"`
@@ -89,7 +90,7 @@ func newFloorState() *floorState {
 
 // clone is a copy of s that shares nothing a proposal changes with s.
 func (s *floorState) clone() *floorState {
-	next := &floorState{Version: s.Version, ReadFrontier: s.ReadFrontier, Durables: make(map[string]*floorDurable, len(s.Durables)), FloorPassed: make(map[string]uint64, len(s.FloorPassed)), Uncounted: make(map[string]map[string]uint64, len(s.Uncounted))}
+	next := &floorState{Version: s.Version, EpochStartedAt: s.EpochStartedAt, ReadFrontier: s.ReadFrontier, Durables: make(map[string]*floorDurable, len(s.Durables)), FloorPassed: make(map[string]uint64, len(s.FloorPassed)), Uncounted: make(map[string]map[string]uint64, len(s.Uncounted))}
 	for name, durable := range s.Durables {
 		copied := *durable
 		copied.Filters = slices.Clone(durable.Filters)
@@ -167,6 +168,10 @@ func decodeFloorState(raw json.RawMessage) (*floorState, error) {
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%w: it holds more than one JSON object", errFloorStateMalformed)
 	}
+	if state.EpochStartedAt.IsZero() {
+		return nil, fmt.Errorf("%w: it names no epoch start", errFloorStateMalformed)
+	}
+	state.EpochStartedAt = state.EpochStartedAt.UTC()
 	for name, durable := range state.Durables {
 		if durable == nil {
 			return nil, fmt.Errorf("%w: the durable %s holds no state", errFloorStateMalformed, name)

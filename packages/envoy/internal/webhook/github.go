@@ -164,7 +164,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		// A delivery whose signature verified counts once, as the handler returns, under what it
 		// came to: result is set before each answer below, and the action once the body parses.
-		// Its event and its hook (X-GitHub-Hook-ID, the webhook that delivered it) are kept whole.
+		// Its event and its hook (X-GitHub-Hook-ID, the webhook that delivered it) are kept whole
+		// within their bounds (Series.delivery).
 		hook := r.Header.Get("X-GitHub-Hook-ID")
 		result, actionLabel := "", labelNone
 		defer func() { series.delivery(routeGitHub, event, actionLabel, hook, result, len(body)) }()
@@ -203,11 +204,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
 		defer cancelAnswer()
 		// The delivery's publishes, its envelopes' and its CI lane's, are one logical publish, begun
-		// before the first of them and counted once one reached its publisher. The lane's refusals
-		// of a delivery it cannot store (errCILaneNoGUID, errCILaneNoObject) are its publisher's own,
-		// so they count; a delivery refused before any publish, as an envelope that fails validation
-		// is, publishes nothing and counts none, as in Slack. Only the publishes send under the
-		// operation's observer (observed): the CI record writes under answer.
+		// before the first of them and counted once one reached its publisher. A delivery refused
+		// before any publish publishes nothing and counts none, as in Slack: an envelope that fails
+		// validation, and a delivery the CI lane refuses before it builds its envelope
+		// (errCILaneNoGUID, errCILaneNoObject), which is why the lane marks its own publish. Only
+		// the publishes send under the operation's observer (observed): the CI record writes under
+		// answer.
 		publication := options.publishes.Begin(bus.ProducerWebhook)
 		publishing := false
 		defer func() {
@@ -319,8 +321,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// and check_suite alone.
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
 		if laneStored {
-			publishing = true
-			if err := options.publishCILane(observed, w, failures, delivery, event, action, payload, body); err != nil {
+			if err := options.publishCILane(observed, w, failures, delivery, event, action, payload, body, func() { publishing = true }); err != nil {
 				result = failedResult(err)
 				return
 			}

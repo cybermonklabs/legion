@@ -3,21 +3,25 @@ package bus
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// startClickHouseOwner starts a server and connects the stream's owner to it, logging to logs.
-func startClickHouseOwner(t *testing.T, logs *capturedLogs) *Client {
+// startClickHouseOwner starts a server and connects the stream's owner to it, logging to logs, with
+// options added.
+func startClickHouseOwner(t *testing.T, logs *capturedLogs, options ...ConnectOption) *Client {
 	t.Helper()
 	_, uri := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithName(t.Name()), WithLogger(logs.logger))
+	client, err := ConnectOwningStream([]string{uri}, append([]ConnectOption{WithReplicas(1), WithName(t.Name()), WithLogger(logs.logger)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -45,17 +49,36 @@ func durableFilters(t *testing.T, client *Client) ([]string, nats.ConsumerConfig
 // the stream does not carry yet included (nats-server takes a filter the stream does not carry,
 // and delivers its lane once the stream does), and the declared settings: a pull consumer with
 // explicit acknowledgements, from the stream's first message, replayed at once, with no delivery
-// limit, 10,000 pending and 60 s to acknowledge. Asked again, it creates nothing.
+// limit, 10,000 pending and 60 s to acknowledge. Asked again, it creates nothing. The create counts
+// in the client's bank as the bank's rules say: the read of the absent durable is an SDK
+// CONSUMER.INFO answered not found, one durable operation of that coded error, and the create an SDK
+// CONSUMER.CREATE answered with no error, one durable operation that succeeds.
 func TestClickHouseDurableIsCreatedOnceWithEveryDeclaredFilter(t *testing.T) {
 	t.Parallel()
 	logs := captureLogs()
-	client := startClickHouseOwner(t, logs)
+	bank := NewJetStreamAPIBank(metrics.NewProcessIdentity())
+	client := startClickHouseOwner(t, logs, WithJetStreamAPIBank(bank))
 	declared := slices.Sorted(slices.Values(ClickHouseFilters()))
 	if len(declared) != 5 {
 		t.Fatalf("the declaration holds %d filters %v, want the five", len(declared), declared)
 	}
+	before := bankCounts(bank)
 	if err := client.EnsureClickHouseDurable(t.Context()); err != nil {
 		t.Fatalf("ensure the durable: %v", err)
+	}
+	moved := countsSince(before, bankCounts(bank))
+	maps.DeleteFunc(moved, func(key string, _ uint64) bool {
+		return !strings.Contains(key, " CONSUMER.") && !strings.HasPrefix(key, "O durable ")
+	})
+	if want := map[string]uint64{
+		"A CONSUMER.INFO sdk none":        1,
+		"R CONSUMER.INFO sdk none 10014":  1,
+		"O durable api coded_error 10014": 1,
+		"A CONSUMER.CREATE sdk none":      1,
+		"R CONSUMER.CREATE sdk none none": 1,
+		"O durable api success none":      1,
+	}; !maps.Equal(moved, want) {
+		t.Fatalf("the create counted\n%swant\n%s", sortedCounts(moved), sortedCounts(want))
 	}
 	filters, got := durableFilters(t, client)
 	if !slices.Equal(filters, declared) {

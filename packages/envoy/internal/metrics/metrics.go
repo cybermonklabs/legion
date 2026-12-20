@@ -9,12 +9,13 @@
 // histograms that write every series of their lists from their registration
 // on. A counter or a histogram can also keep its leading labels whole, each
 // tuple of their values serving its own block of fixed series from its first
-// count (whole.go). A float gauge holds seconds and timestamps (float.go), and
-// a histogram can carry the gauge of its largest observation over a sliding
-// window (max.go). A snapshot collector writes several fixed-label families
-// from one read of one immutable committed state per scrape
-// (counter_snapshot.go). Registry.Series lists every metric a registry serves,
-// with its labels and their fixed values.
+// count (whole.go), and a bound holds whole labels whose values a client
+// chooses to a form and a number of tuples (bound.go). A float gauge holds
+// seconds and timestamps (float.go), and a histogram can carry the gauge of
+// its largest observation over a sliding window (max.go). A snapshot collector
+// writes several fixed-label families from one read of one immutable committed
+// state per scrape (counter_snapshot.go). Registry.Series lists every metric a
+// registry serves, with its labels and their fixed values.
 package metrics
 
 import (
@@ -58,6 +59,8 @@ type Registry struct {
 	// snapshots holds the snapshot collectors (counter_snapshot.go), in the order they were
 	// registered; each writes all its families from one call of its function.
 	snapshots []*SnapshotCollector
+	// bounds holds the bounds on labels a client chooses (bound.go), by their label names.
+	bounds map[string]*LabelBound
 }
 
 // metric is a metric of the kinds fixed.go, float.go, max.go and whole.go define, as the registry

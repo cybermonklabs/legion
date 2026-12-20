@@ -18,25 +18,26 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func requireWebhookUnresolved(t *testing.T, logs *logtest.Recorder, subject, msgID string, want int) {
+// requireWebhookUnresolved requires that logs holds exactly one unresolved WARN of the webhook
+// producer, whatever its subject, and that it names subject, msgID and the cause no_readback, so a
+// spurious WARN on another subject fails the step too.
+func requireWebhookUnresolved(t *testing.T, logs *logtest.Recorder, subject, msgID string) {
 	t.Helper()
-	var got int
+	var warned []string
 	for _, record := range logs.Records() {
 		if record.Message != "envoy logical publish ownership unresolved" {
 			continue
 		}
 		fields := make(map[string]string)
 		record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.String(); return true })
-		if fields["producer"] != bus.ProducerWebhook || fields["subject"] != subject {
+		if fields["producer"] != bus.ProducerWebhook {
 			continue
 		}
-		got++
-		if record.Level != slog.LevelWarn || fields["message_id"] != msgID || fields["cause"] != "no_readback" {
-			t.Errorf("unresolved WARN fields = %v at %s, want message_id=%s cause=no_readback", fields, record.Level, msgID)
-		}
+		warned = append(warned, fmt.Sprintf("%s subject=%s message_id=%s cause=%s", record.Level, fields["subject"], fields["message_id"], fields["cause"]))
 	}
-	if got != want {
-		t.Fatalf("webhook unresolved WARN count on %s = %d, want %d", subject, got, want)
+	want := fmt.Sprintf("%s subject=%s message_id=%s cause=no_readback", slog.LevelWarn, subject, msgID)
+	if len(warned) != 1 || warned[0] != want {
+		t.Fatalf("webhook unresolved WARNs are %q, want exactly one: %q", warned, want)
 	}
 }
 
@@ -145,7 +146,7 @@ func TestWebhookNativeDuplicateLeavesLostAcknowledgementUnresolved(t *testing.T)
 					t.Fatalf("delivery answered %d", code)
 				}
 				requirePublishCounts(t, met, baseline+1, baseline, 1)
-				requireWebhookUnresolved(t, &logs, route.subject, route.msgID, 1)
+				requireWebhookUnresolved(t, &logs, route.subject, route.msgID)
 				if err := direct.Connection().Flush(); err != nil {
 					t.Fatal(err)
 				}
@@ -186,7 +187,7 @@ func TestWebhookUnansweredAtFinishWarnsWithoutInferringStorage(t *testing.T) {
 			cancel()
 			testwait.Receive(t, "the unanswered webhook handling", done)
 			requirePublishCounts(t, met, 1, 0, 0)
-			requireWebhookUnresolved(t, &logs, route.subject, route.msgID, 1)
+			requireWebhookUnresolved(t, &logs, route.subject, route.msgID)
 		})
 	}
 }

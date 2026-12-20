@@ -79,7 +79,7 @@ func TestEachProducerCountsItsLogicalPublishOnceWithItsRecordsAndRetries(t *test
 
 // logicalCounts is one producer's logical publishes by transport, with its records and retries,
 // as a registry serves them, or how far a row moved them.
-type logicalCounts struct{ core, jetstream, other, records, retries float64 }
+type logicalCounts struct{ core, jetstream, unobserved, other, records, retries float64 }
 
 // readLogicalCounts reads producer's logical publication series from met, and fails the test
 // where met serves one of them not at all.
@@ -99,11 +99,12 @@ func readLogicalCounts(t *testing.T, met *metrics.Registry, producer string) log
 		return read(fmt.Sprintf(`%s{producer=%q,transport=%q}`, bus.LogicalPublishesMetric, producer, transport))
 	}
 	return logicalCounts{
-		core:      logical(bus.TransportCore),
-		jetstream: logical(bus.TransportJetStream),
-		other:     logical(metrics.Other),
-		records:   read(fmt.Sprintf(`%s{producer=%q}`, bus.LogicalPublishRecordsMetric, producer)),
-		retries:   read(fmt.Sprintf(`%s{producer=%q}`, bus.LogicalPublishRetriesMetric, producer)),
+		core:       logical(bus.TransportCore),
+		jetstream:  logical(bus.TransportJetStream),
+		unobserved: logical(bus.TransportUnobserved),
+		other:      logical(metrics.Other),
+		records:    read(fmt.Sprintf(`%s{producer=%q}`, bus.LogicalPublishRecordsMetric, producer)),
+		retries:    read(fmt.Sprintf(`%s{producer=%q}`, bus.LogicalPublishRetriesMetric, producer)),
 	}
 }
 
@@ -113,7 +114,8 @@ func requireLogicalChange(t *testing.T, what string, met *metrics.Registry, prod
 	after := readLogicalCounts(t, met, producer)
 	got := logicalCounts{
 		core: after.core - before.core, jetstream: after.jetstream - before.jetstream, other: after.other - before.other,
-		records: after.records - before.records, retries: after.retries - before.retries,
+		unobserved: after.unobserved - before.unobserved,
+		records:    after.records - before.records, retries: after.retries - before.retries,
 	}
 	if got != want {
 		t.Fatalf("%s: producer %s's series moved by %+v, want %+v", what, producer, got, want)
@@ -182,25 +184,29 @@ func loseHeldAcknowledgement(t *testing.T, relay *testnats.ReplyHoldRelay, clien
 	}
 }
 
-func requireUnresolvedPublish(t *testing.T, logs *logtest.Recorder, producer, subject, msgID, cause string, want int) {
+// requireUnresolvedPublish counts every unresolved-ownership WARN of producer that logs recorded
+// from its record from on (the step's start), whatever its subject, and requires want of them, each
+// naming subject, msgID and cause: a WARN on another copy of the publication is one more, not one
+// left out, and a WARN of an earlier step that shares logs is none of this step's.
+func requireUnresolvedPublish(t *testing.T, logs *logtest.Recorder, from int, producer, subject, msgID, cause string, want int) {
 	t.Helper()
 	var got int
-	for _, record := range logs.Records() {
+	for _, record := range logs.Records()[from:] {
 		if record.Message != "envoy logical publish ownership unresolved" {
 			continue
 		}
 		fields := make(map[string]string)
 		record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.String(); return true })
-		if fields["producer"] != producer || fields["subject"] != subject {
+		if fields["producer"] != producer {
 			continue
 		}
 		got++
-		if record.Level != slog.LevelWarn || fields["message_id"] != msgID || fields["cause"] != cause {
+		if record.Level != slog.LevelWarn || fields["subject"] != subject || fields["message_id"] != msgID || fields["cause"] != cause {
 			t.Errorf("unresolved WARN fields = %v at %s, want producer=%s subject=%s message_id=%s cause=%s", fields, record.Level, producer, subject, msgID, cause)
 		}
 	}
 	if got != want {
-		t.Fatalf("unresolved WARN count for %s on %s = %d, want %d", producer, subject, got, want)
+		t.Fatalf("unresolved WARN count for %s = %d, want %d, on %s", producer, got, want, subject)
 	}
 }
 
@@ -374,6 +380,7 @@ func TestAListenerResendWhoseReadBackFailsCountsNoRecord(t *testing.T) {
 	const sender, target = "ses_logical_unread_sender", "ses_logical_unread_target"
 	for _, route := range logicalRoutes(sender, target) {
 		t.Run(route.name, func(t *testing.T) {
+			from := len(logs.Records())
 			_, uri := testnats.StartConfig(t, listenerGrant("$JS.API.STREAM.MSG.GET."+bus.Stream), []string{"-js"}, false)
 			uri = asListenerUser(t, uri)
 			relay := testnats.StartReplyHoldRelay(t, uri, route.subject)
@@ -401,7 +408,7 @@ func TestAListenerResendWhoseReadBackFailsCountsNoRecord(t *testing.T) {
 			if route.producer == bus.ProducerListenerSend {
 				dedupeKey = contracts.AgentSendDedupeKey(target, key)
 			}
-			requireUnresolvedPublish(t, &logs, route.producer, route.subject, bus.ForwardMsgID(dedupeKey, route.subject), "readback_failed", 1)
+			requireUnresolvedPublish(t, &logs, from, route.producer, route.subject, bus.ForwardMsgID(dedupeKey, route.subject), "readback_failed", 1)
 		})
 	}
 }
@@ -579,6 +586,7 @@ func TestAListenerRoleForwardResendRecoversRecordOnlyOnOwnEventID(t *testing.T) 
 	})
 
 	t.Run("past-withdrawn preserved EventID mismatch", func(t *testing.T) {
+		from := len(logs.Records())
 		const sender, holder, otherHolder, role = "ses_role_pw_sender", "ses_role_pw_holder", "ses_role_pw_other", "role-logical-pw"
 		rig, met, relay, forwardClock, delivery := newRoleRelayRig(t, holder, role, false)
 		subject := contracts.LegacyAgentSubject(holder)
@@ -670,10 +678,11 @@ func TestAListenerRoleForwardResendRecoversRecordOnlyOnOwnEventID(t *testing.T) 
 		requireLogicalChange(t, "request 3 meeting retained EventID past-withdrawn copy", met, bus.ProducerListenerPublish, before, logicalCounts{core: 1, records: 0, retries: 2})
 		requireLogicalChange(t, "inherited-ID forward after its lost Duplicate acknowledgement", met, bus.ProducerListenerPublish, beforeInherited, logicalCounts{core: 1, records: 0, retries: 1})
 		msgID := withdrawnForwardMsgID(storedMsgs[0].MsgID, seq1)
-		requireUnresolvedPublish(t, &logs, bus.ProducerListenerPublish, subject, msgID, "no_readback", 1)
+		requireUnresolvedPublish(t, &logs, from, bus.ProducerListenerPublish, subject, msgID, "no_readback", 1)
 	})
 
 	t.Run("failed ownership read", func(t *testing.T) {
+		from := len(logs.Records())
 		const sender, holder, role = "ses_role_unread_sender", "ses_role_unread_holder", "role-logical-unread"
 		rig, met, relay, forwardClock, _ := newRoleRelayRig(t, holder, role, true)
 		subject := contracts.LegacyAgentSubject(holder)
@@ -690,7 +699,7 @@ func TestAListenerRoleForwardResendRecoversRecordOnlyOnOwnEventID(t *testing.T) 
 		pending.answer(t).requireStatus(t, "role forward with failed ownership read", http.StatusServiceUnavailable)
 		requireLogicalChange(t, "role forward with failed ownership read", met, bus.ProducerListenerPublish, before, logicalCounts{core: 1, retries: 1})
 		msgID := bus.ForwardMsgID(roleForwardDedupePrefix+bus.PublishDedupePrefix+key, subject)
-		requireUnresolvedPublish(t, &logs, bus.ProducerListenerPublish, subject, msgID, "readback_failed", 1)
+		requireUnresolvedPublish(t, &logs, from, bus.ProducerListenerPublish, subject, msgID, "readback_failed", 1)
 	})
 }
 
@@ -781,6 +790,7 @@ func TestAListenerLegionHandoffResendRecoversRecordOnlyOnOwnEventID(t *testing.T
 	})
 
 	t.Run("failed ownership read", func(t *testing.T) {
+		from := len(logs.Records())
 		rig, met, relay := newHandoffRelayRig(t, true)
 		key := uuid.NewString()
 		before := readLogicalCounts(t, met, bus.ProducerListenerSend)
@@ -795,7 +805,7 @@ func TestAListenerLegionHandoffResendRecoversRecordOnlyOnOwnEventID(t *testing.T
 		requireLogicalChange(t, "hand-off with failed ownership read", met, bus.ProducerListenerSend, before, logicalCounts{jetstream: 1, retries: 1})
 		subject := listenerwire.LegionHandoffSubject("infra", handoffAgent)
 		msgID := "legion.handoff." + contracts.AgentSendDedupeKey(handoffAgent, key) + ":" + subject
-		requireUnresolvedPublish(t, &logs, bus.ProducerListenerSend, subject, msgID, "readback_failed", 1)
+		requireUnresolvedPublish(t, &logs, from, bus.ProducerListenerSend, subject, msgID, "readback_failed", 1)
 	})
 }
 

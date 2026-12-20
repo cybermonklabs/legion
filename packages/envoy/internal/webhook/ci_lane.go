@@ -86,8 +86,9 @@ func githubDeliveryGUID(delivery string) bool {
 // (contracts.GithubCIEnvelope), stored now or a duplicate of a copy the stream holds. An
 // envelope past the connected server's max payload (bus.ErrTooLarge) is published as a marker that
 // names the delivery without its body (contracts.GithubCIMarkerEnvelope), since the same body would
-// fail again on every redelivery.
-func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, event, action string, payload map[string]any, raw []byte) error {
+// fail again on every redelivery. publishing runs just before the first publish, so the route
+// counts a logical publish only for a delivery that reached the lane's publisher.
+func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, event, action string, payload map[string]any, raw []byte, publishing func()) error {
 	count := func(result string) {
 		o.ciCounted.Inc([2]string{"event", event}, [2]string{"action", action}, [2]string{"result", result})
 	}
@@ -107,6 +108,7 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 	input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: id.New(), TraceID: id.New()}
 	result := ciLaneStored
 	item := contracts.GithubCIEnvelope(input, raw)
+	publishing()
 	ack, err := o.ciLane.PublishCI(ctx, item)
 	if errors.Is(err, bus.ErrTooLarge) {
 		result = ciLaneMarker

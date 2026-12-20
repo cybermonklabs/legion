@@ -14,6 +14,7 @@ Read `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` before you change the
 - No listener creates a bucket it copies (`bus.CopiedBuckets`): a bucket deleted under a running writer and created again loses every write its stream acknowledged, so a listener that finds one missing answers each write that needs it 503 and names it on `/healthz`, and creates nothing.
   `envoy-infra buckets create` makes a copied bucket, also on a hub whose storage is replaced and for each bucket a clustered hub's restore did not bring; a delete of one waits for the held `recreate`, since `envoy-infra buckets recreate` refuses outside the writer hold, `envoy-infra hold` (`infra/README.md`, "envoy-infra buckets").
   The known-session bucket is the one a listener serves without; code opens a copied bucket with `bus.EnsureKeyValue` and creates it only on a test fixture's connection (`internal/bus/bustest`).
+  The census bucket, `envoy_census`, is the one bucket a listener keeps a copy of and creates: a lost census record is a new count the census reports (`docs/architecture.md`, "A new baseline and a lost record"), never writes lost in silence, so it is no copied bucket.
 
 - In Dispatch, call the listener before a transaction opens, never inside one (`internal/dispatch/api/envoy_resolve.go`).
 

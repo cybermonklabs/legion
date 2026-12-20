@@ -29,10 +29,12 @@ import (
 // ENVOY_OBSERVATION_ADDR names, through which a test holds the listener at each named barrier
 // (observation_barriers.go) and releases it, reads the one ordered stream of the barriers' events,
 // the relay loop's passes and stops, the gains' starts, every pull request the relays send and
-// every batch the census settled, reads the census record the listener serves, and reads and moves
-// the listener's controlled clock. Settings, authentication, registration, the NATS connections and
-// metrics run the production code in this build as in every other. Events go to the control stream
-// alone, never to the log. internal/listenertest is the client.
+// every batch the census settled, reads the census record the listener serves, reads and moves
+// the listener's controlled clock, and arms and releases the census records' hooks. Settings,
+// authentication, registration, the NATS connections and metrics run the production code in this
+// build as in every other. Events go to the control stream alone, never to the log, but the census
+// records' hooks write their steps to the log, beside the records they hold
+// (census_record_hooks_control.go). internal/listenertest is the client.
 //
 // The routes, under /test/:
 //
@@ -47,6 +49,8 @@ import (
 //	GET  /test/metric-clock        {"now"}: the independent metric-freshness clock
 //	POST /test/metric-clock        {"advance": D}: advance metric freshness only
 //	POST /test/binding-probe       run the production durable probe; events report raw reads and its health return
+//	POST /test/census-record-hooks/{hook}/arm      arm a census records' hook for its next reach
+//	POST /test/census-record-hooks/{hook}/release  release it: the reach it holds goes on, or it is disarmed
 
 // observationListeningLine is the message of the log line that names the control server's bound
 // address, as its addr field, which internal/listenertest reads.
@@ -89,11 +93,13 @@ var heldMoves struct {
 // /test/census reports; nil on a listener that runs none.
 var observedCensusStore atomic.Pointer[censusstate.Store]
 
-// init installs this build's relay-before-move-heard in the session cache and replaces every
-// observation hook's default (observation_hooks.go) with this build's own: a hook left at its
-// default would pass its barrier at once and observe nothing.
+// init installs this build's relay-before-move-heard in the session cache and its
+// floor-before-heard in the census store, and replaces every observation hook's default
+// (observation_hooks.go) with this build's own: a hook left at its default would pass its barrier
+// at once and observe nothing.
 func init() {
 	session.BeforeMoveHeard = beforeMoveHeard
+	censusstate.BeforeFloorHeard = beforeFloorHeard
 	startObservation = startObservationControl
 	observationStopsWith = observationStopsWithControl
 	observeSessionConsumers = observeSessionConsumersControl
@@ -327,6 +333,14 @@ func observeFloorControl(ctx context.Context, boundary string, floor observedFlo
 	}
 }
 
+// beforeFloorHeard is the census store's floor-before-heard (censusstate.BeforeFloorHeard): a
+// record of the floor checkpoint a hold catches waits on the watcher's goroutine, which no context
+// of the listener's ends, until the hold's release or the listener's stop releases every hold.
+func beforeFloorHeard(revision uint64) {
+	floor := observedFloor{Revision: revision}
+	listenerObservation.wait(context.Background(), barrierFloorBeforeHeard, observationPoint{}, func(event *observationEvent) { event.Floor = &floor })
+}
+
 // observeCensusStoreControl names store as the census store whose record GET /test/census reports.
 func observeCensusStoreControl(store *censusstate.Store) {
 	observedCensusStore.Store(store)
@@ -455,6 +469,7 @@ func observationRoutes(o *observation) http.Handler {
 	apiObservationRoutes(mux)
 	bindingObservationRoutes(mux)
 	publicationObservationRoutes(mux)
+	censusRecordHookRoutes(mux)
 	mux.HandleFunc("POST /test/holds", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Barrier string `json:"barrier"`

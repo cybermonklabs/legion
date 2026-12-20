@@ -755,8 +755,8 @@ type Client struct {
 	// consumerNames is how the client's session consumers are named (WithConsumerNames): the
 	// empty mode is consumernames.ModeFixed.
 	consumerNames consumernames.Mode
-	// consumerAnswered records that consumerRequest received a reply from requestGated with no
-	// error. It stays true for this client's lifetime (SessionConsumers.ConsumerCallAnswered).
+	// consumerAnswered records that a gated consumerRequest received its reply with no error. It
+	// stays true for this client's lifetime (SessionConsumers.ConsumerCallAnswered).
 	consumerAnswered atomic.Bool
 	// sessionReaderHandle is the SessionConsumers handle this client's own consumer reads are
 	// made through (SessionReadFloor), built once under sessionReaderOnce (sessionReader).
@@ -4014,6 +4014,7 @@ func (c *Client) PublishStoredAckKeptForBy(ctx context.Context, caller JetStream
 // with the same refusal and acknowledgement for writes with or without a header, as a publish of
 // caller (sendStored).
 func (c *Client) publishStoredAck(ctx context.Context, caller JetStreamCaller, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+	reportSelectedTransport(ctx, item.EventID, subject, TransportJetStream)
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
@@ -4268,9 +4269,10 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 	defer func() { c.apiBank().operationReturned(caller, OperationPublish, err) }()
 	once := conditional || msg.Header.Get(nats.MsgIdHdr) == ""
 	type answer struct {
-		sent *nats.Msg
-		ack  *nats.PubAck
-		err  error
+		sent      *nats.Msg
+		ack       *nats.PubAck
+		err       error
+		attempted bool
 	}
 	sendOptions := append(slices.Clip(options), nats.RetryAttempts(0))
 	resent := false
@@ -4307,7 +4309,7 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 	// (RequestOnConnection), since nats.go can still be writing into the copy then: such a send's
 	// error is the denial, the loss or ctx's, never the nats.ErrMaxPayload that refused reads the
 	// message for.
-	send := func() (time.Time, *nats.Msg, *nats.PubAck, error) {
+	send := func() (time.Time, *nats.Msg, *nats.PubAck, error, bool) {
 		c.mu.Lock()
 		handleConn, js := c.Conn, c.js
 		c.mu.Unlock()
@@ -4322,16 +4324,17 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 		sentAt := time.Now()
 		answered := make(chan answer, 1)
 		go func() {
-			var returned atomic.Bool
+			var attempted, returned atomic.Bool
 			ack, err := RequestOnConnection(ctx, c, func(bound context.Context) (*nats.PubAck, error) {
 				if c.Connection() != handleConn {
 					return nil, c.lostOrClosed(errHandleReplaced, true)
 				}
+				attempted.Store(true)
 				ack, err := js.PublishMsg(out, append(slices.Clip(sendOptions), nats.Context(bound))...)
 				returned.Store(true)
 				return ack, err
 			})
-			got := answer{ack: ack, err: err}
+			got := answer{ack: ack, err: err, attempted: attempted.Load()}
 			if returned.Load() {
 				got.sent = out
 			}
@@ -4340,11 +4343,11 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 		for {
 			select {
 			case got := <-answered:
-				return sentAt, got.sent, got.ack, got.err
+				return sentAt, got.sent, got.ack, got.err, got.attempted
 			case <-signal:
 				signal = c.refusalSignal()
 				if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
-					return sentAt, nil, nil, denied
+					return sentAt, nil, nil, denied, true
 				}
 			}
 		}
@@ -4369,7 +4372,8 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 			},
 		)
 	}
-	// live is whether ctx was live as the last send was made, read just before it.
+	// live requires admission to reach the native publish while ctx was live. A reconnect wait
+	// that ends at ctx's deadline is no send, despite carrying the same deadline error.
 	live := false
 	// sentAgain is send, sent again while no stream takes the publish (sentAgainWhileNoStream), with
 	// the moment its first send began and the message of its last send, whose answer it returns.
@@ -4381,7 +4385,8 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
 		ack, err := sentAgainWhileNoStream(ctx, func() (*nats.PubAck, error) {
 			observe(nil, lastErr, live)
 			live = ctx.Err() == nil
-			sentAt, sent, ack, err := send()
+			sentAt, sent, ack, err, attempted := send()
+			live = live && attempted
 			pending = true
 			if first.IsZero() {
 				first = sentAt
@@ -4503,6 +4508,7 @@ func (c *Client) PublishCursorAtBy(ctx context.Context, caller JetStreamCaller, 
 // same id, and ctx's error when ctx ends first; a failure after a send nothing answered wraps
 // ErrUnacknowledged, since the stream may hold the copy.
 func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
+	reportSelectedTransport(ctx, "", subject, TransportJetStream)
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
@@ -4733,6 +4739,7 @@ func (c *Client) startStoredForward(ctx context.Context, caller JetStreamCaller,
 			c.apiBank().operationReturned(caller, OperationPublish, err)
 		}
 	}()
+	reportSelectedTransport(ctx, item.EventID, subject, TransportCore)
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
 	}

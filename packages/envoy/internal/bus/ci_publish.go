@@ -37,6 +37,7 @@ const ciPublishBound = 2 * time.Second
 // oldest messages at its byte limit, so a full stream refuses nothing. The publish is one operation
 // of the caller stored_publish (sendStored).
 func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
+	reportSelectedTransport(ctx, item.EventID, item.Topic, TransportJetStream)
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}

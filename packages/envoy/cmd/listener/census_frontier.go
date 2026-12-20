@@ -115,13 +115,17 @@ type censusFrontier struct {
 	// observation build's controlled clock.
 	listClock clock.Clock
 
-	// stop is closed once the listener stops (stopPulling): the loop sends no fetch after it.
+	// stop is closed once the listener stops (stopPulling): the loop sends no fetch after it, and
+	// stopFetch then cancels fetchCtx, the context of every fetch, so a fetch in flight ends while
+	// the engine's commits keep the run's context.
 	// owed is held while the engine owes a record: from the count of a batch until every message
 	// it observed is recorded, a batch whose commit could not be made included, or until its hold
 	// of the count ends (owes, settleOwed). A stop waits for it (drain), and then keeps it, so the
 	// loop counts no batch after the stop. done is closed once run has returned.
 	stop      chan struct{}
 	stopOnce  sync.Once
+	fetchCtx  context.Context
+	stopFetch context.CancelFunc
 	owed      chan struct{}
 	drainOnce sync.Once
 	done      chan struct{}
@@ -169,12 +173,15 @@ type censusFrontier struct {
 
 // newCensusFrontier is a census frontier engine over cfg that has sent nothing: run starts it.
 func newCensusFrontier(cfg censusFrontierConfig) *censusFrontier {
+	fetchCtx, stopFetch := context.WithCancel(context.Background())
 	e := &censusFrontier{
 		cfg:         cfg,
 		observe:     observeCensus,
 		atLoss:      func() {},
 		listClock:   censusListClock(),
 		stop:        make(chan struct{}),
+		fetchCtx:    fetchCtx,
+		stopFetch:   stopFetch,
 		owed:        make(chan struct{}, 1),
 		done:        make(chan struct{}),
 		outstanding: map[string]censusCandidate{},
@@ -190,13 +197,15 @@ func newCensusFrontier(cfg censusFrontierConfig) *censusFrontier {
 // run is the census's batch loop, which returns once the listener stops (stopPulling) or ctx ends.
 // It opens the census, which writes a new baseline and makes the durable where neither exists
 // (open), reads the stream's consumer list once before its first batch, and then fetches, and
-// counts each batch it is handed (count), until a fetch says the census must be opened again. A
-// fetch takes no context: it returns within a third of the durable's PinnedTTL and a second, and
-// the loop checks for the stop when it has returned, so a batch fetched across the stop is left
-// uncounted for the next holder. Once the listener stops, run records what the engine observed
-// and has not seen recorded before it returns (recordObserved).
+// counts each batch it is handed (count), until a fetch says the census must be opened again.
+// Stopping cancels the fetch without cancelling the commits, so a batch fetched across the stop
+// is left uncounted for the next holder. Once the listener stops, run records what the engine
+// observed and has not seen recorded before it returns (recordObserved).
 func (e *censusFrontier) run(ctx context.Context, series *streamCensusSeries) {
 	defer close(e.done)
+	endFetch := context.AfterFunc(ctx, e.stopFetch)
+	defer endFetch()
+	defer e.stopFetch()
 	defer func() {
 		if e.listTimer != nil {
 			e.listTimer.Stop()
@@ -215,9 +224,13 @@ func (e *censusFrontier) run(ctx context.Context, series *streamCensusSeries) {
 	e.recordObserved(ctx)
 }
 
-// stopPulling has the loop send no fetch from here on. It waits for nothing.
+// stopPulling cancels the fetch in flight without cancelling the commits, so the engine can
+// record what it owes before the session-consumer connection drains. It waits for nothing.
 func (e *censusFrontier) stopPulling() {
-	e.stopOnce.Do(func() { close(e.stop) })
+	e.stopOnce.Do(func() {
+		close(e.stop)
+		e.stopFetch()
+	})
 }
 
 // drain stops the loop's pulling and waits until the engine owes no record (owed): a batch it
@@ -226,10 +239,9 @@ func (e *censusFrontier) stopPulling() {
 // stopped (recordObserved), so the next holder counts none of them. The wait has no deadline of its
 // own: it ends once that record lands, once the engine's hold of the count ends by its pin rule,
 // after which the next holder counts those messages again, or once run has returned; past that,
-// only the end of the process ends it. Where the engine owes nothing it returns at once and waits
-// for no fetch in flight, which holds nothing counted and whose messages the loop leaves
-// unacknowledged; where it owes a record, the loop makes it once that fetch has returned. Only the
-// first call waits.
+// only the end of the process ends it. The stop cancels a fetch in flight, which holds nothing
+// counted, so the engine makes the record it owes at once. Where it owes no record, the drain
+// returns at once. Only the first call waits.
 func (e *censusFrontier) drain() {
 	e.stopPulling()
 	e.drainOnce.Do(func() {
@@ -455,7 +467,7 @@ func (e *censusFrontier) info(ctx context.Context) (bus.CensusInfo, error) {
 
 // pullBatches is the loop of fetches on the pull open gave: census-before-fetch, then the list
 // tick where one is due (listDue), then the fetch, then the batch's count. It returns when the
-// loop must end or the census must be opened again.
+// loop must end, cancelling a fetch in flight at the stop, or the census must be opened again.
 //
 // The server's 423 answer to a fetch (bus.ErrCensusHoldLost) is a loss of the hold and nothing
 // more: the loop goes on, and its next pin gain runs the start rule. Any other error of a fetch
@@ -479,7 +491,7 @@ func (e *censusFrontier) pullBatches(ctx context.Context) {
 			return
 		}
 		began := time.Now()
-		batch, err := e.pull.Fetch()
+		batch, err := e.pull.Fetch(e.fetchCtx)
 		if e.stopping(ctx) {
 			return
 		}
@@ -570,9 +582,14 @@ func (e *censusFrontier) listTick(ctx context.Context) {
 
 // classifyAtListRead is what a listener that holds a pin id runs at each read of the consumer
 // list (atListRead): the removal pass of the record's awaited sequences, then the tail rule. It
-// reads the census record from the bucket's leader and then the stream's identity and last
-// sequence L, and does nothing more where the bucket holds no record of this stream, which the
-// start rule settles. Each commit it makes is fenced on the read it was made from, so where a
+// reads the census record from the bucket's leader, then the stream's identity and last sequence
+// L, then the census durable's info, and does nothing more where the bucket holds no record of
+// this stream, which the start rule settles, or where the durable pins another client than the
+// engine's pin id. A listener whose pin moved or lapsed while it waited keeps its pin id until its
+// next fetch, and a commit of its on a record another holder's start wrote would land, so a
+// message that holder counted would count again. The info is read after the record: a holder that
+// gains the pin after that read makes its start commit after the record read, which then refuses
+// this engine's commits. Each commit it makes is fenced on the read it was made from, so where a
 // batch's commit, a start or another listener classified the same sequences first, it is refused
 // and counts nothing: each sequence is classified once.
 func (e *censusFrontier) classifyAtListRead(ctx context.Context, _ bus.ConsumerList) {
@@ -599,8 +616,16 @@ func (e *censusFrontier) classifyAtListRead(ctx context.Context, _ bus.ConsumerL
 	case stream != read.Record.Stream:
 		return
 	}
+	info, err := e.info(ctx)
+	switch {
+	case err != nil:
+		e.warn("read the census durable at a read of the consumer list", err)
+		return
+	case info.PinnedClientID != e.pin:
+		return
+	}
 	if read, ok := e.removalPass(ctx, read); ok {
-		e.tailRule(ctx, read, last)
+		e.tailRule(ctx, read, last, info)
 	}
 }
 
@@ -639,25 +664,17 @@ func (e *censusFrontier) removalPass(ctx context.Context, read censusstate.Front
 
 // tailRule counts the messages the stream removed past the frontier F of read's record before
 // the census read them, which no later batch would show as holes where nothing is stored after
-// them. last is the stream's last sequence L, read before the durable's info, so a message stored
-// between the two reads shows as pending. Where L is above F, the durable still pins this
-// listener and has nothing pending and nothing unacknowledged, it asks the stream's leader for
-// the next stored message at or after F + 1 (nextStored): the consumer's counts are a hint only,
-// since its leader and the stream's can stand at different positions. A message at or below L
-// advances nothing. None, or one above L, proves (F, L] removed: one commit moves F to L and grows
-// the uncounted total by those sequences, but those this engine observed (holesIn). Any other
-// answer advances nothing.
-func (e *censusFrontier) tailRule(ctx context.Context, read censusstate.FrontierRead, last uint64) {
+// them. last is the stream's last sequence L, and info the census durable's info, read after L,
+// so a message stored between the two reads shows as pending. Where L is above F and the durable
+// has nothing pending and nothing unacknowledged, it asks the stream's leader for the next stored
+// message at or after F + 1 (nextStored): the consumer's counts are a hint only, since its leader
+// and the stream's can stand at different positions. A message at or below L advances nothing.
+// None, or one above L, proves (F, L] removed: one commit moves F to L and grows the uncounted
+// total by those sequences, but those this engine observed (holesIn). Any other answer advances
+// nothing.
+func (e *censusFrontier) tailRule(ctx context.Context, read censusstate.FrontierRead, last uint64, info bus.CensusInfo) {
 	record := *read.Record
-	if last <= record.Frontier {
-		return
-	}
-	info, err := e.info(ctx)
-	switch {
-	case err != nil:
-		e.warn("read the census durable for the tail rule", err)
-		return
-	case info.PinnedClientID != e.pin, info.NumPending != 0, info.NumAckPending != 0:
+	if last <= record.Frontier || info.NumPending != 0 || info.NumAckPending != 0 {
 		return
 	}
 	switch next, err := e.nextStored(ctx, record.Frontier+1); {

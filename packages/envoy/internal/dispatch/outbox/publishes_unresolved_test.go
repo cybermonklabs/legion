@@ -16,6 +16,9 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// requireOutboxUnresolved counts every unresolved-ownership WARN of the outbox in logs, whatever its
+// subject, and requires want of them, each naming subject, msgID and cause no_readback: a WARN on
+// another copy of the event is one more, not one left out.
 func requireOutboxUnresolved(t *testing.T, logs *logtest.Recorder, subject, msgID string, want int) {
 	t.Helper()
 	var got int
@@ -25,16 +28,16 @@ func requireOutboxUnresolved(t *testing.T, logs *logtest.Recorder, subject, msgI
 		}
 		fields := make(map[string]string)
 		record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.String(); return true })
-		if fields["producer"] != bus.ProducerDispatchOutbox || fields["subject"] != subject {
+		if fields["producer"] != bus.ProducerDispatchOutbox {
 			continue
 		}
 		got++
-		if record.Level != slog.LevelWarn || fields["message_id"] != msgID || fields["cause"] != "no_readback" {
-			t.Errorf("unresolved WARN fields = %v at %s, want message_id=%s cause=no_readback", fields, record.Level, msgID)
+		if record.Level != slog.LevelWarn || fields["subject"] != subject || fields["message_id"] != msgID || fields["cause"] != "no_readback" {
+			t.Errorf("unresolved WARN fields = %v at %s, want subject=%s message_id=%s cause=no_readback", fields, record.Level, subject, msgID)
 		}
 	}
 	if got != want {
-		t.Fatalf("outbox unresolved WARN count on %s = %d, want %d", subject, got, want)
+		t.Fatalf("outbox unresolved WARN count = %d, want %d, on %s", got, want, subject)
 	}
 }
 

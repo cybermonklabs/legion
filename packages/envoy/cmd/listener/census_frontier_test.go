@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"runtime"
 	"slices"
 	"strconv"
@@ -212,7 +213,7 @@ func (w *censusWire) delivered(t *testing.T, n int) []uint64 {
 	}
 	var sequences []uint64
 	testwait.Until(t, fmt.Sprintf("the earlier holder to be delivered %d messages", n), func() ([]uint64, bool) {
-		batch, err := pull.Fetch()
+		batch, err := pull.Fetch(w.ctx)
 		if err != nil {
 			t.Fatalf("the earlier holder's fetch: %v", err)
 		}
@@ -310,9 +311,12 @@ type censusHolder struct {
 }
 
 // holderConfig is how a row's engine is built: the URL each of its connections dials, which a row
-// points at a relay, the engine's waits, and its judgment.
+// points at a relay, the session-consumer connection it pulls on where a row gives one, the
+// PinnedTTL it makes the census durable with, the engine's waits, and its judgment.
 type holderConfig struct {
 	storeURL, getsURL, consumersURL string
+	consumers                       *bus.SessionConsumers
+	pinnedTTL                       time.Duration
 	requestWait, retryWait          time.Duration
 	listInterval                    time.Duration
 	// listClock is the engine's list schedule's clock, the real one where nil.
@@ -330,7 +334,7 @@ type holderOption func(*holderConfig)
 func (rig *frontierRig) newHolder(t *testing.T, name string, options ...holderOption) *censusHolder {
 	t.Helper()
 	cfg := holderConfig{
-		storeURL: rig.url, getsURL: rig.url, consumersURL: rig.url,
+		storeURL: rig.url, getsURL: rig.url, consumersURL: rig.url, pinnedTTL: frontierTTL,
 		requestWait: untilGiveUp(t), retryWait: 50 * time.Millisecond, listInterval: time.Hour,
 		judge: func(ctx context.Context, durables *censusDurables, batch []bus.CensusMessage) ([]censusCount, error) {
 			return judgeCensusBatch(ctx, rig.deps, durables, batch)
@@ -339,11 +343,14 @@ func (rig *frontierRig) newHolder(t *testing.T, name string, options ...holderOp
 	for _, option := range options {
 		option(&cfg)
 	}
-	consumers, err := bus.ConnectSessionConsumers([]string{cfg.consumersURL}, 0, nil, heldClient(t)...)
-	if err != nil {
-		t.Fatalf("connect %s's session-consumer connection: %v", name, err)
+	consumers := cfg.consumers
+	if consumers == nil {
+		var err error
+		if consumers, err = bus.ConnectSessionConsumers([]string{cfg.consumersURL}, 0, nil, heldClient(t)...); err != nil {
+			t.Fatalf("connect %s's session-consumer connection: %v", name, err)
+		}
+		t.Cleanup(consumers.Close)
 	}
-	t.Cleanup(consumers.Close)
 	gets, err := bus.Connect([]string{cfg.getsURL}, bus.WithName("census-"+name), answeredRequests(t))
 	if err != nil {
 		t.Fatalf("connect %s's client: %v", name, err)
@@ -360,7 +367,7 @@ func (rig *frontierRig) newHolder(t *testing.T, name string, options ...holderOp
 	h.engine = newCensusFrontier(censusFrontierConfig{
 		store: h.store, consumers: consumers, client: gets, judge: cfg.judge,
 		logger:    logging.NewWithWriter("census-"+name, h.logs),
-		pinnedTTL: frontierTTL, listInterval: cfg.listInterval, requestWait: cfg.requestWait, retryWait: cfg.retryWait,
+		pinnedTTL: cfg.pinnedTTL, listInterval: cfg.listInterval, requestWait: cfg.requestWait, retryWait: cfg.retryWait,
 	})
 	h.engine.observe = h.observe
 	if cfg.listClock != nil {
@@ -529,6 +536,18 @@ func requestsWithin(wait time.Duration) holderOption {
 // listingOn has the holder's list schedule run on fake, which the row moves (listDueNow).
 func listingOn(fake *clocktest.Fake) holderOption {
 	return func(cfg *holderConfig) { cfg.listClock = fake }
+}
+
+// pinnedFor has the holder make the census durable with ttl as its PinnedTTL and AckWait, so each
+// of its fetches waits a third of ttl, and a pause of the row's keeps its pin as long as ttl.
+func pinnedFor(ttl time.Duration) holderOption {
+	return func(cfg *holderConfig) { cfg.pinnedTTL = ttl }
+}
+
+// pullingOn has the holder pull the census durable on consumers, a session-consumer connection the
+// row drains.
+func pullingOn(consumers *bus.SessionConsumers) holderOption {
+	return func(cfg *holderConfig) { cfg.consumers = consumers }
 }
 
 // infoOnce has answer answer the engine's next read of the census durable's info made at a read
@@ -1001,7 +1020,10 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 		rig := newFrontierRig(t)
 		relay := testnats.StartUnansweredRelayOn(t, rig.url, kvFrontierSubject)
 		fake := clocktest.New(time.Now())
-		a := rig.newHolder(t, "a", storeThrough(relay.URL()), requestsWithin(time.Second), listingOn(fake))
+		// A read of the consumer list classifies only while the durable still pins the holder, and
+		// the lost sends of the batch's commit alone outlast frontierTTL: the holder's pin, and the
+		// batch's AckWait with it, last 15 s here.
+		a := rig.newHolder(t, "a", storeThrough(relay.URL()), requestsWithin(time.Second), listingOn(fake), pinnedFor(15*time.Second))
 		fetch := a.hold(barrierCensusBeforeFetch)
 		a.start(t)
 		fetch.await(t)
@@ -1032,6 +1054,117 @@ func TestABatchWhoseCommitCouldNotBeMadeIsObservedOnce(t *testing.T) {
 		requireCensusRecord(t, "after the batch came again", rig.frontierRecord(t), batch[2], nil, 0)
 		rig.awaitAcknowledged(t, batch[2])
 	})
+}
+
+// Cancelling an idle census fetch must leave the HTTP stop window for the session-consumer
+// drain, even when the census owes a record after a failed commit. A full unacknowledged batch
+// prevents another delivery, and the next fetch waits longer than that window. The stop's commit
+// is held so the test can inspect the fetch's reply subscription before the connection drains:
+// it must already be gone, rather than left to an abandoned fetch goroutine.
+func TestAStopDoesNotWaitForTheCensusFetchInFlight(t *testing.T) {
+	t.Parallel()
+	rig := newFrontierRig(t)
+	relay := testnats.StartUnansweredRelayOn(t, rig.url, kvFrontierSubject)
+	logs := &cmdtest.LockedBuffer{}
+	logger := logging.NewWithWriter("census-stop", logs)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the stopped listener logged:\n%s", logs.String())
+		}
+	})
+	delivery, err := connectSessionDelivery([]string{rig.url}, time.Hour, nil, logger, answeredRequests(t))
+	if err != nil {
+		t.Fatalf("connect the session-consumer connection: %v", err)
+	}
+	t.Cleanup(delivery.close)
+	client, err := bus.Connect([]string{rig.url}, bus.WithName("census-stop"), answeredRequests(t))
+	if err != nil {
+		t.Fatalf("connect the listener's client: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	fetchWait := listenerStopHTTPGrace() + 5*time.Second
+	a := rig.newHolder(t, "a", storeThrough(relay.URL()), requestsWithin(time.Second), pinnedFor(3*fetchWait), pullingOn(delivery.consumers))
+	fetch := a.hold(barrierCensusBeforeFetch)
+	a.start(t)
+	fetch.await(t)
+	// A full batch, which its fetch is handed at once rather than at the end of its wait.
+	batch := rig.storedN(t, bus.CensusMaxAckPending)
+	counted := a.hold(barrierCensusBeforeCommit)
+	fetch.open()
+	counted.await(t)
+	relay.Arm(censusCommitRounds)
+	parked := a.hold(barrierCensusBeforeFetch)
+	counted.open()
+	if end := a.settled(t); end.End != censusEndLeft || end.LastSeq != batch[len(batch)-1] {
+		t.Fatalf("the batch whose commit could not be made settled as %+v, want %s through %d", end, censusEndLeft, batch[len(batch)-1])
+	}
+	parked.await(t)
+	if sent := relay.Sent(); sent != censusCommitRounds {
+		t.Fatalf("the listener sent the failed commit %d times, want %d lost sends", sent, censusCommitRounds)
+	}
+	watcher := testnats.Connect(t, rig.url)
+	pulls, err := watcher.SubscribeSync("$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "." + bus.CensusDurable)
+	if err != nil {
+		t.Fatalf("subscribe to the census's pull requests: %v", err)
+	}
+	if err := watcher.FlushWithContext(rig.ctx); err != nil {
+		t.Fatalf("flush the pull requests' subscription: %v", err)
+	}
+	parked.open()
+	request, err := pulls.NextMsgWithContext(rig.ctx)
+	if err != nil {
+		t.Fatalf("read the census's next pull request: %v", err)
+	}
+	durable, err := rig.stream.Consumer(rig.ctx, bus.CensusDurable)
+	if err != nil {
+		t.Fatalf("read the census durable: %v", err)
+	}
+	testwait.Until(t, "the census's next fetch to wait at the server", func() (string, bool) {
+		info, err := durable.Info(rig.ctx)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d waiting, %d unacknowledged", info.NumWaiting, info.NumAckPending), info.NumWaiting == 1
+	})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	relay.HoldNext(release)
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		stopListener(logger, listenerParts{
+			server:   &http.Server{},
+			client:   client,
+			lane:     roleLane{forwards: newRoleForwarder(listenerDeliveryHandlerConfig{})},
+			delivery: delivery,
+			census:   &censusStore{store: a.store, frontier: a.engine, stop: make(chan struct{})},
+		}, listenerLoops{})
+	}()
+	testwait.Until(t, "the stopping census to retry its commit", func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent == 1
+	})
+	// This answer follows the fetch's UNSUB on the same connection, so the server has processed it.
+	if _, err := delivery.consumers.CensusInfo(rig.ctx); err != nil {
+		t.Fatalf("flush the cancelled fetch's unsubscribe: %v", err)
+	}
+	subscriptions := testnats.Subscriptions(t, watcher, request.Reply)
+	releaseOnce.Do(func() { close(release) })
+	testwait.Receive(t, "the listener's stop to return", stopped)
+	for _, warning := range []string{"session consumer connection closed without a drain", "session consumer connection drain error"} {
+		if lines := logs.Lines(warning); lines != "" {
+			t.Fatalf("the stop logged %q, want the session-consumer connection drained within the HTTP stop's budget: %s", warning, lines)
+		}
+	}
+	if len(subscriptions) != 0 {
+		t.Fatalf("the stopping census left its fetch subscribed before the session-consumer drain: %v", subscriptions)
+	}
+	requireCensusRecord(t, "after the stop", rig.frontierRecord(t), batch[len(batch)-1], nil, 0)
+	if sent := relay.Sent(); sent != 1 {
+		t.Fatalf("the listener sent its stop's commit %d times, want one", sent)
+	}
 }
 
 // S5. A holder whose fetch began more than its wait and a second ago reads the durable before it
@@ -1303,6 +1436,61 @@ func TestARemovedAwaitedMessageCountsUncountedOnce(t *testing.T) {
 			requireCensusRecord(t, "after the holder's read of the consumer list", rig.frontierRecord(t), later, nil, uint64(len(removed)))
 		})
 	}
+}
+
+// A listener whose pin moved while it waited between two fetches still takes itself for the
+// holder until its next fetch, and its read of the consumer list then classifies nothing: the
+// census durable's info it reads there, after the record, names the listener that took the pin.
+// That listener has counted an awaited message, which the stream then removed, and holds it
+// before its commit; a removal pass of the stale holder's on the new holder's start record would
+// add the message to U, and the new holder's commit would record it as counted as well. The row
+// holds the stale holder before its next fetch, with its next read of the consumer list due, and
+// the new holder before its commit.
+func TestAStaleHoldersReadOfTheConsumerListClassifiesNothing(t *testing.T) {
+	t.Parallel()
+	rig := newFrontierRig(t)
+	fake := clocktest.New(time.Now())
+	a := rig.newHolder(t, "a", listingOn(fake))
+	fetch := a.hold(barrierCensusBeforeFetch)
+	a.start(t)
+	fetch.await(t)
+	awaited := rig.stored(t)
+	rig.delivered(t, 1)
+	rig.unpinned(t)
+	later := rig.stored(t)
+	fetch.open()
+	parked := a.hold(barrierCensusBeforeFetch)
+	a.acknowledged(t, later)
+	parked.await(t)
+	requireCensusRecord(t, "with the earlier holder's message awaited", rig.frontierRecord(t), later, []uint64{awaited}, 0)
+
+	rig.unpinned(t)
+	b := rig.newHolder(t, "b")
+	counted := b.hold(barrierCensusBeforeCommit)
+	b.start(t)
+	if report := counted.await(t); report.FirstSeq != awaited || report.LastSeq != awaited {
+		t.Fatalf("the new holder waits before the commit of %+v, want the awaited message %d", report, awaited)
+	}
+	rig.deleted(t, awaited)
+	before := rig.frontierRecord(t)
+	requireCensusRecord(t, "with the new holder's start committed", before, later, []uint64{awaited}, 0)
+
+	reads := a.listReads(t)
+	a.listDueNow(t, fake)
+	parked.open()
+	a.listTicked(t, reads)
+	read := rig.frontierRecord(t)
+	requireCensusRecord(t, "after the stale holder's read of the consumer list", read, later, []uint64{awaited}, 0)
+	if read.Revision != before.Revision {
+		t.Fatalf("the stale holder's read of the consumer list moved the record to revision %d, want it at the new holder's start, %d", read.Revision, before.Revision)
+	}
+
+	counted.open()
+	b.acknowledged(t, awaited)
+	if got := b.observed(t); got != 1 {
+		t.Fatalf("the new holder counted %d messages, want the awaited one", got)
+	}
+	requireCensusRecord(t, "after the new holder's commit", rig.frontierRecord(t), later, nil, 0)
 }
 
 // tailAtAHolder has the listener a hold the count, its list schedule on fake, with the frontier at

@@ -30,7 +30,7 @@ func censusFetched(t *testing.T, pull *CensusPull, want int) []CensusMessage {
 	t.Helper()
 	var fetched []CensusMessage
 	return testwait.Until(t, "the census to be handed every message the row stored", func() ([]CensusMessage, bool) {
-		messages, err := pull.Fetch()
+		messages, err := pull.Fetch(testwait.Context(t))
 		if err != nil {
 			t.Fatalf("fetch the census: %v", err)
 		}
@@ -148,7 +148,7 @@ func TestOnlyTheCensusCarriesTheListenersOwnLanes(t *testing.T) {
 // stored size: its subject, headers and data as the stream's own stored-message read gives them
 // (STREAM.MSG.GET), so the pin id header the server adds at delivery is not in it, for a message
 // stored with no header, one with one header and one with a header of two values. The fetch is one
-// pull through the census's priority group for at most 256 messages, waiting a third of the
+// pull through the census's priority group for at most 256 messages, waiting at most a third of the
 // durable's PinnedTTL, as a subscriber of its request subject reads it. Only MakeCensusConsumer
 // makes the durable: before it, the info read and the open answer ErrCensusConsumerNotFound, and a
 // PinnedTTL under CensusMinPinnedTTL makes nothing. A make of the durable that is there is answered
@@ -268,8 +268,8 @@ func TestACensusFetchReportsEachMessagesStoredSizeWithoutThePinHeader(t *testing
 	if err := json.Unmarshal(request.Data, &pull); err != nil {
 		t.Fatalf("read the census's pull request %s: %v", request.Data, err)
 	}
-	if pull.Batch != CensusMaxAckPending || pull.Expires != pinnedTTL/3 || pull.Group != CensusPriorityGroup || pull.NoWait {
-		t.Fatalf("the census's pull request = %s, want a batch of %d through group %s waiting %s", request.Data, CensusMaxAckPending, CensusPriorityGroup, pinnedTTL/3)
+	if pull.Batch != CensusMaxAckPending || pull.Expires <= 0 || pull.Expires > pinnedTTL/3 || pull.Group != CensusPriorityGroup || pull.NoWait {
+		t.Fatalf("the census's pull request = %s, want a batch of %d through group %s waiting at most %s", request.Data, CensusMaxAckPending, CensusPriorityGroup, pinnedTTL/3)
 	}
 
 	for _, message := range fetched {
@@ -315,7 +315,7 @@ func TestACensusFetchWhosePinLapsedIsALossOfHold(t *testing.T) {
 
 	second := publishStored(t, owner, "notifications.team.census", "second")
 	refused := testwait.Until(t, "a fetch under the lapsed pin id to be refused", func() (error, bool) {
-		messages, err := census.Fetch()
+		messages, err := census.Fetch(ctx)
 		if len(messages) != 0 {
 			t.Fatalf("a fetch under the lapsed pin id was handed %v", censusSequences(messages))
 		}
@@ -328,6 +328,51 @@ func TestACensusFetchWhosePinLapsedIsALossOfHold(t *testing.T) {
 	again := censusFetched(t, census, 1)
 	if again[0].Sequence != second || again[0].PinID == "" || again[0].PinID == held[0].PinID {
 		t.Fatalf("the census was handed %d with pin id %q after the refusal, want %d under a pin id other than %q", again[0].Sequence, again[0].PinID, second, held[0].PinID)
+	}
+}
+
+// A cancelled census fetch must remove its reply subscription before it returns; otherwise the
+// listener can drain while a fetch it no longer waits for still takes deliveries.
+func TestACensusFetchCancellationDropsItsReplySubscription(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	pull := makeCensus(t, consumers, 30*time.Second)
+	requests, err := owner.Connection().SubscribeSync("$JS.API.CONSUMER.MSG.NEXT." + Stream + "." + CensusDurable)
+	if err != nil {
+		t.Fatalf("subscribe to census pull requests: %v", err)
+	}
+	if err := owner.Connection().FlushWithContext(ctx); err != nil {
+		t.Fatalf("flush the pull subscription: %v", err)
+	}
+	fetchCtx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	type fetched struct {
+		messages []CensusMessage
+		err      error
+	}
+	answered := make(chan fetched, 1)
+	go func() {
+		messages, err := pull.Fetch(fetchCtx)
+		answered <- fetched{messages: messages, err: err}
+	}()
+	request, err := requests.NextMsgWithContext(ctx)
+	if err != nil {
+		t.Fatalf("read the census pull request: %v", err)
+	}
+	cancel()
+	answer := testwait.Receive(t, "the cancelled census fetch to return", answered)
+	if !errors.Is(answer.err, context.Canceled) || len(answer.messages) != 0 {
+		t.Fatalf("the cancelled census fetch returned %v, %v; want no messages and context.Canceled", censusSequences(answer.messages), answer.err)
+	}
+	if _, err := consumers.CensusInfo(ctx); err != nil {
+		t.Fatalf("flush the cancelled fetch's unsubscribe: %v", err)
+	}
+	if subscriptions := testnats.Subscriptions(t, owner.Connection(), request.Reply); len(subscriptions) != 0 {
+		t.Fatalf("the cancelled census fetch left its reply subscription: %v", subscriptions)
+	}
+	if messages, err := pull.Fetch(fetchCtx); !errors.Is(err, context.Canceled) || len(messages) != 0 {
+		t.Fatalf("a fetch with an already-cancelled context returned %v, %v; want no messages and context.Canceled", censusSequences(messages), err)
 	}
 }
 

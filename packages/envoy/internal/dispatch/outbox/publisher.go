@@ -233,10 +233,11 @@ func (d Deps) countRoleForwardHeld(holderState string) {
 // hold does, and only the committed guarded update ends an event's operation. endHold lets that
 // evidence go when the hold ends, since another process may then publish those events.
 type publicationCounts struct {
-	counts     *bus.Publishes
-	mu         sync.Mutex
-	pending    map[string]*bus.LogicalPublish
-	generation uint64
+	counts        *bus.Publishes
+	mu            sync.Mutex
+	pending       map[string]*bus.LogicalPublish
+	observedRoles map[int64]map[string]struct{}
+	generation    uint64
 }
 
 // newPublicationCounts counts the outbox's logical publications into counts, and nothing where
@@ -287,6 +288,7 @@ func (p *publicationCounts) endHold() {
 		operation.Unresolved()
 	}
 	p.pending = make(map[string]*bus.LogicalPublish)
+	p.observedRoles = nil
 	p.generation++
 	p.mu.Unlock()
 }
@@ -329,7 +331,27 @@ func (p *publicationCounts) copies() (bus.PublishObserver, func()) {
 	}
 }
 
-func (p *publicationCounts) committed(ids []int64) {
+func (p *publicationCounts) observedDestinations(event *batchEvent) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, send := range event.sends {
+		if send.dest.role == "" || send.state != reached && send.state != refused {
+			continue
+		}
+		if p.observedRoles == nil {
+			p.observedRoles = make(map[int64]map[string]struct{})
+		}
+		if p.observedRoles[event.event.ID] == nil {
+			p.observedRoles[event.event.ID] = make(map[string]struct{})
+		}
+		p.observedRoles[event.event.ID][send.dest.subject] = struct{}{}
+	}
+}
+
+func (p *publicationCounts) committed(ids []int64, outcomes []outcome) {
 	if p == nil {
 		return
 	}
@@ -338,9 +360,27 @@ func (p *publicationCounts) committed(ids []int64) {
 		p.mu.Lock()
 		operation := p.pending[eventID]
 		delete(p.pending, eventID)
+		observedRoles := p.observedRoles[id]
+		delete(p.observedRoles, id)
 		p.mu.Unlock()
 		if operation == nil {
 			operation = p.counts.Begin(bus.ProducerDispatchOutbox)
+		}
+		for _, result := range outcomes {
+			if result.id != id {
+				continue
+			}
+			for _, subject := range result.previous {
+				if !strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
+					operation.Observe(bus.PublishObservation{Transport: bus.TransportJetStream})
+					continue
+				}
+				if _, observed := observedRoles[subject]; observed {
+					continue
+				}
+				operation.Observe(bus.PublishObservation{Transport: bus.TransportUnobserved})
+			}
+			break
 		}
 		operation.Finish()
 	}
@@ -530,6 +570,12 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				continue
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
+			deps.publications.observedDestinations(event)
+			if deps.publications != nil && event.outcome.state == published {
+				for subject := range event.delivered {
+					event.outcome.previous = append(event.outcome.previous, subject)
+				}
+			}
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
@@ -777,6 +823,9 @@ type outcome struct {
 	// and refused every one NATS refused for good, with its error (sendState refused).
 	reached []string
 	refused []refusedDestination
+	// previous holds the destinations recorded before this batch. Role destinations observed
+	// by no batch of this hold cannot reveal whether their earlier path forwarded, kept or skipped.
+	previous []string
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -1226,7 +1275,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	}
 	// QueryRow.Scan closes the implicit transaction's result and observes its commit. The ids
 	// come from the guarded update itself, not the computed settlement or a measurement read.
-	deps.publications.committed(publishedIDs)
+	deps.publications.committed(publishedIDs, outcomes)
 	return holds, nil
 }
 

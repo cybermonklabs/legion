@@ -53,6 +53,7 @@
 # TYPE envoy_sends_unresponsive_total counter
 # TYPE envoy_service_durable_ack_floor gauge
 # TYPE envoy_service_durable_acknowledgements_total counter
+# TYPE envoy_service_durable_floor_epoch_start_seconds gauge
 # TYPE envoy_service_durable_floor_passed_messages_total counter
 # TYPE envoy_service_durable_pending_sequences gauge
 # TYPE envoy_service_durable_uncounted_total counter

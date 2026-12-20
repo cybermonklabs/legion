@@ -46,6 +46,7 @@ go_test(
         "main_test.go",
         "publishes_test.go",
         "publishes_unresolved_test.go",
+        "series_bounds_test.go",
         "series_test.go",
         "slack_test.go",
         "subject_not_deployed_test.go",

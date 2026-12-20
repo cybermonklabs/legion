@@ -28,8 +28,9 @@ const (
 
 // The native transports of a logical publication; mixed operations use metrics.Other.
 const (
-	TransportCore      = "core"
-	TransportJetStream = "jetstream"
+	TransportCore       = "core"
+	TransportJetStream  = "jetstream"
+	TransportUnobserved = "unobserved"
 )
 
 // Publishes counts producer operations separately from the native records and refused sends
@@ -43,7 +44,7 @@ func NewPublishes(registry *metrics.Registry) *Publishes {
 	producer := metrics.Label{Name: "producer", Values: []string{ProducerListenerPublish, ProducerListenerSend, ProducerWebhook, ProducerDispatchOutbox, metrics.Other}}
 	return &Publishes{
 		logical: registry.NewFixedCounter(LogicalPublishesMetric, "Logical producer publications, once per handling or committed outbox event", producer,
-			metrics.Label{Name: "transport", Values: []string{TransportCore, TransportJetStream, metrics.Other}}),
+			metrics.Label{Name: "transport", Values: []string{TransportCore, TransportJetStream, TransportUnobserved, metrics.Other}}),
 		records: registry.NewFixedCounter(LogicalPublishRecordsMetric, "Native stored records made by logical publications, including partial success", producer),
 		retries: registry.NewFixedCounter(LogicalPublishRetriesMetric, "Native sends proven to have stored no new record; unknown sends count neither", producer),
 	}
@@ -52,7 +53,8 @@ func NewPublishes(registry *metrics.Registry) *Publishes {
 // PublishObservation is evidence from one native send, before a producer transforms its error.
 // Acknowledged preserves the native acknowledgement even for a duplicate. Refused means the
 // server answered that it stored nothing. A local no-send has Sent false. An unanswered send
-// has neither Acknowledged nor Refused, and proves no storage outcome.
+// has neither Acknowledged nor Refused, and proves no storage outcome. A native entry's report of
+// the transport it selected (reportSelectedTransport) carries no send, and has Sent false.
 type PublishObservation struct {
 	EventID, Subject, MsgID     string
 	Transport                   string
@@ -109,6 +111,15 @@ func storedObservation(ctx context.Context, subject, transport string) (PublishO
 	}
 	identity, _ := ctx.Value(publishIdentityKey{}).(publishIdentity)
 	return observer, PublishObservation{EventID: identity.eventID, Subject: subject, MsgID: identity.msgID, Transport: transport}
+}
+
+// reportSelectedTransport tells ctx's observer, at a native entry and before any check that can end
+// the publish unsent, the transport that entry selected: a logical publication that never reaches
+// its send still counts that transport, never other for want of an observation.
+func reportSelectedTransport(ctx context.Context, eventID, subject, transport string) {
+	if observer := publishObserver(ctx); observer != nil {
+		observer(PublishObservation{EventID: eventID, Subject: subject, Transport: transport})
+	}
 }
 
 // serverPublishRefusal accepts only positive server evidence, never a timeout or an arbitrary
@@ -241,6 +252,8 @@ func (p *LogicalPublish) Observe(observation PublishObservation) {
 		p.transports |= 1
 	case TransportJetStream:
 		p.transports |= 2
+	case TransportUnobserved:
+		p.transports |= 4
 	}
 	if !observation.Sent {
 		return
@@ -291,12 +304,14 @@ func (p *LogicalPublish) Finish() {
 	p.finished = true
 	p.ended = true
 	p.unresolved()
-	transport := metrics.Other
+	transport := TransportUnobserved
 	switch p.transports {
 	case 1:
 		transport = TransportCore
 	case 2:
 		transport = TransportJetStream
+	case 3:
+		transport = metrics.Other
 	}
 	p.counts.logical.Inc(p.producer, transport)
 }

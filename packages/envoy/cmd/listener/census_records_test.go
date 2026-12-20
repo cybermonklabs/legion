@@ -25,18 +25,39 @@ import (
 )
 
 // newTestCensusRecords is a census record writer of a process of its own on a logger writing to w,
-// whose process-record ticker never fires within a test and stops when the test ends, with the
-// test build's holds, armed by the row itself (censusRecordHooks.arm).
+// whose process-record ticker never fires within a test and stops when the test ends.
 func newTestCensusRecords(t *testing.T, w io.Writer) *censusRecords {
 	t.Helper()
 	logger := logging.NewWithWriter("census-records", w)
 	c := newCensusRecords(logger, metrics.NewProcessIdentity(), "census-records-replica", time.Hour)
-	c.hooks = &censusRecordHooks{logger: logger, armed: map[censusRecordHook]chan struct{}{}, held: map[censusRecordHook]chan struct{}{}}
 	t.Cleanup(func() {
 		close(c.stop)
 		<-c.ticked
 	})
 	return c
+}
+
+// The points of a registration where panicHooks panic.
+const (
+	panicDecoded  = "decoded"
+	panicAnswered = "answered"
+)
+
+// panicHooks are a census record writer's hooks that panic in a registration at one point, as the
+// observation build's do once a test arms them: at panicDecoded, once its body is decoded and
+// before any status, or at panicAnswered, once its 200 is written. Every other point passes at once.
+type panicHooks struct {
+	noCensusRecordHooks
+	at string
+}
+
+func (h panicHooks) registrationDecoded()  { h.panicAt(panicDecoded) }
+func (h panicHooks) registrationAnswered() { h.panicAt(panicAnswered) }
+
+func (h panicHooks) panicAt(point string) {
+	if h.at == point {
+		panic("census record test panic: " + point)
+	}
 }
 
 // censusRecordsOf is every census record in the log text, in the order written.
@@ -337,20 +358,21 @@ func TestARegistrationIsRecordedOnceForEachAnswerAndPanic(t *testing.T) {
 		return request
 	}
 	rows := []struct {
-		name    string
-		hook    censusRecordHook
+		name string
+		// panicAt is the point the row's registration panics at (panicHooks), "" for none.
+		panicAt string
 		request func(url string) *http.Request
-		// standIn answers the registration with a committed 200 then panics where the hook is
-		// armed, as answerRegistration does, for a row whose answer subscribeHandler gives only
-		// with stores.
+		// standIn answers the registration with a committed 200 then reaches the point
+		// answerRegistration reaches once its 200 is written, for a row whose answer
+		// subscribeHandler gives only with stores.
 		standIn bool
 		want    map[string]any
 	}{
 		{name: "a body past the limit", request: pastTheLimit,
 			want: map[string]any{"committed": true, "status": float64(http.StatusRequestEntityTooLarge), "body": censusBodyUndecoded}},
-		{name: "a panic after a committed status", hook: censusHookPanicAfterCommit, request: registration, standIn: true,
+		{name: "a panic after a committed status", panicAt: panicAnswered, request: registration, standIn: true,
 			want: map[string]any{"committed": true, "status": float64(http.StatusOK), "body": censusBodyUndecoded}},
-		{name: "a panic before any status", hook: censusHookPanicBeforeStatus, request: registration,
+		{name: "a panic before any status", panicAt: panicDecoded, request: registration,
 			want: map[string]any{"committed": false, "body": censusBodyDecoded, "session_id": sessionID, "plugin": "pi-envoy", "plugin_version": "1.2.3", "client_instance_id_empty": true}},
 	}
 	for _, row := range rows {
@@ -365,11 +387,11 @@ func TestARegistrationIsRecordedOnceForEachAnswerAndPanic(t *testing.T) {
 				if row.standIn {
 					answer = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 						writeJSON(w, http.StatusOK, listenerwire.SubscribeResponse{})
-						c.panicAt(censusHookPanicAfterCommit)
+						c.testHooks().registrationAnswered()
 					})
 				}
-				if row.hook != "" {
-					c.hooks.arm(row.hook)
+				if row.panicAt != "" {
+					c.hooks = panicHooks{at: row.panicAt}
 				}
 				outcomes[wrapped] = startRegistrationChain(t, c, wrapped, answer).send(t, row.request)
 				if got := c.pending.Load(); got != 0 {
@@ -385,8 +407,8 @@ func TestARegistrationIsRecordedOnceForEachAnswerAndPanic(t *testing.T) {
 			if outcomes[true] != outcomes[false] {
 				t.Fatalf("with the wrapper the request came to %+v, with none to %+v, want the same", outcomes[true], outcomes[false])
 			}
-			if row.hook != "" && !strings.Contains(outcomes[true].panicLine, "http: panic serving CLIENT: census record hook: "+string(row.hook)) {
-				t.Fatalf("the server logged %q, want the native panic line of the hook's panic", outcomes[true].panicLine)
+			if row.panicAt != "" && !strings.Contains(outcomes[true].panicLine, "http: panic serving CLIENT: census record test panic: "+row.panicAt) {
+				t.Fatalf("the server logged %q, want the native panic line of the row's panic", outcomes[true].panicLine)
 			}
 			if len(records) != 1 {
 				t.Fatalf("the wrapped chain wrote the census records %v, want one", records)

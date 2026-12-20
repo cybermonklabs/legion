@@ -556,7 +556,7 @@ func TestEveryLibraryMethodThatSendsAnAPIRequestIsCounted(t *testing.T) {
 		if pull == nil {
 			t.Fatal("no census pull to fetch with")
 		}
-		if _, err := pull.Fetch(); err != nil {
+		if _, err := pull.Fetch(ctx); err != nil {
 			t.Fatalf("fetch: %v", err)
 		}
 	})

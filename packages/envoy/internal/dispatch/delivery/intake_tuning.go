@@ -158,8 +158,8 @@ func newIntakeTuning() *intakeTuning {
 }
 
 // headWriteMaxDeliveriesBuild is a test build's bound on the deliveries of an envelope whose head
-// row could not be stored, as strconv.ParseUint reads it, which l-v-acks (cmd/dispatch's
-// TestEachAcknowledgementIsCountedWhereItIsSent) sets with -ldflags
+// row could not be stored, as strconv.ParseUint reads it, which cmd/dispatch's
+// TestEachAcknowledgementIsCountedWhereItIsSent sets with -ldflags
 // "-X github.com/sjawhar/envoy/internal/dispatch/delivery.headWriteMaxDeliveriesBuild=3", so the
 // intake of a Dispatch process gives such an envelope up within a few hand-backs. It is empty in
 // every other build, whose intakes take headWriteMaxDeliveries.
