@@ -151,13 +151,20 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 // cannot take the earlier values as parameters.
 //
 // issueKeyStatementPinsStatement turns enable_seqscan, enable_bitmapscan and enable_sort off (the
-// plan pins). With them Postgres reads issues_list_order or issues_project_list_order by an
-// index-only scan with no sort however many of the heap's pages are not all-visible; without them,
-// where many are not, it plans a sequential scan and an external sort of the whole list, which is
-// slower (dispatch://INFRA-7641/spec, "The key statement reads through the list-order indexes,
-// under plan pins"). issueKeyStatementWorkMemStatement sets work_mem to issueKeyStatementWorkMem
-// for a key statement whose planner may sort the list's matches: at the default 4 MB, the sort of
-// the 51,099 open issues at ten times spilled to disk.
+// plan pins) for the index form. With them Postgres reads issues_list_order or
+// issues_project_list_order by an index-only scan with no sort however many of the heap's pages
+// are not all-visible; without them, where many are not, it plans a sequential scan and an
+// external sort of the whole list, which is slower (dispatch://INFRA-7641/spec, "The key statement
+// reads through the list-order indexes, under plan pins").
+//
+// issueKeyStatementPlannerStatement sets work_mem to issueKeyStatementWorkMem and
+// random_page_cost to issueKeyStatementRandomPageCost for every other key statement of the plain
+// list, and the planner chooses its plan. work_mem holds the largest sort of a list's matches
+// measured at ten times (15,031 kB, the 160,597 issues a window keeps) and the hash of the stored
+// keys of every issue, which at the default 4 MB is tested row by row instead. random_page_cost
+// states that a read of an issue's row by an index costs about what a sequential read does, as
+// it does when issues is in memory: under it the planner walks the list-order index for a filter
+// that keeps most of the list, and scans and sorts the matches of one that keeps few.
 const (
 	issueKeyStatementPinsStatement = `with before as materialized (
 		select current_setting('enable_seqscan') as seqscan,
@@ -176,16 +183,21 @@ const (
 	       set_config('enable_bitmapscan', current_setting('dispatch.restore_enable_bitmapscan'), true),
 	       set_config('enable_sort', current_setting('dispatch.restore_enable_sort'), true)`
 
-	issueKeyStatementWorkMem = "64MB"
+	issueKeyStatementWorkMem        = "64MB"
+	issueKeyStatementRandomPageCost = "1.1"
 
-	issueKeyStatementWorkMemStatement = `with before as materialized (
-		select current_setting('work_mem') as work_mem
+	issueKeyStatementPlannerStatement = `with before as materialized (
+		select current_setting('work_mem') as work_mem,
+		       current_setting('random_page_cost') as random_page_cost
 	)
 	select set_config('dispatch.restore_work_mem', b.work_mem, true),
-	       set_config('work_mem', '` + issueKeyStatementWorkMem + `', true)
+	       set_config('dispatch.restore_random_page_cost', b.random_page_cost, true),
+	       set_config('work_mem', '` + issueKeyStatementWorkMem + `', true),
+	       set_config('random_page_cost', '` + issueKeyStatementRandomPageCost + `', true)
 	from before b`
 
-	issueKeyStatementWorkMemRestoreStatement = `select set_config('work_mem', current_setting('dispatch.restore_work_mem'), true)`
+	issueKeyStatementPlannerRestoreStatement = `select set_config('work_mem', current_setting('dispatch.restore_work_mem'), true),
+	       set_config('random_page_cost', current_setting('dispatch.restore_random_page_cost'), true)`
 )
 
 // issueContinuationAsyncCommitStatement is the first statement of a first page's transaction with
@@ -200,23 +212,19 @@ const (
 const issueContinuationAsyncCommitStatement = `select set_config('synchronous_commit', 'off', true)`
 
 // keyStatementSettings answers the statements that set and restore the settings read's key
-// statement (or its routes form under route_status) runs under, "" for none. The plan pins go
-// around the index form, which reads the list-order index alone, and around a list filtered by a
-// time window, which can keep most of the list and whose sort of most of it costs more than a walk
-// of the index in order that reads each issue's row. Any other key statement of the plain list
-// runs without them, with work_mem raised: its filter can need each issue's row, which a sequential
-// scan reads alike whatever share of the heap is all-visible, and the planner sorts only the
-// matches. Under ancestor= or key= the key statement starts from the tree or the named keys and
-// sorts that small set, where disabling sort could push the planner onto a full walk of the
-// list-order index instead, so it takes neither.
+// statement (or its routes form under route_status) runs under, "" for none: the plan pins around
+// the index form, which reads the list-order index alone, and the planner's settings around any
+// other key statement of the plain list (issueKeyStatementPlannerStatement), filtered, stored or a
+// routes form. Under ancestor= or key= the key statement starts from the tree or the named keys and
+// sorts that small set, so it takes neither.
 func keyStatementSettings(read v2IssueListRead) (set, restore string) {
 	switch {
 	case read.filters.Ancestor || read.filters.Key:
 		return "", ""
-	case read.index || read.windowed:
+	case read.index:
 		return issueKeyStatementPinsStatement, issueKeyStatementPinsRestoreStatement
 	default:
-		return issueKeyStatementWorkMemStatement, issueKeyStatementWorkMemRestoreStatement
+		return issueKeyStatementPlannerStatement, issueKeyStatementPlannerRestoreStatement
 	}
 }
 
@@ -305,7 +313,8 @@ func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead
 // keepContinuedList runs, on tx, the key statement of read's list without route_status with the
 // statements around it (sendKeyStatement): continuedText(false), the index form
 // issuePlainIndexContinuedV2Query where read.index holds, the stored form
-// issueStoredContinuedV2Query where read.stored does, else issueContinuedListingV2Query. The
+// issueStoredContinuedV2Query where read.stored does, the windowed form
+// issueWindowedContinuedV2Query where read.windowed does, else issueContinuedListingV2Query. The
 // statement filters and orders the keys of the whole list into one array, reads no summary, keeps
 // the list as row's continuation where its count is above the page's limit, and answers the count,
 // the page's keys and the continuation's expires_at, nil where it kept none.
@@ -376,14 +385,17 @@ func keepIssueList(ctx context.Context, tx pgx.Tx, text string, arguments []any)
 
 // continuedText is the builder's key statement of read's filters in read's order, pinned or not,
 // in the index form where !routes && read.index (issuePlainIndexContinuedV2Query), in the stored
-// form where !routes && read.stored (issueStoredContinuedV2Query), or in the form of the filter
-// terms they need (read.terms), or its routes form (issueContinuedListingV2Query).
+// form where !routes && read.stored (issueStoredContinuedV2Query), in the windowed form where
+// !routes && read.windowed (issueWindowedContinuedV2Query), or in the form of the filter terms they
+// need (read.terms), or its routes form (issueContinuedListingV2Query).
 func (read v2IssueListRead) continuedText(routes bool) string {
 	switch {
 	case !routes && read.index:
 		return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, continued: true, index: true}]
 	case !routes && read.stored:
 		return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, continued: true, stored: true}]
+	case !routes && read.windowed:
+		return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, continued: true, windowed: true}]
 	}
 	return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, pinned: read.pinned, routes: routes, continued: true, terms: read.terms}]
 }
@@ -451,14 +463,15 @@ func issueStoredContinuedV2Query(oneProject bool, order v2Order) string {
 // ancestor= or key=, it is that set's routes text. The key statement aggregates the filtered keys
 // once in order into `listed` (reading no summary), keeps them as the continuation where their
 // count is above the page's limit through three levels of array slices (issueContinuedKeyWrite,
-// issueContinuationWrite), and answers the count, the keys of the page (the first limit places)
-// and the continuation's expires_at, null where it kept none.
+// issueContinuationWrite), with the projects of its keys collected in the same pass where
+// projectsInPass and by `exists` elsewhere, and answers the count, the keys of the page (the first
+// limit places) and the continuation's expires_at, null where it kept none.
 //
 // Parameters: $1 to $19 as issueFilteredListingV2Query's; then in order the anchor text (if
 // f.Ancestor), the keys text[] (if f.Key) and the login text (if pinned), as the paged text binds
 // them; then, in the key statement alone, the page's limit and the row's id, owner, route, path
 // and filters (issueContinuationRow.arguments).
-func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2IssueFilterTerms, routes bool, order v2Order) string {
+func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2IssueFilterTerms, routes bool, order v2Order, projectsInPass bool) string {
 	param, anchorParam, keyParam, pinnedJoin := issueFilteredParameters(f, pinned)
 	columns := issueContinuedColumns
 	if routes {
@@ -480,7 +493,18 @@ func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2Issue
 		return issueFilteredRoutesText(with, order)
 	}
 	limit := param()
-	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order, true)
+	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order, projectsInPass)
+}
+
+// issueWindowedContinuedV2Query writes the key statement of a first page with continuation=true
+// of the plain list, unpinned, whose only filters beyond project= and status= are time windows
+// (v2IssueListRead.windowed): issueContinuedListingV2Query's form without the priority and
+// advances terms, whose continuation row keeps its projects by `exists`
+// (issueContinuationFilteredProjects). A window that keeps most of the list is read by a walk of
+// the list-order index that reads each issue's row, where the `exists` stops at each project's
+// first match, and the same pass's distinct aggregate sorts the project of every kept issue.
+func issueWindowedContinuedV2Query(oneProject bool, order v2Order) string {
+	return issueContinuedListingV2Query(v2IssueFilterSet{ProjectScan: oneProject}, false, v2IssueFilterTerms{}, false, order, false)
 }
 
 // issueContinuedPlainTerms are the terms of the priority and advances filters that a key

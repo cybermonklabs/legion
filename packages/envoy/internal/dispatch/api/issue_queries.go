@@ -1254,6 +1254,17 @@ func parsePriorityFilter(values []string) (priorities []int16, unset bool, err e
 	return priorities, unset, nil
 }
 
+// namesEveryPriorityLevel is whether priorities, as parsePriorityFilter reads them, names each
+// level an issue's priority may hold, 0 to 3.
+func namesEveryPriorityLevel(priorities []int16) bool {
+	for level := int16(0); level <= 3; level++ {
+		if !slices.Contains(priorities, level) {
+			return false
+		}
+	}
+	return true
+}
+
 // parseAdvancesFilter reads the repeated `advances` query parameter: each value is a priority
 // id, "none" for an issue that advances none, or "any" for an issue that advances one. No values
 // means no advances filter, and several together are a union, as the `priority` filter's two

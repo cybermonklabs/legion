@@ -839,6 +839,16 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
 		noProjectSeen = len(projects) == 0
 	}
+	// A union that keeps every issue the reader may read is no filter: advances=none with
+	// advances=any (without own=true), and priority= of every level with none. Read as none, the
+	// list takes the form of a list with no such filter, the index form where nothing else filters,
+	// rather than test each issue against the stored or walked membership of every issue.
+	if noAdvances && anyAdvances && !filters.Own {
+		advances, noAdvances, anyAdvances = []string{}, false, false
+	}
+	if unsetPriority && namesEveryPriorityLevel(priorities) {
+		priorities, unsetPriority = []int16{}, false
+	}
 	// Every text of the list but a plain index text binds these first ($1 to $19): the filters'
 	// parameters (issuePlainFiltersV2), then the reader's visibility (issueListAccessFilterV2).
 	common := []any{
@@ -853,11 +863,13 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	// A request whose only filters are project= and status=, pinning nothing, reads its keys (and,
 	// without continuation, its count) through the columns the list's order indexes hold alone
-	// (issuePlainIndexListingV2Query, issuePlainIndexContinuedV2Query).
+	// (issuePlainIndexListingV2Query, issuePlainIndexContinuedV2Query). One whose only other filters
+	// are time windows takes the windowed form of a first page's key statement.
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority
-	index := !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
-		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
+	indexOrWindow := !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances
+	window := filters.UpdatedFrom != nil || filters.UpdatedTo != nil || filters.ClosedFrom != nil || filters.ClosedTo != nil
+	index := indexOrWindow && !window
 	// A read of the plain list, unpinned and without route_status, reads priority= and advances=
 	// from priority_members and issue_resolved once the fill of each filter it names reads done
 	// (issueChainFilterTermsV2Stored), as GET /api/v1/issues reads the stored membership
@@ -882,7 +894,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			read.filters.ProjectScan = len(projects) == 1
 			read.index = index && routeStatus == ""
 			read.stored = stored
-			read.windowed = filters.UpdatedFrom != nil || filters.UpdatedTo != nil || filters.ClosedFrom != nil || filters.ClosedTo != nil
+			read.windowed = indexOrWindow && window && routeStatus == ""
 		}
 		s.answerContinuedIssueListV2(w, r, read, owner)
 		return
