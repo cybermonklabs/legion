@@ -351,6 +351,7 @@ go_test(
         "plan_agent_refusal_test.go",
         "plan_give_test.go",
         "plan_models_source_test.go",
+        "plan_owner_change_test.go",
         "plan_route_codes_test.go",
         "plan_test.go",
         "plan_version_nobody_gave_test.go",

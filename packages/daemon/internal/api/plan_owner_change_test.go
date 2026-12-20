@@ -1,9 +1,10 @@
 package api
 
-// R24Check's scenario S4 of INFRA-6532's r24-unattested-refusal, through register_plan and the
-// daemon's own workflow (newPlanWorld): the owner of LEGION-209 changes between the route's read of
-// its plan in force and the fact. This file is a reviewer's proof, applied as a patch in a build
-// Job; it is not part of the change.
+// A give whose plan in force the issue's first step comes to pass over between register_plan's read
+// and the fact, through register_plan and the daemon's own workflow (newPlanWorld): the workflow
+// judges the give at the fact, against the record as the fact reads it, so the owner of LEGION-209
+// changing between the route's read of its plan in force and the fact makes the give the run's
+// first plan.
 
 import (
 	"context"
@@ -28,13 +29,14 @@ import (
 // as it was: version 2, or version 1 again. In the race rows, a hook that runs after the route's
 // reads and before the fact's transaction (intake.TestHooks.BeforeTransaction) moves LEGION-211 to
 // a tree of its own, so the version in force is only an earlier owner's when the fact applies: the
-// workflow judges the give as the run's first plan and refuses it PLAN_REFUSED with the R24 reason,
-// with nothing written (every table's rows, read whole right after the move and after the answer).
-// The controls: with no owner change version 2 is taken; with the owner changed before the route's
-// read, version 2 is refused with the R24 reason. The line each give logs is the daemon test's (S2)
-// and the workflow's tests', since this harness's workflow logs nowhere.
-func TestR24CheckS4AnOwnerChangeBetweenTheRouteReadAndTheFactIsRefused(t *testing.T) {
-	r24 := PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
+// workflow judges the give as the run's first plan and refuses it PLAN_REFUSED with the reason of
+// a task no step attests, with nothing written (every table's rows, read whole right after the move
+// and after the answer). The controls: with no owner change version 2 is taken; with the owner
+// changed before the route's read, version 2 is refused with the same reason. The line each give
+// logs is read by the daemon's TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart and the
+// workflow's tests, since this harness's workflow logs nowhere.
+func TestAGiveWhoseOwnerChangesBeforeTheFactIsJudgedAsAFirstPlan(t *testing.T) {
+	reason := PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
 		"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
 	for _, tc := range []struct {
 		name    string
@@ -85,7 +87,7 @@ func TestR24CheckS4AnOwnerChangeBetweenTheRouteReadAndTheFactIsRefused(t *testin
 				if !moved.Load() {
 					t.Fatalf("UNKNOWN: the owner never changed between the route's read and the fact, so the race was not driven")
 				}
-				assertPlanRefused(t, answer, r24)
+				assertPlanRefused(t, answer, reason)
 				if changed := testdb.ChangedTables(atFact, testdb.TableRows(t, w.h.store.Pool())); len(changed) != 0 {
 					t.Errorf("the give changed the rows of %q after the owner changed, want nothing written", changed)
 				}
@@ -97,7 +99,7 @@ func TestR24CheckS4AnOwnerChangeBetweenTheRouteReadAndTheFactIsRefused(t *testin
 					t.Errorf("control: version 2 = %d %s and versions %+v, want 200 and versions %+v", answer.Code, answer.Body, versions, want)
 				}
 			case "before":
-				assertPlanRefused(t, answer, r24)
+				assertPlanRefused(t, answer, reason)
 				if !reflect.DeepEqual(versions, sub) {
 					t.Errorf("control: versions %+v, want %+v", versions, sub)
 				}
