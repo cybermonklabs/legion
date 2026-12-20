@@ -215,12 +215,13 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	if declared {
 		from = handover.From
 	}
+	// holder and live are the name's row as its lock read it: the principal holding it, and
+	// whether that hold had not run out.
 	var holder string
-	var live, pinned bool
+	var live bool
 	for {
-		err := db.QueryRow(ctx, `select principal, expires_at > now(), expires_at = `+heldByConfiguration+`
-			from oauth_session_bindings where session = $1 for update`,
-			session).Scan(&holder, &live, &pinned)
+		err := db.QueryRow(ctx, `select principal, expires_at > now() from oauth_session_bindings where session = $1 for update`,
+			session).Scan(&holder, &live)
 		if err == nil {
 			break
 		}
@@ -240,27 +241,30 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 			return SessionTake{}, nil
 		}
 	}
-	// The configuration holds the name: an entry fixes it, or a fixed claim held it with no expiry.
 	_, reserved := s.Reserved[session]
-	configHeld := reserved || pinned
-	if claim.Key != "" && holder == claim.KeyHolder && holder != principal && !fixed && !configHeld {
+	if claim.Key != "" && holder == claim.KeyHolder && holder != principal && !fixed && !reserved {
 		enrollment, err := s.HolderEnrollment(ctx, session, holder, claim.Key)
 		if err != nil {
 			return SessionTake{}, err
 		}
 		if enrollment != "" {
-			if _, err := db.Exec(ctx, `update oauth_session_bindings set expires_at = greatest(expires_at, $2) where session = $1`,
-				session, until); err != nil {
+			// A name a fixed claim holds with no expiry is the configuration's: this update leaves
+			// it as it is, and the claim below refuses it.
+			extended, err := db.Exec(ctx, `update oauth_session_bindings set expires_at = greatest(expires_at, $2)
+				where session = $1 and expires_at <> `+heldByConfiguration, session, until)
+			if err != nil {
 				return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 			}
-			return SessionTake{Holder: holder, Enrollment: enrollment}, nil
+			if extended.RowsAffected() == 1 {
+				return SessionTake{Holder: holder, Enrollment: enrollment}, nil
+			}
 		}
 	}
 	updated, err := db.Exec(ctx, `update oauth_session_bindings set principal = $2,
 			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end
 		where session = $1 and ($4 or principal = $2 or expires_at <= now()
-			or ((principal = any($5::text[]) or ($7 <> '' and principal = $7)) and not $6))`,
-		session, principal, until, fixed, s.PairedWith(principal), configHeld, from)
+			or ((principal = any($5::text[]) or ($7 <> '' and principal = $7)) and expires_at <> `+heldByConfiguration+` and not $6))`,
+		session, principal, until, fixed, s.PairedWith(principal), reserved, from)
 	if err != nil {
 		return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 	}
