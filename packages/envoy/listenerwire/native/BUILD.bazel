@@ -47,6 +47,7 @@ go_test(
         "envelope_vectors_test.go",
         "fanout_marker_vectors_test.go",
         "frames_vectors_test.go",
+        "mailbox_predecessor_vectors_test.go",
         "position_vectors_test.go",
         "presence_vectors_test.go",
         "receipts_vectors_test.go",
