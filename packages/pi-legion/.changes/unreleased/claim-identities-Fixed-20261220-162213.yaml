@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The controller's `read_state` lists each claim by token and role, and its agent actions accept
+  a claim token to select the intended agent.
+time: 2026-12-20T16:22:13Z

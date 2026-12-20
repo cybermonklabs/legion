@@ -800,6 +800,12 @@ func wantToldTaken(t *testing.T, rig *podUpdateRig, named ...string) string {
 		t.Fatalf("the architect was told %d workspace-taken notices, want one: %+v", len(told), told)
 	}
 	notice := told[0].Reason
+	for i, name := range named {
+		role, _, ok := strings.Cut(name, " ")
+		if ok {
+			named[i] = string(mustClaimToken(t, podUpdateIssue, claim.Role(role))) + " " + name
+		}
+	}
 	switch {
 	case len(named) == 0 && strings.Contains(notice, toldTakenRoles):
 		t.Errorf("the notice names roles, want none:\n%s", notice)
@@ -830,7 +836,7 @@ func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			notice := workspaceTakenMessage(podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, []supervise.Claim{planner},
 				recordedRead{work: tc.work, err: tc.failed}, false, repositoryMove{})
-			if want := toldTakenRoles + "planner (suspended)."; !strings.Contains(notice, want) {
+			if want := toldTakenRoles + string(planner.Token) + " planner (suspended)."; !strings.Contains(notice, want) {
 				t.Errorf("the notice reads:\n%s\nwant it to say %q", notice, want)
 			}
 		})

@@ -121,12 +121,15 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role, req.PlanTask)
 	var several *tasksOfRole
 	var notOfRole *planTaskNotOfRole
-	switch {
-	case errors.As(err, &several):
-		s.refuse(w, r, http.StatusConflict, "spawn refused: "+several.Error()+". This request launched no agent and sent no task.")
-		return
-	case errors.As(err, &notOfRole):
+	if errors.As(err, &notOfRole) {
 		s.refuse(w, r, http.StatusConflict, "spawn refused: "+notOfRole.Error()+". This request launched no agent and sent no task.")
+		return
+	}
+	if !s.unambiguousRole(w, r, req.Issue, req.Role) {
+		return
+	}
+	if errors.As(err, &several) {
+		s.refuse(w, r, http.StatusConflict, "spawn refused: "+several.Error()+". This request launched no agent and sent no task.")
 		return
 	}
 	if err != nil {

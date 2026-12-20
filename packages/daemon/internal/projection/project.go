@@ -924,6 +924,7 @@ type listedIssue struct {
 	// workers is the claim each role of the issue's `workers` shows, by role; nil where it shows
 	// none.
 	workers map[claim.Role]shownWorker
+	claims  []*supervise.Claim
 }
 
 // shownWorker is the claim one role of an issue's `workers` shows, and the phases row the claim was
@@ -1058,6 +1059,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 			unrecorded = append(unrecorded, current.Issue)
 			entry = listedIssue{observed: record.IssueObservation{Phase: api.Unrecorded}}
 		}
+		entry.claims = append(entry.claims, current)
 		if current.Role == claim.RoleArchitect {
 			if entry.architect == nil {
 				entry.architect = current
@@ -1121,6 +1123,12 @@ func (l listedIssue) putClaims(view *api.Issue, views map[claim.Token]api.ClaimV
 			}
 		}
 		view.Workers[role] = shown
+	}
+	if len(l.claims) > 0 {
+		view.Claims = make(map[claim.Token]api.IssueClaimView, len(l.claims))
+		for _, c := range l.claims {
+			view.Claims[c.Token] = api.IssueClaimView{Role: c.Role, Claim: views[c.Token]}
+		}
 	}
 }
 

@@ -512,7 +512,7 @@ func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 		if !c.SuspensionHolds() {
 			continue
 		}
-		held := fmt.Sprintf("%s (%s)", c.Role, c.State)
+		held := fmt.Sprintf("%s %s (%s)", c.Token, c.Role, c.State)
 		if c.SuspendedBy == supervise.SuspendedByController {
 			byController = append(byController, held)
 		} else {

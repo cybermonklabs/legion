@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Pod-update holds and the state command name each claim token beside its role. Role-based
+  actions refuse an ambiguous selection, and a stop answer names the claim stopped.
+time: 2026-12-20T16:22:13Z

@@ -1010,6 +1010,30 @@ func TestAWorkerReportedHeadIsPrintedQuoted(t *testing.T) {
 	}
 }
 
+func TestStateSummariesNameEveryClaimOfARole(t *testing.T) {
+	const first = "legion-legion-legion-209-implementer"
+	const second = "legion-legion-legion-209-implementer-2"
+	var issue api.Issue
+	err := json.Unmarshal([]byte(`{
+		"key":"LEGION-209",
+		"claims":{
+			"`+first+`":{"role":"implementer","claim":{"state":"working","updateRound":"pod:round","step":{"tool":"bash","callId":"one","startedAt":"2026-12-01T00:00:00Z"}}},
+			"`+second+`":{"role":"implementer","claim":{"state":"working","updateRound":"pod:round","step":{"tool":"bash","callId":"two","startedAt":"2026-12-01T00:00:00Z"}}}
+		}
+	}`), &issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := map[string]api.Issue{"LEGION-209": issue}
+	for _, summary := range []string{roundsSummary(issues), openCallsSummary(issues)} {
+		for _, token := range []string{first, second} {
+			if !strings.Contains(summary, token) {
+				t.Errorf("summary %q does not name %s", summary, token)
+			}
+		}
+	}
+}
+
 // A daemon that supervises no claim prints the pod-update line and nothing else: what the sweep
 // decided is a fact of the project rather than of any claim, and an operator served no line at all
 // could not tell a daemon that holds no issue back from a binary too old to know the limits.

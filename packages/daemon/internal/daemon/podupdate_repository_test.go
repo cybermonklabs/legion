@@ -607,7 +607,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 				"The reasons were: " + roundBreakingDrift + ". " +
 				"The round was over a drift that breaks the pod, so no role could keep working in the pod. " + tc.gone + " " +
-				toldTakenRoles + "planner (suspended). " +
+				toldTakenRoles + string(mustClaimToken(t, podUpdateIssue, claim.RolePlanner)) + " planner (suspended). " +
 				read + " " + tc.work + " " + tc.pushed + " You are told this once for this replacement."
 			if notice != want {
 				t.Fatalf("the architect's notice =\n%s\nwant\n%s", notice, want)
@@ -709,7 +709,7 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 	want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 		"The reasons were: " + roundBreakingDrift + ". " +
 		"The round was over a drift that breaks the pod, so no role could keep working in the pod. The pod and its disk are gone. " +
-		toldTakenRoles + "planner (suspended). " +
+		toldTakenRoles + string(mustClaimToken(t, podUpdateIssue, claim.RolePlanner)) + " planner (suspended). " +
 		"Before the replacement, the daemon read the issue workspace. " +
 		"The read found work that " + held + ". " +
 		"The workspace held one commit that " + held + ": " + passedOverCommit + ". " +

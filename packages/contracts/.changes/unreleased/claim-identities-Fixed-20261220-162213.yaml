@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The daemon state carries each issue's claims by token and role, and the controller's stop
+  answer names the claim stopped.
+time: 2026-12-20T16:22:13Z

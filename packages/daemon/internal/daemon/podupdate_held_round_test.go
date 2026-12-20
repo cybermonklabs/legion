@@ -98,8 +98,8 @@ func TestPodUpdateTellsTheControllerAloneOfItsOwnOrTheOperatorsHold(t *testing.T
 		by    supervise.SuspendSource
 		words string
 	}{
-		{by: supervise.SuspendedByOperator, words: "An operator suspended implementer (suspended). Only the operator can resume it."},
-		{by: supervise.SuspendedByController, words: "The controller suspended implementer (suspended). The controller can resume it."},
+		{by: supervise.SuspendedByOperator, words: "An operator suspended " + string(mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)) + " implementer (suspended). Only the operator can resume it."},
+		{by: supervise.SuspendedByController, words: "The controller suspended " + string(mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)) + " implementer (suspended). The controller can resume it."},
 	} {
 		t.Run(string(tc.by), func(t *testing.T) {
 			rig := heldRoundRig(t, tc.by)

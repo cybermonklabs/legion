@@ -2350,7 +2350,7 @@ func holdNames(held []supervise.Claim) []string {
 	for _, holder := range holdWords {
 		for _, c := range held {
 			if c.Holder() == holder.by {
-				named = append(named, fmt.Sprintf("%s holds %s", holder.suspensionOf, c.Role))
+				named = append(named, fmt.Sprintf("%s holds %s (%s)", holder.suspensionOf, c.Role, c.Token))
 			}
 		}
 	}
@@ -6000,36 +6000,30 @@ func unwaitedOnThePod(group []supervise.Claim, round string, earlierWork bool) [
 	return unwaited
 }
 
-// workingClaims is every claim of the group whose worker runs a turn now, by role.
+// workingClaims is every claim whose worker runs a turn now.
 func workingClaims(group []supervise.Claim) []string {
 	var working []string
 	for _, c := range group {
 		if c.State == supervise.StateWorking {
-			working = append(working, string(c.Role))
+			working = append(working, roundClaimName(c))
 		}
 	}
 	return working
 }
 
-// backgroundHold is the background hold over a round's pod replacement
-// (dispatch://INFRA-4203 R1) as backgroundClaims reads it: running is each role whose activity
-// report names background work that runs, with the kinds that report names, and unreported is
-// each role that has sent no report since its last turn started, in the group's order. It holds
-// the replacement when it names a role; the zero value names none.
+// backgroundHold names each claim holding a round by its token and current role.
+// running holds its reported work kinds; unreported holds claims with no current report.
 type backgroundHold struct {
 	running    map[string][]string
 	unreported []string
 }
 
-// holds is whether the hold names a role.
+// holds is whether the hold names a claim.
 func (h backgroundHold) holds() bool {
 	return len(h.running) > 0 || len(h.unreported) > 0
 }
 
-// attributes is the hold as a log line names it (dispatch://INFRA-4203 R4): background, an
-// object from each role of running to the kinds its report names, and unreported, the roles with
-// no report since their last turn. Each of the two is written only when it names a role, so no
-// line that names the round carries an empty list.
+// attributes gives the hold's claim identities and work kinds for a log line.
 func (h backgroundHold) attributes() []any {
 	var attributes []any
 	if len(h.running) > 0 {
@@ -6041,9 +6035,7 @@ func (h backgroundHold) attributes() []any {
 	return attributes
 }
 
-// refusal is the hold as the last word's refusal names it (replacementDue): each role of running,
-// in role order, with the kinds its report names, and then each role with no report since its
-// last turn.
+// refusal names each holding claim and, for reported work, its kinds.
 func (h backgroundHold) refusal() string {
 	named := make([]string, 0, len(h.running)+len(h.unreported))
 	for _, role := range slices.Sorted(maps.Keys(h.running)) {
@@ -6083,9 +6075,9 @@ func backgroundClaims(group []supervise.Claim, round string) backgroundHold {
 			if hold.running == nil {
 				hold.running = map[string][]string{}
 			}
-			hold.running[string(c.Role)] = c.ActivityKinds
+			hold.running[roundClaimName(c)] = c.ActivityKinds
 		case claim.WorkUnreported:
-			hold.unreported = append(hold.unreported, string(c.Role))
+			hold.unreported = append(hold.unreported, roundClaimName(c))
 		case claim.WorkSettled:
 			// A report read since the last turn started that names nothing running holds nothing.
 		}
@@ -6159,20 +6151,24 @@ func waitingOf(round string, claims []supervise.Claim) []record.UpdateWaiting {
 	return waiting
 }
 
-// namesOf is the roles of claims, for a log line.
+// namesOf is each claim's identity and role, for a log line.
 func namesOf(claims []supervise.Claim) []string {
 	names := make([]string, len(claims))
 	for i, c := range claims {
-		names[i] = string(c.Role)
+		names[i] = roundClaimName(c)
 	}
 	return names
 }
 
-// roleStates is each claim as a message names it: its role and the state it is in.
+func roundClaimName(c supervise.Claim) string {
+	return fmt.Sprintf("%s (%s)", c.Token, c.Role)
+}
+
+// roleStates is each claim's identity, role and state as a message names it.
 func roleStates(claims []supervise.Claim) string {
 	named := make([]string, len(claims))
 	for i, c := range claims {
-		named[i] = fmt.Sprintf("%s (%s)", c.Role, c.State)
+		named[i] = fmt.Sprintf("%s %s (%s)", c.Token, c.Role, c.State)
 	}
 	return strings.Join(named, ", ")
 }

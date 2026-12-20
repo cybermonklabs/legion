@@ -1397,6 +1397,13 @@ func openRounds(issues map[string]api.Issue) []issueRound {
 		rounds[key].roles = append(rounds[key].roles, named)
 	}
 	for key, issue := range issues {
+		if len(issue.Claims) > 0 {
+			for _, token := range slices.Sorted(maps.Keys(issue.Claims)) {
+				entry := issue.Claims[token]
+				add(key, string(entry.Role)+" "+string(token), entry.Claim)
+			}
+			continue
+		}
 		if issue.Architect != nil {
 			add(key, string(legionclaim.RoleArchitect), *issue.Architect)
 		}
@@ -1454,6 +1461,13 @@ func openCalls(issues map[string]api.Issue) []claimCall {
 		calls = append(calls, claimCall{issue: issue, role: role, step: *view.Step})
 	}
 	for key, issue := range issues {
+		if len(issue.Claims) > 0 {
+			for _, token := range slices.Sorted(maps.Keys(issue.Claims)) {
+				entry := issue.Claims[token]
+				open(key, string(entry.Role)+" "+string(token), entry.Claim)
+			}
+			continue
+		}
 		if issue.Architect != nil {
 			open(key, string(legionclaim.RoleArchitect), *issue.Architect)
 		}

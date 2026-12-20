@@ -4,18 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ClaimRequest is what every action of the agent door names (agentDoor): the agent on Role of
-// Issue, under the caller's controller grant. Role is a workflow role or `architect`; the
-// project controller is no role here, so the controller's own agent cannot be named at all
-// (claim.IsRole, which refuses the controller). Claim names an agent directly; PlanTask selects
-// a stored task. Without either selector, two open runs of Role are refused with TASK_REQUIRED.
-// A named task must exist and have a step of that role, regardless of the plan's task count.
+// ClaimRequest names an agent by issue and role, optionally selecting its claim or plan task.
+// A role shared by multiple non-retired claims requires an explicit claim token.
 type ClaimRequest struct {
 	GrantID  string `json:"grantId"`
 	Issue    string `json:"issue"`
@@ -184,10 +181,14 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	worker, err := s.workerToken(r.Context(), req.Issue, role, req.PlanTask)
 	var several *tasksOfRole
 	var notOfRole *planTaskNotOfRole
-	switch {
-	case errors.As(err, &notOfRole):
+	if errors.As(err, &notOfRole) {
 		s.writeFailure(w, r, http.StatusConflict, "PLAN_TASK_NOT_OF_ROLE", notOfRole.Error())
 		return claimTarget{}, false
+	}
+	if req.Claim == "" && !s.unambiguousRole(w, r, req.Issue, role) {
+		return claimTarget{}, false
+	}
+	switch {
 	case errors.As(err, &several) && req.Claim == "":
 		s.writeFailure(w, r, http.StatusConflict, "TASK_REQUIRED", several.Error())
 		return claimTarget{}, false
@@ -228,6 +229,28 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		request = r.WithContext(supervise.Standing(r.Context(), s.worksStep(req.Issue, role, req.PlanTask, token)))
 	}
 	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by, request: request}, true
+}
+
+func (s *server) unambiguousRole(w http.ResponseWriter, r *http.Request, issue string, role claim.Role) bool {
+	claims, err := s.supervisor.IssueClaims(r.Context(), issue)
+	if err != nil {
+		s.logFailure("api: read claims for role selection", "issue", issue, "role", role, "error", err)
+		s.writeFailure(w, r, http.StatusInternalServerError, "CLAIM_READ_FAILED", err.Error())
+		return false
+	}
+	var tokens []string
+	for _, c := range claims {
+		if c.Role == role && c.State != supervise.StateRetired {
+			tokens = append(tokens, string(c.Token))
+		}
+	}
+	if len(tokens) < 2 {
+		return true
+	}
+	slices.Sort(tokens)
+	s.writeFailure(w, r, http.StatusConflict, "CLAIM_REQUIRED", fmt.Sprintf(
+		"role %s of %s has multiple claims: %s; name the claim token", role, issue, strings.Join(tokens, ", ")))
+	return false
 }
 
 // roleList is the roles a claim can be on as a refusal names them: Legion's six, in claim.Roles'

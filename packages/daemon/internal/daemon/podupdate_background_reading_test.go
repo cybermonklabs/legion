@@ -7,8 +7,10 @@ package daemon
 // machines.
 
 import (
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +62,11 @@ func reportedAt(c supervise.Claim, at time.Time) supervise.Claim {
 	return c
 }
 
+func holdName(t *testing.T, role claim.Role) string {
+	t.Helper()
+	return fmt.Sprintf("%s (%s)", mustClaimToken(t, podUpdateIssue, role), role)
+}
+
 // Each row is one group of the round podUpdateRound and one moment. Every claim the round asks
 // has answered and no suspension that holds is over any claim, so the rows read R1's hold beside
 // the holds of today. named and unreported are the hold as the round's end reads it, at the bound
@@ -98,7 +105,7 @@ func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 			},
 			now:        before,
 			wait:       waitsForBackground,
-			unreported: []string{string(claim.RoleTester)},
+			unreported: []string{holdName(t, claim.RoleTester)},
 		},
 		{
 			name: "a claim with no report at all holds the round as a role with no report",
@@ -110,7 +117,7 @@ func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 			},
 			now:        before,
 			wait:       waitsForBackground,
-			unreported: []string{string(claim.RoleImplementer)},
+			unreported: []string{holdName(t, claim.RoleImplementer)},
 		},
 		{
 			name: "a suspended claim that still records the round's pod holds nothing, whatever its report says",
@@ -155,7 +162,7 @@ func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 			},
 			now:     podUpdateBound,
 			wait:    replacementReady,
-			named:   map[string][]string{string(claim.RoleImplementer): {"subagent"}},
+			named:   map[string][]string{holdName(t, claim.RoleImplementer): {"subagent"}},
 			bounded: true,
 		},
 		{
@@ -168,7 +175,7 @@ func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 			},
 			now:   before,
 			wait:  waitsForTurn,
-			named: map[string][]string{string(claim.RoleImplementer): {"subagent"}},
+			named: map[string][]string{holdName(t, claim.RoleImplementer): {"subagent"}},
 		},
 		{
 			name: "a claim whose process is in another pod holds nothing, whatever its report says",
@@ -195,7 +202,7 @@ func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 			},
 			now:   before,
 			wait:  waitsForBackground,
-			named: map[string][]string{string(claim.RolePlanner): {"subagent"}},
+			named: map[string][]string{holdName(t, claim.RolePlanner): {"subagent"}},
 		},
 	}
 	for _, tc := range tests {
@@ -235,5 +242,50 @@ func TestPodUpdateBackgroundReadingOfEachClaimOfTheRound(t *testing.T) {
 				t.Errorf("the walk's reading names unreported %v, want %v", got, tc.unreported)
 			}
 		})
+	}
+}
+
+func TestPodUpdateHoldNamesEveryClaimOfTheSameRole(t *testing.T) {
+	t.Parallel()
+	for _, sameRole := range []bool{false, true} {
+		name := "different roles"
+		if sameRole {
+			name = "same role"
+		}
+		t.Run(name, func(t *testing.T) {
+			first := runningReport(roundMember(t, claim.RoleImplementer, podUpdatePod), "subagent")
+			second := reportedAt(roundMember(t, claim.RoleTester, podUpdatePod), time.Time{})
+			if sameRole {
+				second.Role = claim.RoleImplementer
+				token, err := claim.AgentToken(podUpdateProject, podUpdateIssue, "implementer-2")
+				if err != nil {
+					t.Fatal(err)
+				}
+				second.Token = token
+			}
+			hold := backgroundClaims([]supervise.Claim{first, second}, podUpdateRound)
+			for _, surface := range []string{fmt.Sprint(hold.attributes()), hold.refusal()} {
+				for _, c := range []supervise.Claim{first, second} {
+					if !strings.Contains(surface, string(c.Token)) || !strings.Contains(surface, string(c.Role)) {
+						t.Errorf("hold %q does not name claim %s and role %s", surface, c.Token, c.Role)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPodUpdateRoundListsNameEveryClaim(t *testing.T) {
+	t.Parallel()
+	first := inState(roundMember(t, claim.RoleImplementer, podUpdatePod), supervise.StateWorking)
+	second := first
+	second.Token = claim.Token(string(first.Token) + "-2")
+	claims := []supervise.Claim{first, second}
+	for _, surface := range []string{fmt.Sprint(workingClaims(claims)), fmt.Sprint(namesOf(claims)), roleStates(claims)} {
+		for _, c := range claims {
+			if !strings.Contains(surface, string(c.Token)) || !strings.Contains(surface, string(c.Role)) {
+				t.Errorf("round list %q does not name claim %s and role %s", surface, c.Token, c.Role)
+			}
+		}
 	}
 }

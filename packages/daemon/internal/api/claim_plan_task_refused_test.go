@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -105,5 +106,73 @@ func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
 				t.Errorf("the refusals made %d runtime calls, want none", got-launches)
 			}
 		})
+	}
+}
+
+func TestAgentActionsRefuseAnAmbiguousRoleAndNameTheClaims(t *testing.T) {
+	for _, action := range agentDoorActions {
+		t.Run(action.name, func(t *testing.T) {
+			h := freshSessionHarness(t, &phaseRestarter{})
+			implementersOfTwoTasks(t, h, false)
+			first := readyPlanAgent(t, h, "implementer")
+			second := readyPlanAgent(t, h, "impl-b")
+			recorder := askAgentAction(t, h, action.route, "LEGION-209", claim.RoleImplementer)
+			if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), string(first)) ||
+				!strings.Contains(recorder.Body.String(), string(second)) {
+				t.Fatalf("%s by role = %d %s, want 409 naming both claims", action.name, recorder.Code, recorder.Body)
+			}
+			for _, token := range []claim.Token{first, second} {
+				if got := h.stored(token).State; got != supervise.StateReady {
+					t.Errorf("%s changed to %s, want ready", token, got)
+				}
+			}
+		})
+	}
+}
+
+func TestControllerStopNamesTheStoppedClaim(t *testing.T) {
+	for _, multiple := range []bool{false, true} {
+		name := "one claim by role"
+		if multiple {
+			name = "two claims by token"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := freshSessionHarness(t, &phaseRestarter{})
+			implementersOfTwoTasks(t, h, false)
+			token := readyPlanAgent(t, h, "impl-b")
+			req := ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}
+			if multiple {
+				readyPlanAgent(t, h, "implementer")
+				req.Claim = string(token)
+			}
+			recorder := h.request(http.MethodPost, "/legion/v1/agents/stop", req, nil)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("stop = %d %s, want 200", recorder.Code, recorder.Body)
+			}
+			var answer map[string]any
+			decodeInto(t, recorder, &answer)
+			if answer["claim"] != string(token) || answer["state"] != "retired" {
+				t.Fatalf("stop answer = %v, want claim %s retired", answer, token)
+			}
+		})
+	}
+}
+
+func TestOperatorSpawnRefusesAnAmbiguousRole(t *testing.T) {
+	h := freshSessionHarness(t, &phaseRestarter{})
+	implementersOfTwoTasks(t, h, false)
+	first := readyPlanAgent(t, h, "implementer")
+	second := readyPlanAgent(t, h, "impl-b")
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{
+		Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "role prompt",
+	})
+	if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), string(first)) ||
+		!strings.Contains(recorder.Body.String(), string(second)) {
+		t.Fatalf("spawn by role = %d %s, want 409 naming both claims", recorder.Code, recorder.Body)
+	}
+	for _, token := range []claim.Token{first, second} {
+		if got := h.stored(token).State; got != supervise.StateReady {
+			t.Errorf("%s changed to %s, want ready", token, got)
+		}
 	}
 }
