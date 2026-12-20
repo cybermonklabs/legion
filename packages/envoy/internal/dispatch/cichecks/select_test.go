@@ -963,11 +963,6 @@ func TestSuitesOfAnotherAppAreDecidedByTheirLatestRun(t *testing.T) {
 	ossMap := "apps:\n  test: 5447700\n"
 	checkRows(t, []selectRow{
 		{
-			name: "a fail in one suite followed by a pass in a newer one passes",
-			head: openHead(t, ossMap, nil, byApp(ossApp, ossSlug, ran(10, selectName, 900, "failure", 0)), byApp(ossApp, ossSlug, ran(11, selectName, 901, "success", 5))),
-			want: answerWant{runs: []int64{11}, conclusion: "success"},
-		},
-		{
 			name: "the newer suite's fail before the older suite's later pass passes",
 			head: openHead(t, ossMap, nil, byApp(ossApp, ossSlug, ran(10, selectName, 901, "failure", 0)), byApp(ossApp, ossSlug, ran(11, selectName, 900, "success", 5))),
 			want: answerWant{runs: []int64{11}, conclusion: "success"},

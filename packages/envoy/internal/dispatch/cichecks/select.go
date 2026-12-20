@@ -363,14 +363,13 @@ func (s *selection) readingsDetail(name string, newest Run, byNewest Answer, lat
 		name, s.head.Place, s.workflowWords(latest), readings)
 }
 
-// suiteOutcome is the outcome of one suite whose runs of name, copies left out and every counting
-// one completed, are ran, by id (R7's rule 4).
+// suiteOutcome is the outcome of one GitHub Actions suite whose runs of name, copies left out and
+// every counting one completed, are ran, by id (R7's rule 4); decide reads another App's runs by
+// their latest.
 func (s *selection) suiteOutcome(name string, ran []Run) Answer {
 	counting := withoutSkipped(ran)
 	latest := counting[len(counting)-1]
-	// A suite of another App has no workflow run and so no attempts: its latest run decides it,
-	// as GitHub's required check reads it.
-	if latest.AppID != GitHubActionsAppID || concludedAlike(counting) {
+	if concludedAlike(counting) {
 		return decided(latest)
 	}
 	suite, _ := s.factsOf(latest)
