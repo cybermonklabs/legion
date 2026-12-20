@@ -348,6 +348,9 @@ def release_targets():
             "LEGION_NOTICES_MANIFEST": "$(rlocationpath @go_notices_commands//:manifest)",
             "LEGION_RELEASE_LDFLAGS": " ".join(["-X %s=%s" % item for item in _LEGION_RELEASE_X_DEFS.items()]),
         },
+        # In a network namespace of its own where the sandbox gives one: no go command reaches
+        # past the declared module tree.
+        tags = ["block-network"],
         tools = [
             "go_notices",
             "jq",
