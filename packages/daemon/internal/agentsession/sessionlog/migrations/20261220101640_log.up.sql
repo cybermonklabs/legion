@@ -9,7 +9,7 @@ create table schema_version (
 -- A session's head row. Its lock orders the session's appends and assigns each next seq
 -- (head_seq), so no global id cursor exists. The lease columns fence the driver's writes, judged
 -- by the database's clock. pending_inputs, pending_wake, open_turn, open_calls, state, workspace,
--- compact_pending and child_end_published summarise what the log holds, kept by the same
+-- compact_pending, close_pending and child_end_published summarise what the log holds, kept by the same
 -- transaction that appends the event they follow from, so a driver resumes and Wake finds
 -- unfinished work without reading the log. An ended session's inputs and requests are no
 -- unfinished work: its core takes none.
