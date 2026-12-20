@@ -2,6 +2,7 @@ package cipheraddr
 
 import (
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -92,5 +93,23 @@ func TestAirlockProxyUserRoundTrips(t *testing.T) {
 		if s, m, i, ok := AirlockProxyCaller(other); ok {
 			t.Errorf("AirlockProxyCaller(%q) = %q, %q, %q, true; want no caller", other, s, m, i)
 		}
+	}
+}
+
+// TestAUserOfAMebibyteOfPlusSignsIsReadInFewBytes: the proxy reads the user before it reads any
+// grant, so a user of a mebibyte of "+" is refused as no caller having allocated a few bytes, not
+// a string header for each "+" (12.6 MB): the split stops at its fourth part. The control: the
+// same user is refused, as any of more than three parts is.
+func TestAUserOfAMebibyteOfPlusSignsIsReadInFewBytes(t *testing.T) {
+	user := AirlockProxyUser + "+" + strings.Repeat("+", 1<<20)
+	if s, m, i, ok := AirlockProxyCaller(user); ok {
+		t.Fatalf("AirlockProxyCaller of a mebibyte of +: %q, %q, %q, true; want no caller", s, m, i)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	AirlockProxyCaller(user)
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<10 {
+		t.Errorf("AirlockProxyCaller of a mebibyte of + allocated %d bytes; want at most 64 KiB", allocated)
 	}
 }
