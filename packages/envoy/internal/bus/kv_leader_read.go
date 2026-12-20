@@ -137,7 +137,7 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 // operation there. A subject that holds no message answers nats.ErrMsgNotFound, and every other
 // error is nats.go's own, which its caller names.
 func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, bool, error) {
-	js, err := jetStreamObservedBy(kv.owner.apiBank(), kv.streams.Conn())
+	js, err := jetStreamObservedBy(kv.owner.apiBank(), kv.streams.Conn(), 0)
 	if err != nil {
 		return nil, false, err
 	}
@@ -436,7 +436,7 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	// rather than keep one on the handle, as GetLatest's marker read builds its own
 	// (newestMessage), with the trace of the handle's owner's bank. Its read names a refusal while
 	// nats.go reconnects (namedRequests).
-	js, err := jetStreamObservedBy(kv.owner.apiBank(), kv.streams.Conn())
+	js, err := jetStreamObservedBy(kv.owner.apiBank(), kv.streams.Conn(), 0)
 	if err != nil {
 		return nil, named(err)
 	}

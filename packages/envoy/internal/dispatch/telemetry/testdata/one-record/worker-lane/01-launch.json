@@ -1,0 +1,23 @@
+{
+  "route": "listener-publish",
+  "topic": "notifications.legion.wk.worker",
+  "message": "WK-2 implementer launched",
+  "source": "legion",
+  "dedupe_key": "legion-outbox:42",
+  "payload": {
+    "project": "WK",
+    "run": "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+    "at": "2026-12-16T06:30:00Z",
+    "events": [
+      {
+        "kind": "launch",
+        "issue": "WK-2",
+        "role": "implementer",
+        "session": "ses_impl",
+        "model": "",
+        "release": "legion-v52.0.0",
+        "start": "fresh"
+      }
+    ]
+  }
+}

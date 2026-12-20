@@ -12,7 +12,7 @@ Read `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` before you change the
 - Check a change to a package that `infra/` imports in `infra/` too, since `infra/` builds apart from this module (`ARCHITECTURE.md`, "The infrastructure module").
 
 - No listener creates a bucket it copies (`bus.CopiedBuckets`): a bucket deleted under a running writer and created again loses every write its stream acknowledged, so a listener that finds one missing answers each write that needs it 503 and names it on `/healthz`, and creates nothing.
-  `envoy-infra buckets` makes a copied bucket, and a bucket delete, a hub whose storage is replaced and a clustered hub's restore each go through it (`infra/README.md`, "envoy-infra buckets").
+  `envoy-infra buckets create` makes a copied bucket, also on a hub whose storage is replaced and for each bucket a clustered hub's restore did not bring; a delete of one waits for the held `recreate`, since `envoy-infra buckets recreate` refuses outside the writer hold, `envoy-infra hold` (`infra/README.md`, "envoy-infra buckets").
   The known-session bucket is the one a listener serves without; code opens a copied bucket with `bus.EnsureKeyValue` and creates it only on a test fixture's connection (`internal/bus/bustest`).
 
 - In Dispatch, call the listener before a transaction opens, never inside one (`internal/dispatch/api/envoy_resolve.go`).
@@ -22,4 +22,4 @@ Read `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` before you change the
 - A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer stores that answer for 24 hours.
 
 - Above one replica, Dispatch and the broker can migrate at boot while the previous release still serves the same database:
-  a migration that drops, renames or narrows waits a release (`cmd/dispatch/README.md`, "Database migrations").
+  a migration that drops, renames or narrows waits a release (`internal/dispatch/store/README.md`, "Rolling releases").

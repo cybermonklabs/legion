@@ -12,6 +12,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -95,13 +96,19 @@ func tracedJetStream(bank *JetStreamAPIBank, conn *nats.Conn, opts ...nats.JSOpt
 
 // jetStreamObservedBy is JetStreamOn with the bank named: the client's own contexts, which a
 // constructor builds before the client is registered (install, clientOwning), and a handle's,
-// whose client it found once (KeyValue.owner), name their client's bank.
-func jetStreamObservedBy(bank *JetStreamAPIBank, conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+// whose client it found once (KeyValue.owner), name their client's bank. A bucketCreateWait that
+// is not zero is the context's MaxWait and the wait of its copied buckets' raw creates
+// (namedRequests.bucketCreateWait), which send to the default API prefix: only a client's own
+// context (Client.jetStreamOn), built with no prefix option, sets it.
+func jetStreamObservedBy(bank *JetStreamAPIBank, conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	if bucketCreateWait != 0 {
+		opts = append(opts, nats.MaxWait(bucketCreateWait))
+	}
 	js, err := tracedJetStream(bank, conn, opts...)
 	if err != nil {
 		return nil, err
 	}
-	return namedRequests{JetStreamContext: js, conn: conn, operations: bank}, nil
+	return namedRequests{JetStreamContext: js, conn: conn, operations: bank, bucketCreateWait: bucketCreateWait}, nil
 }
 
 // NewJetStreamOn is conn's typed JetStream context, built with opts, with the trace of the bank of

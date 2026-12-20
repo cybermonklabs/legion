@@ -341,7 +341,7 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // run and writes its record whole (recordMadeMerge).
 func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step standing, agent claim.Token, entry record.RunEntry, pull taskPull) error {
 	issue := s.issue
-	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
+	if err := e.settleStart(ctx, tx, issue.Key, s.taskID.String(), step.place.TaskPlace(), entry.Entry, string(step.role)); err != nil {
 		return err
 	}
 	var err error
@@ -686,7 +686,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		return err
 	}
 	if agent == "" {
-		if err := e.settleStart(ctx, tx, s.issue.Key, step.place); err != nil {
+		if err := e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), step.place.TaskPlace(), 0, ""); err != nil {
 			return err
 		}
 		latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)
@@ -829,8 +829,8 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 //
 // The step's end commit is the commit its end read. A review decision (an approval or a request
 // for changes) ends the step at the head the decision names (record.ReviewDecision.Head, as
-// Engine.reviewHead records it): the head the review App's Legion footer names, else the review's
-// own commit (its commit_id). That head wins over any commit the reviewer's completion names, and
+// Engine.reviewHead records it): the head the daemon posted the reviewer's review at
+// (record.SubmittedReview.Head), else the review's own commit (its commit_id). That head wins over any commit the reviewer's completion names, and
 // over the pull request's head then: a push that landed after the review read X leaves the
 // review's step ending at X. Every other end takes the commit the completion reported, and where
 // that names none endRun reads the head of the pull request the ending run names (runHead).
@@ -912,19 +912,30 @@ func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (st
 // that ends its old merge runs only at the fact's end, so the start goes on, and its own settle
 // (settleStart) ends that old run before it opens the new one. A member its plan holds starts no
 // step (standingStep): its stopped task runs again only when a later version of the plan starts
-// the task at its first step, and a parent held for its children has started no retro. Each task is
-// read on its own scope (scopes). A task that stands at a join starts each step of it that has no
-// open run (standingSteps), each later one on its own view (TaskScope.of) with that step's run.
+// the task at its first step, and a parent held for its children has started no retro. The step at
+// the place of a task whose start the fact holds for the workflow core (a promotion's start of its
+// phase worker, StartPromotedWorker's hand-off) gets no run here: the core's entry opens that run,
+// through the carrier of the start it owes (StartHandedStep), and a run opened here first would be
+// ended as over by the settle before that start and leave the start two runs (the copy's
+// HandOffUnopened). The core's start opens the step at the task's place alone, so a later
+// step of a join the task stands at still starts here, as the run of a step no core start opens.
+// Each task is read on its own scope (scopes). A task that stands at a join starts each step of it
+// that has no open run (standingSteps), each later one on its own view (TaskScope.of) with that
+// step's run.
 func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	scopes, err := e.scopes(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
+	handed, _ := ctx.Value(factRunsKey{}).(*factRuns)
 	var runs []record.Run
 	read := false
 	for _, s := range scopes {
 		for _, step := range standingSteps(s) {
 			view := s.of(claim.Role(step.role))
+			if handed != nil && handed.handsOffAt(issue.Key, s.walk.Task, view.walk.Place) {
+				continue
+			}
 			if view.walk.Place != s.walk.Place {
 				// A later step of the join runs a run of its own at its own place, which the
 				// scope of the task (scopes) does not hold: read it for the view.
