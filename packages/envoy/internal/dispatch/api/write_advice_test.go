@@ -304,12 +304,15 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 				t.Fatalf("comment: status=%d body=%s", response.Code, response.Body.String())
 			}
 			var answer struct {
-				Advice struct {
+				Advice *struct {
 					Count *int `json:"session_writes_since_human"`
 				} `json:"advice"`
 			}
 			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 				t.Fatal(err)
+			}
+			if answer.Advice == nil {
+				t.Fatal("response omitted all advice")
 			}
 			return answer.Advice.Count
 		}
