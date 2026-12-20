@@ -103,6 +103,7 @@ filegroup(
         "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
+        "//scripts:package.json",
     ],
     visibility = ["//visibility:public"],
 )
