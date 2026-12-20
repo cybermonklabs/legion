@@ -182,6 +182,10 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			"head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"}})
 	case path == "/repos/"+repo+"/pulls/8":
 		g.encode(w, map[string]any{"number": 8, "state": "open", "changed_files": 2, "head": map[string]any{"sha": other}, "base": map[string]any{"ref": "main"}})
+	case path == "/repos/"+repo+"/pulls/6":
+		g.encode(w, map[string]any{"number": 6, "state": "open", "changed_files": 1, "head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"}})
+	case path == "/repos/"+repo+"/pulls/6/files":
+		_, _ = w.Write([]byte(`[{"filename":"big.txt","status":"modified","patch":"` + strings.Repeat("a", githubapp.PollResponseLimit) + `"}]`))
 	case path == "/repos/"+repo+"/pulls/9":
 		g.encode(w, map[string]any{"number": 9, "state": "open", "changed_files": 3, "head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"}})
 	case path == "/repos/"+repo+"/pulls/7/files":
@@ -287,7 +291,8 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 // The bot's reads through the App decode what GitHub answers. A pull request's change takes each
 // file by its status: a modified file in Files; an added or a copied one in Files and Added; a
 // removed one in Removed; a renamed one's new path in Files and Added and its old path in Removed;
-// and a list shorter than GitHub's changed_files is Truncated, while a pull request whose head
+// and a list shorter than GitHub's changed_files is Truncated, as is one whose page passes the
+// bound a page is read within even 10 to a page, while a pull request whose head
 // moved is Truncated with no file and no read of its files. A pull request reads its head and
 // base, and a merged one when it merged. A merge group's runs read each run's attempt, whether it
 // completed, its conclusion and when. A decode that drops a status or a field fails its case.
@@ -310,6 +315,9 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	}
 	if change, err := reads.Changes(ctx, repo, 8, head); err != nil || !change.Truncated || change.Files != nil || g.files8 != 0 {
 		t.Errorf("the change of #8, whose head moved, is %+v, %v after %d reads of its files; want Truncated, no file, no read", change, err, g.files8)
+	}
+	if change, err := reads.Changes(ctx, repo, 6, head); err != nil || !change.Truncated || change.Files != nil {
+		t.Errorf("the change of #6, whose one file passes the page bound, is %+v, %v; want Truncated, no file, no error", change, err)
 	}
 
 	pr, err := reads.PullRequest(ctx, repo, 7)
