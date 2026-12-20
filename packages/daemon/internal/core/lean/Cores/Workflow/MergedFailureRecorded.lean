@@ -216,6 +216,7 @@ theorem baseSt_frame (h : Prem s r) :
         split <;> rfl
       refine ⟨hf.1, by rw [e, hE]; rfl, hf.2.2.2.2.1, ?_⟩
       unfold stepTaken
+      dsimp only
       rw [hE]
       unfold takenRows
       by_cases hS : (Case.stands s r == StepPhase) = true
@@ -225,6 +226,7 @@ theorem baseSt_frame (h : Prem s r) :
       · have hS' : ¬ (Case.current s r = true ∧ Case.stands s r = StepPhase) := by
           rintro ⟨-, h2⟩; exact hS (by rw [h2]; rfl)
         rw [if_neg hS, if_neg hS']
+        rw [hE]
         rfl
 
 theorem defectsOf_base (h : Prem s r) :
@@ -274,6 +276,8 @@ end
 
 /-! ## The names are distinct, and the run a defect reads -/
 
+theorem nodup_one {α : Type} (a : α) : [a].Nodup := List.nodup_cons.2 ⟨by simp, List.nodup_nil⟩
+
 /-- `attestationReport`'s loop body over the failed names. -/
 def attestationStep (inputs : List String) (task : String) (id : String)
     (x : Option (List String × String × String) × List String) :
@@ -295,8 +299,8 @@ theorem attestationLoop (inputs : List String) (task : String) :
     by_cases hc : (!inputs.contains id || before.contains id) = true
     · simp only [attestationStep, hc, ↓reduceIte]
       refine ⟨fun res h => ?_, fun h => ?_⟩
-      · simp only [pure_bind, Option.some.injEq] at h
-        rw [← h]
+      · have h' : some ([], "FAILED_TASK_INVALID", failedTaskInvalidWords id task) = some res := h
+        rw [← Option.some.inj h']
       · simp at h
     · simp only [attestationStep, hc, Bool.false_eq_true, ↓reduceIte, pure_bind]
       have hn : id ∉ before := by
@@ -305,7 +309,7 @@ theorem attestationLoop (inputs : List String) (task : String) :
         simp [hm]
       have hb' : (before ++ [id]).Nodup := by
         rw [List.nodup_append]
-        exact ⟨hb, List.nodup_singleton id, fun a ha b hb2 => by
+        exact ⟨hb, nodup_one id, fun a ha b hb2 => by
           rw [List.mem_singleton] at hb2; subst hb2; exact fun e => hn (e ▸ ha)⟩
       obtain ⟨h1, h2⟩ := attestationLoop inputs task l (before ++ [id]) hb'
       exact ⟨h1, fun h => by simpa using h2 h⟩
@@ -333,15 +337,17 @@ theorem attestationReport_nodup (task : String) (inputs failed : List String) (f
             have hl : inputs.length = 1 := by simpa using h2
             obtain ⟨x, hx⟩ := List.length_eq_one_iff.1 hl
             rw [hx]
-            exact List.nodup_singleton x
-        · simpa using hnone heq
+            exact nodup_one x
+        · have := hnone heq
+          rw [List.nil_append] at this
+          exact this
 
 theorem namedFailed_nodup (X : State) (T : Task) (row : Row) : (namedFailed X T row).Nodup := by
   unfold namedFailed
   dsimp only
   split
   · split
-    · exact List.nodup_singleton _
+    · exact nodup_one _
     · exact List.nodup_nil
   · split
     · exact List.nodup_nil
@@ -394,9 +400,9 @@ theorem completedRow_fields :
 
 /-- The effects of the step: the failure's stepping's, then effects of which none is a refusal or a recorded defect. -/
 theorem effects_split :
-    ∃ l, (settleAttestations (preSettle s t r)).effects = (failSt s t r).effects ++ l ∧
+    ∃ l, (settleAttestations (MergedFailureReads.preSettle s t r)).effects = (failSt s t r).effects ++ l ∧
       ∀ f ∈ l, f.kind ≠ EffectRefuse ∧ f.kind ≠ EffectRecordDefect := by
-  unfold preSettle failMove
+  unfold MergedFailureReads.preSettle MergedFailureReads.failMove
   exact (((MergedFailureFrames.kindsKept_moveOn _ _ _ _ _).trans (MergedFailureFrames.kindsKept_rateStep _ _ _ _)).trans
     (MergedFailureFrames.kindsKept_readStep _ _ _ _)).trans (MergedFailureFrames.kindsKept_settleAttestations _)
 
@@ -420,7 +426,8 @@ theorem failSt_kind (h : Prem s r) {f : Effect} (hf : f ∈ (failSt s t r).effec
     exact (congrArg Effect.kind e).symm.trans (mem_defectEffects hg).1
 
 /-- (a): no refusal among the step's effects. -/
-theorem no_refuse (h : Prem s r) : ∀ f ∈ (settleAttestations (preSettle s t r)).effects, f.kind ≠ EffectRefuse := by
+theorem no_refuse (h : Prem s r) :
+    ∀ f ∈ (settleAttestations (MergedFailureReads.preSettle s t r)).effects, f.kind ≠ EffectRefuse := by
   obtain ⟨l, hl, hk⟩ := effects_split (s := s) (t := t) (r := r)
   intro f hf
   rw [hl] at hf
@@ -430,7 +437,7 @@ theorem no_refuse (h : Prem s r) : ∀ f ∈ (settleAttestations (preSettle s t 
 
 /-- (b): each named task has exactly one recorded defect among the step's effects. -/
 theorem defect_count (h : Prem s r) {id : String} (hid : id ∈ reportedFailureNames s r) :
-    ((settleAttestations (preSettle s t r)).effects.filter
+    ((settleAttestations (MergedFailureReads.preSettle s t r)).effects.filter
       fun f => f.kind == EffectRecordDefect && f.defect.task == id).length = 1 := by
   obtain ⟨l, hl, hk⟩ := effects_split (s := s) (t := t) (r := r)
   rw [hl, List.filter_append]
@@ -449,7 +456,9 @@ theorem defect_count (h : Prem s r) {id : String} (hid : id ∈ reportedFailureN
     rw [List.filter_eq_nil_iff]
     intro f hf
     have := mem_emitted_close hf
-    simp [this]
+    simp only [this, Bool.and_eq_true, beq_iff_eq, not_and]
+    intro e
+    exact absurd e (by decide)
   rw [hc0, List.nil_append, defects_eq h]
   unfold defectEffects
   rw [List.filter_map, List.length_map]
@@ -469,11 +478,11 @@ theorem defect_count (h : Prem s r) {id : String} (hid : id ∈ reportedFailureN
     funext id'
     simp
   rw [hp, ← List.count_eq_length_filter]
-  exact List.count_eq_one_of_mem names_nodup hid
+  exact List.nodup_iff_count_of_mem.1 (names_nodup (s := s) (r := r)) id hid
 
 /-- (b): every recorded defect of a named task holds the report's role, commit and words, and its step's run. -/
 theorem defect_fields (h : Prem s r) {id : String} {f : Effect}
-    (hf : f ∈ (settleAttestations (preSettle s t r)).effects) (hk : f.kind = EffectRecordDefect)
+    (hf : f ∈ (settleAttestations (MergedFailureReads.preSettle s t r)).effects) (hk : f.kind = EffectRecordDefect)
     (ht : f.defect.task = id) :
     let T := Case.task s r
     f.defect.role = r.role ∧ f.defect.head = r.commit ∧ f.defect.sourceTask = T.id ∧
