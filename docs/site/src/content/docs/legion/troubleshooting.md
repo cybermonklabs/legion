@@ -1782,9 +1782,11 @@ The adoption runs under it, so what it writes after the adoption lands in the ne
 A job such as a watcher can run for as long as its session lives, and its report would otherwise hold every later phase task of the issue with no end.
 Its turns still hold adoption, and the end of each of them lets the held task go.
 The waiting claim's own background work never holds its own task, in any copy: the agent that runs those jobs is the one that gets the task.
-When that task moves the agent to another copy, the copy it leaves stays among the copies its background work holds, so a job of its still running there holds the next claim that adopts that copy.
+When that task moves the agent to another copy, the copy it leaves stays among those its background work holds.
 From the start of a send of a task in another copy until the agent takes that prompt, and after a busy answer or a lost prompt, the daemon does not know the copy the agent works in, and counts the claim's turns and background work in every copy of the issue.
-The daemon keeps these copies in memory: a daemon restart starts them again from the acknowledged task the claim still holds, and a relaunch of the claim clears them with its process.
+The daemon keeps these copies in memory, for the claim's process.
+The rebuild after a refused claim write keeps them while the claim's row records the same process, whose jobs go on in them.
+A daemon restart starts them again from the acknowledged task the claim still holds, and a relaunch of the claim clears them with its process.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After the turn of a claim whose background work holds adoption ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.

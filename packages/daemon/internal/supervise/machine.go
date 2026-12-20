@@ -1348,11 +1348,12 @@ type ClaimView struct {
 	// any working copy of the claim's issue (MayWorkIn). It is memory only.
 	AgentCopy string
 	// WorkedCopies is each working copy whose phase task's prompt the claim's agent took in the
-	// launch it runs now, by its branch (Machine.workedCopies), in the order it first took one. A
+	// process it runs now, by its branch (Machine.workedCopies), in the order it first took one. A
 	// job a turn started goes on in the copy it started in after the agent moves to another, so a
 	// reader of where the claim's background work may run takes each of them, beside AgentCopy
-	// (JobsMayRunIn). It is memory only, and is shared with the machine, which never writes to a
-	// slice it has published.
+	// (JobsMayRunIn). A daemon start knows only the copy of the acknowledged task the row holds,
+	// since it keeps nothing of the process's earlier tasks. It is memory only, and is shared with
+	// the machine, which never writes to a slice it has published.
 	WorkedCopies []string
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
@@ -2862,12 +2863,16 @@ type Machine struct {
 	// (build); a confirmation alone may be an unrelated turn taken for the task's while its
 	// send was still in flight. It is memory only.
 	agentCopy string
-	// workedCopies is each copy agentCopy has named in the launch the claim runs now, which
+	// workedCopies is each copy agentCopy has named in the process the claim runs now, which
 	// ClaimView.WorkedCopies publishes: the acknowledgement of a phase task's prompt adds its copy
-	// (takeAck), the build starts it from the copy it reads (build), and a let-go clears it with the
-	// process (letGo), whose jobs end with it. A send to another copy, a busy answer and a lost
-	// prompt clear agentCopy and leave this, since the jobs of a copy the agent took stay there. Each
-	// addition makes a new slice, so a published view never sees one change. It is memory only.
+	// (takeAck, workIn), and so does the build, from the acknowledged task the row holds (build). A
+	// daemon start's machine begins with none, so it knows that copy alone. A rebuild after a
+	// refused claim write keeps the rest where the row records the process memory holds, whose jobs
+	// go on in them, and otherwise begins again as a daemon start does (rebuild). A let-go clears it
+	// with the process (letGo), whose jobs end with it. A send to another copy, a busy answer and a
+	// lost prompt clear agentCopy and leave this, since the jobs of a copy the agent took stay
+	// there. Each addition makes a new slice, so a published view never sees one change. It is
+	// memory only.
 	workedCopies []string
 	// refusalLogged is the Warn line holdRecorded last wrote for a refused hold, so a refusal asked
 	// again at every sweep (sendPending, for a claim that does not hold its session) is written
@@ -3115,12 +3120,13 @@ func (m *Machine) build(c Claim, event string) {
 			m.doubtConfirmation(p.ID, event)
 		}
 	}
-	// Only delivery acknowledges adoption of this task's working copy.
-	m.agentCopy, m.workedCopies = "", nil
+	// Only delivery acknowledges adoption of this task's working copy. The copies the agent took a
+	// phase task in stay: a daemon start's machine holds none, and a rebuild keeps those of the
+	// process the row records (rebuild).
+	m.agentCopy = ""
 	if p := c.Pending; p != nil && !p.DeliveredAt.IsZero() {
-		m.agentCopy, _ = p.phaseCopy(c.Issue)
-		if m.agentCopy != "" {
-			m.workedCopies = []string{m.agentCopy}
+		if at, phase := p.phaseCopy(c.Issue); phase {
+			m.workIn(at)
 		}
 	}
 	switch c.State {

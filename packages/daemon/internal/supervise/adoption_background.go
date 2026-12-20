@@ -127,11 +127,11 @@ func (m *Machine) AdoptionTurn(adoption AdoptionCopy) (claim.Token, bool) {
 // run in the adopted copy (JobsMayRunIn).
 //
 // The adopting claim's own work never holds its own task, whatever copy the task adopts: its jobs
-// are its own agent's, and that agent is the one the task goes to. Held behind them, its task waited
-// with no end while the agent kept a job of its own running, such as a watcher that starts its next
-// turn each time it reports. A task that moves the agent to another copy leaves the copy it worked
-// in among its WorkedCopies, so a job of its still running there holds other claims' adoption of
-// that copy, which is what counting the claim's own work protected.
+// are its own agent's, and that agent is the one the task goes to. Held behind them, the task would
+// wait with no end while the agent keeps a job of its own running, such as a watcher that starts
+// its next turn each time it reports. A task that moves the agent to another copy leaves the copy
+// it worked in among its WorkedCopies, so a job of its still running there holds other claims'
+// adoption of that copy, which is what counting the claim's own work would protect.
 func (m *Machine) AdoptionClaim(adoption AdoptionCopy) (Claim, bool) {
 	v := m.view.Load().ClaimView
 	return v.Claim, v.Issue == adoption.Issue && v.Token != adoption.Claim && v.JobsMayRunIn(adoption.Branch)

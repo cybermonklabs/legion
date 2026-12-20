@@ -317,16 +317,15 @@ func TestAPhaseTaskWaitsForBackgroundWorkAClaimOfItsIssueReported(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newBackgroundRig(t)
-			holder, holding := rig.implementer, rig.writing
-			launch := holding.Claim().Generation
+			launch := rig.writing.Claim().Generation
 			rig.clock.advance(time.Minute)
 			reportedAt := rig.clock.Now()
-			rig.reports.put(holder, launch, supervise.ActivityReport{At: reportedAt, Background: true, Kinds: []string{"async-job"}})
+			rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: reportedAt, Background: true, Kinds: []string{"async-job"}})
 			if tc.laterTurn {
 				rig.clock.advance(time.Minute)
-				rig.takeTurn(holder, holding, time.Minute)
-				if c := holding.Claim(); !c.LastTurnStart.After(reportedAt) {
-					t.Fatalf("%s's last turn started at %s, want it after the report read at %s", holder, c.LastTurnStart, reportedAt)
+				rig.takeTurn(rig.implementer, rig.writing, time.Minute)
+				if c := rig.writing.Claim(); !c.LastTurnStart.After(reportedAt) {
+					t.Fatalf("the implementer's last turn started at %s, want it after the report read at %s", c.LastTurnStart, reportedAt)
 				}
 				rig.clock.advance(time.Hour)
 			}
@@ -335,7 +334,7 @@ func TestAPhaseTaskWaitsForBackgroundWorkAClaimOfItsIssueReported(t *testing.T) 
 			rig.requireHeld("the reported job still ran")
 
 			rig.clock.advance(time.Minute)
-			rig.reports.put(holder, launch, supervise.ActivityReport{At: rig.clock.Now()})
+			rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now()})
 			rig.wake()
 			rig.requireTesterSent("once the job's session reported nothing running")
 		})
