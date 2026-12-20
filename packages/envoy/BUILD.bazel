@@ -1610,8 +1610,7 @@ step_test(
 # replaces line, and that no change adds a migration that sorts at or below one landed before it,
 # run from the root: the edited-migrations command with `--base`, the commit the change lands onto
 # (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree through git. On a
-# run whose commits land one by one (MIGRATIONS_LAND=entries, which ci-leg.sh exports on the group
-# route: a merge group, the merge bot's staging push and the train; and on a dispatch of main), it
+# run whose commits land one by one (MIGRATIONS_LAND=entries; ci-leg.sh says on which runs), it
 # holds each first-parent entry of base..HEAD to the order rule on its own, against the entries
 # below it, in the order they land; on every other run the tree is one change. `env` runs the
 # command by its runfiles path, which checkout.sh expands.

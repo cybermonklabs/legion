@@ -162,6 +162,14 @@ jobs:
           HEAD_HISTORY_FILE="$RUNNER_TEMP/main-bypass-head-history.json"
           first_parents "$HEAD_SHA" > "$HEAD_HISTORY_FILE"
           export HEAD_HISTORY_FILE
+          # The forward migrations the head adds to a store's set, which rule D's part 22 reads:
+          # its tree against its first parent's. The fetch above holds no tree, so git fetches the
+          # two it compares; a read that fails ends the step, as a failed read above does.
+          added=$(git diff-tree -r --no-commit-id --name-only --no-renames --diff-filter=A "$HEAD_SHA^" "$HEAD_SHA" -- \
+            packages/envoy/internal/dispatch/store/migrations packages/envoy/internal/cipher/store/migrations \
+            packages/envoy/internal/dispatch/telemetry/schema)
+          HEAD_ADDS_MIGRATIONS=$(jq -nRc '[inputs | select(endswith(".up.sql"))]' <<<"$added")
+          export HEAD_ADDS_MIGRATIONS
           # The dispatch runs of ci.yaml that concluded success in the last three days and whose
           # head names that tree; a landing's group run passed shortly before it lands. About 130
           # such runs a day, under the 1,000 a filtered list returns. The decision holds each run

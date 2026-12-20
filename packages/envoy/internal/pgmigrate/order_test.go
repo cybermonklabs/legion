@@ -3,11 +3,12 @@ package pgmigrate
 import (
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
 // orderSet is the set Named gives of names, which must load.
-func orderSet(t *testing.T, names ...string) []Migration {
+func orderSet(t *testing.T, names ...string) []Listed {
 	t.Helper()
 	set, err := Named(names)
 	if err != nil {
@@ -17,7 +18,7 @@ func orderSet(t *testing.T, names ...string) []Migration {
 }
 
 // orderReport is CheckOrder's report over the sets of landed and head, with the clock at fresh.
-func orderReport(t *testing.T, landed, head []Migration, fresh time.Time) (*OrderCheck, string) {
+func orderReport(t *testing.T, landed, head []Listed, fresh time.Time) (*OrderCheck, string) {
 	t.Helper()
 	check := CheckOrder("dispatch", "this change", "packages/envoy/internal/dispatch/store/migrations", landed, head, fresh)
 	var report strings.Builder
@@ -165,19 +166,28 @@ func TestCheckOrderRenamesANumberedSetToTheNextNumbers(t *testing.T) {
 	}
 }
 
-// The rename is pasted into a shell, so a path with any byte but letters, digits and ._/- is one
-// single-quoted word, a quote in it included; the store directories' names need no quotes.
-func TestShellWordQuotesAPathTheShellWouldSplit(t *testing.T) {
+// The rename is pasted into a shell, so a file name the shell would split or expand is one
+// single-quoted word in it, a quote inside it included, and a store's own path needs no quotes.
+func TestCheckOrderQuotesANameTheShellWouldSplit(t *testing.T) {
 	t.Parallel()
-	for path, want := range map[string]string{
-		"packages/envoy/internal/dispatch/store/migrations/20261220031415_x.up.sql": "packages/envoy/internal/dispatch/store/migrations/20261220031415_x.up.sql",
-		"migrations/1_two words.up.sql":                                             "'migrations/1_two words.up.sql'",
-		"migrations/1_it's.up.sql":                                                  `'migrations/1_it'\''s.up.sql'`,
-		"migrations/1_$(true).up.sql":                                               "'migrations/1_$(true).up.sql'",
-	} {
-		if got := shellWord(path); got != want {
-			t.Errorf("shellWord(%q) = %s, want %s", path, got, want)
-		}
+	landed := orderSet(t, "20261219115016_newest.up.sql")
+	head := orderSet(t, "20261219115016_newest.up.sql", "20261218000000_it's $(true).up.sql")
+	check := CheckOrder("dispatch", "this change", "migrations", landed, head, orderClock)
+	if want := `git mv 'migrations/20261218000000_it'\''s $(true).up.sql' 'migrations/20261220031415_it'\''s $(true).up.sql'`; check.Rename != want {
+		t.Errorf("rename = %s, want %s", check.Rename, want)
+	}
+}
+
+// A newest landed version wider than a number that names no instant, which migrationid.Check
+// refuses in Dispatch's set, still gets a rename the order rule then accepts: the numbers above it,
+// rather than the clock, which can sort below it.
+func TestCheckOrderRenamesAboveANewestThatNamesNoInstant(t *testing.T) {
+	t.Parallel()
+	landed := orderSet(t, "20261299000000_month_99.up.sql")
+	head := orderSet(t, "20261299000000_month_99.up.sql", "20261218000000_late.up.sql")
+	check := CheckOrder("dispatch", "this change", "migrations", landed, head, orderClock)
+	if want := "git mv migrations/20261218000000_late.up.sql migrations/20261299000001_late.up.sql"; check.Rename != want {
+		t.Errorf("rename = %s, want %s", check.Rename, want)
 	}
 }
 
@@ -212,7 +222,7 @@ func TestNamedReadsTheForwardMigrationsOfAListing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Named: %v", err)
 	}
-	want := []Migration{
+	want := []Listed{
 		{Version: 9, Name: "9_ninth.up.sql"},
 		{Version: 10, Name: "0010_tenth.up.sql"},
 		{Version: 20261219115016, Name: "20261219115016_newest.up.sql", DownName: "20261219115016_newest.down.sql"},
@@ -221,11 +231,17 @@ func TestNamedReadsTheForwardMigrationsOfAListing(t *testing.T) {
 		t.Fatalf("Named gave %v, want %v", set, want)
 	}
 	for i, migration := range set {
-		if migration.Version != want[i].Version || migration.Name != want[i].Name || migration.DownName != want[i].DownName ||
-			migration.SQL != "" || migration.Checksum != "" {
-			t.Errorf("migration %d = %+v, want version %d, name %s, rollback %q and no text",
-				i, migration, want[i].Version, want[i].Name, want[i].DownName)
+		if migration != want[i] {
+			t.Errorf("migration %d = %+v, want %+v", i, migration, want[i])
 		}
+	}
+	_, shared := Named([]string{"0001_first.up.sql", "0001_second.up.sql"})
+	_, loaded := Load(fstest.MapFS{
+		"migrations/0001_first.up.sql":  &fstest.MapFile{Data: []byte("select 1;\n")},
+		"migrations/0001_second.up.sql": &fstest.MapFile{Data: []byte("select 1;\n")},
+	}, "migrations")
+	if shared == nil || loaded == nil || shared.Error() != loaded.Error() {
+		t.Errorf("two files of one version: Named refuses %v and Load %v; want one refusal in the same words", shared, loaded)
 	}
 	for name, names := range map[string][]string{
 		"no version":    {"notes.up.sql"},

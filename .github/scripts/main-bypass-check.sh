@@ -90,7 +90,8 @@
 #      20. and merged the member: the member head is a parent, other than the first, of a merge
 #          commit in the run's head's first-parent history, above the first commit of that
 #          history that main's first-parent history, as read from the push's head, holds,
-#      21. and this push moved main forward to the head, as in part 13.
+#      21. and this push moved main forward to the head, as in part 13,
+#      22. and the head adds no forward migration to a store's set: HEAD_ADDS_MIGRATIONS is [].
 # Neither 1 nor 2 alone is enough: a merge-group run that failed or was cancelled leaves no
 # passing ci-ok, and a passing ci-ok on a commit that is the head of no merge-group run came from
 # somewhere else. Each part of B is there for a run that would otherwise count:
@@ -174,6 +175,13 @@
 #     train's base starts a run.
 #   * 21: as part 13: a force-push of main back to an earlier member's squash has a head whose
 #     trailers still name the run, and takes off main what landed after it.
+#   * 22: the run judged the order of the migrations its members add in the order it merged them,
+#     and a squash under these trailers can land its member in another order: a train's batch can
+#     merge several pull requests in one merge, and its landing need not follow its merges. A
+#     squash that adds a migration is therefore left to the run this check starts, whose migration
+#     check (//packages/envoy:edited_migrations, on a dispatch of main) judges each pushed commit
+#     against main as the push found it, the order it landed in. Its migrations are read from the
+#     head's tree against its first parent's, since the squash is the pull request's change.
 # D trusts the trailers as far as GitHub's merge record and the run's own history bear them out:
 # the squash is the pull request's merge from the member head, and the run merged that head. It
 # does not read the squash commit's tree, so a squash that lands over commits the run never held
@@ -301,6 +309,13 @@
 #                 read either.
 #                 The decision parses the message's trailers again and holds the run to all of D,
 #                 so a run this read lets through counts only where it meets D.
+#   HEAD_ADDS_MIGRATIONS  a JSON array of the forward migration files HEAD_SHA adds to a store's set,
+#                 each a path below the repository's root, [] for a head that adds none (part 22).
+#                 From the head's tree against its first parent's, which git fetches, since the
+#                 history fetch above holds no tree:
+#                   git diff-tree -r --no-commit-id --name-only --no-renames --diff-filter=A \
+#                     "$HEAD_SHA^" "$HEAD_SHA" -- <each store's migrations directory>
+#                 keeping each path that ends in .up.sql.
 #
 # The runs and checks it reads are the push's head's alone, the merge-bot check runs of its pull
 # requests' heads, and the ci-ok check runs of the run its Train-Run trailer names: none at another
@@ -333,7 +348,7 @@ fail() {
   exit 1
 }
 
-for input in HEAD_SHA RUNS CI_OK HEAD_TREE BASE_SHA HEAD_HISTORY_FILE TREE_RUNS_FILE HEAD_PULLS_FILE TRAIN_RUN_FILE; do
+for input in HEAD_SHA RUNS CI_OK HEAD_TREE BASE_SHA HEAD_HISTORY_FILE TREE_RUNS_FILE HEAD_PULLS_FILE TRAIN_RUN_FILE HEAD_ADDS_MIGRATIONS; do
   if [ -z "${!input:-}" ]; then
     fail "main-bypass-check.sh needs $input in its environment"
   fi
@@ -371,6 +386,8 @@ jq -se 'length == 1 and (.[0] == null or (.[0] | type == "object"
     and (.sha | type) == "string" and (.parents | type) == "array" and all(.parents[]; type == "string")))))' \
   "$TRAIN_RUN_FILE" >/dev/null 2>&1 ||
   fail "TRAIN_RUN_FILE does not contain null or one run with its ci-ok check runs and its head's history of commits and their parents"
+jq -e 'type == "array" and all(.[]; type == "string")' <<<"$HEAD_ADDS_MIGRATIONS" >/dev/null 2>&1 ||
+  fail "HEAD_ADDS_MIGRATIONS is not a JSON array of the migration files the push's head adds: $HEAD_ADDS_MIGRATIONS"
 
 # The message's trailers, one `key: value` a line, as git parses them: the last paragraph, when it
 # is made of trailers, with folded lines unfolded. git runs from / with no system or global
@@ -599,6 +616,8 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
       "names \($named) and member #\($member.number) \($member.sha), which no merge in that run's head's first-parent history above \($history[$k].sha), its first commit on main, has as a parent other than its first"
     elif (any($main[1:][]; .sha == $before) | not) then
       "names \($named) and member #\($member.number) \($member.sha), which that run merged, but this push did not move main forward to it: it moved main from \($before), which the head's first-parent history does not hold below it"
+    elif ($added | length) > 0 then
+      "names \($named) and member #\($member.number) \($member.sha), which that run merged, but it adds the migration(s) \($added | join(", ")), and a train can land its members in another order than its run merged them, so the run this check starts judges the order this squash landed in"
     else null
     end;
 
@@ -649,7 +668,7 @@ rows=$(jq -rn --arg sha "$HEAD_SHA" --arg message "$HEAD_MESSAGE" --arg tree "$H
   --arg before "$BASE_SHA" --slurpfile main_file "$HEAD_HISTORY_FILE" \
   --argjson runs "$RUNS" --argjson ci_ok "$CI_OK" --slurpfile tree_runs_file "$TREE_RUNS_FILE" \
   --slurpfile pulls_file "$HEAD_PULLS_FILE" --arg trailers "$trailers" \
-  --slurpfile train_file "$TRAIN_RUN_FILE" "$program")
+  --slurpfile train_file "$TRAIN_RUN_FILE" --argjson added "$HEAD_ADDS_MIGRATIONS" "$program")
 
 while IFS=$'\t' read -r kind text; do
   case $kind in

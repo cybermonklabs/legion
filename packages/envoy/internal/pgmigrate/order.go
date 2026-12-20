@@ -11,12 +11,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/migrationid"
 )
 
-// versionLayout is how a timestamped version reads as a UTC instant, YYYYMMDDHHMMSS, as
-// migrationid's identifier rule writes it.
-const versionLayout = "20060102150405"
+// Listed is one forward migration as a listing of its set's directory names it: its version, its
+// file's name and, where the listing holds one, its rollback script's name. It is what the order
+// rule reads, which a commit's tree gives with no file's text (Named).
+type Listed struct {
+	Version        int
+	Name, DownName string
+}
+
+// version and name are a listed migration's, for sharedVersions.
+func (l *Listed) version() int { return l.Version }
+func (l *Listed) name() string { return l.Name }
 
 // OrderCheck is CheckOrder's answer for one change to one store's set.
 type OrderCheck struct {
@@ -26,44 +35,81 @@ type OrderCheck struct {
 	Change string
 	// Newest is the newest forward migration landed before the change; its Name is "" where the
 	// set held none.
-	Newest Migration
+	Newest Listed
 	// Added are the forward migrations the change adds, those of versions the landed set lacks, in
 	// version order.
-	Added []Migration
+	Added []Listed
 	// Refused are the migrations of Added whose version does not sort above Newest's.
-	Refused []Migration
+	Refused []Listed
 	// Rename, where Refused holds any, is the command, run from the repository's root, that gives
 	// each migration of Added a fresh version in the order Added has them (freshVersions): a git mv
 	// of its file, and of its rollback script where it has one, joined by &&.
 	Rename string
+	// Unordered, where the change merges several members in one commit (HoldMembers) and more than
+	// one of them holds migrations it adds, names each such member and those migrations.
+	Unordered []string
+	// numbered says Newest's version is a number, not a timestamp, so Rename offers numbers.
+	numbered bool
+	// renamed are the versions Rename moves files away from, which a file the rename does not move,
+	// a rollback script's delete of its own row or a test, may still name.
+	renamed []string
+}
+
+// Failed says whether the check refused the change: a migration below the newest landed one, or
+// migrations of several members of one merge.
+func (c *OrderCheck) Failed() bool {
+	return len(c.Refused) > 0 || len(c.Unordered) > 0
+}
+
+// HoldMembers holds a change that merges several members in one commit, a train's octopus merge,
+// whose parents do not record the order the train lands its members in: at most one member may
+// hold the migrations the change adds, since a database that ran one member's migration would
+// apply another's after it, which a fresh database can apply first. names are the members'
+// commits and sets the sets their heads hold, in parent order.
+func (c *OrderCheck) HoldMembers(names []string, sets [][]Listed) {
+	added := make(map[int]bool, len(c.Added))
+	for _, migration := range c.Added {
+		added[migration.Version] = true
+	}
+	var holding []string
+	for i, set := range sets {
+		var holds []string
+		for _, migration := range set {
+			if added[migration.Version] {
+				holds = append(holds, migration.Name)
+			}
+		}
+		if len(holds) > 0 {
+			holding = append(holding, names[i]+" ("+strings.Join(holds, ", ")+")")
+		}
+	}
+	if len(holding) > 1 {
+		c.Unordered = holding
+	}
 }
 
 // CheckOrder holds the forward migrations a change adds to sort above every migration landed before
 // it. landed is the store's set as it stood before the change, head the set with the change, each
-// in version order as Load or Named gives it; a migration of head is added when landed holds no
-// migration of its version. The runner applies each version a database lacks in version order, so
-// an added migration that sorts below one already landed runs after that one on every database that
-// ran it and before it on a fresh database: the two apply the migrations in two orders. The rule
-// is the one a non-linear migration lint holds a change to, and it reads versions alone, never a
-// file's text, so a change whose migrations would commute in either order is refused all the same.
+// in version order as Named gives it; a migration of head is added when landed holds no migration
+// of its version. The runner applies each version a database lacks in version order, so an added
+// migration that sorts below one already landed runs after that one on every database that ran it
+// and before it on a fresh database: the two apply the migrations in two orders. The rule is the
+// one a non-linear migration lint holds a change to, and it reads versions alone, never a file's
+// text, so a change whose migrations would commute in either order is refused all the same.
 //
 // The remedy renames every migration the change adds, not only those refused, so they keep the
-// order their author gave them. In a set whose newest landed version is a timestamp, which
-// Dispatch's and the event store's are, the first takes fresh, the check's clock, truncated to the
-// second, or the second after Newest where the clock does not read later than Newest's instant,
-// and each later one the second after the one before it. In a numbered set, which the broker's is,
-// whose guard asks for the next free number, they take the numbers above Newest's, each written
-// with Newest's count of digits. dir is the set's directory below the repository's root, which the
-// git mv commands name. Only Version, Name and DownName are read from a migration.
-func CheckOrder(store, change, dir string, landed, head []Migration, fresh time.Time) *OrderCheck {
+// order their author gave them (freshVersions). dir is the set's directory below the repository's
+// root, which the git mv commands name.
+func CheckOrder(store, change, dir string, landed, head []Listed, fresh time.Time) *OrderCheck {
 	check := &OrderCheck{Store: store, Change: change}
 	versions := make(map[int]bool, len(landed))
 	for _, migration := range landed {
 		versions[migration.Version] = true
+		if migration.Version > check.Newest.Version {
+			check.Newest = migration
+		}
 	}
-	if len(landed) > 0 {
-		check.Newest = landed[len(landed)-1]
-	}
+	check.numbered = check.Newest.Version < migrationid.NarrowerThanATimestamp
 	for _, migration := range head {
 		if versions[migration.Version] {
 			continue
@@ -74,68 +120,68 @@ func CheckOrder(store, change, dir string, landed, head []Migration, fresh time.
 		}
 	}
 	if len(check.Refused) > 0 {
-		check.Rename = renameCommand(dir, check.Added, check.Newest, fresh)
+		to := freshVersions(check.Newest, check.numbered, fresh, len(check.Added))
+		check.Rename = renameCommand(dir, check.Added, to)
+		for i, migration := range check.Added {
+			if digits, _, _ := strings.Cut(migration.Name, "_"); digits != to[i] {
+				check.renamed = append(check.renamed, digits)
+			}
+		}
 	}
 	return check
 }
 
 // freshVersions are the versions the renamed migrations take, count of them, each the version the
-// migration of that place in Added gets: the seconds from firstFresh on, in a set whose newest
-// landed version is a timestamp, else the numbers above newest's, each written with as many digits
-// as newest's file name gives its version.
-func freshVersions(newest Migration, fresh time.Time, count int) []string {
+// migration of that place in Added gets, every one above newest's:
+//   - in a numbered set, which the broker's is and whose guard asks for the next free number, the
+//     numbers above newest's, each written with as many digits as newest's file name gives it;
+//   - in a timestamped set, which Dispatch's and the event store's are, the identifier of fresh,
+//     the check's clock, or of the second after newest's instant where the clock does not read
+//     later, and the second after the one before it for each later one (migrationid.Timestamp);
+//   - after a newest version wider than a number that names no instant, which migrationid.Check
+//     refuses in Dispatch's set, the numbers above it, so the rename is never refused again.
+func freshVersions(newest Listed, numbered bool, fresh time.Time, count int) []string {
 	versions := make([]string, count)
-	if newest.Version < migrationid.NarrowerThanATimestamp {
-		digits, _, _ := strings.Cut(newest.Name, "_")
+	digits, _, _ := strings.Cut(newest.Name, "_")
+	at, instant := migrationid.Instant(newest.Version)
+	switch {
+	case numbered:
 		for i := range versions {
 			versions[i] = fmt.Sprintf("%0*d", len(digits), newest.Version+1+i)
 		}
-		return versions
-	}
-	start := firstFresh(newest.Version, fresh)
-	for i := range versions {
-		versions[i] = start.Add(time.Duration(i) * time.Second).Format(versionLayout)
+	case instant:
+		start := fresh.UTC().Truncate(time.Second)
+		if !start.After(at) {
+			start = at.Add(time.Second)
+		}
+		for i := range versions {
+			versions[i] = migrationid.Timestamp(start.Add(time.Duration(i) * time.Second))
+		}
+	default:
+		for i := range versions {
+			versions[i] = strconv.Itoa(newest.Version + 1 + i)
+		}
 	}
 	return versions
 }
 
-// firstFresh is the instant the first renamed migration of a timestamped set takes: fresh,
-// truncated to the second, or the second after newest where fresh does not pass newest's instant.
-func firstFresh(newest int, fresh time.Time) time.Time {
-	start := fresh.UTC().Truncate(time.Second)
-	if at, err := time.ParseInLocation(versionLayout, strconv.Itoa(newest), time.UTC); err == nil && !start.After(at) {
-		return at.Add(time.Second)
-	}
-	return start
-}
-
-// renameCommand gives each of added, in its order, its version of freshVersions: git mv of its
-// file and of its rollback script, each path below dir, joined by &&.
-func renameCommand(dir string, added []Migration, newest Migration, fresh time.Time) string {
-	versions := freshVersions(newest, fresh, len(added))
+// renameCommand gives each of added, in its order, its version of versions: git mv of its file and
+// of its rollback script, each path below dir, joined by &&. A file that already has its version
+// takes no move, since git refuses to move a file onto itself.
+func renameCommand(dir string, added []Listed, versions []string) string {
 	moves := make([]string, 0, 2*len(added))
 	for i, migration := range added {
-		moves = append(moves, move(dir, migration.Name, versions[i]))
-		if migration.DownName != "" {
-			moves = append(moves, move(dir, migration.DownName, versions[i]))
+		for _, name := range []string{migration.Name, migration.DownName} {
+			if name == "" {
+				continue
+			}
+			_, rest, _ := strings.Cut(name, "_")
+			if renamed := versions[i] + "_" + rest; renamed != name {
+				moves = append(moves, "git mv "+shellword.Word(path.Join(dir, name))+" "+shellword.Word(path.Join(dir, renamed)))
+			}
 		}
 	}
 	return strings.Join(moves, " && ")
-}
-
-// move is the git mv of the file of name below dir to the same name under version.
-func move(dir, name, version string) string {
-	_, rest, _ := strings.Cut(name, "_")
-	return "git mv " + shellWord(path.Join(dir, name)) + " " + shellWord(path.Join(dir, version+"_"+rest))
-}
-
-// shellWord is s as one word of a POSIX shell: as it is where it holds only letters, digits and
-// ._/-, else in single quotes.
-func shellWord(s string) string {
-	if strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-") == "" {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // Write prints the check, one fact to a line, each naming the store: the count of migrations the
@@ -143,26 +189,31 @@ func shellWord(s string) string {
 // A change that adds no migration says so.
 func (c *OrderCheck) Write(w io.Writer) {
 	prefix := "edited-migrations: " + c.Store + ": order: "
-	if len(c.Added) == 0 {
+	switch {
+	case len(c.Added) == 0:
 		_, _ = fmt.Fprintf(w, "%s%s adds no migration\n", prefix, c.Change)
-		return
-	}
-	if c.Newest.Name == "" {
+	case c.Newest.Name == "":
 		_, _ = fmt.Fprintf(w, "%s%s adds %s, and no migration landed before it: 0 refused\n", prefix, c.Change, migrationCount(len(c.Added)))
-		return
+	default:
+		_, _ = fmt.Fprintf(w, "%s%s adds %s; the newest migration landed before it is %s: %d refused\n",
+			prefix, c.Change, migrationCount(len(c.Added)), c.Newest.Name, len(c.Refused))
 	}
-	_, _ = fmt.Fprintf(w, "%s%s adds %s; the newest migration landed before it is %s: %d refused\n",
-		prefix, c.Change, migrationCount(len(c.Added)), c.Newest.Name, len(c.Refused))
 	for _, migration := range c.Refused {
 		_, _ = fmt.Fprintf(w, "%sREFUSED %s: its version %d does not sort above %d, the version of %s, the newest migration landed before %s: a database that ran %s applies %s after it, while a fresh database applies it before, so the two apply the migrations in two orders\n",
 			prefix, migration.Name, migration.Version, c.Newest.Version, c.Newest.Name, c.Change, c.Newest.Name, migration.Name)
 	}
 	if c.Rename != "" {
 		fresh := "timestamp"
-		if c.Newest.Version < migrationid.NarrowerThanATimestamp {
+		if c.numbered {
 			fresh = "number"
 		}
 		_, _ = fmt.Fprintf(w, "%sto fix %s, give each migration it adds a fresh %s, keeping their order: %s\n", prefix, c.Change, fresh, c.Rename)
+		_, _ = fmt.Fprintf(w, "%sthen change each other line that names an old version, such as a rollback script's delete of its own row; these list them: git grep -n -e %s\n",
+			prefix, strings.Join(c.renamed, " -e "))
+	}
+	if len(c.Unordered) > 0 {
+		_, _ = fmt.Fprintf(w, "%sREFUSED %s merges several members in one commit, and %d of them add migrations: %s; the train lands each member on its own, in an order the merge does not record, so a database can apply them in another order than a fresh one does: merge one member per merge, in the order they land\n",
+			prefix, c.Change, len(c.Unordered), strings.Join(c.Unordered, "; "))
 	}
 }
 
@@ -175,17 +226,17 @@ func migrationCount(n int) string {
 }
 
 // Named is the forward migrations of a listing of a set's directory, each a file name as git
-// ls-tree --name-only lists it, in version order, each with its Version, its Name and, where the
-// listing holds its rollback script, its DownName: what CheckOrder reads, which a commit's tree
-// gives without any file's text. It refuses, naming the files, a forward migration whose name
-// carries no version and two that share one, as Load does, and passes over every other name.
-func Named(names []string) ([]Migration, error) {
+// ls-tree --name-only or a directory read lists it, in version order. It refuses, naming the files,
+// a forward migration whose name carries no version and two that share one, in Load's words, and
+// passes over every other name: a rollback script is read onto its migration, and the loaders
+// refuse whatever else the set holds.
+func Named(names []string) ([]Listed, error) {
 	present := make(map[string]bool, len(names))
 	for _, name := range names {
 		present[name] = true
 	}
 	var problems []error
-	migrations := make([]Migration, 0, len(names))
+	set := make([]Listed, 0, len(names))
 	for _, name := range names {
 		stem, ok := strings.CutSuffix(name, ".up.sql")
 		if !ok {
@@ -196,20 +247,17 @@ func Named(names []string) ([]Migration, error) {
 			problems = append(problems, fmt.Errorf("migration %s: %w", name, err))
 			continue
 		}
-		migration := Migration{Version: version, Name: name}
+		migration := Listed{Version: version, Name: name}
 		if present[stem+".down.sql"] {
 			migration.DownName = stem + ".down.sql"
 		}
-		migrations = append(migrations, migration)
+		set = append(set, migration)
 	}
-	slices.SortStableFunc(migrations, func(a, b Migration) int { return cmp.Compare(a.Version, b.Version) })
-	for i := 1; i < len(migrations); i++ {
-		if migrations[i].Version == migrations[i-1].Version {
-			problems = append(problems, fmt.Errorf("migrations %s and %s share version %d", migrations[i-1].Name, migrations[i].Name, migrations[i].Version))
-		}
-	}
+	// Stable, so files that share a version stay in name order for the refusal that names them.
+	slices.SortStableFunc(set, func(a, b Listed) int { return cmp.Compare(a.Version, b.Version) })
+	problems = append(problems, sharedVersions(set, (*Listed).version, (*Listed).name)...)
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
 	}
-	return migrations, nil
+	return set, nil
 }

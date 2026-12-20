@@ -198,9 +198,10 @@ bot_pull=$(head_pull 43 2026-12-18T03:50:55Z "$bot_landed" "$bot_head" \
   "$(list "$(merge_bot_run "$gate_check" success "$actions_app")" "$(merge_bot_run "$app_check" success "$merge_bot_app")")")
 
 # run_bypass <head sha> <message> <RUNS> <CI_OK> [<HEAD_TREE> [<TREE_RUNS> [<BASE_SHA>
-# [<HEAD_HISTORY> [<HEAD_PULLS> [<TRAIN_RUN>]]]]]]: the tree defaults to one no run names, the
-# runs of it to none, the commit before the push to one no case names, the head's history to the
-# head alone, its pull requests to none, and the run its Train-Run trailer names to none.
+# [<HEAD_HISTORY> [<HEAD_PULLS> [<TRAIN_RUN> [<HEAD_ADDS_MIGRATIONS>]]]]]]]: the tree defaults to
+# one no run names, the runs of it to none, the commit before the push to one no case names, the
+# head's history to the head alone, its pull requests to none, the run its Train-Run trailer names
+# to none, and the migrations it adds to none.
 run_bypass() {
   local tree=${5-$untested_tree} main
   main=${8-$(jq -nc --arg sha "$1" --arg tree "$tree" '[{sha: $sha, tree: $tree}]')}
@@ -211,7 +212,7 @@ run_bypass() {
   set +e
   out=$(HEAD_SHA=$1 HEAD_MESSAGE=$2 RUNS=$3 CI_OK=$4 HEAD_TREE=$tree \
     TREE_RUNS_FILE="$work/tree-runs.json" BASE_SHA=${7-$untested_base} HEAD_HISTORY_FILE="$work/head-history.json" \
-    HEAD_PULLS_FILE="$work/head-pulls.json" TRAIN_RUN_FILE="$work/train-run.json" \
+    HEAD_PULLS_FILE="$work/head-pulls.json" TRAIN_RUN_FILE="$work/train-run.json" HEAD_ADDS_MIGRATIONS=${11-[]} \
     timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
   status=$?
   set -e
@@ -540,7 +541,7 @@ printf '%s\n' null > "$work/train-run.json"
 set +e
 out=$(HEAD_SHA=$landed HEAD_MESSAGE=$landed_subject RUNS='[]' CI_OK='[]' HEAD_TREE=$landed_tree \
   BASE_SHA=$landed_before HEAD_HISTORY_FILE="$work/head-history.json" TREE_RUNS_FILE="$work/tree-runs.json" \
-  HEAD_PULLS_FILE="$work/head-pulls.json" TRAIN_RUN_FILE="$work/train-run.json" \
+  HEAD_PULLS_FILE="$work/head-pulls.json" TRAIN_RUN_FILE="$work/train-run.json" HEAD_ADDS_MIGRATIONS='[]' \
   timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
 status=$?
 set -e
@@ -848,7 +849,7 @@ staging_train=$(train_run 49673787694 .github/workflows/ci.yaml push "$staging_b
 # case says otherwise.
 member_push() {
   run_bypass "$member_landed" "$1" '[]' '[]' "$member_tree" '[]' "${3-$member_before}" \
-    "${4-$main_history_member}" "${5-$(list "$member_pull")}" "$2"
+    "${4-$main_history_member}" "${5-$(list "$member_pull")}" "$2" "${6-[]}"
 }
 
 # member_refused <message> <TRAIN_RUN> <what the reasoning says of its trailers> [<HEAD_PULLS>]:
@@ -871,6 +872,21 @@ check "says what it read of the head, of its pull request and of the run its tra
   "$(contains "$err" "^commit $member_landed ($member_subject): it is the head of no ci[.]yaml merge-group run and it carries no ci-ok check run; no ci[.]yaml run was read for its tree $member_tree; $member_pull_said; its message names pull request #9490, which GitHub merged at it from head $member_head, and run 49311924628 on force-march/gM77, which concluded success and merged that head above $gm77_base, its first commit on main, and this push moved main to it from $member_before: tested\$")"
 check "names the rule, the pull request, its head and the run" \
   "$(contains "$err" "^this push's head is the squash commit of pull request #9490 from its head $member_head, which run 49311924628 on force-march/gM77 merged and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
+
+echo "case: the squash of a member a passing train merged, which adds a migration, starts a run"
+# A train can land its members in another order than its run merged them, so the run judged their
+# migrations' order in an order the landing need not keep: a squash that adds one is left to the
+# run of main this check starts. The control is the case above: the same squash adding none.
+member_push "$(member_message "$(trailers 49311924628)")" "$gm77_train" "$member_before" \
+  "$main_history_member" "$(list "$member_pull")" '["packages/envoy/internal/dispatch/store/migrations/20261219000000_late.up.sql"]'
+check "  decides" "$(is "$status" 0)"
+check "  starts a run" "$(is "$out" "dispatch $member_landed")"
+check "  and says why its trailers do not count" \
+  "$(contains "$err" "but it adds the migration(s) packages/envoy/internal/dispatch/store/migrations/20261219000000_late[.]up[.]sql, and a train can land its members in another order than its run merged them, so the run this check starts judges the order this squash landed in: not tested\$")"
+run_bypass "$member_landed" "$(member_message "$(trailers 49311924628)")" '[]' '[]' "$member_tree" '[]' "$member_before" \
+  "$main_history_member" "$(list "$member_pull")" "$gm77_train" '{"added": []}'
+check "a HEAD_ADDS_MIGRATIONS that holds no array of paths fails" "$(is "$status" 1)"
+check "names it" "$(contains "$err" '^::error::HEAD_ADDS_MIGRATIONS is not a JSON array of the migration files')"
 
 echo "case: the squash of a member that a passing staging push merged starts nothing"
 member_push "$(member_message "$(trailers 49673787694)")" "$staging_train"
@@ -1148,6 +1164,9 @@ dir=$STAND_IN_DIR
 case "$*" in
   "rev-parse --verify $HEAD_SHA^{tree}") cat "$dir/tree" ;;
   "fetch --quiet --no-tags --filter=tree:0 --depth=100 origin $HEAD_SHA") ;;
+  "diff-tree -r --no-commit-id --name-only --no-renames --diff-filter=A $HEAD_SHA^ $HEAD_SHA -- packages/envoy/internal/dispatch/store/migrations packages/envoy/internal/cipher/store/migrations packages/envoy/internal/dispatch/telemetry/schema")
+    [ ! -e "$dir/refuse-diff" ] || { echo "fatal: unable to read tree" >&2; exit 128; }
+    cat "$dir/added" 2> /dev/null || true ;;
   "log --first-parent -n 100 --format=%H %T $HEAD_SHA") cat "$dir/history" ;;
   "-C / interpret-trailers --parse --no-divider") exec "$REAL_GIT" -C / interpret-trailers --parse --no-divider ;;
   "fetch --quiet --no-tags --filter=tree:0 --depth=100 origin $(cat "$dir/train-head")")
@@ -1264,6 +1283,25 @@ check "and the ci-ok check runs at its head" \
   "$(contains "$(cat "$step_dir/calls")" "^api repos/cybermonklabs/legion/commits/$group_head/check-runs?check_name=ci-ok%20(dispatch)&filter=all&per_page=100 ")"
 check "and its summary names the rule, the pull request, its head and the run" \
   "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of pull request #9490 from its head $member_head, which run 49311924628 on force-march/gM77 merged and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
+
+echo "case: the workflow's step reads the migrations a member's squash adds, and starts ci.yaml for one"
+printf '%s\n' packages/envoy/internal/dispatch/store/migrations/20261219000000_late.up.sql \
+  packages/envoy/internal/dispatch/store/migrations/20261219000000_late.down.sql > "$step_dir/added"
+step_run "$step_dir/member-pulls.json"
+rm "$step_dir/added"
+check "the step passes" "$(is "$status" 0)"
+check "starts ci.yaml on main, measured from the commit before the push" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$member_before")"
+check "and its summary names the forward migration alone" \
+  "$(contains "$(cat "$step_dir/summary")" "but it adds the migration(s) packages/envoy/internal/dispatch/store/migrations/20261219000000_late[.]up[.]sql, and a train")"
+
+echo "case: a failed read of the migrations a member's squash adds ends the step and starts no run"
+touch "$step_dir/refuse-diff"
+step_run "$step_dir/member-pulls.json"
+rm "$step_dir/refuse-diff"
+check "the step fails" "$(if [ "$status" -ne 0 ]; then echo true; else echo false; fi)"
+check "starts no run" "$(is "$dispatched" "")"
+check "and git's words are in its log" "$(contains "$err" '^fatal: unable to read tree$')"
 
 echo "case: the workflow's step reads a run GitHub answers 404 for as none, and starts ci.yaml"
 touch "$step_dir/no-run"

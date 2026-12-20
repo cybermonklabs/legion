@@ -104,7 +104,7 @@ has() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 count() { grep -cF -- "$2" <<<"$1" || true; }
 # last_is <text> <prefix> <line>: true when the text's last line that starts with the prefix is the
 # line, so a leg is judged by its own call, not an earlier leg's left in the same log.
-last_is() { [ "$(grep -F -- "$2" <<<"$1" | tail -n 1)" = "$3" ] && echo true || echo false; }
+last_is() { [ "$(awk -v p="$2" 'index($0, p) == 1' <<<"$1" | tail -n 1)" = "$3" ] && echo true || echo false; }
 
 head_sha=0123456789abcdef0123456789abcdef01234567
 base_sha=89abcdef0123456789abcdef0123456789abcdef

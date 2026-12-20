@@ -196,26 +196,39 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	}
 	// Stable, so files that share a version stay in name order for the refusal that names them.
 	slices.SortStableFunc(migrations, func(a, b Migration) int { return cmp.Compare(a.Version, b.Version) })
-	var remedy string
-	for start := 0; start < len(migrations); {
-		end := start + 1
-		for end < len(migrations) && migrations[end].Version == migrations[start].Version {
-			end++
-		}
-		if end-start > 1 {
-			if remedy == "" {
-				remedy = collisionRemedy(migrations)
-			}
-			problems = append(problems, fmt.Errorf(
-				"migrations %s share version %d: a runner records a migration by its version, so it would apply the first and skip the rest as already applied; keep the version on the file that merged to main first, since a database may already have applied it, and give each of the rest %s",
-				joinNames(migrations[start:end]), migrations[start].Version, remedy))
-		}
-		start = end
-	}
+	problems = append(problems, sharedVersions(migrations, (*Migration).version, (*Migration).name)...)
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
 	}
 	return migrations, nil
+}
+
+// version and name are a migration's, for sharedVersions.
+func (m *Migration) version() int { return m.Version }
+func (m *Migration) name() string { return m.Name }
+
+// sharedVersions is one refusal for each version two or more files of set share, set in version
+// order, each naming the files and the version to give the rest (collisionRemedy). Load and Named
+// both refuse a set this way, so a loaded set and a listing are refused in the same words.
+func sharedVersions[T any](set []T, version func(*T) int, name func(*T) string) []error {
+	var problems []error
+	var remedy string
+	for start := 0; start < len(set); {
+		end := start + 1
+		for end < len(set) && version(&set[end]) == version(&set[start]) {
+			end++
+		}
+		if end-start > 1 {
+			if remedy == "" {
+				remedy = collisionRemedy(set, version, name)
+			}
+			problems = append(problems, fmt.Errorf(
+				"migrations %s share version %d: a runner records a migration by its version, so it would apply the first and skip the rest as already applied; keep the version on the file that merged to main first, since a database may already have applied it, and give each of the rest %s",
+				joinNames(set[start:end], name), version(&set[start]), remedy))
+		}
+		start = end
+	}
+	return problems
 }
 
 // collisionRemedy reads the naming rule from the sorted set rather than a caller's directory or
@@ -225,27 +238,28 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 // with neither kind of evidence leaves the rule uncertain, so name both guards instead of giving
 // advice that one of them refuses. This changes no caller and enforces neither guard in Load.
 // It runs only for a collision, once for the whole set.
-func collisionRemedy(migrations []Migration) string {
+func collisionRemedy[T any](migrations []T, version func(*T) int, name func(*T) string) string {
 	const timestamp = "the UTC moment it was created, 14 digits YYYYMMDDHHMMSS (date -u +%Y%m%d%H%M%S)"
 	// A timestamp has 14 digits, as migrationid's identifier rule requires
 	// (migrationid.NarrowerThanATimestamp is where that rule writes the threshold).
-	if migrations[len(migrations)-1].Version >= migrationid.NarrowerThanATimestamp {
+	if version(&migrations[len(migrations)-1]) >= migrationid.NarrowerThanATimestamp {
 		return timestamp
 	}
-	version := make(map[int]string, 1)
+	versions := make(map[int]string, 1)
 	previous, next := 0, 1
 	numbered := true
-	for _, migration := range migrations {
-		clear(version)
-		version[migration.Version] = migration.Name
-		if _, err := migrationid.ClosedAt(version); err == nil {
+	for i := range migrations {
+		v := version(&migrations[i])
+		clear(versions)
+		versions[v] = name(&migrations[i])
+		if _, err := migrationid.ClosedAt(versions); err == nil {
 			return timestamp
 		}
-		if migration.Version != previous {
-			if migration.Version != next {
+		if v != previous {
+			if v != next {
 				numbered = false
 			}
-			previous, next = migration.Version, migration.Version+1
+			previous, next = v, v+1
 		}
 	}
 	if numbered {
@@ -270,10 +284,10 @@ func parseVersion(stem string) (int, error) {
 }
 
 // joinNames lists the migrations' file names for a sentence: a and b, or a, b and c.
-func joinNames(migrations []Migration) string {
+func joinNames[T any](migrations []T, name func(*T) string) string {
 	names := make([]string, len(migrations))
-	for i, migration := range migrations {
-		names[i] = migration.Name
+	for i := range migrations {
+		names[i] = name(&migrations[i])
 	}
 	last := len(names) - 1
 	return strings.Join(names[:last], ", ") + " and " + names[last]

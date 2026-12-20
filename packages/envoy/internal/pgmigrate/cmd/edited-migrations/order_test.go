@@ -158,14 +158,14 @@ func TestAMigrationAddedBelowTheNewestLandedOneIsRefusedWithItsRename(t *testing
 		"edited-migrations: ok")
 }
 
-// In a merged range (MIGRATIONS_LAND=entries: a merge group, the merge bot's staging push, the
-// train, a dispatch of main), each first-parent entry is a pull request landing in that order, and
-// each is held to the newest migration of the base and of the entries below it. Two entries that each
-// add a migration above the base's newest, the second's below the first's, land out of order: the
-// second entry is refused, naming the first entry's migration as the newest landed before it. The
-// controls: the same two entries judged as one change (MIGRATIONS_LAND=whole, a pull request's run)
-// pass, since both sort above the base's newest, which is why the order is judged where the
-// landing order is known; and the entries landing in the other order pass as a merged range.
+// In a merged range (MIGRATIONS_LAND=entries), each first-parent entry is a pull request landing
+// in that order, and each is held to the newest migration of the base and of the entries below
+// it. Two entries that each add a migration above the base's newest, the second's below the
+// first's, land out of order: the second entry is refused, naming the first entry's migration as
+// the newest landed before it. The controls: the same two entries judged as one change
+// (MIGRATIONS_LAND=whole, a pull request's run) pass, since both sort above the base's newest,
+// which is why the order is judged where the landing order is known; and the entries landing in
+// the other order pass as a merged range.
 func TestAMergedRangeRefusesAnEntryThatLandsBelowAnEarlierEntrysMigration(t *testing.T) {
 	const first, second = "20261220000002_first.up.sql", "20261220000001_second.up.sql"
 	root, base := orderRepository(t)
@@ -354,6 +354,97 @@ func TestATrainRefusesAMemberThatLandsBelowAnEarlierMembersMigration(t *testing.
 	t.Setenv("MIGRATIONS_LAND", "entries")
 	if status, _ := runOrder(t, tip); status != 0 {
 		t.Errorf("a train whose members land in version order: exit %d, want 0", status)
+	}
+}
+
+// A train can merge its members in one octopus merge, whose parents do not record the order the
+// train lands them in, so two members that add migrations can land out of order with no entry
+// between them to judge. Such an entry is refused, naming each member that adds migrations, even
+// when every migration sorts above main's newest. The control: an octopus whose second member adds
+// no migration passes, since one member's migrations land in their own order.
+func TestATrainOctopusRefusesSeveralMembersThatAddMigrations(t *testing.T) {
+	const first, second = "20261220000002_first.up.sql", "20261220000001_second.up.sql"
+	octopus := func(secondAddsAMigration bool) (string, string) {
+		root, base := orderRepository(t)
+		gitIn(t, root, "checkout", "-q", "-b", "pr-a", base)
+		commitMigrations(t, root, "feat: pr-a", first)
+		gitIn(t, root, "checkout", "-q", "-b", "pr-b", base)
+		if secondAddsAMigration {
+			commitMigrations(t, root, "feat: pr-b", second)
+		} else {
+			if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("pr-b\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			gitIn(t, root, "add", "-A")
+			gitIn(t, root, "commit", "-q", "-m", "docs: pr-b")
+		}
+		gitIn(t, root, "checkout", "-q", "-b", "force-march/b1", base)
+		gitIn(t, root, "merge", "-q", "--no-ff", "-m", "Train batch", "pr-a", "pr-b")
+		return base, gitIn(t, root, "rev-parse", "HEAD")
+	}
+
+	base, batch := octopus(true)
+	t.Setenv("MIGRATIONS_LAND", "entries")
+	status, output := runOrder(t, base)
+	if status != 1 {
+		t.Errorf("an octopus whose two members add migrations: exit %d, want 1", status)
+	}
+	requireLines(t, output,
+		"edited-migrations: dispatch: order: REFUSED entry "+batch+" (Train batch) merges several members in one commit, and 2 of them add migrations: ",
+		"("+first+")", "("+second+")",
+		"merge one member per merge, in the order they land",
+		"edited-migrations: NOT OK")
+	if strings.Contains(output, "REFUSED "+first) || strings.Contains(output, "REFUSED "+second) {
+		t.Errorf("a migration above main's newest is refused as below it")
+	}
+
+	base, _ = octopus(false)
+	if status, _ := runOrder(t, base); status != 0 {
+		t.Errorf("an octopus whose one member adds migrations: exit %d, want 0", status)
+	}
+}
+
+// A train can build its members on an older main and merge live main once on top, then land each
+// member on live main. Its run names live main, the main it merged, as the migration-base, so a
+// member is judged against live main's newest migration, which the chain merges only after the
+// member: a member whose migration sorts above the older main's newest but below live main's is
+// refused, naming live main's migration, and the merge of main adds none. The control: a member
+// above live main's newest passes.
+func TestATrainOnAnOlderMainIsJudgedAgainstTheMainItMerges(t *testing.T) {
+	const live = "20261219115016_merge_window_code_owners.up.sql"
+	batch := func(member string) (string, string) {
+		fact(t, "", false)
+		fixtureenv.Unset(t, "MIGRATIONS_LAND")
+		files := storeFiles()
+		files[path.Join(dispatchDir(t), "20261218000000_older_newest.up.sql")] = "select 1;\n"
+		root := repository(t, files)
+		older := gitIn(t, root, "rev-parse", "HEAD")
+		liveMain := commitMigrations(t, root, "feat: merge window code owners", live)
+		gitIn(t, root, "checkout", "-q", "-b", "pr-a", older)
+		commitMigrations(t, root, "feat: pr-a", member)
+		gitIn(t, root, "checkout", "-q", "-b", "force-march/train4", older)
+		gitIn(t, root, "merge", "-q", "--no-ff", "-m", "Merge pr-a", "pr-a")
+		entry := gitIn(t, root, "rev-parse", "HEAD")
+		gitIn(t, root, "merge", "-q", "--no-ff", "-m", "Merge live main", liveMain)
+		return liveMain, entry
+	}
+
+	const below = "20261219100000_member.up.sql"
+	base, entry := batch(below)
+	t.Setenv("MIGRATIONS_LAND", "entries")
+	status, output := runOrder(t, base)
+	if status != 1 {
+		t.Errorf("a member below the merged main's newest: exit %d, want 1", status)
+	}
+	requireLines(t, output,
+		"edited-migrations: dispatch: order: REFUSED "+below+": its version 20261219100000 does not sort above 20261219115016, the version of "+live+", the newest migration landed before entry "+entry+" (Merge pr-a)",
+		" (Merge live main) adds no migration",
+		"edited-migrations: NOT OK")
+
+	base, _ = batch("20261220000000_member.up.sql")
+	t.Setenv("MIGRATIONS_LAND", "entries")
+	if status, _ := runOrder(t, base); status != 0 {
+		t.Errorf("a member above the merged main's newest: exit %d, want 0", status)
 	}
 }
 
