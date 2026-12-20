@@ -1188,11 +1188,6 @@ func SetDefaultPoolOptions(opts ...store.PoolOption) {
 	defaultPoolOptions = opts
 }
 
-// Main runs the package's tests, then drops every template they were cloned from beside their
-// databases' drops, and waits for all of them. A package whose tests call Open uses it as its
-// TestMain: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }. It is the default: each
-// template is made by the first test that asks for it, which pays for it. MainEager makes Open's
-// and the filled templates before the tests instead.
 // Main finds or makes Open's template on the server, runs the package's tests, then drops every
 // template of the binary's own they were cloned from beside their databases' drops, and waits for
 // all of them (Run). Open's template, the server's, stays for the next test process. A package
