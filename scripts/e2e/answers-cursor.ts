@@ -56,8 +56,9 @@
 //   - stale-cursor: that cursor's event id with a created_at one microsecond later answers 409
 //     ANSWERS_CURSOR_STALE;
 //   - after-with-max-chars: after beside max_chars answers 400 INVALID_QUERY;
-//   - db-ms: the least db_ms of the after reads of each step that answered 200 is under the least
-//     of the full-read step's three reads; each pair is printed.
+//   - db-ms: the least db_ms of each step's after reads that answered 200 and named its change
+//     (includeAnswersTiming) is under the least of the full-read step's three reads; each pair is
+//     printed.
 //
 // Each step's after read is read twice more with the same cursor once its change shows, and must
 // name the same change each time: what changed since a cursor does not change with the reading.

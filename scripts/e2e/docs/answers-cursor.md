@@ -10,7 +10,7 @@
   a read with nothing new names nothing;
   a cursor with the right event and another time answers 409 `ANSWERS_CURSOR_STALE`;
   `after` beside `max_chars` answers 400 `INVALID_QUERY`;
-  and, for each step's reads after a cursor, the least `db_ms` of the server's access-log lines is under the least of the full read's.
+  and, for each step's reads after a cursor that named its change, the least `db_ms` of the server's access-log lines is under the least of the full read's.
   Run against a build without the cursor (`DISPATCH_BIN`), the run fails at its full read, which is the proof's negative control.
 
 ```sh
@@ -86,7 +86,8 @@ Each item below names a step and how it is driven, then what must hold for it to
 
 - `db-ms` — the server's access-log lines
 
-  for each step whose reads after a cursor answered 200, the least `db_ms` of those reads' lines is under the least of the three full reads of `full-read`.
+  for each step whose reads after a cursor answered 200, the least `db_ms` of those reads that named the step's change (every read of `after-nothing-new`, which names nothing by design) is under the least of the three full reads of `full-read`.
+  A read that touched nothing returns before the render, so it would be the cheapest of its step and hide the render's cost.
   Every answers read sends a `User-Agent` of its own, `answers-cursor-e2e/<n>-<label>`, which its line carries as `user_agent`, since the line holds the path and never the query; the step prints each read's `status`, `db_ms`, `db_calls` and `elapsed_ms`, and each pair of least values it compares
 
 The retraction is the one write that goes through no route.
