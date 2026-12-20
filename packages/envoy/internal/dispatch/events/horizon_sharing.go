@@ -1,23 +1,59 @@
 package events
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // horizonFlight is one observation that concurrent callers share. h.inFlight holds it while it
-// runs. Once it has ended, h.ended holds it as the newest ended observation, until a newer one
-// takes its place or a Reset clears it, unless a Reset came between its start and its end. Its
-// fields are written by run, under h.mu, before done closes, and read by the callers that wait on
-// it after done closes or, through h.ended, under h.mu.
+// runs, until a caller passes over it once it is overdue (observe). Once it has ended, h.ended
+// holds it as the newest ended observation, until a newer one takes its place or a Reset clears
+// it, unless a Reset came between its start and its end, its starter abandoned it or a caller
+// passed it over. Its fields are written by run, under h.mu, before done closes, and read by the
+// callers that wait on it after done closes or, through h.ended, under h.mu.
 //
 // done closes once the observation has ended, recorded or failed: each caller that joined it, or
 // takes it from h.ended, has its answer then. finished closes once run has ended altogether, as
 // its last act: after done, once the stall warning it found due has started and the persist write
 // it decided on has ended (writePersisted). The caller that started it waits for finished.
+// overdue closes once its statements have run horizonObservationBound without ending (expire),
+// and each caller waiting on it then looks again.
 type horizonFlight struct {
 	number     uint64
 	generation uint64
 	done       chan struct{}
 	finished   chan struct{}
+	overdue    chan struct{}
 	err        error
+	// abandoned is an observation whose starter left before its connection was acquired, so it
+	// sent nothing, and passedOver one a caller passed over before it ended, whose observation run
+	// drops: each caller that waited on either looks again, rather than take a cancellation not
+	// its own or an answer no record holds.
+	abandoned, passedOver bool
+	// sentAt is when its statements were sent, on the Horizon's clock, which the warning of a
+	// caller that passes over it measures their run from.
+	sentAt time.Time
+}
+
+// isOverdue reports whether flight's statements have run horizonObservationBound without ending.
+func (f *horizonFlight) isOverdue() bool {
+	select {
+	case <-f.overdue:
+		return true
+	default:
+		return false
+	}
+}
+
+// expire marks flight overdue once its statements have run horizonObservationBound (run), unless
+// they have ended meanwhile: run's end takes flight out of h.inFlight under h.mu, and no caller
+// passes over one that is not overdue, so one that still stands there has not ended.
+func (h *Horizon) expire(flight *horizonFlight) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.inFlight == flight {
+		close(flight.overdue)
+	}
 }
 
 // observationBoundary answers the count of observations started so far, read at a Safe or Await
@@ -36,26 +72,37 @@ func (h *Horizon) observationBoundary() uint64 {
 // answers that observation's number and the generation it started in; if a Reset came since, it
 // discarded the observation, which Safe checks. It takes the newest that has ended (h.ended) when
 // that one is numbered above after; otherwise it joins the one in flight, or starts one itself
-// when none is. Observations run one at a time, so one numbered above after started after the
-// count after was read. One in flight numbered at or below after started before the caller
-// needed it, so the caller waits it out and looks again.
+// when none is or the one in flight is overdue. Observations are numbered as they start, so one
+// numbered above after started after the count after was read. One in flight numbered at or
+// below after started before the caller needed it, so the caller waits it out and looks again.
 //
-// An observation runs (run) on a goroutine of its own, on ctx's values without its cancellation
+// An observation runs (run) on a goroutine of its own. It waits for its connection on the ctx of
+// the caller that started it, and sends its statements on ctx's values without its cancellation
 // or deadline (context.WithoutCancel). Each caller that joins it waits for its end (done). The
-// caller that starts it waits for that too, and then for the rest of its run (finished): the
-// stall warning it starts and the persist write it makes, so the write a call causes has ended
-// when that call returns, rather than landing after it, outside the call. A caller whose ctx ends
-// returns ctx's error at once, whichever it waits for, and the run goes on to its own end: the
+// caller that starts it waits for the whole of its run (finished): its end, the stall warning it
+// starts and the persist write it makes, so the write a call causes has ended when that call
+// returns, rather than landing after it, outside the call. A caller whose ctx ends returns ctx's
+// error at once, whichever it waits for. A starter that leaves before the connection is acquired
+// ends that wait, and the observation is abandoned with nothing sent: each caller still waiting
+// on it looks again. Once its statements are sent, the run goes on to its own end: the
 // observation, which the callers still waiting and the later ones share, and the rest. A caller
 // whose ctx has already ended starts none. So no caller's cancellation reaches an observation's
-// statements. pgx answers a context that ends mid-statement by sending Postgres a CancelRequest,
-// and CI's PostgreSQL 18.6 server once crashed (PANIC: ERRORDATA_STACK_SIZE exceeded) while a
-// backend aborted a cancelled observation's markSQL.
+// statements: pgx answers a context that ends mid-statement by sending Postgres a CancelRequest,
+// and a backend that aborts a cancelled markSQL can crash a PostgreSQL 18.6 server (PANIC:
+// ERRORDATA_STACK_SIZE exceeded).
+//
+// Since nothing cancels them, statements that stop answering hold no caller past a bound of the
+// Horizon's own instead: once they have run horizonObservationBound, measured on its clock from
+// their send, the observation is overdue, and each caller waiting on it looks again. The first to
+// look starts another in its place, which the others and the later callers join, and logs that it
+// passed the hung one over, at most once every warnEvery. The hung one runs on, on its own
+// goroutine, and when it ends it records nothing and answers no caller (run).
 //
 // Callers that read the count while one observation ran, or that wait out the same one, therefore
-// run at most one more between them, unless a Reset discards it, however the scheduler wakes
-// them: the first back at h.mu starts it, and each of the others joins it in flight or, once it
-// has ended, takes it. Each that found it already ended would otherwise run one of its own.
+// run at most one more between them, unless a Reset discards it, its starter abandons it or it
+// runs past its bound, however the scheduler wakes them: the first back at h.mu starts it, and
+// each of the others joins it in flight or, once it has ended, takes it. Each that found it
+// already ended would otherwise run one of its own.
 func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, error) {
 	for {
 		h.mu.Lock()
@@ -65,38 +112,52 @@ func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, er
 			return number, generation, err
 		}
 		flight := h.inFlight
-		joined := flight != nil
+		joined := flight != nil && !flight.isOverdue()
+		var passedOver uint64
+		var ranFor time.Duration
 		if !joined {
 			if err := ctx.Err(); err != nil {
 				h.mu.Unlock()
 				return 0, 0, err
 			}
+			if flight != nil {
+				now := h.clock.Now()
+				if h.passWarnedAt.IsZero() || now.Sub(h.passWarnedAt) >= h.warnEvery {
+					h.passWarnedAt, passedOver, ranFor = now, flight.number, now.Sub(flight.sentAt)
+				}
+			}
 			h.started++
-			flight = &horizonFlight{number: h.started, generation: h.generation, done: make(chan struct{}), finished: make(chan struct{})}
+			flight = &horizonFlight{
+				number: h.started, generation: h.generation,
+				done: make(chan struct{}), finished: make(chan struct{}), overdue: make(chan struct{}),
+			}
 			h.inFlight = flight
 		}
 		h.mu.Unlock()
-		if !joined {
-			go h.run(context.WithoutCancel(ctx), flight)
-		} else if h.afterObservationParked != nil {
-			h.afterObservationParked()
+		if passedOver > 0 {
+			h.log().Warn("dispatch: an event horizon observation ran past its bound; live event readers stop waiting on it and observe again",
+				"observation", passedOver, "running_for", ranFor, "bound", horizonObservationBound)
+		}
+		end := flight.done
+		if joined {
+			if h.afterObservationParked != nil {
+				h.afterObservationParked()
+			}
+		} else {
+			go h.run(ctx, flight)
+			if h.afterObservationStarted != nil {
+				h.afterObservationStarted()
+			}
+			end = flight.finished
 		}
 		select {
-		case <-flight.done:
+		case <-end:
+		case <-flight.overdue:
+			continue
 		case <-ctx.Done():
 			return 0, 0, ctx.Err()
 		}
-		if !joined {
-			if h.afterObservationEnded != nil {
-				h.afterObservationEnded()
-			}
-			select {
-			case <-flight.finished:
-			case <-ctx.Done():
-				return 0, 0, ctx.Err()
-			}
-		}
-		if flight.number <= after {
+		if flight.abandoned || flight.passedOver || flight.number <= after {
 			continue
 		}
 		return flight.number, flight.generation, flight.err
