@@ -15,6 +15,7 @@ A run recorded before every Go test ran in the test legs may also hold `go-test-
 A test leg of the graph uploads no such artifact: its Go events are in its `bazel-bep-<job>-<leg>`, the ordinary and the fresh run alike.
 Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time;
 `test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
+A benchmark part's `test.xml` (a part whose `args` are `BENCH_ONCE`, as `docs_bench_test`'s are) lists each benchmark and sub-benchmark as an error with `failures="0"`; Bazel's `PASSED` status for the part is its result, not those counts.
 
 The service step of `.github/scripts/ci-leg.sh` uses the Go `runtime-inputs services` writer to record the job's own container (a container job's image and options; a host leg records none) in the frozen runtime rc file.
 The job's services are no input of it: a test that reads one is `external`, so it executes whatever its key holds.
