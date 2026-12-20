@@ -104,7 +104,7 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 			t.Errorf("the %s record carries the Nats-Msg-Id %v, want none", kind, ids)
 		}
 	}
-	for _, published := range a.subjects(t) {
+	for _, published := range slices.Concat(a.subjects(t), a.pinnedSubjects(t)) {
 		if strings.HasPrefix(published, native.ContextPrefix) {
 			t.Errorf("catch-up directly published a context record on %s", published)
 		}
@@ -189,19 +189,20 @@ func TestADroppedDeadLetterAcknowledgementIsResolvedByReadingTheSubject(t *testi
 }
 
 // A retirement whose store acknowledgement is dropped is resolved by reading the subject: the
-// replica's proxy holds back the acknowledgement of the retirement's publish, so the service reads
-// the context subject, finds its retirement there, and answers it; the subject holds that one
-// retirement after the registration, and the replica published one record on it.
+// replica's pinned proxy holds back the acknowledgement of the retirement's publish, so the service
+// reads the context subject, finds its retirement there, and answers it; the subject holds that one
+// retirement after the registration, and the replica published one record on it, on its pinned
+// connection.
 func TestARetirementWhoseAcknowledgementIsDroppedIsReadBack(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	registration := c.registered(alphaTopic)
 	next := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq + 1
-	dropped := a.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, next)
+	dropped := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, next)
 	t.Cleanup(dropped.Release)
 	change := newChangeID()
-	before := len(a.subjects(t))
+	before, pinnedBefore := len(a.subjects(t)), len(a.pinnedSubjects(t))
 	result, refusal := c.retireAs(change)
 	seq := stored(t, "the retirement whose acknowledgement was dropped", result, refusal)
 	select {
@@ -220,9 +221,10 @@ func TestARetirementWhoseAcknowledgementIsDroppedIsReadBack(t *testing.T) {
 		t.Errorf("the head subject holds %+v, want one retirement of change %s at %d", records, change, landed)
 	}
 	key := catchuptest.HeadKey(t, c.sid, c.ctx)
-	published := a.subjects(t)[before:]
-	if n := slices.Index(published, key); n < 0 || slices.Contains(published[n+1:], key) || slices.Contains(published, c.contextSubject()) {
-		t.Errorf("the replica published %v during retirement, want one head-key write to %s and no direct context publish", published, key)
+	pinned, reconnecting := a.pinnedSubjects(t)[pinnedBefore:], a.subjects(t)[before:]
+	if n := slices.Index(pinned, key); n < 0 || slices.Contains(pinned[n+1:], key) || slices.Contains(reconnecting, key) ||
+		slices.Contains(slices.Concat(pinned, reconnecting), c.contextSubject()) {
+		t.Errorf("the replica published %v on its pinned connection and %v on its other connections during retirement, want one head-key write to %s on the pinned one and no direct context publish", pinned, reconnecting, key)
 	}
 }
 

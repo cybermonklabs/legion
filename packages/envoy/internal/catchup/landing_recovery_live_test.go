@@ -233,7 +233,7 @@ func TestAnUnansweredWriteTheBucketStoredLeavesTheCountOnceTheSourceStoresIt(t *
 	c.registered(alphaTopic)
 	before := r.writer.Head(c.sid, c.ctx).Revision
 	pauseHeadSource(t, r, 1)
-	followHeldBack(t, a.proxy, c).Release()
+	followHeldBack(t, a.pinned, c).Release()
 	revision := testwait.Until(t, "the held-back head write to be stored", func() (uint64, bool) {
 		revision := r.writer.Head(c.sid, c.ctx).Revision
 		return revision, revision > before
@@ -258,7 +258,7 @@ func TestAnUnansweredWriteNoReadBackFindsLeavesTheCountAfterTheGrace(t *testing.
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	before := r.writer.Head(c.sid, c.ctx).Revision
-	followHeldBack(t, a.proxy, c)
+	followHeldBack(t, a.pinned, c)
 	answered := time.Now()
 	if unreflected := admissionRead(t, a.service); unreflected == 0 {
 		t.Fatalf("a reading %s after the follow answered, within the grace, counts no byte of its unanswered writes", time.Since(answered))
@@ -370,7 +370,7 @@ func unconfirmedRegistration(t *testing.T, r *rig, c *contextClient) (listenerwi
 func committedBeforeReplicaLoss(t *testing.T, r *rig, c *contextClient) (listenerwire.CatchupRegisterRequest, uint64, uint64) {
 	t.Helper()
 	a := r.start("lost-replica", 0, recoveryReplicaConfig())
-	held := a.proxy.Withhold(catchuptest.HeadKey(t, c.sid, c.ctx), `"stream":"`+r.writer.RegistrationStream()+`"`)
+	held := a.pinned.Withhold(catchuptest.HeadKey(t, c.sid, c.ctx), `"stream":"`+r.writer.RegistrationStream()+`"`)
 	defer held.Release()
 	request := c.registerRequest()
 	ctx, cancel := context.WithCancel(testnats.Context(t))
@@ -388,6 +388,7 @@ func committedBeforeReplicaLoss(t *testing.T, r *rig, c *contextClient) (listene
 	}
 	cut := r.writer.Landed(c.sid, c.ctx, h.Revision)
 	a.proxy.Cut()
+	a.pinned.Cut()
 	cancel()
 	testwait.Receive(t, "the library to lose the first replica's answer", done)
 	return request, h.Revision, cut
@@ -445,7 +446,7 @@ func TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation(t *testing.T) {
 	request, revision, cut := committedBeforeReplicaLoss(t, r, c)
 	a := r.start("a", 0, recoveryReplicaConfig())
 	key := catchuptest.HeadKey(t, c.sid, c.ctx)
-	held := a.proxy.Withhold(key, fmt.Sprintf(`"seq":%d,"stream":`, cut))
+	held := a.pinned.Withhold(key, fmt.Sprintf(`"seq":%d,"stream":`, cut))
 	defer held.Release()
 	answer := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, retryOf(request)))
 	testwait.Receive(t, "catch-up's confirmation to reach its conditional write", held.Held())

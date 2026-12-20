@@ -97,6 +97,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `internal/contextstate` imports only the standard library, `listenerwire` and `listenerwire/native`: no package under `github.com/nats-io/`, no `internal/bus` and nothing of `infra`.
 
+- Every catch-up attempt that writes `envoy_context_records` makes all its calls on the storage streams on the replica's one pinned connection, made with `bus.WithoutReconnect`, that stands at the attempt's start.
+  A write held across a drop then ends with its connection and stores nothing, where on a connection that reconnects in place it could land after a restore of the bucket, at a revision the restore reused.
+  Work that writes no context record, such as the queue's pull, frames and admission's readings, stays on the reconnecting storage client.
+
 - Dispatch's server reaches Envoy only through public packages, the contracts and published bus operations, and each of its packages imports only what its module note allows, except where `.golangci-boundaries.yml` lists an exclusion: those files still import Envoy's internals, use the bus client's raw NATS handles or break the module order.
   CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.

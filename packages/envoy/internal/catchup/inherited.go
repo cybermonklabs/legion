@@ -66,7 +66,7 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		return native.InheritedReadAnswer{}, err
 	}
 	for {
-		taken, err := s.captureTail(ctx)
+		taken, err := s.captureTail(ctx, s.store)
 		if err != nil {
 			return native.InheritedReadAnswer{}, err
 		}

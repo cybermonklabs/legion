@@ -142,7 +142,7 @@ type refusedCopy struct {
 // A predecessor copy is authorized from the current chain and sent_through rather than from a
 // mailbox subject supplied by the caller.
 func (s *Service) refusedCopy(ctx context.Context, sid, cid, requestID string, seq uint64) (refusedCopy, error) {
-	pair, err := s.captureTail(ctx)
+	pair, err := s.captureTail(ctx, s.store)
 	if err != nil {
 		return refusedCopy{}, err
 	}

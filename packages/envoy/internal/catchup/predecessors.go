@@ -294,7 +294,7 @@ func (s *Service) applyProgress(ctx context.Context, sid, cid string, report nat
 	if len(report) == 0 {
 		return nil
 	}
-	taken, err := s.captureTail(ctx)
+	taken, err := s.captureTail(ctx, s.store)
 	if err != nil {
 		return err
 	}

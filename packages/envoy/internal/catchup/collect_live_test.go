@@ -968,7 +968,7 @@ func TestARegistrationWhoseHeadAnotherRegistrationConfirmedAnswersItsOwnPair(t *
 			close(entered)
 			return
 		}
-		entered <- a.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, status.LastSequence+1)
+		entered <- a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, status.LastSequence+1)
 	}}})
 	first, second := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)
 	request := first.registerRequest()
@@ -1097,7 +1097,7 @@ func TestCollectionAWriterDelayedUntilAfterHeadDeletionCannotLeaveAnOrphan(t *te
 	const topic = "notifications.test.collect.delayed.writer"
 	key := collectionTopic(t, c.ctx, topic)
 	subject := "$KV." + native.ContextRecordsBucket + "." + key
-	keyWrite := a.proxy.Withhold(subject, "")
+	keyWrite := a.pinned.Withhold(subject, "")
 	defer keyWrite.Release()
 	body, err := native.EncodeContextPartRequest(native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: []byte(topic)}}})
 	if err != nil {
@@ -1124,7 +1124,7 @@ func TestCollectionAWriterDelayedUntilAfterHeadDeletionCannotLeaveAnOrphan(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	firstWriteAck := a.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, status.LastSequence+1)
+	firstWriteAck := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, status.LastSequence+1)
 	defer firstWriteAck.Release()
 	keyWrite.Release()
 	select {
@@ -1133,7 +1133,9 @@ func TestCollectionAWriterDelayedUntilAfterHeadDeletionCannotLeaveAnOrphan(t *te
 		t.Fatal("writer did not reach its first durable post-deletion write")
 	}
 	a.proxy.Cut()
+	a.pinned.Cut()
 	defer a.proxy.Restore()
+	defer a.pinned.Restore()
 	firstWriteAck.Release()
 	testwait.Until(t, "the old head deletion marker to be replaced or expire", func() (bool, bool) {
 		msg, held := collectionKey(t, r, headKey)
@@ -1163,7 +1165,7 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstRefresh := status.LastSequence + 1
-	firstAck := a.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, firstRefresh)
+	firstAck := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, firstRefresh)
 	defer firstAck.Release()
 	clock.advance(73 * time.Hour)
 	request := listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{topic}}
@@ -1173,7 +1175,7 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 	case <-testnats.Context(t).Done():
 		t.Fatal("follow did not refresh its old text in step 1")
 	}
-	stepTwoStore := a.proxy.Withhold("$KV."+native.ContextRecordsBucket+"."+key, topic)
+	stepTwoStore := a.pinned.Withhold("$KV."+native.ContextRecordsBucket+"."+key, topic)
 	defer stepTwoStore.Release()
 	firstAck.Release()
 	select {
@@ -1619,7 +1621,7 @@ func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ack := a.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, before.LastSequence+1)
+	ack := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, before.LastSequence+1)
 	defer ack.Release()
 	const topic = "notifications.test.collect.lost.acknowledgement"
 	type partResult struct {

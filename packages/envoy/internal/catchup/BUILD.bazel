@@ -81,6 +81,7 @@ go_test(
         "parts_live_test.go",
         "pinned_export_test.go",
         "pinned_lifecycle_live_test.go",
+        "pinned_live_test.go",
         "predecessors_live_test.go",
         "queue_live_test.go",
         "read_live_test.go",
@@ -96,6 +97,7 @@ go_test(
         "start_live_test.go",
         "tail_live_test.go",
         "transfer_live_test.go",
+        "writerhold_live_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/envoy-native/scope-permits.json",  # keep

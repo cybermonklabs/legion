@@ -21,9 +21,10 @@ import (
 
 // Topic count must not change retirement's storage work or create a consumer for a followed topic.
 // Each retirement's landing wait reads the store once the retirement's record has landed (the
-// landingReading hook), and each window closes once the replica runs no handler and the proxy has
-// passed every publish of its two connections, so neither the source's delivery time nor the
-// proxy's parse changes what a window holds.
+// landingReading hook), and each window closes once the replica runs no handler and both its proxies
+// have passed every publish of its three connections, so neither the source's delivery time nor a
+// proxy's parse changes what a window holds. Each connection's requests are compared on their own,
+// so work moved from one connection to the other, or added to either, shows.
 func TestRetiringOneOr256TopicsSendsTheSameJetStreamRequestsAndNoConsumerRequest(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var retiring atomic.Pointer[contextClient]
@@ -51,9 +52,9 @@ func TestRetiringOneOr256TopicsSendsTheSameJetStreamRequestsAndNoConsumerRequest
 	many.registered(topics...)
 	pull := "$JS.API.CONSUMER.MSG.NEXT." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable
 	retirementPull := "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS." + topology.CatchupRetirementsDurable
-	retirement := func(c *contextClient) (requests []string, records int) {
+	retirement := func(c *contextClient) (reconnecting, pinned []string, records int) {
 		t.Helper()
-		before := len(a.subjects(t))
+		before, pinnedBefore := len(a.subjects(t)), len(a.pinnedSubjects(t))
 		retiring.Store(c)
 		c.retired()
 		retiring.Store(nil)
@@ -69,29 +70,41 @@ func TestRetiringOneOr256TopicsSendsTheSameJetStreamRequestsAndNoConsumerRequest
 		if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
 			t.Fatalf("flush the replica's connections: %v", err)
 		}
+		key := catchuptest.HeadKey(t, c.sid, c.ctx)
 		for _, subject := range a.subjects(t)[before:] {
 			switch {
 			case subject == pull || subject == retirementPull:
 			case strings.HasPrefix(subject, "$JS.API."):
-				requests = append(requests, subject)
-			case subject == catchuptest.HeadKey(t, c.sid, c.ctx):
+				reconnecting = append(reconnecting, subject)
+			case subject == key:
+				t.Errorf("the retirement of %s wrote its head key on the replica's reconnecting connection", c.ctx)
+			}
+		}
+		for _, subject := range a.pinnedSubjects(t)[pinnedBefore:] {
+			switch {
+			case strings.HasPrefix(subject, "$JS.API."):
+				pinned = append(pinned, subject)
+			case subject == key:
 				records++
 			}
 		}
-		return requests, records
+		return reconnecting, pinned, records
 	}
-	oneRequests, oneRecords := retirement(one)
-	manyRequests, manyRecords := retirement(many)
-	if !slices.Equal(oneRequests, manyRequests) {
-		t.Errorf("retiring 1 topic sent %v and 256 topics sent %v; want identical JetStream requests", oneRequests, manyRequests)
+	oneReconnecting, onePinned, oneRecords := retirement(one)
+	manyReconnecting, manyPinned, manyRecords := retirement(many)
+	if !slices.Equal(oneReconnecting, manyReconnecting) {
+		t.Errorf("on the reconnecting connection, retiring 1 topic sent %v and 256 topics sent %v; want identical JetStream requests", oneReconnecting, manyReconnecting)
 	}
-	for _, request := range slices.Concat(oneRequests, manyRequests) {
+	if !slices.Equal(onePinned, manyPinned) {
+		t.Errorf("on the pinned connection, retiring 1 topic sent %v and 256 topics sent %v; want identical JetStream requests", onePinned, manyPinned)
+	}
+	for _, request := range slices.Concat(oneReconnecting, manyReconnecting, onePinned, manyPinned) {
 		if strings.HasPrefix(request, "$JS.API.CONSUMER.") {
 			t.Errorf("a retirement sent the consumer request %s", request)
 		}
 	}
 	if oneRecords != 1 || manyRecords != 1 {
-		t.Errorf("the retirements published %d and %d records on their subjects, want one each", oneRecords, manyRecords)
+		t.Errorf("the retirements published %d and %d records on their subjects on the pinned connection, want one each", oneRecords, manyRecords)
 	}
 }
 
@@ -102,7 +115,7 @@ func TestARetirementAnswersOnceItsRecordIsStored(t *testing.T) {
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	next := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq + 1
-	held := a.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, next)
+	held := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, next)
 	t.Cleanup(held.Release)
 	request := listenerwire.CatchupRetireRequest{RequestID: newRequestID(), Change: newChangeID()}
 	answers := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbRetire, encode(t, request))

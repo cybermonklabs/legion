@@ -192,14 +192,14 @@ func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEp
 // A loss mark or collection record repeats the registration without taking a new cut. Recovery
 // can also prove landing without returning its retained record, so only an absent registration
 // record permits the first-sequence fallback.
-func (s *Service) confirm(ctx context.Context, h head, landed landing) (head, error) {
+func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed landing) (head, error) {
 	seq := landed.seq
 	if seq == 0 || h.value.Lost != "" || h.value.Collect != nil {
 		_, subject, err := headSubjects(h.sid, h.cid)
 		if err != nil {
 			return head{}, err
 		}
-		record, found, err := s.firstRecordOf(ctx, subject, h.value.Registration.ID, 1)
+		record, found, err := s.firstRecordOf(ctx, conn, subject, h.value.Registration.ID, 1)
 		if err != nil {
 			return head{}, err
 		}
@@ -208,7 +208,7 @@ func (s *Service) confirm(ctx context.Context, h head, landed landing) (head, er
 			seq = record.seq
 		}
 	}
-	status, err := s.store.StreamStatus(ctx, bus.Stream, "")
+	status, err := conn.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return head{}, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
 	}
@@ -221,7 +221,7 @@ func (s *Service) confirm(ctx context.Context, h head, landed landing) (head, er
 	}
 	value := *h.value
 	value.Registration.Seq, value.Registration.Stream = &seq, stream
-	revision, err := s.writeHead(ctx, h, value, softlimit.Settling, nil, 0)
+	revision, err := s.writeHead(ctx, conn, h, value, softlimit.Settling, nil, 0)
 	if err != nil {
 		return head{}, err
 	}
@@ -236,7 +236,7 @@ func (s *Service) confirm(ctx context.Context, h head, landed landing) (head, er
 // can take, so its charge is never below its record's. A write that came first is errHeadMoved; a
 // write whose answer does not come within recordAttemptWait is bus.ErrUnacknowledged, which the
 // caller resolves by reading the key again, finding its change where it landed.
-func (s *Service) writeHead(ctx context.Context, h head, value listenerwire.CatchupContextHead, class softlimit.Class, streamLast *uint64, reserve uint64) (uint64, error) {
+func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class softlimit.Class, streamLast *uint64, reserve uint64) (uint64, error) {
 	body, err := listenerwire.EncodeCatchup(value)
 	if err != nil {
 		return 0, fmt.Errorf("encode the head of %s.%s: %w", h.sid, h.cid, err)
@@ -257,12 +257,13 @@ func (s *Service) writeHead(ctx context.Context, h head, value listenerwire.Catc
 	if err != nil {
 		return 0, err
 	}
+	s.hooks.bucketWrites(ctx, keyPrefix()+key)
 	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
 	defer cancel()
 	if streamLast != nil {
-		revision, err = s.store.UpdateKeyAtStreamSequence(attempt, native.ContextRecordsBucket, key, body, h.revision, *streamLast)
+		revision, err = conn.UpdateKeyAtStreamSequence(attempt, native.ContextRecordsBucket, key, body, h.revision, *streamLast)
 	} else {
-		revision, err = s.store.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
+		revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
 	}
 	if class == softlimit.Ordinary {
 		s.settleOrdinary(write, err, ordinaryWrite{key: key, after: h.revision, conditional: true, body: body}, revision)

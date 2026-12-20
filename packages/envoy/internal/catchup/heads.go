@@ -243,9 +243,9 @@ func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject stri
 
 // firstRecordOf is the first record of the change change on subject at or after from: the record at
 // which that change took effect, since every later record that names it repeats it.
-func (s *Service) firstRecordOf(ctx context.Context, subject, change string, from uint64) (headRecord, bool, error) {
+func (s *Service) firstRecordOf(ctx context.Context, conn *bus.Client, subject, change string, from uint64) (headRecord, bool, error) {
 	for attempt := 0; ; attempt++ {
-		r, found, stale, err := s.indexedRecordOf(ctx, subject, change, from)
+		r, found, stale, err := s.indexedRecordOf(ctx, conn, subject, change, from)
 		if !stale || attempt > 0 {
 			return r, found, err
 		}
@@ -254,8 +254,8 @@ func (s *Service) firstRecordOf(ctx context.Context, subject, change string, fro
 
 // indexedRecordOf is firstRecordOf through the replica's index. stale reports a hit the stream no
 // longer holds as the index named it: the index of subject is dropped, and the caller searches again.
-func (s *Service) indexedRecordOf(ctx context.Context, subject, change string, from uint64) (headRecord, bool, bool, error) {
-	status, err := s.store.StreamStatus(ctx, bus.Stream, "")
+func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, subject, change string, from uint64) (headRecord, bool, bool, error) {
+	status, err := conn.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return headRecord{}, false, false, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
 	}
@@ -263,13 +263,13 @@ func (s *Service) indexedRecordOf(ctx context.Context, subject, change string, f
 	records.mu.Lock()
 	defer records.mu.Unlock()
 	records.prepare(status.FirstSequence, status.LastSequence)
-	indexErr := s.indexRecords(ctx, subject, records)
+	indexErr := s.indexRecords(ctx, conn, subject, records)
 	s.recordIndex.resize(subject, records, records.count())
 	for _, seq := range records.changes[change] {
 		if seq < from {
 			continue
 		}
-		msg, err := s.store.MessageAt(ctx, bus.Stream, seq)
+		msg, err := conn.MessageAt(ctx, bus.Stream, seq)
 		if errors.Is(err, bus.ErrNoMessage) {
 			continue
 		}
@@ -303,11 +303,11 @@ func recordSearchStart(h head) uint64 {
 // bucket's stream by the filter $KV.envoy_context_records.h.<sid>.*, one read for each key, in the
 // order of their revisions: the enumeration of the session's contexts. A delete or purge marker is
 // read as a head with no value.
-func (s *Service) sessionHeads(ctx context.Context, sid string, last uint64) ([]head, error) {
+func (s *Service) sessionHeads(ctx context.Context, conn *bus.Client, sid string, last uint64) ([]head, error) {
 	filter := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + sid + ".*"
 	var heads []head
 	for from := uint64(1); from <= last; {
-		msg, err := s.store.NextBySubject(ctx, contextRecordsStream, filter, from)
+		msg, err := conn.NextBySubject(ctx, contextRecordsStream, filter, from)
 		if errors.Is(err, bus.ErrNoMessage) {
 			break
 		}
@@ -331,15 +331,15 @@ func (s *Service) sessionHeads(ctx context.Context, sid string, last uint64) ([]
 }
 
 // bucketLast is the last sequence of the bucket's stream, read at its leader.
-func (s *Service) bucketLast(ctx context.Context) (uint64, error) {
-	last, _, err := s.bucketGeneration(ctx)
+func (s *Service) bucketLast(ctx context.Context, conn *bus.Client) (uint64, error) {
+	last, _, err := s.bucketGeneration(ctx, conn)
 	return last, err
 }
 
 // bucketGeneration is the last sequence of the bucket's stream and the stream's identity, the
 // bucket's logical generation, read together at its leader.
-func (s *Service) bucketGeneration(ctx context.Context) (last uint64, origin string, err error) {
-	status, err := s.store.StreamStatus(ctx, contextRecordsStream, "")
+func (s *Service) bucketGeneration(ctx context.Context, conn *bus.Client) (last uint64, origin string, err error) {
+	status, err := conn.StreamStatus(ctx, contextRecordsStream, "")
 	if err != nil {
 		return 0, "", fmt.Errorf("read the last sequence of %s: %w", contextRecordsStream, err)
 	}

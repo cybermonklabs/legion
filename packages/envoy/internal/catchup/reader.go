@@ -45,14 +45,14 @@ type capture struct {
 	metadata map[string]string
 }
 
-// captureTail reads the service's clock, then ENVOY_MAILBOXES' state (bus.Client.StreamStatus),
-// which the stream's leader answers with its metadata and its state in one answer, so the identity
-// and the tail are of one moment of the stream and no stored copy's header enters either. The
-// identity is the metadata's consumernames.StreamIdentityMetadataKey; a stream that names none is
-// refused, since no frame may go out without one.
-func (s *Service) captureTail(ctx context.Context) (capture, error) {
+// captureTail reads the service's clock, then ENVOY_MAILBOXES' state on conn
+// (bus.Client.StreamStatus), which the stream's leader answers with its metadata and its state in
+// one answer, so the identity and the tail are of one moment of the stream and no stored copy's
+// header enters either. The identity is the metadata's consumernames.StreamIdentityMetadataKey; a
+// stream that names none is refused, since no frame may go out without one.
+func (s *Service) captureTail(ctx context.Context, conn *bus.Client) (capture, error) {
 	at := s.now()
-	status, err := s.store.StreamStatus(ctx, native.MailboxStream, "")
+	status, err := conn.StreamStatus(ctx, native.MailboxStream, "")
 	if err != nil {
 		return capture{}, fmt.Errorf("read the stream information of %s: %w", native.MailboxStream, err)
 	}
@@ -63,15 +63,15 @@ func (s *Service) captureTail(ctx context.Context) (capture, error) {
 }
 
 // position is the context's native position (native.NativePositionKey of sid and ctx) as the
-// leader of the positions bucket's stream holds it, and false when the key holds none (keyValue).
-// A value that does not decode as a native position holds no watermark the service can trust, so
-// it reads as none too, and is logged.
-func (s *Service) position(ctx context.Context, sid, cid string) (native.NativePosition, bool, error) {
+// leader of the positions bucket's stream holds it, read on conn, and false when the key holds none
+// (keyValue). A value that does not decode as a native position holds no watermark the service can
+// trust, so it reads as none too, and is logged.
+func (s *Service) position(ctx context.Context, conn *bus.Client, sid, cid string) (native.NativePosition, bool, error) {
 	subject, err := native.NativePositionKeySubject(sid, cid)
 	if err != nil {
 		return native.NativePosition{}, false, err
 	}
-	msg, held, err := s.keyValue(ctx, positionsStream, subject)
+	msg, held, err := s.keyValue(ctx, conn, positionsStream, subject)
 	if err != nil || !held {
 		return native.NativePosition{}, false, err
 	}
@@ -84,10 +84,10 @@ func (s *Service) position(ctx context.Context, sid, cid string) (native.NativeP
 }
 
 // keyValue is the newest value of a key, whose subject in its bucket's stream is subject, as that
-// stream's leader holds it (bus.Client.LastBySubject), and false when the key holds none: no
-// write, a delete or a purge.
-func (s *Service) keyValue(ctx context.Context, stream, subject string) (bus.SubjectMessage, bool, error) {
-	msg, err := s.store.LastBySubject(ctx, stream, subject)
+// stream's leader holds it, read on conn (bus.Client.LastBySubject), and false when the key holds
+// none: no write, a delete or a purge.
+func (s *Service) keyValue(ctx context.Context, conn *bus.Client, stream, subject string) (bus.SubjectMessage, bool, error) {
+	msg, err := conn.LastBySubject(ctx, stream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return bus.SubjectMessage{}, false, nil
 	}
@@ -153,11 +153,11 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 		}
 	}
 	for {
-		taken, err := s.captureTail(ctx)
+		taken, err := s.captureTail(ctx, s.store)
 		if err != nil {
 			return listenerwire.CatchupFramesResult{}, err
 		}
-		position, held, err := s.position(ctx, queued.SessionID, queued.ContextID)
+		position, held, err := s.position(ctx, s.store, queued.SessionID, queued.ContextID)
 		if err != nil {
 			return listenerwire.CatchupFramesResult{}, fmt.Errorf("read the context's position: %w", err)
 		}
@@ -220,7 +220,7 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 // identityChanged reports whether ENVOY_MAILBOXES names another identity now than identity. A
 // capture that fails reports no change.
 func (s *Service) identityChanged(ctx context.Context, identity string) bool {
-	now, err := s.captureTail(ctx)
+	now, err := s.captureTail(ctx, s.store)
 	return err == nil && now.identity != identity
 }
 

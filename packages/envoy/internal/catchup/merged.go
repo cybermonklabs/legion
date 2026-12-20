@@ -207,7 +207,7 @@ func (s *Service) floor(ctx context.Context, v *mergedView, owner string) (uint6
 	if floor, ok := v.floors[owner]; ok {
 		return floor, nil
 	}
-	position, held, err := s.position(ctx, v.sid, owner)
+	position, held, err := s.position(ctx, s.store, v.sid, owner)
 	if err != nil {
 		return 0, fmt.Errorf("read the position of context %s: %w", owner, err)
 	}
@@ -272,7 +272,7 @@ func (s *Service) registrationOf(ctx context.Context, state contextState) (regis
 		if err != nil {
 			return registration{}, err
 		}
-		msg, held, err := s.keyValue(ctx, contextRecordsStream, key)
+		msg, held, err := s.keyValue(ctx, s.store, contextRecordsStream, key)
 		if err != nil {
 			return registration{}, fmt.Errorf("read the topic text %s: %w", key, err)
 		}
@@ -305,7 +305,7 @@ func (s *Service) authorityScope(ctx context.Context, h head) (contextScope, err
 		if err != nil {
 			return contextScope{}, err
 		}
-		msg, held, err := s.keyValue(ctx, contextRecordsStream, key)
+		msg, held, err := s.keyValue(ctx, s.store, contextRecordsStream, key)
 		if err != nil {
 			return contextScope{}, fmt.Errorf("read the authority part %s: %w", key, err)
 		}

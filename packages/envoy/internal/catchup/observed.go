@@ -108,7 +108,7 @@ type owedReading struct {
 // ENVOY_MAILBOXES (bus.Client.NextBySubject), one for each item passed over and none past the
 // captured tail, never by a reader, so a tail check still makes none.
 func (s *Service) oldestOwed(ctx context.Context, sid, cid, requestID string, state contextState, taken capture) (time.Duration, error) {
-	position, held, err := s.position(ctx, sid, cid)
+	position, held, err := s.position(ctx, s.store, sid, cid)
 	if err != nil {
 		return 0, fmt.Errorf("read the context's position: %w", err)
 	}
@@ -176,7 +176,7 @@ func (s *Service) activated(ctx context.Context, r owedReading, mailbox string, 
 			continue
 		}
 		if notifications == "" {
-			if notifications, err = s.notificationsIdentity(ctx); err != nil {
+			if notifications, err = s.notificationsIdentity(ctx, s.store); err != nil {
 				return false, err
 			}
 		}

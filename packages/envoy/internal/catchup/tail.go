@@ -32,7 +32,7 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
-		taken, err := s.captureTail(ctx)
+		taken, err := s.captureTail(ctx, s.store)
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
@@ -65,7 +65,7 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 			}
 		}
-		current, err := s.captureTail(ctx)
+		current, err := s.captureTail(ctx, s.store)
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}

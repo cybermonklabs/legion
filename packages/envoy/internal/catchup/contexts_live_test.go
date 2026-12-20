@@ -466,7 +466,7 @@ func TestAContextRecordHoldsTheWholeAcceptedState(t *testing.T) {
 			if err != nil || scope != c.scope || readOnly || !slices.Equal(projects, c.projects) {
 				t.Fatalf("authority = %q/%v/%v, %v", scope, readOnly, projects, err)
 			}
-			for _, published := range a.subjects(t) {
+			for _, published := range slices.Concat(a.subjects(t), a.pinnedSubjects(t)) {
 				if strings.HasPrefix(published, native.ContextPrefix) {
 					t.Errorf("the replica directly published a context record on %s", published)
 				}

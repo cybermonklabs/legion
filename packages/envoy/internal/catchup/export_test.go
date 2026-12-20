@@ -41,6 +41,9 @@ type Hooks struct {
 	// RecordWriting is called before each conditional write of a context record or a dead-letter
 	// record, after its reads, with the record's subject.
 	RecordWriting func(ctx context.Context, subject string)
+	// BucketWriting is called just before each append of a head key or of a topic text, authority
+	// part or staged part key, after the reads the append is conditional on, with the key's subject.
+	BucketWriting func(ctx context.Context, subject string)
 	// NoticePublishing is called once a dead-letter record that names a notice is durable, before
 	// its notice is published, with the dead-letter subject.
 	NoticePublishing func(ctx context.Context, subject string)
@@ -75,6 +78,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		readSettled:         h.ReadSettled,
 		readHears:           h.ReadHears,
 		recordWriting:       h.RecordWriting,
+		bucketWriting:       h.BucketWriting,
 		noticePublishing:    h.NoticePublishing,
 		admissionReading:    h.AdmissionReading,
 		landingReading:      h.LandingReading,

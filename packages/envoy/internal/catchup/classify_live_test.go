@@ -23,7 +23,7 @@ func TestResolveReadsItsEvidenceFromTheCluster(t *testing.T) {
 			state := row.build(t, r)
 			a := r.start("resolver", 2, recoveryReplicaConfig())
 			if row.name == "24h partial head-subject read" {
-				held := a.proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj"`)
+				held := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj"`)
 				defer held.Release()
 				done := make(chan asked[contextstate.Resolution], 1)
 				go func() {
@@ -31,7 +31,7 @@ func TestResolveReadsItsEvidenceFromTheCluster(t *testing.T) {
 					done <- asked[contextstate.Resolution]{answer: v, err: err}
 				}()
 				testwait.Receive(t, "the head-subject scan to be withheld", held.Held())
-				a.proxy.Cut()
+				a.pinned.Cut()
 				got := testwait.Receive(t, "the failed partial scan", done)
 				if got.err != nil || !reflect.DeepEqual(got.answer.CatchupResolutionResult, state.want.CatchupResolutionResult) {
 					t.Fatalf("partial scan = %+v, %v; want %+v", got.answer, got.err, state.want.CatchupResolutionResult)
@@ -39,7 +39,7 @@ func TestResolveReadsItsEvidenceFromTheCluster(t *testing.T) {
 				return
 			}
 			if row.name == "24h restore across the reads" {
-				scan := a.proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj"`)
+				scan := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj"`)
 				defer scan.Release()
 				done := make(chan asked[contextstate.Resolution], 1)
 				go func() {
@@ -47,7 +47,7 @@ func TestResolveReadsItsEvidenceFromTheCluster(t *testing.T) {
 					done <- asked[contextstate.Resolution]{answer: v, err: err}
 				}()
 				testwait.Receive(t, "the scan before the second stream status", scan.Held())
-				again := a.proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, "")
+				again := a.pinned.Withhold("$JS.API.STREAM.INFO."+bus.Stream, "")
 				defer again.Release()
 				scan.Release()
 				testwait.Receive(t, "the second status read", again.Held())
