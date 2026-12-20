@@ -384,8 +384,6 @@ echo "PASS: exported reads the banner's own value and runs no line of the log af
 run_stack
 wait_for_ready
 
-dev_broker_dir="$(exported DEV_BROKER_DIR)"
-
 # Each broker logs one "fake broker airlock:" line naming every BROKER_AIRLOCK_* setting it was
 # started with. The airlock stack's brokers are the ones whose profiles file is the one the
 # banner exports; dev-broker.sh's own broker reads a profiles file of its own, which is what
@@ -397,7 +395,28 @@ if [[ -z "$profiles_file" || "${#airlock_lines[@]}" -ne 2 ]]; then
   echo "FAIL: ${#airlock_lines[@]} broker(s) were started with the airlock's profiles file (${profiles_file:-none exported}); want 2" >&2
   exit 1
 fi
-api_front_url="$(exported AGENT_SECRETS_URL)"
+
+# The contrast of the run below that sets DEV_AIRLOCK_PROXIED_GITHUB: with it unset, no broker is
+# told where GitHub's names are or may dial them, and the stands start no github-tls stand.
+for line in "${airlock_lines[@]}"; do
+  resolve="${line#*"resolve=["}"
+  resolve=" ${resolve%%]*} "
+  for name in github.com api.github.com uploads.github.com; do
+    if [[ "$resolve" == *" $name="* ]]; then
+      echo "FAIL: a broker is told where $name is though DEV_AIRLOCK_PROXIED_GITHUB is unset, so its proxy cannot reach GitHub: $line" >&2
+      exit 1
+    fi
+  done
+  if [[ "$line" == *'github.com:443'* ]]; then
+    echo "FAIL: a broker may dial GitHub's names though DEV_AIRLOCK_PROXIED_GITHUB is unset: $line" >&2
+    exit 1
+  fi
+done
+stands_call="$(grep -- '^stands .*--clock-offset-file' "$stands_calls" || true)"
+if [[ "$stands_call" == *'github-tls='* ]]; then
+  echo "FAIL: the github-tls stand was given an address or names though DEV_AIRLOCK_PROXIED_GITHUB is unset: $stands_call" >&2
+  exit 1
+fi
 
 # The profiles file, in the kinds form: no profile carries a proxy object (this stack holds no
 # dpop capability), every kind names a host (the broker refuses one that names none), and every
@@ -634,6 +653,8 @@ fi
 # The renewer: the session's lease is renewed for as long as the run lasts, by one
 # `agent-secrets renew` against the API front, with the key directory the enrolment wrote into
 # and the pod's own token file, which is how the Legion worker shim renews a pod's.
+dev_broker_dir="$(exported DEV_BROKER_DIR)"
+api_front_url="$(exported AGENT_SECRETS_URL)"
 key_dir="$(exported AGENT_SECRETS_KEY_DIR)"
 mapfile -t renewals <"$renew_calls"
 if [[ "${#renewals[@]}" -ne 1 || "${renewals[0]}" != "renew --pod-token-file $dev_broker_dir/pod-token url=$api_front_url key_dir=$key_dir" ]]; then

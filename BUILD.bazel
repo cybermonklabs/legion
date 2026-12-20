@@ -1271,6 +1271,7 @@ filegroup(
         "//packages/envoy/internal/testnats/cmd/natsimage/helper:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
+        "//packages/envoy/internal/testnats/hooktest/skiponly:all_files",
         "//packages/envoy/internal/testpg:all_files",
         "//packages/envoy/internal/testpg/testdb:all_files",
         "//packages/envoy/internal/testport:all_files",

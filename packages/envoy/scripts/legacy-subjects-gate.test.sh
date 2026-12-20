@@ -2984,6 +2984,13 @@ expect_line "UNKNOWN: listener pod envoy/envoy-listener-7f9c container envoy-lis
 done_case
 }
 
+# A group function the list does not name would never run in CI, which queues the list alone.
+for name in $(compgen -A function group_); do
+  if ! is_group "${name#group_}"; then
+    printf 'legacy-subjects-gate.test.sh: the group function %s is not in the list of groups\n' "$name" >&2
+    exit 2
+  fi
+done
 "group_$group"
 echo "legacy-subjects-gate.test.sh $group: $passed cases passed, $failed failed"
 [ "$failed" -eq 0 ] && [ "$passed" -gt 0 ]
