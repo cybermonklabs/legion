@@ -230,15 +230,15 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 		{[]string{"pr", "view", "1", "-R", "acme/widgets", "--help=false"}, filepath.Join(root, "acme")},
 		{[]string{"api", "repos/sjawhar/legion-smoke", "--help=false", "-q", "."}, filepath.Join(root, "sjawhar")},
 		// A command naming one repository, by -R and by `gh api`'s endpoint, is its owner's
-		// directory's too: the owner's lease reaches every repository its installation holds,
-		// so the bundle holds no narrower token to run such a command with.
+		// directory's too: the bundle holds one directory per owner, whose lease names the
+		// claim's repositories of that owner, so it holds no other token to run such a command with.
 		{[]string{"pr", "view", "1", "-R", "sjawhar/legion"}, filepath.Join(root, "sjawhar")},
 		{[]string{"api", "repos/sjawhar/legion/pulls/1", "--jq", ".title"}, filepath.Join(root, "sjawhar")},
 		{[]string{"issue", "transfer", "3", "sjawhar/legion", "-R", "sjawhar/legion-smoke"}, filepath.Join(root, "sjawhar")},
 		{[]string{"repo", "list", "sjawhar"}, filepath.Join(root, "sjawhar")},
-		// A repository of an owner no record of the project names: the bundle holds that owner's
-		// directory because the role's App is installed on the account, and the token in it
-		// reaches every repository of that installation.
+		// A repository of an owner no issue record of the project names, as a pull request
+		// linked on the issue can be: the bundle holds that owner's directory, and the command
+		// is routed by its owner alone.
 		{[]string{"pr", "create", "-R", "example-org/deployment", "--fill"}, filepath.Join(root, "example-org")},
 	} {
 		code, stdout, stderr := legionGh(t, env, tc.args...)

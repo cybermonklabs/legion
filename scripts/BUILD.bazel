@@ -238,6 +238,12 @@ exports_files(
     ],
 )
 
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
 # The merge-order script, for the wrapper of //packages/daemon:worker_image, which runs it to set
 # LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and for that wrapper's harness.
 exports_files(
@@ -267,7 +273,6 @@ exports_files(
 
 # The control patches of the live proofs and the drivers that apply them, for the control test of
 # each beside the package the patch mutates (scripts/e2e/docs/control-patches.md).
-# controller-exchange.sh, a driver too, has its own export below.
 exports_files(
     glob([
         "e2e/controls/**/*.patch",
@@ -278,28 +283,11 @@ exports_files(
         "e2e/issue-create-receiver.sh",
     ],
     visibility = [
-        "//packages/daemon/internal/config:__pkg__",
-        "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/dispatch:__pkg__",
-        "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
-    ],
-)
-
-# controller-exchange.sh is both a control patch's driver (the export above) and a file of CI's
-# reach (check-ci-images.sh's export further down). Bazel takes one visibility for an exported
-# file, so this one export names the readers of both.
-# keep
-exports_files(
-    ["e2e/controller-exchange.sh"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/daemon/internal/config:__pkg__",
-        "//packages/daemon/internal/daemon:__pkg__",
-        "//packages/daemon/internal/runtime/sandbox:__pkg__",
     ],
 )
 
@@ -406,11 +394,7 @@ control_inventory_test(
         ":control_issue_create_clients_signin_scopes_patch",
         ":control_live_conversation_send_order_case1_patch",
         ":control_live_conversation_send_order_case3_patch",
-        "//packages/daemon/internal/config:control_controller_exchange_no_account_accepted",
-        "//packages/daemon/internal/daemon:control_controller_exchange_daemon_broker",
         "//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue",
-        "//packages/daemon/internal/runtime/sandbox:control_controller_exchange_all_pods",
-        "//packages/daemon/internal/runtime/sandbox:control_controller_exchange_controller_shared",
         "//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_edit_drops",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_mint_authority",
@@ -440,7 +424,6 @@ control_inventory_test(
 
 # Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
 # that check's package mode and its tests (//.github/scripts, families/images.bzl).
-# controller-exchange.sh, of that reach too, has its own export above.
 # keep
 exports_files(
     [

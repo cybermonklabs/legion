@@ -19,13 +19,39 @@ import (
 // carried a Dispatch token, whichever daemon started them (Runtime.DispatchTokens).
 
 // beforeTheBroker is a tester and an implementer of two issues, each in a pod of its own that a
-// daemon before dispatch_token_broker built (dispatchBearer), so neither pod carries an exchange
-// identity. Its launches, and those of every daemon restartedUnder restarts over it, must not give
-// up, so their waits are bounded by the test binary's deadline (withWaitsToTheDeadline).
+// daemon before dispatch_token_broker built (builtBeforeTheBroker), so neither pod carries an exchange
+// identity. Each generation's address record is rewritten as that daemon wrote it
+// (recordedTheSharedBearer): told DISPATCH_URL, and started with the shared bearer. Its launches,
+// and those of every daemon restartedUnder restarts over it, must not give up, so their waits are
+// bounded by the test binary's deadline (withWaitsToTheDeadline).
 func beforeTheBroker(t *testing.T) (*rig, runtime.Locator, runtime.Locator) {
 	t.Helper()
-	g := newRig(t, nil, withOptions(dispatchBearer))
-	return g, g.spawn(workerSpec(t)), g.spawn(childSpec(t))
+	g := newRig(t, nil, withOptions(builtBeforeTheBroker))
+	tester, implementer := g.spawn(workerSpec(t)), g.spawn(childSpec(t))
+	for _, loc := range []runtime.Locator{tester, implementer} {
+		rewriteRecord(t, g, loc, recordedTheSharedBearer)
+	}
+	return g, tester, implementer
+}
+
+// recordedTheSharedBearer is an address record as a daemon before dispatch_token_broker wrote it:
+// the generation was told the deployment's Dispatch, testDispatchURL, and started with the shared
+// bearer as DISPATCH_TOKEN in its start command's Files. A daemon of this release holds no bearer,
+// so builtBeforeTheBroker configures no Dispatch, and its records name DISPATCH_URL unset and no
+// token: the entry is replaced, as every handed address has one entry whether set or not.
+func recordedTheSharedBearer(record map[string]any) {
+	told := map[string]any{"variable": "DISPATCH_URL", "name": namedURL(testDispatchURL), "sha256": addressDigest(testDispatchURL)}
+	addresses, _ := record["addresses"].([]any)
+	replaced := false
+	for i, address := range addresses {
+		if entry, ok := address.(map[string]any); ok && entry["variable"] == "DISPATCH_URL" {
+			addresses[i], replaced = told, true
+		}
+	}
+	if !replaced {
+		addresses = append(addresses, told)
+	}
+	record["addresses"], record["dispatchToken"] = addresses, true
 }
 
 // restartedUnder is a daemon restarted over g's running pods under move, inheriting g's

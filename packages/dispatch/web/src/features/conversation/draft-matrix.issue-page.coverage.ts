@@ -89,4 +89,9 @@ export const coverage: readonly CoverageEntry[] = [
     cells("docked composer · issue left, then back"),
     cells("phone thread · issue left, then back")
   ),
+  ...answers(
+    'ShellRoutes | IssuePage | route | <Route path="/issues/:key/*">',
+    cells("docked composer · issue left, then back"),
+    cells("phone thread · issue left, then back")
+  ),
 ];

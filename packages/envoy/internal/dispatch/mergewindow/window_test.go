@@ -26,7 +26,7 @@ func headOf(n int) string { return fmt.Sprintf("h%d", n) }
 func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullRequest)) mergewindow.PullRequest {
 	p := mergewindow.PullRequest{
 		Number: n, Head: headOf(n), FactsHead: headOf(n), HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: headOf(n), Proof: mergewindow.Readiness{Ready: true}}}, ChecksHead: headOf(n),
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: headOf(n)}}, ChecksHead: headOf(n),
 		PassedChecks: []string{"ci-ok"}, StackKnown: true, Rank: r,
 	}
 	for _, c := range change {
@@ -35,9 +35,10 @@ func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullReq
 	return p
 }
 
-// approvedEarlier moves a pull request's approval to an older commit no forward merge carries.
-func approvedEarlier(p *mergewindow.PullRequest) {
-	p.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: "older"}}
+// changesRequested leaves a pull request's approval standing beside a writer's request for
+// changes, so it holds approval evidence and is not ready.
+func changesRequested(p *mergewindow.PullRequest) {
+	p.ChangesRequested = []string{"bob"}
 }
 
 // queued puts a pull request in the merge queue with no approval.
@@ -150,7 +151,7 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 		{"a ready issue above it holds it", pull(2, issueAt("ACME", 29)), mergewindow.Held, []int{2}},
 		{"a ready issue below it does not", pull(2, issueAt("ACME", 40)), mergewindow.Free, nil},
 		{"a ready issue just below it on the board does not", pull(2, issueAt("ACME", 36)), mergewindow.Free, nil},
-		{"an issue above it approved only at an older head does not", pull(2, issueAt("ACME", 29), approvedEarlier), mergewindow.Free, nil},
+		{"an issue above it whose changes a writer requested does not", pull(2, issueAt("ACME", 29), changesRequested), mergewindow.Free, nil},
 		{"a ready issue of another project above it on the board holds it", pull(2, issueAt("OTHER", 30)), mergewindow.Held, []int{2}},
 		{"a ready issue of another project below it on the board does not", pull(2, issueAt("OTHER", 36)), mergewindow.Free, nil},
 	} {
@@ -283,7 +284,7 @@ func TestQueuedPullRequestLands(t *testing.T) {
 	conflicting := conflictEdges(headOf(1), headOf(2))
 	t.Run("a queued pull request keeps its success when a conflicting higher one turns ready", func(t *testing.T) {
 		p := pull(1, issueAt("ACME", 35), queued)
-		before := window(p, pull(2, issueAt("ACME", 10), approvedEarlier))
+		before := window(p, pull(2, issueAt("ACME", 10), changesRequested))
 		requireKind(t, mergewindow.Evaluate(before, answer(before, conflicting...)).Heads, 1, mergewindow.Queued, queuedTitle(1))
 		after := window(p, pull(2, issueAt("ACME", 10)))
 		requireKind(t, mergewindow.Evaluate(after, answer(after, conflicting...)).Heads, 1, mergewindow.Queued, queuedTitle(1))
@@ -384,8 +385,8 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 				t.Fatalf("lines %q and %q; want each to say #1 is at the rank of #2", av.Line, cv.Line)
 			}
 		})
-		t.Run("the lower layer approved only at an older head", func(t *testing.T) {
-			s := window(lower(low, approvedEarlier), upper(high), pull(3, middle))
+		t.Run("the lower layer's changes requested", func(t *testing.T) {
+			s := window(lower(low, changesRequested), upper(high), pull(3, middle))
 			v := mergewindow.Evaluate(s, answer(s, edges...)).Heads
 			requireKind(t, v, 1, mergewindow.Free, freeTitle(1))
 			requireKind(t, v, 3, mergewindow.Held, "Held by #2", 2)
@@ -425,7 +426,7 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 			cTitle       string
 			cHeld        []int
 		}{
-			{"the upper layer not ready", lower(low), upper(high, approvedEarlier), mergewindow.Free, freeTitle(3), nil},
+			{"the upper layer not ready", lower(low), upper(high, changesRequested), mergewindow.Free, freeTitle(3), nil},
 			{"the upper layer no longer on it", lower(low), pull(2, high), mergewindow.Held, "Held by #2", []int{2}},
 			{"the upper layer's stack read failed", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }), mergewindow.NotJudged, "Not judged: the stack of #2", nil},
 			{"the upper layer's stack read at an older head", lower(low), upper(high, func(p *mergewindow.PullRequest) { p.StackKnown = false }), mergewindow.NotJudged, "Not judged: the stack of #2", nil},
@@ -491,7 +492,7 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 		upper := func(change ...func(*mergewindow.PullRequest)) mergewindow.PullRequest {
 			return pull(2, issueAt("ACME", 28), append([]func(*mergewindow.PullRequest){layerOf(7, "b3")}, change...)...)
 		}
-		layer := pull(3, issueAt("OTHER", 28), atHead(shared), approvedEarlier)
+		layer := pull(3, issueAt("OTHER", 28), atHead(shared), changesRequested)
 		alias := pull(4, issueAt("ACME", 90), atHead(shared))
 		toUpper := edge{shared, headOf(2)}
 		t.Run("the layer's own stack", func(t *testing.T) {
@@ -1091,7 +1092,7 @@ func TestStatusNamesItsHolderAndItsPullRequest(t *testing.T) {
 	t.Parallel()
 	const shared = "shared"
 	t.Run("two pull requests at one head, neither ready, one held", func(t *testing.T) {
-		s := window(pull(1, issueAt("ACME", 35), atHead(shared), approvedEarlier), pull(2, issueAt("ACME", 15), atHead(shared), approvedEarlier), pull(3, issueAt("ACME", 20)))
+		s := window(pull(1, issueAt("ACME", 35), atHead(shared), changesRequested), pull(2, issueAt("ACME", 15), atHead(shared), changesRequested), pull(3, issueAt("ACME", 20)))
 		verdicts := mergewindow.Evaluate(s, answer(s, conflictEdges(shared, headOf(3))...)).Heads
 		requireKind(t, verdicts, 1, mergewindow.Held, "Held by #3", 3)
 		requireKind(t, verdicts, 2, mergewindow.Free, "Held by #3")
@@ -1175,9 +1176,9 @@ func TestStatusNamesItsHolderAndItsPullRequest(t *testing.T) {
 	})
 }
 
-func TestStaleApprovalStillGetsAVerdict(t *testing.T) {
+func TestAPullRequestNotReadyByItsReviewsStillGetsAVerdict(t *testing.T) {
 	t.Parallel()
-	s := window(pull(1, issueAt("ACME", 35), approvedEarlier), pull(2, issueAt("ACME", 20)), pull(3, issueAt("ACME", 40)))
+	s := window(pull(1, issueAt("ACME", 35), changesRequested), pull(2, issueAt("ACME", 20)), pull(3, issueAt("ACME", 40)))
 	verdicts := mergewindow.Evaluate(s, answer(s, append(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(3))...)...)).Heads
 	requireKind(t, verdicts, 1, mergewindow.Held, "Held by #2", 2)
 	requireKind(t, verdicts, 3, mergewindow.Free, freeTitle(3))
