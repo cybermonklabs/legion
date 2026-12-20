@@ -8,4 +8,4 @@ body: |-
   this refusal, as after `HANDOFF_NOT_CURRENT_PHASE`.
 time: 2026-12-20T03:41:09Z
 custom:
-    Issue: INFRA-6532
+    Issue: pr11248

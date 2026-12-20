@@ -16,4 +16,4 @@ body: |-
     step phase, and the reminder asked again at every turn's end.
 time: 2026-12-20T02:47:18Z
 custom:
-    Issue: INFRA-6532
+    Issue: pr11248
