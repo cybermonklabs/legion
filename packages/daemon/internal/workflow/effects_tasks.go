@@ -16,9 +16,10 @@ import (
 // testerVerdictLabel labels the tester's verdict a started worker's task carries.
 const testerVerdictLabel = "Tester's verdict"
 
-// reviewerVerdictLabel labels the review's decision, with the head it read, that the task of the
-// start after a join carries beside the tester's verdict (joinedStartReport): approved or
-// changes_requested, as the reviewer's phases row keeps it (record.ReviewDecision.State).
+// reviewerVerdictLabel labels the reviewer's word on the work a started worker's task carries: the
+// verdict of the reviewer's own completion, pass or fail (startReport), and, in the task of the
+// start after a join, beside it the review's decision with the head it read (joinedStartReport):
+// approved or changes_requested, as the reviewer's phases row keeps it (record.ReviewDecision.State).
 const reviewerVerdictLabel = "Reviewer's verdict"
 
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
@@ -139,8 +140,8 @@ func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run reco
 // text before the colon of one of the task's lines. Every line of the task is built from its
 // label here, and TestEachTaskLabelIsALineTheTaskWrites holds each label's text, so a label renamed
 // here alone fails there.
-// testerVerdictLabel, above, and reviewround's CommitLabel and EntryLabel are three more, tied by
-// tests of their own.
+// testerVerdictLabel and reviewerVerdictLabel, above, and reviewround's CommitLabel and EntryLabel
+// are four more, tied by tests of their own.
 const (
 	phaseLabel       = "Phase"
 	workingCopyLabel = "Working copy"
@@ -170,13 +171,14 @@ const (
 // it in its task. A commit is named, as `Handoff commit:`, whenever the completion reported one:
 // the head the planner's, the implementer's, the tester's or the reviewer's report names, and the
 // commit retro and the merger stand on.
-// A verdict of one of Legion's roles is always the tester's, since the daemon accepts one from no
-// other of them on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's
-// check report is no phase completion and starts nobody), so the line names the tester: the
-// reviewer it starts on a pass reads it as the tester's report, never as a field of its own
-// completion. A role the deployment defines reports a verdict and writes no handoff record, so its
-// report is named by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its
-// summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
+// A verdict of one of Legion's roles is the tester's or the reviewer's, since the daemon accepts one
+// from no other of them on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the
+// implementer's check report is no phase completion and starts nobody), so the line names the role
+// that gave it: the worker it starts reads the tester's verdict as the tester's report and the
+// reviewer's as the reviewer's, never as a field of its own completion. A role the deployment
+// defines reports a verdict and writes no handoff record, so its report is named by its own step and
+// role, ` Step <i> (<role>) reported: <verdict>.`, with its summary after it: <i> is the place of
+// the step the row's entry was raised for (StepPlace).
 //
 // The task names its own pull request from the standing its caller read (standingPart), or a
 // fresh read when the caller held none, including a start told after a wait. pullRequestNotes
@@ -221,14 +223,14 @@ func deploymentReportInStanding(to priorReports, handoff record.PhaseRow) bool {
 
 // startReport is what a start of a step of issue tells between where the work stands and its
 // reason (task): the report of the step before it that handoff is the row of (Handoff:, Handoff
-// commit:, the tester's verdict or a deployment step's report where the start's standing, which
-// names the earlier reports of the step to, does not already name it: deploymentReportInStanding),
-// each sentence after a space. It reads issue's key and no standing, so the start of a step that
-// waits for the join of its task's needs or for its agent keeps it as written (Engine.start), and
-// the start after the wait tells it in its place; the standing of that start names the task's pull
-// request (Standing.own, Standing.pullNotes). A report told as no start's, such as a reason, passes
-// the zero priorReports and names the report whole. The start after a join tells the report of
-// each step of it (joinedStartReport, moveReport).
+// commit:, the tester's or the reviewer's verdict or a deployment step's report where the start's
+// standing, which names the earlier reports of the step to, does not already name it:
+// deploymentReportInStanding), each sentence after a space. It reads issue's key and no standing,
+// so the start of a step that waits for the join of its task's needs or for its agent keeps it as
+// written (Engine.start), and the start after the wait tells it in its place; the standing of that
+// start names the task's pull request (Standing.own, Standing.pullNotes). A report told as no
+// start's, such as a reason, passes the zero priorReports and names the report whole. The start
+// after a join tells the report of each step of it (joinedStartReport, moveReport).
 //
 // The report itself is the previous agent's text, which can carry anything that agent read, so it
 // stands in a fenced block whose info string names its author, closed on a line of its own, after
@@ -253,6 +255,8 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 		if !deploymentReportInStanding(to, handoff) {
 			text += deploymentStepReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)
 		}
+	case handoff.Role == claim.RoleReviewer:
+		text += " " + reviewerVerdictLabel + ": " + handoff.Verdict + "."
 	default:
 		text += " " + testerVerdictLabel + ": " + handoff.Verdict + "."
 	}

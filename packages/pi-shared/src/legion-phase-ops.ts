@@ -531,7 +531,7 @@ export const PHASE_OP_SENTENCES = {
     "With `pull_request`, `head` is the full commit you read on that pull request. If you omit it, the daemon uses its recorded head. " +
     "The answer gives the review's `reviewId` and `head`. REVIEW_HEAD_MOVED refuses a head the record has left. Read the new head before submitting again. " +
     "The daemon records whose review it is and the head it read, so the review's body carries no marker of either. " +
-    "Only an approval may leave `body` out. Submit the review first, then call handoff_complete with your report. " +
+    "Only an approval may leave `body` out. Submit the review first, then call handoff_complete with your report and your verdict, pass or fail. " +
     "The daemon refuses a role that submits no review this way (REVIEW_ROLE_FORBIDDEN: only the reviewer and a role whose step is of the review type do), " +
     "an event that is none of the three (REVIEW_EVENT_INVALID), a request for changes or a comment with no body (REVIEW_BODY_REQUIRED), " +
     "a comment with no path or body, a line below 1 or a side that is neither LEFT nor RIGHT (REVIEW_COMMENT_INVALID), " +
@@ -579,7 +579,10 @@ export const NOT_CURRENT_STEP_INSTRUCTION =
  * `envoyPublish` being the host's name for Envoy's publish tool. `before` and `after` are whole
  * sentences, each ending in a space: the host's sentences on its other operations, and on
  * `read_record`, `read_release_records` and `request_backward_move` when it states them
- * (`PHASE_OP_SENTENCES`).
+ * (`PHASE_OP_SENTENCES`). The `verdict` clause quotes the words of the daemon's
+ * VERDICT_ROLE_FORBIDDEN after the code (`verdictRoleForbidden` in
+ * `packages/daemon/internal/api/handoff.go`), which `packages/pi-legion/src/tools.test.ts` holds
+ * to `packages/contracts/fixtures/daemon-api/verdict-role-forbidden.json`.
  */
 export function legionToolDescription(host: {
   readonly envoyPublish: string;
@@ -593,12 +596,13 @@ export function legionToolDescription(host: {
     "the daemon accepts a completion only from the role working the current step of its task, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester, a role of the deployment or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
-    "any other role there: only a tester, a role of the deployment or a role of the issue's plan reports a verdict) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
+    "architect), `verdict` pass|fail from the tester, the reviewer, a role of the deployment or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
+    "any other role there, and a reviewer's other than pass or fail, VERDICT_ROLE_FORBIDDEN: only a tester, a reviewer, a role of the deployment or a role of the issue's plan reports a verdict, pass or fail) " +
+    "and pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
     "A fail, the tester's, a role of the deployment's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
     "to; without it, the task goes back to the first implementation step before the step that failed, and stops where there is none. A completion names it only with the verdict " +
-    "fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
+    "fail, and a reviewer's names none (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +
     "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
     "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
