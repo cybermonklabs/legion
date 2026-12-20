@@ -130,13 +130,13 @@ start_nats() {
   started_url="nats://${nats_host}:${port}"
 }
 
-# start_listener BINARY NATS_URL PORT NAME starts the Envoy listener BINARY on 127.0.0.1:PORT
-# against the nats-server at NATS_URL, logging to NAME.log in the workdir, and leaves the URL of
-# the address it bound in started_url once it is healthy.
+# start_listener BINARY NATS_URL NAME starts the Envoy listener BINARY on 127.0.0.1, on a port the
+# kernel chooses, against the nats-server at NATS_URL, logging to NAME.log in the workdir, and
+# leaves the URL of the address it bound in started_url once it is healthy.
 start_listener() {
-  local log="${workdir}/$4.log" pid addr=""
+  local log="${workdir}/$3.log" pid addr=""
   : >"$log"
-  env PORT="$3" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=session-title-smoke NATS_URLS="$2" \
+  env PORT=0 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=session-title-smoke NATS_URLS="$2" \
     "$1" >"$log" 2>&1 &
   pid=$!
   service_pids+=("$pid")
@@ -231,7 +231,7 @@ readonly nats_url="$started_url"
 # them before the listener starts.
 "${workdir}/fixturebuckets" -url "$nats_url" >"${workdir}/fixturebuckets.log" 2>&1 ||
   fail "fixturebuckets could not provision the smoke's nats-server: $(cat "${workdir}/fixturebuckets.log")"
-start_listener "${workdir}/envoy-listener" "$nats_url" 0 listener
+start_listener "${workdir}/envoy-listener" "$nats_url" listener
 readonly envoy_url="$started_url"
 printf 'nats-server on %s and an Envoy listener built from this tree on %s\n' "${nats_url#nats://}" "${envoy_url#http://}"
 
@@ -367,7 +367,7 @@ GOWORK=off go -C "${base_tree}/packages/envoy" build -o "${workdir}/base-envoy-l
   fail "the Envoy listener of ${base_rev} did not build: $(cat "${workdir}/base-build.log")"
 start_nats base-nats
 readonly base_nats_url="$started_url"
-start_listener "${workdir}/base-envoy-listener" "$base_nats_url" 0 base-listener
+start_listener "${workdir}/base-envoy-listener" "$base_nats_url" base-listener
 readonly base_envoy_url="$started_url"
 printf 'nats-server on %s and an Envoy listener built from %s on %s\n' \
   "${base_nats_url#nats://}" "$base_rev" "${base_envoy_url#http://}"

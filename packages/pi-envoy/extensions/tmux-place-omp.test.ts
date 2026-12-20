@@ -26,14 +26,18 @@ import { until as waitUntil } from "@legion/test-fixtures/wait";
 // proves it: the reading takes `TMUX` and `TMUX_PANE` from the environment but accepts the
 // answer only from the server `TMUX` names, and only for a pane whose own process is one of this
 // process's ancestors, so a set of variables with no pane behind it is refused.
-// GitHub Actions declares the omp and tmux tools and its own NATS service, so absence there
-// must fail. A tmux shim that resolves to no program must also fail rather than hide the case.
-// Resolve tmux before a case replaces HOME or PATH: mise needs the caller's configuration.
+// LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in
+// card-delivery-omp.test.ts (`ompNatsGuard`); a tmux on PATH is the third thing this file needs,
+// since the session runs the one it finds there itself, and it is guarded the same way. A run
+// without all three skips, except on GitHub Actions, which declares the omp and tmux tools and its
+// own NATS service, so absence there must fail. A tmux shim that resolves to no program must also
+// fail rather than hide the case. Resolve tmux before a case replaces HOME or PATH: mise needs the
+// caller's configuration.
 // This file imports no `nats`: the session's NATS connection is the binary's own, in a process of
 // its own, which no mock in a test process reaches.
 const ompNats = ompNatsGuard();
 const tmuxOnPath = Bun.which("tmux");
-const tmuxBinary = tmuxOnPath === null ? null : hostTool("tmux");
+const tmuxBinary = hostTool("tmux");
 const skip = ompNats.skip || (tmuxOnPath === null && !ompNats.onActions);
 
 function setup(): { readonly binary: string; readonly nats: string; readonly tmux: string } {

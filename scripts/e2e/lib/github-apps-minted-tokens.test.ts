@@ -4,7 +4,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { createPublicKey } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { appCredentialSources } from "./app-logins";
 import { plainPathDirectories } from "./script-functions";
 import {
@@ -74,8 +74,10 @@ function routeInputs(tokens: string, argvLog: string): Record<string, string> {
 
 async function githubApps(inputs: Record<string, string | undefined>, then: string) {
   const work = plainDirectory("apps");
+  // check_github_apps starts `bun` by name under the home below, where a version manager's shim
+  // of bun exits 1, so the running bun's directory goes on PATH right behind the stand-in.
   const env: Record<string, string | undefined> = {
-    PATH: `${fakeBin}:${process.env.PATH}`,
+    PATH: `${fakeBin}:${dirname(process.execPath)}:${process.env.PATH}`,
     HOME: home,
     LIB: join(import.meta.dir, "github-apps.sh"),
     work,
