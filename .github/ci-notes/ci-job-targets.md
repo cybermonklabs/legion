@@ -207,6 +207,10 @@ The pull-request and references browser shards are selected by graph reach on pu
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
 
+`ci-excluded` marks a test whose server no CI configuration starts, such as a corpus copy, a seeded measurement database or a server built without an extension: no route selects it (`left_out` in `targets.py`), so no CI run reports its skip as a pass, and it runs only by hand.
+Such a target also carries `manual`, so `//...` does not build it; `manual` alone does not leave CI's selection.
+Each package's base test skips the names it holds by `-test.skip`, so the moved tests run in that target alone (for example `loadtest_seed_db_test` and `api_corpus_measurement_test`).
+
 ## The check-state targets
 
 A check-state target is proved where it ran: a reader finds the target in the run's selection (artifact `ci-targets`) and its result in its leg (artifact `bazel-bep-<job>-<leg>`).
@@ -215,7 +219,7 @@ Dispatch reads the check run, not those artifacts.
 Each check-state target holds `//packages/contracts:check_state_contract` in its data, the `check.state_changed` contract: its payload's schema and CI-case lists (`packages/contracts/src/dispatch-api-issues.ts`) and the golden payload (`packages/contracts/fixtures/dispatch-events/check-state-changed.json`).
 So a change to the contract reaches each of them through the graph, with no rule of the selector's own.
 The targets are `//packages/daemon/internal/record:record_check_states_test`, `//packages/daemon/internal/intake:intake_check_states_test`, `//packages/envoy/cicase:cicase_check_states_test`, `//packages/envoy/internal/dispatch/model:model_check_states_test` and `//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test`.
-The daemon parts carry `x86_64`; the intake part runs under `race = "on"`, the record part under a 300 s deadline, and the merge-window part with `DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1`, which its storetest reads; the envoy parts run in the arm64 class.
+The daemon parts carry `x86_64`; the intake part runs under `race = "on"` and the record part under a 300 s deadline; the envoy parts run in the arm64 class.
 
 Each check-state test runs once in a run.
 `record_test`, `intake_test`, `model_test`, `mergewindow_test` and `cicase_test` skip the tests their part runs (`-test.skip` of the package's `CHECK_STATES_TESTS`).

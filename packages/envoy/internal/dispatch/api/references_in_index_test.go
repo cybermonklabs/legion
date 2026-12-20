@@ -21,13 +21,13 @@ import (
 // tupleArmAlias matches the alias graph_edges' tuple arm and findings arm give graph_tuples
 // (migration 20261218043224), as EXPLAIN names each scan of the view's arms: tuple, then tuple_1
 // and on. currentInIndex is the index those arms read the tuples into one node through (migration
-// 20261218033500).
+// 20261220000107).
 var tupleArmAlias = regexp.MustCompile(`^tuple(?:_\d+)?$`)
 
 const currentInIndex = "graph_tuples_current_in"
 
 // The in-direction edge read of a node of every kind the graph resolves reads the tuple log
-// through graph_tuples_current_in (currentInIndex, migration 20261218033500), keyed by the far
+// through graph_tuples_current_in (currentInIndex, migration 20261220000107), keyed by the far
 // end's kind and id, under each plan-cache mode (explaintest's PlanCacheModes): readEdgeRows'
 // statement as refs.Edges sends it for the in read of one node of each kind, and for a document
 // also as GET /api/v1/references?to=<document> sends it with no ?kind= (referencesQueryFor's
