@@ -38,6 +38,7 @@ const (
 	identifierUnitEntry  = "entry"
 	identifierUnitFamily = "family"
 	identifierUnitRead   = "read"
+	identifierUnitMixed  = "mixed"
 	identifierUnitR4     = "r4"
 
 	identifierPhaseWarning       = "warning-build"
@@ -53,7 +54,8 @@ const (
 )
 
 // identifierShardUnit is one unit of work a shard runs: one form of an inventory entry in one
-// phase, one registered family other than r4, one entry the reads family reads, or one R4 case.
+// phase, one registered family other than r4, one entry the reads family reads, one entry
+// mixed-build runs, or one R4 case.
 type identifierShardUnit struct {
 	Kind  string `json:"kind"`
 	Phase string `json:"phase,omitempty"`
@@ -80,6 +82,8 @@ func (u identifierShardUnit) describe(routes map[string]identifierShardRoute) st
 		return "family " + u.Name
 	case identifierUnitRead:
 		return "read " + u.Name + route(u.Name)
+	case identifierUnitMixed:
+		return "mixed-build " + u.Name + route(u.Name)
 	case identifierUnitR4:
 		if u.PRow != "" {
 			return "r4/" + u.Name + " (" + u.PRow + ")"
@@ -101,34 +105,72 @@ type identifierShardRoute struct {
 }
 
 // identifierShardRule gives a shard every entry whose ID entries matches, every entry the reads
-// family reads whose ID reads matches, every family it names and every R4 case whose group (the
-// first segment of its name) it names. The logs family protects the values the keyed,
-// structured-member and stored-identifier families seed, which each enforcement build's stop scans
-// its stderr for, so those four share a shard (TestIdentifierRefusalsShardAssignment holds it).
+// family reads whose ID reads matches, every entry mixed-build runs whose ID mixed matches, every
+// family it names and every R4 case whose group (the first segment of its name) it names. An entry
+// rule names resources, so an entry of a resource no rule names runs in the catch-all. The logs
+// family protects the values the keyed, structured-member and stored-identifier families seed,
+// which each enforcement build's stop scans its stderr for, so those four share a shard
+// (TestIdentifierRefusalsShardAssignment holds it).
 type identifierShardRule struct {
 	shard    string
 	entries  *regexp.Regexp
 	reads    *regexp.Regexp
+	mixed    *regexp.Regexp
 	families []string
 	r4Groups []string
 }
 
+// Each shard's units take about 6000 s or less of a run's test time, measured by census, so its Job
+// ends inside about 2 h with its build. A family that needs the upgraded database
+// (identifierFamilyHook.NeedsUpgradedDB) costs its shard about 1800 s more, once, before any family.
 var identifierShardRules = []identifierShardRule{
-	{shard: "r01-post", entries: regexp.MustCompile(`^r01-post-`), r4Groups: []string{"github"}},
-	{shard: "r01-other", entries: regexp.MustCompile(`^r01-(delete|patch|put)-`), r4Groups: []string{"outputs", "client-target", "client-refusal-log"}},
+	{shard: "r01-post-1", entries: regexp.MustCompile(`^r01-post-api-v1-issues-`)},
+	{shard: "r01-post-2", entries: regexp.MustCompile(`^r01-post-api-v1-(agents|artifacts|asks|comments|delivery|messages|priorities|results)-`)},
+	{shard: "r01-post-3", entries: regexp.MustCompile(`^r01-post-api-(v1-projects|v2-(agents|artifacts|priorities|projects|session))-`), r4Groups: []string{"github"}},
+	{shard: "r01-post-4", entries: regexp.MustCompile(`^r01-post-api-v2-(comments|issues|messages)-`)},
+	{shard: "r01-other-1", entries: regexp.MustCompile(`^r01-delete-`), r4Groups: []string{"client-target", "client-refusal-log"}},
+	{shard: "r01-other-2", entries: regexp.MustCompile(`^r01-(patch-|put-api-v1-|put-api-v2-asks-)`)},
+	{shard: "r01-other-3", entries: regexp.MustCompile(`^r01-put-api-v2-(comments|issues|messages|projects|results|settings)-`), r4Groups: []string{"outputs"}},
 	{shard: "r02-head", entries: regexp.MustCompile(`^r02-head-`), r4Groups: []string{"architecture-title", "architecture-failure", "broadcast-title", "delivery-title", "roster", "ci-refusal"}},
 	{shard: "r02-get", entries: regexp.MustCompile(`^r02-get-`), families: []string{"client", "upload-clients", "reply-controls", "delivery-acceptance-controls", "own-session-subscriber-controls"}},
 	{shard: "reads-get", reads: regexp.MustCompile(`^r02-get-`), families: []string{identifierReadsFamily}},
 	{shard: "reads-head", reads: regexp.MustCompile(`^r02-head-`)},
-	{shard: "r02-post", entries: regexp.MustCompile(`^r02-post-`), families: []string{"suggestion-sweep-hold", "compaction-run"}},
-	{shard: "r02-put", entries: regexp.MustCompile(`^r02-put-`), r4Groups: []string{"copies", "last-error", "cause"}},
-	{shard: "r02-delete-patch", entries: regexp.MustCompile(`^r02-(delete|patch)-`)},
-	{shard: "r03-on", entries: regexp.MustCompile(`^r(0[3-9]|[1-9][0-9])-`), families: []string{"mixed-build", "keyed", "keyed/legacy-refusal-replay", "keyed/w-created-replays", "legacy", "whole-set", "structured-member", "stored-identifier", "free-text", "logs"}},
-	{shard: "r4-native", r4Groups: []string{"native", "target-read", "scalars", "listener-reason", "refusal", "claim-title"}},
-	{shard: "main-control", families: []string{"main-control"}, r4Groups: []string{"historical"}},
-	{shard: "main-control-r02-dgh", families: []string{"main-control-r02-dgh"}},
-	{shard: "main-control-r02-pp", families: []string{"main-control-r02-pp"}},
-	{shard: "main-control-r02-put-on", families: []string{"main-control-r02-put-on"}},
+	{shard: "r02-post-1", entries: regexp.MustCompile(`^r02-post-api-v1-(agents|artifacts)-`), families: []string{"compaction-run"}},
+	{shard: "r02-post-2", entries: regexp.MustCompile(`^r02-post-api-v1-(asks|broadcasts|definitions)-`), families: []string{"suggestion-sweep-hold"}},
+	{shard: "r02-post-3", entries: regexp.MustCompile(`^r02-post-api-v1-(comments|credential|issues|machine|me|signins)-`)},
+	{shard: "r02-post-4", entries: regexp.MustCompile(`^r02-post-api-v2-`)},
+	{shard: "r02-put-1", entries: regexp.MustCompile(`^r02-put-api-v1-(asks|comments|projects)-`), r4Groups: []string{"copies", "last-error", "cause"}},
+	{shard: "r02-put-2", entries: regexp.MustCompile(`^r02-put-api-(v1-me|v2-credential)-`)},
+	{shard: "r02-put-3", entries: regexp.MustCompile(`^r02-put-api-v2-asks-`)},
+	// The steps and commit-set rows of the issues resource take most of these two shards.
+	{shard: "r02-put-4", entries: regexp.MustCompile(`^r02-put-api-(v1-issues|v2-comments)-`)},
+	{shard: "r02-put-5", entries: regexp.MustCompile(`^r02-put-api-v2-issues-`)},
+	{shard: "r02-delete-patch-1", entries: regexp.MustCompile(`^r02-delete-api-v1-(artifacts|asks|comments)-`)},
+	{shard: "r02-delete-patch-2", entries: regexp.MustCompile(`^r02-(delete-api-v1-(issues|me|messages|projects)|patch-api-v1)-`)},
+	{shard: "r02-delete-patch-3", entries: regexp.MustCompile(`^r02-delete-api-v2-`)},
+	{shard: "r02-delete-patch-4", entries: regexp.MustCompile(`^r02-patch-api-v2-me-`)},
+	{shard: "r02-delete-patch-5", entries: regexp.MustCompile(`^r02-patch-api-v2-(artifacts|asks|comments|messages|projects)-`)},
+	{shard: "r03-on-1", entries: regexp.MustCompile(`^r0[3-9]-`)},
+	{shard: "r03-on-2", entries: regexp.MustCompile(`^r[1-9][0-9]-`)},
+	{shard: "keyed", families: []string{"keyed", "keyed/legacy-refusal-replay", "keyed/w-created-replays", "legacy", "whole-set", "structured-member", "stored-identifier", "free-text", "logs"}},
+	{shard: "mixed-build-1", mixed: regexp.MustCompile(`^r01-`), families: []string{famMiscMixedBuildFamily}},
+	{shard: "mixed-build-2", mixed: regexp.MustCompile(`^(r02-delete-|r(0[3-9]|[1-9][0-9])-|issue-labels-)`)},
+	{shard: "mixed-build-3", mixed: regexp.MustCompile(`^r02-(patch|post)-`)},
+	{shard: "mixed-build-4", mixed: regexp.MustCompile(`^r02-put-`)},
+	{shard: "r4-native-1", r4Groups: []string{"native", "claim-title", "scalars", "listener-reason"}},
+	// The group refusal holds the R4 cases whose processes peak at up to 14 GiB, so it shares its
+	// shard with no group that needs memory of its own.
+	{shard: "r4-native-2", r4Groups: []string{"refusal", "target-read"}},
+	{shard: "main-control", families: []string{identifierMainControlFamily}, r4Groups: []string{"historical"}},
+	{shard: "main-control-r01-post-v1", families: []string{"main-control-r01-post-v1"}},
+	{shard: "main-control-r01-delete-put", families: []string{"main-control-r01-delete-put"}},
+	{shard: "main-control-r02-delete", families: []string{"main-control-r02-delete"}},
+	{shard: "main-control-r02-get-head", families: []string{"main-control-r02-get-head"}},
+	{shard: "main-control-r02-patch", families: []string{"main-control-r02-patch"}},
+	{shard: "main-control-r02-post-v1", families: []string{"main-control-r02-post-v1"}},
+	{shard: "main-control-r02-post-put-v2", families: []string{"main-control-r02-post-put-v2"}},
+	{shard: "main-control-r02-put-v1", families: []string{"main-control-r02-put-v1"}},
+	{shard: "main-control-r03-on", families: []string{"main-control-r03-on"}},
 }
 
 // identifierShards is the fixed list of shards, in the order of their rules;
@@ -149,6 +191,8 @@ func (r identifierShardRule) matches(u identifierShardUnit) bool {
 		return slices.Contains(r.families, u.Name)
 	case identifierUnitRead:
 		return r.reads != nil && r.reads.MatchString(u.Name)
+	case identifierUnitMixed:
+		return r.mixed != nil && r.mixed.MatchString(u.Name)
 	case identifierUnitR4:
 		group, _, _ := strings.Cut(u.Name, "/")
 		return slices.Contains(r.r4Groups, group)
@@ -157,9 +201,9 @@ func (r identifierShardRule) matches(u identifierShardUnit) bool {
 }
 
 // identifierShardOf is the one shard that runs u: the first rule that matches it, or the catch-all,
-// so a new entry, read entry, family or case always lands in a shard. An entry's phases are not
-// looked at, so every phase of an entry shares a shard: refusal-build compares each form with the
-// answer warning-build recorded in the same process.
+// so a new entry, read entry, mixed-build entry, family or case always lands in a shard. An entry's
+// phases are not looked at, so every phase of an entry shares a shard: refusal-build compares each
+// form with the answer warning-build recorded in the same process.
 func identifierShardOf(u identifierShardUnit) string {
 	for _, r := range identifierShardRules {
 		if r.matches(u) {
@@ -174,8 +218,8 @@ func (in *identifierRefusalsInputs) holds(u identifierShardUnit) bool {
 }
 
 // holdsFamily reports whether the run starts family name: r4 wherever it holds one of its cases,
-// reads wherever it holds its family unit or one of the entries of inv it reads, and any other
-// family where it holds the family's unit.
+// reads and mixed-build wherever it holds the family's unit or one of the entries of inv the family
+// runs as units of their own, and any other family where it holds the family's unit.
 func (in *identifierRefusalsInputs) holdsFamily(name string, inv identifierInventoryFile) bool {
 	family := in.holds(identifierShardUnit{Kind: identifierUnitFamily, Name: name})
 	switch name {
@@ -186,6 +230,10 @@ func (in *identifierRefusalsInputs) holdsFamily(name string, inv identifierInven
 	case identifierReadsFamily:
 		return family || slices.ContainsFunc(inv.Entries, func(e identifierInventoryEntry) bool {
 			return actRowIsReadEntry(e) && in.holds(identifierShardUnit{Kind: identifierUnitRead, Name: e.ID})
+		})
+	case famMiscMixedBuildFamily:
+		return family || slices.ContainsFunc(inv.Entries, func(e identifierInventoryEntry) bool {
+			return famMiscIsMixedEntry(e) && in.holds(identifierShardUnit{Kind: identifierUnitMixed, Name: e.ID})
 		})
 	}
 	return family
@@ -691,8 +739,9 @@ func TestIdentifierRefusalsShardUnion(t *testing.T) {
 
 // TestIdentifierRefusalsShardAssignment holds the shard rules to the registry and inventory this
 // build compiles: every rule names registered units and no unit two rules name, every shard holds
-// a unit, and the wrapper refuses no shard this file lists; and it holds the reads family's split
-// to the rules over an inventory of its own (identifierShardReadEntriesHold). It runs no stack.
+// a unit, and the wrapper refuses no shard this file lists; and it holds the split of reads and of
+// mixed-build to the rules over an inventory of its own (identifierShardReadEntriesHold,
+// identifierShardMixedEntriesHold). It runs no stack.
 func TestIdentifierRefusalsShardAssignment(t *testing.T) {
 	inv := loadIdentifierInventory(t)
 	idRefRegistryMu.Lock()
@@ -714,6 +763,9 @@ func TestIdentifierRefusalsShardAssignment(t *testing.T) {
 		units = append(units, identifierShardUnit{Kind: identifierUnitEntry, Name: e.ID})
 		if actRowIsReadEntry(e) {
 			units = append(units, identifierShardUnit{Kind: identifierUnitRead, Name: e.ID})
+		}
+		if famMiscIsMixedEntry(e) {
+			units = append(units, identifierShardUnit{Kind: identifierUnitMixed, Name: e.ID})
 		}
 	}
 	for _, id := range builderIDs {
@@ -752,7 +804,7 @@ func TestIdentifierRefusalsShardAssignment(t *testing.T) {
 	}
 	for _, s := range identifierShards {
 		if held[s] == 0 {
-			t.Errorf("shard %s holds no registered entry, read entry, family or R4 case", s)
+			t.Errorf("shard %s holds no registered entry, read entry, mixed-build entry, family or R4 case", s)
 		}
 	}
 	if !slices.Contains(identifierShards, identifierShardCatchAll) {
@@ -770,6 +822,9 @@ func TestIdentifierRefusalsShardAssignment(t *testing.T) {
 		}
 		if r.reads != nil && !slices.ContainsFunc(inv.Entries, func(e identifierInventoryEntry) bool { return actRowIsReadEntry(e) && r.reads.MatchString(e.ID) }) {
 			t.Errorf("shard %s: read rule %s matches no entry the reads family reads", r.shard, r.reads)
+		}
+		if r.mixed != nil && !slices.ContainsFunc(inv.Entries, func(e identifierInventoryEntry) bool { return famMiscIsMixedEntry(e) && r.mixed.MatchString(e.ID) }) {
+			t.Errorf("shard %s: mixed-build rule %s matches no entry mixed-build runs", r.shard, r.mixed)
 		}
 		for _, name := range r.families {
 			if name == identifierR4Family {
@@ -811,6 +866,7 @@ func TestIdentifierRefusalsShardAssignment(t *testing.T) {
 	}
 
 	t.Run("read entries", identifierShardReadEntriesHold)
+	t.Run("mixed-build entries", identifierShardMixedEntriesHold)
 }
 
 // identifierShardReadEntriesHold holds the reads family's split to the shard rules: each entry the
@@ -889,6 +945,90 @@ func identifierShardReadEntriesHold(t *testing.T) {
 	}
 }
 
+// identifierShardMixedEntriesHold holds mixed-build's split to the shard rules: each entry the
+// family runs (famMiscIsMixedEntry) is a mixed-build unit in a mixed-build shard by its ID, while the
+// same entry's phases stay in the shard of its entry rule; the family's own unit is mixed-build-1's;
+// an entry no rule names falls to the catch-all; and a shard starts the family only where it holds
+// one of the family's units.
+func identifierShardMixedEntriesHold(t *testing.T) {
+	const (
+		post      = "r01-post-api-v1-issues-key-comments-actor-id"
+		put       = "r02-put-api-v2-issues-key-steps-id-q-session-person-token"
+		row       = "r09-post-api-v1-issues-key-artifacts-name-json"
+		labels    = "issue-labels-create-v1"
+		stray     = "r02-trace-api-v1-things-q-session-person-token"
+		noControl = "r02-put-api-v2-issues-key-steps-id-q-session-broker-other-session"
+		compat    = "r01-put-api-v1-issues-key-plans-id-actor-id"
+	)
+	mixed := func(id string) identifierShardUnit { return identifierShardUnit{Kind: identifierUnitMixed, Name: id} }
+	refusal := func(id string) identifierShardUnit {
+		return identifierShardUnit{Kind: identifierUnitEntry, Phase: identifierPhaseRefusal, Name: id, Form: "ordinary"}
+	}
+	control := &identifierInventoryControl{}
+	entry := func(id, class string, ctl *identifierInventoryControl) identifierInventoryEntry {
+		return identifierInventoryEntry{ID: id, Class: class, Control: ctl}
+	}
+	inv := identifierInventoryFile{Entries: []identifierInventoryEntry{
+		entry(post, entryClassRefuses, control), entry(put, entryClassRefuses, control), entry(row, entryClassRefuses, control),
+		entry(labels, entryClassRefuses, control), entry(noControl, entryClassRefuses, nil), entry(compat, entryClassCompat, nil),
+	}}
+	withStray := identifierInventoryFile{Entries: append(slices.Clone(inv.Entries), entry(stray, entryClassRefuses, control))}
+
+	for _, c := range []struct {
+		unit identifierShardUnit
+		want string
+	}{
+		{mixed(post), "mixed-build-1"},
+		{mixed(row), "mixed-build-2"},
+		{mixed(labels), "mixed-build-2"},
+		{mixed(put), "mixed-build-4"},
+		{mixed(stray), identifierShardCatchAll},
+		{refusal(post), "r01-post-1"},
+		{refusal(put), "r02-put-5"},
+		{refusal(row), "r03-on-1"},
+		{identifierShardUnit{Kind: identifierUnitFamily, Name: famMiscMixedBuildFamily}, "mixed-build-1"},
+	} {
+		if got := identifierShardOf(c.unit); got != c.want {
+			t.Errorf("%s runs in shard %s, want %s", c.unit.describe(nil), got, c.want)
+		}
+	}
+	for _, e := range withStray.Entries {
+		if got, want := famMiscIsMixedEntry(e), e.ID != noControl && e.ID != compat; got != want {
+			t.Errorf("entry %s (class %s, control %t): a mixed-build entry=%t, want %t", e.ID, e.Class, e.Control != nil, got, want)
+		}
+	}
+
+	for _, c := range []struct {
+		shard   string
+		inv     identifierInventoryFile
+		entries []string
+		family  bool
+	}{
+		{shard: "", inv: withStray, entries: []string{post, put, row, labels, stray}, family: true},
+		{shard: "mixed-build-1", inv: withStray, entries: []string{post}, family: true},
+		{shard: "mixed-build-2", inv: withStray, entries: []string{row, labels}, family: true},
+		{shard: "mixed-build-3", inv: withStray},
+		{shard: "mixed-build-4", inv: withStray, entries: []string{put}, family: true},
+		{shard: "r01-post-1", inv: withStray},
+		{shard: identifierShardCatchAll, inv: inv},
+		{shard: identifierShardCatchAll, inv: withStray, entries: []string{stray}, family: true},
+	} {
+		in := identifierRefusalsInputs{Shard: c.shard}
+		var held []string
+		for _, e := range c.inv.Entries {
+			if famMiscIsMixedEntry(e) && in.holds(mixed(e.ID)) {
+				held = append(held, e.ID)
+			}
+		}
+		if !slices.Equal(held, c.entries) {
+			t.Errorf("shard %q holds the mixed-build entries %v, want %v", c.shard, held, c.entries)
+		}
+		if got := in.holdsFamily(famMiscMixedBuildFamily, c.inv); got != c.family {
+			t.Errorf("shard %q over %d inventory entries starts mixed-build=%t, want %t", c.shard, len(c.inv.Entries), got, c.family)
+		}
+	}
+}
+
 // TestIdentifierRefusalsShardUnionNamesEachFault drives identifierShardUnion over records it
 // writes itself: a whole passing set, whose shards differ in what each Job stamps, then the set
 // with one fault each. It drives the union's evidence scan over shard directories it writes: one
@@ -906,6 +1046,7 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		{ID: "r02-put-api-v1-things-key-owner", Method: "PUT", Pattern: "/api/v1/things/{key}", Field: "owner", Class: "refuses", Ordinary: identifierInventoryOrdinary{Status: 200}},
 		{ID: "r02-get-api-v1-inbox-q-session-person-token", Row: 2, Method: "GET", Pattern: "/api/v1/inbox", Field: "?session", Branch: "person-token", Class: entryClassReads, Ordinary: identifierInventoryOrdinary{Status: 200}},
 		{ID: "r02-head-api-v1-inbox-q-session-person-token", Row: 2, Method: "HEAD", Pattern: "/api/v1/inbox", Field: "?session", Branch: "person-token", Class: entryClassReads, Ordinary: identifierInventoryOrdinary{Status: 200}},
+		{ID: "r02-patch-api-v1-things-key-q-session-person-token", Row: 2, Method: "PATCH", Pattern: "/api/v1/things/{key}", Field: "?session", Branch: "person-token", Class: entryClassRefuses, Control: &identifierInventoryControl{Form: "leading", WarningStatus: 200}, Ordinary: identifierInventoryOrdinary{Status: 200}},
 	}}
 	byID := map[string]identifierInventoryEntry{}
 	builders := map[string]registeredEntryBuilder{}
@@ -923,12 +1064,13 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		}
 	}
 	families := map[string]identifierFamilyHook{
-		"keyed":               {Name: "keyed", Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
-		identifierReadsFamily: {Name: identifierReadsFamily, Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
-		"main-control":        {Name: "main-control", Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
-		identifierR4Family:    {Name: identifierR4Family, Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
+		"keyed":                 {Name: "keyed", Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
+		identifierReadsFamily:   {Name: identifierReadsFamily, Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
+		famMiscMixedBuildFamily: {Name: famMiscMixedBuildFamily, Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
+		"main-control":          {Name: "main-control", Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
+		identifierR4Family:      {Name: identifierR4Family, Modes: []string{idRefModeComplete}, Implemented: true, Run: func(*testing.T, *identifierRefusalsHarness) {}},
 	}
-	order := []string{"keyed", identifierReadsFamily, "main-control", identifierR4Family}
+	order := []string{"keyed", identifierReadsFamily, famMiscMixedBuildFamily, "main-control", identifierR4Family}
 	cases := []r4Case{{Name: "github/workflow/all-failures", PRow: "P07"}, {Name: "native/decoded-interest", PRow: "P02"}}
 	rule := identifierEveryEntryRanRule(idRefModeComplete, inv, builders, formSpecs, order, families, cases)
 	if failures := rule.staticFailures(); len(failures) != 0 {
@@ -986,8 +1128,8 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		`same in every shard: manifest.recovery.index_digest = "sha256:` + strings.Repeat("b", 64) + `"`,
 		`same in every shard: manifest.roles.H_or_P.dispatch_bin = "<work_dir>/bin/envoy-dispatch-head"`,
 		`same in every shard: inventory_sha256 = "` + strings.Repeat("4", 64) + `"`,
-		"stamped by each Job (an executable the Job built): manifest.roles.H_or_P.dispatch_sha256: r01-post=",
-		"stamped by each Job (the manifest file, which holds those stamps): manifest_sha256: r01-post=",
+		"stamped by each Job (an executable the Job built): manifest.roles.H_or_P.dispatch_sha256: r01-post-1=",
+		"stamped by each Job (the manifest file, which holds those stamps): manifest_sha256: r01-post-1=",
 	} {
 		if !slices.ContainsFunc(report, func(line string) bool { return strings.HasPrefix(line, want) }) {
 			t.Errorf("no report line starts %q; report: %v", want, report)
@@ -997,6 +1139,8 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 	refusal := identifierShardUnit{Kind: identifierUnitEntry, Phase: identifierPhaseRefusal, Name: "r01-post-api-v1-things-title", Form: "lf"}
 	getRead := identifierShardUnit{Kind: identifierUnitRead, Name: "r02-get-api-v1-inbox-q-session-person-token"}
 	headRead := identifierShardUnit{Kind: identifierUnitRead, Name: "r02-head-api-v1-inbox-q-session-person-token"}
+	mixedEntry := identifierShardUnit{Kind: identifierUnitMixed, Name: "r02-patch-api-v1-things-key-q-session-person-token"}
+	githubCase := identifierShardUnit{Kind: identifierUnitR4, Name: "github/workflow/all-failures"}
 	missingBuilder := inv
 	missingBuilder.Entries = append(slices.Clone(inv.Entries), identifierInventoryEntry{ID: "r02-patch-api-v1-things-key-label", Method: "PATCH", Pattern: "/api/v1/things/{key}", Field: "labels[]"})
 	brokenRule := identifierEveryEntryRanRule(idRefModeComplete, missingBuilder, builders, formSpecs, order, families, cases)
@@ -1016,32 +1160,34 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		{name: "missing shard", mutate: func(r map[string]*identifierShardRecord) { delete(r, "r02-get") }, want: "no record for shard r02-get"},
 		{name: "unknown shard", mutate: func(r map[string]*identifierShardRecord) { x := *r["r02-get"]; x.Shard = "r99"; r["r99"] = &x }, want: `shard "r99" is not one of`},
 		{name: "not a shard", mutate: func(r map[string]*identifierShardRecord) { x := *r["r02-get"]; x.Shard = ""; r["whole"] = &x }, want: "not a shard"},
-		{name: "failed shard", mutate: func(r map[string]*identifierShardRecord) { r["r02-put"].TestPassed = false }, want: "shard r02-put did not pass"},
-		{name: "no wrapper verdict", mutate: func(r map[string]*identifierShardRecord) { r["r02-put"].WrapperVerdict = "" }, want: "shard r02-put did not pass"},
+		{name: "failed shard", mutate: func(r map[string]*identifierShardRecord) { r["r02-put-1"].TestPassed = false }, want: "shard r02-put-1 did not pass"},
+		{name: "no wrapper verdict", mutate: func(r map[string]*identifierShardRecord) { r["r02-put-1"].WrapperVerdict = "" }, want: "shard r02-put-1 did not pass"},
 		{name: "another head", mutate: func(r map[string]*identifierShardRecord) {
-			r["r03-on"].HeadCommit = "7777777777777777777777777777777777777777"
+			r["r03-on-1"].HeadCommit = "7777777777777777777777777777777777777777"
 		}, want: "the shards disagree on head_commit"},
 		{name: "another tested main", mutate: func(r map[string]*identifierShardRecord) {
-			r["r03-on"].TestedMain = otherMain
-			manifestField("r03-on", "incorporated_main", otherMain)(r)
-			manifestField("r03-on", "expected_tested_main", otherMain)(r)
+			r["r03-on-1"].TestedMain = otherMain
+			manifestField("r03-on-1", "incorporated_main", otherMain)(r)
+			manifestField("r03-on-1", "expected_tested_main", otherMain)(r)
 		}, want: "the shards disagree on tested_main"},
-		{name: "tested main not the pinned one", mutate: manifestField("r03-on", "expected_tested_main", otherMain), want: "and its pinned EXPECTED_TESTED_MAIN is"},
-		{name: "another input", mutate: manifestField("r03-on", "roles.B.cli_sha256", strings.Repeat("9", 64)), want: "the shards disagree on manifest.roles.B.cli_sha256"},
-		{name: "another source tree", mutate: manifestField("r03-on", "roles.B.source_tree", strings.Repeat("9", 40)), want: "the shards disagree on manifest.roles.B.source_tree"},
-		{name: "a build path beyond the work directory", mutate: manifestField("r03-on", "roles.H_or_P.dispatch_bin", "/elsewhere/bin/envoy-dispatch-head"), want: "the shards disagree on manifest.roles.H_or_P.dispatch_bin"},
+		{name: "tested main not the pinned one", mutate: manifestField("r03-on-1", "expected_tested_main", otherMain), want: "and its pinned EXPECTED_TESTED_MAIN is"},
+		{name: "another input", mutate: manifestField("r03-on-1", "roles.B.cli_sha256", strings.Repeat("9", 64)), want: "the shards disagree on manifest.roles.B.cli_sha256"},
+		{name: "another source tree", mutate: manifestField("r03-on-1", "roles.B.source_tree", strings.Repeat("9", 40)), want: "the shards disagree on manifest.roles.B.source_tree"},
+		{name: "a build path beyond the work directory", mutate: manifestField("r03-on-1", "roles.H_or_P.dispatch_bin", "/elsewhere/bin/envoy-dispatch-head"), want: "the shards disagree on manifest.roles.H_or_P.dispatch_bin"},
 		{name: "another R image", mutate: manifestField("r02-head", "recovery.image", "registry.example.test/dispatch@sha256:"+strings.Repeat("c", 64)), want: "the shards disagree on manifest.recovery.image"},
 		{name: "another R index digest", mutate: manifestField("r02-head", "recovery.index_digest", "sha256:"+strings.Repeat("c", 64)), want: "the shards disagree on manifest.recovery.index_digest"},
 		{name: "no R", mutate: manifestField("r02-head", "recovery.index_digest", "null"), want: "shard r02-head (r02-head/" + identifierShardRecordName + ") names no recovery.index_digest"},
-		{name: "another inventory", mutate: func(r map[string]*identifierShardRecord) { r["r4-native"].InventorySHA256 = strings.Repeat("9", 64) }, want: "the shards disagree on inventory_sha256"},
+		{name: "another inventory", mutate: func(r map[string]*identifierShardRecord) { r["r4-native-1"].InventorySHA256 = strings.Repeat("9", 64) }, want: "the shards disagree on inventory_sha256"},
 		{name: "union at another head", head: "7777777777777777777777777777777777777777", want: "and the union runs at"},
 		{name: "missing unit", mutate: func(r map[string]*identifierShardRecord) {
 			s := r[identifierShardOf(refusal)]
 			s.Ran = slices.DeleteFunc(slices.Clone(s.Ran), func(u identifierShardUnit) bool { return u.key() == refusal.key() })
 		}, want: "refusal-build/r01-post-api-v1-things-title/lf (POST /api/v1/things field=title branch=) ran in no shard"},
-		{name: "duplicated unit", mutate: func(r map[string]*identifierShardRecord) { r["r4-native"].Ran = append(r["r4-native"].Ran, refusal) }, want: "refusal-build/r01-post-api-v1-things-title/lf (POST /api/v1/things field=title branch=) ran in 2 shards"},
+		{name: "duplicated unit", mutate: func(r map[string]*identifierShardRecord) {
+			r["r4-native-1"].Ran = append(r["r4-native-1"].Ran, refusal)
+		}, want: "refusal-build/r01-post-api-v1-things-title/lf (POST /api/v1/things field=title branch=) ran in 2 shards"},
 		{name: "duplicated family", mutate: func(r map[string]*identifierShardRecord) {
-			r["r01-post"].Ran = append(r["r01-post"].Ran, identifierShardUnit{Kind: identifierUnitFamily, Name: "keyed"})
+			r["r01-post-1"].Ran = append(r["r01-post-1"].Ran, identifierShardUnit{Kind: identifierUnitFamily, Name: "keyed"})
 		}, want: "family keyed ran in 2 shards"},
 		{name: "missing read entry", mutate: func(r map[string]*identifierShardRecord) {
 			s := r[identifierShardOf(headRead)]
@@ -1052,8 +1198,18 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		{name: "duplicated reads family", mutate: func(r map[string]*identifierShardRecord) {
 			r["reads-head"].Ran = append(r["reads-head"].Ran, identifierShardUnit{Kind: identifierUnitFamily, Name: identifierReadsFamily})
 		}, want: "family reads ran in 2 shards: reads-get, reads-head"},
+		{name: "missing mixed-build entry", mutate: func(r map[string]*identifierShardRecord) {
+			s := r[identifierShardOf(mixedEntry)]
+			s.Ran = slices.DeleteFunc(slices.Clone(s.Ran), func(u identifierShardUnit) bool { return u.key() == mixedEntry.key() })
+		}, want: "mixed-build r02-patch-api-v1-things-key-q-session-person-token (PATCH /api/v1/things/{key} field=?session branch=person-token) ran in no shard (the assignment gives it to shard mixed-build-3)"},
+		{name: "duplicated mixed-build entry", mutate: func(r map[string]*identifierShardRecord) {
+			r["r02-delete-patch-2"].Ran = append(r["r02-delete-patch-2"].Ran, mixedEntry)
+		}, want: "mixed-build r02-patch-api-v1-things-key-q-session-person-token (PATCH /api/v1/things/{key} field=?session branch=person-token) ran in 2 shards: r02-delete-patch-2, mixed-build-3"},
+		{name: "duplicated mixed-build family", mutate: func(r map[string]*identifierShardRecord) {
+			r["mixed-build-3"].Ran = append(r["mixed-build-3"].Ran, identifierShardUnit{Kind: identifierUnitFamily, Name: famMiscMixedBuildFamily})
+		}, want: "family mixed-build ran in 2 shards: mixed-build-1, mixed-build-3"},
 		{name: "missing case", mutate: func(r map[string]*identifierShardRecord) {
-			s := r["r01-post"]
+			s := r[identifierShardOf(githubCase)]
 			s.Ran = slices.DeleteFunc(slices.Clone(s.Ran), func(u identifierShardUnit) bool { return u.Kind == identifierUnitR4 })
 		}, want: "r4/github/workflow/all-failures (P07) ran in no shard"},
 		{name: "removed builder", mutate: func(r map[string]*identifierShardRecord) {
@@ -1062,10 +1218,10 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 			}
 		}, want: "lack a registered builder (first 20): r02-patch-api-v1-things-key-label (PATCH /api/v1/things/{key} field=labels[] branch=)"},
 		{name: "another required set", mutate: func(r map[string]*identifierShardRecord) {
-			r["r02-post"].Required = r["r02-post"].Required[1:]
-			r["r02-post"].RequiredSHA256 = identifierShardUnitsSHA256(r["r02-post"].Required)
+			r["r02-post-1"].Required = r["r02-post-1"].Required[1:]
+			r["r02-post-1"].RequiredSHA256 = identifierShardUnitsSHA256(r["r02-post-1"].Required)
 		}, want: "the shards disagree on required_sha256"},
-		{name: "required digest not its units", mutate: func(r map[string]*identifierShardRecord) { r["r02-post"].Required = r["r02-post"].Required[1:] }, want: "the digest of its required units"},
+		{name: "required digest not its units", mutate: func(r map[string]*identifierShardRecord) { r["r02-post-1"].Required = r["r02-post-1"].Required[1:] }, want: "the digest of its required units"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			at := head

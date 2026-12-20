@@ -469,9 +469,15 @@ func init() {
 		{"free-text", allModes},
 		{"logs", allModes},
 		{"main-control", completeOnly},
-		{"main-control-r02-dgh", completeOnly},
-		{"main-control-r02-pp", completeOnly},
-		{"main-control-r02-put-on", completeOnly},
+		{"main-control-r01-post-v1", completeOnly},
+		{"main-control-r01-delete-put", completeOnly},
+		{"main-control-r02-delete", completeOnly},
+		{"main-control-r02-get-head", completeOnly},
+		{"main-control-r02-patch", completeOnly},
+		{"main-control-r02-post-v1", completeOnly},
+		{"main-control-r02-post-put-v2", completeOnly},
+		{"main-control-r02-put-v1", completeOnly},
+		{"main-control-r03-on", completeOnly},
 		{"r4", allModes},
 	} {
 		registerIdentifierFamily(identifierFamilyHook{
@@ -489,6 +495,7 @@ type identifierCoverageTracker struct {
 	refusalRan           map[string]map[string]bool
 	familiesRan          map[string]bool
 	readsRan             map[string]bool
+	mixedRan             map[string]bool
 	r4Ran                map[string]bool
 }
 
@@ -499,6 +506,7 @@ func newIdentifierCoverageTracker() *identifierCoverageTracker {
 		refusalRan:           map[string]map[string]bool{},
 		familiesRan:          map[string]bool{},
 		readsRan:             map[string]bool{},
+		mixedRan:             map[string]bool{},
 		r4Ran:                map[string]bool{},
 	}
 }
@@ -541,6 +549,12 @@ func (c *identifierCoverageTracker) recordRead(id string) {
 	c.readsRan[id] = true
 }
 
+func (c *identifierCoverageTracker) recordMixed(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.mixedRan[id] = true
+}
+
 func (c *identifierCoverageTracker) recordR4Case(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -564,6 +578,8 @@ func (c *identifierCoverageTracker) ran(u identifierShardUnit) bool {
 		return c.familiesRan[u.Name]
 	case identifierUnitRead:
 		return c.readsRan[u.Name]
+	case identifierUnitMixed:
+		return c.mixedRan[u.Name]
 	case identifierUnitR4:
 		return c.r4Ran[u.Name]
 	}
@@ -595,6 +611,9 @@ func (c *identifierCoverageTracker) units() []identifierShardUnit {
 	}
 	for id := range c.readsRan {
 		out = append(out, identifierShardUnit{Kind: identifierUnitRead, Name: id})
+	}
+	for id := range c.mixedRan {
+		out = append(out, identifierShardUnit{Kind: identifierUnitMixed, Name: id})
 	}
 	for name := range c.r4Ran {
 		out = append(out, identifierShardUnit{Kind: identifierUnitR4, Name: name})
@@ -9002,8 +9021,8 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 			identifierMemCase(t)
 			identifierInventoryPhase(t, "family")
 			fam.Run(t, h)
-			// A family whose units span shards, reads, runs in each shard that holds one of them, and
-			// its own unit counts in the one shard that holds it.
+			// A family whose units span shards, reads or mixed-build, runs in each shard that holds
+			// one of them, and its own unit counts in the one shard that holds it.
 			if inputs.holds(identifierShardUnit{Kind: identifierUnitFamily, Name: fam.Name}) {
 				h.Coverage.recordFamily(fam.Name)
 			}
@@ -9153,6 +9172,13 @@ func identifierEveryEntryRanRule(mode string, inv identifierInventoryFile, build
 			for _, entry := range inv.Entries {
 				if actRowIsReadEntry(entry) {
 					rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitRead, Name: entry.ID})
+				}
+			}
+		}
+		if fam.Name == famMiscMixedBuildFamily {
+			for _, entry := range inv.Entries {
+				if famMiscIsMixedEntry(entry) {
+					rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitMixed, Name: entry.ID})
 				}
 			}
 		}

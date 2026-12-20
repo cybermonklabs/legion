@@ -524,7 +524,9 @@ func famMiscAssertRenameToLegacySlug(t *testing.T, h *identifierRefusalsHarness,
 // first, and on upgraded H's process hands the hold over (famMiscHandOutboxTo). The harness's
 // long-lived stacks hold most of the Dispatch process slots (testlimits.MaxProcessesAtOnce), so the
 // cases run in phases and each phase stops the processes it started before the next starts its own:
-// at most three of this family's run beside the harness's.
+// at most three of this family's run beside the harness's. The run takes the entries it holds as
+// units of their own (famMiscIsMixedEntry), and the no-control entries where it holds the family's
+// own unit.
 func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 	upgraded := h.ensureUpgradedFromWarning(t)
 	baseOnUpgraded := h.ensureBaseOn(t, upgraded.DatabaseURL)
@@ -542,12 +544,19 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 	m := famMiscMixed{h: h, builders: builders, settler: newFamKeyedSettler(t), warningCodes: famKeyedWarningCodes(t), refusedOnBase: famMiscRefusedOnBaseControls(t, h),
 		census: famMiscLoadReadCensus(t, h.Inputs.Base.DispatchCommit), windows: &famMiscWindowLog{}}
 
+	ownUnit := h.Inputs.holds(identifierShardUnit{Kind: identifierUnitFamily, Name: famMiscMixedBuildFamily})
 	var plain, hooked, grouped, apps, noControl []identifierInventoryEntry
 	for _, entry := range h.Inventory.Entries {
+		if !famMiscIsMixedEntry(entry) {
+			if entry.Class == entryClassRefuses && ownUnit {
+				noControl = append(noControl, entry)
+			}
+			continue
+		}
+		if !h.Inputs.holds(identifierShardUnit{Kind: identifierUnitMixed, Name: entry.ID}) {
+			continue
+		}
 		switch {
-		case entry.Class != "refuses":
-		case entry.Control == nil:
-			noControl = append(noControl, entry)
 		case githubEntries[entry.ID]:
 			apps = append(apps, entry)
 		case entry.TestHook:
@@ -568,7 +577,10 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 		}
 		own := famMiscOwnOn(t, h, "plain", h.upgradedReference, identifierStackOptions{}, baseProject)
 		for _, entry := range plain {
-			t.Run(entry.ID, func(t *testing.T) { m.runEntry(t, entry, head, base, own, nil) })
+			t.Run(entry.ID, func(t *testing.T) {
+				m.runEntry(t, entry, head, base, own, nil)
+				h.Coverage.recordMixed(entry.ID)
+			})
 		}
 		own.stack.stop(t)
 	}
@@ -584,7 +596,10 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 	if len(hooked) > 0 {
 		hookHead, hookBase, hookOwn := famMiscMixedHookPair(t, h, headProject, baseProject)
 		for _, entry := range hooked {
-			t.Run(entry.ID, func(t *testing.T) { m.runEntry(t, entry, hookHead, hookBase, hookOwn, nil) })
+			t.Run(entry.ID, func(t *testing.T) {
+				m.runEntry(t, entry, hookHead, hookBase, hookOwn, nil)
+				h.Coverage.recordMixed(entry.ID)
+			})
 		}
 		hookOwn.stack.stop(t)
 		hookBase.stack.stop(t)
@@ -599,6 +614,7 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 					t.Fatalf("mixed-build/%s: no request built on the warning build's database", entry.ID)
 				}
 				m.runEntry(t, entry, groupHead, groupBase, groupOwn, &seeded)
+				h.Coverage.recordMixed(entry.ID)
 			})
 		}
 		groupOwn.stack.stop(t)
@@ -625,8 +641,16 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 				famMiscBuild{name: "H", stack: appHead, beside: []*identifierRoleStack{appBase}, project: headProject},
 				famMiscBuild{name: "B", stack: appBase, beside: []*identifierRoleStack{appHead}, project: baseProject, holdsOutbox: !entry.TestHook, startedFirst: true},
 				famMiscBuild{name: "B-own", stack: appOwn, project: baseProject}, nil)
+			h.Coverage.recordMixed(entry.ID)
 		})
 	}
+}
+
+// famMiscIsMixedEntry reports whether mixed-build runs entry in a subtest of its own, a unit of its
+// own (identifierUnitMixed): one process cannot run every such entry and the family's setup inside
+// a shard's time, so the shard rules split them by ID.
+func famMiscIsMixedEntry(entry identifierInventoryEntry) bool {
+	return entry.Class == entryClassRefuses && entry.Control != nil
 }
 
 // famMiscMixed is what every mixed-build case reads: census, the read census the prior-state check

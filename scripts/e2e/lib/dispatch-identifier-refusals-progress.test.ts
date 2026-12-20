@@ -24,7 +24,7 @@ const assigned = scriptAssignments(script);
 const helperGuard = nameMissingHelpers(script);
 const scratch = temporaryDirectories("identifier-refusals-progress");
 
-const piece = /^progress\/(\d{8}T\d{6}Z-r02-delete-patch)\/(.+)\/(\d{12})-(\d{12})$/;
+const piece = /^progress\/(\d{8}T\d{6}Z-r02-delete-patch-1)\/(.+)\/(\d{12})-(\d{12})$/;
 
 /** One put: when it began and when it ended, in microseconds, and the name it put. */
 type Put = { start: bigint; end: bigint; name: string };
@@ -104,7 +104,7 @@ function scenario(
     `work=${shellQuote(work)}`,
     'log="$work/go-test.log"',
     'manifest="$work/manifest.json"',
-    "shard=r02-delete-patch",
+    "shard=r02-delete-patch-1",
     `difference_inventory=${inventory ? shellQuote(inventoryDir) : "''"}`,
     // A scenario that fails mid-way, or a stop that leaves its loop running, still ends the loop,
     // which would otherwise hold the scenario's output open and spawnSync with it.
@@ -217,7 +217,7 @@ test("each watched file is stored under its name in the evidence, and the manife
   const result = scenario(
     dir,
     0.1,
-    `printf '{"shard":"r02-delete-patch"}\\n' >"$manifest"
+    `printf '{"shard":"r02-delete-patch-1"}\\n' >"$manifest"
 printf '=== RUN   TestIdentifierRefusalsLive/refusal-build/case-1\\n' >"$log"
 printf '{"case_id":"case-1","status":"compared"}\\n' >"$difference_inventory/cases.jsonl"
 start_progress
@@ -258,7 +258,7 @@ test("nothing is stored while nothing grows, and the log is stored again once it
   const result = scenario(
     dir,
     0.1,
-    `printf '{"shard":"r02-delete-patch"}\\n' >"$manifest"
+    `printf '{"shard":"r02-delete-patch-1"}\\n' >"$manifest"
 printf '=== RUN   TestIdentifierRefusalsLive\\n' >"$log"
 start_progress
 await "the first store" puts_at_least 2
@@ -284,7 +284,7 @@ test("without RT_STORE nothing is started and nothing is stored", () => {
   const result = scenario(
     dir,
     0.1,
-    `printf '{"shard":"r02-delete-patch"}\\n' >"$manifest"
+    `printf '{"shard":"r02-delete-patch-1"}\\n' >"$manifest"
 printf '=== RUN   TestIdentifierRefusalsLive\\n' >"$log"
 start_progress
 echo "progress_pid=[$progress_pid]"
@@ -309,7 +309,7 @@ test("the stop lets a store in flight finish, ends the loop, and nothing is stor
     dir,
     0.1,
     `: >"$dir/slow-next"
-printf '{"shard":"r02-delete-patch"}\\n' >"$manifest"
+printf '{"shard":"r02-delete-patch-1"}\\n' >"$manifest"
 printf '=== RUN   TestIdentifierRefusalsLive\\n' >"$log"
 start_progress
 pid=$progress_pid
