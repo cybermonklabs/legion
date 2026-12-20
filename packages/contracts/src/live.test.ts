@@ -31,11 +31,14 @@ import {
   type DeliveryLiveSnapshot,
   type DeliveryLiveView,
   type DeliveryTimelineWithMeasures,
+  DISPATCH_WEB_BUILD_HEADER,
   type DispatchEvent,
   type EventsLiveResume,
   type EventsLiveView,
   type LegionBoardFacts,
   type LegionBoardResponse,
+  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
+  LIVE_SOCKET_WEB_BUILD_PARAM,
   type LiveAgentFrame,
   type LiveClientFrame,
   type LiveEnded,
@@ -446,6 +449,15 @@ test("the page's frames carry every key of their types, and the socket reads eac
   expect(keysOf(subscribeAgent)).toEqual(subscribeKeys.filter((key) => key !== "resume"));
   expect(keysOf(subscribeAgent.view)).toEqual(sorted(agentViewKeys));
   expect(keysOf(unsubscribe)).toEqual(sorted(CLIENT_FRAME_KEYS.unsubscribe));
+});
+
+// A page names its build on every request and on its live socket, and Dispatch ends the socket of
+// a retired build with its own code, apart from 4000 and 4001, which the page answers with Reload
+// rather than a reconnect. The server, the page and the e2e rows read these.
+test("a page names its build in Dispatch-Web-Build and web_build, and a retired build's socket closes 4002", () => {
+  expect(DISPATCH_WEB_BUILD_HEADER).toBe("Dispatch-Web-Build");
+  expect(LIVE_SOCKET_WEB_BUILD_PARAM).toBe("web_build");
+  expect(LIVE_SOCKET_BUILD_RETIRED_CLOSE).toBe(4002);
 });
 
 // A page names its build by its entry chunk, the path the build registry records: one pattern,

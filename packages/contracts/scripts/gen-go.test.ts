@@ -114,7 +114,6 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
 
 describe.skipIf(skip)("gen-go", () => {
   // The generator shells out to gofmt, so Bun's 5 s default cannot cover a cold CI runner.
-
   // Each file the generator writes is checked, so a hand-edit of any of them fails CI naming the
   // file it found stale rather than passing because a sibling file still matches. The hand-edit
   // lands on a copy under GEN_GO_CHECK_ROOT, never on the tracked file this workspace shares.

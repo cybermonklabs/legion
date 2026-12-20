@@ -423,6 +423,50 @@ describe("the review routes' answers, as the route table generates them (G15)", 
       ...REVIEW_ROUTE_FILES.map((file) => [file, "Response: model.ArtifactReview{}"] as const),
     ]);
   });
+
+  // The negative control: copies of the committed documents, each with a change the route table
+  // could make, which the check must name. The committed documents are left as they are.
+  test("a document whose review route answers another shape or none fails the route check", () => {
+    const gone = structuredClone(V1) as unknown;
+    const paths = valueAt(gone, ["paths"]) as Json;
+    Reflect.deleteProperty(paths, "/api/v1/artifacts/{id}/versions/{number}/reviews");
+    const plan = valueAt(paths, ["/api/v1/artifacts/{id}/plan-reviews", "post", "responses"]);
+    Reflect.deleteProperty(plan as Json, "201");
+    expect(reviewRouteProblems({ v1: gone, v2: V2 })).toEqual([
+      "v1 POST /api/v1/artifacts/{id}/versions/{number}/reviews 201: no answer",
+      "v1 POST /api/v1/artifacts/{id}/plan-reviews 201: no answer",
+    ]);
+
+    const read = structuredClone(V2) as unknown;
+    const schema = valueAt(read, [
+      "paths",
+      "/api/v2/artifacts/{id}/reviews",
+      "post",
+      "responses",
+      "201",
+      "content",
+      "application/json",
+      "schema",
+    ]) as Json;
+    schema.$ref = "#/components/schemas/ArtifactReviewRead";
+    const readAnswer = {
+      "application/json": { schema: { $ref: "#/components/schemas/ArtifactReviewRead" } },
+    };
+    expect(reviewRouteProblems({ v1: V1, v2: read })).toEqual([
+      `v2 POST /api/v2/artifacts/{id}/reviews 201: answers ${JSON.stringify(readAnswer)}`,
+    ]);
+
+    const added = structuredClone(V2) as unknown;
+    const properties = valueAt(added, ["components", "schemas", "ArtifactReview", "properties"]);
+    (properties as Json).carried_from_version = { type: "integer" };
+    const opened = valueAt(added, ["components", "schemas", "ArtifactReview"]) as Json;
+    Reflect.deleteProperty(opened, "additionalProperties");
+    const members = [...REVIEW_ANSWER_MEMBERS, "carried_from_version"].sort().join(", ");
+    expect(reviewRouteProblems({ v1: V1, v2: added })).toEqual([
+      `v2 ArtifactReview: members ${members}`,
+      "v2 ArtifactReview: additionalProperties undefined",
+    ]);
+  });
 });
 
 /** The members a later Dispatch adds to an approval, which no schema here declares. */
