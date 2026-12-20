@@ -115,6 +115,46 @@ export function rowDirectory(stack: Stack, pin: string, row: string): string {
   return directory;
 }
 
+/** A state a person sees on the live view that a row keeps a screenshot of, as `<state>.png` in
+ *  its directory beside its facts. */
+export type ShownState =
+  | "send-once-after-resume"
+  | "session-gone"
+  | "cannot-tell"
+  | "take-record-not-saved"
+  | "undecided-held-line"
+  | "stop-could-not-stop";
+
+/** What a row kept of each state it took: the screenshot's file, or why it has none. */
+export type Screenshots = Partial<
+  Record<ShownState, { at: number; file?: string; error?: string }>
+>;
+
+/** A value no screenshot may show, and the name a refusal gives it in place of the value. */
+export interface Hidden {
+  name: string;
+  value: string;
+}
+
+/** The fault of a row that kept no screenshot of one of `states`, naming each such state and why,
+ *  or undefined where it kept them all. */
+export function missingScreenshots(
+  kept: Screenshots,
+  states: readonly ShownState[]
+): string | undefined {
+  const missing = states.filter((state) => kept[state]?.file === undefined);
+  if (missing.length === 0) return undefined;
+  return `no screenshot of ${missing
+    .map((state) => `${state} (${kept[state]?.error ?? "never taken"})`)
+    .join("; ")}`;
+}
+
+/** The names of the values of `hidden` that `text` holds. An empty value is left out, since every
+ *  text holds it. */
+export function privateIn(text: string, hidden: readonly Hidden[]): string[] {
+  return hidden.filter(({ value }) => value !== "" && text.includes(value)).map(({ name }) => name);
+}
+
 /**
  * Waits until `probe` gives a truthy value, asking every `paceMs`, and gives it back. Past `capMs`
  * it asks once more and throws, naming `what` and the last value read; a probe that throws ends the

@@ -108,12 +108,14 @@ import {
 import { RowContext } from "./lib/served-rows-run";
 import { rewriteSyncDisplay, transcriptSyncDisplay } from "./lib/served-rows-seams";
 import {
+  missingScreenshots,
   PERSON,
   pgUrl,
   RowFailure,
   RunRecord,
   readStack,
   rowDirectory,
+  type ShownState,
   seedTokens,
 } from "./lib/served-rows-stack";
 import {
@@ -140,6 +142,9 @@ interface Row {
   // UserPromptSubmit and Stop hooks fail at once (non-blocking), where a pod's hooks take as long
   // as the daemon's answer.
   hooks: string;
+  // The states a person sees that the row keeps a screenshot of, beside its facts, for a person to
+  // see before the change that draws them ships.
+  shows?: readonly ShownState[];
   run: (ctx: RowContext) => Promise<void>;
 }
 
@@ -186,6 +191,7 @@ const ROWS: Row[] = [
     check: "c-held-status-view",
     procedure: "L0 to L4, L-reason, L-count",
     hooks: "no: Claude Code is frozen through every held claim",
+    shows: ["undecided-held-line"],
     run: heldUndecidedBehind,
   },
   {
@@ -231,6 +237,7 @@ const ROWS: Row[] = [
     check: "c-not-lost-local",
     procedure: "(13) the no-resume G row",
     hooks: "no: G waits in the bridge behind F's stalled answer until the kill",
+    shows: ["session-gone"],
     run: goneNeverHanded,
   },
   {
@@ -247,6 +254,7 @@ const ROWS: Row[] = [
     procedure:
       "(12) L2 and Layout: undecided at its bound, its cannot-be-told reply under the held line with no Failed: headline, through a reload and past the deadline",
     hooks: "no: Claude Code is frozen through every claim",
+    shows: ["cannot-tell"],
     run: undecidedLive,
   },
   {
@@ -433,6 +441,7 @@ const ROWS: Row[] = [
     check: "c-held-status-view",
     procedure: "S6: a Stop of a Claude Code frozen past the Stop's bound",
     hooks: "no: Claude Code is frozen from before the handoff to past the Stop's bound",
+    shows: ["stop-could-not-stop"],
     run: stopFrozen,
   },
   {
@@ -564,6 +573,7 @@ const ROWS: Row[] = [
     procedure:
       "Unlisted, and L-reason's card: F undecided, G handed over past it and H held behind G; the session stopped cleanly, suspended, and only unlisted, past the gone deadline and a quick resume",
     hooks: "no: Claude Code is frozen through every held claim, and the resume's is the bridge's",
+    shows: ["send-once-after-resume"],
     run: heldUnlisted,
   },
   {
@@ -820,6 +830,7 @@ const ROWS: Row[] = [
       "(c-take) and C3 on the served stack: a durable take killed within its 30 s sync bound, its turn cut mid-answer (stopped) or ended by its own result after a Bash call (ended); the transcript unwritable from before F through the restart, a storage fault that outlasts it, since otherwise the start's lost-row repair writes F's turn back and the restart takes F whole; the repair stays owed, nothing replays, the plugin posts the restart's turn_incomplete report once, and F's card, live row and Inbox thread read its words",
     hooks:
       "no: the kill waits for the take and, in the ended part, for the turn's own result, which the hooks only move later",
+    shows: ["take-record-not-saved"],
     run: takenIncomplete,
   },
 ];
@@ -1088,6 +1099,11 @@ try {
         } else {
           error = thrown instanceof Error ? (thrown.stack ?? thrown.message) : String(thrown);
         }
+      }
+      const missing = missingScreenshots(ctx.screenshots, row.shows ?? []);
+      if (missing !== undefined && verdict === "pass") {
+        verdict = "fail";
+        error = missing;
       }
       await ctx
         .finish()

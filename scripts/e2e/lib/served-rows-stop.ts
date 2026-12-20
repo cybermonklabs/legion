@@ -528,6 +528,11 @@ export async function stopFrozen(ctx: RowContext): Promise<void> {
   const sentH = await view.send(`Stop row S6 H: reply with ${h}.`);
   await sleep(2000);
   const held = await frozenStop(session, view, "stop-frozen-held");
+  // The view words a cannot_stop answer by its reason, or by its own words where it has none
+  // (AgentConversationPage, packages/dispatch/web).
+  await ctx.capture(view, "stop-could-not-stop", {
+    stop: String(field(held.stop.body, "reason") ?? "This session could not stop the turn."),
+  });
   const heldAttempts = await Promise.all([sentG, sentH].map((s) => ctx.dispatch.latest(s.id)));
   ctx.provider.release(f);
   await waitFor(

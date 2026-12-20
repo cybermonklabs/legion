@@ -200,6 +200,7 @@ export async function heldUndecidedBehind(ctx: RowContext): Promise<void> {
         stored: stored.session,
       }
     );
+    await ctx.capture(view, "undecided-held-line", { send: sentF.id, words: UNDECIDED_LINE });
     await view.reload();
     const reloaded = await view
       .until(

@@ -227,4 +227,21 @@ The control `mod-posts-whole-step` of both rows puts back a mod that posts each 
 `answer-resume-overlap` and `answer-resume-overlap-open` also keep the claude-envoy server's stderr (`plugin-stderr-<session>.log`) and every frame of the page's live socket (`socket-<session>.jsonl`), and a failure's facts end with both, so a live answer the page never drew shows where it stopped.
 `bound-8mib-plain` and `bound-8mib-output` keep the page's live socket frames as well.
 
+Six rows also keep a screenshot of a state a person sees, `<state>.png` beside `facts.json`, with the panel's words, its rows scrolled out of the picture included, in `<state>.txt`:
+
+| state | row | what the live view shows |
+| :--- | :--- | :--- |
+| `send-once-after-resume` | `held-unlisted`, its suspended part | after the resume, F's row, the only row holding F's words, reads "Delivered to the session's conversation." |
+| `session-gone` | `gone-never-handed` | past the gone horizon, G's row reads "Not delivered: the session ended without confirming a transcript write or storing a reply. …" |
+| `cannot-tell` | `undecided-live` | F's row shows the cannot-be-told reply under the undecided input's held line |
+| `take-record-not-saved` | `taken-incomplete`, its ended part | F's row reads "Taken by the session; its transcript record was not saved. …" |
+| `undecided-held-line` | `held-undecided-behind` | F's row shows the undecided input's held line, G and H show theirs, and the session line counts F and H |
+| `stop-could-not-stop` | `stop-frozen` | the Stop's outcome gives Dispatch's reason that the session could not stop the turn |
+
+Each picture is the live view's panel alone (`agent-conversation`), with the footer's machine and directory masked, since they name the host the session runs on and its path there.
+A capture waits up to 60 s for the state's words, then for the line that holds them to stand whole in the panel, and takes the picture again, up to three times, while the thread moves that line or changes the panel's words.
+It refuses a page whose words, the masked ones left out, hold the run's Dispatch agent token or listener token, the session store's password, the machine's host name or the run's work directory, and names which one without printing it.
+A capture that fails keeps why in the row's facts (`screenshots`) and fails nothing then.
+Once the row has run, a row that passed with no screenshot of its state fails as a step of the rig (`no screenshot of <state> (<why>)`), while a row that failed its own assertion keeps that verdict.
+
 Exit status: 0 every selected row passed; 1 a row or a step failed (`FAIL <step>: …`); 2 refused.

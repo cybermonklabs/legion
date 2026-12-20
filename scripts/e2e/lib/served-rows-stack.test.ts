@@ -1,8 +1,10 @@
 // The run tokens a seed makes (claude-served-rows.sh --token-seed): two runs given one seed that
 // run the same rows make the same tokens in the same order, so the Messages stand-in sends both
-// the same answer bytes; within a run each token is distinct and of the form TOKEN finds.
+// the same answer bytes; within a run each token is distinct and of the form TOKEN finds. And the
+// screenshots of the states a person sees: a row that kept none of a state it names is at fault,
+// and a page holding a hidden value is named by that value's name.
 import { expect, test } from "bun:test";
-import { seedTokens, TOKEN, token } from "./served-rows-stack";
+import { missingScreenshots, privateIn, seedTokens, TOKEN, token } from "./served-rows-stack";
 
 function seededRun(seed: string): string[] {
   seedTokens(seed);
@@ -19,4 +21,42 @@ test("two runs given one seed make the same tokens, each distinct and of the run
 
 test("another seed makes other tokens", () => {
   expect(seededRun("other")).not.toEqual(seededRun("compare"));
+});
+
+test("a row that kept a screenshot of each state it names has no fault", () => {
+  expect(
+    missingScreenshots({ "cannot-tell": { at: 1, file: "cannot-tell.png" } }, ["cannot-tell"])
+  ).toBeUndefined();
+  expect(missingScreenshots({}, [])).toBeUndefined();
+});
+
+test("a row that kept no screenshot of a state it names is at fault, naming the state and why", () => {
+  expect(missingScreenshots({}, ["session-gone"])).toBe(
+    "no screenshot of session-gone (never taken)"
+  );
+  expect(
+    missingScreenshots(
+      {
+        "stop-could-not-stop": { at: 1, error: "the page shows the Dispatch agent token" },
+        "undecided-held-line": { at: 1, file: "undecided-held-line.png" },
+      },
+      ["stop-could-not-stop", "undecided-held-line", "cannot-tell"]
+    )
+  ).toBe(
+    "no screenshot of stop-could-not-stop (the page shows the Dispatch agent token); cannot-tell (never taken)"
+  );
+});
+
+test("a page holding a hidden value is named by that value's name, never by the value", () => {
+  const hidden = [
+    { name: "the Dispatch agent token", value: "fake-token-0123456789" },
+    { name: "this machine's host name", value: "pod-7f3a" },
+    { name: "the session store's password", value: "" },
+  ];
+  const found = privateIn("Held: the session fake-token-0123456789 on pod-7f3a", hidden);
+  expect(found).toEqual(["the Dispatch agent token", "this machine's host name"]);
+  expect(found.join(" ")).not.toContain("fake-token-0123456789");
+  expect(
+    privateIn("Held: the session has not confirmed whether this message arrived.", hidden)
+  ).toEqual([]);
 });

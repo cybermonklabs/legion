@@ -232,6 +232,7 @@ export async function goneNeverHanded(ctx: RowContext): Promise<void> {
   check(session.userRows(g).length === 0, "G reached no transcript row", {
     rows: session.userRows(g).length,
   });
+  await ctx.capture(view, "session-gone", { send: sentG.id, words: NOT_DELIVERED });
 }
 
 /** Whether a row offers Retry. */
@@ -298,6 +299,7 @@ export async function undecidedLive(ctx: RowContext): Promise<void> {
       "Layout: Dispatch stores the reply's transcript_unread code and keeps F's undecided_input hold, never failing F",
       repliedAttempt
     );
+    await ctx.capture(view, "cannot-tell", { send: sent.id, words: NOT_YET_KNOWN });
     await view.shot("undecided");
     await view.reload();
     const presses = await loadEarlier(view, ["SRANCHOR"]);
@@ -1077,6 +1079,9 @@ async function takenIncompletePart(
       `F's live row and card read "${expected}" once, never "${OTHER_OPENING[turn]}" or "${NO_TOOL_USE}", with no Retry`,
       { row, card }
     );
+    // The ended part's words are the state's own: "its transcript record was not saved".
+    if (turn === "ended")
+      await ctx.capture(view, "take-record-not-saved", { send: id, words: expected });
     check(
       reads(thread),
       `F's Inbox thread reads "${expected}" once, never "${OTHER_OPENING[turn]}" or "${NO_TOOL_USE}", with no Retry`,

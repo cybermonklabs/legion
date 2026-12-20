@@ -1,21 +1,33 @@
 // What a served row runs with: the stack, the pin, the Messages stand-in, the store proxy,
 // Dispatch's records and the browser, and the sessions, live views and other pages it opens, which
 // the run ends and keeps the evidence of once the row is over.
-import { copyFileSync, cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { basename, join } from "node:path";
 import type {
   BrowserContext,
   Page,
 } from "../../../packages/dispatch/node_modules/@playwright/test";
 import type { Provider } from "./served-rows-provider";
 import { Session, type SessionOptions } from "./served-rows-session";
-import { type RunRecord, type Stack, token, waitFor } from "./served-rows-stack";
+import {
+  type Hidden,
+  pgUrl,
+  type RunRecord,
+  type Screenshots,
+  type ShownState,
+  type Stack,
+  token,
+  waitFor,
+} from "./served-rows-stack";
 import type { StoreProxy } from "./served-rows-store";
-import { type Dispatch, LiveView, type ViewOptions } from "./served-rows-view";
+import { type Dispatch, LiveView, type Showing, type ViewOptions } from "./served-rows-view";
 
 export class RowContext {
   /** The values the row was judged on, which the report keeps beside its verdict. */
   readonly facts: Record<string, unknown> = {};
+  /** The screenshot of each state the row took, or why it has none (`capture`). */
+  readonly screenshots: Screenshots = {};
   private readonly sessions: Session[] = [];
   private readonly views: LiveView[] = [];
   private readonly pages: Page[] = [];
@@ -129,6 +141,48 @@ export class RowContext {
       capMs,
       100
     );
+  }
+
+  /** Keeps a screenshot of `state` as `view` shows it, beside the row's facts. A capture that fails
+   *  keeps why and throws nothing: the run fails a row that kept no screenshot of a state it names
+   *  only once the row has run, so a row's own failed assertion stays its verdict. */
+  async capture(view: LiveView, state: ShownState, showing: Showing): Promise<void> {
+    try {
+      const path = await view.capture(state, showing, this.hidden());
+      this.screenshots[state] = { at: Date.now(), file: basename(path) };
+    } catch (error) {
+      const why = (error instanceof Error ? error.message : String(error)).split("\n")[0] ?? "";
+      this.screenshots[state] = { at: Date.now(), error: why };
+      this.record.emit({
+        kind: "state-screenshot-failed",
+        row: this.row,
+        pin: this.pin,
+        state,
+        error: why,
+      });
+    }
+    this.facts.screenshots = this.screenshots;
+  }
+
+  /** The values no screenshot may show, each named by what it is: the run's tokens, the session
+   *  store's password, this machine's name and the run's own directory. */
+  private hidden(): Hidden[] {
+    return [
+      {
+        name: "the Dispatch agent token",
+        value: readFileSync(this.stack.agentTokenFile, "utf8").trim(),
+      },
+      {
+        name: "the Envoy listener token",
+        value: readFileSync(this.stack.envoyTokenFile, "utf8").trim(),
+      },
+      {
+        name: "the session store's password",
+        value: decodeURIComponent(pgUrl(this.stack.storeDsn).password),
+      },
+      { name: "this machine's host name", value: hostname() },
+      { name: "the run's work directory", value: this.stack.work },
+    ];
   }
 
   /** Ends every view and session of the row and keeps their records: each session's journal (file

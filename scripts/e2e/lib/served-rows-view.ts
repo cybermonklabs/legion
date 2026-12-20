@@ -2,14 +2,23 @@
 // page is the person: every request carries X-Dispatch-User. A script the page runs before its
 // own records, at the animation frame after each change of the page, the first time each run
 // token shows in an assistant row and in a user row, so a row can read when the browser drew it.
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   BrowserContext,
   Locator,
   Page,
 } from "../../../packages/dispatch/node_modules/@playwright/test";
-import { field, PERSON, type RunRecord, type Stack, waitFor } from "./served-rows-stack";
+import {
+  field,
+  type Hidden,
+  PERSON,
+  privateIn,
+  type RunRecord,
+  type ShownState,
+  type Stack,
+  waitFor,
+} from "./served-rows-stack";
 import { sendRowSelector } from "./session-recovery-host";
 
 /** A delivery attempt as Dispatch's message read gives it. */
@@ -174,6 +183,42 @@ async function sendState(box: Locator, button: Locator): Promise<Record<string, 
  *  socket (`/ws/live`), both ways, in `socket-<session>.jsonl` in the row's directory. */
 export interface ViewOptions {
   socketFrames?: boolean;
+}
+
+/** Where the page shows a state: the row of the person's Send `send`, holding `words`, and with
+ *  `once` the only row of the page holding that run token; or the outcome of the last Stop press,
+ *  holding `stop`. */
+export type Showing = { send: string; words: string; once?: string } | { stop: string };
+
+/** Where the line of `words` in `element` stands: the deepest element whose text holds them is
+ *  scrolled to the middle of its scroller where `scroll` is set, and `whole` says whether its box
+ *  lies inside the live view's panel, every ancestor that clips it and the window. */
+function measureLine(
+  element: Element,
+  { words, scroll }: { words: string; scroll: boolean }
+): { whole: boolean; box: { top: number; left: number; bottom: number; right: number } } {
+  const holding = [element, ...element.querySelectorAll("*")].filter((node) =>
+    (node as HTMLElement).innerText?.includes(words)
+  );
+  const line = (holding.at(-1) ?? element) as HTMLElement;
+  if (scroll) line.scrollIntoView({ block: "center", behavior: "instant" });
+  const { top, left, bottom, right } = line.getBoundingClientRect();
+  const panel = element.closest('[data-testid="agent-conversation"]');
+  const bounds = panel === null ? [] : [panel.getBoundingClientRect()];
+  for (let node = line.parentElement; node !== null; node = node.parentElement) {
+    const { overflowX, overflowY } = getComputedStyle(node);
+    if (overflowX !== "visible" || overflowY !== "visible")
+      bounds.push(node.getBoundingClientRect());
+  }
+  const whole =
+    panel !== null &&
+    top >= 0 &&
+    bottom <= window.innerHeight &&
+    bounds.every(
+      (outer) =>
+        top >= outer.top && bottom <= outer.bottom && left >= outer.left && right <= outer.right
+    );
+  return { whole, box: { top, left, bottom, right } };
 }
 
 export class LiveView {
@@ -387,6 +432,84 @@ export class LiveView {
     await this.page.screenshot({ path, fullPage: false });
     this.record.emit({ kind: "screenshot", session: this.session, name, path });
     return path;
+  }
+
+  /**
+   * Keeps a screenshot of `state`, `<state>.png` in the row's directory, with the panel's words
+   * beside it as `<state>.txt`, once the element that shows the state holds its words, and gives
+   * its path. The picture is the live view's panel alone, without the app around it, with the
+   * footer's machine and directory masked: they name the host the session runs on and its path
+   * there. A page whose words hold a value of `hidden` is refused by that value's name. Throws
+   * where the state never shows, its line is not whole in the picture, or a step fails.
+   */
+  async capture(state: ShownState, showing: Showing, hidden: readonly Hidden[]): Promise<string> {
+    const target =
+      "send" in showing
+        ? this.page.locator(sendRowSelector(showing.send)).first()
+        : this.page.getByTestId("agent-stop-outcome").first();
+    const words = "send" in showing ? showing.words : showing.stop;
+    const once = "send" in showing ? showing.once : undefined;
+    // A row may have read a card or the Inbox in a page opened after this one, and Chromium slows
+    // the timers of a page behind another.
+    await this.page.bringToFront();
+    await this.until(
+      `the page to show ${state}: ${JSON.stringify(words)}`,
+      async () =>
+        (await target.count()) > 0 &&
+        (await target.innerText()).includes(words) &&
+        (once === undefined || (await this.rows(once)).length === 1),
+      60_000
+    ).catch(async (error: unknown) => {
+      const shown = (await target.count()) > 0 ? (await target.innerText()).slice(0, 300) : null;
+      const rows =
+        once === undefined ? "" : `; ${(await this.rows(once)).length} rows hold ${once}`;
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)}; its element ${shown === null ? "is not on the page" : `reads ${JSON.stringify(shown)}`}${rows}`
+      );
+    });
+    const panel = this.page.getByTestId("agent-conversation");
+    const masked = [
+      this.page.getByTestId("agent-footer-machine"),
+      this.page.getByTestId("agent-footer-dir"),
+    ];
+    const panelText = async () => {
+      let text = await panel.innerText();
+      for (const mask of masked)
+        for (const each of await mask.allInnerTexts())
+          if (each.trim() !== "") text = text.replaceAll(each, "");
+      return text;
+    };
+    const path = join(this.dir, `${state}.png`);
+    // The thread keeps to its newest row as frames come, which can move the line or change the
+    // words between the read and the shot, so a picture counts only where neither changed.
+    let moved: unknown;
+    try {
+      for (let tries = 0; tries < 3; tries++) {
+        const text = await panelText();
+        const shown = privateIn(text, hidden);
+        if (shown.length > 0) throw new Error(`the page shows ${shown.join(", ")}`);
+        const before = await target.evaluate(measureLine, { words, scroll: true });
+        if (!before.whole)
+          throw new Error(
+            `the line that shows ${state} is not whole in the panel: ${JSON.stringify(before.box)}`
+          );
+        await panel.screenshot({ path, animations: "disabled", caret: "hide", mask: masked });
+        const after = await target.evaluate(measureLine, { words, scroll: false });
+        if (JSON.stringify(after) === JSON.stringify(before) && (await panelText()) === text) {
+          writeFileSync(join(this.dir, `${state}.txt`), text);
+          this.record.emit({ kind: "state-screenshot", session: this.session, state, path });
+          return path;
+        }
+        moved = { before: before.box, after: after.box };
+      }
+      throw new Error(
+        `the panel changed during each of 3 pictures of ${state}: ${JSON.stringify(moved)}`
+      );
+    } catch (error) {
+      // A picture an earlier try left passed no check, so none may stand as the state's.
+      rmSync(path, { force: true });
+      throw error;
+    }
   }
 
   async reload(): Promise<void> {
