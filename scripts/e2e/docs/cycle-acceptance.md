@@ -43,7 +43,8 @@ Use the builds runner's `--artifacts /work/cycle-acceptance` to retain it.
 
 `collect` runs from the deploy of the release that holds R5 to R10 until one hour after the first complete cycle of `--table` ends, or until the deadline after the cycle became due, reading:
 
-- each UTC day, the age of each relation the freeze may vacuum, with its TOAST table, and of each shared catalog from `pg_class`, and `legion_read.activity()`, through the read login. The relations are `hnswfreeze.FreezePopulation`'s, with its privileges asked of the server's login, `--dispatch-login` (`dispatch` by default), not of the read login: no temporary table, no shared catalog and no relation the server's login may not vacuum;
+- each UTC day, the age of each relation the freeze may vacuum, with its TOAST table, and of each shared catalog from `pg_class`, and `legion_read.activity()`, through the read login.
+  The relations are `hnswfreeze.FreezePopulation`'s, with its privileges asked of the server's login, `--dispatch-login` (`dispatch` by default), not of the read login: no temporary table, no shared catalog and no relation the server's login may not vacuum;
 
 - the server's index-upkeep and freeze lines from Cloud Logging, through `--log-filter`, each minute;
 
