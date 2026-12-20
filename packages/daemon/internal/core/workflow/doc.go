@@ -760,13 +760,15 @@
 // To settle the attestations, where Attests and the tree does not linger: each task whose
 // attestation is complete is made done; then each task whose join is ready (each input it joins
 // passed at a recorded head) is settled, where a step's work stands once its row completed, or on a
-// reviewer's own approval. One that implements nothing goes back to its first attesting place,
+// reviewer's own approval where the task's own work is not on main (on main only the step's report
+// stands it: no review on GitHub passes a step of work on main). One that implements nothing goes back to its first attesting place,
 // running, its Pass and JoinAttempt raised, its owed tasks mooted as entry superseded, and its join
 // asked (join), whether or not its own work is on main (it implements nothing, so the rejoin
 // sends none of its merged work back), where its
 // join is no longer current and it is passed or runs, started (At above 0), with no wait and an
 // unblocked join, or where it waits for attestation at a step whose work stands and that work
-// failed or requested changes, but for a failure the row marks recorded, which holds no task,
+// failed (a reviewer's fail counts only where its task's own work is on main, verdictOf) or GitHub
+// requested changes on it where its own work is not on main, but for a failure the row marks recorded, which holds no task,
 // or its reviewer's row holds only the completion a rejoin kept
 // (Completed, no Commit and no Record) and no reviewer's own approval decides it, whatever a person
 // decided, or its join is no longer current. The rejoin enters that place, so its role's row there
