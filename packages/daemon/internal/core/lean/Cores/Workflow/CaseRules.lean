@@ -1266,13 +1266,15 @@ theorem other_task_never_late (s : State) (t : Task) (row : Row) (entry : Run) (
     · exact absurd hr h
 
 /-- On `LateCase`, `U`'s reviewer row changes nothing in how `report` judges the reviewer's pass on `a`: the same effects
-and the same task `a`, now passed, as without that row (the Go test `TestReportOnATaskIsNotJudgedByAnotherTasksReviewerRow`
-of `infra-6532/late-review-test` asks the same). -/
+and the same task `a` as without that row (the Go test `TestReportOnATaskIsNotJudgedByAnotherTasksReviewerRow` asks the
+same). Task `a` stays running at its testing step: the pass is not current for `a`'s step, since `a`'s line gives the
+reviewer no place and the run its claim names is `b`'s (INFRA-6532 D1, 2026-12-20; before it, the issue-wide currency
+passed `a` on another task's run). -/
 theorem other_row_changes_nothing :
     (report LateCase.state 1 LateCase.pass).2 = (report LateCase.stateNoRow 1 LateCase.pass).2 ∧
       (report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default =
         (report LateCase.stateNoRow 1 LateCase.pass).1.tasks.getD 0 default ∧
-      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskPassed := by
+      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskRunning := by
   decide +kernel
 
 /-! ## Two words of doc.go 416-420 the readings above take one way
