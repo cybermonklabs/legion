@@ -22,7 +22,7 @@ import (
 )
 
 // comment_anchor_artifacts_test.go holds comment_anchor_artifacts, the kept table the /api/v2
-// artifact= comment page reads (dispatch://INFRA-7293, the architect's D6 and D11, plan task 6), to
+// artifact= comment page reads (dispatch://INFRA-7293, the architect's D6 and D11), to
 // what it keeps: after each writer of a comment, and after the boot's fill, the table holds one row
 // for each comment on an issue whose anchor names a document, with the comment's issue_key, its
 // anchor->>'artifact_id' and its created_at, and no other row.
@@ -399,8 +399,8 @@ type anchorArtifactsRow struct {
 	write func(t *testing.T, rig *anchorArtifactsRig) []string
 }
 
-// anchorWriterRows are the rows of each writer of a comment's anchor (plan task 6's "Shared data
-// shapes"), through its route or Go function and in the base build's statement text, and of each
+// anchorWriterRows are the rows of each writer of a comment's anchor, through its route or Go
+// function and in the base build's statement text, and of each
 // other write of a column a row of comment_anchor_artifacts is made from: an update of issue_key
 // or created_at, a delete, and an update of deleted_at, which the lists show the comment through.
 func anchorWriterRows() []anchorArtifactsRow {
@@ -796,7 +796,7 @@ func anchorFillRows() []anchorArtifactsRow {
 // row, the as-of corpus derivation, and the boot's fill, its rerun and writes racing it,
 // comment_anchor_artifacts holds one row for each comment on an issue whose anchor names a
 // document, with its issue_key, its anchor->>'artifact_id' and its created_at, and no other row
-// (plan task 6, D6, D11).
+// (D6, D11).
 func TestTheAnchorArtifactsTableEqualsTheCommentsAfterEachWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("listseed's inserts (the list pages' corpus)", func(t *testing.T) {

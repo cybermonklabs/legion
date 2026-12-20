@@ -47,8 +47,8 @@ const rosterFrontSpreadMs = 90_000
 // from 2001 to the year 2286, so an answer writes its times over the encoded ones in place.
 const rosterFrontMillisDigits = 13
 
-// rosterFront is what stands between Dispatch and the stack's listener (dispatch://INFRA-7293,
-// plan task 2): it passes every request to the listener and back unchanged, but on
+// rosterFront is what stands between Dispatch and the stack's listener (dispatch://INFRA-7293):
+// it passes every request to the listener and back unchanged, but on
 // GET /v1/sessions it answers the listener's own sessions followed by synthetic ones, up to the
 // pad count. So Dispatch sees a roster of the pad's size (22,890 sessions, ten times production's
 // list) while the listener holds only the sessions the step registers: a roster of that size made

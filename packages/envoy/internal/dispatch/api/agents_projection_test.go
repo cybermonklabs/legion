@@ -30,12 +30,11 @@ import (
 )
 
 // agents_projection_test.go holds the agents lists' two kept values to what the base's live reads
-// answer, after each writer of their inputs (dispatch://INFRA-7293, plan task 1; tasks 4 and 5
-// build them): agent_activity, each session's open-ask count and last activity, to the base's
-// agentOpenAskCounts and agentLastActivityQuery (frozenAgentOpenAskCounts and
-// frozenAgentLastActivity, list_pages_test.go), and agent_roster with agent_roster_state to the
-// newest answered roster stored in route_roster. unread_counter_test.go holds the third,
-// user_agent_unread, the same way.
+// answer, after each writer of their inputs: agent_activity, each session's open-ask count and
+// last activity, to the base's agentOpenAskCounts and agentLastActivityQuery
+// (frozenAgentOpenAskCounts and frozenAgentLastActivity, list_pages_test.go), and agent_roster with
+// agent_roster_state to the newest answered roster stored in route_roster. unread_counter_test.go
+// holds the third, user_agent_unread, the same way.
 //
 // The tests are written before the kept values exist, so they name the head's tables and fill
 // batches in SQL text, and reference one Go symbol the base lacks, the boot's fill
@@ -1040,8 +1039,7 @@ func projectionRaceRows() []projectionRow {
 // agent_activity's inputs, a pod of the older build, a rollback, two writers at once and the fill
 // among them, every session's kept open-ask count and last activity are what the base's live
 // reads answer (frozenAgentOpenAskCounts, frozenAgentLastActivity), a session with neither
-// holding no row or a row of zeros (plan task 1; task 4 builds the table, its triggers and its
-// fill).
+// holding no row or a row of zeros.
 func TestTheAgentsProjectionAnswersWhatTheLiveReadAnswersAfterEachWrite(t *testing.T) {
 	t.Parallel()
 	t.Run(asOfCorpusDeriveRowName, func(t *testing.T) {
@@ -1269,10 +1267,9 @@ func rosterWith(roster []envoy.Session, index int, change func(*envoy.Session)) 
 // agent_roster holds the sessions of the newest answered roster stored, field by field, and
 // agent_roster_state its sent_at and the number of its distinct sessions, which is the number of
 // rows agent_roster holds; a silence and a refill store no sessions and leave both as they were,
-// as does the boot's fill over the silence, and a delete or a truncate of the row empties both
-// (plan task 1; task 4 builds the tables and the trigger on route_roster). The steps run in turn
-// on one database, each storing over the one before it, as one roster row is stored over through
-// a deployment's life.
+// as does the boot's fill over the silence, and a delete or a truncate of the row empties both.
+// The steps run in turn on one database, each storing over the one before it, as one roster row
+// is stored over through a deployment's life.
 func TestTheAgentRosterEqualsEachAnsweredRosterStored(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1448,11 +1445,11 @@ func rosterStateVersion(t *testing.T, database *store.Store) string {
 // fillBehind runs the boot's fill (store.Store.FillAgentProjection) on database's pool while
 // holder's transaction is open, and waits until the session copying the roster
 // (agent_roster_fill) queues behind a lock holder holds. A fill that answers first never waited for
-// holder, so it raced nothing, and fails the test with its answer. It answers the channel the
-// fill's error arrives on, which the row reads once holder has ended. The wait's one bound is the
-// test binary's deadline (testwait.Until); the test's end rolls holder back and waits for the fill
-// to return.
-func fillBehind(t *testing.T, database *store.Store, holder pgx.Tx) <-chan error {
+// holder, so it raced nothing, and fails the test with its answer. It answers that session's
+// backend process id, and the channel the fill's error arrives on, which the row reads once holder
+// has ended. The wait's one bound is the test binary's deadline (testwait.Until); the test's end
+// rolls holder back and waits for the fill to return.
+func fillBehind(t *testing.T, database *store.Store, holder pgx.Tx) (uint32, <-chan error) {
 	t.Helper()
 	ctx := context.Background()
 	filled := make(chan error, 1)
@@ -1466,13 +1463,17 @@ func fillBehind(t *testing.T, database *store.Store, holder pgx.Tx) <-chan error
 		_ = holder.Rollback(ctx)
 		testwait.Receive(t, "the boot's fill to return before its database goes", returned)
 	})
+	type reading struct {
+		Running []uint32
+		Queued  uint32
+	}
 	var answer error
 	answered := false
-	testwait.Until(t, "the boot's copy of the roster to queue behind the held transaction, or the fill to answer (the sessions running the copy)", func() ([]uint32, bool) {
+	queued := testwait.Until(t, "the boot's copy of the roster to queue behind the held transaction, or the fill to answer (the sessions running the copy)", func() (reading, bool) {
 		select {
 		case answer = <-filled:
 			answered = true
-			return nil, true
+			return reading{}, true
 		default:
 		}
 		rows, err := database.Pool.Query(ctx, `select pid from pg_stat_activity where datname = current_database() and query = 'select agent_roster_fill()'`)
@@ -1484,28 +1485,29 @@ func fillBehind(t *testing.T, database *store.Store, holder pgx.Tx) <-chan error
 			t.Fatalf("read the sessions copying the roster: %v", err)
 		}
 		for _, pid := range pids {
-			queued, err := storetest.QueuedBehind(ctx, holder, pid)
+			behind, err := storetest.QueuedBehind(ctx, holder, pid)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if queued {
-				return pids, true
+			if behind {
+				return reading{Running: pids, Queued: pid}, true
 			}
 		}
-		return pids, false
-	})
+		return reading{Running: pids}, false
+	}).Queued
 	if answered {
 		t.Fatalf("the boot's fill answered (%v) without queuing behind the held transaction: it raced nothing", answer)
 	}
-	return filled
+	return queued, filled
 }
 
 // TestTheBootsFillKeepsTheRosterStoredBeforeTheTrigger: over a roster row stored before the
 // trigger on route_roster existed, the boot's fill (store.FillAgentProjection) makes agent_roster
 // that row's sessions and agent_roster_state its sent_at and the number of those sessions; over no
-// roster row, or a silence, it keeps nothing; a second run writes nothing; and when a newer store
-// holds the roster row as the fill starts, both tables hold the newer roster and its count once
-// both have ended, never the older roster the fill found (plan task 1; task 4 builds the fill).
+// roster row, or a silence, it keeps nothing; and a second run writes nothing. A newer store races
+// the fill in both orders: when the store holds the roster row as the fill starts, and when the
+// fill holds the roster row as the store starts. In each, both tables hold the newer roster and its
+// count once both have ended, never the older roster the fill found.
 func TestTheBootsFillKeepsTheRosterStoredBeforeTheTrigger(t *testing.T) {
 	t.Parallel()
 	t.Run("no roster, a silence, an answer and a second run, in turn", func(t *testing.T) {
@@ -1551,12 +1553,56 @@ func TestTheBootsFillKeepsTheRosterStoredBeforeTheTrigger(t *testing.T) {
 			routeRosterTTL.Seconds(), routeRosterSilenceTTL.Seconds(), "", "").Scan(&stored); err != nil || !stored {
 			t.Fatalf("store the newer roster in the held transaction: stored %t, %v", stored, err)
 		}
-		filled := fillBehind(t, database, holder)
+		_, filled := fillBehind(t, database, holder)
 		commitTx(t, holder, "the newer store")
 		if err := testwait.Receive(t, "the boot's fill that waited for the newer store", filled); err != nil {
 			t.Fatalf("run the boot's fill of the agents projection: %v", err)
 		}
 		kept := requireStoredAnswer(t, database, newer, olderSent)
 		requireRosterKept(t, database, kept, "the boot's fill that waited for a newer store")
+	})
+	t.Run("the fill holding the roster row as a newer store starts", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database, corpus := rosterTemplate.open(t)
+		seed := readStoredRoster(t, database)
+		olderSent := storeRosterBeforeItsTrigger(t, database, true, changedRoster(corpus.Sessions, "older"))
+		requireRosterKept(t, database, seed, "an older roster stored with the trigger off over the seed's")
+		newer := changedRoster(corpus.Sessions, "newer")
+		encoded := []byte(listenerAnswer(t, newer))
+		// agent_roster_state names the seed's roster, so the fill copies the older roster's
+		// sessions and then waits to write that row, which holder locks, while it holds the roster
+		// row it read.
+		holder := beginRowTx(t, database)
+		execAll(t, holder, "lock agent_roster_state's row", `select sent_at from agent_roster_state for update`)
+		fillPID, filled := fillBehind(t, database, holder)
+		pids := make(chan uint32, 1)
+		stored := raceBehind(t, database, holder, "the newer store", func(ctx context.Context, conn *pgx.Conn) error {
+			pids <- conn.PgConn().PID()
+			var ok bool
+			return conn.QueryRow(ctx, storeRouteRosterQuery, true, encoded, olderSent.Add(time.Second),
+				routeRosterTTL.Seconds(), routeRosterSilenceTTL.Seconds(), "", "").Scan(&ok)
+		})
+		storePID := testwait.Receive(t, "the newer store's backend", pids)
+		var tuples []string
+		var behindFill bool
+		if err := holder.QueryRow(ctx, `
+			select coalesce(array_agg(relation::regclass::text) filter (where locktype = 'tuple'), '{}'), $2 = any(pg_blocking_pids($1))
+			from pg_locks where pid = $1`, storePID, fillPID).Scan(&tuples, &behindFill); err != nil {
+			t.Fatalf("read the newer store's locks: %v", err)
+		}
+		// Errorf: what both tables hold once both have ended is read whatever the store waited for.
+		if !behindFill || !slices.Equal(tuples, []string{"route_roster"}) {
+			t.Errorf("the newer store waits behind the fill: %t, for rows of %v; want it to wait behind the fill for the roster row the fill holds", behindFill, tuples)
+		}
+		commitTx(t, holder, "the lock on agent_roster_state's row")
+		if err := testwait.Receive(t, "the boot's fill the newer store waited for", filled); err != nil {
+			t.Fatalf("run the boot's fill of the agents projection: %v", err)
+		}
+		if err := testwait.Receive(t, "the newer store that waited for the fill", stored); err != nil {
+			t.Fatalf("store the newer roster: %v", err)
+		}
+		kept := requireStoredAnswer(t, database, newer, olderSent)
+		requireRosterKept(t, database, kept, "a newer store that waited for the boot's fill")
 	})
 }

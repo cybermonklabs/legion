@@ -1161,7 +1161,7 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
 3. Dispatch starts again and waits up to `LOADTEST_CORPUS_BOOT_SECONDS` (default 10,800, at most
    86,400, refused out of bounds before step 2) for `/healthz`: its first boot on the corpus runs
    the boot passes the seed does not settle (the server guide `large-test-database.md`), which
-   the base build had not finished in the 120 s every other boot waits. Then
+   take far longer than the 120 s every other boot waits. Then
    `loadgen seed` and `loadgen seed-refs`, as above, in their own projects `LGA` to `LGD`, so
    `seed.json` is theirs and every write kind of the default mix has its targets.
    With `--polls`, `loadgen seed-polls` follows them, as in a seed of no corpus.
@@ -1183,8 +1183,8 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    (Route mix, below). `-tokens-out` writes them elsewhere. Then Dispatch stops and boots again,
    with step 3's wait: the list seed's asks and messages name no node of the graph, and that boot's
    decisions step states them, once, in the template. Otherwise each step's boot on a clone owes
-   them, and on the ten-times corpus the base build's step boot had not reported `/healthz` in
-   its 120 s. The seed's log says how long that boot took
+   them, which on the ten-times corpus takes longer than its 120 s. The seed's log says how long
+   that boot took
    (`the boot after the list seed reported /healthz ok after N s`).
 5. `loadgen seed-finish`, the seed's last write, as above: the outbox, the block index, the
    reference keys, `vacuum analyze` and the commit recorder `public.loadtest_event_commits`.
@@ -1199,9 +1199,8 @@ the database step 2 filled is dumped there (`pg_dump -Fd`, one job a CPU) before
 again in its place with `after_first_boot: true`, and Dispatch starts again for step 4. The kept
 dump is then the corpus with that build's one-time passes that run before the server listens
 settled (the session-title fill and the decisions step's first phase among them), as production's
-database holds them: the base build's first boot on this corpus had not reported `/healthz` after
-3 hours, its decisions step's first phase still running when it was stopped. A run that fails
-before the second dump keeps the dump before the boot.
+database holds them: the first boot on this corpus takes hours, its decisions step's first phase
+the most of it. A run that fails before the second dump keeps the dump before the boot.
 With `LOADTEST_CORPUS_DUMP_IN=<path>`, such a dump is restored into the new database
 (`pg_restore -j`, log `$LOADTEST_ROOT/logs/corpus-restore.log`) in place of steps 1 and 2, and
 step 3's boot migrates it to the selected build's schema and runs that build's boot passes and

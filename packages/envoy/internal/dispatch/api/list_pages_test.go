@@ -32,7 +32,7 @@ import (
 )
 
 // list_pages_test.go holds the agents, marks and comment lists of /api/v2 to reading at most one
-// page of rows in SQL (dispatch://INFRA-7293, R1 and the Design, plan task 1, check c-pages). Each
+// page of rows in SQL (dispatch://INFRA-7293, R1 and the Design, check c-pages). Each
 // test reads through the HTTP handler and SQL alone, and names the kept tables and indexes later
 // tasks build (agent_roster, agent_activity, user_agent_unread, comments_artifact_created,
 // comment_anchor_artifacts) only in SQL text and in the names it compares a plan's
@@ -423,7 +423,7 @@ func readsThroughIndex(t testing.TB, database *store.Store, indexes map[string]b
 	return false
 }
 
-// The kept tables and indexes of the head (plan tasks 4 to 6), by the names a plan gives them.
+// The kept tables and indexes of the head, by the names a plan gives them.
 const (
 	agentRosterTable      = "agent_roster"
 	agentActivityTable    = "agent_activity"
@@ -799,8 +799,8 @@ func agentsPageHeapBound(limit, stores int) int { return limit * (2 + 2*stores) 
 // less than 90 s, the store that moves 1 session in 18 by 5 s leaves 1 old version among some 17
 // live ones, and the one that moves every session by 90 s leaves every old version below every
 // live one. So limit × (1 + stores) wherever a page from a position reads, but for the end page of
-// those two rosters, which passes every old version below the oldest session to find the end of
-// the list, as any read that finds it does.
+// those two rosters after that store, which passes every old version below the oldest session to
+// find the end of the list, as any read that finds it does.
 func agentsPageIndexBound(limit, stores int) int { return limit * (1 + stores) }
 
 // positionRead is what the statements of one request read of agent_roster, each run again as a
@@ -988,8 +988,10 @@ func vacuumRoster(t *testing.T, database *store.Store) {
 // removes at most its page of rows by filter and takes at most agentsPageIndexBound entries of
 // the index (positionReads), wherever the page starts. A read that starts the index at the
 // position's last_seen alone takes every entry of that last_seen before the position and removes
-// each by filter, which in the roster of one last_seen is up to the whole roster. The page after a
-// position 90 sessions from the end is read in the seed's roster alone (agentsPageIndexBound).
+// each by filter, which in the roster of one last_seen is up to the whole roster. After the store
+// that moved every session with no vacuum, an index read that must find the end of the list passes
+// every dead version below the last live entry, which in the rosters of one last_seen and of
+// groups is every old version, so there the end page is held to its sessions and not its bounds.
 // After each store, the pages walked by after answer every session once, in the list's order.
 func TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats(t *testing.T) {
 	t.Parallel()
@@ -1014,10 +1016,11 @@ func TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats(t *testing
 				what  string
 				moved func(index int) bool
 				by    int64
+				every bool
 			}{
-				{"a vacuum", nil, 0},
-				{"one store that moved 1 session in 18 by 5 s", func(index int) bool { return index%18 == 0 }, 5000},
-				{"a heartbeat cycle that moved every session by 90 s", func(int) bool { return true }, 90000},
+				{"a vacuum", nil, 0, false},
+				{"one store that moved 1 session in 18 by 5 s", func(index int) bool { return index%18 == 0 }, 5000, false},
+				{"a heartbeat cycle that moved every session by 90 s", func(int) bool { return true }, 90000, true},
 			} {
 				if store.moved != nil {
 					for index := range roster {
@@ -1027,7 +1030,7 @@ func TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats(t *testing
 					}
 					storeRoster(t, database, roster, "the roster of "+store.what)
 				}
-				requireAgentsPagesReadFromTheirPositions(t, database, roster, store.what, stores, shape.reshape == nil)
+				requireAgentsPagesReadFromTheirPositions(t, database, roster, store.what, stores, shape.reshape == nil || !store.every)
 			}
 		})
 	}
@@ -1036,10 +1039,10 @@ func TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats(t *testing
 // requireAgentsPagesReadFromTheirPositions reads the pages of
 // TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats over roster, which agent_roster
 // holds after state, stores the stores since a vacuum, and holds each to its sessions and its
-// bounds; endPage adds the page after a position 90 sessions from the end. After a store, it walks
-// every page by after (TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost walks
-// the rosters with none).
-func requireAgentsPagesReadFromTheirPositions(t *testing.T, database *store.Store, roster []envoy.Session, state string, stores int, endPage bool) {
+// bounds, but for the page after a position 90 sessions from the end, whose bounds it holds only
+// where endBounded is set. After a store, it walks every page by after
+// (TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost walks the rosters with none).
+func requireAgentsPagesReadFromTheirPositions(t *testing.T, database *store.Store, roster []envoy.Session, state string, stores int, endBounded bool) {
 	t.Helper()
 	order := rosterOrder(roster)
 	rows := agentRosterRows(t, database)
@@ -1048,14 +1051,15 @@ func requireAgentsPagesReadFromTheirPositions(t *testing.T, database *store.Stor
 	}
 	heapBound, indexBound := agentsPageHeapBound(maxListLimit, stores), agentsPageIndexBound(maxListLimit, stores)
 	type pageRead struct {
-		name     string
-		query    url.Values
-		from, to int
+		name      string
+		query     url.Values
+		from, to  int
+		unbounded bool
 	}
-	requests := []pageRead{{"the first page", url.Values{}, 0, maxListLimit}}
-	if endPage {
-		at := len(rows) - 91
-		requests = append(requests, pageRead{"the page after a position at the end", url.Values{"after": {rows[at].position()}}, at + 1, at + 1 + maxListLimit})
+	end := len(rows) - 91
+	requests := []pageRead{
+		{"the first page", url.Values{}, 0, maxListLimit, false},
+		{"the page after a position at the end", url.Values{"after": {rows[end].position()}}, end + 1, end + 1 + maxListLimit, !endBounded},
 	}
 	for _, position := range []struct {
 		name string
@@ -1063,12 +1067,12 @@ func requireAgentsPagesReadFromTheirPositions(t *testing.T, database *store.Stor
 	}{{"near the first", maxListLimit}, {"in the middle", len(rows) / 2}, {"deep in the roster", len(rows) - 290}} {
 		at, named := position.at, rows[position.at].position()
 		requests = append(requests,
-			pageRead{"after a position " + position.name, url.Values{"after": {named}}, at + 1, at + 1 + maxListLimit},
-			pageRead{"before a position " + position.name, url.Values{"before": {named}}, at - maxListLimit, at},
+			pageRead{"after a position " + position.name, url.Values{"after": {named}}, at + 1, at + 1 + maxListLimit, false},
+			pageRead{"before a position " + position.name, url.Values{"before": {named}}, at - maxListLimit, at, false},
 			pageRead{"between a position " + position.name + " and one within a page of it",
-				url.Values{"after": {named}, "before": {rows[at+maxListLimit/2].position()}}, at + 1, at + maxListLimit/2},
+				url.Values{"after": {named}, "before": {rows[at+maxListLimit/2].position()}}, at + 1, at + maxListLimit/2, false},
 			pageRead{"between a position " + position.name + " and one past a page of it",
-				url.Values{"after": {named}, "before": {rows[at+maxListLimit+37].position()}}, at + 1, at + 1 + maxListLimit},
+				url.Values{"after": {named}, "before": {rows[at+maxListLimit+37].position()}}, at + 1, at + 1 + maxListLimit, false},
 		)
 	}
 	rig := newRecordedRig(t, database, testServerOptions{}, roster)
@@ -1086,14 +1090,20 @@ func requireAgentsPagesReadFromTheirPositions(t *testing.T, database *store.Stor
 		}
 		reads := measureRequest(t, database, statements)
 		reads.log(t, what)
+		positions := positionReads(t, database, statements)
+		for _, run := range positions {
+			t.Logf("rows read by %s: %s", what, run)
+		}
+		if request.unbounded {
+			continue
+		}
 		for _, plan := range reads.plans() {
 			if read := plan.reads.heap(agentRosterTable); read > heapBound {
 				t.Errorf("%s read %d heap rows of agent_roster on its %s, more than its bound of %d for a page of %d after %d stores with no vacuum",
 					what, read, plan.name, heapBound, maxListLimit, stores)
 			}
 		}
-		for _, run := range positionReads(t, database, statements) {
-			t.Logf("rows read by %s: %s", what, run)
+		for _, run := range positions {
 			if run.filtered > float64(maxListLimit) || run.entries > float64(indexBound) || run.fetched > float64(heapBound) {
 				t.Errorf("%s, run under %s, removed %.0f rows of agent_roster by filter, took %.0f entries of %s and fetched %.0f heap rows: more than its page of %d, its bound of %d entries or its bound of %d heap rows after %d stores with no vacuum",
 					what, run.mode, run.filtered, run.entries, agentRosterIndex, run.fetched, maxListLimit, indexBound, heapBound, stores)
@@ -1576,7 +1586,7 @@ func frozenMarks(t *testing.T, database *store.Store, login string) []listedMark
 		return listedMark{"agent", session, fmt.Sprintf("unread_replies=%d read_through=%s cleared_before=%s pinned_at=%s",
 			unread, stamp(readThrough), stamp(cleared), stamp(pinnedAt))}, err
 	}, strings.ToLower(login), login, nil)
-	// The base orders the agent kind in Go, by session id in byte order (marksOf's slices.Sorted).
+	// The base orders the agent kind in Go, by session id in byte order.
 	slices.SortFunc(agents, func(left, right listedMark) int { return strings.Compare(left.id, right.id) })
 	marks = append(marks, agents...)
 	marks = append(marks, read("document", frozenDocumentMarks, func(row pgx.CollectableRow) (listedMark, error) {
@@ -1965,9 +1975,9 @@ func commentLists(t *testing.T, database *store.Store, corpus listseed.Corpus) [
 
 // TestTheV2CommentPageReadsAtMostItsPageOfRows: a page of the issue's 10,000 comments, of the
 // document's 10,000, and of the issue's kept to its document (artifact=) reads at most its page of
-// comment rows on both plans, its ids and total through the index of its list's order (plan task
-// 6; the artifact= list's on comment_anchor_artifacts, of whose rows it reads at most its page
-// too), at its first page, at offset 5000, at its last page and past its end, and answers the
+// comment rows on both plans, its ids and total through the index of its list's order (the
+// artifact= list's on comment_anchor_artifacts, of whose rows it reads at most its page too), at
+// its first page, at offset 5000, at its last page and past its end, and answers the
 // base's list's comments.
 func TestTheV2CommentPageReadsAtMostItsPageOfRows(t *testing.T) {
 	t.Parallel()

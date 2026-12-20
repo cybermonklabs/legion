@@ -25,7 +25,7 @@ import (
 )
 
 // rows_read_test.go is the rows-read measure of the list page tests (list_pages_test.go,
-// dispatch://INFRA-7293 plan task 1) and its control: what each statement a request sent read of
+// dispatch://INFRA-7293) and its control: what each statement a request sent read of
 // each table, counted from the plan PostgreSQL ran it by, once on the plan made for its values (the
 // custom plan) and once on the generic plan a prepared statement can settle on, which is the plan
 // an index is lost in.

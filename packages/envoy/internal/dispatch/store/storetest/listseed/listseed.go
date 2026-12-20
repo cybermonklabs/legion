@@ -1,5 +1,5 @@
-// Package listseed writes the corpus Dispatch's list pages are measured on (dispatch://INFRA-7293,
-// plan task 1): a roster of sessions with their events and asks, people with marks of every kind
+// Package listseed writes the corpus Dispatch's list pages are measured on (dispatch://INFRA-7293):
+// a roster of sessions with their events and asks, people with marks of every kind
 // and direct threads to sessions, an issue with many comments and events, and a document with many
 // comments. The api package's page tests (list_pages_test.go) seed one template with TestSizes and
 // clone it for each test, and the load test's seed of the stack (`loadgen seed-lists`) calls the
@@ -98,7 +98,7 @@ type Sizes struct {
 	People           []Person
 }
 
-// TestSizes are the sizes the api package's page tests seed (plan task 1): 22,890 sessions;
+// TestSizes are the sizes the api package's page tests seed: 22,890 sessions;
 // person-0 with 10,000 issue marks and 1,000 of each other stored kind, and 10,000 threads to 10
 // sessions; person-1 with 10,000 threads to 10,000 sessions; person-2 with 10 threads to the same
 // 10 sessions as person-0; four more people with a little of everything; an issue with 10,000
