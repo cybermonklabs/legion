@@ -81,7 +81,7 @@ A Dispatch issue is `dispatch.issue.<KEY>.>`, and a Dispatch document `dispatch.
 ## Roles and team topics
 
 - Publish to a role with `envoy_publish(topic="notifications.role.<role>", ...)`. Never subscribe to a role topic: the listener forwards a role message to its holder only.
-  `envoy_role_get(role=...)` names the holder, its `holder_state` and its `last_seen`, in a Legion pane too.
+  `envoy_role_get(role=...)` names the holder.
 - When no live session holds the role, Envoy keeps the message for one hour (`kept_until`) and hands it to the next session that holds the role live.
   Neither a kept answer nor a publish error releases the claim: an `unresponsive` holder keeps its role.
 - From a shell with no Envoy tools, read a role's holder in bash where `ENVOY_TOKEN_FILE` is set (the `<(...)` keeps the token out of `curl`'s arguments):
