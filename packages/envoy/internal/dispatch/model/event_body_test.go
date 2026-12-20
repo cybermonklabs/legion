@@ -1,7 +1,5 @@
 package model
 
-//ci:reads packages/contracts/fixtures/dispatch-event-body.json TestEventBodyFixtureIsWhatEventBodyAnswers compares the bytes this file's bodies and EventBody's answers for them write with the committed fixture, which it writes again under UPDATE_GOLDEN=1
-
 import (
 	"bytes"
 	"encoding/json"
