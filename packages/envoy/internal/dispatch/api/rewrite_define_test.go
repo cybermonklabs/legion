@@ -1441,6 +1441,58 @@ func TestARewritesFirstCallEndsBeforeTheRunReadsAsStopped(t *testing.T) {
 	}
 }
 
+// A Rewrite and a Define say why their model call gave nothing, by what happened. A call the
+// group's share of its deployment cannot serve in time is refused before any request, and the
+// reason says the quota is full and when a press can be served, the wait the share named, under a
+// minute: the share's minute of tokens is spent and its clock stands still, so a call would wait
+// for the refill of its charge, which a call bound of 2 s refuses at once. A call that was made on
+// an unpaced group and ran out of its 2 s, its model answering only after 5 s, says it did not
+// answer in time.
+func TestARewriteAndADefineSayWhetherTheQuotaWasFullOrTheModelDidNotAnswerInTime(t *testing.T) {
+	t.Parallel()
+	quotaFull := regexp.MustCompile(`^Dispatch's model quota is full; try again in [1-5]?[0-9] s$`)
+	for _, row := range []struct {
+		name                   string
+		spent                  bool
+		rewriteReason, failure *regexp.Regexp
+	}{
+		{name: "the quota full", spent: true, rewriteReason: quotaFull, failure: quotaFull},
+		{name: "a call past its bound",
+			rewriteReason: regexp.MustCompile(`^the model gave no rewrite: it did not answer in time$`),
+			failure:       regexp.MustCompile(`^the model gave no definition: it did not answer in time$`)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var share *modelpace.Caller
+			if row.spent {
+				fake := clocktest.New(time.Now())
+				share = modelpace.New(modelpace.Config{Now: fake.Now, Sleep: fake.Sleep}).Join(modelpace.Share{
+					Deployment:      modelpace.Deployment{Kind: "openai-chat", Host: "stand-in", Name: "reviewer"},
+					TokensPerMinute: 2 * reviewer.DefaultOutputTokens,
+				})
+				if _, err := share.Reserve(t.Context(), 0, 2*reviewer.DefaultOutputTokens); err != nil {
+					t.Fatalf("spend the share's minute of tokens: %v", err)
+				}
+			}
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{pace: share, timeout: 2 * time.Second, rules: []modeltest.Rule{
+				{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: 5 * time.Second}},
+				{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[]}`, Delay: 5 * time.Second}},
+			}})
+			id := rig.ask(rewriteQuestion + " The store holds it.")
+			rig.rewrite(id)
+			if reason := rig.waitRewrite(id, model.RewriteFailed); !row.rewriteReason.MatchString(reason) {
+				t.Errorf("the Rewrite failed with %q, want %s", reason, row.rewriteReason)
+			}
+			if defined := rig.define("alice", map[string]any{"ask_id": id, "words": []string{"store"}}); !row.failure.MatchString(defined.Failure) {
+				t.Errorf("the Define failed with %q, want %s", defined.Failure, row.failure)
+			}
+			if requests := len(rig.stand.Requests()); row.spent && requests != 0 {
+				t.Errorf("the stand-in got %d requests, want none: the quota refused both calls", requests)
+			}
+		})
+	}
+}
+
 // A run a stopped process left reads as failed once it is older than askRewriteBound, with the
 // reason "the rewrite did not finish", and the next press starts a new run in its place.
 func TestARewriteThatNeverEndedReadsAsFailedAndANewPressReplacesIt(t *testing.T) {
