@@ -13,12 +13,19 @@ import {
 } from "@tanstack/react-query";
 
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
-import { INBOX_WAITING_ON_ME, inboxAsksOf, inboxThreadsOf } from "../features/inbox/one-read";
+import {
+  INBOX_WAITING_ON_ANYONE,
+  INBOX_WAITING_ON_ME,
+  inboxAsksOf,
+  inboxThreadsOf,
+  withoutAsks,
+} from "../features/inbox/one-read";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
   api,
+  apiErrorCodeIn,
   isFinalGitHubProxyError,
   type MyInboxRead,
   REFERENCE_TARGETS_MAX,
@@ -26,6 +33,7 @@ import {
 } from "./client";
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
+import { APP_QUERY_DEFAULTS } from "./query-client";
 import type {
   DeliveryLiveView,
   DeliveryMeasuresResponse,
@@ -56,16 +64,22 @@ export const whoAmIQuery = () =>
  *  (`api/event-refresh.ts`). */
 export const myInboxKey = ["me-inbox"] as const;
 
-/** The Inbox number's parts from the one read's counts alone (`shape=counts`): the asks waiting on the
- *  reader, their unread threads, agent conversations among them, and `needs_you`, their sum,
+/** The Inbox number's parts from the one read's counts alone (`shape=counts`): the asks waiting on
+ *  the reader, their unread threads, agent conversations among them, and `needs_you`, their sum,
  *  which `useInboxCount` adds the credential requests to. Each list read writes the counts it
  *  answered here as well (`readMyInbox`), so while the Inbox's list is drawn this read is never
- *  made: the number comes from the list. It never goes stale on its own - an event, or a list
- *  read, is what moves it - so leaving the Inbox sends no count read until one of them does. */
+ *  made: the number comes from the list. A mount never reads it - an event, or a list read, is
+ *  what moves it - so leaving the Inbox sends no count read until one of them does; a focus reads
+ *  it again once it is older than every other read's staleness (`APP_QUERY_DEFAULTS`), as the
+ *  count reads it replaces were read again, since events missed while the page was hidden would
+ *  otherwise leave it behind. */
 export const myInboxCountQuery = () =>
   queryOptions({
     queryKey: [...myInboxKey, "count"],
     queryFn: async () => (await api.getMyInbox({ shape: "counts" })).answer.counts,
+    // TanStack fetches on focus for `true` only where the query is stale, which this one never is.
+    refetchOnWindowFocus: (query) =>
+      query.isStaleByTime(APP_QUERY_DEFAULTS.staleTime) ? "always" : false,
     staleTime: Number.POSITIVE_INFINITY,
   });
 
@@ -81,16 +95,21 @@ interface PendingInboxReads {
 
 const pendingInboxReads = new WeakMap<QueryClient, PendingInboxReads>();
 
+/** The refusal of a read naming a person nobody has signed in with (`readMyInbox`). */
+const UNKNOWN_PERSON: ReadonlySet<string> = new Set(["ASSIGNEE_NOT_ALLOWED"]);
+
 /**
  * One read of the one Inbox read for each `waitingOn` the reads asked for in this turn of the
  * event loop, sent once the turn ends: so the list's two halves, which fetch together, send one
  * request, and a half fetched alone - a write's refresh of its own key - sends one of its own,
  * read after that write, as before. A threads half names no `waitingOn` (the threads and the
  * counts are always the reader's own) and takes whichever read the turn sends, the reader's own
- * where none other is asked for. Each answer's counts are written to the count read
- * (`myInboxCountQuery`), so the Inbox number moves with the list, unless the count read changed
- * after the request left - a write's own optimistic count, or a newer read - which is newer than
- * what the answer knows.
+ * where none other is asked for. A person nobody has signed in with (400
+ * `ASSIGNEE_NOT_ALLOWED`: an address naming somebody the people list does not hold) waits on
+ * nothing, so their read answers no asks, with the reader's own threads and counts. Each
+ * answer's counts are written to the count read (`myInboxCountQuery`), so the Inbox number moves
+ * with the list, unless the count read changed after the request left - a write's own optimistic
+ * count, or a newer read - which is newer than what the answer knows.
  */
 function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRead> {
   let pending = pendingInboxReads.get(client);
@@ -105,7 +124,7 @@ function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRe
         if (started !== undefined) return started;
         const countKey = myInboxCountQuery().queryKey;
         const sentAt = Date.now();
-        const read = api
+        const sent = api
           .getMyInbox(who === INBOX_WAITING_ON_ME ? {} : { waiting_on: who })
           .then((answered) => {
             if ((client.getQueryState(countKey)?.dataUpdatedAt ?? 0) <= sentAt) {
@@ -113,6 +132,13 @@ function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRe
             }
             return answered;
           });
+        const read =
+          who === INBOX_WAITING_ON_ME || who === INBOX_WAITING_ON_ANYONE
+            ? sent
+            : sent.catch((error: unknown) => {
+                if (!apiErrorCodeIn(error, UNKNOWN_PERSON)) throw error;
+                return readOf(INBOX_WAITING_ON_ME).then(withoutAsks);
+              });
         reads.set(who, read);
         return read;
       };

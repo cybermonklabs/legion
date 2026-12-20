@@ -17,6 +17,7 @@ import {
   getInbox,
   getIssue,
   getIssueEvents,
+  getMyInbox,
   patchIssue,
   putIssueState,
   putProjectDefaultAssignee,
@@ -54,6 +55,7 @@ import {
 import { expectInboxCount } from "./inbox-threads";
 import { onBody } from "./keyboard-issue";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { inboxRead } from "./pick-writes";
 import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
@@ -286,7 +288,7 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     { question: "Which delayed thread should refresh?" },
     session
   );
-  const snapshot = await getInbox();
+  const snapshot = await getMyInbox();
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   // Every request the page sends from its load on, for the quiet after the snapshot lands.
@@ -300,7 +302,7 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
   // Only the first response is held on the pre-event snapshot; a refresh the client issues
   // after the event reaches the real server, exactly as a browser's would.
   let heldFirstInbox = false;
-  await page.route("**/api/v1/inbox", async (route) => {
+  await page.route(inboxRead, async (route) => {
     if (heldFirstInbox) {
       await route.continue();
       return;
@@ -361,7 +363,10 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
   await patchIssue(hiddenIssue.key, { assignee: "bob" });
   const visibleAsk = await createAsk(visibleIssue.key, { question: "Visible question" }, session);
   const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Hidden question" }, session);
-  const snapshot = await getInbox();
+  // The list of two people's asks reads every open ask (`waiting_on=anyone`) and keeps theirs:
+  // bob's ask is in every answer of it, and off screen until the filter widens.
+  const listed = "/?assignee=alice&assignee=carol";
+  const snapshot = await getMyInbox({ waiting_on: "anyone" });
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   let inboxReads = 0;
@@ -371,14 +376,14 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
   const releaseList = Promise.withResolvers<void>();
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
-    const path = new URL(request.url()).pathname;
-    if (path === "/api/v1/inbox") inboxReads += 1;
-    if (path === `/api/v1/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
+    const url = new URL(request.url());
+    if (inboxRead(url)) inboxReads += 1;
+    if (url.pathname === `/api/v1/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
   });
-  await page.goto("/");
+  await page.goto(listed);
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
   inboxReads = 0;
-  await page.route("**/api/v1/inbox", async (route) => {
+  await page.route(inboxRead, async (route) => {
     if (!holdInbox) {
       await route.fallback();
       return;
@@ -442,8 +447,9 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
       session
     );
     await expect.poll(() => inboxReads).toBeGreaterThanOrEqual(2);
-    // Widening the filter is a client-side replace, so the page keeps everything it was
-    // holding - the marker this test is about included.
+    // Widening the filter to everyone keeps the read the page holds (`waiting_on=anyone`), so it
+    // is a client-side replace: the page keeps everything it was holding - the marker this test is
+    // about included.
     await clearAssigneeFilter(page);
     await closeAssigneeFilter(page);
     const hiddenCard = await askCard(page, hiddenAsk.id);
@@ -1270,9 +1276,7 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
     );
     // The gap's whole-cache refresh refetches the inbox list; once that has answered, and the held
     // credential list has been asked again, every refetch the gap started is on the wire.
-    const refreshed = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/v1/inbox"
-    );
+    const refreshed = page.waitForResponse((response) => inboxRead(new URL(response.url())));
     forceGap = true;
     await disconnectLiveSockets();
     // The jump repeats because the 1012 close may not have reached the page when the first one
@@ -1730,7 +1734,9 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
   await patchIssue(hiddenIssue.key, { assignee: "bob" });
   const visibleAsk = await createAsk(visibleIssue.key, { question: "Visible question" }, session);
   const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Hidden question" }, session);
-  const snapshot = await getInbox();
+  // The list of two people's asks reads every open ask (`waiting_on=anyone`) and keeps theirs:
+  // bob's ask is in every answer of it, and off screen until the filter widens.
+  const snapshot = await getMyInbox({ waiting_on: "anyone" });
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
@@ -1747,7 +1753,7 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
     "websocket",
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
-  await page.goto("/");
+  await page.goto("/?assignee=alice&assignee=carol");
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
   const socket = await liveSocket;
 
@@ -1755,7 +1761,7 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
   const secondRequested = Promise.withResolvers<void>();
   const releaseSecond = Promise.withResolvers<void>();
   const releaseRest = Promise.withResolvers<void>();
-  await page.route("**/api/v1/inbox", async (route) => {
+  await page.route(inboxRead, async (route) => {
     inboxLoads += 1;
     if (inboxLoads === 1) {
       secondRequested.resolve();

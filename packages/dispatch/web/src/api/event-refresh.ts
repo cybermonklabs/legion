@@ -13,7 +13,6 @@ import {
   architectureSourcesQuery,
   inboxKey,
   inboxThreadsKey,
-  inboxThreadsQuery,
   myAsksKey,
   myInboxKey,
   myRepliesKey,
@@ -1139,10 +1138,12 @@ function issueWriteTargets(
   }
 
   // Ask rows show the same gate as well as the issue's title, status, priority and assignee.
-  // A close drops the issue's rows. A reopen puts its open asks back, so the Inbox must
-  // refresh even if it has no row of the issue to test.
+  // A close drops the issue's rows. A reopen puts its open asks back, and an assignee move to or
+  // from the viewer can make an ask without an explicit recipient wait on them: the Inbox lists
+  // the reader's own asks alone (`waiting_on=me`), so it holds no row of such an ask to test, and
+  // must refresh whatever rows it has.
   if (!created) {
-    if (moved("closed_at") && !closed) {
+    if ((moved("closed_at") && !closed) || (moved("assignee") && namesViewer(event, viewer))) {
       targets.push({ queryKey: inboxKey });
     } else if (
       closed ||
@@ -2622,20 +2623,13 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   if (POST_CORRECTIONS[event.type] !== undefined) {
     targets.push(SEARCH_ANSWERS);
   }
-  // The one Inbox read moves with every Inbox row and count it holds: whatever refreshes the
-  // Inbox's asks, the reader's ask counts or their threads refreshes the whole read - its count
-  // (`myInboxKey`), every list of its asks and its threads, which one request answers
-  // (`readMyInbox`). A row test of the asks alone cannot stand in: a list of the reader's own
-  // asks holds no row of an ask that has just come to wait on them.
+  // The one read's count (`myInboxKey`) moves with every Inbox row and count it holds: whatever
+  // refreshes the Inbox's asks, the reader's ask counts or their threads refreshes it too, so the
+  // Inbox number moves with the rows it counts. The asks and threads keep their own rules above;
+  // each of their reads writes the counts it answers (`readMyInbox`).
   const movesInbox = targets.some(({ queryKey }) =>
     [inboxKey, myAsksKey, myRepliesKey].some((prefix) => partialMatchKey(queryKey, prefix))
   );
-  if (movesInbox) {
-    targets.push(
-      { queryKey: myInboxKey },
-      { queryKey: inboxKey },
-      { exact: true, queryKey: inboxThreadsQuery().queryKey }
-    );
-  }
+  if (movesInbox) targets.push({ queryKey: myInboxKey });
   return targets;
 }

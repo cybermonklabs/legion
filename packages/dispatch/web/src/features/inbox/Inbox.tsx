@@ -14,7 +14,14 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import { askThreadQuery, inboxKey, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import {
+  askThreadQuery,
+  inboxKey,
+  inboxQuery,
+  myInboxCountQuery,
+  usersQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -140,7 +147,7 @@ import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
-import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
+import { blockedOnYouText, needsYou, needsYouBesideList, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, RowDismissContext } from "./DismissControl";
 import {
@@ -196,7 +203,7 @@ import {
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
-import { inboxWaitingOn } from "./one-read";
+import { INBOX_WAITING_ON_ME, inboxWaitingOn } from "./one-read";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
@@ -1492,7 +1499,16 @@ function InboxBody({
   // which only this page and its drawer read; the list below is a client-side partition of it,
   // so an answered row leaves every list of it at once. Its threads come from the same request.
   const whoAmI = useQuery(whoAmIQuery());
-  const inbox = useQuery(inboxQuery(inboxWaitingOn(filter.assignees, whoAmI.data?.login)));
+  const waitingOn = inboxWaitingOn(filter.assignees, whoAmI.data?.login);
+  // Read once the sign-in read has answered, as the threads are (`useInboxThreadRows`), so the two
+  // halves start in one commit and send one request, and an Assignee choice naming the reader
+  // reads their own list from the first request.
+  const inbox = useQuery({ ...inboxQuery(waitingOn), enabled: whoAmI.data !== undefined });
+  // What the Blocked on you control counts while the list is somebody else's asks: the one read's
+  // count of the reader's own (its counts are the reader's whoever the list is of), and the
+  // reader's own list as the cache last held it, for the age of the oldest. Neither is read here.
+  const ownAsks = useQuery({ ...inboxQuery(), enabled: false }).data;
+  const askCounts = useQuery({ ...myInboxCountQuery(), enabled: false }).data;
   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
   const show: InboxShow = filter.show ?? "inbox";
@@ -3978,8 +3994,14 @@ function InboxBody({
   // an unread list as empty would be no number of the reader's. No switch is drawn beside an
   // agent narrowing or in the Dismissed view, where a count over the whole inbox would
   // contradict the list under it.
-  const waiting = needsYou(adoptedInbox ?? [], credentials.requests, viewer);
-  const waitingCounted = credentials.status === "listed" && waiting.count > 0;
+  const waiting =
+    waitingOn === INBOX_WAITING_ON_ME
+      ? needsYou(adoptedInbox ?? [], credentials.requests, viewer)
+      : needsYouBesideList(askCounts?.asks_waiting, ownAsks ?? [], credentials.requests, viewer);
+  const counted =
+    credentials.status === "listed" && waiting !== undefined && waiting.count > 0
+      ? waiting
+      : undefined;
   const blockedOnYou = filter.section === "needs-you";
   const inboxSwitch: SegmentedControlProps | undefined =
     agent !== undefined || done
@@ -4004,10 +4026,10 @@ function InboxBody({
           parts: [
             { label: "All", value: "all" },
             {
-              count: waitingCounted ? waiting.count : undefined,
+              count: counted?.count,
               label: "Blocked on you",
               short: "You",
-              title: blockedOnYouText(waitingCounted ? waiting : undefined),
+              title: blockedOnYouText(counted),
               value: "needs-you",
             },
           ],

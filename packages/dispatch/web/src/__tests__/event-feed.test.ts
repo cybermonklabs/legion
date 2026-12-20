@@ -25,7 +25,7 @@ import {
   issueResultsQuery,
   issueStepsQuery,
   listingFirstPageQuery,
-  myInboxCountQuery,
+  myRepliesOwnerQuery,
   prioritiesQuery,
   priorityHistoryQuery,
   prioritySummaryQuery,
@@ -212,7 +212,8 @@ const READS = {
     key: ["reference-targets", ["dispatch://CORE-1/comment/comment-1", "dispatch://CORE-1/spec"]],
   },
   referencesTab: { key: ["issue", "CORE-1", "references"] },
-  replies: { key: myInboxCountQuery().queryKey },
+  // A read under the viewer's Replies prefix: one owner's unread set no other row here names.
+  replies: { key: myRepliesOwnerQuery({ artifact: "artifact-replies" }).queryKey },
   // CORE-1's checks and results, which its Verification tab reads.
   results: { key: issueResultsQuery("CORE-1").queryKey },
   rootComment: { key: commentQuery("root-1").queryKey },
@@ -726,26 +727,28 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail", "steps"],
     spares: ["otherSteps", "summary"],
   },
-  // An assignee write moves the questions without explicit recipients from one person to another, and
-  // every reader's Inbox read holds every open question of the issue, so a test against the rows
-  // she holds finds every list it moves. An Inbox holding no row of the issue has nothing to move
-  // whoever the event names - nobody, as a server mid-deploy writes it, or the reader herself -
-  // and only her thread rows, which the names decide, are read again.
-  "an assignee change naming nobody leaves an Inbox that lists no row of the issue alone": {
-    event: event("issue.updated", issue({ ancestors: [], changed: ["assignee"] })),
-    page: { inboxHolds: false },
-    refreshes: ["detail", "replies"],
-    spares: ["inbox", "summary", "pinned"],
-  },
-  "an assignee move naming the viewer leaves an Inbox that lists no row of the issue alone": {
-    event: event(
-      "issue.updated",
-      issue({ ancestors: [], changed: ["assignee"], thread_logins: ["alice"] })
-    ),
-    page: { inboxHolds: false },
-    refreshes: ["detail", "replies"],
-    spares: ["inbox", "summary", "pinned"],
-  },
+  // An assignee write moves the questions without explicit recipients from one person to another.
+  // The Inbox lists the reader's own asks alone (`waiting_on=me`), so a move that may name the
+  // reader - nobody named, as a server mid-deploy writes it, or the reader herself - can bring an
+  // ask of the issue into her list though she holds no row of it: her asks are read again, with
+  // her thread rows, which the names decide.
+  "an assignee change naming nobody refreshes the reader's asks though they list no row of the issue":
+    {
+      event: event("issue.updated", issue({ ancestors: [], changed: ["assignee"] })),
+      page: { inboxHolds: false },
+      refreshes: ["detail", "replies", "inbox"],
+      spares: ["summary", "pinned"],
+    },
+  "an assignee move naming the viewer refreshes the reader's asks though they list no row of the issue":
+    {
+      event: event(
+        "issue.updated",
+        issue({ ancestors: [], changed: ["assignee"], thread_logins: ["alice"] })
+      ),
+      page: { inboxHolds: false },
+      refreshes: ["detail", "replies", "inbox"],
+      spares: ["summary", "pinned"],
+    },
   "an assignee move between two other people leaves an Inbox that lists no row of the issue alone":
     {
       event: event(

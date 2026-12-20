@@ -92,3 +92,23 @@ export function needsYou(
     );
   return { count: since.length, oldest };
 }
+
+/** `needsYou` while the list on screen is somebody else's asks (an Assignee choice naming another
+ *  person reads only theirs): the reader's asks counted by the one read's count of them
+ *  (`asksWaiting`, by the same rule, `inbox-counts.test.ts`), which every read answers whoever the
+ *  list is of, plus the requests they may decide; the oldest from the reader's own asks the cache
+ *  still holds (`ownAsks`, none on a load straight onto such a list) and the requests. Undefined
+ *  until a read has answered the count, which no number is drawn from. */
+export function needsYouBesideList(
+  asksWaiting: number | undefined,
+  ownAsks: readonly InboxRow[],
+  credentialRequests: readonly CredentialPendingRow[],
+  viewer: string | undefined
+): NeedsYou | undefined {
+  if (asksWaiting === undefined) return undefined;
+  const requests = credentialRequests.filter(awaitsDecision).length;
+  return {
+    count: asksWaiting + requests,
+    oldest: needsYou(ownAsks, credentialRequests, viewer).oldest,
+  };
+}

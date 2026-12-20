@@ -335,7 +335,10 @@ test("Assignee maps onto waiting_on: one person, two people and Everyone, and th
   }
 });
 
-test("opening an ask draws its whole thread from the list's answer and sends no read", async ({
+// The open is measured alone: the reads the step that opens the ask sends, with read marks held so
+// no event of the reader's own refreshes anything meanwhile. On the way to the ask, `j` opens the
+// rows before it, a thread row reading its thread as on `main`; those reads are not the ask's.
+test("opening an ask draws its whole thread from the list's answer and sends no read @phone", async ({
   browser,
 }) => {
   const seeded = await seed();
@@ -347,6 +350,7 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
   );
   try {
     const page = await context.newPage();
+    await holdReadMarks(page);
     await page.goto("/");
     const row = rowOf(page, seeded.question);
     await expect(row).toHaveCount(1);
@@ -354,10 +358,13 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
     const sent = watchReads(page);
     if (phone) {
       // A tap, with no hover before it.
+      sent.length = 0;
       await row.tap();
     } else {
       await page.locator("body").click({ position: { x: 1, y: 1 } });
       for (let step = 0; step < 20 && !page.url().includes(`item=${seeded.question}`); step++) {
+        await page.waitForLoadState("networkidle");
+        sent.length = 0;
         await page.keyboard.press("j");
       }
       expect(page.url()).toContain(`item=${seeded.question}`);
@@ -365,7 +372,8 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
     const card = page.getByTestId(`ask-${seeded.question}`);
     await expect(card.getByText("Which rollout flag?")).toBeVisible();
     await expect(card.getByText(seeded.questionReply)).toBeVisible();
-    expect(sent.filter((path) => !path.startsWith("/api/v1/me/threads/"))).toEqual([]);
+    await page.waitForTimeout(1_000);
+    expect(sent).toEqual([]);
   } finally {
     await context.close();
   }

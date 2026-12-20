@@ -1,9 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { waitFor } from "@testing-library/react";
 
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { inboxQuery, inboxThreadsQuery, myInboxCountQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
@@ -99,6 +99,84 @@ test("an Assignee choice reads its own waiting_on, and the threads join that one
 
   expect(getMyInbox.mock.calls).toEqual([[{ waiting_on: "bob" }]]);
 });
+
+test("a person nobody signed in with waits on nothing: no asks, and the threads and counts are the reader's own", async () => {
+  const thread = replyRow("thread-1");
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation(async (query = {}) => {
+    if (query.waiting_on === "carol") {
+      throw new ApiError(400, { code: "ASSIGNEE_NOT_ALLOWED", message: "carol has not signed in" });
+    }
+    return {
+      answer: answerOf([issueAsk({ id: "ask-own" })], [thread]),
+      asOf: "2026-12-20T00:00:00Z",
+    };
+  });
+  restores.push(getMyInbox);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  const [asks, threads] = await Promise.all([
+    client.fetchQuery(inboxQuery("carol")),
+    client.fetchQuery(inboxThreadsQuery()),
+  ]);
+
+  expect(asks).toEqual([]);
+  expect(threads.rows?.map((row) => row.thread_id)).toEqual(["thread-1"]);
+  expect(getMyInbox.mock.calls).toEqual([[{ waiting_on: "carol" }], [{}]]);
+  const counts: unknown = client.getQueryData(myInboxCountQuery().queryKey);
+  expect(counts).toMatchObject({ asks_waiting: 1, threads_unread: 1 });
+});
+
+test("any other refusal of a person's read is the read's refusal", async () => {
+  const getMyInbox = spyOn(api, "getMyInbox").mockRejectedValue(
+    new ApiError(503, { code: "TEST_REFUSED" })
+  );
+  restores.push(getMyInbox);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  await expect(client.fetchQuery(inboxQuery("bob"))).rejects.toMatchObject({
+    code: "TEST_REFUSED",
+  });
+  expect(getMyInbox).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  ["older than the page's staleness", 31_000, 1],
+  ["fresher than the page's staleness", 1_000, 0],
+] as const)(
+  "a count %s: a mount reads nothing, and a focus reads it again only when it is old",
+  async (_age, ageMs, reads) => {
+    const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue({
+      answer: answerOf([], []),
+      asOf: "2026-12-20T00:00:00Z",
+    });
+    restores.push(getMyInbox);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(
+      myInboxCountQuery().queryKey,
+      { asks_waiting: 1, by_type: {}, needs_you: 1, threads_unread: 0 },
+      { updatedAt: Date.now() - ageMs }
+    );
+    const stop = new QueryObserver(client, myInboxCountQuery()).subscribe(() => {});
+    // A client hears focus once mounted, as `QueryClientProvider` mounts the page's.
+    client.mount();
+    try {
+      await Promise.resolve();
+      expect(getMyInbox).not.toHaveBeenCalled();
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      // The client hears a focus after it resumes paused writes; a resume asked now settles after
+      // its own, so the focus has been handled and its fetch, if any, started.
+      await client.resumePausedMutations();
+      expect(client.isFetching({ queryKey: myInboxCountQuery().queryKey })).toBe(reads);
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(getMyInbox.mock.calls).toEqual(reads === 0 ? [] : [[{ shape: "counts" }]]);
+    } finally {
+      client.unmount();
+      stop();
+      focusManager.setFocused(undefined);
+    }
+  }
+);
 
 test("an answer's event reads both halves again in one request, and both show the answer", async () => {
   const ask = issueAsk({ id: "ask-1" });

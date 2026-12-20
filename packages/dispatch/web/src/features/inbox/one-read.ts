@@ -11,6 +11,7 @@
 
 import type { MeInbox, MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 
+import type { MyInboxRead } from "../../api/client";
 import type { InboxRow, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { EVERYONE_FILTER_VALUE, UNASSIGNED_FILTER_VALUE } from "./sections";
 
@@ -29,6 +30,13 @@ export function inboxAsksOf(answer: MeInbox): InboxRow[] {
     if (entry.kind === "ask" && entry.ask != null) asks.push(entry.ask as unknown as InboxRow);
   }
   return asks;
+}
+
+/** `read` with its ask entries taken out: the answer for a person who waits on nothing, whose
+ *  threads and counts are still the reader's own. */
+export function withoutAsks(read: MyInboxRead): MyInboxRead {
+  const items = (read.answer.items ?? []).filter((entry) => entry.kind !== "ask");
+  return { ...read, answer: { ...read.answer, items, total: items.length } };
 }
 
 /** The Reply and Agent rows an answer lists, newest write first, as one unpaged page of the
