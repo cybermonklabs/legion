@@ -1,7 +1,7 @@
 -- 20261219054623_ci_check_runs.up.sql
 --
--- Dispatch's CI record of check runs, and the CI-lane intake's own state (INFRA-3663, plan
--- plan-ci-from-events v11, W2-E1). Only the CI-lane intake writes these tables
+-- Dispatch's CI record of check runs, and the CI-lane intake's own state. Only the CI-lane intake
+-- writes these tables
 -- (internal/dispatch/cievents, internal/dispatch/delivery's CI-lane intake), from the GitHub
 -- deliveries the listener publishes on the CI lane and the repair and backfill answers Dispatch
 -- publishes there. Every stream sequence is kept beside its stream epoch, the stream's created time

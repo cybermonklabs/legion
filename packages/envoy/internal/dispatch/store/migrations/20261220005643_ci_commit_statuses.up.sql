@@ -1,6 +1,6 @@
 -- 20261220005643_ci_commit_statuses.up.sql
 --
--- Dispatch's CI record of commit statuses (INFRA-3663, plan plan-ci-from-events v12.6, W2-E3, D17).
+-- Dispatch's CI record of commit statuses.
 -- Only the CI-lane intake writes these tables (internal/dispatch/cievents), from the status
 -- deliveries of the listener's App webhook it copies onto the CI lane and the repair and backfill
 -- answers Dispatch publishes there, which carry statuses from the commit's status list.

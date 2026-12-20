@@ -143,7 +143,7 @@ func TestASuiteShortOfItsLatestRunsCountLeavesItsNamesTouched(t *testing.T) {
 		return 0
 	}
 	// ranAgain is the run of partial's newest attempt that ran again: test-arm64 (3), the one job
-	// the re-run of failed jobs ran (dispatch://INFRA-3663/artifact/facts-suite-count-md); GitHub
+	// the re-run of failed jobs ran; GitHub
 	// copied attempt 1's other 19 into attempt 2 under new ids.
 	ranAgain := func(t *testing.T) int64 {
 		for _, run := range partial.latest {
