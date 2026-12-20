@@ -2908,7 +2908,7 @@ var issueChildrenStatementAtCut = issueChildrenSelect(
 			cross join lateral `+issueCandidateChildren(`s.key`, `c.key, c.status, c.updated_at`, `i`),
 	`rollup r
 		cross join lateral (select c.key, c.title, c.status, c.claimed_by, c.claimed_at from issues c where c.key = r.root and c.parent_key = $1 offset 0) i`,
-	``, `issues`)
+	``, `public.issues`)
 
 // issueChildrenStatementAt is the children's statement for a read under ctx:
 // issueChildrenStatementAtCut when ctx carries a cut, else issueChildrenStatement.
