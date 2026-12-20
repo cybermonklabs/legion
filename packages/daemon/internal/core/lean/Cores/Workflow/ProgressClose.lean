@@ -422,19 +422,26 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
 /-! ## A task that neither attests nor has yet to start -/
 
 /-- An open task that neither attests nor has yet to start has a next move without reading any other task's move but
-through M2: it waits for nothing at a step, for its agent, or for a join. -/
+through M2: it is held for a stop the controller can move (M7, the controller's notice), or it waits for nothing at a
+step, for its agent, or for a join. -/
 theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) {t : Task} (ht : t ∈ s.tasks)
     (hF : Finished t = false) (hA : ¬ Attesting t) (hU : ¬ Unstarted t) : NextMove reaches s t := by
   obtain ⟨hst, hwt, -, -, -, -, -, -, hheld⟩ := carried_of_inv hI ht
+  by_cases hH : t.state = TaskHeld
+  · -- M7: the task is held for a lost role or model, or for a cause the record does not establish, and the
+    -- controller is told (`NoticeOwed.stopped`), whose move it is.
+    exact NextMove.notice _ (NoticeOwed.stopped ht hH (hI.2.1 t ht hH))
+      (hR _ _ (NoticeOwed.stopped ht hH (hI.2.1 t ht hH)))
   have hrun : t.state = TaskRunning := by
-    rcases hst with h | h | h | h
+    rcases hst with h | h | h | h | h
     · exact h
     · exact absurd (Or.inl h) hA
     · have : Finished t = true := by simp [Finished, inputDone, isDone, h]
       rw [hF] at this; exact absurd this (by decide)
     · have : Finished t = true := by simp [Finished, inputDone, isDone, h]
       rw [hF] at this; exact absurd this (by decide)
+    · exact absurd h hH
   rcases hwt with h | ⟨-, h | h | h⟩
   · exact idle_direct hI hC hR ht ⟨hrun, h⟩ hU
   · obtain ⟨i, hi⟩ := hheld hrun h

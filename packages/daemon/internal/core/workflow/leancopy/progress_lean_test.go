@@ -968,7 +968,10 @@ func TestLean_Progress_HeldChain_EH_blocker_moves(t *testing.T) {
 }
 
 var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHolds",
-	"Workflow.Progress.Holds.ledger_unheld",
+	"Workflow.Progress.Holds.ledger_held",
+	"Workflow.Progress.Holds.lostRole_control",
+	"Workflow.Progress.Holds.unknown_control",
+	"Workflow.Progress.Holds.unknown_cx",
 	"Workflow.Progress.Holds.held_control",
 	"Workflow.Progress.Holds.held_cx",
 	"Workflow.Progress.Holds.held_free_no_move",
@@ -976,8 +979,20 @@ var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflo
 	"Workflow.Progress.Holds.holds_stalls",
 	"Workflow.Progress.Holds.holds_refutes")
 
-func TestLean_Progress_Holds_ledger_unheld(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.ledger_unheld")
+func TestLean_Progress_Holds_ledger_held(t *testing.T) {
+	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.ledger_held")
+}
+
+func TestLean_Progress_Holds_lostRole_control(t *testing.T) {
+	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.lostRole_control")
+}
+
+func TestLean_Progress_Holds_unknown_control(t *testing.T) {
+	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.unknown_control")
+}
+
+func TestLean_Progress_Holds_unknown_cx(t *testing.T) {
+	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.unknown_cx")
 }
 
 func TestLean_Progress_Holds_held_control(t *testing.T) {

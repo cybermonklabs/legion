@@ -14,9 +14,12 @@ wants agents (M1-M9). The same holds at every state of a run of facts (`fact_kee
 whole (`plan_carried_out_step`).
 
 The statements have no exclusion hypothesis. `fact_keeps_progress_step` reads the proof's invariant
-(`FactKeepsInv`, `ProgressFact.lean`) where no hold stands and no owe stands beside a run of another place or
-generation, at the fact's first state and after each write of the engine (`AtWrites`): the core's events keep both
-(`InvAt`), so these are the states a fact can bring them in. The other two branches are `sorry`s, each naming its row,
+(`FactKeepsInv`, `ProgressFact.lean`) where no stop the controller cannot move stands and no owe stands beside a run
+of another place or generation, at the fact's first state and after each write of the engine (`AtWrites`): the core's
+events keep both (`InvAt`), so these are the states a fact can bring them in. A task held for a lost role or model,
+or for a cause the record does not establish, is no such state: its next move is the controller's notice (M7,
+`NoticeOwed.stopped`), which the invariant and the close carry. The other two branches are `sorry`s, each naming its
+row,
 its after-cutover pull request and the control that reaches it. Each other case a SHARED stall makes false on this
 core is a `sorry` in a branch of a case split on exactly that configuration, named by its classification row and its
 after-cutover pull request, and each step that reads an engine write no constructor models is a `sorry` named by that
@@ -36,7 +39,7 @@ theorem fact_keeps_inv_step : FactKeepsInv step :=
 /-- **Guarantee 1 over every fact of #10082's core.** -/
 theorem fact_keeps_progress_step : FactKeepsProgress step := by
   intro reaches s acts tm mid post h hk hF hR
-  by_cases hH : AtWrites NoHolds s acts mid post
+  by_cases hH : AtWrites NoOwnerStop s acts mid post
   · by_cases hA : AtWrites OwesApart s acts mid post
     · by_cases hS : Writes.ReadmitStalls s
       · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event): a carried running task at a
@@ -52,9 +55,11 @@ theorem fact_keeps_progress_step : FactKeepsProgress step := by
       -- p-after-cutover's "OwesApart's owed half" with PR-9 (the re-admission as a workflow-core event). Reached by:
       -- `Workflow.ProgressEventsFindings.apart_stalls` (ProgressEventsFindings.lean)
       sorry
-  · -- SHARED stall: a held task at the fact's first state or after a write: the owner's stop, open until INFRA-3570
-    -- p-agents (B), plan task t-g1-stop; the lost role's stop and a stop of unknown cause, whose proof (the controller's
-    -- notice) is still to be completed. Reached by: `Workflow.Progress.Holds.holds_stalls` (ProgressHolds.lean)
+  · -- SHARED stall: the owner's stop (`StopOwner`, `workflow/plan_stop.go` `taskStopped`), at the fact's first state
+    -- or after a write: the task stays held until INFRA-3570 p-agents (B) turns a stopped issue into backlog, so it
+    -- has no next move. Plan task t-g1-stop. After-cutover PR: p-agents (B). The lost role's stop and the stop of
+    -- unknown cause are not here: `NoOwnerStop` admits them and the branch above proves them. Reached by:
+    -- `Workflow.Progress.Holds.holds_stalls` (ProgressHolds.lean)
     sorry
 
 /-- **Guarantee 1 over every run of #10082's core.** -/

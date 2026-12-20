@@ -178,7 +178,8 @@ theorem mergeHeld_keeps {s s' : State} {t' t : Task} (hp : SamePull t' t) (hc : 
 
 /-- The clauses of `Carried` that read only the task's line, place, state and wait, and whether the plan attests. -/
 def Local (attests : Bool) (t : Task) : Prop :=
-  (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
+  (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone ∨
+      t.state = TaskHeld) ∧
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true ∨ t.«at» = 0 ∧ t.wait = "") ∧
     (t.state = TaskPassed ∨ t.wait = WaitAttestation → attests = true) ∧
@@ -622,6 +623,16 @@ theorem carried_done {s : State} {t : Task} (hd : isDone t = true) (hw : t.wait 
   rcases hst with h | h <;>
     simp [h, hw, TaskRunning, TaskPassed, TaskVerifying, TaskDone, WaitAgent, WaitJoin, WaitAttestation]
 
+/-- A held task that waits for nothing carries what it must: it stands at no step, so it is at no merge and waits for
+no agent, and the stop ended its step's wait (`record.Postgres.StopTask` writes `step_wait` empty). Which stop it is
+`NoOwnerStop` says, not `Carried`. -/
+theorem carried_held {s : State} {t : Task} (hs : t.state = TaskHeld) (hw : t.wait = "") : Carried s t := by
+  have hr : t.state ≠ TaskRunning := by rw [hs]; decide
+  have hi : ¬ Idle t := fun h => hr h.1
+  refine (carried_iff s t).2 ⟨?_, fun h => absurd h hi, fun h => absurd h hi, fun h => absurd h hr⟩
+  unfold Local
+  simp [hs, hw, TaskRunning, TaskPassed, TaskVerifying, TaskDone, TaskHeld, WaitAgent, WaitJoin, WaitAttestation]
+
 theorem running_not_finished {t : Task} (h : t.state = TaskRunning) : Finished t = false := by
   unfold Finished inputDone isDone standsOnMain stepsPassed
   simp [h, TaskRunning, TaskVerifying, TaskDone, TaskPassed]
@@ -943,7 +954,12 @@ theorem writeKeeps : WriteKeeps := by
   | moved m _ => exact Writes.ledger_keeps (Writes.Keeps.same rfl rfl rfl rfl rfl rfl rfl rfl) hnil hL
   | clearHandoff id rows linked _ =>
     exact Writes.ledger_keeps (Writes.Keeps.same rfl rfl rfl rfl rfl rfl rfl rfl) hnil hL
-  | stopTask i hi _ => exact absurd hN' (Writes.not_noHolds_of_mem (Writes.mem_withTask hi) rfl)
+  | stopTask i hi _ =>
+    -- The lost role's stop of a ready task: its task is held, waiting for nothing, and carries that
+    -- (`carried_held`); every other task stands as it stood.
+    exact Writes.ledger_withTask hN rfl hi (fun y hy _ => hnil y hy)
+      (Writes.passedEnd_of_ne (by decide)) (Writes.heldOwn_of_ne (by decide))
+      (fun _ => Writes.carried_held rfl rfl) hL
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)

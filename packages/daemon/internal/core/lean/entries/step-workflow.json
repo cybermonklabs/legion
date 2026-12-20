@@ -7301,9 +7301,24 @@
       "test": "TestLean_Progress_HeldChain_EH_blocker_moves"
     },
     {
-      "name": "Workflow.Progress.Holds.ledger_unheld",
+      "name": "Workflow.Progress.Holds.ledger_held",
       "module": "Cores.Workflow.ProgressHolds",
-      "test": "TestLean_Progress_Holds_ledger_unheld"
+      "test": "TestLean_Progress_Holds_ledger_held"
+    },
+    {
+      "name": "Workflow.Progress.Holds.lostRole_control",
+      "module": "Cores.Workflow.ProgressHolds",
+      "test": "TestLean_Progress_Holds_lostRole_control"
+    },
+    {
+      "name": "Workflow.Progress.Holds.unknown_control",
+      "module": "Cores.Workflow.ProgressHolds",
+      "test": "TestLean_Progress_Holds_unknown_control"
+    },
+    {
+      "name": "Workflow.Progress.Holds.unknown_cx",
+      "module": "Cores.Workflow.ProgressHolds",
+      "test": "TestLean_Progress_Holds_unknown_cx"
     },
     {
       "name": "Workflow.Progress.Holds.held_control",

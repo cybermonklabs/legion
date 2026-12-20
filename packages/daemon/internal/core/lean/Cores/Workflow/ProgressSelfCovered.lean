@@ -668,7 +668,7 @@ def r4'Moved : Task := { r4Task with «at» := 3 }
 theorem moveActs_ok (moved : Task) (hm : EngineWrite r4Pre (withTask r4Pre 0 moved) [("a", 3)] [])
     (hc : Contract (withTask r4Pre 0 moved)) (hc' : Contract { withTask r4Pre 0 moved with
       openRuns := r4Pre.openRuns ++ [lintRun] })
-    (hn : NoHolds (withTask r4Pre 0 moved)) (ho : Occupants (withTask r4Pre 0 moved))
+    (hn : NoOwnerStop (withTask r4Pre 0 moved)) (ho : Occupants (withTask r4Pre 0 moved))
     (hl : (lintRun.task, lintRun.place) = ("a", (3 : Int64)))
     (hrun : EngineWrite (withTask r4Pre 0 moved) { withTask r4Pre 0 moved with
       openRuns := r4Pre.openRuns ++ [lintRun] } [] [(lintRun.task, lintRun.place)])

@@ -946,11 +946,11 @@ def cx : State :=
 def control : State := { cx with runningAgents := [] }
 
 /-- `cx` keeps every part of `Inv` but `Occupants`: the contract, no hold, and every task's history read no occupant. -/
-theorem cx_kept : Contract cx ∧ NoHolds cx ∧ Ledger [] cx := by
+theorem cx_kept : Contract cx ∧ NoOwnerStop cx ∧ Ledger [] cx := by
   refine ⟨⟨by unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel, rfl, by decide,
     ⟨fun _ => 0, by decide +kernel⟩, by unfold OneMerge; decide +kernel, by decide +kernel,
     by unfold OwesApart; decide +kernel, by unfold EntriesBelow; decide +kernel, by unfold RunsApart; decide +kernel,
-    by decide +kernel⟩, by unfold NoHolds; decide +kernel, ?_⟩
+    by decide +kernel⟩, by unfold NoOwnerStop MovableStop; decide +kernel, ?_⟩
   intro x hx
   have hx' : x = u ∨ x = t := by simpa [cx] using hx
   rcases hx' with rfl | rfl
