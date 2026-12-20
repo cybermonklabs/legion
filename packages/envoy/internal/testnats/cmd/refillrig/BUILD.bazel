@@ -24,6 +24,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
@@ -31,6 +32,7 @@ go_library(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -42,12 +44,18 @@ go_binary(
 
 go_test(
     name = "refillrig_test",
-    srcs = ["fixture_test.go"],
+    srcs = [
+        "fixture_test.go",
+        "register_test.go",
+    ],
     embed = [":refillrig_lib"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

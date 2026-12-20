@@ -255,6 +255,14 @@ session row's title (`refill <set> <index> v<n>`) and an interest row's director
 subject captures, so no seeded record carries its variant in a topic. `refillrig register` asks for
 each session's own consumer, as a plugin does: the listener refuses a registration that asks for
 none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names no plugin.
+It sends a registration that the listener refused with a 5xx again, as an agent's client does:
+after the answer's `Retry-After` when that is a whole number of seconds above 0, else after
+`contracts.ListenerCallRetryDelay`, and it gives up on a session that the listener still refuses
+once `contracts.SessionLiveWindow` has passed since that session's first send.
+Each registration sent again is logged, and the `registered` line says how many were sent again,
+with their statuses.
+Any other status, a registration the listener did not answer, and a session given up end the run
+at once, and no registration is sent after it.
 
 A full run takes about ten minutes. Its Bazel target, `//packages/envoy/scripts:e2e_refill`, runs
 every scenario in the sandbox with `--binaries` on `:e2e_refill_binaries`, which Bazel builds, so
