@@ -1928,49 +1928,17 @@ func TestHorizonCallersPassOverAnObservationPastItsBound(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	hung, second := newObservationHold(), newObservationHold()
+	woken := make(chan struct{})
 	// Each observation takes the next scripted answer once it is let go: the hung one first.
-	db, batches := holdingScriptedHorizonDB(map[int32]observationHold{1: hung, 2: second},
+	rig := passOverAHungObservation(ctx, t, map[int32]observationHold{1: hung, 2: second}, func() { <-woken },
 		scriptedObservation{newest: 9, xid: 103, selfProves: true},
 		scriptedObservation{newest: 8, xid: 102, selfProves: true},
 	)
-	horizon := NewHorizon(db)
-	fake := clocktest.New(horizonTestStart)
-	horizon.clock = fake
-	logged := &storetest.LockedLog{}
-	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
-	parked, woken := make(chan struct{}), make(chan struct{})
-	var parks atomic.Int32
-	horizon.afterObservationParked = func() {
-		if parks.Add(1) == 1 {
-			close(parked)
-			<-woken
-		}
-	}
-	answers := make(chan observeAnswer, 3)
-	go observeInto(ctx, horizon, 0, answers)
-	testwait.Receive(t, "the first observation's statement to reach the database", hung.entered)
-	horizon.mu.Lock()
-	first := horizon.inFlight
-	horizon.mu.Unlock()
-	go observeInto(ctx, horizon, 0, answers)
-	testwait.Receive(t, "a caller to park on the first observation", parked)
-	bound := horizonTestStart.Add(horizonObservationBound)
-	fake.AwaitArmedAt(t, "the first observation's bound", bound)
-	fake.Set(bound)
 	testwait.Receive(t, "the observation started in the hung one's place to reach the database", second.entered)
 
 	close(hung.release)
-	testwait.Receive(t, "the hung observation's run to end", first.finished)
-	var inFlight, ended uint64
-	horizon.mu.Lock()
-	if horizon.inFlight != nil {
-		inFlight = horizon.inFlight.number
-	}
-	if horizon.ended != nil {
-		ended = horizon.ended.number
-	}
-	safe, recorded := horizon.safe, horizon.recorded
-	horizon.mu.Unlock()
+	testwait.Receive(t, "the hung observation's run to end", rig.first.finished)
+	inFlight, ended, safe, recorded := flightState(rig.horizon)
 	if inFlight != 2 {
 		t.Errorf("the hung observation's end left observation %d in flight (0 for none), want observation 2", inFlight)
 	}
@@ -1982,28 +1950,130 @@ func TestHorizonCallersPassOverAnObservationPastItsBound(t *testing.T) {
 	}
 
 	close(woken)
-	go observeInto(ctx, horizon, 0, answers)
+	go observeInto(ctx, rig.horizon, 0, rig.answers)
 	close(second.release)
 	for i := range 3 {
-		if got := testwait.Receive(t, fmt.Sprintf("caller %d of 3 to return past the hung observation", i+1), answers); got.err != nil || got.number != 2 {
+		if got := testwait.Receive(t, fmt.Sprintf("caller %d of 3 to return past the hung observation", i+1), rig.answers); got.err != nil || got.number != 2 {
 			t.Fatalf("observe past the hung observation = observation %d, %v; want observation 2, started in its place", got.number, got.err)
 		}
 	}
-	horizon.mu.Lock()
-	safe, recorded = horizon.safe, horizon.recorded
-	horizon.mu.Unlock()
-	if safe != 8 || recorded != 2 {
+	if _, _, safe, recorded := flightState(rig.horizon); safe != 8 || recorded != 2 {
 		t.Errorf("H is %d and observation %d the newest recorded, want H 8 and observation 2", safe, recorded)
 	}
-	if got := strings.Count(logged.String(), "running_for="); got != 1 {
-		t.Fatalf("%d warnings of a caller that passed over an observation, want 1:\n%s", got, logged.String())
+	if got := strings.Count(rig.logged.String(), "running_for="); got != 1 {
+		t.Fatalf("%d warnings of a caller that passed over an observation, want 1:\n%s", got, rig.logged.String())
 	}
-	if want := fmt.Sprintf("observation=1 running_for=%s", horizonObservationBound); !strings.Contains(logged.String(), want) {
-		t.Fatalf("the warning of the caller that passed over the hung observation lacks %q:\n%s", want, logged.String())
+	if want := fmt.Sprintf("observation=1 running_for=%s", horizonObservationBound); !strings.Contains(rig.logged.String(), want) {
+		t.Fatalf("the warning of the caller that passed over the hung observation lacks %q:\n%s", want, rig.logged.String())
 	}
-	if got := batches.Load(); got != 2 {
+	if got := rig.batches.Load(); got != 2 {
 		t.Fatalf("sent %d batches, want 2: the hung observation's and the one started in its place", got)
 	}
+}
+
+// The bound frees the callers of an observation that stays hung: once the Horizon's clock reaches
+// it, the caller that started the hung one, a caller already waiting on it and a caller that comes
+// after the bound all take the answer of the one started in its place, which is recorded, while
+// the hung one's statement is still held. When the hung one ends at last, its answer, an A above
+// the newer one's that proves itself, replaces nothing: the newer one stays the newest ended and
+// the newest recorded, H stays at its A, and no observation is left in flight. The caller waiting
+// on the hung one leaves the parking hook at once, so it waits on it in observe's select.
+func TestHorizonCallersTakeAnAnswerPastAnObservationThatStaysHung(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	hung := newObservationHold()
+	release := sync.OnceFunc(func() { close(hung.release) })
+	t.Cleanup(release)
+	// The hung observation takes its answer only once it is let go, so the one started in its
+	// place takes the first.
+	rig := passOverAHungObservation(ctx, t, map[int32]observationHold{1: hung}, func() {},
+		scriptedObservation{newest: 8, xid: 102, selfProves: true},
+		scriptedObservation{newest: 9, xid: 103, selfProves: true},
+	)
+	go observeInto(ctx, rig.horizon, 0, rig.answers)
+	for i := range 3 {
+		if got := testwait.Receive(t, fmt.Sprintf("caller %d of 3 to answer while the hung observation is held", i+1), rig.answers); got.err != nil || got.number != 2 {
+			t.Fatalf("observe while the hung observation is held = observation %d, %v; want observation 2, started in its place", got.number, got.err)
+		}
+	}
+	select {
+	case <-rig.first.finished:
+		t.Fatal("the hung observation's run ended while its statement was held")
+	default:
+	}
+	if _, ended, safe, recorded := flightState(rig.horizon); ended != 2 || safe != 8 || recorded != 2 {
+		t.Errorf("while the hung observation is held, observation %d is the newest ended (0 for none), H is %d and observation %d the newest recorded; want observation 2, H 8 and observation 2", ended, safe, recorded)
+	}
+
+	release()
+	testwait.Receive(t, "the hung observation's run to end", rig.first.finished)
+	inFlight, ended, safe, recorded := flightState(rig.horizon)
+	if inFlight != 0 {
+		t.Errorf("the hung observation's end left observation %d in flight, want none", inFlight)
+	}
+	if ended != 2 || safe != 8 || recorded != 2 {
+		t.Errorf("the hung observation's end left observation %d the newest ended (0 for none), H %d and observation %d the newest recorded; want observation 2, H 8 and observation 2", ended, safe, recorded)
+	}
+}
+
+// passOverRig is a Horizon whose first observation hangs at its statement and has run to its
+// bound: the caller that started it and one that parked on it before the bound answer on
+// answers, and first is its flight. logged holds the Horizon's warnings, and batches counts the
+// batches sent.
+type passOverRig struct {
+	horizon *Horizon
+	first   *horizonFlight
+	answers chan observeAnswer
+	logged  *storetest.LockedLog
+	batches *atomic.Int32
+}
+
+// passOverAHungObservation holds each observation of a scripted Horizon that holds names, the
+// first among them, starts the caller that runs the first and one that parks on it, which runs
+// firstParked in the parking hook before it waits on it, and moves the Horizon's fake clock to the
+// first one's bound once its timer is armed, so the first is overdue when it returns.
+func passOverAHungObservation(ctx context.Context, t *testing.T, holds map[int32]observationHold, firstParked func(), script ...scriptedObservation) passOverRig {
+	t.Helper()
+	db, batches := holdingScriptedHorizonDB(holds, script...)
+	horizon := NewHorizon(db)
+	fake := clocktest.New(horizonTestStart)
+	horizon.clock = fake
+	logged := &storetest.LockedLog{}
+	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
+	parked := make(chan struct{})
+	var parks atomic.Int32
+	horizon.afterObservationParked = func() {
+		if parks.Add(1) == 1 {
+			close(parked)
+			firstParked()
+		}
+	}
+	rig := passOverRig{horizon: horizon, answers: make(chan observeAnswer, 3), logged: logged, batches: batches}
+	go observeInto(ctx, horizon, 0, rig.answers)
+	testwait.Receive(t, "the first observation's statement to reach the database", holds[1].entered)
+	horizon.mu.Lock()
+	rig.first = horizon.inFlight
+	horizon.mu.Unlock()
+	go observeInto(ctx, horizon, 0, rig.answers)
+	testwait.Receive(t, "a caller to park on the first observation", parked)
+	bound := horizonTestStart.Add(horizonObservationBound)
+	fake.AwaitArmedAt(t, "the first observation's bound", bound)
+	fake.Set(bound)
+	return rig
+}
+
+// flightState reads, under h.mu, the number of the observation in flight and of the newest one
+// ended, 0 for none, H and the number of the newest observation recorded.
+func flightState(horizon *Horizon) (inFlight, ended uint64, safe int64, recorded uint64) {
+	horizon.mu.Lock()
+	defer horizon.mu.Unlock()
+	if horizon.inFlight != nil {
+		inFlight = horizon.inFlight.number
+	}
+	if horizon.ended != nil {
+		ended = horizon.ended.number
+	}
+	return inFlight, ended, horizon.safe, horizon.recorded
 }
 
 // A caller's cancellation never reaches the statements of the observation it started, on the
