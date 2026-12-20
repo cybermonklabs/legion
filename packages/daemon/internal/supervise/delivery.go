@@ -640,12 +640,13 @@ type sentences struct{ abandoned, ended bool }
 // merger ends with its rules before a merge (MergingTask), unless the task is of a phase other than
 // merging: a wake or an operator's task names no phase (MergerRulesApply). Each is the daemon's
 // because a repository role file in `mode: replace` takes the place of the role's own text, and the
-// daemon reads what these rules produce.
+// daemon reads what these rules produce. comment is the project's `review_on_github: comment`
+// (Deps.CommentReviews), which both rules follow.
 //
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
 // the mark, and a roll-forward sends the note for that end.
-func (d Delivery) message(c Claim) (string, sentences) {
+func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	text, carried := d.Task, sentences{}
 	relaunch := d.Relaunch()
 	if relaunch && c.EndedWork.Tells() {
@@ -656,10 +657,10 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	}
 	switch {
 	case c.Role == claim.RoleReviewer && relaunch:
-		text += c.ReviewContract()
+		text += c.ReviewContract(comment)
 	case c.Role == claim.RoleReviewer:
 		body, round, _ := reviewround.Split(text)
-		text = body + c.ReviewContract() + round
+		text = body + c.ReviewContract(comment) + round
 	case reviewround.IsHead(c.ReviewLaunchHead):
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
@@ -670,7 +671,7 @@ func (d Delivery) message(c Claim) (string, sentences) {
 		}
 	}
 	if !relaunch && MergerRulesApply(c.Role, d.Phase) {
-		text = MergingTask(text, c.Issue)
+		text = MergingTask(text, c.Issue, comment)
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
@@ -704,18 +705,19 @@ func (d Delivery) message(c Claim) (string, sentences) {
 }
 
 // ReviewContract is what each prompt of a reviewer carries before its closing sentence: the rules
-// of a deciding round naming the head its process was launched at (reviewround.Contract), then the
-// launch head's line where it is a full commit ID. The relaunch's record ends with it (message),
-// and so does each message the daemon holds for a reviewer outside its tasks (internal/daemon's
-// deliverHeld), which a reviewer down while its head moved (a suspension, a release, a pause) can
-// read before the record its ready hands it (launchedAtAnotherHead).
-func (c Claim) ReviewContract() string {
+// of a deciding round naming the head its process was launched at, under the project's
+// `review_on_github` that comment names (reviewround.Contract), then the launch head's line where
+// it is a full commit ID. The relaunch's record ends with it (message), and so does each message
+// the daemon holds for a reviewer outside its tasks (internal/daemon's deliverHeld), which a
+// reviewer down while its head moved (a suspension, a release, a pause) can read before the record
+// its ready hands it (launchedAtAnotherHead).
+func (c Claim) ReviewContract(comment bool) string {
 	var head, recorded string
 	if reviewround.IsHead(c.ReviewLaunchHead) {
 		head = c.ReviewLaunchHead
 		recorded = "\n\n" + reviewround.LaunchHeadLabel + ": " + head + "."
 	}
-	return reviewround.Contract(head) + recorded
+	return reviewround.Contract(head, comment) + recorded
 }
 
 // MergingTask is task as a merger is sent it while it merges (message): followed by its completion
@@ -724,8 +726,15 @@ func (c Claim) ReviewContract() string {
 // daemon's deliverHeld appends it to each message it holds for the merger that leads it to merge or
 // enqueue (internal/daemon's heldMessage.mergeRules), and the tests of other packages hold what a
 // merger is sent to it.
-func MergingTask(task, issue string) string {
-	return task + "\n\nBefore each merge or enqueue, call `handoff_complete` with a summary that names the pull request, the head and any review that a base merge of yours asked for. Send no `report`: the merger writes no handoff. The call moves nothing. " +
+//
+// comment is the project's `review_on_github: comment` (Deps.CommentReviews): no review is asked
+// of a base merge, so the completion names the pull request and the head alone.
+func MergingTask(task, issue string, comment bool) string {
+	names := "the pull request, the head and any review that a base merge of yours asked for"
+	if comment {
+		names = "the pull request and the head"
+	}
+	return task + "\n\nBefore each merge or enqueue, call `handoff_complete` with a summary that names " + names + ". Send no `report`: the merger writes no handoff. The call moves nothing. " +
 		"`HANDOFF_ALREADY_RECORDED` means Legion already answered your call at that head: where the phase reminder still comes, that answer was a refusal, so tell your architect. " +
 		"Then merge or enqueue the head you read and no other. On GitHub's merge queue, enqueue with `expectedHeadOid` set to that head, and where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the line `Dispatch: " + issue + "` in the pull request's body."
 }
@@ -1576,9 +1585,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	// The roles of an issue can share a working copy, so a phase task that adopts its task's
 	// working copy waits while another claim of the issue is in a turn there, other than an
-	// architect's, or sending there, while a claim of the issue that may work there, or this claim
-	// in any copy, reports background work running, or while this claim's own agent says it is in a
-	// turn (adoptionHeld).
+	// architect's, or sending there, while another claim of the issue whose jobs may run there
+	// reports background work running, or while this claim's own agent says it is in a turn
+	// (adoptionHeld). This claim's own background work holds nothing of its own task.
 	//
 	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
 	// held the same way, whatever adopts answers: the start moves that working copy too, and
@@ -2614,7 +2623,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	if d.StartAt.Set() {
 		holder = m.current()
 	}
-	prompt, carried := d.message(m.claim)
+	prompt, carried := d.message(m.claim, m.deps.CommentReviews)
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {

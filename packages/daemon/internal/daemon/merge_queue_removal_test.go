@@ -1088,7 +1088,7 @@ func (r *dequeueRig) nothingPublished(t *testing.T, issue dequeueIssue) {
 func (r *dequeueRig) told(t *testing.T, issue dequeueIssue, unread bool) {
 	t.Helper()
 	delivered := r.listener.accepted(issue.topic)
-	want := supervise.MergingTask(record.MergeQueueRemoval{Number: issue.number, Head: issue.head, Unread: unread}.Message(issue.key, startedAgainRepo), issue.key)
+	want := supervise.MergingTask(record.MergeQueueRemoval{Number: issue.number, Head: issue.head, Unread: unread}.Message(issue.key, startedAgainRepo), issue.key, false)
 	if len(delivered) != 1 || delivered[0].Message != want {
 		t.Fatalf("the merger's topic was delivered %v, want exactly one message, %q", delivered, want)
 	}

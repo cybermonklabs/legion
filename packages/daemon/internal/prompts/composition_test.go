@@ -98,7 +98,7 @@ func syntheticParts(t *testing.T) map[string][]byte {
 func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	t.Helper()
 	source := syntheticParts(t)
-	composer, err := newComposer(t.TempDir(), source)
+	composer, err := newComposer(t.TempDir(), source, ReviewApprove)
 	if err != nil {
 		t.Fatalf("snapshot and assemble the synthetic parts: %v", err)
 	}
@@ -206,7 +206,7 @@ func TestTheControllersTextIsItsRolePartTheCommonPartThenItsLaunchsPart(t *testi
 	}
 }
 
-// Every selected part must be embedded, nonblank and snapshotted unchanged by New.
+// Every selected part must be embedded, nonblank and snapshotted by New as ReviewApprove reads it.
 func TestEveryRoleHasThePartsItJoins(t *testing.T) {
 	t.Parallel()
 	composer, err := New(t.TempDir())
@@ -217,7 +217,7 @@ func TestEveryRoleHasThePartsItJoins(t *testing.T) {
 	if err := eachPart(func(name string, body []byte) error {
 		holdsText[name] = strings.TrimSpace(string(body)) != ""
 		snapshot, err := os.ReadFile(composer.Part(name))
-		if err != nil || !slices.Equal(snapshot, body) {
+		if err != nil || !slices.Equal(snapshot, forReview(body, ReviewApprove)) {
 			t.Errorf("the snapshot's %s differs from the embedded part: %v", name, err)
 		}
 		return nil
@@ -262,6 +262,101 @@ func TestEveryPartStartsWithAHeadingAndEndsWithOneNewline(t *testing.T) {
 		}
 		if !strings.HasSuffix(text, "\n") || strings.HasSuffix(text, "\n\n") {
 			t.Errorf("roles/%s does not end with exactly one newline", name)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the embedded parts: %v", err)
+	}
+}
+
+// reviewMarker is the marker that ends a line of a part that is in review's texts alone (Review).
+func reviewMarker(review Review) string {
+	return string(reviewMarkerStart) + string(review) + string(reviewMarkerEnd)
+}
+
+// A line of a part that ends with a Review's marker (reviewMarker) is in that Review's texts alone,
+// without its marker, and every other line is in each Review's: in the whole text Compose gives, in
+// a sub-owner's text, in the text a `mode: replace` launch keeps (ComposeReplaced) and in the
+// snapshot of the pod part a deployment role's step reads (ComposeStep). The stand-ins mark one line
+// of the reviewer's own part, one of the merger's and one of the pod part for each Review, in two
+// sections; nothing of Legion's words is read. A Review no marker can name is refused.
+func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
+	t.Parallel()
+	source := syntheticParts(t)
+	mark := func(part, section string) {
+		text := string(source[part])
+		at := part + " in " + section + "\n"
+		for _, review := range reviews {
+			at += part + " " + string(review) + " line in " + section + reviewMarker(review) + "\n"
+		}
+		source[part] = []byte(strings.Replace(text, part+" in "+section+"\n", at, 1))
+	}
+	for _, part := range []string{"reviewer.md", "merger.md", podPart} {
+		mark(part, "Workflow")
+		mark(part, "Working with Legion")
+	}
+	read := func(t *testing.T, paths []string, err error) string {
+		t.Helper()
+		if err != nil || len(paths) != 1 {
+			t.Fatalf("compose = %q, %v; want one text", paths, err)
+		}
+		body, err := os.ReadFile(paths[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	for _, review := range reviews {
+		t.Run(string(review), func(t *testing.T) {
+			composer, err := newComposer(t.TempDir(), source, review)
+			if err != nil {
+				t.Fatalf("newComposer: %v", err)
+			}
+			reviewer, err := composer.Compose(claim.RoleReviewer, false)
+			merger, mergerErr := composer.Compose(claim.RoleMerger, false)
+			subOwner, subOwnerErr := composer.ComposeSubOwner(claim.RoleReviewer)
+			replaced, replacedErr := composer.ComposeReplaced(claim.RoleReviewer)
+			for _, text := range []struct{ name, part, body string }{
+				{"the reviewer's text", "reviewer.md", read(t, reviewer.RolePromptPaths, err)},
+				{"the merger's text", "merger.md", read(t, merger.RolePromptPaths, mergerErr)},
+				{"a reviewer sub-owner's text", "reviewer.md", read(t, subOwner.RolePromptPaths, subOwnerErr)},
+				{"a replaced reviewer's text", podPart, read(t, replaced.RolePromptPaths, replacedErr)},
+				{"a deployment step's pod part", podPart, read(t, composer.ComposeStep(filepath.Join(t.TempDir(), "checker.md")).RolePromptPaths[:1], nil)},
+			} {
+				for _, other := range reviews {
+					line := text.part + " " + string(other) + " line in Working with Legion"
+					if kept := strings.Contains(text.body, line+"\n"); kept != (other == review) {
+						t.Errorf("%s keeps %q: %t, want %t:\n%s", text.name, line, kept, other == review, text.body)
+					}
+				}
+				if strings.Contains(text.body, "<!--") {
+					t.Errorf("%s keeps a marker:\n%s", text.name, text.body)
+				}
+				if !strings.Contains(text.body, text.part+" in Working with Legion\n") {
+					t.Errorf("%s lost the line no marker holds:\n%s", text.name, text.body)
+				}
+			}
+		})
+	}
+	if _, err := newComposer(t.TempDir(), source, ""); err == nil {
+		t.Fatal("newComposer took a Review no marker names, want it refused")
+	}
+}
+
+// A Review's marker ends its line and names a Review: forReview reads a marker at a line's end
+// alone, so one anywhere else would reach the agent unread.
+func TestAReviewsMarkerEndsItsLine(t *testing.T) {
+	t.Parallel()
+	if err := eachPart(func(name string, body []byte) error {
+		for number, line := range strings.Split(string(body), "\n") {
+			at := strings.Index(line, "<!-- review_on_github:")
+			if at < 0 {
+				continue
+			}
+			ends := slices.ContainsFunc(reviews, func(review Review) bool { return strings.HasSuffix(line, reviewMarker(review)) })
+			if !ends || strings.Count(line, "<!-- review_on_github:") != 1 {
+				t.Errorf("roles/%s line %d holds a marker that does not end it as one Review's marker does: %q", name, number+1, line[at:])
+			}
 		}
 		return nil
 	}); err != nil {

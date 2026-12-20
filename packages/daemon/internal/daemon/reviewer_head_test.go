@@ -340,7 +340,7 @@ func TestAReviewerWokenAtAMovedHeadAfterAnIdleReleaseIsGivenItsHead(t *testing.T
 			if len(prompts) == 0 {
 				t.Fatalf("the reviewer woken at %s was sent nothing, so the newest contract it was given names %s: want its first prompt to name %s", moved, released, moved)
 			}
-			if want := machine.Claim().ReviewContract(); !strings.HasSuffix(prompts[0].Message, want) || !strings.Contains(want, moved) {
+			if want := machine.Claim().ReviewContract(false); !strings.HasSuffix(prompts[0].Message, want) || !strings.Contains(want, moved) {
 				t.Fatalf("the first prompt to the reviewer woken at %s is %q, want it to end with the contract naming that head, %q",
 					moved, prompts[0].Message, want)
 			}
@@ -585,7 +585,7 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	if role == claim.RoleReviewer {
 		relaunched := h.machine.Claim()
 		relaunched.ReviewLaunchHead = heldLandedHead
-		want += relaunched.ReviewContract()
+		want += relaunched.ReviewContract(false)
 	}
 	_, delivered := h.publisher.snapshot()
 	if len(delivered) != 1 || delivered[0].message != want {
@@ -644,7 +644,7 @@ func TestAHeldMessagesReviewerContractFollowsTheRoleOfTheClaimItIsHeldFor(t *tes
 			}
 			want := held.message
 			if tc.contract {
-				want += reviewround.Contract(launched) + "\n\n" + reviewround.LaunchHeadLabel + ": " + launched + "."
+				want += reviewround.Contract(launched, false) + "\n\n" + reviewround.LaunchHeadLabel + ": " + launched + "."
 			}
 			if delivered[0].message != want {
 				t.Fatalf("the message held for the %s's claim under the %s's name is %q, want %q", tc.claimRole, tc.named, delivered[0].message, want)

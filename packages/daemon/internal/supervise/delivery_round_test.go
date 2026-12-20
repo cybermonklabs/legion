@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -41,14 +42,14 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 			begins: "look again", sentence: reviewround.RoundSentence("")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, _ := tc.delivery.message(reviewer)
-			if want := tc.begins + reviewround.Contract(launched) + recorded + tc.sentence; got != want {
+			got, _ := tc.delivery.message(reviewer, false)
+			if want := tc.begins + reviewround.Contract(launched, false) + recorded + tc.sentence; got != want {
 				t.Fatalf("the reviewer is sent %q, want %q: its task, the contract for its head, its head, then the round's sentence", got, want)
 			}
 		})
 	}
 	relaunch := Delivery{ID: relaunchTaskID(), Task: "the record"}
-	if got, _ := relaunch.message(reviewer); got != "the record"+reviewround.Contract(launched)+recorded {
+	if got, _ := relaunch.message(reviewer, false); got != "the record"+reviewround.Contract(launched, false)+recorded {
 		t.Fatalf("the reviewer's relaunch record is sent %q, want the record, then the contract for the head it was started again at, then that head", got)
 	}
 	for _, tc := range []struct {
@@ -61,7 +62,7 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 		{name: "the relaunch's record to the merger", role: claim.RoleMerger, delivery: Delivery{ID: relaunchTaskID(), Task: "the record"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, _ := tc.delivery.message(Claim{Role: tc.role, Issue: "LEGION-208"}); got != tc.delivery.Task {
+			if got, _ := tc.delivery.message(Claim{Role: tc.role, Issue: "LEGION-208"}, false); got != tc.delivery.Task {
 				t.Fatalf("the %s is sent %q, want its task as it stands", tc.role, got)
 			}
 		})
@@ -70,8 +71,34 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 		{ID: "outbox:5", Task: "Continue. Phase: merging.", Phase: phase.Merging},
 		{ID: "outbox:6", Task: "A wake of no phase."},
 	} {
-		if got, _ := d.message(Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}); got != MergingTask(d.Task, "LEGION-208") || got == d.Task {
+		if got, _ := d.message(Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}, false); got != MergingTask(d.Task, "LEGION-208", false) || got == d.Task {
 			t.Fatalf("the merger is sent %q for the task %q of phase %q, want the task and then its rules before a merge", got, d.Task, d.Phase)
+		}
+	}
+}
+
+// Each prompt follows the project's `review_on_github` it is composed under (Deps.CommentReviews):
+// the reviewer's carries the round rules for that setting (reviewround.Contract) and not the
+// other's, and the merger's ends with the rules before a merge for it (MergingTask), which differ
+// between the two settings.
+func TestTheDaemonsRulesFollowTheProjectsReviewOnGitHub(t *testing.T) {
+	t.Parallel()
+	const launched = "16973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
+	reviewer := Claim{Role: claim.RoleReviewer, Session: "ses-review", ReviewLaunchHead: launched}
+	task := Delivery{ID: "outbox:1", Task: "Continue. Phase: reviewing."}
+	merging := Delivery{ID: "outbox:2", Task: "Continue. Phase: merging.", Phase: phase.Merging}
+	merger := Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}
+	if reviewround.Contract(launched, true) == reviewround.Contract(launched, false) ||
+		MergingTask(merging.Task, "LEGION-208", true) == MergingTask(merging.Task, "LEGION-208", false) {
+		t.Fatal("the rules are the same under comment and approve, so no prompt below can tell the settings apart")
+	}
+	for _, comment := range []bool{false, true} {
+		review, _ := task.message(reviewer, comment)
+		if !strings.Contains(review, reviewround.Contract(launched, comment)) || strings.Contains(review, reviewround.Contract(launched, !comment)) {
+			t.Errorf("under comment=%t the reviewer is sent %q, want the round rules of that setting alone", comment, review)
+		}
+		if merge, _ := merging.message(merger, comment); merge != MergingTask(merging.Task, "LEGION-208", comment) {
+			t.Errorf("under comment=%t the merger is sent %q, want the rules before a merge of that setting", comment, merge)
 		}
 	}
 }
