@@ -411,6 +411,21 @@ IFS= read -r stat_line <"/proc/$$/stat"
 IFS=' ' read -r _ _ _ call_sid _ <<<"${stat_line##*) }"
 call_args=${*//$'\n'/\\n}
 printf '%s\t%s\n' "$call_sid" "${call_args:0:1000}" >>"$FAKE_DIR/kubectl-calls.log"
+# FAKE_TERM_ON=TEXT: the first call whose arguments hold TEXT sends SIGTERM to the cluster.sh command
+# that made it, as Kubernetes does to a Job pod it deletes: the outermost cluster.sh among the
+# call's ancestors, so a call of the run's daemons (each a cluster.sh of its own session) never does.
+if [ -n "${FAKE_TERM_ON:-}" ] && [[ $* == *"$FAKE_TERM_ON"* ]] && [ ! -e "$FAKE_DIR/term-sent" ]; then
+  : >"$FAKE_DIR/term-sent"
+  term_pid=$PPID term_target=""
+  while [ "${term_pid:-0}" -gt 1 ]; do
+    case $(tr '\0' ' ' <"/proc/$term_pid/cmdline" 2>/dev/null) in
+      *cluster.sh\ *) term_target=$term_pid ;;
+    esac
+    IFS= read -r stat_line <"/proc/$term_pid/stat" || break
+    IFS=' ' read -r _ term_pid _ <<<"${stat_line##*) }"
+  done
+  [ -z "$term_target" ] || kill -TERM "$term_target"
+fi
 verb="" sel="" ctr="" prev="" has_ns=false seen=false cmd=()
 for a in "$@"; do
   if $seen; then
@@ -1916,7 +1931,7 @@ reset_fake() {
     "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
     "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" \
     "$fake/default-assignee-repaired" "$fake/default-assignee-repair.sql" "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" \
-    "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log"
+    "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore"
   write_pods
   # The runner Job's one pod, as get pod -l job-name=runner answers it; a part that tests the
@@ -1990,13 +2005,16 @@ readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37 other_session=0198c3a2-
 readonly replay_mix_file=$tmp/mix-2026-11-30.json
 echo '{"schema": 1, "source": {"from": "2026-11-30T04:00:00Z", "to": "2026-12-01T04:00:00Z"}}' >"$replay_mix_file"
 
-# pod_sessions [FILE...]: one line for each pod the manifests in FILE (or the standard input) make
-# -- each Deployment's, StatefulSet's and the runner Job's pod template
-# (spec.template.metadata.labels) and each bare Pod (metadata.labels) -- "<kind>/<name> <value>": the theorem.dev/omp-session label's value as
-# the YAML holds it, or "-" where the pod carries none. Documents end at `---` and at a file's end;
-# each key's path comes from its indentation, and a block scalar's lines are skipped.
-pod_sessions() {
-  awk '
+# pod_field PATH [FILE...]: one line for each pod the manifests in FILE (or the standard input) make
+# -- each Deployment's, StatefulSet's and Job's pod template (spec.template.<PATH>) and each bare Pod
+# (<PATH>) -- "<kind>/<name> <value>": the value at PATH, a pod-relative key path such as
+# metadata/labels/theorem.dev/omp-session, as the YAML holds it, or "-" where the pod has none.
+# Documents end at `---` and at a file's end; each key's path comes from its indentation, and a
+# block scalar's lines are skipped.
+pod_field() {
+  local want=$1
+  shift
+  awk -v want="$want" '
     function flush() {
       if (kind == "Deployment" || kind == "StatefulSet" || kind == "Pod" || kind == "Job") print kind "/" name, (value == "" ? "-" : value)
       kind = name = value = ""
@@ -2030,10 +2048,15 @@ pod_sessions() {
       for (i = 2; i <= n; i++) path = path "/" key[i]
       if (path == "kind") kind = v
       else if (path == "metadata/name") name = v
-      else if (path == (kind == "Pod" ? "" : "spec/template/") "metadata/labels/theorem.dev/omp-session") value = v
+      else if (path == (kind == "Pod" ? "" : "spec/template/") want) value = v
       if (v ~ /^[|>][-+0-9]*$/) block = indent
     }
     END { flush() }' "$@"
+}
+
+# pod_sessions [FILE...]: pod_field's lines for the theorem.dev/omp-session label.
+pod_sessions() {
+  pod_field metadata/labels/theorem.dev/omp-session "$@"
 }
 
 # pods_with VALUE: pod_sessions' lines, sorted, for the seven pods of the copy, each with VALUE.
@@ -4158,6 +4181,12 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
     fail "postgres.yaml does not select the ComputeClass dispatch-scratch-db"
   ! grep -q 'cloud.google.com/compute-class' <(render_manifest "$MANIFESTS/postgres.yaml" PG_COMPUTE_CLASS= "${values[@]}") ||
     fail "postgres.yaml selects a ComputeClass for a run that names none"
+  # Every pod a manifest makes, each Job's included, is one the cluster autoscaler may not evict to
+  # scale a node down: an evicted pod ends the run it belongs to.
+  evictable=$(pod_field metadata/annotations/cluster-autoscaler.kubernetes.io/safe-to-evict "$MANIFESTS"/*.yaml "$MANIFESTS"/*.tmpl | grep -v ' "false"$' || true)
+  [ "$(pod_field metadata/annotations/cluster-autoscaler.kubernetes.io/safe-to-evict "$MANIFESTS"/*.yaml "$MANIFESTS"/*.tmpl | wc -l)" -ge 12 ] ||
+    fail "the safe-to-evict census read fewer pods than the manifests make: $(pod_field metadata/annotations/cluster-autoscaler.kubernetes.io/safe-to-evict "$MANIFESTS"/*.yaml "$MANIFESTS"/*.tmpl | tr '\n' ' ')"
+  [ -z "$evictable" ] || fail "a pod the manifests make does not carry cluster-autoscaler.kubernetes.io/safe-to-evict: \"false\": $(tr '\n' ' ' <<<"$evictable")"
   # The restore Job: the restore identity's ServiceAccount, the dump's prefix alone (only-dir, its
   # colons kept) read-only through the Cloud Storage FUSE CSI driver, the Postgres image by digest,
   # the role label restore on the Job and its pod (the network policy admits that pod to Cloud
@@ -7847,6 +7876,8 @@ jq -e '.spec.template.spec.serviceAccountName == "dispatch-scratch-runner"
   and .spec.template.spec.automountServiceAccountToken == true
   and .spec.template.spec.restartPolicy == "Never"' <<<"$job" >/dev/null ||
   fail "run-job's pod spec does not name the ServiceAccount with its token mounted and restartPolicy Never: $(jq -c .spec.template.spec <<<"$job")"
+jq -e '.spec.template.metadata.annotations["cluster-autoscaler.kubernetes.io/safe-to-evict"] == "false"' <<<"$job" >/dev/null ||
+  fail "run-job's pod is one the cluster autoscaler may evict to scale a node down, which ends the run: $(jq -c .spec.template.metadata <<<"$job")"
 jq -e --arg i "$image" --arg e "$envimg" '.spec.template.spec.containers[0].image == $i
   and .spec.template.spec.containers[0].command == ["/usr/local/bin/cluster.sh"]
   and .spec.template.spec.containers[0].args == ["up","--database","cloudsql","--dispatch-image",$e,"--db-login-secret","scratch1"]' <<<"$job" >/dev/null ||
@@ -8826,6 +8857,18 @@ run_at=$(grep -n -m1 'run -source mix' "$fake/kubectl.log" | cut -d: -f1)
 grep -q 'create database dispatch template dispatch_seed' "$fake/kubectl.log" || fail "tenfold --seed did not make database dispatch again from the seed"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --seed did not run down (the lock is still there)"
 pass "in-cluster tenfold --seed runs up, the seed (loadgen seed, seed-refs, seed-finish) and no restore, makes database dispatch again from it, copies at multiple 1 with no private project from the seed's own created_at, then replay-mix and down; it refuses the dump's flags, --database cloudsql and copy's flags beside it, and --seed-image without it, before anything is created"
+
+# A TERM mid-seed, as Kubernetes sends a Job pod it deletes: tenfold exits 143, not the status of
+# whatever ran before the signal, starts nothing after the seed, and tears its run down.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-term
+FAKE_TERM_ON=' sh seed ' run_cluster tenfold "${incluster_args[@]}" --seed "${mix_args[@]}"
+((RC == 143)) || fail "tenfold --seed stopped by a TERM mid-seed exited $RC, not 143: $(tail -n 5 "$tmp/out")"
+[ -e "$fake/term-sent" ] || fail "the fake kubectl sent no TERM: no call held ' sh seed '"
+grep -qF 'tenfold: exiting with status 143; tearing run' "$tmp/out" || fail "tenfold's exit after a TERM does not say status 143: $(grep -F 'tenfold: exiting' "$tmp/out")"
+! grep -q '^seed-refs ' "$fake/runner-starts" || fail "tenfold went on to loadgen seed-refs after the TERM"
+[ ! -f "$fake/lock.json" ] || fail "tenfold --seed stopped by a TERM did not run down (the lock is still there)"
+pass "a TERM mid-seed ends tenfold with 143, starts nothing after the seed, and tears the run down"
 
 # --seed-image: an older build without migrate makes the seed; the head's build, which carries it, is
 # then applied in its place, and its migrate Job completes on the seed before any pod of the head's

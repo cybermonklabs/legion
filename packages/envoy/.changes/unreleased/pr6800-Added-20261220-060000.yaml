@@ -14,7 +14,10 @@ body: |-
   apart, a sizing of each role: replicas from p95 CPU at 60% of the requests, an autoscaler maximum
   that holds the busiest minute with one pod lost, and whether the worst roll's connections fit the
   instance. In-cluster, `up` reads no registry: it takes every image's digest as given and refuses
-  an image without one, by name.
+  an image without one, by name. The Job `run-job` prints, like every pod of the copy, is one the
+  cluster autoscaler may not evict, and a HUP, INT or TERM ends `up`, `all` and `tenfold` with 128
+  plus the signal's number instead of the status of the last command; `all` and `tenfold` then tear
+  the run down.
 time: 2026-12-20T06:00:00Z
 custom:
     Issue: pr6800

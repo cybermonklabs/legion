@@ -25,6 +25,8 @@ spec:
         dispatch-loadtest/run: __RUN_ID__
         dispatch-loadtest/role: migrate-probe
         theorem.dev/omp-session: __OMP_SESSION__
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false

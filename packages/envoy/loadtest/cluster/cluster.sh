@@ -428,13 +428,17 @@
 #       anything is created; the claim is up's --pg-volume (default 100Gi).
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST
 #                  --active-deadline-seconds N -- <cluster.sh args...>
-#       Prints (never applies) the run's one batch/v1 Job manifest for INFRA's controller to submit
-#       from a comment (dispatch://INFRA-7159): serviceAccountName dispatch-scratch-runner (the one
-#       manifest that names a ServiceAccount) with its token mounted, backoffLimit 0, restartPolicy
-#       Never, activeDeadlineSeconds N, the --image (the loadtest image, loadtest:<sha> by digest)
-#       carrying cluster.sh, kubectl, jq and a static loadgen and fixturebuckets, resources for
-#       cluster.sh alone, and the command cluster.sh <args...> in in-cluster mode
-#       (LOADTEST_CLUSTER_IN_CLUSTER=1). The output is plain YAML with no secret value.
+#       Prints (never applies) the run's manifest for INFRA's controller to submit from a comment
+#       (dispatch://INFRA-7159): a v1 List of one batch/v1 Job and, when the args name a local
+#       --mix or --reuse-copy file, a ConfigMap holding it, mounted read-only. The Job:
+#       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
+#       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
+#       the cluster autoscaler may not evict (safe-to-evict false), the --image (the loadtest image,
+#       loadtest:<sha> by digest) carrying cluster.sh, kubectl, jq and a static loadgen and
+#       fixturebuckets, resources for cluster.sh alone, and the command cluster.sh <args...> in
+#       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1). The output is plain YAML with no secret
+#       value. Submit it with kubectl create -f: kubectl apply's copy of each object in an annotation
+#       passes that annotation's 256 KiB limit for a ConfigMap holding a day's mix.
 #
 # An image for a commit
 # Outside in-cluster mode, up resolves --dispatch-commit to
@@ -6086,8 +6090,18 @@ cmd_up() {
   parse "$UP_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS" "$@"
   positional 0 "no positional arguments"
   trap up_exit EXIT
+  exit_on_signal
   up_run
   trap - EXIT
+}
+
+# exit_on_signal: a HUP, INT or TERM ends the command with 128 plus the signal's number, so the EXIT
+# trap set before it reads a stopped run as failed and tears it down, instead of reading the status
+# of whatever command ran last. A Job pod that Kubernetes deletes gets the TERM.
+exit_on_signal() {
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 }
 
 # up_exit: up's trap: the checker's scratch directory removed; a failure after the lock was taken
@@ -7718,6 +7732,7 @@ cmd_all() {
     die "all: LOADTEST_REPLAY_ISSUE is not set: set it to the issue the replay's parts are file artifacts of (the manifest names none)"
   RUN_TAKEN=""
   trap all_exit EXIT
+  exit_on_signal
   up_run
   seed_run
   run_series "$step_d"
@@ -7798,11 +7813,12 @@ all_exit() {
 # downward API (metadata.uid) and LEGION_ISSUE from this printing shell, so up's lock names its
 # holder. serviceAccountName dispatch-scratch-runner -- the one manifest that names a ServiceAccount
 # -- its token mounted (automountServiceAccountToken true), backoffLimit 0, restartPolicy Never, the
-# operator's --active-deadline-seconds as activeDeadlineSeconds, the --image carrying cluster.sh,
-# kubectl, jq and a static loadgen, and resources for cluster.sh alone (it drives the other pods). The
-# ConfigMap is mounted read-only and the command line is rewritten to the mounted paths; a file over
-# the ConfigMap's 1 MiB limit is refused. The output holds no Secret value: the images and the DSN
-# Secret's name reach it, no Secret value does.
+# operator's --active-deadline-seconds as activeDeadlineSeconds, a pod the cluster autoscaler may not
+# evict to scale a node down (safe-to-evict false, as every pod of the copy), the --image carrying
+# cluster.sh, kubectl, jq and a static loadgen, and resources for cluster.sh alone (it drives the
+# other pods). The ConfigMap is mounted read-only and the command line is rewritten to the mounted
+# paths; a file over the ConfigMap's 1 MiB limit is refused. The output holds no Secret value: the
+# images and the DSN Secret's name reach it, no Secret value does.
 cmd_run_job() {
   local -a outer=() inner=()
   local a seen=0
@@ -7868,7 +7884,7 @@ cmd_run_job() {
       spec: {
         backoffLimit: 0, activeDeadlineSeconds: $deadline,
         template: {
-          metadata: {labels: {($runlabel): $name}},
+          metadata: {labels: {($runlabel): $name}, annotations: {"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}},
           spec: {
             serviceAccountName: $sa, automountServiceAccountToken: true, restartPolicy: "Never",
             containers: [{
@@ -8055,6 +8071,7 @@ cmd_tenfold() {
   OPT[database]=$database
   RUN_TAKEN=""
   trap tenfold_exit EXIT
+  exit_on_signal
   up_run
   if [ -n "$reuse" ]; then
     reuse_copy_run "$reuse"

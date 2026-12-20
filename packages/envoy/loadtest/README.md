@@ -259,6 +259,7 @@ A check that runs on one machine and reads no copy of production, such as a `sta
    ```
 
 2. Set `mix_file` to the generated mix JSON and export `LEGION_ISSUE` for the run lock. Set the Job, Dispatch and listener images to digest references. `run-job` prints the manifest of the ten-times run, `tenfold`, including the local mix file as a ConfigMap.
+   Submit it with `kubectl create -f`, not `kubectl apply`: apply also writes the whole object into an annotation, and that annotation's 256 KiB limit refuses a ConfigMap holding a day's mix.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down` in one process on the copy's Postgres pod by default, with the claim sized by `--source-size-gib` and `--claim-multiple` and the `--baseline-*` counts defaulting to the read of production's; with `--database cloudsql` it runs on the database outside the pod, from `--recovery-point` or `--reuse-copy` in place of the restore; with `--seed` it writes the harness's seed in place of the restore and copies nothing of production (see the runs below).
    `cluster.sh tenfold --help` lists its flags.
 
@@ -295,7 +296,8 @@ A check that runs on one machine and reads no copy of production, such as a `sta
 These four runs use a seed, not production's data: `tenfold --seed` writes the harness's seed into the copy's Postgres pod in place of the restore (`loadgen seed`, `seed-refs` and `seed-finish`, as `cluster.sh seed` does).
 It then copies the seed at multiple 1 (`--seed-multiple N` for more) with no private project, taking the seed's own creation time as the copy's snapshot.
 Nothing of production's database reaches the run, and no dump is needed; the replayed mix is step 1's request mix.
-Each run is one `run-job` manifest in `dispatch-scratch`, in-cluster, judged as in step 3; `<up's flags>` are the in-cluster flags of step 2 without the dump's.
+Each run is one `run-job` manifest in `dispatch-scratch`, in-cluster, judged as in step 3; `<up's flags>` are the in-cluster flags of step 2 without the dump's, and `--pg-cpu 8 --pg-memory 32Gi --pg-compute-class none`.
+The seed needs no Postgres at production's tier, the default, and an Autopilot cluster refuses a pod above 30 CPU or 110Gi unless a ComputeClass of its own admits it.
 Give each image by digest: the build under test as `--dispatch-image`, an older build as `--seed-image`, and a roll's second build as `--to-image`, beside its commit as `--to-commit`.
 
 `c-copy-migrate` makes the seed with an older build whose migrations are behind the build under test (`--seed-image`). It then starts the build that carries `envoy-dispatch migrate` on that seed, so its migrate Job migrates the seed forward before any of its servers starts.
