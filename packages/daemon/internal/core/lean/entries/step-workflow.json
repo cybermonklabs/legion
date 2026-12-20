@@ -141,7 +141,11 @@
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "Cores.Workflow.Witnesses.ReachMergeMissing",
       "Cores.Workflow.Witnesses.OwnMainFailure",
-      "Cores.Workflow.Witnesses.MergedFailureEvidence"
+      "Cores.Workflow.Witnesses.MergedFailureEvidence",
+      "Cores.Workflow.Faults.RefusingAttestation",
+      "Cores.Workflow.Faults.MergedFailureRefusedPlant",
+      "Cores.Workflow.Faults.HeldFailureEndsPassed",
+      "Cores.Workflow.MergedFailureStandsStep"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5949,8 +5953,13 @@
       "test": "TestLean_MergedNeverBack_namedFailed_writtenRow"
     },
     {
-      "name": "Workflow.step_merged_never_back",
+      "name": "Workflow.step_none_sent_back",
       "module": "Cores.Workflow.MergedNeverBackStep",
+      "test": "TestLean_step_none_sent_back"
+    },
+    {
+      "name": "Workflow.step_merged_never_back",
+      "module": "Cores.Workflow.MergedFailureStandsStep",
       "test": "TestLean_step_merged_never_back"
     },
     {
@@ -6257,6 +6266,31 @@
       "name": "Workflow.Witnesses.MergedFailureEvidence.held_failure_has_no_end",
       "module": "Cores.Workflow.Witnesses.MergedFailureEvidence",
       "test": "TestLean_Witnesses_MergedFailureEvidence_held_failure_has_no_end"
+    },
+    {
+      "name": "Workflow.Witnesses.MergedFailureEvidence.joined_mark_holds",
+      "module": "Cores.Workflow.Witnesses.MergedFailureEvidence",
+      "test": "TestLean_Witnesses_MergedFailureEvidence_joined_mark_holds"
+    },
+    {
+      "name": "Workflow.Witnesses.MergedFailureEvidence.unread_no_run_mark_rejoins",
+      "module": "Cores.Workflow.Witnesses.MergedFailureEvidence",
+      "test": "TestLean_Witnesses_MergedFailureEvidence_unread_no_run_mark_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.MergedFailureEvidence.gate_opened_failure_ends_failed",
+      "module": "Cores.Workflow.Witnesses.MergedFailureEvidence",
+      "test": "TestLean_Witnesses_MergedFailureEvidence_gate_opened_failure_ends_failed"
+    },
+    {
+      "name": "Workflow.Faults.MergedFailureRefusedPlant.plant_refuses",
+      "module": "Cores.Workflow.Faults.MergedFailureRefusedPlant",
+      "test": "TestLean_Faults_MergedFailureRefusedPlant_plant_refuses"
+    },
+    {
+      "name": "Workflow.Faults.HeldFailureEndsPassed.plant_ends_passed",
+      "module": "Cores.Workflow.Faults.HeldFailureEndsPassed",
+      "test": "TestLean_Faults_HeldFailureEndsPassed_plant_ends_passed"
     },
     {
       "name": "Workflow.LegacyWaits.migratedWait_hold",
@@ -10183,6 +10217,36 @@
       "test": "TestLean_Faults_MergedSentBack_outside_refuted",
       "valid": "Workflow.Faults.MergedSentBack.control",
       "valid_test": "TestLean_Faults_MergedSentBack_control"
+    },
+    {
+      "id": "merged-failure-refused-f3",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedFailureRefusedPlant",
+      "refutes": "Workflow.MergedNeverBack.StepMergedNeverBack",
+      "witness": "Workflow.Faults.MergedFailureRefusedPlant.refutes",
+      "test": "TestLean_Faults_MergedFailureRefusedPlant_refutes",
+      "valid": "Workflow.Faults.MergedFailureRefusedPlant.controls_f3",
+      "valid_test": "TestLean_Faults_MergedFailureRefusedPlant_controls_f3"
+    },
+    {
+      "id": "merged-failure-refused-own",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergedFailureRefusedPlant",
+      "refutes": "Workflow.MergedNeverBack.StepMergedNeverBack",
+      "witness": "Workflow.Faults.MergedFailureRefusedPlant.refutes_own",
+      "test": "TestLean_Faults_MergedFailureRefusedPlant_refutes_own",
+      "valid": "Workflow.Faults.MergedFailureRefusedPlant.controls_own",
+      "valid_test": "TestLean_Faults_MergedFailureRefusedPlant_controls_own"
+    },
+    {
+      "id": "held-failure-ends-passed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldFailureEndsPassed",
+      "refutes": "Workflow.MergedNeverBack.StepMergedNeverBack",
+      "witness": "Workflow.Faults.HeldFailureEndsPassed.refutes",
+      "test": "TestLean_Faults_HeldFailureEndsPassed_refutes",
+      "valid": "Workflow.Faults.HeldFailureEndsPassed.controls",
+      "valid_test": "TestLean_Faults_HeldFailureEndsPassed_controls"
     },
     {
       "id": "read-answers-uncompared",

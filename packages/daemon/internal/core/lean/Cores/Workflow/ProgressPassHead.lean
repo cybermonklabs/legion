@@ -625,8 +625,6 @@ theorem attestationOf_good (s : State) (t : Task) (row : Row) (entry : Run) (r :
   obtain ⟨-, ha⟩ := mem_ite_nil ha
   obtain ⟨-, ha⟩ := mem_ite_nil ha
   obtain ⟨-, ha⟩ := mem_ite_nil ha
-  obtain ⟨-, ha⟩ := mem_ite_nil ha
-  obtain ⟨-, ha⟩ := mem_ite_nil ha
   obtain ⟨hready, ha⟩ := mem_ite_nil ha
   obtain ⟨-, ha⟩ := mem_ite_nil ha
   split at ha
@@ -918,6 +916,29 @@ theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
 theorem Ph.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ph st) :
     Ph (moveOn st ti c n w) := by
   ok_unfold [Workflow.moveOn]
+  repeat' ph_step
+
+/-- The record of a defect of work on main (`recordDefect`, R7) emits its effect alone and writes no evidence. -/
+theorem Ph.recordDefect {st : Stepping} {t : Task} {failed role head summary record key : String}
+    {allOnMain : Bool} (h : Ph st) : Ph (recordDefect st t failed role head summary record key allOnMain) := by
+  ok_unfold [Workflow.recordDefect]
+  repeat' ph_step
+
+/-- A failure that names only work on main goes on as after a pass (`goesOnFailed`, R7): a move on. -/
+theorem Ph.goesOnFailed {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ph st) :
+    Ph (goesOnFailed st ti c n w) := Ph.moveOn h
+
+/-- A fold of steps that each keep the rule keeps it. -/
+theorem Ph.foldl {α : Type} {f : Stepping → α → Stepping} (hf : ∀ x a, Ph x → Ph (f x a)) :
+    ∀ {l : List α} {x : Stepping}, Ph x → Ph (l.foldl f x)
+  | [], _, h => h
+  | a :: l, x, h => Ph.foldl (l := l) hf (hf x a h)
+
+/-- The record of a failure's defects of work on main (`recordMergedDefects`, R7): a defect for each named task on
+main, and the mark of the row the report wrote; no evidence written. -/
+theorem Ph.recordMergedDefects {st : Stepping} {t : Task} {row : Row} {r : Report} (h : Ph st) :
+    Ph (recordMergedDefects st t row r).2 := by
+  ok_unfold [Workflow.recordMergedDefects]
   repeat' ph_step
 
 theorem Ph.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}

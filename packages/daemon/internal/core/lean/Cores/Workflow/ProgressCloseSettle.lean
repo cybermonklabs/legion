@@ -724,9 +724,9 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
       have hfaV : (stepAt v (firstAttesting v)).2 = true :=
         firstAttesting_ok v (line_pos_of_attesting hI hv.1 hv.2.2) (hI.1.1.2.2 v hv.1)
       -- the waiting rejoin takes an attester on main too (`Step.lean:500`): at the fixpoint it does not stand here
-      have hmv : SettleAttest.MovesOn Z.s v :=
+      have hmv : SettleAttest.MovesOn Z.s (SettleAttest.settleAt Z j).s v :=
         ⟨hws, fun h => Bool.false_ne_true ((hrule.2.1 (Or.inr ⟨h.1, hws, h.2⟩)).symm.trans hfaV),
-          fun _ h => by rw [hon] at h; exact absurd h (by decide)⟩
+          fun _ h _ => by rw [hon] at h; exact absurd h (by decide)⟩
       obtain ⟨hg, hshut⟩ := hrule.2.2 hmv
       -- its own coverage fails: where the check read for `v` holds, `id` is `task`, another task on main
       have hcovv : attesterCovered S v v.id = false := by
@@ -806,19 +806,23 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   have hVZ := hF.views
   have hZN : (Z.s.tasks.map (·.id)).Nodup := by rw [← hVZ.ids]; exact hN
   have hZl : Z.s.lingers = false := hF.lingers ▸ hl
-  -- what one more pass of the settle leaves of an attesting task
-  have rule : ∀ t ∈ S.tasks, Attesting t →
+  -- what one more pass of the settle leaves of an attesting task, its guards of R7 read on the stepping the pass
+  -- reaches it with, which holds its rows as `Z` does (`settleAt_rows`)
+  have rule : ∀ t ∈ S.tasks, Attesting t → ∃ x : State,
+      (∀ p r, rowOf x.rows t.id p r = rowOf Z.s.rows t.id p r) ∧
       (t.state = TaskPassed → ¬ SettleAttest.AttestationComplete Z.s t) ∧
-      ¬ SettleAttest.RejoinsIdle Z.s t ∧ ¬ SettleAttest.RejoinsWaiting Z.s t ∧
-      (SettleAttest.MovesOn Z.s t → SettleAttest.GateRead t ∧ ¬ SettleAttest.GateOpen Z.s t) := by
+      ¬ SettleAttest.RejoinsIdle Z.s t ∧ ¬ SettleAttest.RejoinsWaiting Z.s x t ∧
+      (SettleAttest.MovesOn Z.s x t → SettleAttest.GateRead t ∧ ¬ SettleAttest.GateOpen Z.s t) := by
     intro t ht ha
     obtain ⟨j, hj, -, hZj⟩ := hF.attesting ht ha
     have hZa : Z.s.attests = true := hF.attests ▸ attests_of_attesting hI ht ha
     obtain ⟨r1, r2, r3⟩ := fix_rule Z hZN hZa hZl hF.fix (hF.oneMerge hI) j hj
-    rw [hZj] at r1 r2 r3
+    have hrows := settleAt_rows Z hZN hj
+    rw [hZj] at r1 r2 r3 hrows
     have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
     rw [hfa] at r2
-    exact ⟨r1, fun h => absurd (r2 (Or.inl h)) (by decide), fun h => absurd (r2 (Or.inr h)) (by decide), r3⟩
+    exact ⟨_, hrows, r1, fun h => absurd (r2 (Or.inl h)) (by decide), fun h => absurd (r2 (Or.inr h)) (by decide),
+      r3⟩
   intro t ht hF0 ha
   refine Classical.byContradiction fun hno => ?_
   have noRead : ¬ ReadDue S t := fun h => hno (Or.inl h)
@@ -827,7 +831,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     rcases List.mem_append.mp hid with h | h
     · exact hNK t ht id h
     · obtain ⟨u, hu, hid', -⟩ := implInput_task hI h; exact ⟨u, hu, hid'⟩
-  obtain ⟨r1, rI, rW, r3⟩ := rule t ht ha
+  obtain ⟨x, hxr, r1, rI, rW, r3⟩ := rule t ht ha
   have hfa : (stepAt t (firstAttesting t)).2 = true :=
     firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
   have hattS : S.attests = true := attests_of_attesting hI ht ha
@@ -838,24 +842,41 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   -- waiting for its attestation with its join ready: outside the stalls, the rule moves it on, since its work stands,
   -- it is not rejoined, and its review's approval is at its pull request's head
   have movesZ : t.state = TaskRunning → t.wait = WaitAttestation → (joinInputs S.tasks t).2 = true →
-      SettleAttest.WaitsSettled Z.s t ∧ SettleAttest.MovesOn Z.s t := by
+      SettleAttest.WaitsSettled Z.s t ∧ SettleAttest.MovesOn Z.s x t := by
     intro hrun hwt hRd
     have hRdZ : SettleAttest.JoinReady Z.s t := by unfold SettleAttest.JoinReady; rw [joinZ hRd]; exact hRd
     have hJCZ' : joinedCurrent Z.s.tasks t = joinedCurrent S.tasks t := joinedCurrent_congr (joinZ hRd)
     have hns : ¬ WorkUnstood S t := fun hns => hX.workNotStanding ⟨t, ht, hF0, hrun, hwt, hRd, hns⟩
+    have hok : (stepAt t t.«at»).2 = true := stepAt_of_waiting hI ht hrun hwt
     have hws : SettleAttest.WaitsSettled Z.s t :=
-      ⟨hrun, hwt, hRdZ, stepAt_of_waiting hI ht hrun hwt, workStands_of hrowZ hns⟩
-    have hnr : ¬ (implements t = false ∧ (SettleAttest.WorkRejected Z.s t ∨ SettleAttest.WorkUnreported Z.s t ∨
-        joinedCurrent Z.s.tasks t = false)) := fun ⟨h1, h3⟩ => rW ⟨h1, hws, h3⟩
-    refine ⟨hws, hws, hnr, fun hph hon => Classical.byContradiction fun hno => hX.approvalNotAtHead
+      ⟨hrun, hwt, hRdZ, hok, workStands_of hrowZ hns⟩
+    -- R7's guard of the rejoin reads the row of `t`'s step on the stepping the pass reaches `t` with, which holds
+    -- `t`'s rows as `Z` does: it lets the rejoin wherever that row's failure is no recorded failure of work on main
+    have hMR : ¬ SettleAttest.MergedRow Z.s x t → SettleAttest.MayRejoin x t := by
+      intro hnm
+      have hrole : stepRole t = (stepAt t t.«at»).1.role := by
+        unfold stepRole
+        rcases hq : stepAt t t.«at» with ⟨step, ok⟩
+        rw [hq] at hok
+        simp only at hok
+        subst hok
+        rfl
+      unfold SettleAttest.MayRejoin mayRejoinAttester
+      unfold SettleAttest.MergedRow SettleAttest.stepRow at hnm
+      rw [hrole, SettleAttest.rowAt_of hxr]
+      simpa using hnm
+    have hnr : ¬ (implements t = false ∧ (joinedCurrent Z.s.tasks t = false ∨ SettleAttest.MayRejoin x t ∧
+        (SettleAttest.WorkRejected Z.s x t ∨ SettleAttest.WorkUnreported Z.s t))) :=
+      fun ⟨h1, h3⟩ => rW ⟨h1, hws, h3⟩
+    refine ⟨hws, hws, hnr, fun hph hon hnm => Classical.byContradiction fun hno => hX.approvalNotAtHead
       ⟨t, ht, hF0, hrun, hwt, hRd, hns, fun ⟨h1, h2⟩ => hnr ⟨h1, ?_⟩, hph, hon, by rw [← hrowZ]; exact hno⟩⟩
     unfold SettleAttest.WorkRejected SettleAttest.WorkUnreported
     rw [hrowZ, hJCZ']
     rcases h2 with h | h | h | h
-    · exact Or.inl (Or.inl h)
-    · exact Or.inl (Or.inr h)
-    · exact Or.inr (Or.inl h)
-    · exact Or.inr (Or.inr h)
+    · exact Or.inr ⟨hMR hnm, Or.inl ⟨Or.inl h, hnm⟩⟩
+    · exact Or.inr ⟨hMR hnm, Or.inl ⟨Or.inr h, hnm⟩⟩
+    · exact Or.inr ⟨hMR hnm, Or.inr h⟩
+    · exact Or.inl h
   -- a task that waits for its attestation and does not merge: its join is ready, or it waits for an input that has not
   -- passed
   by_cases hwn : t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = false
@@ -1203,7 +1224,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         cases hj : joinedCurrent S.tasks t
         · exfalso
           cases himp : implements t
-          · exact rW ⟨himp, hws, Or.inr (Or.inr (hJCZ.trans hj))⟩
+          · exact rW ⟨himp, hws, Or.inl (hJCZ.trans hj)⟩
           · have hrl : returnsLacking A t = true := by
               unfold returnsLacking; simp [hattA, hlA, hOn, hrun, hwt, hm, hLack himp hrs (Or.inl hj)]
             rw [hRL] at hrl; exact absurd hrl (by decide)

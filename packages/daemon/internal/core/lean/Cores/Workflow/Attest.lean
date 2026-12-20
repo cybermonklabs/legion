@@ -457,10 +457,18 @@ def mergedFailure (s : State) (t : Task) (row : Row) : Bool :=
   row.mainFailureRecorded && row.mainFailureNoRun == !ok && row.mainFailureEntry == entry.entry &&
     row.mainFailureAttempt == t.joinAttempt
 
-/-- A recorded all-on-main failure suppresses a rejoin for its source run and join attempt. The reported place may
-precede the task's current place after the report moves it on; rows at other places do not supersede it. -/
+/-- Go's `stepRole`: the role of the step `t` stands at, "" where `t` stands at no step. -/
+def stepRole (t : Task) : String :=
+  let (step, ok) := stepAt t t.«at»
+  if !ok then "" else step.role
+
+/-- Go's `mayRejoinAttester`: the failure of `t`'s own step, where it stood and was recorded as a defect
+(`mergedFailure`), does not hold the rejoin the settle is about to make: that failure sends no task back, so it is no
+reason to read `t`'s inputs again, and its report stays (R7). It holds only the rejoin its own row's failure would drive,
+at `t`'s place: a join no longer current reads the inputs again whatever the row says, and that rejoin's new attempt
+retires the mark. -/
 def mayRejoinAttester (s : State) (t : Task) : Bool :=
-  !(s.rows.any fun row => row.task == t.id && row.place <= t.«at» && mergedFailure s t row)
+  !mergedFailure s t (rowAt s.rows t.id t.«at» (stepRole t))
 
 /-- Go's `recordDefect`: record a defect of the issue that names `failed`, a task whose work is already on main that step
 `t.at` (`role`) of `t` failed at `head`, holding the step's report, its record and summary; the issue's next change

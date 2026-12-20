@@ -100,7 +100,7 @@ def gateReadCase : Stepping := { gateCase with s.runs := [gateRun] }
 /-- On `gateReadCase` `m` moves on, the merge's gate is read at its move and stays shut (`o` is not done), and `m`,
 once passed, has a read due. -/
 theorem case_facts :
-    SettleAttest.MovesOn gateReadCase.s (gateReadCase.s.tasks.getD 0 default) ∧
+    SettleAttest.MovesOn gateReadCase.s (settleAt gateReadCase 0).s (gateReadCase.s.tasks.getD 0 default) ∧
     GateRead (gateReadCase.s.tasks.getD 0 default) ∧ ¬ GateOpensAt (settleAt gateReadCase 0) 0 ∧
     ReadDue gateReadCase.s { gateReadCase.s.tasks.getD 0 default with state := TaskPassed } := by
   decide +kernel

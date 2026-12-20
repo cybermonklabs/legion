@@ -3,16 +3,16 @@ import Cores.Workflow.MergedNeverBackReport
 /-!
 # Over every step and every run: work on main is never sent back
 
-`step_merged_never_back`: every event of the copy's `step`, from every state whose tasks meet the rows' contract,
-sends back no task whose work is on main (`onMain`: its own pull request merged to main, or a person merged its passed
-head outside it) (`NoneSentBack`, through the walk `MergedNeverBackWalk.lean` from each event's input,
+`step_none_sent_back`: every event of the copy's `step`, from every state whose tasks meet the rows' contract, sends
+back no task whose work is on main (`onMain`: its own pull request merged to main, or a person merged its passed head
+outside it) (`NoneSentBack`, through the walk `MergedNeverBackWalk.lean` from each event's input,
 `MergedNeverBackReport.lean`), but by the settle's rejoin of one that implements nothing, which runs its attesting step
-again and keeps its merged work (LEGION 2026-12-18 20:16Z); and it refuses a current failure that names only such tasks
-(`MergedFailureRefused`). `run_merged_never_back`: no task on main at the start of a run of events is sent back at its
-end, as `NotSentBack` reads it, but by such rejoins (`RunNotBack`). `step_flag_at_loaded_head` and
-`run_flag_at_loaded_head`: the loader's ancestry fact holds after a step, or at the end of a run, only of a task that
-held it at the start, at the same passed head (`FlagAtLoadedHead`), the head the loader computed it at (WF-OM1); a
-rejoin keeps both.
+again and keeps its merged work (LEGION 2026-12-18 20:16Z). `MergedFailureStandsStep.lean` adds R7's taking of a
+current failure that names only such tasks (`MergedFailureStands`) for `step_merged_never_back`.
+`run_merged_never_back`: no task on main at the start of a run of events is sent back at its end, as `NotSentBack`
+reads it, but by such rejoins (`RunNotBack`). `step_flag_at_loaded_head` and `run_flag_at_loaded_head`: the loader's
+ancestry fact holds after a step, or at the end of a run, only of a task that held it at the start, at the same passed
+head (`FlagAtLoadedHead`), the head the loader computed it at (WF-OM1); a rejoin keeps both.
 -/
 
 namespace Workflow
@@ -143,14 +143,6 @@ theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step 
   split
   · exact mout_agentAvailable s e.«at» s.generation (some e.point) hc.1
   · exact mout_same hc.1 []
-
-theorem refused_of_step (s : State) (e : Event) : MergedFailureRefused s e (step s e) := by
-  intro hk hJ hC hl hn hall
-  have he : step s e = report s e.«at» e.report := by
-    unfold step
-    simp only [hk, beq_self_eq_true, ↓reduceIte]
-  rw [he]
-  exact report_refuses_main hJ hC hl hn hall
 
 /-- A step keeps the task count, and each task's id and line, so the rows' contract. -/
 theorem step_keeps_contract {s : State} {e : Event} (hc : Rows.Contract s) :
@@ -303,8 +295,8 @@ end MergedNeverBack
 
 /-- Work on main is never sent back, over every event of the copy's `step`, but by the settle's rejoin of a task that
 implements nothing (LEGION 2026-12-18 20:16Z). -/
-theorem step_merged_never_back : StepMergedNeverBack step := fun s e hc =>
-  ⟨noneSentBack_of (mout_step s e hc), refused_of_step s e⟩
+theorem step_none_sent_back : ∀ s e, Rows.Contract s → NoneSentBack s (step s e) := fun s e hc =>
+  noneSentBack_of (mout_step s e hc)
 
 /-- Work on main is never sent back, over every run of events of the copy's `step`, but by the rejoins of a task that
 implements nothing. -/
@@ -359,8 +351,8 @@ theorem run_merged_stays : ∀ s es, Rows.Contract s → ∀ j, onMain (s.tasks.
   have hs := notSentBack_stays h hm' (by rw [hown]; exact ho)
   exact ⟨hs, h.2.2.2.2.2 hs⟩
 
-/-- info: 'Workflow.step_merged_never_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_merged_never_back
+/-- info: 'Workflow.step_none_sent_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms step_none_sent_back
 /-- info: 'Workflow.run_merged_never_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms run_merged_never_back
 /-- info: 'Workflow.step_flag_at_loaded_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -1,4 +1,5 @@
 import Cores.Workflow.Witnesses.Main9982
+import Cores.Workflow.Witnesses.UnreadReturn
 import Cores.Workflow.ProofsBase
 import Cores.Workflow.Rows.Inputs
 import Cores.Workflow.Witnesses.OwnMainFailure
@@ -12,7 +13,8 @@ Each theorem kernel-checks one trace of the copy's `step`. Controls of the guara
 (newer evidence is kept, as `putAttestation` keeps it), `stale_join_control`, `moved_marker_control`,
 `old_later_row_keeps_marker` and `mixed_next_failure_recovers` (the defect marker's life), `missing_source_run_taken` and
 `started_run_ends_no_run_marker` (the no-run case), `held_failure_has_no_end` (a task already held at its gate emits no
-second end). `stale_join_clears_report` is the planted rejoin's fault. Witnesses of excluded premises:
+second end), `gate_opened_failure_ends_failed` (the settle that opens that gate ends the held run failed).
+`stale_join_clears_report` is the planted rejoin's fault. Witnesses of excluded premises:
 `duplicate_row_shadows_report` and `duplicate_evidence_shadows_failure` (the loader's sorted, unique rows and
 evidence). A report of another place than its task's active place, which phase alone reads as current, is refused by
 rule 9a (`Faults/OtherPlaceReport`), so it reaches no clause of the guarantee.
@@ -44,6 +46,7 @@ theorem newer_evidence_kept :
 def staleStep : LineStep :=
   { (default : LineStep) with phase := Testing, role := Tester, claim := "LEG-7/tester", type := TypeTesting }
 
+/-- `t`, a tester that attests nothing, on main by the ancestry fact, its join no longer current. -/
 def staleState : State :=
   let s := integration PullRequestMerged
   { s with tasks := [s.tasks.getD 0 default, s.tasks.getD 1 default, s.tasks.getD 2 default,
@@ -51,57 +54,89 @@ def staleState : State :=
       line := [staleStep], passedHead := "t1", passedHeadOnMain := true }] }
 
 def staleFailure : Report := { tFails with failedTasks := [], read := default }
+def stalePass : Report := { staleFailure with verdict := VerdictPass }
 def staleOut : State × List Effect := step staleState (NewReport 200 staleFailure)
+def stalePassOut : State × List Effect := step staleState (NewReport 200 stalePass)
 
-/-- The old settle's fault: it rejoins the attester despite its recorded current failure. -/
+/-- `rejoinedRow` before R7's mark: every rejoined row cleared of its report. -/
+def oldRejoinedRow (row : Row) : Row :=
+  { (default : Row) with task := row.task, place := row.place, role := row.role, claim := row.claim,
+                         verdict := row.verdict, completed := row.completed, reviewedHead := row.reviewedHead,
+                         reviews := row.reviews,
+                         decision := if unreported row && row.decision.state == DecisionApproved then row.decision
+                                     else default }
+
+/-- The settle's rejoin of the moved join with that row: the copy's output, the rejoined row cleared. -/
 def staleFaultOut : State × List Effect :=
-  let st := rejoinAttester { s := staleOut.1, effects := staleOut.2, «at» := 200 }
-    (taskIndex staleOut.1.tasks "t").1
-  (st.s, st.effects)
+  ({ staleOut.1 with rows := staleOut.1.rows.map fun row =>
+      if row.task == "t" && row.place == 1 && row.role == Tester then oldRejoinedRow row else row }, staleOut.2)
 
-/-- The planted rejoin clears the recorded report even though its failure and defect stand. -/
+/-- The rejoin of the old row clears the recorded report even though its failure and defect stand. -/
 theorem stale_join_clears_report :
     Taken staleState staleFailure ∧ Current staleState staleFailure ∧ Case.late staleState staleFailure = false ∧
     namedFailed staleState (Case.task staleState staleFailure)
       { Case.row staleState staleFailure with
         verdict := staleFailure.verdict, failedTasks := staleFailure.failedTasks } = ["t"] ∧
     onMain (Case.task staleState staleFailure) = true ∧
+    joinedCurrent staleState.tasks (Case.task staleState staleFailure) = false ∧
     (staleFaultOut.2.filter (fun e => e.kind == EffectRecordDefect)).map (fun e => e.defect.task) = ["t"] ∧
     (rowAt staleFaultOut.1.rows "t" 1 Tester).verdict = VerdictFail ∧
     (rowAt staleFaultOut.1.rows "t" 1 Tester).record = "" ∧
-    (rowAt staleFaultOut.1.rows "t" 1 Tester).report = "" ∧
-    (taskOf staleFaultOut.1.tasks "t").1.wait = WaitJoin ∧
-    (taskOf staleFaultOut.1.tasks "t").1.pass = (Case.task staleState staleFailure).pass + 1 := by
+    (rowAt staleFaultOut.1.rows "t" 1 Tester).report = "" := by
   decide +kernel
 
-/-- The copy keeps the failure, its report and the task's return count; it records a current-run marker. -/
+/-- The copy rejoins the moved join as it rejoins a pass of that step, and keeps the failure's report and mark. -/
 theorem stale_join_control :
+    (taskOf staleOut.1.tasks "t").1 = (taskOf stalePassOut.1.tasks "t").1 ∧
+    (taskOf staleOut.1.tasks "t").1.pass = (Case.task staleState staleFailure).pass + 1 ∧
+    (taskOf staleOut.1.tasks "t").1.wait = WaitJoin ∧
     (rowAt staleOut.1.rows "t" 1 Tester).verdict = VerdictFail ∧
     (rowAt staleOut.1.rows "t" 1 Tester).record = staleFailure.record ∧
     (rowAt staleOut.1.rows "t" 1 Tester).report = staleFailure.body ∧
-    (rowAt staleOut.1.rows "t" 1 Tester).mainFailureRecorded = true ∧
-    (taskOf staleOut.1.tasks "t").1.pass = (Case.task staleState staleFailure).pass ∧
-    mayRejoinAttester staleOut.1 (taskOf staleOut.1.tasks "t").1 = false := by
+    (rowAt staleOut.1.rows "t" 1 Tester).mainFailureRecorded = true := by
   decide +kernel
 
 def nextStep : LineStep :=
   { (default : LineStep) with phase := StepPhase, role := "next", claim := "next-agent", type := TypeTesting }
+def nextAttestingStep : LineStep := { nextStep with attests := true }
 
-def movedState : State :=
-  { staleState with tasks := [staleState.tasks.getD 0 default, staleState.tasks.getD 1 default,
-    staleState.tasks.getD 2 default, { staleState.tasks.getD 3 default with line := [staleStep, nextStep] }] }
+/-- `t` of `staleState` on `line`, its join current. -/
+def joinedOn (line : List LineStep) : State :=
+  let s := integration PullRequestMerged
+  let t0 := { s.tasks.getD 3 default with line, passedHead := "t1", passedHeadOnMain := true }
+  { s with tasks := [s.tasks.getD 0 default, s.tasks.getD 1 default, s.tasks.getD 2 default,
+    { t0 with joinedInputs := (joinInputs s.tasks t0).1 }] }
 
-def movedOut : State × List Effect := step movedState (NewReport 200 staleFailure)
-def movedTask : Task := (taskOf movedOut.1.tasks "t").1
-def laterRow : Row := { (default : Row) with task := "t", place := 2, role := "next", completed := 201 }
+def joinedState : State := joinedOn [staleStep]
+def joinedOut : State × List Effect := step joinedState (NewReport 200 staleFailure)
+def joinedPassOut : State × List Effect := step joinedState (NewReport 200 stalePass)
 
-/-- The marker follows the task past the failed step; a completed row at another place does not supersede it. -/
-theorem moved_marker_control :
-    movedTask.«at» = 2 ∧ movedTask.pass = (Case.task movedState staleFailure).pass ∧
-    mayRejoinAttester movedOut.1 movedTask = false ∧
-    mayRejoinAttester { movedOut.1 with rows := movedOut.1.rows ++ [laterRow] } movedTask = false := by
+/-- With its join current the mark holds the settle's rejoin: `t` goes past its step as a pass does, its count of
+returns kept, its run ended failed, and its row keeps the report and the mark. -/
+theorem joined_mark_holds :
+    joinedCurrent joinedState.tasks (Case.task joinedState staleFailure) = true ∧
+    Taken joinedState staleFailure ∧ MergedNeverBack.reportedFailureNames joinedState staleFailure = ["t"] ∧
+    (taskOf joinedOut.1.tasks "t").1 = (taskOf joinedPassOut.1.tasks "t").1 ∧
+    (taskOf joinedOut.1.tasks "t").1.pass = 0 ∧ (taskOf joinedOut.1.tasks "t").1.state = TaskPassed ∧
+    ((joinedOut.2.filter (fun e => e.kind == EffectEndStep)).map (fun e => (e.step.task, e.step.result))) =
+      [("t", ResultFailed)] ∧
+    (rowAt joinedOut.1.rows "t" 1 Tester).record = staleFailure.record ∧
+    (rowAt joinedOut.1.rows "t" 1 Tester).mainFailureRecorded = true ∧
+    mayRejoinAttester joinedOut.1 (taskOf joinedOut.1.tasks "t").1 = false := by
   decide +kernel
 
+def movedState : State := joinedOn [staleStep, nextStep]
+def movedOut : State × List Effect := step movedState (NewReport 200 staleFailure)
+def movedTask : Task := (taskOf movedOut.1.tasks "t").1
+
+/-- The task goes on past the failed step; the next step's row, not the marked one, is the row the guard reads. -/
+theorem moved_marker_control :
+    movedTask.«at» = 2 ∧ movedTask.pass = (Case.task movedState staleFailure).pass ∧
+    (rowAt movedOut.1.rows "t" 1 Tester).record = staleFailure.record ∧
+    mayRejoinAttester movedOut.1 movedTask = true := by
+  decide +kernel
+
+def laterRow : Row := { (default : Row) with task := "t", place := 2, role := "next", completed := 201 }
 def oldLaterRow : Row := { laterRow with role := "old-role", completed := 150 }
 def oldLaterState : State := { movedState with rows := [oldLaterRow] }
 def oldLaterOut : State × List Effect := step oldLaterState (NewReport 200 staleFailure)
@@ -120,10 +155,7 @@ theorem old_later_row_keeps_marker :
   unfold Rows.Contract Rows.ImplementsAtSteps
   decide +kernel
 
-def nextAttestingStep : LineStep := { nextStep with attests := true }
-def mixedState : State :=
-  { staleState with tasks := [staleState.tasks.getD 0 default, staleState.tasks.getD 1 default,
-    staleState.tasks.getD 2 default, { staleState.tasks.getD 3 default with line := [staleStep, nextAttestingStep] }] }
+def mixedState : State := joinedOn [staleStep, nextAttestingStep]
 def mixedFirst : State × List Effect := step mixedState (NewReport 200 staleFailure)
 def mixedFailure : Report :=
   { tFails with
@@ -138,9 +170,8 @@ def fixedInputState : State :=
     state := TaskDone, passedHead := "c2", joinedHead := "c2" } }
 def mixedRecovered : State × List Effect := step fixedInputState (NewSettle 400)
 
-
-/-- A later failure returns an unmerged input; after its fix the attester rejoins, rather than being held by an
-earlier defect marker. -/
+/-- A later failure returns an unmerged input; after its fix the attester rejoins, the earlier mark cleared by the
+later report and its report kept. -/
 theorem mixed_next_failure_recovers :
     (taskOf mixedFirst.1.tasks "t").1.«at» = 2 ∧ Taken mixedFirst.1 mixedFailure ∧
     (taskOf mixedSecond.1.tasks "c").1.state = TaskRunning ∧
@@ -229,6 +260,27 @@ theorem started_run_ends_no_run_marker :
       (rowAt noRunOut.1.rows "a" 1 Tester) = false := by
   decide +kernel
 
+/-- `t` of `Witnesses.UnreadReturn.attesterNoRun` (passed, implementing nothing, no run at its place, unreadable), its
+step's row holding a no-run mark of a failure of work on main. -/
+def markedNoRunRow : Row :=
+  let t := Workflow.Witnesses.UnreadReturn.tTask
+  { (default : Row) with
+    task := t.id, place := t.«at», role := stepRole t, completed := 50, verdict := VerdictFail, record := "rec",
+    mainFailureRecorded := true, mainFailureNoRun := true, mainFailureEntry := 0, mainFailureAttempt := t.joinAttempt }
+def markedNoRunState : State := { Workflow.Witnesses.UnreadReturn.attesterNoRun with rows := [markedNoRunRow] }
+def markedNoRunOut : State × List Effect := step markedNoRunState (NewSettle 100)
+
+/-- The settle's last pass rejoins a task it cannot read though its step's row holds a no-run mark: the mark holds no
+rejoin there, so the task asks its join, its count of returns raised as without the mark, and the rejoin's new attempt
+retires the mark. -/
+theorem unread_no_run_mark_rejoins :
+    mergedFailure markedNoRunState (markedNoRunState.tasks.getD 1 default) markedNoRunRow = true ∧
+    rejoinsUnread markedNoRunState (markedNoRunState.tasks.getD 1 default) = true ∧
+    markedNoRunOut.1.tasks.getD 1 default = Workflow.Witnesses.UnreadReturn.attesterNoRunOut.1.tasks.getD 1 default ∧
+    markedNoRunOut.2.map (·.kind) = [EffectJoin] ∧
+    mayRejoinAttester markedNoRunOut.1 (markedNoRunOut.1.tasks.getD 1 default) = true := by
+  decide +kernel
+
 def gateMerge : LineStep := { (default : LineStep) with phase := Merging, role := Merger }
 def heldAtGateState : State :=
   let s := Workflow.Witnesses.OwnMainFailure.state
@@ -271,27 +323,27 @@ def gateOpensState : State :=
     rows := [gateOpenerRow] }
 def gateOpensOut : State × List Effect := step gateOpensState (NewReport 200 noRunReport)
 
-/-- Open counterexample to `MergedFailureStands`'s end clause: `a`'s own on-main failure is taken while `a` is held at
-its merge gate. The same step's settle moves `u` on and makes it done, which opens `a`'s gate, and moves `a` on with an
-end of its failed run marked passed. -/
-theorem gate_opened_failure_ends_passed :
+/-- `a`'s own on-main failure is taken while `a` is held at its merge gate. The same step's settle moves `u` on and makes
+it done, which opens `a`'s gate, and moves `a` on: the end of its failed run stays failed, returning nowhere (R7;
+`Faults/HeldFailureEndsPassed` plants the settle that ended it passed). -/
+theorem gate_opened_failure_ends_failed :
     Rows.Contract gateOpensState ∧ MergedNeverBack.SortedUniqueRows gateOpensState ∧
     MergedNeverBack.SortedUniqueEvidence gateOpensState ∧ Taken gateOpensState noRunReport ∧
     Current gateOpensState noRunReport ∧ Case.late gateOpensState noRunReport = false ∧
     MergedNeverBack.reportedFailureNames gateOpensState noRunReport = ["a"] ∧
     onMain (taskOf gateOpensState.tasks "a").1 = true ∧
     ((gateOpensOut.2.filter (fun e => e.kind == EffectEndStep && e.step.task == "a")).map
-      (fun e => (e.step.place, e.step.result, e.step.returnedTo))) = [(1, ResultPassed, 0)] ∧
+      (fun e => (e.step.place, e.step.result, e.step.returnedTo))) = [(1, ResultFailed, 0)] ∧
     (gateOpensOut.1.tasks.map (fun t => (t.id, t.«at», t.state))) = [("u", 1, TaskDone), ("a", 2, TaskRunning)] := by
   unfold Rows.Contract Rows.ImplementsAtSteps MergedNeverBack.SortedUniqueRows MergedNeverBack.SortedUniqueEvidence
   decide +kernel
 
 /--
-info: 'Workflow.Witnesses.MergedFailureEvidence.gate_opened_failure_ends_passed' depends on axioms: [propext,
+info: 'Workflow.Witnesses.MergedFailureEvidence.gate_opened_failure_ends_failed' depends on axioms: [propext,
  Classical.choice,
  Quot.sound]
 -/
-#guard_msgs in #print axioms gate_opened_failure_ends_passed
+#guard_msgs in #print axioms gate_opened_failure_ends_failed
 
 /--
 info: 'Workflow.Witnesses.MergedFailureEvidence.duplicate_row_shadows_report' depends on axioms: [propext,

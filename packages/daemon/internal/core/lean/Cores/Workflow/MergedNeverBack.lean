@@ -166,20 +166,30 @@ def FailEvidenceKept (s : State) (r : Report) (out : State) (id : String) : Prop
       (evidenceOf out.evidence id T.id T.«at»).1.readHead = r.commit ∧
       (evidenceOf out.evidence id T.id T.«at»).1.report = r.record)
 
+/-- The task `T` goes on to `M` as after a pass: no return counted, no earlier place, and past its step, waiting for its
+attestation at it, or with every step passed. -/
+def GoesOnAsPass (T M : Task) : Prop :=
+  M.pass = T.pass ∧ T.«at» ≤ M.«at» ∧ (T.«at» < M.«at» ∨ M.wait = WaitAttestation ∨ stepsPassed M = true)
+
+instance (T M : Task) : Decidable (GoesOnAsPass T M) := by unfold GoesOnAsPass; infer_instance
+
 /-- R7 at INFRA-3570's spec v129 (line 72): a current report the copy takes, which is not a late review, whose failure
 names tasks (`reportedFailureNames`, what `report` reads: the inputs an attesting step fails, or the step's own task
 where its step attests nothing) each of whose work is already on main (`onMain`), stands. It applies to a report that is
 otherwise admissible (`Taken`); a report refused by another rule is outside it. It reads two loader contracts the report
 needs to read back what it wrote: rows and evidence sorted and unique by key (`SortedUniqueRows`,
 `SortedUniqueEvidence`). Then:
-(a) the failure stands: no refusal, the report's key applied, its row holding its verdict, record and report, and the
-fail of each attested named task in the evidence (`FailEvidenceKept`);
+(a) the failure stands: no refusal, the report's key applied, its row holding its verdict, record and report and the
+mark of the failure recorded as defects (`mainFailureRecorded`), and the fail of each attested named task in the
+evidence (`FailEvidenceKept`);
 (b) each named task has exactly one defect recorded, of the report's role, at its commit, holding the report's words,
 whose source is the step's run: its entry where `entryRun` finds a run of the step, and otherwise entry 0, the defect
 marked `noRun` and its words saying no run of the step was open (`Witnesses/MergedFailureEvidence`'s
 `missing_source_run_taken`);
-(c) the step's task goes on as after a pass: no return counted, no earlier place, past its step or waiting for its
-attestation at it, and the end of its run, where the step emits one, failed and returning nowhere. -/
+(c) the step's task goes on as after a pass (`GoesOnAsPass`): no return counted, no earlier place, past its step or
+waiting for its attestation at it; or, where it implements nothing and its join was no longer current at the report,
+the settle's rejoin of the task so moved, as it rejoins a pass of that step (`Witnesses/MergedFailureEvidence`'s
+`stale_join_control`); and the end of its run, where the step emits one, failed and returning nowhere. -/
 def MergedFailureStands (s : State) (e : Event) (out : State × List Effect) : Prop :=
   e.kind = EventReport → Workflow.Taken s e.report → Workflow.Current s e.report → Case.late s e.report = false →
     SortedUniqueRows s → SortedUniqueEvidence s →
@@ -191,7 +201,7 @@ def MergedFailureStands (s : State) (e : Event) (out : State × List Effect) : P
     let row := rowAt out.1.rows T.id (Case.place s r) r.role
     ((∀ f ∈ out.2, f.kind ≠ EffectRefuse) ∧
       out.1.applied = putApplied s.applied { key := r.key, report := r.body } ∧
-      row.verdict = r.verdict ∧ row.record = r.record ∧ row.report = r.body ∧
+      row.verdict = r.verdict ∧ row.record = r.record ∧ row.report = r.body ∧ row.mainFailureRecorded = true ∧
       ∀ id ∈ reportedFailureNames s r, FailEvidenceKept s r out.1 id) ∧
     (∀ id ∈ reportedFailureNames s r,
       (out.2.filter fun f => f.kind == EffectRecordDefect && f.defect.task == id).length = 1 ∧
@@ -203,8 +213,8 @@ def MergedFailureStands (s : State) (e : Event) (out : State × List Effect) : P
           (if (entryRun s.runs T.id T.«at» r.role).2 = true then (entryRun s.runs T.id T.«at» r.role).1.entry else 0) ∧
         f.defect.why = mergedDefectWords s.issue T.id T.«at» r.role id r.summary r.record
           !(entryRun s.runs T.id T.«at» r.role).2) ∧
-    (T'.pass = T.pass ∧ T.«at» ≤ T'.«at» ∧
-      (T.«at» < T'.«at» ∨ T'.wait = WaitAttestation ∨ stepsPassed T' = true) ∧
+    ((GoesOnAsPass T T' ∨
+        implements T = false ∧ joinedCurrent s.tasks T = false ∧ ∃ M, GoesOnAsPass T M ∧ T' = rejoinedTask M) ∧
       ∀ f ∈ out.2, f.kind = EffectEndStep → f.step.task = T.id → f.step.place = T.«at» →
         f.step.result = ResultFailed ∧ f.step.returnedTo = 0)
 

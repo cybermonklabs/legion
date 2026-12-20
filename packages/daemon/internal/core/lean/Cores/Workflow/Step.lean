@@ -523,8 +523,9 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     -- (`workflow/attestation.go:672-677` at 3161ca6b; LEGION 2026-12-18 20:16Z): the rejoin runs its attesting step
     -- again and sends none of its merged work back, since it implements nothing (`MergedNeverBack.lean`). A first
     -- start is a start, not a return (LEGION's decision with CHECK, 2026-12-18 15:28Z): a task before its first step
-    -- (`«at» = 0`) waits for the engine's start (`workflow.startReady`), and this clause leaves it.
-    if !implements t && ready && mayRejoinAttester st.s t &&
+    -- (`«at» = 0`) waits for the engine's start (`workflow.startReady`), and this clause leaves it. A join no longer
+    -- current reads the inputs again whatever the step's row says, a recorded failure of work on main too (R7).
+    if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
         !joinedCurrent settled.tasks t && t.«at» != 0 then
       st := rejoinAttester st ti
@@ -547,8 +548,10 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     -- on instead, such a task passes at its rejected row's head ("" where it never passed), which no finish takes.
     -- A row that holds only the completion a rejoin kept holds no report on this join: the task is joined again,
     -- whatever a person decided, unless its reviewer's own approval decides it (`unreported`; LEGION's ruling (A),
-    -- 2026-12-19 12:50:38Z, (2a)'s recovery widened).
-    if !implements t && mayRejoinAttester st.s t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    -- 2026-12-19 12:50:38Z, (2a)'s recovery widened). A join no longer current always reads the inputs again; the row's
+    -- failure or unreported completion drives the rejoin only where it is no recorded failure of work on main
+    -- (`mayRejoinAttester`, R7).
+    if !implements t && (!joinedCurrent settled.tasks t || mayRejoinAttester st.s t && (rejected || unreported row)) then
       st := rejoinAttester st ti
       continue
     -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge. A
@@ -562,6 +565,8 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
+    -- The fail stands (R7): the run the gate held ends failed, returning nowhere.
+    let worked := if merged then { worked with result := ResultFailed } else worked
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
@@ -1122,7 +1127,7 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
-    else if rejoinsUnread s0 t && mayRejoinAttester st.s u then
+    else if rejoinsUnread s0 t then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 

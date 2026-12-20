@@ -986,6 +986,38 @@ theorem KeepsMerged.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice
     | (show Low a.s _; rw [hidx]; exact hl)
     | (refine ⟨?_, ?_⟩ <;> (first | (show TaskOK a.s _ _; rw [hidx]; exact hfw) | (show Low a.s _; rw [hidx]; exact hl)))
 
+/-- The move on of a failure that names only work on main (R7) is a move on, its run failed. -/
+theorem KeepsMerged.goesOnFailed {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : KeepsMerged a x) (hti : ti < x.s.tasks.length) (hl : Low a.s ti)
+    (hok : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true)
+    (hN : (x.s.tasks.getD ti default).line.length < 2 ^ 62) : KeepsMerged a (goesOnFailed x ti c n w) :=
+  KeepsMerged.moveOn h hti hl hok hN
+
+/-- The record of a defect emits one effect. -/
+theorem KeepsMerged.recordDefect {a x : Stepping} {t : Task} {failed role head summary record key : String}
+    {b : Bool} (h : KeepsMerged a x) : KeepsMerged a (Workflow.recordDefect x t failed role head summary record key b) := by
+  unfold Workflow.recordDefect
+  exact KeepsMerged.emit h
+
+/-- The defects of a failure of work on main, and the mark of its row: effects and a row, no task. -/
+theorem KeepsMerged.recordMergedDefects {a x : Stepping} {t : Task} {row : Row} {r : Report} (h : KeepsMerged a x) :
+    KeepsMergedP a (Workflow.recordMergedDefects x t row r) := by
+  show KeepsMerged a (Workflow.recordMergedDefects x t row r).2
+  have hf : ∀ (ids : List String) (y : Stepping) (k : String) (b : Bool), KeepsMerged a y →
+      KeepsMerged a (ids.foldl (fun y id => Workflow.recordDefect y t id r.role r.commit row.summary row.record k b) y) := by
+    intro ids
+    induction ids with
+    | nil => intro y k b hy; exact hy
+    | cons id ids ih => intro y k b hy; exact ih _ _ _ (KeepsMerged.recordDefect hy)
+  unfold Workflow.recordMergedDefects
+  dsimp only
+  generalize onMainFailure x.s (namedFailed x.s t row) = b
+  generalize (namedFailed x.s t row).filter (fun id => onMain (taskOf x.s.tasks id).1) = ids
+  have hx := hf ids x (if b = true then r.key else "") b h
+  cases b
+  · exact hx
+  · exact KeepsMerged.mk hx rfl
+
 /-- What a release reads of a task held for its children at a step of its line: it stands in the list, the reference
 does not hold it merged and passed, and running it keeps what `TaskOK` reads. -/
 theorem MergedNeverBack.release_facts {a y : Stepping} (hy : KeepsMerged a y) {ti : Nat}
@@ -1174,6 +1206,38 @@ theorem KeepsMerged.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Han
     | (refine ⟨?_, ?_⟩ <;> first
         | (show TaskOK a.s _ _; rw [hidx]; exact TaskOK.unmerged (hr.task ti) hm' rfl rfl rfl)
         | (show Low a.s _; rw [hidx]; exact hlow))
+    | (exfalso; simp_all)
+
+/-- A return of the reporting task `ti`, which runs at a step of its line: off main as `KeepsMerged.returnWork`; on main
+it returns the inputs it names, or records its own defect and goes on as after a pass (R7), a move on. -/
+theorem KeepsMerged.returnWork' {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
+    {n : Notice} {w : StepRecord} (h : KeepsMerged a x) (hti : ti < x.s.tasks.length) (hl : Low a.s ti)
+    (hok : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true)
+    (hN : (x.s.tasks.getD ti default).line.length < 2 ^ 62) :
+    KeepsMerged a (Workflow.returnWork x ti rt c reason n w) := by
+  cases hm : onMain (x.s.tasks.getD ti default)
+  · exact KeepsMerged.returnWork h hti hm
+  have hR : KeepsMerged a (Workflow.returnAttested x ti c).2 := KeepsMerged.returnAttested h
+  have hF : (Workflow.returnAttested x ti c).1 = false → (Workflow.returnAttested x ti c).2 = x :=
+    C5Reach.returnAttested_false
+  unfold Workflow.returnWork
+  generalize Workflow.returnAttested x ti c = p at hR hF ⊢
+  obtain ⟨b, y⟩ := p
+  cases b
+  · have hy : y = x := hF rfl
+    subst hy
+    simp only [Id.run_bind, hm, id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
+    have hD : (Workflow.recordDefect y (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).id w.role c.head
+        c.summary w.record "" false).s.tasks = y.s.tasks := by
+      unfold Workflow.recordDefect
+      dsimp only
+      rw [emit_eq]
+    exact KeepsMerged.goesOnFailed (KeepsMerged.recordDefect h) (by rw [hD]; exact hti) hl (by rw [hD]; exact hok)
+      (by rw [hD]; exact hN)
+  · simp only [Id.run_bind, id_pure, id_run, id_bind, ↓reduceIte]
+    split
+    · exact KeepsMerged.emit hR
+    · exact hR
 
 /-- The end of a hold as a refusal (`endHold`, LEGION 2026-12-18 16:29Z and 17:48Z) of task `ti`, not on main: it
 enters its place again moved back, its count of returns raised. The guard of `pullRequestEvent` keeps it off a task on
@@ -1347,7 +1411,9 @@ theorem KeepsMerged.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before 
 
 /-- The body of `settleAttestations`'s loop in the fixed copy's own words (`GateRules.settleBody` reads the loop
 before LEGION's guards of 2026-12-17 22:52Z; neither rejoin reads an on-main fact since LEGION's 2026-12-18 20:16Z, the
-stale-join rejoin, and 2026-12-19 02:28:59Z, the rejoin of a task waiting for attestation). -/
+stale-join rejoin, and 2026-12-19 02:28:59Z, the rejoin of a task waiting for attestation; R7's mark of a failure of
+work on main recorded as defects holds the rejoin its row's failure would drive, and ends the run its move ends
+failed). -/
 def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
@@ -1361,10 +1427,11 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
-  let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+  let merged := mergedFailure st.s t row
+  let rejected := (row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested) && !merged
+  if !implements t && (!joinedCurrent settled.tasks t || mayRejoinAttester st.s t && (rejected || unreported row)) then
     return .yield (rejoinAttester st ti)
-  if step.phase == Reviewing && !onMain t &&
+  if step.phase == Reviewing && !onMain t && !merged &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
@@ -1372,6 +1439,7 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
   let (ended, worked) := endingOf st.s t step.phase row entry
+  let worked := if merged then { worked with result := ResultFailed } else worked
   return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
                                 body := row.report } ended worked)

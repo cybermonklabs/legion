@@ -204,7 +204,7 @@ theorem settleRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {b
     · rw [ite_eq_left c2]
       obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape R.2 (x.s.tasks.getD ti default) row rr.other
       exact hO (NoNew.same hR (by simp only [Id.run_pure, hs]) (by simp only [Id.run_pure, hs]))
-    · rw [ite_eq_right c2]; exact ⟨_, hR, KeepsDone.returnWork hR.toKeeps hti'⟩
+    · rw [ite_eq_right c2]; exact ⟨_, hR, KeepsDone.returnWork hR.toKeeps hti' fun _ => DoneBefore.self _ _⟩
   · rw [ite_eq_right c1]
     by_cases c3 : (rr.outcome == RoundOutcome.roundApproved) = true
     · rw [ite_eq_left c3]
@@ -231,7 +231,8 @@ theorem reachAt_reached {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     exact ⟨_, hP, KeepsDone.moveOn hP.toKeeps (DoneBefore.self _ _)⟩
   | returnWork rt c reason n w _ hp =>
     have hP := pre_noNew hN hp
-    exact ⟨_, hP, KeepsDone.returnWork hP.toKeeps (by rw [length_of_shape hP.2.2.1]; exact hti)⟩
+    exact ⟨_, hP, KeepsDone.returnWork hP.toKeeps (by rw [length_of_shape hP.2.2.1]; exact hti)
+      fun _ => DoneBefore.self _ _⟩
   | settleRound row before at' c n w hp =>
     have hP := pre_noNew hN hp
     exact settleRound_reached hP (by rw [length_of_shape hP.2.2.1]; exact hti)

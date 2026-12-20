@@ -595,12 +595,77 @@ theorem movedOn_ne {st : Stepping} {k : Nat} {outT : Task} {effs : List Effect}
   obtain ⟨s', e', -, -, hB, hM, -, hD⟩ := h
   exact movesFrom_ne hM hB hr hD
 
+/-- A pass of the settle's loop over the task `t` keeps the tasks' ids, and the rows of every task of another id: it
+rejoins or moves `t` alone (`SettleAttest.rowsOf_rejoin`, `SettleAttest.rowsOf_moveOn`). -/
+theorem settleBody_rows (settled : State) (t : Task) (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hf : (taskIndex x.s.tasks t.id).2 = true) :
+    ∀ y, SettleAttest.settleBody settled t x = ForInStep.yield y →
+      y.s.tasks.map (·.id) = x.s.tasks.map (·.id) ∧ ∀ id, t.id ≠ id → SettleAttest.RowsOf id x y := by
+  have hne : ∀ id, t.id ≠ id → (x.s.tasks.getD (taskIndex x.s.tasks t.id).1 default).id ≠ id := fun id hid => by
+    rw [SettleFrame.taskIndex_found hf]; exact hid
+  have hlt := SettleFrame.taskIndex_bound hf
+  intro y hy
+  unfold SettleAttest.settleBody at hy
+  generalize taskIndex x.s.tasks t.id = p at hy hne hlt
+  obtain ⟨ti, b⟩ := p
+  dsimp only [Id.run, pure, bind] at hy hne hlt
+  repeat' split at hy
+  all_goals (injection hy with hy; subst hy)
+  all_goals first
+    | exact ⟨rfl, fun _ _ => SettleAttest.RowsOf.refl _ _⟩
+    | exact ⟨(SettleFrame.rejoin_frame x ti).1.1.2.2.1, fun id hid => SettleAttest.rowsOf_rejoin x ti (hne id hid)⟩
+    | exact ⟨(SettleFrame.moveOn_frame x ti _ _ _ hlt hN).1.1.2.2.1,
+        fun id hid => SettleAttest.rowsOf_moveOn x ti _ _ _ hlt hN (hne id hid)⟩
+
+/-- The settle's loop, up to the task at `j`, keeps that task's rows: the finish writes no row, and each pass before it
+rejoins or moves its own task alone (`settleBody_rows`). So R7's guards, read on the stepping the pass reaches the task
+with (`MayRejoin`, `MergedRow`), read the task's rows as the settle's input holds them. -/
+theorem settleAt_rows (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) {j : Nat} (hj : j < Z.s.tasks.length) :
+    SettleAttest.RowsOf (Z.s.tasks.getD j default).id Z (SettleAttest.settleAt Z j) := by
+  have hW := SettleFrame.whole_finishAttested Z
+  have hids : (finishAttested Z).s.tasks.map (·.id) = Z.s.tasks.map (·.id) := hW.1.2.2.1
+  have hlen : (finishAttested Z).s.tasks.length = Z.s.tasks.length := SettleFrame.length_of_ids hids
+  suffices H : ∀ k, k ≤ j → (SettleAttest.settleAt Z k).s.tasks.map (·.id) = Z.s.tasks.map (·.id) ∧
+      SettleAttest.RowsOf (Z.s.tasks.getD j default).id Z (SettleAttest.settleAt Z k) from (H j (Nat.le_refl j)).2
+  intro k
+  induction k with
+  | zero =>
+    intro _
+    have h0 : SettleAttest.settleAt Z 0 = finishAttested Z := by simp [SettleAttest.settleAt]
+    rw [h0]
+    exact ⟨hids, SettleAttest.RowsOf.of_eq (SettleAttest.finishAttested_rows_view Z).1⟩
+  | succ k ih =>
+    intro hk
+    obtain ⟨hidk, hrk⟩ := ih (by omega)
+    have hkF : k < (finishAttested Z).s.tasks.length := by rw [hlen]; omega
+    rw [SettleAttest.settleAt_succ Z hkF]
+    have hxN : ((SettleAttest.settleAt Z k).s.tasks.map (·.id)).Nodup := by rw [hidk]; exact hN
+    have hTk : ((finishAttested Z).s.tasks.getD k default).id = (Z.s.tasks.getD k default).id :=
+      SettleFrame.getD_id hids k
+    have hxk : ((SettleAttest.settleAt Z k).s.tasks.getD k default).id = (Z.s.tasks.getD k default).id :=
+      SettleFrame.getD_id hidk k
+    have hkx : k < (SettleAttest.settleAt Z k).s.tasks.length := by
+      rw [SettleFrame.length_of_ids hidk]; omega
+    have hf : (taskIndex (SettleAttest.settleAt Z k).s.tasks ((finishAttested Z).s.tasks.getD k default).id).2 =
+        true := by
+      rw [hTk, ← hxk, SettleFrame.taskIndex_nodup hxN hkx]
+    obtain ⟨hid', hrows⟩ := settleBody_rows _ _ _ hxN hf _ (SettleAttest.settleBody_yield _ _ _)
+    refine ⟨hid'.trans hidk, hrk.trans (hrows _ ?_)⟩
+    rw [hTk]
+    intro he
+    have h1 := Rows.taskIndex_nodup hN (show k < Z.s.tasks.length by omega)
+    have h2 := Rows.taskIndex_nodup hN hj
+    rw [he] at h1
+    omega
+
 /-- **What the settle leaves of each task of its result** `Z`, where one more pass would change no task (`hfix`, the
 negation of the SHARED stall `SettleUnfixed`): a passed task whose attestation is complete would be made done, a task
 the rule rejoins (its first attesting place a step) would be rejoined, and a task the rule moves on would move, unless
-its merge's gate is read and shut (`SettleAttest.settle_rule`); none of these holds but the shut gate. The gate is read
-on `Z` itself: a gate is read only for the task that merges (`GateRead`), the one merge (`hM`), so before it the pass
-moves no task, and the stepping it reaches the task with is the finish of `Z`, which makes no task done. -/
+its merge's gate is read and shut (`SettleAttest.settle_rule`); none of these holds but the shut gate. The rejoin and
+the move read their guards of R7 (`MayRejoin`, `MergedRow`) on the stepping the pass reaches the task with
+(`settleAt Z j`), as the rule does. The gate is read on `Z` itself: a gate is read only for the task that merges
+(`GateRead`), the one merge (`hM`), so before it the pass moves no task, and the stepping it reaches the task with is
+the finish of `Z`, which makes no task done. -/
 theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.attests = true)
     (hl : Z.s.lingers = false) (hfix : (settleAttestations Z).s.tasks = Z.s.tasks)
     (hM : ∀ t ∈ Z.s.tasks, ∀ u ∈ Z.s.tasks, merges t = true → merges u = true → t.id = u.id)
@@ -608,9 +673,9 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     ((Z.s.tasks.getD j default).state = TaskPassed →
         ¬ SettleAttest.AttestationComplete Z.s (Z.s.tasks.getD j default)) ∧
       ((SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD j default) ∨
-          SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD j default)) →
+          SettleAttest.RejoinsWaiting Z.s (SettleAttest.settleAt Z j).s (Z.s.tasks.getD j default)) →
         (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = false) ∧
-      (SettleAttest.MovesOn Z.s (Z.s.tasks.getD j default) →
+      (SettleAttest.MovesOn Z.s (SettleAttest.settleAt Z j).s (Z.s.tasks.getD j default) →
         SettleAttest.GateRead (Z.s.tasks.getD j default) ∧
           ¬ SettleAttest.GateOpen Z.s (Z.s.tasks.getD j default)) := by
   obtain ⟨m, -, hR⟩ := SettleAttest.settle_rule Z hN ha hl
@@ -619,7 +684,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
   -- no task the rule rejoins at its first attesting place
   have noRej : ∀ k, k < Z.s.tasks.length →
       (SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD k default) ∨
-        SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD k default)) →
+        SettleAttest.RejoinsWaiting Z.s (SettleAttest.settleAt Z k).s (Z.s.tasks.getD k default)) →
       (stepAt (Z.s.tasks.getD k default) (firstAttesting (Z.s.tasks.getD k default))).2 = false := by
     intro k hk hr
     cases hok : (stepAt (Z.s.tasks.getD k default) (firstAttesting (Z.s.tasks.getD k default))).2
@@ -628,7 +693,8 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
       rw [hout] at h
       simp [SettleAttest.Rejoined] at h
   -- no task the rule moves on where its gate is not read, or opens where the pass reaches it
-  have noMove : ∀ k, k < Z.s.tasks.length → SettleAttest.MovesOn Z.s (Z.s.tasks.getD k default) →
+  have noMove : ∀ k, k < Z.s.tasks.length →
+      SettleAttest.MovesOn Z.s (SettleAttest.settleAt Z k).s (Z.s.tasks.getD k default) →
       SettleAttest.GateRead (Z.s.tasks.getD k default) ∧
         ¬ SettleAttest.GateOpensAt (SettleAttest.settleAt Z k) k := by
     intro k hk hmv
@@ -675,9 +741,9 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
         rw [← ih (by omega)]
         obtain ⟨hs1, -, hs3⟩ := hS
         by_cases hr : SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD k default) ∨
-            SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD k default)
+            SettleAttest.RejoinsWaiting Z.s (SettleAttest.settleAt Z k).s (Z.s.tasks.getD k default)
         · exact (hs1 hr).2 (noRej k (by omega) hr)
-        · by_cases hm : SettleAttest.MovesOn Z.s (Z.s.tasks.getD k default)
+        · by_cases hm : SettleAttest.MovesOn Z.s (SettleAttest.settleAt Z k).s (Z.s.tasks.getD k default)
           · exfalso
             have hid := hM _ (Rows.getD_mem (by omega)) _ (Rows.getD_mem hj) (noMove k (by omega) hm).1.1 hg.1
             have h1 := Rows.taskIndex_nodup hN (show k < Z.s.tasks.length by omega)

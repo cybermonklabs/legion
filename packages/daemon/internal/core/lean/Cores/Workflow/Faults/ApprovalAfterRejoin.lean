@@ -236,15 +236,17 @@ theorem fires_ii :
     ((settleAttestations (reviewed approval rejoined)).s.tasks.getD 1 default).wait = WaitJoin := by
   decide +kernel
 
-/-- CLOSED: `ApprovalAfterRejoin` refuses the plant: on `before`'s rejoin of `c`, the later stepping
-`reviewed approval oldRejoined` meets every premise of the settle's clause, and the plant's settle passes `c`. -/
+/-- CLOSED: `ApprovalAfterRejoin` refuses the plant: on `before`'s rejoin of `c`, whose reviewer's row holds no recorded
+failure of work on main, the later stepping `reviewed approval oldRejoined` meets every premise of the settle's clause
+(that row still holds no such failure, so R7's `MayRejoin` holds), and the plant's settle passes `c`. -/
 theorem refutes_ii : ¬ ApprovalAfterRejoin oldRejoin oldSettle := by
   intro h
   have h1 := h before 1 (by decide +kernel) (by decide +kernel)
   dsimp only at h1
-  have h2 := h1.2 (reviewed approval oldRejoined) 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have h2 := (h1.2 (by decide +kernel)).2 (reviewed approval oldRejoined) 1 (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
   exact absurd (congrArg Task.state h2) (by decide +kernel)
 
 /-- The stall, LEGION's ruling (A): on the same path the copy without the ruling leaves `c` waiting for its attestation
@@ -265,12 +267,14 @@ theorem fires_stall :
   decide +kernel
 
 /-- CLOSED: `UnreportedRejoins` refuses the copy without ruling (A): in `reviewed approval rejoined`, `c` implements
-nothing, waits for its attestation at a step whose work stands, its join ready, and its row holds only the kept
-completion; the stalled settle leaves it waiting. -/
+nothing, waits for its attestation at a step whose work stands, its join ready, its row holds only the kept
+completion, and no row of it holds a mark of a failure recorded as defects (R7's `MayRejoin`); the stalled settle
+leaves it waiting. -/
 theorem refutes_stall : ¬ UnreportedRejoins stalledSettle := by
   intro h
   have h2 := h (reviewed approval rejoined) 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
   exact absurd (congrArg Task.wait h2) (by decide +kernel)
 
 /-- Ruling (A)'s end: after the copy joins `c` again, its join ends and its reviewer, started on the new join (entry
@@ -328,12 +332,13 @@ theorem fires_iv :
     ((Workflow.step (joined rejoined) (NewReport 300 newReport)).1.tasks.getD 1 default).wait = "" := by
   decide +kernel
 
-/-- CLOSED: `RejoinClears` refuses `oldRejoin`: the rejoin of `c` keeps the request for changes on its reviewer's row. -/
+/-- CLOSED: `RejoinClears` refuses `oldRejoin`: the rejoin of `c`, whose reviewer's row holds no recorded failure of work
+on main, keeps the request for changes on that row. -/
 theorem refutes_iv : ¬ RejoinClears oldRejoin := by
   intro h
   have h1 := h before 1 (by decide +kernel) (by decide +kernel)
   dsimp only at h1
-  exact absurd h1.2.2.1 (by decide +kernel)
+  exact absurd (h1.2.1 (by decide +kernel)).2.2.1 (by decide +kernel)
 
 /-- Control of case (iv): the reviewer's own approval at `c1`, then its completion, passes `c` on both rejoins. -/
 theorem control_iv :

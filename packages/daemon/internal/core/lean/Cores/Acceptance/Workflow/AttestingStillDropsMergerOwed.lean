@@ -129,7 +129,9 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   unfold ValidReportAdvancesAt at hc
   rw [planted] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c28, -⟩ := hc
-  exact stays_refuted (c28 case_facts.1 case_facts.2.1 case_facts.2.2.1 case_facts.2.2.2.2.1)
+  have h28 := c28 case_facts.1 case_facts.2.1 case_facts.2.2.1 case_facts.2.2.2.2.1
+  rw [defectsOf_nil (s := s1) (t := 200) (r := stillB) (by decide +kernel) (by decide +kernel), List.nil_append] at h28
+  exact stays_refuted h28
 
 theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
   refine AccWf.Transport.c5_of_report_state broken (fun s e hk => broken_other fun h => hk (by rw [h.2]; rfl))

@@ -4242,6 +4242,27 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// RHAMain's fidelity question (INFRA-6532): the settle's rejoin and return of a task it cannot read
+			// read onMain in both cores (Go core/workflow/settle.go rejoinsUnread and returnsLacking, the copy's
+			// Step.lean rejoinsUnread and returnsLacking), so a task on main by the loader's ancestry fact alone
+			// stands as one on main by its own pull request. t of unread_attester_no_run_rejoins, its passed head
+			// on main (PassedHeadOnMain) and its own pull request open: the settle neither rejoins nor returns it.
+			name:   "unread_attester_on_main_by_ancestry_stays",
+			start:  attesterNoRunOnMainByAncestry(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				for _, e := range effects[0] {
+					if e.Kind == workflow.EffectJoin || e.Kind == workflow.EffectOweTask || e.Kind == workflow.EffectOpen {
+						t.Fatalf("the settle of t, on main by its passed head, emitted %s; want no rejoin and no return", e.Kind)
+					}
+				}
+				if a := states[0].Tasks[1]; a.At != 1 || a.Pass != 0 || a.Wait == workflow.WaitJoin || a.JoinAttempt != 0 {
+					t.Fatalf("the settle left t at %d, Pass %d, wait %q, attempt %d; want it at 1, Pass 0, not rejoined",
+						a.At, a.Pass, a.Wait, a.JoinAttempt)
+				}
+			},
+		},
+		{
 			// Main's merged #9982 (22fa0ba1) row 2, the copy's Witnesses/Main9982.lean inputs_changed_is_read_again:
 			// the read of head-c compared a@head-a and found it, and a passed again at head-a2: the read stands for
 			// nothing c needs now, so c is neither done nor returned, and head-c is read again.
@@ -4966,6 +4987,15 @@ func attesterNoRunHead() workflow.State {
 		Claim: "tester", Attests: true}}, At: 1, State: workflow.TaskPassed, Needs: []string{"a"}, PassedHead: "head-t",
 		JoinedHead: "head-t", JoinedInputs: []workflow.Input{{Key: "a", Head: "head-a"}}}
 	s.Runs = nil
+	return s
+}
+
+// attesterNoRunOnMainByAncestry is attesterNoRunHead with t's passed head on main (PassedHeadOnMain) and its own
+// pull request open.
+func attesterNoRunOnMainByAncestry() workflow.State {
+	s := attesterNoRunHead()
+	s.Tasks[1].PassedHeadOnMain = true
+	s.Tasks[1].PullState = workflow.PullRequestOpen
 	return s
 }
 

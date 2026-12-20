@@ -77,7 +77,7 @@ theorem settle_keeps_of (K : Stepping → Prop)
     all_goals first
       | with_reducible exact ⟨hx.skip, hK⟩
       | with_reducible exact ⟨rejoin_step hx, hRej x n hK hxl⟩
-      | exact ⟨move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
+      | with_reducible exact ⟨move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
           hMove x n _ _ _ hK hxl hxN (by rw [hT]; exact hr) (by rw [hT]; exact hw) (by rw [hT]; exact hok)⟩
 
 /-- The settle of the attestations keeps every property of a stepping that `finishAttested`, `rejoinAttester` and

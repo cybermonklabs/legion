@@ -168,6 +168,13 @@ theorem EnterPast.fresh_ref {s : State} {E : List Effect} {t : Core.Time} (hN : 
 theorem KeepsPast.emit {a x : Stepping} {f : Effect} (h : KeepsPast a x) : KeepsPast a (emit x f).2 := by
   rw [emit_eq]; exact KeepsPast.mk h rfl rfl
 
+/-- The record of a defect of work on main (`recordDefect`): one emitted effect. -/
+theorem KeepsPast.recordDefect {a x : Stepping} {t : Task} {failed role head summary record key : String}
+    {allOnMain : Bool} (h : KeepsPast a x) :
+    KeepsPast a (recordDefect x t failed role head summary record key allOnMain) := by
+  unfold Workflow.recordDefect
+  first | exact KeepsPast.emit h | (split; exact KeepsPast.emit h)
+
 theorem KeepsPast.spend {a x : Stepping} {r : Report} (h : KeepsPast a x) : KeepsPast a (spend x r) :=
   KeepsPast.mk h rfl rfl
 
@@ -712,6 +719,11 @@ theorem KeepsPast.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
            rw [getD_default_of_le (by omega)] at hc
            exact hc (by decide))
 
+/-- A failure that goes on as after a pass (`goesOnFailed`): the move on. -/
+theorem KeepsPast.goesOnFailed {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : KeepsPast a x) : KeepsPast a (goesOnFailed x ti c n w) :=
+  KeepsPast.moveOn h
+
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
 theorem KeepsPast.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
     (h : KeepsPast a p) : KeepsPast a (returnInputStep p t row carried id) := by
@@ -776,7 +788,8 @@ theorem KeepsPast.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
   exact forIn_inv (KeepsPast a) (KeepsPast.waitAttestation h) fun _ _ p hp => KeepsPast.tellInputHead hp
 
 /-- A return of the step's own task `ti`, which stands in the list and, where done, is done where the reference says so
-(`hst`): it writes the task at an earlier place, keeping its state, where the attested work claims nothing. -/
+(`hst`): it writes the task at an earlier place, keeping its state, where the attested work claims nothing; where the
+task's work is on main, it records the task's defect and moves the task on (`goesOnFailed`). -/
 theorem KeepsPast.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : KeepsPast a x) (hti : ti < x.s.tasks.length)
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
@@ -787,8 +800,8 @@ theorem KeepsPast.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   ok_unfold [Workflow.returnWork]
   repeat' kp_step
   all_goals
-    rename_i hret _
-    have he : (Workflow.returnAttested x ti c).2 = x := returnAttested_false (by simpa using hret)
+    have he : (Workflow.returnAttested x ti c).2 = x :=
+      returnAttested_false (by simpa using ‹¬ (Workflow.returnAttested x ti c).1 = true›)
     first
       | exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst)
       | (show TaskPast a.s (taskIndex a.s.tasks _).1 _

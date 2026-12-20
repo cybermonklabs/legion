@@ -27,9 +27,12 @@ the rejoin keeps its id, its own pull request's merge (`pullState`, `pullMergedI
   that does not linger, the settle of the attestations rejoins each task on main in `RejoinsIdle` whose first attesting
   place is on its line: back at that place, running, waiting for its join, its count raised by one (the next move M5),
   and those five fields kept (`KeepsMergedWork`).
-- `rejoins_waiting_on_main` (`RejoinsWaitingOnMain`): the same of each task on main in `RejoinsWaiting`.
+- `rejoins_waiting_on_main` (`RejoinsWaitingOnMain`): the same of each task on main in `RejoinsWaiting`, which
+  INFRA-3570 spec v129 R7 reads on the stepping the settle holds at the task: a join no longer current rejoins whatever
+  the step's row says, and a failure or an unreported completion only where that row holds no recorded failure of work
+  on main (`MayRejoin`).
 - Over every step, no task on main is sent back but by these rejoins of one that implements nothing
-  (`MergedNeverBack.lean`, `step_merged_never_back`), and over every run but by such rejoins (`run_merged_never_back`).
+  (`MergedNeverBackStep.lean`, `step_none_sent_back`), and over every run but by such rejoins (`run_merged_never_back`).
 -/
 
 namespace Workflow
@@ -68,12 +71,14 @@ theorem rejoins_on_main : RejoinsOnMain settleAttestations := by
 
 /-- The rule over a settle of the attestations `pass` (LEGION 2026-12-19 02:28:59Z): from every stepping with distinct
 task ids, on a plan that attests and a tree that does not linger, each task on main that waits for its attestation at a
-step whose work stands and that the waiting rejoin takes (`RejoinsWaiting`: it implements nothing, and its work failed
-or requested changes or its join is stale), its first attesting place on its line, is rejoined, its merged work kept. -/
+step whose work stands and that the waiting rejoin takes (`RejoinsWaiting`: it implements nothing, and its join is
+stale, or its work failed or requested changes or its row is unreported where that row holds no recorded failure of
+work on main, `MayRejoin` of R7, read on the stepping the settle holds at the task, `settleAt st j`), its first
+attesting place on its line, is rejoined, its merged work kept. -/
 def RejoinsWaitingOnMain (pass : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
     ∀ j < st.s.tasks.length, onMain (st.s.tasks.getD j default) = true →
-      RejoinsWaiting st.s (st.s.tasks.getD j default) →
+      RejoinsWaiting st.s (settleAt st j).s (st.s.tasks.getD j default) →
       (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true →
       KeepsMergedWork (st.s.tasks.getD j default) ((pass st).s.tasks.getD j default)
 

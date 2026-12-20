@@ -198,13 +198,16 @@ def StepMoves (s : State) (r : Report) : Prop :=
   (stepAt (Case.task s r) (Case.task s r).«at»).2 = true ∧
     (stepAt (Case.task s r) (Case.task s r).«at»).1.phase ≠ Merging
 
-/-- `C5Reach.ReachAt`, with what each move needs: the report's task stands at a step of its line that is no merge. -/
+/-- `C5Reach.ReachAt`, with what each move needs: the report's task stands at a step of its line that is no merge. A
+return reads it too: where the task's work is on main, the return records the task's defect and moves it on
+(`returnWork`'s on-main branch, `goesOnFailed`). -/
 inductive RReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : C5Reach.Pre s t r st → RReach s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : StepMoves s r → C5Reach.Pre s t r st →
       RReach s t r (moveOn st (Case.index s r) c n w)
-  | returnWork {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
-      C5Reach.Pre s t r st → RReach s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
+  | returnWork {st : Stepping} (rt : Int64) (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
+      (rt = r.returnTo ∨ rt = 0) → StepMoves s r → C5Reach.Pre s t r st →
+      RReach s t r (returnWork st (Case.index s r) rt c reason n w)
   | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : StepMoves s r → C5Reach.Pre s t r st →
       RReach s t r (settleRound st (Case.index s r) row before at' c n w)
@@ -238,6 +241,11 @@ theorem rreach_ite {s : State} {t : Core.Time} {r : Report} {a b : Stepping} {p 
   · exact ha ‹_›
   · exact hb ‹_›
 
+/-- A failure of work on main that goes on as after a pass (`goesOnFailed`): a move of the report's task. -/
+theorem RReach.goesOnFailed {s : State} {t : Core.Time} {r : Report} {st : Stepping} (c : Handoff) (n : Notice)
+    (w : StepRecord) (hm : StepMoves s r) (h : C5Reach.Pre s t r st) :
+    RReach s t r (goesOnFailed st (Case.index s r) c n w) := RReach.moveOn c n _ hm h
+
 open Lean Elab Tactic Meta in
 /-- One step of `RReach` or `C5Reach.Pre` by the head of the stepping the goal names: `mreach_step`
 (`MergedNeverBackReport.lean`) for `RReach`. -/
@@ -254,15 +262,21 @@ elab "rreach_step" : tactic => do
     let inner := match x with
       | .proj _ _ e => e
       | _ => x.appArg!
-    let f ← Term.exprToSyntax inner.appArg!
-    if pre then `(tactic| refine C5Reach.Pre.plain' (f := $f) ?_ (Workflow.quiet_of rfl))
-    else `(tactic| refine RReach.plain' (f := $f) ?_ (Workflow.quiet_of rfl))
+    if inner.getAppFn.constName? == some ``Workflow.recordMergedDefects then
+      if pre then `(tactic| apply C5Reach.Pre.mergedDefects)
+      else `(tactic| (apply RReach.pre; apply C5Reach.Pre.mergedDefects))
+    else
+      let f ← Term.exprToSyntax inner.appArg!
+      if pre then `(tactic| refine C5Reach.Pre.plain' (f := $f) ?_ (Workflow.quiet_of rfl))
+      else `(tactic| refine RReach.plain' (f := $f) ?_ (Workflow.quiet_of rfl))
   let ctor ← (match n, pre with
     | some ``ite, true => `(tactic| apply C5Reach.Pre.ite)
     | some ``ite, false => `(tactic| refine rreach_ite (fun _ => ?_) (fun _ => ?_))
     | some ``Prod.snd, _ => plainStep
     | some ``Workflow.moveOn, false => `(tactic| apply RReach.moveOn)
-    | some ``Workflow.returnWork, false => `(tactic| apply RReach.returnWork)
+    | some ``Workflow.goesOnFailed, false => `(tactic| apply RReach.goesOnFailed)
+    | some ``Workflow.returnWork, false =>
+      `(tactic| (apply RReach.returnWork <;> first | exact Or.inl rfl | exact Or.inr rfl | skip))
     | some ``Workflow.settleRound, false => `(tactic| apply RReach.settleRound)
     | _, false => `(tactic| apply RReach.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply C5Reach.Pre.lateReview)
@@ -309,6 +323,8 @@ theorem stepMoves_of_two {s : State} {r : Report} {p q : Phase}
   rcases h with h | h
   · exact stepMoves_of_one h hp
   · exact stepMoves_of_one h hq
+
+attribute [local irreducible] recordMergedDefects goesOnFailed
 
 set_option maxHeartbeats 1000000 in
 /-- A taken report of the task's current run: an `RReach` stepping, settled. -/
@@ -416,9 +432,10 @@ theorem rreach_main {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc
   | moveOn c n w hmv hp =>
     obtain ⟨hok, hph⟩ := move_facts hmv hp
     exact KeepsMain.moveOn (pre_main hc hm hp) hok hph
-  | returnWork c reason n w hp =>
+  | returnWork rt c reason n w _ hmv hp =>
     have hk := pre_main hc hm hp
-    exact KeepsMain.returnWork hk (by rw [hk.2.2.1]; exact hlt)
+    obtain ⟨hok, hph⟩ := move_facts hmv hp
+    exact KeepsMain.returnWork hk (by rw [hk.2.2.1]; exact hlt) fun _ => ⟨hok, hph⟩
   | settleRound row before at' c n w hmv hp =>
     obtain ⟨hok, hph⟩ := move_facts hmv hp
     exact KeepsMain.settleRound (pre_main hc hm hp) hok hph

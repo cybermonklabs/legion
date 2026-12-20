@@ -145,7 +145,8 @@ theorem facts :
     ((waitB PullRequestMerged).s.tasks.map (·.id)).Nodup ∧ (waitB PullRequestMerged).s.attests = true ∧
       (waitB PullRequestMerged).s.lingers = false ∧
       onMain ((waitB PullRequestMerged).s.tasks.getD 1 default) = true ∧
-      RejoinsWaiting (waitB PullRequestMerged).s ((waitB PullRequestMerged).s.tasks.getD 1 default) ∧
+      RejoinsWaiting (waitB PullRequestMerged).s (settleAt (waitB PullRequestMerged) 1).s
+        ((waitB PullRequestMerged).s.tasks.getD 1 default) ∧
       (stepAt ((waitB PullRequestMerged).s.tasks.getD 1 default)
         (firstAttesting ((waitB PullRequestMerged).s.tasks.getD 1 default))).2 = true ∧
       Rows.Contract (waitState PullRequestMerged) := by

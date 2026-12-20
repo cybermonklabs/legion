@@ -99,11 +99,56 @@ instance (T : Task) (m : List Effect) : Decidable (AsksJoin T m) := by
   unfold AsksJoin
   infer_instance
 
-instance (s : State) (T : Task) (m : List Effect) : Decidable (EndsStep s T m) := by
+instance (s x : State) (T : Task) (m : List Effect) : Decidable (EndsStep s x T m) := by
   unfold EndsStep
   infer_instance
 
-instance (s : State) (t : Task) : Decidable (WorkRejected s t) := by unfold WorkRejected; infer_instance
+instance (s x : State) (t : Task) : Decidable (WorkRejected s x t) := by unfold WorkRejected; infer_instance
+
+/-- The parts of `RejoinsWaiting` that do not read the settle's stepping: its rejection read without R7's `MergedRow`,
+and its failure or unreported row without R7's `MayRejoin`. -/
+def WaitingParts (s : State) (t : Task) : Prop :=
+  implements t = false ∧ WaitsSettled s t ∧
+    (joinedCurrent s.tasks t = false ∨
+      ((stepRow s t).verdict = VerdictFail ∨ (stepRow s t).decision.state = DecisionChangesRequested) ∨
+      WorkUnreported s t)
+
+/-- A step at reviewing off main whose row holds no mark of a failure recorded as defects (`mainFailureRecorded`)
+and no approval that lets it on: `ReviewLets` fails on every stepping, as `MergedRow` reads the row's mark first. -/
+def ReviewRefuses (s : State) (t : Task) : Prop :=
+  (stepAt t t.«at»).1.phase = Reviewing ∧ onMain t = false ∧ (stepRow s t).mainFailureRecorded = false ∧
+    ¬ ((stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead ∧
+      ((stepRow s t).decision.person = true → (stepRow s t).commit ≠ "" ∨ (stepRow s t).record ≠ ""))
+
+/-- A task the settle's rule neither rejoins nor moves on, read without the settle's stepping. -/
+def LeftByRule (s : State) (t : Task) : Prop :=
+  ¬ RejoinsIdle s t ∧ ¬ WaitingParts s t ∧ (¬ WaitsSettled s t ∨ ReviewRefuses s t)
+
+instance (s : State) (t : Task) : Decidable (WaitingParts s t) := by unfold WaitingParts; infer_instance
+instance (s : State) (t : Task) : Decidable (ReviewRefuses s t) := by unfold ReviewRefuses; infer_instance
+instance (s : State) (t : Task) : Decidable (LeftByRule s t) := by unfold LeftByRule; infer_instance
+
+/-- A row with no mark of a failure recorded as defects is no `MergedRow` on any stepping. -/
+theorem not_mergedRow {s x : State} {t : Task} (h : (stepRow s t).mainFailureRecorded = false) :
+    ¬ MergedRow s x t := by
+  unfold MergedRow mergedFailure
+  generalize entryRun x.runs t.id (stepRow s t).place (stepRow s t).role = p
+  obtain ⟨e, ok⟩ := p
+  simp [h]
+
+/-- A task `LeftByRule` is neither rejoined nor moved on, whatever stepping the settle holds at it: `chain_left`'s
+hypothesis for that task. -/
+theorem left_by_rule {s : State} {t : Task} (h : LeftByRule s t) (x : State) :
+    ¬ (RejoinsIdle s t ∨ RejoinsWaiting s x t) ∧ ¬ SettleAttest.MovesOn s x t := by
+  obtain ⟨hi, hw, hm⟩ := h
+  refine ⟨?_, ?_⟩
+  · rintro (c | ⟨a, b, c⟩)
+    · exact hi c
+    · exact hw ⟨a, b, c.imp_right fun ⟨_, r⟩ => r.imp_left fun w => w.1⟩
+  · rintro ⟨w, -, l⟩
+    rcases hm with hm | ⟨p, o, f, n⟩
+    · exact hm w
+    · exact n (l p o (not_mergedRow f))
 
 /-- `AttestationsSettled st A` on an attesting plan whose tree does not linger, from its parts, the frame, the rule
 checked for each task of `st`, and the chain of its steps. -/

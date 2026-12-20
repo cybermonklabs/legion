@@ -2,6 +2,7 @@ import Cores.Workflow.Faults.RefusingAttestation
 import Cores.Workflow.MergedNeverBack
 import Cores.Workflow.Witnesses.RevokeInputs
 import Cores.Workflow.Witnesses.OwnMainFailure
+import Cores.Workflow.Rows.Inputs
 
 /-!
 # MergedFailureRefusedPlant: #10082's refusal of a failure of work on main, refuted by R7
@@ -45,9 +46,9 @@ def f3Event : Event := NewReport 200 tReport
 def ownState : State := Workflow.Witnesses.OwnMainFailure.state
 def ownEvent : Event := NewReport 200 Workflow.Witnesses.OwnMainFailure.failure
 
-/-- The premises of R7 hold on both traces, and #10082's rule refuses each where the copy takes it: the copy records a
-defect of each named task and refuses nothing. -/
-theorem controls :
+/-- On Astra's F3 trace the premises of R7 hold, and #10082's rule refuses the report where the copy takes it: the copy
+records a defect of `a` and of `c` and refuses nothing. -/
+theorem controls_f3 :
     Rows.Contract f3State ∧ Workflow.Taken f3State tReport ∧ Workflow.Current f3State tReport ∧
     Case.late f3State tReport = false ∧ SortedUniqueRows f3State ∧ SortedUniqueEvidence f3State ∧
     reportedFailureNames f3State tReport = ["a", "c"] ∧
@@ -55,7 +56,14 @@ theorem controls :
     onMainByOwnPullRequest (taskOf f3State.tasks "c").1 = false ∧ (taskOf f3State.tasks "c").1.passedHeadOnMain = true ∧
     (refusalOf f3State f3Event).2 = ("FAILED_INPUTS_ON_MAIN", refusingOnMainWords "t" ["a", "c"]) ∧
     (step f3State f3Event).2.all (fun f => f.kind != EffectRefuse) = true ∧
-    ((step f3State f3Event).2.filter (fun f => f.kind == EffectRecordDefect)).map (fun f => f.defect.task) = ["a", "c"] ∧
+    ((step f3State f3Event).2.filter (fun f => f.kind == EffectRecordDefect)).map (fun f => f.defect.task) =
+      ["a", "c"] := by
+  unfold Rows.Contract Rows.ImplementsAtSteps
+  decide +kernel
+
+/-- Where a task's own tester fails it, on main by the ancestry fact, the premises of R7 hold, and #10082's rule refuses
+the report where the copy takes it: the copy records the defect of `a` and refuses nothing. -/
+theorem controls_own :
     Rows.Contract ownState ∧ Workflow.Taken ownState Workflow.Witnesses.OwnMainFailure.failure ∧
     Workflow.Current ownState Workflow.Witnesses.OwnMainFailure.failure ∧
     Case.late ownState Workflow.Witnesses.OwnMainFailure.failure = false ∧
@@ -63,8 +71,9 @@ theorem controls :
     reportedFailureNames ownState Workflow.Witnesses.OwnMainFailure.failure = ["a"] ∧
     (refusalOf ownState ownEvent).2 = ("FAILED_INPUTS_ON_MAIN", refusingOwnOnMainWords "a") ∧
     (step ownState ownEvent).2.all (fun f => f.kind != EffectRefuse) = true ∧
-    ((step ownState ownEvent).2.filter (fun f => f.kind == EffectRecordDefect)).map (fun f => f.defect.task) = ["a"] := by
-  unfold Rows.Contract Rows.ImplementsAtSteps SortedUniqueRows SortedUniqueEvidence
+    ((step ownState ownEvent).2.filter (fun f => f.kind == EffectRecordDefect)).map (fun f => f.defect.task) =
+      ["a"] := by
+  unfold Rows.Contract Rows.ImplementsAtSteps
   decide +kernel
 
 /-- The plant refuses both reports. -/
@@ -76,8 +85,9 @@ theorem plant_refuses :
 /-- R7 refutes the plant on Astra's F3 trace: the failure of `a` and `c`, both on main, must stand, not be refused. -/
 theorem refutes : ¬ StepMergedNeverBack refusing := by
   intro h
-  obtain ⟨hc, hT, hC, hl, hsr, hse, hn, -, -, -, -, -⟩ := controls
-  have hS := (h f3State f3Event hc).2 rfl hT hC hl hsr hse (by rw [hn]; decide) (by rw [hn]; decide +kernel)
+  obtain ⟨hc, hT, hC, hl, hsr, hse, hn, -⟩ := controls_f3
+  have hn' : reportedFailureNames f3State f3Event.report = ["a", "c"] := hn
+  have hS := (h f3State f3Event hc).2 rfl hT hC hl hsr hse (by rw [hn']; decide) (by rw [hn']; decide +kernel)
   have href := hS.1.1
   have hk := plant_refuses.1
   cases hout : (refusing f3State f3Event).2 with
@@ -90,8 +100,9 @@ theorem refutes : ¬ StepMergedNeverBack refusing := by
 /-- R7 refutes the plant where a task's own tester fails it, on main by the ancestry fact. -/
 theorem refutes_own : ¬ StepMergedNeverBack refusing := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, hc, hT, hC, hl, hsr, hse, hn, -⟩ := controls
-  have hS := (h ownState ownEvent hc).2 rfl hT hC hl hsr hse (by rw [hn]; decide) (by rw [hn]; decide +kernel)
+  obtain ⟨hc, hT, hC, hl, hsr, hse, hn, -⟩ := controls_own
+  have hn' : reportedFailureNames ownState ownEvent.report = ["a"] := hn
+  have hS := (h ownState ownEvent hc).2 rfl hT hC hl hsr hse (by rw [hn']; decide) (by rw [hn']; decide +kernel)
   have href := hS.1.1
   have hk := plant_refuses.2
   cases hout : (refusing ownState ownEvent).2 with
@@ -101,8 +112,14 @@ theorem refutes_own : ¬ StepMergedNeverBack refusing := by
     simp only [List.map_cons, List.cons.injEq] at hk
     exact href f (by rw [hout]; exact List.mem_cons_self) hk.1
 
-/-- info: 'Workflow.Faults.MergedFailureRefusedPlant.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
+/--
+info: 'Workflow.Faults.MergedFailureRefusedPlant.controls_f3' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms controls_f3
+/--
+info: 'Workflow.Faults.MergedFailureRefusedPlant.controls_own' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms controls_own
 /--
 info: 'Workflow.Faults.MergedFailureRefusedPlant.plant_refuses' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

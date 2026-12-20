@@ -184,7 +184,10 @@ records no defect (`defectsOf_nil`). -/
 theorem held_rule : HeldRule step := by
   intro s t r hv hI hm ho
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16, -⟩ := valid_report_advances.at s t r
-  have hd : defectsOf s t r = [] := defectsOf_nil (by rw [hI]; decide) (by rw [hI]; decide)
+  have hd : defectsOf s t r = [] := defectsOf_nil (by rw [hI]; decide) (by
+    rw [hI]
+    simp only [show (Implementing == Testing) = false from by decide,
+      show (Implementing == StepPhase) = false from by decide, Bool.or_false, Bool.false_and])
   have h := h16 hv (still_of hI hm ho)
   rw [hd, List.nil_append] at h
   exact h
