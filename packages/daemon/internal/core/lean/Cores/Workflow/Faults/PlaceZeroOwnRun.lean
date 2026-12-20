@@ -195,13 +195,19 @@ def step (s : State) (e : Event) : State × List Effect :=
 def OthersKept (s : State) (r : Report) (rows : List Row) : Prop :=
   ∀ u ∈ s.runs, u.task ≠ (Case.task s r).id → rowAt rows u.task u.place u.role = rowAt s.rows u.task u.place u.role
 
+/-- Every `report_step` the step emits names `r`'s task: the run a move already ended whose step it records is `r`'s
+own, read on its own run (`ownRunOn`), not another task's. -/
+def ReportsOwnTask (s : State) (r : Report) (effects : List Effect) : Prop :=
+  ∀ f ∈ effects, f.kind = EffectReportStep → f.step.task = (Case.task s r).id
+
 /-- doc.go:444-448 and rule 10: a report whose role works no step of its task (`Case.place` 0), taken as the report of
-a phase its task left, writes the row of no run of another task: in the step's output on a plan that does not attest,
-and on one that attests in the stepping the attestations then settle (`Settles`), whose own moves are the settle's. -/
+a phase its task left, writes the row of no run of another task and names only its own task's step: in the step's output
+on a plan that does not attest, and on one that attests in the stepping the attestations then settle (`Settles`), whose
+own moves are the settle's. -/
 def PlaceZeroOwnRow (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (r : Report), Case.place s r = 0 → Taken s r → ¬ Current s r →
-    PlanCases s (OthersKept s r (stepFn s (NewReport t r)).1.rows)
-      (∃ pre : Stepping, Settles pre (stepFn s (NewReport t r)) ∧ OthersKept s r pre.s.rows)
+    PlanCases s (OthersKept s r (stepFn s (NewReport t r)).1.rows ∧ ReportsOwnTask s r (stepFn s (NewReport t r)).2)
+      (∃ pre : Stepping, Settles pre (stepFn s (NewReport t r)) ∧ OthersKept s r pre.s.rows ∧ ReportsOwnTask s r pre.effects)
 
 theorem rowAt_task (rows : List Row) (task : String) (place : Int64) (role : String) :
     (rowAt rows task place role).task = task := by
@@ -251,6 +257,58 @@ theorem othersKept_putRow {s : State} {r : Report} {row : Row} (h : row.task = (
   unfold rowAt
   rw [SettleAttest.rowOf_putRow_ne (fun e => hu (e.symm.trans h))]
 
+/-- Where `r`'s role works no step of its task and the report is taken as one of a phase its task left, the run
+`report` reads is of that task: it left its phase only where its own run ran (`leftItsPhase`'s `ranUnreported`, so the
+run is `given`), and at place 0 that run is `ownRunOn`'s, of the report's task. -/
+theorem caseEntry_task {s : State} {r : Report} (h0 : Case.place s r = 0) (hT : Taken s r) (hnc : ¬ Current s r) :
+    (Case.entry s r).task = (Case.task s r).id := by
+  have hleft : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true :=
+    RefusedLater.left hT.2 hnc
+  rw [CaseRules.leftItsPhase_rule, decide_eq_true_iff] at hleft
+  have hgiven : (Case.entry s r).given = true := hleft.2.2.2.1
+  have hp : (Case.place s r == 0) = true := by rw [h0]; rfl
+  have hent : Case.entry s r = (ownRunOn s r (Case.task s r).id).1 := by
+    simp only [Case.entry, Case.entryOf, hp, ↓reduceIte]
+  rw [hent]
+  by_cases hc : ((reportedRun s r).2 && (reportedRun s r).1.task == (Case.task s r).id &&
+      (reportedRun s r).1.role == r.role) = true
+  · exact ownRunOn_task (by unfold ownRunOn; rw [CaseRules.ite_t hc])
+  · exfalso
+    rw [hent] at hgiven
+    unfold ownRunOn at hgiven
+    rw [CaseRules.ite_f hc] at hgiven
+    exact absurd hgiven (by decide)
+
+/-- The one `report_step` a taken place-0 report of a left phase emits names the report's task. -/
+theorem reportStep_task {s : State} {t : Core.Time} {r : Report} (h0 : Case.place s r = 0) (hT : Taken s r)
+    (hnc : ¬ Current s r) : ∀ g ∈ reportStep s t r, g.step.task = (Case.task s r).id := by
+  intro g hg
+  unfold reportStep at hg
+  split at hg
+  · rw [List.mem_singleton] at hg
+    subst hg
+    show (Case.entry s r).task = (Case.task s r).id
+    exact caseEntry_task h0 hT hnc
+  · exact absurd hg (by simp)
+
+/-- `Same` keeps each effect, id apart: an effect of `a` has an effect of `b` of the same kind and step record. -/
+theorem same_mem {a b : List Effect} (h : a.map unId = b.map unId) {f : Effect} (hf : f ∈ a) :
+    ∃ g ∈ b, g.kind = f.kind ∧ g.step = f.step := by
+  have hm : unId f ∈ b.map unId := h ▸ List.mem_map.mpr ⟨f, hf, rfl⟩
+  obtain ⟨g, hg, hgf⟩ := List.mem_map.mp hm
+  refine ⟨g, hg, ?_, ?_⟩
+  · have := congrArg Effect.kind hgf; simpa only [unId] using this
+  · have := congrArg Effect.step hgf; simpa only [unId] using this
+
+/-- A list each of whose `report_step`s names the task gives a stepping whose output does too, id apart. -/
+theorem reportsOwnTask_of_same {s : State} {r : Report} {effs L : List Effect}
+    (hL : ∀ g ∈ L, g.kind = EffectReportStep → g.step.task = (Case.task s r).id)
+    (h : effs.map unId = L.map unId) : ReportsOwnTask s r effs := by
+  intro f hf hk
+  obtain ⟨g, hg, hkind, hstep⟩ := same_mem h hf
+  rw [← hstep]
+  exact hL g hg (hkind.trans hk)
+
 /-- CLOSED: the copy meets `PlaceZeroOwnRow`. A report of a phase its task left writes rule 17's rows
 (`MergerOutcome`, `LeftOutcome`: `takenRows`), its completed row put over `s.rows`, and that row is the report's task's
 (`completedRow_task`). -/
@@ -264,15 +322,33 @@ theorem control : PlaceZeroOwnRow Workflow.step := by
     intro rows h
     rw [h, hrows]
     exact othersKept_putRow (completedRow_task h0)
+  have hLm : ∀ g ∈ closes s r ++ [{ (default : Effect) with kind := EffectJudgeClose }] ++ reportStep s t r,
+      g.kind = EffectReportStep → g.step.task = (Case.task s r).id := by
+    intro g hg hki
+    rcases List.mem_append.mp hg with hg | hg
+    · rcases List.mem_append.mp hg with hg | hg
+      · unfold closes at hg
+        rw [mem_emitted_close hg] at hki
+        exact absurd hki (by decide)
+      · rw [List.mem_singleton] at hg; subst hg; exact absurd hki (by decide)
+    · exact reportStep_task h0 hT hnc g hg
+  have hLl : ∀ g ∈ closes s r ++ reportStep s t r,
+      g.kind = EffectReportStep → g.step.task = (Case.task s r).id := by
+    intro g hg hki
+    rcases List.mem_append.mp hg with hg | hg
+    · unfold closes at hg
+      rw [mem_emitted_close hg] at hki
+      exact absurd hki (by decide)
+    · exact reportStep_task h0 hT hnc g hg
   by_cases hm : MergerCompletes s r
   · have hc := hv.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hT hnc hm
-    refine ⟨fun ha => hk _ (hc.1 ha).2.2.2.1, fun ha => ?_⟩
+    refine ⟨fun ha => ⟨hk _ (hc.1 ha).2.2.2.1, reportsOwnTask_of_same hLm (hc.1 ha).2.2.2.2.2.2.2⟩, fun ha => ?_⟩
     obtain ⟨pre, hp, ho⟩ := hc.2 ha
-    exact ⟨pre, hp, hk _ ho.2.2.2.1⟩
+    exact ⟨pre, hp, hk _ ho.2.2.2.1, reportsOwnTask_of_same hLm ho.2.2.2.2.2.2.2⟩
   · have hc := hv.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hT hnc hm
-    refine ⟨fun ha => hk _ (hc.1 ha).2.2.2.1, fun ha => ?_⟩
+    refine ⟨fun ha => ⟨hk _ (hc.1 ha).2.2.2.1, reportsOwnTask_of_same hLl (hc.1 ha).2.2.2.2.2.2.2⟩, fun ha => ?_⟩
     obtain ⟨pre, hp, ho⟩ := hc.2 ha
-    exact ⟨pre, hp, hk _ ho.2.2.2.1⟩
+    exact ⟨pre, hp, hk _ ho.2.2.2.1, reportsOwnTask_of_same hLl ho.2.2.2.2.2.2.2⟩
 
 /-! ## The witness -/
 
@@ -346,7 +422,7 @@ theorem fires_shared :
 the plant writes `m`'s merge row. -/
 theorem refutes : ¬ PlaceZeroOwnRow step := by
   intro h
-  have hw := (h own 200 (lateMerger "c") (by decide +kernel) (by decide +kernel) (by decide +kernel)).1 rfl
+  have hw := ((h own 200 (lateMerger "c") (by decide +kernel) (by decide +kernel) (by decide +kernel)).1 rfl).1
   have hm := congrArg Row.completed (hw (mRun "") (by decide +kernel) (by decide +kernel))
   exact absurd hm (by decide +kernel)
 
