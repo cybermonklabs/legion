@@ -191,6 +191,59 @@ theorem rerun_fold (s0 : State) (e0 : List Effect) (hN : (s0.tasks.map (·.id)).
           rw [hr] at hur
           exact Bool.noConfusion hur
 
+/-- A property every rejoin of a done task keeps, where no task verifies, the fold of the rerun keeps: each task it
+rejoins is done, and none verifies while it runs (`rerunsDone`'s guard). -/
+theorem rerun_fold_inv (s0 : State) (hN : (s0.tasks.map (·.id)).Nodup) (I : Stepping → Prop)
+    (hR : ∀ x ti, I x → ti < x.s.tasks.length → (x.s.tasks.getD ti default).state = TaskDone →
+      (x.s.tasks.any fun u => u.state == TaskVerifying) = false → I (rejoinAttester x ti)) :
+    ∀ (rest pre : List Task) (x : Stepping), pre ++ rest = s0.tasks → x.s.tasks = pre.map (rerunOf s0) ++ rest →
+      I x → I (rest.foldl (rerunStep s0) x)
+  | [], _, _, _, _, h => h
+  | t :: rest, pre, x, hl, hx, h => by
+    rw [List.foldl_cons]
+    have hids : x.s.tasks.map (·.id) = s0.tasks.map (·.id) := by
+      rw [hx, ← hl, List.map_append, List.map_append, map_rerunOf_id]
+    have hxN : (x.s.tasks.map (·.id)).Nodup := hids ▸ hN
+    have hlen : pre.length < x.s.tasks.length := by rw [hx]; simp
+    have hxt : x.s.tasks.getD pre.length default = t := by
+      rw [hx, List.getD_eq_getElem?_getD]
+      simp
+    have hti : taskIndex x.s.tasks t.id = (pre.length, true) := by
+      rw [← hxt]; exact taskIndex_nodup hxN hlen
+    have hxv : rerunsDone s0 t = true → (x.s.tasks.any fun u => u.state == TaskVerifying) = false := fun hr => by
+      rw [hx, List.any_append, any_verifying_rerunOf, ← List.any_append, hl]
+      exact ((rerunsDone_iff s0 t).mp hr).2.2.2.2.2.2
+    refine rerun_fold_inv s0 hN I hR rest (pre ++ [t]) _ (by rw [List.append_assoc]; exact hl) ?_ ?_
+    · unfold rerunStep
+      split
+      · rename_i hr
+        obtain ⟨-, hi, -, hok, -⟩ := (rerunsDone_iff s0 t).mp hr
+        rw [hti]
+        dsimp only
+        rw [rejoin_full x pre.length (hxv hr) (by rw [hxt]; exact hi) (by rw [hxt]; exact hok)]
+        show x.s.tasks.set pre.length (Rejoined (x.s.tasks.getD pre.length default)) = _
+        rw [hxt, hx]
+        simp [rerunOf, hr, List.set_append_right]
+      · rename_i hr
+        rw [hx]
+        simp [rerunOf, hr]
+    · unfold rerunStep
+      split
+      · rename_i hr
+        rw [hti]
+        exact hR x pre.length h hlen (by rw [hxt]; exact ((rerunsDone_iff s0 t).mp hr).1) (hxv hr)
+      · exact h
+
+/-- A property every rejoin of a done task keeps, where no task verifies, the rerun keeps. -/
+theorem rerunDone_inv_done (I : Stepping → Prop)
+    (hR : ∀ x ti, I x → ti < x.s.tasks.length → (x.s.tasks.getD ti default).state = TaskDone →
+      (x.s.tasks.any fun u => u.state == TaskVerifying) = false → I (rejoinAttester x ti))
+    (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (h : I st) : I (rerunDone st) := by
+  unfold rerunDone
+  split
+  · exact h
+  · exact rerun_fold_inv st.s hN I hR st.s.tasks [] st (by simp) (by simp) h
+
 /-- **What the rerun does.** On a plan that attests and a tree that does not linger, the rerun rejoins in place
 exactly the tasks `rerunsDone` takes on its input, asks each one's join, and keeps the rest of the state but its owed
 starts, last effect, and the round each rejoin clears (rows and linked pull requests' decisions). -/

@@ -102,13 +102,14 @@ main), does not cover its inputs at their passed heads, and whose every input ot
 `taskAttested` stays false, so the task is never made done, and no case of `NextMove` reads that attester. The copy's
 rerun of a done attester (`rerunsDone`) and its rejoin of a passed one (`RejoinsIdle`) take such an attester where it
 implements nothing, its own evidence is stale and its join is ready; outside the window where a task verifies
-(`VerifyingGuardIdle`) the close's result holds none of those. What they do not take is this predicate, one case
-each, each a static counterexample under `Inv` and `Kept`:
+(`VerifyingGuardIdle`) the close's result holds none of those. What they do not take is this predicate, each case a
+static counterexample under `Inv` and `Kept` (`ProgressCloseResidue.lean`):
 (i) it implements: no rerun takes an attester that implements, and its own coverage failing is the GAP `SelfCovered`
 (the row of `OwnAttestationStale` and `FailedAtHead`);
 (ii) its own evidence is not stale: then, as every pass records a read head (`PassReadHead`), its check fails only on an
 input that passed at no head, the row of `HeadsRecorded` (which reads the inputs of open attesting tasks only, not
-those of a finished attester);
+those of a finished attester); that input leaves the join of an attester that implements nothing not ready, so (ii)
+is then a case of (iii);
 (iii) its join is not ready: the attester waits for a need of its own, and `WaitsFor` has no edge from the task through
 a finished attester to that need, a change of `NextMove`'s statement;
 (iv) it verifies: no rerun or rejoin takes a verifying task. -/

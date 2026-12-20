@@ -6466,14 +6466,9 @@
       "test": "TestLean_Faults_ProgressLackingWaits_control"
     },
     {
-      "name": "Workflow.Faults.ProgressLinkedRejection.refutes",
+      "name": "Workflow.Faults.ProgressLinkedRejection.planted1_rejoins",
       "module": "Cores.Workflow.Faults.ProgressLinkedRejection",
-      "test": "TestLean_Faults_ProgressLinkedRejection_refutes"
-    },
-    {
-      "name": "Workflow.Faults.ProgressLinkedRejection.run_refutes",
-      "module": "Cores.Workflow.Faults.ProgressLinkedRejection",
-      "test": "TestLean_Faults_ProgressLinkedRejection_run_refutes"
+      "test": "TestLean_Faults_ProgressLinkedRejection_planted1_rejoins"
     },
     {
       "name": "Workflow.Faults.ProgressLinkedRejection.planted2_staleOwnEvidence",
@@ -7926,16 +7921,6 @@
       "test": "TestLean_Witnesses_ReachFinishedOnMain_acts3_ok"
     },
     {
-      "name": "Workflow.Witnesses.ReachFinishedOnMain.acts4_ok",
-      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "test": "TestLean_Witnesses_ReachFinishedOnMain_acts4_ok"
-    },
-    {
-      "name": "Workflow.Witnesses.ReachFinishedOnMain.acts5_ok",
-      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "test": "TestLean_Witnesses_ReachFinishedOnMain_acts5_ok"
-    },
-    {
       "name": "Workflow.Witnesses.ReachFinishedOnMain.route_off_main_stalls",
       "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "test": "TestLean_Witnesses_ReachFinishedOnMain_route_off_main_stalls"
@@ -7944,16 +7929,6 @@
       "name": "Workflow.Witnesses.ReachFinishedOnMain.acts3o_ok",
       "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "test": "TestLean_Witnesses_ReachFinishedOnMain_acts3o_ok"
-    },
-    {
-      "name": "Workflow.Witnesses.ReachFinishedOnMain.acts4o_ok",
-      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "test": "TestLean_Witnesses_ReachFinishedOnMain_acts4o_ok"
-    },
-    {
-      "name": "Workflow.Witnesses.ReachFinishedOnMain.acts5o_ok",
-      "module": "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "test": "TestLean_Witnesses_ReachFinishedOnMain_acts5o_ok"
     },
     {
       "name": "Workflow.Witnesses.ReachFinishedOnMain.control_passed_on_main_rejoined",

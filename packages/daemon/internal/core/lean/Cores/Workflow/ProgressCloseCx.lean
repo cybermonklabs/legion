@@ -13,13 +13,14 @@ configuration. Every state is decided by the kernel (`decide +kernel`).
 
 - `cx_mergeAtClosedPull` (the stall `MergeAtClosedPull`, its fact `Stalls.mergeAtClosedPull_stalls`) and
   `factKeepsProgress_false : ¬ FactKeepsProgress step`.
-- `cx_finishedAttesterOnMain`: a done attester on main (the stall `FinishedAttesterUncovered`; the off-main case is
-  `Stalls.finishedAttester_stalls`).
+- `cx_finishedAttesterOnMain`: no counterexample but a control: a done attester on main whose own evidence is stale,
+  which the copy's close reruns (`rerunsDone`), as it does off main (`Stalls.finishedAttester_stalls`).
 - `cx_ownAttestationStale`: one implementing task whose own attestation went stale (the gap `SelfCovered`,
   `OwnAttestationStale`); `ProgressCloseCx3.cx_selfFail` is its other case.
 - `cx_workNotStandingImpl` and `cx_workNotStandingMain`: a wait whose work does not stand, of a task that implements and
   of one on main (the stall `WorkNotStanding`; its non-implementing off-main case is `Stalls.workNotStanding_stalls`).
-- `gate_cycle`, `gate_no_moves`: the deadlock of `Stalls.gateDeadlock` (the stall `StaleOwnEvidence`).
+- `gate_cycle`, `gate_no_moves`: the cycle of waits in `Stalls.gateDeadlock`, which the copy's close breaks by its
+  stale-evidence rejoin of `m` (`Stalls.staleEvidence_stalls`).
 - The controls of rules #10082 carries, each read by the kernel: `gate_stale_control` (the settle's stale-join rejoin),
   `read_after_return_control` (a read answered after its need returned leaves no deadlock), `unreadableGate_control`
   (the gate-unreadable rejoin of the merge task), and `pullMoved_answer_refused` (E1's guard refuses a read answer at a
@@ -27,10 +28,10 @@ configuration. Every state is decided by the kernel (`decide +kernel`).
 
 Dropped from b66fed97, each a control of a SHARED fix #10082 lacks, whose state now stalls and is that stall's control
 in `ProgressStalls.lean`: `pullMoved_control` (`Stalls.pullMoved_stalls`), `approvalBehind_control`
-(`Stalls.approvalNotAtHead_stalls`), `workUnstood_control` (`Stalls.workNotStanding_stalls`) and `gate_rerun_control`
-(`Stalls.staleEvidence_stalls`). `fact_mergeAtClosedPull` is `Stalls.mergeAtClosedPull_stalls`. `closeProgress_false`
-read `ProgressWhole.CloseProgress`, which the close's guarantee no longer is (`ProgressCloseWhole.lean` states it over
-`Kept`); `factKeepsProgress_false` refutes the guarantee itself.
+(`Stalls.approvalNotAtHead_stalls`) and `workUnstood_control` (`Stalls.workNotStanding_stalls`). `gate_rerun_control`
+is `Stalls.staleEvidence_stalls`, where the copy's close rejoins `m`. `fact_mergeAtClosedPull` is
+`Stalls.mergeAtClosedPull_stalls`. `closeProgress_false` read `ProgressWhole.CloseProgress`, which the close's guarantee
+no longer is (`ProgressCloseWhole.lean` states it over `Kept`); `factKeepsProgress_false` refutes the guarantee itself.
 -/
 
 namespace Workflow
@@ -145,7 +146,7 @@ the read answered at `h1` while the pull request stood there, then a push the en
 theorem pullMoved_answer_refused : ¬ ReadAnswerOK pullMovedUnread 0 [{ key := "head:a", head := "h1" }] := by
   decide +kernel
 
-/-! ## A done attester on main (`FinishedAttesterUncovered`) -/
+/-! ## A done attester on main whose own evidence is stale: the rerun -/
 
 /-- `b`, `a`'s tester, done, its last passed head on main (`passedHeadOnMain`, the engine's ancestry read). -/
 def mainTester : Task := { doneTester with passedHeadOnMain := true }
@@ -153,20 +154,27 @@ def mainTester : Task := { doneTester with passedHeadOnMain := true }
 /-- `Stalls.testerDone` with `b` on main. -/
 def testerOnMain : State := { testerDone with tasks := [inputAgain, mainTester] }
 
-/-- **Stall `FinishedAttesterUncovered`, its on-main case** (the classification's row "Stale-evidence rerun", its
+/-- **The control of the done-attester rerun, its on-main case** (the classification's row "Stale-evidence rerun", its
 done-attester rerun incl. on main, `infra-6532/reach-rules` 383d1656). Task `a` passed again at `h1`, its read
-standing; its tester `b` is done, its last passed head on main, and attests `a` at `h0`. The close changes nothing:
-`finishAttested` skips `a` (`taskAttested` reaches `b`, which does not cover it at `h1`), #10082's settle reruns no
-done attester, and `returnLacking` does not return `a`. `WaitsFor.attester` needs the attester open and
-`WaitsFor.throughFinished` an input of it that has not passed, so `a` has no next move. The off-main case is
-`Stalls.finishedAttester_stalls`; `Witnesses/ReachFinishedOnMain.lean` reaches this one by facts. -/
-theorem cx_finishedAttesterOnMain : CloseCx testerOnMain 300 FinishedAttesterUncovered := by
-  have hc : closeFact step testerOnMain 300 [] [] = testerOnMain := by decide +kernel
-  refine closeCx_static hc (by inv_dec testerRank) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    ⟨inputAgain, mainTester, "a", by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-      AttestReach.self, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩ ?_
-  exact not_progressing_of (t := inputAgain) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (no_move_all (by decide +kernel) _ · (by decide +kernel))
+standing; its tester `b` is done, its last passed head on main, implements nothing, its join ready, and attests `a` at
+`h0`. The rerun's test (`rerunsDone`) does not read where `b`'s work is, so the close's settle rejoins `b`: it runs at
+its first attesting place and waits for its join (M5), and `a`, whose finish waits for `b`'s coverage, waits for `b`
+(M6). The planted fault is the pass without the rerun (`settlePass`): it leaves `b` done, an attester that does not
+cover `a` and that no case of `NextMove` reads. The off-main case is `Stalls.finishedAttester_stalls`;
+`Witnesses/ReachFinishedOnMain.lean` reaches this rerun by facts. -/
+theorem cx_finishedAttesterOnMain :
+    Inv testerOnMain ∧ CloseOK step 300 [] [] testerOnMain ∧ Kept testerOnMain ∧
+      ((closeFact step testerOnMain 300 [] []).tasks.getD 1 default).state = TaskRunning ∧
+      ((closeFact step testerOnMain 300 [] []).tasks.getD 1 default).wait = WaitJoin ∧
+      (∀ reaches, Progressing reaches (closeFact step testerOnMain 300 [] [])) ∧ onMain mainTester = true ∧
+      rerunsDone testerOnMain mainTester = true ∧
+      ((settlePass { s := testerOnMain, effects := [], «at» := 300 }).s.tasks.getD 1 default).state = TaskDone :=
+  ⟨by inv_dec testerRank, closeOK_nil (by decide +kernel) (by decide +kernel), by decide +kernel, by decide +kernel,
+    by decide +kernel,
+    fun _ => rejoined_progressing (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel),
+    by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-! ## An attestation that went stale in a task that implements (`OwnAttestationStale`, the gap `SelfCovered`) -/
 
@@ -202,7 +210,7 @@ theorem cx_ownAttestationStale : CloseCx selfStale 300 OwnAttestationStale := by
   exact not_progressing_of (t := staleSelf) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
-/-! ## The deadlock of an attester's stale evidence (`StaleOwnEvidence`) -/
+/-! ## The cycle of waits an attester's stale evidence makes where nothing rejoins it -/
 
 /-- In `Stalls.gateDeadlock` each of `t` and `m` waits for the other: `t`'s attestation reads its attester `m`, which
 does not cover `t` at `h1` (`WaitsFor.attester`), and `m`'s gate waits for `t`, which is not done (`WaitsFor.gate`). -/
@@ -211,7 +219,8 @@ theorem gate_cycle : WaitsFor gateDeadlock gateInput gateMerge ∧ WaitsFor gate
       (by decide +kernel) (by decide +kernel) (by decide +kernel),
     WaitsFor.gate (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
 
-/-- In `Stalls.gateDeadlock` neither `t` nor `m` has a next move, by induction on `NextMove` (`no_move_all`). -/
+/-- In `Stalls.gateDeadlock` neither `t` nor `m` has a next move, by induction on `NextMove` (`no_move_all`). The close
+of that state does not leave it so: it rejoins `m` (`Stalls.staleEvidence_stalls`). -/
 theorem gate_no_moves (reaches : Notice → Prop) :
     ¬ NextMove reaches gateDeadlock gateInput ∧ ¬ NextMove reaches gateDeadlock gateMerge :=
   ⟨(no_move_all (by decide +kernel) _ · (by decide +kernel)),

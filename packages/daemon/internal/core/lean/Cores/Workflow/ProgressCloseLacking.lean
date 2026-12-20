@@ -563,7 +563,7 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
             · exact (hall j hj).2.2.1 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
           · by_cases hjn' : j = n
             · subst hjn'
-              exact (hall j hj).2.2.2 fun ⟨h1, -⟩ => absurd h1 (Nat.lt_irrefl _)
+              exact (hall j hj).2.2.2 fun ⟨h1, _⟩ => absurd h1 (Nat.lt_irrefl _)
             · exact (hall j hj).2.2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
         · have hVb : V = false := Bool.eq_false_iff.mpr hVb
           obtain ⟨hlen', hothers, hrej⟩ := rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hi)

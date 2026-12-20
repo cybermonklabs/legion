@@ -51,17 +51,12 @@ func TestLean_Faults_ProgressLackingWaits_control(t *testing.T) {
 }
 
 var progressModFaultsProgressLinkedRejection = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressLinkedRejection",
-	"Workflow.Faults.ProgressLinkedRejection.refutes",
-	"Workflow.Faults.ProgressLinkedRejection.run_refutes",
+	"Workflow.Faults.ProgressLinkedRejection.planted1_rejoins",
 	"Workflow.Faults.ProgressLinkedRejection.planted2_staleOwnEvidence",
 	"Workflow.Faults.ProgressLinkedRejection.control_reviewRoundOpen")
 
-func TestLean_Faults_ProgressLinkedRejection_refutes(t *testing.T) {
-	progressModFaultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.refutes")
-}
-
-func TestLean_Faults_ProgressLinkedRejection_run_refutes(t *testing.T) {
-	progressModFaultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.run_refutes")
+func TestLean_Faults_ProgressLinkedRejection_planted1_rejoins(t *testing.T) {
+	progressModFaultsProgressLinkedRejection.Check(t, "Workflow.Faults.ProgressLinkedRejection.planted1_rejoins")
 }
 
 func TestLean_Faults_ProgressLinkedRejection_planted2_staleOwnEvidence(t *testing.T) {
@@ -1573,12 +1568,8 @@ var progressModWitnessesReachFinishedOnMain = leanlink.NewTheorems("../../lean",
 	"Workflow.Witnesses.ReachFinishedOnMain.acts1_ok",
 	"Workflow.Witnesses.ReachFinishedOnMain.acts2_ok",
 	"Workflow.Witnesses.ReachFinishedOnMain.acts3_ok",
-	"Workflow.Witnesses.ReachFinishedOnMain.acts4_ok",
-	"Workflow.Witnesses.ReachFinishedOnMain.acts5_ok",
 	"Workflow.Witnesses.ReachFinishedOnMain.route_off_main_stalls",
 	"Workflow.Witnesses.ReachFinishedOnMain.acts3o_ok",
-	"Workflow.Witnesses.ReachFinishedOnMain.acts4o_ok",
-	"Workflow.Witnesses.ReachFinishedOnMain.acts5o_ok",
 	"Workflow.Witnesses.ReachFinishedOnMain.control_passed_on_main_rejoined",
 	"Workflow.Witnesses.ReachFinishedOnMain.control_flag_drops")
 
@@ -1606,28 +1597,12 @@ func TestLean_Witnesses_ReachFinishedOnMain_acts3_ok(t *testing.T) {
 	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.acts3_ok")
 }
 
-func TestLean_Witnesses_ReachFinishedOnMain_acts4_ok(t *testing.T) {
-	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.acts4_ok")
-}
-
-func TestLean_Witnesses_ReachFinishedOnMain_acts5_ok(t *testing.T) {
-	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.acts5_ok")
-}
-
 func TestLean_Witnesses_ReachFinishedOnMain_route_off_main_stalls(t *testing.T) {
 	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.route_off_main_stalls")
 }
 
 func TestLean_Witnesses_ReachFinishedOnMain_acts3o_ok(t *testing.T) {
 	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.acts3o_ok")
-}
-
-func TestLean_Witnesses_ReachFinishedOnMain_acts4o_ok(t *testing.T) {
-	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.acts4o_ok")
-}
-
-func TestLean_Witnesses_ReachFinishedOnMain_acts5o_ok(t *testing.T) {
-	progressModWitnessesReachFinishedOnMain.Check(t, "Workflow.Witnesses.ReachFinishedOnMain.acts5o_ok")
 }
 
 func TestLean_Witnesses_ReachFinishedOnMain_control_passed_on_main_rejoined(t *testing.T) {

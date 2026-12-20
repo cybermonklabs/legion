@@ -740,9 +740,10 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- other case (`rerun_back`, `rejoinsIdle_none`). Each case is a static counterexample under `Inv` and `Kept`
     -- (`Workflow.Progress.Close.Residue`): (i) the attester implements, the GAP `SelfCovered` (`cx_implements`; the row
     -- of h12 and h13); (ii) its check fails only on an input passed at no head, the row of `HeadsRecorded` (h10), whose
-    -- definition reads the inputs of open attesting tasks only (`cx_noHead`); (iii) its join is not ready: `WaitsFor`
-    -- has no edge through a finished attester to its open need, a change of `NextMove`'s statement (`cx_joinOpen`);
-    -- (iv) the attester verifies (`cx_verifying`)
+    -- definition reads the inputs of open attesting tasks only (`cx_noHead`; that input also leaves the join not ready,
+    -- so for an attester that implements nothing it is a case of (iii)); (iii) its join is not ready: `WaitsFor` has no
+    -- edge through a finished attester to its open need, a change of `NextMove`'s statement (`cx_joinOpen`); (iv) the
+    -- attester verifies (`cx_verifying`)
     sorry
   by_cases h5 : PullMovedAfterPass (closeFact step s «at» mid post)
   · -- SHARED stall: Pull request moved after the pass; review approved behind the head. After-cutover PR: pull moved

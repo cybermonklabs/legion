@@ -171,19 +171,27 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | same | `Writes.ReadmitStalls` at the fact's first state | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_start_stalls` |
 | ProgressCloseWhole `closeProgress_step` | `MergeAtClosedPull`: a merge task idle, its own pull request not held, report taken | classification-2026-12-18 row "Merger report with no pull request" (SHARED, after the cutover: infra-6532/merger-no-pull-refused 1921529e, infra-6532/merge-closed-pull 990193e6) | `Stalls.mergeAtClosedPull_stalls` |
 | same | `ReviewRoundOpen`: idle at its review, report taken (the runner drops `round`) | Review round / the round's runner effect | `Stalls.reviewRound_stalls` |
-| same | `StaleOwnEvidence` | Stale-evidence rerun… / stale evidence | `Stalls.staleEvidence_stalls` |
-| same | `FinishedAttesterUncovered` | same row / stale evidence's done-attester rerun (reach-rules) | `Stalls.finishedAttester_stalls` |
+| same | `FinishedAttesterUncovered`, narrowed to the residue no rerun or rejoin takes: an attester that implements, an input passed at no head, a join not ready, an attester that verifies | Stale-evidence rerun… / stale evidence's done-attester rerun (reach-rules) | counterexamples in `ProgressCloseResidue.lean` |
 | same | `PullMovedAfterPass` | Pull request moved after the pass… / pull moved + approval re-entry | `Stalls.pullMoved_stalls` |
 | same | `ApprovalNotAtHead` | same | `Stalls.approvalNotAtHead_stalls` |
 | same | `TesterMissingAttestationHead` | Attestation-head scope / attestation-head scope | `Stalls.attestHeadScope_stalls` |
 | same | `MergeMissingAttestationHead` | p-after-cutover's item (19:41Z) / merge task rejoins for an attestation head | `Stalls.mergeMissingHead_stalls` |
 | same | `WorkNotStanding` | Review handler… / the review handler as an engine write | `Stalls.workNotStanding_stalls` |
 | same | `¬ HeadsRecorded` | Review handler (HANDOFF_HEAD_REQUIRED) / same | `Stalls.headsUnrecorded_stalls` |
-| same | `MainGateWaits` | mainGate stall… / mainGate's workflow half | `Stalls.mainGate_stalls` |
 | same | `OwnAttestationStale`, `FailedAtHead` (two branches) | GAP: `SelfCovered` across the review writes / the self-cover invariant | `infra-6532/progress` 05e22ad4 (`runFacts_selfCovered`, `KeptAll.frame`), after the cutover |
 | ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle at a step that carries nothing in the new generation (the re-admission ends every wait for an agent; such a task stands at no merge, `NoMergeWaits`) | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls`, `Stalls.readmit_agent_stalls` |
 | ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld` | `EngineWrite.reviewWrite` | Review handler… / the review handler as an engine write | `Stalls.reviewWrite_stalls` |
 | same three | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | `infra-6532/progress`, plan task t-progress, after the cutover; proof-coverage gap R-1/PG-W0, not a shared defect |
+
+An attester that implements nothing whose own evidence for an input is stale, waiting at its gate off main or on main,
+is no case of the split: the copy's settle rejoins such an attester, passed or waiting, on main or not, and reruns such
+a done attester first in each pass, so the close leaves none (`ProgressCloseSettle.uncovered_input`). Their states are
+controls the copy moves, each with the planted fault the rule removes: `Stalls.staleEvidence_stalls`,
+`Stalls.mainGate_stalls`, `Stalls.finishedAttester_stalls`, `ProgressCloseCx.cx_finishedAttesterOnMain`,
+`Close.Route.route_stalls` ([ProgressCloseRoute.lean](ProgressCloseRoute.lean)) and
+[Witnesses/ReachFinishedOnMain.lean](Witnesses/ReachFinishedOnMain.lean). The same rejoin takes the attester of
+[Faults/ProgressLinkedRejection.lean](Faults/ProgressLinkedRejection.lean)'s plant at its first fact
+(`planted1_rejoins`), so on this copy that plant does not refute guarantee 1.
 
 The tree-cleared member of a re-admitted root (p-guarantee-reach PR-9) is one of the writes `unlisted` admits; ProgressProof's
 `treeClear_route_breaks` (`infra-6532/progress-b`) reaches it. A report at time 0 is no stall and no premise: #10082

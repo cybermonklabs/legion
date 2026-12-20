@@ -113,8 +113,9 @@ theorem window_stall :
     decide +kernel
   obtain ⟨hout, hv, hOA, hu, hne, ha, hx, hc, hf, hall, hb, hbF, hk, hkF, hno, hclose⟩ := key
   refine ⟨hout, hv, ⟨w7.tasks.getD 1 default, w7.tasks.getD 4 default, (w7.tasks.getD 1 default).id, hOA, hu, hne,
-    ha, AttestReach.self, hx, hc, hf, hall⟩, hbF, fun reaches h => no_move hno _ h hb, hkF,
-    fun reaches h => no_move hno _ h hk, not_progressing_of hout hb hbF (no_move hno _ · hb), hclose⟩
+    ha, AttestReach.self, hx, hc, hf, hall, Or.inr (Or.inr (Or.inr hv))⟩, hbF,
+    fun reaches h => no_move hno _ h hb, hkF, fun reaches h => no_move hno _ h hk,
+    not_progressing_of hout hb hbF (no_move hno _ · hb), hclose⟩
 
 /-! ## The writes of the route, each under its guard -/
 
@@ -194,8 +195,9 @@ theorem gate_alone_stall :
     decide +kernel
   obtain ⟨hout, hv, hOA, hu, hne, ha, hx, hc, hf, hall, hb, hbF, hk, hkF, hno, hclose⟩ := key
   refine ⟨hout, hv, ⟨g6.tasks.getD 1 default, g6.tasks.getD 4 default, (g6.tasks.getD 1 default).id, hOA, hu, hne,
-    ha, AttestReach.self, hx, hc, hf, hall⟩, hbF, fun reaches h => no_move hno _ h hb, hkF,
-    fun reaches h => no_move hno _ h hk, not_progressing_of hout hb hbF (no_move hno _ · hb), hclose⟩
+    ha, AttestReach.self, hx, hc, hf, hall, Or.inr (Or.inr (Or.inr hv))⟩, hbF,
+    fun reaches h => no_move hno _ h hb, hkF, fun reaches h => no_move hno _ h hk,
+    not_progressing_of hout hb hbF (no_move hno _ · hb), hclose⟩
 
 /-! ## Plant R alone -/
 

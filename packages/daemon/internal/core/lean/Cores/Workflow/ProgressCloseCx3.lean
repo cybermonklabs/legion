@@ -3,8 +3,8 @@ import Cores.Workflow.ProgressCloseCx
 /-!
 # The stale and failed own evidence #10082's close leaves (INFRA-6532)
 
-b66fed97's `ProgressCloseCx3.lean`, read over #10082's copy, which has no stale-evidence rerun and whose merge's gate
-does not open on main first.
+b66fed97's `ProgressCloseCx3.lean`, read over #10082's copy, whose settle runs no attesting step again of a task that
+implements and whose merge's gate does not open on main first.
 
 * `cx_selfFail` (`FailedAtHead`, the gap `SelfCovered`): one task that implements and attests itself, its own evidence a
   fail of itself at its current passed head. #10082's settle never runs its attesting step again (`rejoinAttester`
@@ -15,9 +15,10 @@ does not open on main first.
   `readHead_control`: the same pass with a read head is no finding, and `m` covers `t`.
 
 Dropped from b66fed97: `mainGate_control` and `mainFail_control`, the controls of the merge's gate on main (LEGION
-2026-12-18 15:49Z), a SHARED fix #10082 lacks. On #10082 the merge task on main waits at its gate for `t` and neither
-has a next move: the stall `MainGateWaits`, whose control is `Stalls.mainGate_stalls` (`mainGate`, b66fed97's own
-state; `mainFail`, its evidence a fail of `t` at `h1`, is the same stall).
+2026-12-18 15:49Z), a SHARED fix #10082 lacks. The copy's gate waits for `t` first on main too, but its settle rejoins
+the merge task on main whose own evidence for `t` is stale (`Stalls.mainGate_stalls`, `mainGate`, b66fed97's own
+state); `mainFail`, its evidence a fail of `t` at `h1`, is rejoined the same way, as `ownEvidenceStaleAt` reads a
+verdict other than a pass as stale.
 -/
 
 namespace Workflow
@@ -74,9 +75,10 @@ theorem noReadHead_close : closeFact step noReadHead 300 [] [] = noReadHead := b
 /-- **The control that `Kept` is needed: a current pass with no read head.** As `Stalls.gateDeadlock`, with `m`'s
 evidence a pass of `t` at `h1` that records no read head. The close changes nothing (`noReadHead_close`):
 `attesterCovered` needs a read head, so `finishAttested` skips `t` and `m`'s gate stays shut on `t`; neither task has a
-next move. The result holds none of the stall configurations (`Excluded`: `m`'s evidence is current and a pass, so not
-`StaleOwnEvidence`), and it is not `Kept`: its pass records no read head (`PassReadHead`), so the guarantee excludes it
-through `Kept`, which every fact keeps (`ProgressPassHead.lean`, `factOf_kept`). -/
+next move. The result holds none of the stall configurations (`Excluded`), and `m`'s evidence is current and a pass, so
+the settle's stale-evidence rejoin does not take `m` either. It is not `Kept`: its pass records no read head
+(`PassReadHead`), so the guarantee excludes it through `Kept`, which every fact keeps (`ProgressPassHead.lean`,
+`factOf_kept`). -/
 theorem noReadHead_control :
     Inv noReadHead ∧ Inv (closeFact step noReadHead 300 [] []) ∧ CloseOK step 300 [] [] noReadHead ∧
       Excluded (closeFact step noReadHead 300 [] []) ∧ ¬ Kept (closeFact step noReadHead 300 [] []) ∧
@@ -90,10 +92,11 @@ theorem noReadHead_control :
   · exact not_progressing_of (t := gateInput) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
-/-- **The control of the narrowing**: the same pass with a read head is no finding: `m` covers `t`, and neither
-`StaleOwnEvidence` nor `FailedAtHead` holds. -/
+/-- **The control of the narrowing**: the same pass with a read head is no finding: `m` covers `t`, its own evidence is
+not stale (`ownEvidenceStale`), and `FailedAtHead` does not hold. -/
 theorem readHead_control :
-    ¬ StaleOwnEvidence { noReadHead with evidence := noReadHead.evidence.map fun a => { a with readHead := "hm" } } ∧
+    ownEvidenceStale { noReadHead with evidence := noReadHead.evidence.map fun a => { a with readHead := "hm" } }
+        gateMerge = false ∧
       ¬ FailedAtHead { noReadHead with evidence := noReadHead.evidence.map fun a => { a with readHead := "hm" } } ∧
       attesterCovered { noReadHead with evidence := noReadHead.evidence.map fun a => { a with readHead := "hm" } }
         gateMerge = true := by
