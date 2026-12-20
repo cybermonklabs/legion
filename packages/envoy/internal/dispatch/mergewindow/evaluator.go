@@ -39,7 +39,11 @@ const (
 	// content-generating requests Dispatch made on the installations of cybermonklabs/legion and
 	// theorem-labs/agent-infra in 25 hours, and those installations posted 395 to 400 in 13 and 18
 	// of those hours, against the earlier bound of 400, with posts still refused. 480 leaves 20 an
-	// hour below GitHub's limit for writes no count saw.
+	// hour below GitHub's limit for writes no count saw. The bounds also hold the merge bot's check
+	// posts (ReserveCheckWrite), which reserve under broker:GITHUB_DISPATCH_CHECKS on App 5341240's
+	// installation and so move from 400 to 480 an hour too; the bot posts one check for each group
+	// it lands, far below either bound, so the raise adds nothing to that installation's writes,
+	// whose force-cancels (11 in the same 25 hours), merges and labels reserve nothing.
 	PostsPerMinute = 60
 	PostsPerHour   = 480
 	// A patch of the numbers of a wait for the queue cap reserves an attempt only while the
@@ -1000,8 +1004,9 @@ type change struct {
 	reason  string
 	capWait bool
 	row     verdictRow
-	// revokes is whether a create of a failure is at a head with a posted run (createReason): the
-	// run passes, or is not confirmed, so GitHub may show the head passing until the create lands.
+	// revokes is whether a create of a failure is at a head GitHub may show passing until the
+	// create lands: one with a posted run (createReason), which passes or is not confirmed, or one
+	// with a write not yet settled (unread), such as a success create whose answer was lost.
 	revokes bool
 
 	// queuePosition is a group create's sort key, its groupPosition, set by installationOrder.
@@ -1102,8 +1107,9 @@ func falseFirst(a, b bool) int {
 //
 // A head whose conclusion differs from its posted verdict, whose posted run is not confirmed, or
 // that has no posted run gets a new run (createReason); a new failure at a head with a posted run
-// revokes the pass GitHub may show there (change.revokes). One whose title or summary alone
-// differs has its run's title and summary patched (patchDue): a new run moves the head's CI
+// or a write not yet settled revokes the pass GitHub may show there (change.revokes). One whose
+// title or summary alone differs has its run's title and summary patched (patchDue): a new run
+// moves the head's CI
 // record in the listener, which then settles the head again, and a hold's title names every
 // holder, so a holder joining or leaving a hold that stays would otherwise make a new run each
 // time. A head where every pull request gives way gets no patch of its summary alone.
@@ -1147,7 +1153,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 		switch reason := createReason(row, ok, v.Conclusion); {
 		case reason != "":
 			c := change{verdict: v, summary: sum, create: true, reason: reason, row: row}
-			c.revokes = ok && c.holds()
+			c.revokes = (ok || unread[v.Head]) && c.holds()
 			creates = append(creates, c)
 		case patchDue(row, v, sum):
 			capWait := slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool { return r.Kind == WaitsForCap })
