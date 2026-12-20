@@ -974,6 +974,38 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-daily-report.yaml
+  # The daemon cores' Lean comparisons over fresh seeds and the fuzz target, on the daily run alone:
+  # each a run target, not a test, since its seeds are new each run and no cached result stands for
+  # it. It fails on a difference, naming the core, and keeps the failing seeds as its artifact.
+  # why: .github/ci-notes/ci-job-targets.md#the-lean-comparisons-over-fresh-seeds
+  lean-compare:
+    needs: [targets]
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true) }}
+    runs-on: ubuntu-24.04-arm
+    # Each core's two targets run at once, the cores one after another: 35 minutes a core (the fuzz
+    # target's 2,100 s limit) for the two cores, setup, and the cores' build.
+    timeout-minutes: 110
+    permissions:
+      contents: read
+    steps:
+      - *checkout
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Compare each core with its Lean copy over fresh seeds and fuzzing
+        run: .github/scripts/lean-compare.sh "$RUNNER_TEMP/lean-compare"
+      - name: Keep the comparisons' logs, failing seeds and inputs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: lean-compare
+          path: ${{ runner.temp }}/lean-compare
+          if-no-files-found: error
+          retention-days: 90
   # ci-ok does not run on a cancelled run (`!cancelled()`), except a merge group's (`always()`):
   # main's queue waits up to 180 minutes for this check, so a merge group cancelled by hand must
   # still post ci-ok's failure.
@@ -982,7 +1014,7 @@ jobs:
     name: "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}"
     # private-names too: ci-ok posts only once the scan ended, and on the merge bot's staging push,
     # where the bot reads ci-ok alone, the verdict fails unless the scan ran and succeeded.
-    needs: [gate, targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, private-names]
+    needs: [gate, targets, pr-title, test-arm64, test-x86_64, test-browser, daily-report, lean-compare, private-names]
     if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && !(github.event.label.name && github.event.label.name != 'merge-window:held') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15

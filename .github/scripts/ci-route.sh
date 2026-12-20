@@ -15,8 +15,8 @@
 #                 merge bot's staging, which ci.yaml's push trigger admits alone; or a
 #                 workflow_dispatch of a refs/heads/force-march/ ref that sjawhar or
 #                 sjawhar-agent[bot] started (the train); first attempt or re-run: every required
-#                 test, slow included, without the targets tagged merge-group-excluded; Bazel's test
-#                 cache answers the tests the change did not touch (root R6). Every job starts. A
+#                 test, slow included; Bazel's test cache answers the tests the change did not
+#                 touch (root R6). Every job starts. A
 #                 merge group's or the bot's staging's re-run attempt starts them too, and ci-ok
 #                 fails it: such a run is tested once.
 #   full          a schedule event, or a workflow_dispatch of refs/heads/main naming neither a job

@@ -58,6 +58,19 @@ def ci_run_targets():
         ],
         env = {"DAILY_REPORT_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
+
+    # Job test-arm64: the daily run's lean-compare job (lean-compare.sh), over a stand-in Bazel: every
+    # core's run targets run, a core's two before the next core's, each keeping its findings under its
+    # name; a target's difference fails the job naming the core and target; no target fails it as
+    # UNKNOWN.
+    harness_test(
+        name = "lean_compare_test",
+        src = "lean-compare.test.sh",
+        data = [
+            "lean-compare.sh",
+            "test-lib.sh",
+        ],
+    )
     # Job test-arm64: the CI run reading (ci_run_reading.py) as a command, over a stand-in gh and a
     # stand-in Bazel: a run's jobs, runner-minutes, queue entry and Bazel test targets read from its
     # logs; two runs of one tree, and the refusal to call two trees' overlap reruns; UNKNOWN, never
@@ -276,7 +289,7 @@ def ci_run_targets():
     )
 
     # The targets job's selection: each route's population, the classes, the slow,
-    # merge-group-placement, merge-group-excluded and graph-audit exclusions, the
+    # merge-group-placement and graph-audit exclusions, the
     # release population, the bootstrap's dealt partition and the times table's packed one, each
     # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
     # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a

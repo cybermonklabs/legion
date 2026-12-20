@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2765,20 +2766,32 @@ func genHolds(d workflow.ReviewDecision, hold string) int {
 
 type stepSeedPlan struct {
 	base     uint64
+	count    int
 	duration time.Duration
 	fixed    bool
+	plant    bool
 }
 
-// seedPlan is the fixed seeds, or the ones LEANCOPY_SEED and LEANCOPY_DURATION name: the deep depth
-// sets the base from its run and runs for as long as it was given.
+// seedPlan is the fixed seeds, or the ones LEANCOPY_SEED, LEANCOPY_COUNT and LEANCOPY_DURATION
+// name: cores.bzl's fixed-seed test sets a base and a count, and its fresh-seed run target a base
+// from its run's clock and a time to run for (a count, where one is given, reproduces such a run).
+// LEANCOMPARE_PLANT=1 compares the first seed against plantedCore, so a run that plants it must
+// report that seed.
 func seedPlan() (stepSeedPlan, error) {
-	plan := stepSeedPlan{base: stepSeedBase, fixed: true}
+	plan := stepSeedPlan{base: stepSeedBase, count: stepSeedCount, fixed: true, plant: os.Getenv("LEANCOMPARE_PLANT") == "1"}
 	if v := os.Getenv("LEANCOPY_SEED"); v != "" {
 		base, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {
 			return plan, fmt.Errorf("LEANCOPY_SEED: %w", err)
 		}
 		plan.base, plan.fixed = base, false
+	}
+	if v := os.Getenv("LEANCOPY_COUNT"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return plan, fmt.Errorf("LEANCOPY_COUNT: %q is no count of seeds", v)
+		}
+		plan.count, plan.fixed = n, false
 	}
 	if v := os.Getenv("LEANCOPY_DURATION"); v != "" {
 		d, err := time.ParseDuration(v)
@@ -2787,7 +2800,26 @@ func seedPlan() (stepSeedPlan, error) {
 		}
 		plan.duration, plan.fixed = d, false
 	}
+	if plan.plant {
+		plan.fixed = false
+	}
 	return plan, nil
+}
+
+// plantedCore is workflow.Step with one difference planted in its first answer: a next state whose
+// generation is one past the step's, which the copy never answers. It is the control of a run that
+// sets LEANCOMPARE_PLANT=1: that run must report the seed it planted it at, or the comparison could
+// not see a difference.
+func plantedCore() goCore {
+	planted := false
+	return func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+		next, effects := workflow.Step(s, e)
+		if !planted {
+			planted = true
+			next.Generation++
+		}
+		return next, effects
+	}
 }
 
 func recordFailure(path string, seed uint64) error {
@@ -4847,11 +4879,15 @@ func TestStepAgreesWithLean(t *testing.T) {
 		}
 		began := time.Now()
 		for seed := plan.base; ; seed++ {
-			if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == stepSeedCount {
+			if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == plan.count {
 				break
 			}
+			core := goWorkflow
+			if plan.plant && seeds == 0 {
+				core = plantedCore()
+			}
 			for _, run := range seedRuns(seed) {
-				d, err := compareWithLean(leancopy.Copy, goWorkflow, run.start, run.events, agreed)
+				d, err := compareWithLean(leancopy.Copy, core, run.start, run.events, agreed)
 				if err == nil && d == nil {
 					continue
 				}
@@ -4867,6 +4903,9 @@ func TestStepAgreesWithLean(t *testing.T) {
 			seeds++
 		}
 		t.Logf("compared %d seeds from %d: %d events agreed, in %s", seeds, plan.base, events, time.Since(began))
+		// The line entry-test.sh reads the run's seed range from (cores.bzl's run targets and its
+		// fixed-seed test).
+		t.Logf("leancopy seeds: first=%d count=%d", plan.base, seeds)
 		if !plan.fixed {
 			return
 		}
@@ -4897,9 +4936,15 @@ func FuzzStepAgreesWithLean(f *testing.F) {
 	if !slices.Equal(shapes, genShapes) {
 		f.Fatalf("the fuzz corpus starts the shapes %q, want one seed of each of %q in that order", shapes, genShapes)
 	}
+	plant := os.Getenv("LEANCOMPARE_PLANT") == "1"
+	var planted atomic.Bool
 	f.Fuzz(func(t *testing.T, seed uint64) {
+		core := goWorkflow
+		if plant && planted.CompareAndSwap(false, true) {
+			core = plantedCore()
+		}
 		for _, run := range seedRuns(seed) {
-			d, err := compareWithLean(leancopy.Copy, goWorkflow, run.start, run.events, nil)
+			d, err := compareWithLean(leancopy.Copy, core, run.start, run.events, nil)
 			if err != nil {
 				t.Fatalf("seed %d (%s): %v", seed, run.family, err)
 			}

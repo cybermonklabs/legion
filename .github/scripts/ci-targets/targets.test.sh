@@ -8,9 +8,9 @@
 # .bazelrc, selects every test on pull_request, and no other file widens what the graph reaches; every route leaves out
 # graph-audit; the scheduled full run places every other test but the inners in
 # exactly one class population; pull_request leaves out
-# slow and merge-group-placement, which every other route keeps; merge-group, train and manual
-# main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
-# fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
+# slow and merge-group-placement, which every other route keeps; every route that selects the x86_64
+# class keeps e2e_ask_card, merge groups, the train and a manual dispatch of main among them; the
+# release fixture selects exactly the release-comparison set), the refusals (a
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
 # leg-prepare tag, a browser test tagged requires-docker, ci-step or not, and on pull_request an
 # empty answer: an impacted file naming no target of this repository, and a change whose impacted
@@ -183,7 +183,7 @@ GRAPH = {
     "//x:x86_test": {"kind": "go_test", "tags": ["x86_64"]},
     "//x:x86_slow_test": {"kind": "go_test", "tags": ["x86_64", "slow"]},
     "//packages/dispatch:e2e_ask_card": {"kind": "sh_test",
-                                         "tags": ["x86_64", "exclusive", "leg-prepare:dispatch-host", "merge-group-excluded"],
+                                         "tags": ["x86_64", "exclusive", "leg-prepare:dispatch-host"],
                                          "data": [E2E_DATA]},
     E2E_DATA: {"kind": "filegroup", "data": ["//packages/dispatch:e2e_inputs"]},
     "//packages/dispatch:e2e_inputs": {"kind": "filegroup"},
@@ -499,14 +499,15 @@ class Routes(unittest.TestCase):
         self.assertEqual(group.select("group", impacted=impacted, event="merge_group").returncode, 0, group.stderr)
         self.assertTrue(set(impacted).issubset(group.labels("test-browser")))
 
-    def test_group_routes_leave_out_merge_group_excluded_and_keep_slow(self):
+    def test_group_routes_keep_e2e_ask_card_and_slow(self):
+        # Every test a change reaches runs before it lands: a merge group and the train leave out no
+        # test the scheduled run keeps, the ask-card suite among them.
         for event, ref in (("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"),
                            ("workflow_dispatch", "refs/heads/force-march/train")):
             graph = Graph()
             self.assertEqual(graph.select("group", impacted=EVERYTHING, event=event, ref=ref).returncode, 0, graph.stderr)
-            self.assertSelected(graph, ARM + ["//a:slow_test"],
-                                [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER,
-                                IMAGE)
+            self.assertSelected(graph, ARM + ["//a:slow_test"], X86 + ["//x:x86_slow_test"], BROWSER, IMAGE)
+            self.assertIn("//packages/dispatch:e2e_ask_card", graph.labels("test-x86_64"))
             self.assertEqual(graph.selection()["route"], "group")
 
     def test_full_and_impacted_whole_graph_select_every_test(self):
@@ -520,12 +521,11 @@ class Routes(unittest.TestCase):
         self.assertIn("tests(//...)", whole.queries()[0])
         self.assertSelected(whole, ARM, X86_PR, BROWSER, IMAGE)
 
-    def test_manual_main_full_leaves_out_merge_group_excluded(self):
+    def test_manual_main_full_selects_what_the_schedule_selects(self):
         graph = Graph()
         self.assertEqual(graph.select("full", event="workflow_dispatch", ref="refs/heads/main").returncode, 0,
                          graph.stderr)
-        self.assertSelected(graph, ARM + ["//a:slow_test"],
-                            [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER, IMAGE)
+        self.assertSelected(graph, ARM + ["//a:slow_test"], X86 + ["//x:x86_slow_test"], BROWSER, IMAGE)
         self.assertEqual(graph.selection()["route"], "full")
 
     def test_merge_group_placement_is_left_out_of_pull_requests_alone(self):
@@ -598,9 +598,7 @@ class Routes(unittest.TestCase):
                 graph = Graph()
                 self.assertEqual(graph.select("group", impacted=impacted, event=event, ref=ref).returncode, 0, graph.stderr)
                 self.assertIn("tests(//...)", graph.queries()[0], (event, impacted))
-                self.assertSelected(graph, ARM + ["//a:slow_test"],
-                                    [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER,
-                                    IMAGE)
+                self.assertSelected(graph, ARM + ["//a:slow_test"], X86 + ["//x:x86_slow_test"], BROWSER, IMAGE)
 
     def test_a_change_to_what_the_run_executes_selects_every_test(self):
         # A change reaching only //a:arm_test through the graph selects every test the route can

@@ -358,7 +358,7 @@ def every_test_target_placed():
     # A graph check and an image build run no Bazel test, so no test they hold runs.
     run, unrun, images = set(), {}, []
     for name in tests - held - set(collectors):
-        reason = targets.left_out(rules.values(name, "tags"), "full", event="schedule")
+        reason = targets.left_out(rules.values(name, "tags"), "full")
         if reason is None:
             run.add(name)
         elif reason == targets.SHARED_IMAGE_TAG:

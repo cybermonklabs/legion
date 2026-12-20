@@ -47,11 +47,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      tests tagged slow (placed in the merge group) and those tagged
      merge-group-placement (a placement that rests on no reading: the work the two dispatch-two-builds jobs ran
      in the merge group before the graph chose CI's work, and the worker image, the image job of
-     the suite whose tests need an image built at the head); group, and full when a
-     workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
-     the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
-     release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
-     keeps only the named job's class, slow and merge-group-placement included. A ci-step test is
+     the suite whose tests need an image built at the head); full and group keep every other
+     test; release keeps only the tests tagged release-comparison, which must all be x86_64, since
+     the route starts test-x86_64 alone; named keeps only the named job's class, slow and
+     merge-group-placement included. A ci-step test is
      kept or left out by the same rules, by its own tags.
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
@@ -366,7 +365,7 @@ def population(universe):
                      f'except labels(binaries, kind("^{RIG_RULE} rule$", //...))')
 
 
-def left_out(tags, route, job="", event=None):
+def left_out(tags, route, job=""):
     """Why the route leaves out a test with these tags, or None where it selects it."""
     for tag in (AUDIT_TAG, SHARED_IMAGE_TAG):
         if tag in tags:
@@ -375,8 +374,6 @@ def left_out(tags, route, job="", event=None):
         for tag in ("slow", "merge-group-placement"):
             if tag in tags:
                 return tag
-    if (route == "group" or (route == "full" and event == "workflow_dispatch")) and "merge-group-excluded" in tags:
-        return "merge-group-excluded"
     if route == "release" and "release-comparison" not in tags:
         return "no release-comparison tag"
     if route == "named" and class_job(class_of(tags)) != job:
@@ -715,7 +712,7 @@ def select(args):
                           f"test-browser leg runs in a container image with no dockerd, and its job has no canary "
                           f"step), so its leg would run it with no Docker: take the browser tag off, or the "
                           f"{DOCKER_TAG} tag")
-        if left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME")):
+        if left_out(tags, args.route, args.job):
             continue
         if args.route == "release" and klass != "x86_64":
             raise Refusal(f"{label} is tagged release-comparison and runs in the {klass} class, but the release "

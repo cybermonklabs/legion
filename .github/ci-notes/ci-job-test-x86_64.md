@@ -40,10 +40,7 @@ Each run's go-envoy-test restore log shows whether that held: no `Cannot open: F
 
 ## Ask-card placement
 
-`//packages/dispatch:e2e_ask_card` is an x86_64 target with `merge-group-excluded`.
-It runs when reached on a pull request, on scheduled full and on named `test-x86_64` dispatches.
-It is excluded from merge groups and authorized trains, and from full runs started by a dispatch of main, including the bypass check's dispatch.
-No new route or label override admits it there.
+`//packages/dispatch:e2e_ask_card` is an x86_64 target, which runs wherever a change reaches it: on a pull request, in merge groups and the train, and on every full run, as every other test does.
 
 ## The listener image
 

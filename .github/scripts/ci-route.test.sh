@@ -336,8 +336,10 @@ def mismatches(document, case):
     # merge bot's staging push, and the scheduled run.
     if (case.event in ("merge_group", "push") and case.attempt == "1") or case.event == "schedule":
         want.add("private-names")
+    # The daily comparison and the Lean comparisons over fresh seeds run on the daily run alone: the
+    # schedule, or a dispatch that asks for the daily comparison.
     if case.event == "schedule" or case.inputs.get("daily-comparison"):
-        want.add("daily-report")
+        want.update({"daily-report", "lean-compare"})
     if begun != want:
         faults.append(f"the conditions start {sorted(begun)}, the route {case.route} starts {sorted(want)}")
     return faults
@@ -1043,8 +1045,8 @@ class Shape(unittest.TestCase):
         f"pull request labeled {HELD}": 38, f"pull request unlabeled {HELD}": 38,
         "pull request labeled another label": 0, "pull request unlabeled another label": 0,
         "draft pull request labeled another label": 0,
-        "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 39,
-        "train with daily-comparison": 37, "named test-arm64 with daily-comparison": 14,
+        "train by sjawhar": 36, "train re-run by sjawhar-agent[bot]": 36, "schedule": 40,
+        "train with daily-comparison": 38, "named test-arm64 with daily-comparison": 15,
         "bypass check's dispatch of main": 36, "release at a tag": 16, "release on a branch": 16,
         "named test-arm64 on a branch": 13, "named test-browser on a branch": 8,
         "named test-x86_64 on a branch": 16, "named job on main": 8,
@@ -1105,8 +1107,9 @@ class Shape(unittest.TestCase):
 
     def test_ci_ok_needs_every_other_job_and_no_job_writes_checks(self):
         document = load(CI_TEXT)
-        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report"})
-        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report"})
+        self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names", "daily-report", "lean-compare"})
+        self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]),
+                         EVERY_JOB - {"ci-ok"} | {"private-names", "daily-report", "lean-compare"})
         for name, job in document["jobs"].items():
             self.assertNotIn("checks", job.get("permissions") or {}, name)
         self.assertNotIn("checks", document.get("permissions") or {})

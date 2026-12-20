@@ -49,7 +49,6 @@ CI by being a Bazel test target, and by nothing else.
      graph chose CI's work and keeps that place, such as the full browser shards, the
      dispatch-two-builds tests and the worker image's build. A test that carries it needs no
      `slow`.
-   - `merge-group-excluded`: left out of merge groups, authorized trains and full dispatches of main, but retained on pull requests, scheduled full and applicable named dispatches; ask-card uses this tag.
    - `exclusive`: Bazel runs it alone on its runner.
    - `ci-inner`: an inner test, which only its wrapper runs.
    - `release-comparison`: run on the release route, which a release dispatches.

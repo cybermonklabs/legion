@@ -25,9 +25,9 @@ A pull request's run whose [gate](#the-pull-request-gate) tests nothing runs non
 
 ## The job layout
 
-The workflow has nine job definitions.
+The workflow has ten job definitions.
 The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 7 ([legs from the selection](#legs-from-the-selection)).
-The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `private-names`, `daily-report` and `ci-ok`.
+The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `private-names`, `daily-report`, `lean-compare` (the daily run's alone: [the Lean comparisons over fresh seeds](#the-lean-comparisons-over-fresh-seeds)) and `ci-ok`.
 No job builds the listener image: `test-x86_64`'s image leg builds it for the tests that read it ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 `pr-title` holds the pull-request quality report as well as the text check; `targets` neither produces nor waits for that report.
 
@@ -42,15 +42,13 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIX` declarati
 | Route | Trigger | Selected population |
 | --- | --- | --- |
 | `pull_request` | Pull request that is not a draft; its tests run only where the [gate](#the-pull-request-gate) lets them | Impacted tests, except `slow` and `merge-group-placement` |
-| `group` | Merge group, authorized train dispatch, or the merge bot's staging push | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
-| `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
+| `group` | Merge group, authorized train dispatch, or the merge bot's staging push | Every required test, including `slow` and `merge-group-placement`; the test cache answers the tests the change did not touch |
+| `full` | Schedule or unnamed dispatch of main | Every eligible test |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
 | `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement` |
 
 No route selects `ci-inner` tests directly: their wrappers run them.
-The ask-card exclusions use these existing routes; they add no route.
-Ask-card runs on a reached pull-request selection, scheduled full and named `test-x86_64`, but not a merge group, train or manual-main full dispatch.
-The pull-request and references browser shards follow the same exclusion; the full browser shards cover those rows on groups.
+No tag keeps a test a change reaches out of a merge group or the train: every reached test runs before its code lands, `//packages/dispatch:e2e_ask_card` among them.
 
 There are no workflow-level path filters: every change starts the workflow and the graph selects its tests.
 A draft pull request runs `gate`, which cancels its older heads' runs and decides `draft`, and skips `targets` and its dependent test jobs; `ci-ok` posts `ci-ok (not tested: a draft)`, so no draft leaves a check named `ci-ok`.
@@ -195,10 +193,22 @@ The table never places a test and no step holds the tag to it: the selector read
 `merge-group-placement` already keeps a test off pull requests, so a test that carries it needs no `slow`.
 
 The `merge-group-placement` tag keeps the full browser shards, the two-build work, the worker image build, and the real-cluster sandbox rigs that need a head-built image on the merge group and daily run rather than on pull requests.
-The pull-request and references browser shards are selected by graph reach on pull requests whose [gate](#the-pull-request-gate) lets them test and included in the scheduled full run, but excluded from groups, trains and manual-main full dispatches.
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.
+
+## The Lean comparisons over fresh seeds
+
+The daemon cores' Lean copies (`packages/daemon/internal/core/lean`, `cores.bzl`) have three comparisons with the Go cores beside each core's entry test.
+`<core>_fixed_seed_test` is a test like any other: a fixed range of seeds, a control that plants one difference and must see it, a deadline of 300 s, and a result the cache keeps, so the routes select it where a change reaches it.
+`<core>_seeded_compare` (the comparison over seeds from the run's clock, for 20 minutes) and `<core>_fuzz_compare` (the core's fuzz target, for 30 minutes) are run targets, not tests: their seeds are new on each run, so no cached result could stand for one, and no route selects them.
+The `lean-compare` job runs them on the daily run alone (the schedule, or a dispatch with `daily-comparison`), through `.github/scripts/lean-compare.sh`: it finds them in the graph by name, runs each core's two at once and the cores one after another, and fails, naming the core and the target, where one exits non-zero, on a difference, on a run of no seed or no execution, or on any other failure.
+It keeps every target's log, its failing seeds (`failures.txt`) and a fuzz run's failing input as the run's `lean-compare` artifact, whatever the verdict, and is never `continue-on-error`.
+Its limit, 110 minutes, is its own: two cores at 35 minutes each (the fuzz target's 2,100 s), the cores' build and setup.
+A finding becomes a fixed seed through a pull request, as `cores.bzl` says, so the fixed-seed test and the entry test run it from then on.
+The job is the daily run's one job that is no test suite: `c-compute`'s reading of each suite's work path with no cache reads the test legs, where the fixed-seed tests run within their 300 s, and not this job's fixed 20- and 30-minute budgets.
+It adds one job to the daily run, which starts 40 jobs with every test job at its most legs (`ci-route.test.sh`'s `STARTED`), and none to a pull request, a merge group or the train.
+The job's script names no target label to Bazel, so `ci-executed` records no tool for it: a change to a core reaches its fixed-seed and entry tests through the graph, and a change to the script itself, a file a run of `ci.yaml` executes, widens a pull request's selection as any such file does.
 
 ## The check-state targets
 
