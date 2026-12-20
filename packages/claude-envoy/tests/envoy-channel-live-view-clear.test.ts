@@ -8,6 +8,7 @@
 // the mod is `./fake-mod`, and the registration is held until it has reported the `/clear`.
 import { expect, test } from "bun:test"
 import { agentStreamControlSubject } from "@legion/contracts"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import {
@@ -18,6 +19,7 @@ import {
   startReopenServer,
   startSessionMod,
 } from "./reopen-server"
+import { afterReleases, releaseInTurn, settledNaming, UNCANCELLABLE } from "./row-release"
 
 const BEFORE = "ses_view_before_clear"
 const AFTER = "ses_view_after_clear"
@@ -44,7 +46,11 @@ async function startWithEarlyClear(broker?: SessionBroker) {
   try {
     const mod = await startSessionMod(run, BEFORE)
     // The link has the `/clear` before the session starts, so before the live view listens.
-    await mod.send({ kind: "session-id", sessionId: AFTER })
+    await settledNaming(
+      "the server to take the mod's session-id event",
+      mod.send({ kind: "session-id", sessionId: AFTER }),
+      run.state,
+    )
     held.resolve()
     await waitFor(
       async () => run.broker.subscribed.includes(agentStreamControlSubject(BEFORE)),
@@ -55,17 +61,21 @@ async function startWithEarlyClear(broker?: SessionBroker) {
     return { run, mod }
   } catch (error) {
     held.resolve()
-    await run.stop()
-    throw error
+    throw await afterReleases(error, [run.stop])
   }
 }
 
 test(
   "a /clear the mod reported before the live view listened moves the view once the server adopts it",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const { run, mod } = await startWithEarlyClear()
     try {
-      await writeSessionHandoff(sessionHandoffFile(run.stateDirectory, process.pid), AFTER)
+      await settledNaming(
+        "the hook's handoff file naming the new id (writeSessionHandoff)",
+        writeSessionHandoff(sessionHandoffFile(run.stateDirectory, process.pid), AFTER),
+        () => `${UNCANCELLABLE}; ${run.state()}`,
+      )
       await waitFor(
         async () => run.sessions.includes(AFTER),
         "the server to adopt the /clear and register the new id",
@@ -82,10 +92,10 @@ test(
       expect(
         run.broker.subscribed.filter((subject) => subject === agentStreamControlSubject(AFTER)),
       ).toHaveLength(1)
-    } finally {
-      await mod.stop()
-      await run.stop()
+    } catch (error) {
+      throw await afterReleases(error, [mod.stop, run.stop])
     }
+    await releaseInTurn([mod.stop, run.stop])
   },
   ROW_TIMEOUT_MS,
 )
@@ -93,16 +103,20 @@ test(
 test(
   "under the session's broker token, that view takes the new id's control subject once the connection presents the new id's token",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const tokens = await sessionBroker()
     const started = await startWithEarlyClear(tokens).catch(async (error: unknown) => {
-      await tokens.stop()
-      throw error
+      throw await afterReleases(error, [tokens.stop])
     })
     const { run, mod } = started
     const control = agentStreamControlSubject(AFTER)
     try {
       const tradedAt = tokens.minted.length
-      await writeSessionHandoff(sessionHandoffFile(run.stateDirectory, process.pid), AFTER)
+      await settledNaming(
+        "the hook's handoff file naming the new id (writeSessionHandoff)",
+        writeSessionHandoff(sessionHandoffFile(run.stateDirectory, process.pid), AFTER),
+        () => `${UNCANCELLABLE}; ${run.state()}`,
+      )
       await waitFor(
         async () => run.broker.subscribed.includes(control),
         "the live view's control subject under the new id",
@@ -120,11 +134,10 @@ test(
         tokens.minted.slice(tradedAt).includes(String(presented?.["auth_token"])),
         "the new id's control subject was taken on a connection presenting no token traded for it",
       )
-    } finally {
-      await mod.stop()
-      await run.stop()
-      await tokens.stop()
+    } catch (error) {
+      throw await afterReleases(error, [mod.stop, run.stop, tokens.stop])
     }
+    await releaseInTurn([mod.stop, run.stop, tokens.stop])
   },
   ROW_TIMEOUT_MS,
 )

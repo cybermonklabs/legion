@@ -10,6 +10,7 @@ import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { waitFor } from "./channel-session-harness"
 import {
   CODEX_QUEUED,
@@ -30,6 +31,7 @@ const codexSession = codexSessionFor(SESSION)
 test(
   "a Codex session's NATS connection closed for good is dialed again: the relay reopens on a new connection at a new epoch, and the end of the outage is told once",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startReopenServer({
       sessionId: SESSION,
       args: ["--host", "codex"],
@@ -136,6 +138,7 @@ test(
 test(
   "a stop while a Codex session's start waits on its flush ends the start at once, and the server exits leaving no connection open",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const interests = `/v1/interests/${SESSION}`
     const run = await startReopenServer({
       sessionId: SESSION,
@@ -183,6 +186,7 @@ test(
 test(
   "a stop while a Codex session's first dial is dialed again ends the dial, and the server exits as an asked-for stop does",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startReopenServer({
       sessionId: SESSION,
       args: ["--host", "codex"],
@@ -225,6 +229,7 @@ test(
 test(
   "a stop while a Codex session's start registers stops its live view before the session shuts down",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const held = Promise.withResolvers<void>()
     let asked = false
     const run = await startReopenServer({

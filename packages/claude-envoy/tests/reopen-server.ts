@@ -17,6 +17,13 @@ import { FakeNatsServer } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { type NatsGate, natsGate } from "./nats-gate"
 import { collected } from "./row-deadline"
+import {
+  afterReleases,
+  processState,
+  releaseInTurn,
+  settledNaming,
+  UNCANCELLABLE,
+} from "./row-release"
 import { socketOwner } from "./socket-owner"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -202,6 +209,12 @@ export interface ReopenServer {
 }
 
 export async function startReopenServer(options: ReopenServerOptions): Promise<ReopenServer> {
+  // Made before the hub, gate and listener start, so a give-up here leaves none of them running.
+  const stateDirectory = await settledNaming(
+    "the server's state directory (modSocketScratch's mkdtemp)",
+    modSocketScratch("ce-reopen-"),
+    () => UNCANCELLABLE,
+  )
   const relay = deliverSubject(options.sessionId)
   const broker = new FakeNatsServer({
     ...(options.nonce === undefined ? {} : { nonce: options.nonce }),
@@ -251,18 +264,37 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
       return Response.json({ error: "not found" }, { status: 404 })
     },
   })
-  const stateDirectory = await modSocketScratch("ce-reopen-")
   const cleanUp = async (): Promise<void> => {
-    listener.stop(true)
-    gate.stop()
-    await broker.stop()
-    await rm(stateDirectory, { recursive: true, force: true })
+    await releaseInTurn([
+      async () => {
+        listener.stop(true)
+        gate.stop()
+      },
+      async () => {
+        try {
+          await settledNaming(
+            "the hub's clients to close (FakeNatsServer.stop)",
+            broker.stop(),
+            () => `live connections ${broker.liveConnections}`,
+          )
+        } catch (error) {
+          // A client that never closes would hold the hub's listener, and its socket, past the row.
+          broker.vanish()
+          throw error
+        }
+      },
+      () =>
+        settledNaming(
+          `the removal of the state directory ${stateDirectory}`,
+          rm(stateDirectory, { recursive: true, force: true }),
+          () => UNCANCELLABLE,
+        ),
+    ])
   }
   try {
     await options.prepare?.(stateDirectory)
   } catch (error) {
-    await cleanUp()
-    throw error
+    throw await afterReleases(error, [cleanUp])
   }
   const server = Bun.spawn(["bun", entry, ...(options.args ?? [])], {
     cwd: stateDirectory,
@@ -291,8 +323,11 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     `exit code ${server.exitCode}; signal ${server.signalCode}; relay subscriptions ${relaySubscriptions()}; live connections ${broker.liveConnections}; stderr:\n${stderr.text()}`
   const stop = async (): Promise<void> => {
     server.kill("SIGKILL")
-    await server.exited
-    await cleanUp()
+    const exit = `the server's exit after SIGKILL (pid ${server.pid})`
+    await releaseInTurn([
+      () => settledNaming(exit, server.exited, () => processState(server.pid)),
+      cleanUp,
+    ])
   }
   const describeConnects = async (): Promise<string> => {
     const seen = await Promise.all(
@@ -335,8 +370,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
       )
     }
   } catch (error) {
-    await stop()
-    throw error
+    throw await afterReleases(error, [stop])
   }
   return {
     broker,
