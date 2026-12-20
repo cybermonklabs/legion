@@ -39,6 +39,7 @@ go_test(
         "observer_test.go",
         "parallel_rule_test.go",
         "reset_test.go",
+        "static_recipients_test.go",
         "stream_test.go",
     ],
     embed = [":events"],

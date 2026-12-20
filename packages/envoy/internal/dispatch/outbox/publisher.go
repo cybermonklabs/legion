@@ -1281,15 +1281,16 @@ func (d *destinations) markPostIntentCopy(dest *destination) {
 }
 
 // addPostIntentCopy adds sessionID's own subject as a copy D4 decides behind the comment's
-// mention intents, and reports that it did; for an event that carries no intent of a comment it
-// adds nothing and reports false, leaving the caller its own rule. No mention attempt is read
-// for such an event, so no copy of it is held back here or kept as a fallback row: each decides
-// its skip and its dedupe key in sendChains, behind the intent.
-func (d *destinations) addPostIntentCopy(sessionID, label, id string) bool {
+// mention intents, chosen by the static route and reason its caller names, and reports that it
+// did; for an event that carries no intent of a comment it adds nothing and reports false,
+// leaving the caller its own rule. No mention attempt is read for such an event, so no copy of it
+// is held back here or kept as a fallback row: each decides its skip and its dedupe key in
+// sendChains, behind the intent.
+func (d *destinations) addPostIntentCopy(sessionID, label, id, route, reason string) bool {
 	if !d.hasIntents || d.commentID == "" {
 		return false
 	}
-	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id}
+	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id, route: route, reason: reason}
 	d.markPostIntentCopy(&dest)
 	d.addDestination(dest)
 	return true
@@ -1328,8 +1329,8 @@ func (d *destinations) addDestination(dest destination) {
 // pass that publishes it reads from the attempts as they stand then (destinations.leftTo,
 // publishFallbackCopies). What reaches this keying is a session whose mentions have settled, or
 // one no attempt of the comment names, which is published to under the event's own key.
-func (d *destinations) addSession(sessionID, label, id string) {
-	if d.addPostIntentCopy(sessionID, label, id) {
+func (d *destinations) addSession(sessionID, label, id, route, reason string) {
+	if d.addPostIntentCopy(sessionID, label, id, route, reason) {
 		return
 	}
 	if d.leftToMention(sessionID) {
@@ -1340,6 +1341,8 @@ func (d *destinations) addSession(sessionID, label, id string) {
 		label:     label,
 		id:        id,
 		dedupeKey: d.mentions.fallbackKeys[sessionID],
+		route:     route,
+		reason:    reason,
 	})
 }
 
@@ -1369,8 +1372,8 @@ func (d *destinations) addSession(sessionID, label, id string) {
 // unnamedForwardBound, two leases from the attempt's creation: past it the copy is held as a
 // row of the role's own topic, so the holder's later events flow again and the comment reaches
 // it once, by that row (holdsTheForwardAsARow, unnamedForwardBound).
-func (d *destinations) addWorkingSession(sessionID, label, id string) {
-	if d.addPostIntentCopy(sessionID, label, id) {
+func (d *destinations) addWorkingSession(sessionID, label, id, route, reason string) {
+	if d.addPostIntentCopy(sessionID, label, id, route, reason) {
 		return
 	}
 	hold := d.workingSessionHold(sessionID)
@@ -1383,6 +1386,8 @@ func (d *destinations) addWorkingSession(sessionID, label, id string) {
 		id:        id,
 		dedupeKey: d.mentions.fallbackKeys[sessionID],
 		waiting:   hold == copyWaitsForAnUnnamedMention,
+		route:     route,
+		reason:    reason,
 	})
 }
 
@@ -1405,9 +1410,9 @@ func (d *destinations) mentionDecidesCopy(sessionID string) bool {
 	}
 	return d.mentions.decidesCopyFor(sessionID)
 }
-func (d *destinations) addSessions(sessionIDs []string, label string) {
+func (d *destinations) addSessions(sessionIDs []string, label, route, reason string) {
 	for _, sessionID := range sessionIDs {
-		d.addSession(sessionID, label, sessionID)
+		d.addSession(sessionID, label, sessionID, route, reason)
 	}
 }
 
@@ -1567,20 +1572,21 @@ func addRoute(d *destinations, route *string) error {
 	}
 	switch parsed.Kind {
 	case "role":
-		d.addRole(parsed.ID, "publish route", *route)
+		d.addRole(parsed.ID, "publish route", *route, "1", "route")
 	case "session":
-		d.addWorkingSession(parsed.ID, "publish route", *route)
+		d.addWorkingSession(parsed.ID, "publish route", *route, "1", "route")
 	default:
 		return fmt.Errorf("unsupported route %q", *route)
 	}
 	return nil
 }
 
-func (d *destinations) addRole(role, label, id string) {
+func (d *destinations) addRole(role, label, id, route, reason string) {
 	dest := destination{
 		subject: contracts.RoleTopicPrefix + role, label: label, id: id,
 		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
 		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive(),
+		route: route, reason: reason,
 	}
 	d.markPostIntentCopy(&dest)
 	d.addDestination(dest)
@@ -1607,7 +1613,7 @@ func addClaimantRoute(event model.Event, claimant string, d *destinations) {
 	if !takesClaimantRoute(event, claimant) {
 		return
 	}
-	d.addWorkingSession(claimant, "publish claimant route to", claimant)
+	d.addWorkingSession(claimant, "publish claimant route to", claimant, "2", "claimant")
 }
 
 // addPreviousClaimant tells a session that lost an issue's claim, on its own topic: a takeover
@@ -1623,7 +1629,7 @@ func addPreviousClaimant(event model.Event, d *destinations) {
 	if sessionID == "" || event.Actor.SameAs(model.Actor{Kind: "session", ID: sessionID}) {
 		return
 	}
-	d.addSessions([]string{sessionID}, "publish claim change to")
+	d.addSessions([]string{sessionID}, "publish claim change to", "7", "previous-claimant")
 }
 
 // payloadPreviousClaimSession reads the session id out of an event payload's previous claim,
@@ -1693,7 +1699,7 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 		}
 		sessionIDs = append(sessionIDs, follower)
 	}
-	d.addSessions(sessionIDs, "publish follower route to")
+	d.addSessions(sessionIDs, "publish follower route to", "5", "follower")
 	return nil
 }
 
@@ -1722,9 +1728,9 @@ func addAnswerParties(event model.Event, d *destinations) {
 		}
 		switch route.Kind {
 		case "session":
-			d.addSessions([]string{route.ID}, "publish answer party route to")
+			d.addSessions([]string{route.ID}, "publish answer party route to", "6", "answer-party")
 		case "role":
-			d.addRole(route.ID, "publish answer party route to", target)
+			d.addRole(route.ID, "publish answer party route to", target, "6", "answer-party")
 		}
 	}
 }
@@ -1762,7 +1768,7 @@ func addPrimaryDocumentAuthors(event model.Event, routing routing, look lookup, 
 			targets = append(targets, sessionID)
 		}
 	}
-	d.addSessions(targets, "publish primary document author route to")
+	d.addSessions(targets, "publish primary document author route to", "3", "credit")
 	return nil
 }
 
@@ -1912,10 +1918,15 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 	// two arms that read credits ask it: no other event type leaves a session out.
 	var claimed bool
 	var failedMentions map[string]string
-	var targets []string
-	consider := func(sessionID string) {
+	// route is the arm the event's type and payload take, and each target carries its own reason:
+	// a reply names its thread's writers and followers as authors and its document's credits
+	// alone as credits (threadRecipient.fromThread).
+	var route string
+	type authorTarget struct{ sessionID, reason string }
+	var targets []authorTarget
+	consider := func(sessionID, reason string) {
 		if filter.keep(sessionID) {
-			targets = append(targets, sessionID)
+			targets = append(targets, authorTarget{sessionID: sessionID, reason: reason})
 		}
 	}
 	considerLoaded := func(author model.Actor, found bool, err error) error {
@@ -1923,7 +1934,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			return err
 		}
 		if found && author.Kind == "session" {
-			consider(author.ID)
+			consider(author.ID, "author")
 		}
 		return nil
 	}
@@ -1970,7 +1981,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		if claimed && !mentionDecides(sessionID) {
 			return
 		}
-		consider(sessionID)
+		consider(sessionID, "credit")
 	}
 	// addEach hands every session of a read's answer to add: a document's credits under a comment
 	// go to considerCredit, which the claim can leave out, and the same read's answer for a
@@ -1987,6 +1998,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		case payloadString(event.Payload, "ask_id") != "":
 			// An ask's thread reaches the ask's followers (addFollowerRoutes).
 		case replyTo != "":
+			route = "4a"
 			recipients, err := look.commentRecipients(replyTo)
 			if err != nil {
 				return err
@@ -2008,13 +2020,14 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				switch {
 				case !leave.keeps(recipient.sessionID):
 				case recipient.fromThread:
-					consider(recipient.sessionID)
+					consider(recipient.sessionID, "author")
 				default:
 					considerCredit(recipient.sessionID)
 				}
 			}
 		default:
 			if document := commentedDocument(event); document != "" {
+				route = "4b"
 				credited, err := look.documentAuthors(document)
 				if err != nil {
 					return err
@@ -2041,6 +2054,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		// still finds the root for legacy nested rows. A root author that left the thread hears
 		// neither (threadLeave).
 		if commentID := payloadString(event.Payload, "id"); commentID != "" {
+			route = "4c"
 			leave, err := readThreadLeave(event, look, d, readFailedMentions)
 			if err != nil {
 				return err
@@ -2050,11 +2064,12 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				return err
 			}
 			if found && author.Kind == "session" && leave.keeps(author.ID) {
-				consider(author.ID)
+				consider(author.ID, "author")
 			}
 		}
 	case "message.created", "message.answered", "message.edited", "message.deleted":
 		if inReplyTo := payloadString(event.Payload, "in_reply_to"); inReplyTo != "" {
+			route = "4d"
 			if err := considerLoaded(look.messageAuthor(inReplyTo)); err != nil {
 				return err
 			}
@@ -2064,21 +2079,25 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		// The target is the unsubscribed, added, or removed session itself, carried directly
 		// in the payload — there is no thread or ask to walk to find it.
 		if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
-			consider(sessionID)
+			route = "4e"
+			consider(sessionID, "author")
 		}
 	case "artifact.human_edited":
 		if document := payloadString(event.Payload, "artifact_id"); document != "" {
+			route = "4f"
 			authors, err := look.documentAuthors(document)
 			if err != nil {
 				return err
 			}
-			addEach(authors, consider)
+			addEach(authors, func(sessionID string) { consider(sessionID, "credit") })
 		}
 	default:
 		return nil
 	}
 
-	d.addSessions(targets, "publish author route to")
+	for _, chosen := range targets {
+		d.addSession(chosen.sessionID, "publish author route to", chosen.sessionID, route, chosen.reason)
+	}
 	return nil
 }
 

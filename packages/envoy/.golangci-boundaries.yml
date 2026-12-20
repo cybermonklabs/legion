@@ -1378,6 +1378,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/duty$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
@@ -1597,6 +1598,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/duty$
             - github.com/sjawhar/envoy/internal/dispatch/events$
             - github.com/sjawhar/envoy/internal/dispatch/envoy$
+            - github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest$
             - github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
             - github.com/sjawhar/envoy/internal/dispatch/outbox$
             - github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
@@ -1779,6 +1781,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/duty$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
@@ -2025,6 +2028,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/duty$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
@@ -2083,6 +2087,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
+            - '**/packages/envoy/internal/dispatch/recipients/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
@@ -2666,6 +2671,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
+            - '**/packages/envoy/internal/dispatch/recipients/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
@@ -2852,6 +2858,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/duty/**.go'
             - '**/packages/envoy/internal/dispatch/events/**.go'
             - '**/packages/envoy/internal/dispatch/envoy/**.go'
+            - '**/packages/envoy/internal/dispatch/recipients/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/**.go'
             - '**/packages/envoy/internal/dispatch/redeliver/**.go'
@@ -2914,6 +2921,7 @@ linters:
             - '!**/packages/envoy/internal/dispatch/benchtime/**.go'
             - '!**/packages/envoy/internal/dispatch/specgraph/specgraphtest/**.go'
             - '!**/packages/envoy/internal/tests3/**.go'
+            - '!**/packages/envoy/internal/dispatch/recipients/recipientstest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/commitfaulttest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/storetest/**.go'
@@ -2956,6 +2964,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest$
             - pkg: github.com/sjawhar/envoy/internal/tests3$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
