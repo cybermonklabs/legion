@@ -1109,11 +1109,11 @@ const (
 // naming what it waits for beside them; an answer about one failed dependency carries Status and
 // Error beside them, and only the fields that name that dependency further (Bucket and Key,
 // ConsumerNames and ConsumerNamesUnknown, or MissingBuckets); a waiting answer carries Status,
-// Error and MissingBuckets; a not_ready answer carries Status, Error, Bucket, ConsumerNames, Reason
-// and, where they apply, Key and Cutover; every other answer carries the fields below that apply to
-// it. The fields are declared in the alphabetical order of their JSON names; a new field keeps that
-// order. A group of fields some answers carry at their zero values is an embedded pointer, set on
-// every answer that carries the group.
+// Error and MissingBuckets; a not_ready answer carries Status, Error, Bucket, ConsumerNames,
+// Reason and, where they apply, Key and Cutover; every other answer carries the fields below that
+// apply to it. The fields are declared in the alphabetical order of their JSON names; a new field
+// keeps that order. A group of fields some answers carry at their zero values is an embedded
+// pointer, set on every answer that carries the group.
 type Health struct {
 	// Bucket names the selection bucket on a not_ready start answer or a stalled cutover marker
 	// read.
@@ -1129,7 +1129,7 @@ type Health struct {
 	// Cutover is the selection sentinel's cutover marker on a not_ready start answer whose cutover
 	// is not done, including an empty string when the sentinel carries no cutover marker yet.
 	Cutover *string `json:"cutover,omitempty"`
-	// Error optionally names what a starting answer waits for, or what made an answer waiting,
+	// Error optionally names what a starting answer waits for, or what made the answer waiting,
 	// degraded, unhealthy or not_ready; a degraded answer carries each report after the one before
 	// it.
 	Error string `json:"error,omitempty"`

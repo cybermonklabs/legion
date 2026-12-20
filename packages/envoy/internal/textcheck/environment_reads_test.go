@@ -2,6 +2,8 @@ package textcheck
 
 //ci:reads packages/envoy/cmd/dispatch/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks the dispatch command
 //ci:reads packages/envoy/internal/dispatch/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks Dispatch's packages
+//ci:reads packages/envoy/cmd/intake-receiver/*.go !**/*_test.go TestNoReaderBypassesTheSettingsTable environmentReads walks the receiver command
+//ci:reads packages/envoy/internal/intake/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks receiver packages
 
 import (
 	"fmt"
@@ -172,9 +174,11 @@ type settingsRow struct {
 
 // settingsRows are the programs that read their environment in one place, over a settings table.
 // Dispatch's is processSettings: `envoy-dispatch settings` and the generated configuration
-// reference list the table's rows.
+// reference list the table's rows. The intake receiver's is its main's os.Environ, which it hands
+// to its settings reader.
 var settingsRows = []settingsRow{
 	{"dispatch", []string{"../../cmd/dispatch", "../dispatch"}, []string{"../../cmd/dispatch/settings.go os.LookupEnv"}},
+	{"receiver", []string{"../../cmd/intake-receiver", "../intake"}, []string{"../../cmd/intake-receiver/main.go os.Environ"}},
 }
 
 // settingsFaults is what TestNoReaderBypassesTheSettingsTable finds of a program whose source is

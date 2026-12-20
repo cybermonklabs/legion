@@ -19,6 +19,95 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestParsePortRefusesOutsideOneTo65535(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		value string
+		want  uint16
+	}{
+		{"0", 0}, {"65536", 0}, {"-1", 0}, {"", 0}, {"http", 0}, {" 80", 0},
+		{"1", 1}, {"65535", 65535},
+	} {
+		t.Run(fmt.Sprintf("port_%q", row.value), func(t *testing.T) {
+			const name = "ENVOY_INTAKE_LISTEN"
+			got, err := ParsePort(name, row.value)
+			if row.want == 0 {
+				if err == nil || !strings.Contains(err.Error(), name) {
+					t.Fatalf("ParsePort(%q, %q) = %d, %v; want an error naming the setting", name, row.value, got, err)
+				}
+			} else if err != nil || got != row.want {
+				t.Fatalf("ParsePort(%q, %q) = %d, %v; want %d, nil", name, row.value, got, err, row.want)
+			}
+		})
+	}
+}
+
+func TestRunDrainsUnderAFreshContextWithinItsLimit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{"successful drain", "failed drain", "a drain that never returns"} {
+		t.Run(row, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const limit = 5 * time.Second
+				type key struct{}
+				parent, cancel := context.WithCancel(context.WithValue(context.Background(), key{}, "kept"))
+				defer cancel()
+				entered := make(chan context.Context, 1)
+				release := make(chan struct{})
+				defer close(release)
+				wantErr := errors.New("drain failed")
+				result := make(chan error, 1)
+				go func() {
+					result <- Run(parent, limit, func(ctx context.Context) error {
+						entered <- ctx
+						if row == "a drain that never returns" {
+							<-release // Deliberately ignores ctx.Done().
+						}
+						if row == "failed drain" {
+							return wantErr
+						}
+						return nil
+					})
+				}()
+				synctest.Wait()
+				select {
+				case <-entered:
+					t.Fatal("drain ran before parent cancellation")
+				default:
+				}
+				started := time.Now()
+				cancel()
+				ctx := <-entered
+				// A completed drain cancels its context on return, so read freshness in
+				// the held row, before Run has returned or its deadline has passed.
+				if row == "a drain that never returns" && ctx.Err() != nil {
+					t.Fatalf("the drain inherited cancellation: %v", ctx.Err())
+				}
+				if ctx.Value(key{}) != "kept" {
+					t.Error("the fresh context lost the parent's values")
+				}
+				if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(started.Add(limit)) {
+					t.Errorf("drain deadline = %s, %t; want %s", deadline, ok, started.Add(limit))
+				}
+				err := <-result
+				switch row {
+				case "successful drain":
+					if err != nil {
+						t.Fatalf("successful drain: %v", err)
+					}
+				case "failed drain":
+					if !errors.Is(err, wantErr) {
+						t.Fatalf("drain error = %v; want %v", err, wantErr)
+					}
+				default:
+					if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) != limit {
+						t.Fatalf("nonreturning drain: error %v after %s; want deadline exceeded after %s", err, time.Since(started), limit)
+					}
+				}
+			})
+		})
+	}
+}
+
 // startedHere is the id of the one goroutine that fn has started from the calling goroutine, read
 // from the "created by" line of its trace, which names the starting function and goroutine.
 func startedHere(t *testing.T, fn any) uint64 {
@@ -181,10 +270,13 @@ func TestServiceBootSignalChild(t *testing.T) {
 		// The program has seen the cancellation and waits on a step before its drain.
 		<-make(chan struct{})
 	case "drain":
-		<-ctx.Done()
-		fmt.Println("draining")
-		// A drain that never returns must still end on the second signal.
-		<-make(chan struct{})
+		_ = Run(ctx, time.Hour, func(context.Context) error {
+			fmt.Println("draining")
+			// A drain that never returns must still end on the second signal.
+			<-make(chan struct{})
+			return nil
+		})
+		t.Fatal("a second signal did not end the child")
 	case "parent cancelled", "cleanup called":
 		if mode == "parent cancelled" {
 			cancelParent()

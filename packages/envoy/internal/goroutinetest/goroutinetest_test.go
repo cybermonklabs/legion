@@ -1,6 +1,7 @@
 package goroutinetest_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -11,18 +12,22 @@ import (
 
 // A test that waits for a goroutine to return passes at once, checking nothing, if Live never finds
 // a goroutine that is still running, so Live must find one while it runs and lose it once it returns.
+// Trace answers that goroutine's own trace while it runs, and says it returned once it has.
 func TestLiveFollowsAGoroutineUntilItReturns(t *testing.T) {
 	ids := make(chan uint64)
 	release := make(chan struct{})
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		ids <- goroutinetest.ID()
-		<-release
+		parkUntil(ids, release)
 	}()
 	id := <-ids
 	if !goroutinetest.Live(id) {
 		t.Fatalf("goroutine %d is parked on a channel, and Live reports it returned", id)
+	}
+	header := fmt.Sprintf("goroutine %d [", id)
+	if trace, live := goroutinetest.Trace(id); !live || !strings.HasPrefix(trace, header) || !strings.Contains(trace, "goroutinetest_test.parkUntil(") {
+		t.Fatalf("goroutine %d is parked in parkUntil, and Trace answers %t with\n%s", id, live, trace)
 	}
 	close(release)
 	<-returned
@@ -33,6 +38,18 @@ func TestLiveFollowsAGoroutineUntilItReturns(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	if trace, live := goroutinetest.Trace(id); live || trace != fmt.Sprintf("goroutine %d has returned", id) {
+		t.Fatalf("goroutine %d has returned, and Trace answers %t with %q", id, live, trace)
+	}
+}
+
+// parkUntil sends its goroutine's id and then parks on release, so from the send on the goroutine
+// is inside a frame of this name for the trace to show.
+//
+//go:noinline
+func parkUntil(ids chan<- uint64, release <-chan struct{}) {
+	ids <- goroutinetest.ID()
+	<-release
 }
 
 func startHeld(release <-chan struct{}, returned chan<- struct{}) {

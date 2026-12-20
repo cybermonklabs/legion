@@ -45,6 +45,7 @@ go_test(
     srcs = [
         "fixture_test.go",
         "records_test.go",
+        "register_test.go",
     ],
     embed = [":refillrig_lib"],
     deps = [

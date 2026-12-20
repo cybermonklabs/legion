@@ -191,11 +191,11 @@ type Options struct {
 // Seed fills the database Options names and reports every row count, distribution and measurement
 // subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
 // subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
-// data set it is building, and then builds the search indexes as a server's boot does. --no-migrate
-// leaves both to the caller, which is what the two-commit measurement needs: the "before" side
-// migrates from the release before this one and seeds with this tool, and that release's schema
-// may hold no search_items or none of the indexes this release builds on it
-// (TestSeedWithoutMigratingBuildsNoSearchIndex).
+// data set it is building, and then builds the search indexes and drops the retired indexes as a
+// server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
+// measurement needs: the "before" side migrates from the release before this one and seeds with
+// this tool, and that release's schema may hold no search_items or none of the indexes this
+// release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex).
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -235,6 +235,12 @@ func Seed(ctx context.Context, options Options) error {
 		// would build them in the background first, for minutes.
 		if _, err := database.BuildSearchIndexes(ctx); err != nil {
 			return fmt.Errorf("build the search indexes: %w", err)
+		}
+		// The indexes this release retires (store.RetireIndexes), as a server drops them once it
+		// serves: migration 0072 builds the all-kind graph on an empty database too, and the seed's
+		// vectors would otherwise go into a graph no statement of this release reads.
+		if _, err := database.RetireIndexes(ctx); err != nil {
+			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
 	}
 	_, err = seed(ctx, database, s, out)

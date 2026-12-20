@@ -120,6 +120,13 @@ const (
 	// to the microsecond (cutLayout). It is absent from every token whose trade named no cut, and
 	// only a trade that asks for oauthwire.ScopeRead may name one (readCut).
 	ClaimAsOf = "as_of"
+	// ClaimIntrospectors is the listed callers (BROKER_API_ACCOUNTS) the token's entry is bound to
+	// (ExchangeConfig.Introspectors), each spelled by introspectorName and joined by one space, in
+	// the order the setting names them: the introspection route answers the token live to them
+	// alone (Provider.IntrospectAs), and answers this claim to nobody. It is a string for the
+	// reason ClaimProjects is, and it is absent from every token whose entry no account is bound
+	// to.
+	ClaimIntrospectors = "introspectors"
 )
 
 // subjectTokenAlgorithms are the signature algorithms a JWT subject token may be signed with: the
@@ -205,6 +212,11 @@ type ExchangeConfig struct {
 	// lifetime its decision held a token to counts from (StartAccessLifetime). Nil is the real
 	// clock, which every deployment uses; a test sets a fake one.
 	Clock clock.Clock
+	// Introspectors is BROKER_EXCHANGE_INTROSPECTORS: the account of each exchange entry it binds,
+	// answering the listed callers (BROKER_API_ACCOUNTS) that alone read that entry's tokens back.
+	// decide writes them onto the token of the entry whose principal the account's provider spells
+	// (ClaimIntrospectors). Nil binds no entry, and every listed caller reads every token back.
+	Introspectors map[identity.Account][]identity.Account
 }
 
 // lifetimeClock is Clock, or the real clock where Clock is nil.
@@ -216,8 +228,10 @@ func (c *ExchangeConfig) lifetimeClock() clock.Clock {
 }
 
 // validate refuses a configuration the exchange could not serve: a configured type that mints a
-// launcher credential with no MachineCredentials to mint it, and a configured sign-in type with no
-// PersonSignIns to record the sign-in.
+// launcher credential with no MachineCredentials to mint it, a configured sign-in type with no
+// PersonSignIns to record the sign-in, and an Introspectors entry that binds an account no listing
+// names, whose tokens it could never reach, or binds it to no account, whose tokens nobody could
+// read back. config.Load refuses each binding before it gets here; this holds a wiring of its own.
 func (c ExchangeConfig) validate() error {
 	for _, tt := range c.Registry.TokenTypes() {
 		if tt.Launcher != identity.LauncherNone && c.MachineCredentials == nil {
@@ -227,7 +241,44 @@ func (c ExchangeConfig) validate() error {
 			return errors.New("oauth: a broker that accepts a person's Google identity token needs PersonSignIns: the first trade records the sign-in the box key belongs to, and every later one is held to it")
 		}
 	}
+	for account, readers := range c.Introspectors {
+		provider, known := c.Registry.Provider(account.Kind)
+		if !known {
+			return fmt.Errorf("oauth: BROKER_EXCHANGE_INTROSPECTORS binds the tokens of %s, an account of no provider this broker runs", account.Address)
+		}
+		if _, listed := c.Registry.Policy().Listed(provider.Principal(account.Address)); !listed {
+			return fmt.Errorf("oauth: BROKER_EXCHANGE_INTROSPECTORS binds the tokens of %s, which no exchange entry lists", account.Address)
+		}
+		if len(readers) == 0 {
+			return fmt.Errorf("oauth: BROKER_EXCHANGE_INTROSPECTORS binds the tokens of %s to no account, so no caller could read them back", account.Address)
+		}
+	}
 	return nil
+}
+
+// introspectorsOf is ClaimIntrospectors' value for a token of the entry whose principal is
+// principal: the accounts Introspectors binds that entry to, each spelled by introspectorName and
+// joined by one space, and "" for an entry bound to none. Each bound account is spelled as a
+// principal by its own kind's provider, as the entry's decision spells the principal it answers.
+func (c ExchangeConfig) introspectorsOf(principal string) string {
+	for account, readers := range c.Introspectors {
+		if provider, known := c.Registry.Provider(account.Kind); !known || provider.Principal(account.Address) != principal {
+			continue
+		}
+		names := make([]string, len(readers))
+		for i, reader := range readers {
+			names[i] = introspectorName(reader)
+		}
+		return strings.Join(names, " ")
+	}
+	return ""
+}
+
+// introspectorName spells a listed caller's account as ClaimIntrospectors stores it and the
+// introspection's refusal line names it: its kind, a colon and its address, so accounts of two
+// kinds never spell one string.
+func introspectorName(account identity.Account) string {
+	return string(account.Kind) + ":" + account.Address
 }
 
 // MachineCredential is the launcher credential one machine's exchange asks for. The broker's
@@ -1134,6 +1185,13 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	session.Extra[ClaimSession] = claims.Session
 	session.Extra[ClaimPerson] = claims.Person
 	session.Extra[ClaimService] = claims.Service
+	// A token records the accounts its own entry is bound to, or none: no binding carries over
+	// from a session read back out of a subject token's row.
+	if bound := p.exchange.introspectorsOf(claims.Principal); bound == "" {
+		delete(session.Extra, ClaimIntrospectors)
+	} else {
+		session.Extra[ClaimIntrospectors] = bound
+	}
 	if claims.Actor == "" {
 		// Absent rather than empty, unlike the service: every token carries a person or a
 		// service, so an absent one of those would be ambiguous, where a machine is the mark of
