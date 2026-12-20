@@ -158,17 +158,22 @@ func callModel(s State) (State, []Effect) {
 	return s, []Effect{CallModel{Turn: s.Turn, Step: s.Step}}
 }
 
-// endInputs splits the turn's inputs at an end with code: those its turn_ended lists, and those
-// that wait again. The inputs that started the turn and those a model reply's request held are
-// always listed. An input that joined a later model call whose reply never came is listed too,
-// unless the turn ends on its cost limit, or the session is closing: a limit's turn runs again as
-// the next turn, and a closing session takes no more turns, so the log keeps them.
-func endInputs(s State, code TurnCode) (listed, again []int64) {
-	listed = concatInts(s.Started, s.Taken)
-	if code == CodeCostLimit || s.Session == SessionClosing {
-		return listed, s.Joined
+// endWaits says that a turn ending with code leaves the inputs of a model call with no reply to
+// wait again: only its cost limit does, and a closing session, which takes no more turns.
+func endWaits(s State, code TurnCode) bool {
+	return code == CodeCostLimit || s.Session == SessionClosing
+}
+
+// settleInputs decides, at the turn's end, which of its inputs its turn_ended lists: the inputs
+// that started it and those a model reply's request held are always listed, and those a later
+// model call took unless they wait again. Taken then holds every listed input but the starting
+// ones, and Joined only those that wait again, so nothing recomputes the split later.
+func settleInputs(s State, code TurnCode) State {
+	if !endWaits(s, code) {
+		s.Taken = concatInts(s.Taken, s.Joined)
+		s.Joined = nil
 	}
-	return concatInts(listed, s.Joined), nil
+	return s
 }
 
 func endTurn(s State, code TurnCode) (State, []Effect) {
@@ -176,14 +181,15 @@ func endTurn(s State, code TurnCode) (State, []Effect) {
 }
 
 // endTurnBy ends the turn with code, by the result of call by, or by nothing where by is "". The
-// turn's inputs stay in the state until its turn_ended, so a recovery re-emits the same EndTurn.
+// turn's inputs stay in the state until its turn_ended, so a recovery re-emits the same EndTurn,
+// and a close that commits in between changes neither the record nor the state.
 func endTurnBy(s State, code TurnCode, by CallID) (State, []Effect) {
-	listed, _ := endInputs(s, code)
+	s = settleInputs(s, code)
 	s.Phase = Ending
 	s.Code = code
 	s.EndedBy = by
 	s.Calling = false
-	return s, []Effect{EndTurn{Code: code, Inputs: listed, EndedBy: by}}
+	return s, []Effect{EndTurn{Code: code, Inputs: concatInts(s.Started, s.Taken), EndedBy: by}}
 }
 
 func reply(s State, e Reply) (State, []Effect) {
@@ -395,16 +401,19 @@ func turnEnded(s State, e TurnEnded) (State, []Effect) {
 	if s.Phase == Idle || e.Turn != s.Turn {
 		return s, nil
 	}
-	// The record lists the same inputs the holder's EndTurn did; the rest wait again.
-	_, again := endInputs(s, e.Code)
+	// An EndTurn settled the split already; a record that arrives in another phase is an earlier
+	// holder's, and the same rule settles it here.
+	if s.Phase != Ending {
+		s = settleInputs(s, e.Code)
+	}
 	s.Calls = closeUnstarted(s.Calls, e.Seq)
 	s.Code = e.Code
 	s.Calling = false
 	s.Phase = Idle
 	s.Started = nil
 	s.Taken = nil
+	s.Waiting = concatInts(s.Joined, s.Waiting)
 	s.Joined = nil
-	s.Waiting = concatInts(again, s.Waiting)
 	if s.Session == SessionClosing {
 		return endSessionClosed(s)
 	}
@@ -487,11 +496,35 @@ func validBoundary(calls []Call, b int64) bool {
 	return true
 }
 
-// boundary is the newest seq that splits no call, found by moving below each call that splits it
-// until none does; one pass per call is enough, since each pass that moves leaves one more call
-// above the boundary for good.
+// unanswered is the oldest input of the model call that is open whose reply is not in the log, 0
+// where none is: a checkpoint that covered such an input would leave the next window with an input
+// the reply after it answers. The inputs that started the turn count only until its first recorded
+// reply, which held them; after that they stay in Started for the turn's end alone.
+func unanswered(s State) int64 {
+	if !s.Calling {
+		return 0
+	}
+	held := s.Joined
+	if s.Step <= 1 {
+		held = concatInts(s.Started, s.Joined)
+	}
+	oldest := int64(0)
+	for _, q := range held {
+		if oldest == 0 || q < oldest {
+			oldest = q
+		}
+	}
+	return oldest
+}
+
+// boundary is the newest seq that splits no call and covers no input the open model call's reply
+// has not answered, found by moving below each call that splits it until none does; one pass per
+// call is enough, since each pass that moves leaves one more call above the boundary for good.
 func boundary(s State) int64 {
 	b := s.Seq
+	if q := unanswered(s); q > 0 && q-1 < b {
+		b = q - 1
+	}
 	for range len(s.Calls) + 1 {
 		next := b
 		for _, c := range s.Calls {
@@ -537,7 +570,9 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	if len(calls) == 0 {
 		calls = nil
 	}
-	keep := s.Compacting && s.Floor < s.CoversTo && s.CoversTo <= s.Seq && validBoundary(s.Calls, s.CoversTo)
+	q := unanswered(s)
+	keep := s.Compacting && s.Floor < s.CoversTo && s.CoversTo <= s.Seq &&
+		(q == 0 || s.CoversTo < q) && validBoundary(s.Calls, s.CoversTo)
 	s.Calls = calls
 	var effects []Effect
 	if s.Phase == Starting {
@@ -551,8 +586,8 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	case s.Phase == Running && s.Calling:
 		effects = append(effects, CallModel{Turn: s.Turn, Step: s.Step})
 	case s.Phase == Ending:
-		listed, _ := endInputs(s, s.Code)
-		effects = append(effects, EndTurn{Code: s.Code, Inputs: listed, EndedBy: s.EndedBy})
+		effects = append(effects, EndTurn{Code: s.Code, Inputs: concatInts(s.Started, s.Taken),
+			EndedBy: s.EndedBy})
 	}
 	if keep {
 		effects = append(effects, Compact{Method: s.Method, CoversTo: s.CoversTo})

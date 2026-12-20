@@ -40,11 +40,7 @@ info: 'AgentSession.Faults.CancelAppliedNeedsCancel.breaks_limitKillsRunning' de
  Quot.sound]
 -/
 #guard_msgs in #print axioms breaks_limitKillsRunning
-/--
-info: 'AgentSession.Faults.CancelAppliedNeedsCancel.valid' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
+/-- info: 'AgentSession.Faults.CancelAppliedNeedsCancel.valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms valid
 
 end AgentSession.Faults.CancelAppliedNeedsCancel

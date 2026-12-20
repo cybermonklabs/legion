@@ -11,6 +11,7 @@ go_library(
         "lease.go",
         "model.go",
         "session.go",
+        "size.go",
         "translate.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/driver",
@@ -37,16 +38,21 @@ go_test(
         "driver_test.go",
         "rig_test.go",
     ],
+    # The tools of every test run under the legion-toolwrap binary the executor starts.
+    data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
     embed = [":driver"],
+    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},  # keep
     services = ["postgres"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/agentsession/tools",
         "//packages/daemon/internal/core/agentsession",
         "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/agentloop",

@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -23,23 +25,57 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// toolwrapEnv makes this package's test binary `legion harness toolwrap` for the executor of a
-// test; the same binary run as `<binary> harness tool <name>` runs a file tool's call, as the
-// legion binary does under tools.Resolver.
-const toolwrapEnv = "LEGION_DRIVER_TEST_TOOLWRAP"
+// toolwrapBinEnv names the legion-toolwrap binary a run supplies: under Bazel, the runfile path of
+// //packages/daemon/cmd/legion-toolwrap (relative to TEST_SRCDIR), else an absolute path. Unset,
+// TestMain builds the binary, as the executor's tests do.
+const toolwrapBinEnv = "LEGION_TEST_TOOLWRAP"
 
+// toolwrapBin is the legion-toolwrap binary every executor of these tests starts its tools under.
+var toolwrapBin string
+
+// The same test binary run as `<binary> harness tool <name>` runs a file tool's call, as the
+// legion binary does under the tool registry's resolver.
 func TestMain(m *testing.M) {
-	if os.Getenv(toolwrapEnv) == "1" {
-		os.Exit(executor.Toolwrap(os.Stdin, os.Stdout))
-	}
 	if len(os.Args) == 4 && os.Args[1] == "harness" && os.Args[2] == "tool" {
 		os.Exit(tools.Main(context.Background(), os.Args[3], os.Stdin, os.Stdout))
 	}
-	os.Exit(m.Run())
+	path, cleanup, err := resolveToolwrap()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	toolwrapBin = path
+	code := m.Run()
+	cleanup()
+	os.Exit(code)
+}
+
+// resolveToolwrap is the binary toolwrapBinEnv names, or one built from this checkout into a
+// directory cleanup removes.
+func resolveToolwrap() (string, func(), error) {
+	if named := os.Getenv(toolwrapBinEnv); named != "" {
+		if filepath.IsAbs(named) {
+			return named, func() {}, nil
+		}
+		path, err := testbuild.Runfile(os.Getenv("TEST_SRCDIR"), named)
+		return path, func() {}, err
+	}
+	dir, err := os.MkdirTemp("", "legion-toolwrap-")
+	if err != nil {
+		return "", nil, err
+	}
+	path := filepath.Join(dir, executor.ToolwrapName)
+	build := exec.Command("go", "build", "-o", path, "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap")
+	if output, err := build.CombinedOutput(); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", nil, fmt.Errorf("build %s: %v\n%s", executor.ToolwrapName, err, output)
+	}
+	return path, func() { _ = os.RemoveAll(dir) }, nil
 }
 
 // rig is a real log on a database of the test's own, a real executor whose tools run under
@@ -86,8 +122,7 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatal(err)
 	}
 	r.exec, err = executor.New(executor.Config{
-		ID: "driver-test", Dir: r.execDir, Workdir: t.TempDir(),
-		Toolwrap: []string{self}, ToolwrapEnv: []string{toolwrapEnv + "=1"},
+		ID: "driver-test", Dir: r.execDir, Workdir: t.TempDir(), Toolwrap: toolwrapBin,
 		Resolve: registry.Resolver(self), Log: l, Start: procgroup.NoReaper,
 		Grace: 300 * time.Millisecond, Poll: opts.poll, Logf: t.Logf,
 	})
