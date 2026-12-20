@@ -196,6 +196,10 @@ var settingRoles = map[string]settingRole{
 	"BROKER_POD_REGISTRARS":            givesARole("a BROKER_POD_REGISTRARS entry names it as its registrar"),
 	"BROKER_POD_REGISTRATION_AUDIENCE": givesNone("an audience"),
 	"BROKER_POD_OPERATORS":             givesNone("the mapping itself"),
+	"BROKER_PERSON_ROSTER_GROUPS":      givesNone("namespaces and their roster groups; an account a setting names is that setting's, whatever namespace it is in (podperson.Persons.Rostered)"),
+	"BROKER_PERSON_POD_ISSUER":         givesNone("an issuer's name"),
+	"BROKER_PERSON_POD_API":            givesNone("the cluster's API server's URL"),
+	"BROKER_PERSON_POD_ACCOUNT":        givesNone("a Google account the cluster read mints for"),
 	"BROKER_PERSON_CONTAINERS":         givesNone("the kinds of a person's container"),
 	"BROKER_PERSON_DOMAIN":             givesNone("a domain name"),
 
