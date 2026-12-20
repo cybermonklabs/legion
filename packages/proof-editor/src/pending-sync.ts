@@ -686,8 +686,8 @@ export function startPendingSync({
   // authenticates.
   let readOnly = false;
   // Whether the current socket's own admission is read-only, undefined from its opening until its
-  // authentication: the backstop's hold lasts until then, and the server drops what a socket it
-  // admits read-only sends, so the backstop judges none of that socket's frames.
+  // authentication, which the backstop's hold waits for: the server drops what a socket it admits
+  // read-only sends, so the backstop judges none of that socket's frames.
   let socketReadOnly: boolean | undefined;
   // This tab's local updates that changed only what the editor derives, each with the ordinal it
   // was made at, kept in memory until the server acknowledges one. Counted or stored, one would
@@ -1058,43 +1058,43 @@ export function startPendingSync({
   // the room's document a tripping frame was judged on (`deletesInHeld`), and destroys `base`.
   // They are chosen only once the store's open has been awaited, after the turn that tripped: the
   // provider's update listener, registered before this sync's, writes a live edit's frame before
-  // `onUpdate` records the edit. The outcome counts each one chosen: the store parks a stored row,
-  // or this tab's memory keeps it where the store refuses the park, and the next admission in this
-  // tab parks it and does not send it (`admit`); an edit whose write failed is in no row, so this
-  // tab's memory keeps it, as a refusal keeps one. A parking that fails past that still counts
-  // them: the host reads the document again at once, and that admission's restore judges each row
-  // again. The host tears the connection down as it hears of the trip, and that closes the store,
-  // so the park's transaction is asked for before anything here waits but the store's open and an
-  // edit's write still in flight: the store lets a transaction it began before its close commit.
+  // `onUpdate` records the edit. The outcome counts the rows this parks or keeps, one for each
+  // chosen: the store parks a stored row, or this tab's memory keeps it where the store refuses the
+  // park, and the next admission in this tab parks it and does not send it (`admit`). An edit whose
+  // write failed is in no row, so this tab's memory keeps it, as a refusal keeps one. So does an
+  // edit the store gave no seq, which neither store leaves but by a throw as it is asked for the
+  // row: it is kept under a client this tab writes no row of, as a parked recovery is. A parking
+  // that fails past that still counts them: the host reads the document again at once, and that
+  // admission's restore judges each row again. The host tears the connection down as it hears of
+  // the trip, and that closes the store, so the park's transaction is asked for before anything
+  // here waits but the store's open and an edit's write still in flight: the store lets a
+  // transaction it began before its close commit.
   const parkCarried = async (base: Y.Doc): Promise<TripOutcome> => {
     const edits = await ready;
     const inBase = heldBlocks(base);
     const entries = recorded.filter((entry) => deletesInHeld(base, inBase, entry.update));
     const rows = restoredRows.filter((row) => deletesInHeld(base, inBase, row.sent));
     base.destroy();
+    if (entries.some((entry) => entry.stored === undefined)) {
+      await Promise.all(entries.map((entry) => entry.written));
+    }
+    const stored: { key: PendingKey; update: Uint8Array; kind?: "recovery" }[] = rows.map(
+      (row) => ({
+        key: row.key,
+        update: row.stored,
+        ...(row.recovery ? { kind: "recovery" as const } : {}),
+      })
+    );
+    const unstored: { key: PendingKey; update: Uint8Array }[] = [];
+    for (const entry of entries) {
+      if (entry.seq === undefined) {
+        unstored.push({ key: newFormKey(artifactId, uint32(), 1), update: entry.update });
+      } else {
+        const row = { key: newFormKey(artifactId, doc.clientID, entry.seq), update: entry.update };
+        (entry.stored === true ? stored : unstored).push(row);
+      }
+    }
     try {
-      if (entries.some((entry) => entry.stored === undefined)) {
-        await Promise.all(entries.map((entry) => entry.written));
-      }
-      const stored: { key: PendingKey; update: Uint8Array; kind?: "recovery" }[] = rows.map(
-        (row) => ({
-          key: row.key,
-          update: row.stored,
-          ...(row.recovery ? { kind: "recovery" as const } : {}),
-        })
-      );
-      const unstored: { key: PendingKey; update: Uint8Array }[] = [];
-      for (const entry of entries) {
-        // Every entry has its seq once its write has been asked for: the store gives one as it
-        // takes the row.
-        if (entry.seq !== undefined) {
-          const row = {
-            key: newFormKey(artifactId, doc.clientID, entry.seq),
-            update: entry.update,
-          };
-          (entry.stored === true ? stored : unstored).push(row);
-        }
-      }
       const parking = stored.length === 0 ? undefined : edits.park(stored.map((row) => row.key));
       if (unstored.length > 0) {
         await keepInMemory(
@@ -1119,7 +1119,7 @@ export function startPendingSync({
     } catch (error) {
       console.error("Could not keep the edits the backstop kept from the server", error);
     }
-    return { parked: entries.length + rows.length };
+    return { parked: stored.length + unstored.length };
   };
 
   // A trip keeps the frame off the socket and has the connection stopped at once, so no later
