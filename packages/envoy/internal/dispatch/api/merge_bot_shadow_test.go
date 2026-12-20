@@ -528,7 +528,7 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 		if !reflect.DeepEqual(group.Members[0].Rank, row.private) || !reflect.DeepEqual(group.Members[1].Rank, wholePublic) {
 			t.Errorf("%s: ranks %+v and %+v, want %+v and %+v", row.login, group.Members[0].Rank, group.Members[1].Rank, row.private, wholePublic)
 		}
-		if want := (mergeBotLeftOutV2{Number: 23, Reason: "check_not_passed", Check: row.check}); group.LeftOut[0] != want {
+		if want := (mergeBotLeftOutV2{Number: 23, Rank: row.private, Reason: "check_not_passed", Check: row.check}); !reflect.DeepEqual(group.LeftOut[0], want) {
 			t.Errorf("%s: left out %+v, want %+v", row.login, group.LeftOut[0], want)
 		}
 		differences := shadowRunOf(t, report, 101).Differences
