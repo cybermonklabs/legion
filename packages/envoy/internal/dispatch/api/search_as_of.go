@@ -561,7 +561,7 @@ func searchAsOfDocumentLegs(cut string) string {
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
-    from document_search_current d
+    from ` + documentSearchCurrent(false) + ` d
     join artifacts a on a.id = d.artifact_id
     cross join lateral (select n.number, n.created_at, n.search from artifact_versions n
                          where n.artifact_id = a.id and n.markdown is not null

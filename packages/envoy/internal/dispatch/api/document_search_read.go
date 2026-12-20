@@ -34,6 +34,25 @@ union all
 ` + documentSearchLegacyArm("d.artifact_id", "d.search @@ "+tq)
 }
 
+// documentSearchCurrent is document_search_current written out, for a statement a read at a past
+// time binds: the view names artifact_versions inside its own definition, where the shadow of a cut
+// never reaches. It is the relation (artifact_id, number, created_at) of every document by the
+// reading rule, with the version's vector as search where withSearch, read through the statement's
+// artifact_versions.
+func documentSearchCurrent(withSearch bool) string {
+	state, legacy := `s.artifact_id, s.number, s.created_at`, `d.artifact_id, d.number, d.created_at`
+	versions := ""
+	if withSearch {
+		state, legacy = state+`, sv.search`, legacy+`, d.search`
+		versions = `
+    join artifact_versions sv on sv.artifact_id = s.artifact_id and sv.number = s.number`
+	}
+	return `(select ` + state + ` from document_search_state s` + versions + `
+   where not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)
+  union all
+  ` + documentSearchLegacyArm(legacy, "true") + `)`
+}
+
 // documentSearchMatching is the relation (artifact_id, number, created_at, search) of each document
 // whose read vector the tsquery tsq, an expression of no column of the statement's FROM list, may
 // match, with that vector, which its reader tests the query on and ranks. A chunk holds a share of
