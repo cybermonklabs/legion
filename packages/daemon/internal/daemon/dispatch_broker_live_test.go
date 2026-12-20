@@ -1937,13 +1937,13 @@ func daemonPlan() dispatch.PlanWrite {
 // (TestBrokerDaemonPublishesProjectController); Dispatch refuses the same clear from a credential
 // that is neither its project's daemon's nor a person's. SetAcceptanceStatus is sign_off's
 // acceptance of the issue, retro under a key of its own at the sequence of the read just before
-// it, the script's last status write of the issue, which only the replies below follow; retro is
-// no close, so the next run moves the issue's status as this one did. DeliveryRank asks the rank
-// of the issue as the one key starting and waiting for a slot, which writes no row; ListChildren
-// and IssueChildren read the issue's children, which it has none of; ProjectDefaultRepo reads P's
-// default repository from Dispatch's project list, as a repository role file's read does;
-// IssueResults and IssueResultsAt read the checks of its Verification document, which it has none
-// of either, the second compared with rigCommit alone.
+// it, the script's last status write of the issue, which only the replies, WriteHandoff and the
+// outage join and end below follow; retro is no close, so the next run moves the issue's status as
+// this one did. DeliveryRank asks the rank of the issue as the one key starting and waiting for a
+// slot, which writes no row; ListChildren and IssueChildren read the issue's children, which it
+// has none of; ProjectDefaultRepo reads P's default repository from Dispatch's project list, as a
+// repository role file's read does; IssueResults and IssueResultsAt read the checks of its
+// Verification document, which it has none of either, the second compared with rigCommit alone.
 // ForwardMerges reads a repository with no conflict worker configured, which answers not read
 // with a reason.
 // IssueEvent reads the first event EventsAfter served and a foreign issue's event. ProjectEvent
