@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -43,6 +44,9 @@ type Proxy struct {
 	closing sync.Once
 	// rate is the bytes a second each direction of each connection reads at, 0 for no limit.
 	rate int
+	// smallestClientWindow is set by ProxySmallestClientWindow: the proxy's sockets from its clients
+	// receive into the kernel's smallest buffer.
+	smallestClientWindow bool
 
 	mu sync.Mutex
 	// delay is half the round trip ProxyLatency or SetLatency set: each chunk read is held for it
@@ -105,6 +109,32 @@ func ProxyRate(bytesPerSecond int) ProxyOption {
 	return func(p *Proxy) { p.rate = bytesPerSecond }
 }
 
+// ProxySmallestClientWindow gives the proxy's sockets from its clients the kernel's smallest
+// receive buffer. It is set on the proxy's listener before any client dials, so the first window the
+// proxy offers a client is already that small (a TCP receiver does not take back a window it has
+// offered), and again on each socket the proxy accepts, since gVisor gives an accepted socket the
+// listener's size without holding it there. Once the proxy stops reading a client (Freeze), that
+// client can then put no more than that buffer past the proxy's last read.
+func ProxySmallestClientWindow() ProxyOption {
+	return func(p *Proxy) { p.smallestClientWindow = true }
+}
+
+// setSmallestReceiveBuffer sets the kernel's smallest receive buffer on conn's socket: the kernel
+// raises 1 to its minimum.
+func setSmallestReceiveBuffer(conn syscall.Conn) error {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var set error
+	if err := raw.Control(func(fd uintptr) {
+		set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1)
+	}); err != nil {
+		return err
+	}
+	return set
+}
+
 // StartProxy relays to the NATS server at target, a client URL such as Start returns, on a
 // loopback port and address of its own (testport.LoopbackIP), until the test ends. URL is the same
 // server through the proxy.
@@ -134,6 +164,12 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	}
 	for _, option := range options {
 		option(p)
+	}
+	if p.smallestClientWindow {
+		if err := setSmallestReceiveBuffer(listener.(syscall.Conn)); err != nil {
+			_ = listener.Close()
+			t.Fatalf("give the NATS proxy's listener the smallest receive buffer: %v", err)
+		}
 	}
 	go p.serve()
 	t.Cleanup(p.close)
@@ -446,12 +482,20 @@ func (p *Proxy) recorded() {
 }
 
 // serve relays each connection the proxy accepts until it closes, and numbers them in the order it
-// accepts them, from 1 (PullRequest.Conn).
+// accepts them, from 1 (PullRequest.Conn). With ProxySmallestClientWindow it gives each accepted
+// socket the smallest receive buffer again, and closes one whose buffer it cannot set, so its client
+// sees the connection fail rather than a window larger than the option promises.
 func (p *Proxy) serve() {
 	for number := 1; ; number++ {
 		client, err := p.listener.Accept()
 		if err != nil {
 			return
+		}
+		if p.smallestClientWindow {
+			if err := setSmallestReceiveBuffer(client.(syscall.Conn)); err != nil {
+				_ = client.Close()
+				continue
+			}
 		}
 		go p.join(client, number)
 	}

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -87,7 +88,10 @@ func StartHandshakeHold(t testing.TB, target string) *HandshakeHold {
 	go h.serve()
 	relayed := *server
 	relayed.Host = listener.Addr().String()
-	h.Proxy = StartProxy(t, relayed.String())
+	// The client's side of a frozen write (FreezeWrite, HoldStalledWrite) is the proxy's receive
+	// buffer and the client's send buffer; both are the kernel's smallest, the first here and the
+	// second in startStalledPublishes, so no 64 KiB publish fits and the first one parks for good.
+	h.Proxy = StartProxy(t, relayed.String(), ProxySmallestClientWindow())
 	return h
 }
 
@@ -455,6 +459,15 @@ type FrozenWrite struct {
 // needs only that the frozen write holds the lock until something ends it and that the deadline is
 // what ends it, which Ended reads from the write's own answer.
 //
+// The parked write is the first publish's, and so stalled for good: the proxy's receive buffer
+// (ProxySmallestClientWindow) and the client's send buffer (startStalledPublishes) are the
+// kernel's smallest, together less than one 64 KiB publish, so no publish can return until the link
+// thaws or the write is ended. With buffers the kernel sizes itself, the client's send buffer kept
+// growing after a write had parked: on gVisor, 48 more publishes returned within a second, so the
+// row's Close found nats.go's lock free between two of them and the frozen write's publish answered
+// nats.go's closed connection rather than the deadline. FreezeWrite fails the test when a publish
+// returned before the write parked.
+//
 // Thaw, and the test's end, thaw the proxy (Restore) and stop the publishes. It fails the test by
 // name, and returns a FrozenWrite whose Ended fails it too, when conn is not connected, the one-byte
 // publish fails, or the reader is not at the gate or no write parked before the wait gives up.
@@ -468,6 +481,13 @@ func (h *HandshakeHold) FreezeWrite(t *testing.T, conn *natsgo.Conn) *FrozenWrit
 		return publishes.ended() || writeParked(publishes.id) && lockTaken(lock)
 	}); err != nil {
 		t.Errorf("%v", err)
+	}
+	passed := publishes.returned.Load()
+	if publishes.ended() {
+		passed-- // the last return is the publish that failed
+	}
+	if passed > 0 {
+		t.Errorf("testnats: %d publishes of 64 KiB passed the frozen proxy before a write parked: the client's send buffer and the proxy's receive buffer took a whole publish, so a publish after the parked write could still return", passed)
 	}
 	return &FrozenWrite{publishes: publishes, thaw: thaw}
 }
@@ -528,6 +548,12 @@ func (h *HandshakeHold) startStalledPublishes(t *testing.T, conn *natsgo.Conn, h
 		return h.gatedReaders()[reader]
 	}); err != nil {
 		t.Errorf("%v", err)
+		return nil, nil, release, false
+	}
+	// The client's send buffer is the kernel's smallest, as the proxy's receive buffer is, so the
+	// first 64 KiB publish parks for good (FreezeWrite's doc says why it must).
+	if err := setSmallestSendBuffer(lock, conn); err != nil {
+		t.Errorf("testnats: give the client's socket at %s the smallest send buffer, so no publish fits past the frozen proxy: %v", reader, err)
 		return nil, nil, release, false
 	}
 	publishes := &stalledPublishes{started: make(chan struct{}), done: make(chan struct{})}
@@ -739,6 +765,71 @@ func connLockOf(conn *natsgo.Conn) (*sync.RWMutex, error) {
 		return nil, errors.New("nats.go's Conn holds no mu sync.RWMutex, the connection lock the handshake hold reads (nats.go v1.55.0 nats.go:659)")
 	}
 	return (*sync.RWMutex)(unsafe.Pointer(field.UnsafeAddr())), nil
+}
+
+// setSmallestSendBuffer gives the socket under conn the kernel's smallest send buffer: the kernel
+// raises 1 to its minimum and, the size being set, sizes it no more itself. It reads nats.go's
+// connection (the Conn's conn field, nats.go v1.55.0 nats.go:667) under lock, conn's connection
+// lock, and the socket under it through the wrappers a dialer put around it (socketOf).
+func setSmallestSendBuffer(lock *sync.RWMutex, conn *natsgo.Conn) error {
+	lock.RLock()
+	field := reflect.ValueOf(conn).Elem().FieldByName("conn")
+	if !field.IsValid() || field.Type() != reflect.TypeFor[net.Conn]() {
+		lock.RUnlock()
+		return errors.New("nats.go's Conn holds no conn net.Conn, the connection its dialer made (nats.go v1.55.0 nats.go:667)")
+	}
+	held, _ := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface().(net.Conn)
+	lock.RUnlock()
+	socket, err := socketOf(held)
+	if err != nil {
+		return err
+	}
+	raw, err := socket.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var set error
+	if err := raw.Control(func(fd uintptr) {
+		set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_SNDBUF, 1)
+	}); err != nil {
+		return err
+	}
+	return set
+}
+
+// socketOf returns the socket under c: c itself when it is one (syscall.Conn), else the socket under
+// the net.Conn a wrapper struct holds, its field named socket first (the bus's severable connection
+// holds the socket there) and else its first net.Conn field, through at most four wrappers.
+func socketOf(c net.Conn) (syscall.Conn, error) {
+	start := c
+	for range 4 {
+		if c == nil {
+			break
+		}
+		if socket, ok := c.(syscall.Conn); ok {
+			return socket, nil
+		}
+		value := reflect.ValueOf(c)
+		if value.Kind() != reflect.Pointer || value.Elem().Kind() != reflect.Struct {
+			break
+		}
+		wrapper := value.Elem()
+		next := wrapper.FieldByName("socket")
+		if !next.IsValid() || next.Type() != reflect.TypeFor[net.Conn]() {
+			next = reflect.Value{}
+			for i := range wrapper.NumField() {
+				if wrapper.Field(i).Type() == reflect.TypeFor[net.Conn]() {
+					next = wrapper.Field(i)
+					break
+				}
+			}
+		}
+		if !next.IsValid() {
+			break
+		}
+		c, _ = reflect.NewAt(next.Type(), unsafe.Pointer(next.UnsafeAddr())).Elem().Interface().(net.Conn)
+	}
+	return nil, fmt.Errorf("no socket under the client's connection %T", start)
 }
 
 // Answers runs each call at once, each on a goroutine of its own, and returns their answers in
