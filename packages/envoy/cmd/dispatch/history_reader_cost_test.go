@@ -68,7 +68,7 @@ func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
 	listener := costEnvoy(t)
 	listener.Accept(true)
 	head, base := startCostArms(t, listener.URL)
-	commits := map[*costArm]string{head: gitOutput(t, ".", "rev-parse", "HEAD"), base: testbaseline.Commit(t)}
+	commits := map[*costArm]string{head: testbaseline.Git(t, ".", "rev-parse", "HEAD"), base: testbaseline.Commit(t)}
 	arms := []*costArm{head, base}
 	for _, arm := range arms {
 		var jit string
