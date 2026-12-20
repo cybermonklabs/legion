@@ -56,8 +56,7 @@ func addressedLanesOnly() *nats.ConsumerConfig {
 // keeps the non-CI message the deleted consumer covered, so the re-created one delivers it. The
 // controls show the durable is what keeps it: under limits retention it stays with no durable, and
 // under interest retention it is lost with no durable or one narrowed to the addressed lanes. A CI
-// copy that delivery-events alone covers is lost by the same delete; Dispatch's GitHub intake stops
-// covering CI copies with the change that publishes them (contracts.GithubFiltersWithoutCI).
+// copy that delivery-events alone covers is lost by the same delete.
 func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.T) {
 	t.Parallel()
 	full := RetentionDurableConfig()

@@ -1007,10 +1007,7 @@ type Client struct {
 	// streamConfig is the stream an owning client ensures on its first connect and on every
 	// connection event after it (ensureStreamOn); nil for a client that owns no stream.
 	streamConfig *nats.StreamConfig
-	// retention is what the owning client's retention steps remember (retentionHold): whether it
-	// makes them, whether it has confirmed this generation's durable, how long a grant's refusal
-	// holds them back, and whether a differing durable was logged.
-	retention retentionHold
+	retention    retentionHold
 	// deployedSubjects holds the read of the deployed stream's subjects the client keeps
 	// (DeployedStreamCaptures, keepSubjects): the subjects that read answered, and when it started
 	// among the client's reads; nil until the client has kept one.
@@ -1597,10 +1594,8 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 	return nil
 }
 
-// retentionStepLogged makes step, a retention step an owning client makes around an ensure of the
-// stream, with the stream's own hang guard and read limit. Its failure is logged at WARN as msg and
-// returned to no one: the stream works under its earlier retention, and holdRetention or the next
-// keeper pass makes the step again.
+// retentionStepLogged returns no error: the stream works under its earlier retention, and
+// holdRetention or the next keeper pass makes the step again.
 func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(context.Context) error) {
 	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.ownStartGuard())
 	defer cancel()

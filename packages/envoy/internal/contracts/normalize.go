@@ -798,7 +798,6 @@ func githubTopicKinds() []string {
 	return slices.Compact(kinds)
 }
 
-// GithubFiltersWithoutCI selects the known GitHub kinds under prefix, except CI copies.
 func GithubFiltersWithoutCI(prefix string) []string {
 	filters := make([]string, 0, 2*len(GithubTopicKinds))
 	for _, kind := range GithubTopicKinds {

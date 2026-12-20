@@ -1086,10 +1086,6 @@ func versionNumber(field string) int {
 // it from the stored messages only (rebuildDedupe), so a GitHub CI copy removed before the restart
 // is no longer recognised as a repeat: a reader of CI copies must dedupe them by delivery id.
 //
-// A stream starts with limits retention. WithInterestRetention switches it only after this
-// generation's retention durable (RetentionDurable) covers every non-CI subject. A full stream
-// refuses new messages (DiscardNew).
-//
 // It carries the consumer cap (streamMaxConsumers) as well, which a create takes on every
 // nats-server; an update that changes a deployed stream's cap needs streamMaxConsumersFloor or
 // later, and the reconcile owns the cap from there (ownedStream).
@@ -1558,8 +1554,6 @@ func logLeftToNewerBuild(logger *slog.Logger, info *nats.StreamInfo) {
 		slog.Int("deployed_generation", MetadataGeneration(info.Config.Metadata, streamGenerationKey)), slog.Int("own_generation", streamConfigGeneration))
 }
 
-// logLeftToTheRetentionDurable says why a write left an interest stream of a lower generation as
-// it is (leftToTheRetentionDurable).
 func logLeftToTheRetentionDurable(logger *slog.Logger, info *nats.StreamInfo) {
 	logger.Info("envoy nats stream runs interest retention at a lower generation and this client has not created its generation's retention durable, so it leaves the stream as it is",
 		slog.Int("deployed_generation", MetadataGeneration(info.Config.Metadata, streamGenerationKey)), slog.Int("own_generation", streamConfigGeneration),

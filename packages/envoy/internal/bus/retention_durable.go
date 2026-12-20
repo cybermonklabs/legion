@@ -22,7 +22,6 @@ import (
 // updates one another build made.
 const retentionDurablePrefix = "keep-to-max-age-g"
 
-// RetentionDurable is this build's retention durable, keep-to-max-age-g<streamConfigGeneration>.
 var RetentionDurable = retentionDurableName(streamConfigGeneration)
 
 func retentionDurableName(generation int) string {
@@ -45,20 +44,12 @@ func retentionFilters(subjects []string) []string {
 	return filters
 }
 
-// compiledRetentionFilters are this build's retention filters, from its own compiled subjects
-// (streamCarriedSubjects), never from the server. Changing them, a new GitHub kind included, takes
-// a new stream generation (streamConfigGeneration), so two builds never give one name two filter
-// sets.
 var compiledRetentionFilters = retentionFilters(streamCarriedSubjects)
 
-// RetentionFilters reports this build's retention filters. Each call returns a fresh slice.
 func RetentionFilters() []string {
 	return slices.Clone(compiledRetentionFilters)
 }
 
-// RetentionDurableConfig is this build's retention durable: a pull durable nothing reads, over
-// RetentionFilters, from the stream's first message, with explicit acknowledgements, no delivery
-// limit and no inactive threshold.
 func RetentionDurableConfig() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
 		Durable:        RetentionDurable,
@@ -70,8 +61,6 @@ func RetentionDurableConfig() nats.ConsumerConfig {
 	}
 }
 
-// retentionNoGrantBackoff is how long the retention steps wait after a grant refused the retention
-// durable before they ask again, as the keeper waits after a refused bucket update.
 const retentionNoGrantBackoff = 10 * time.Minute
 
 // retentionHold is what the owning client's retention steps remember. enabled says the client makes
@@ -197,18 +186,12 @@ func (c *Client) ensureRetentionDurableLogged(ctx context.Context, js nats.JetSt
 	return false, err
 }
 
-// retentionSteps reports whether the client makes its retention steps now: it makes them at all
-// (retentionHold.enabled), and no grant refusal holds them back.
-func (c *Client) retentionSteps() bool {
+func (c *Client) makesRetentionSteps() bool {
 	return c.retention.enabled.Load() && c.ownClock().Now().UnixNano() >= c.retention.refusedUntil.Load()
 }
 
-// retentionConfirmedKey marks a context whose stream writes may raise the generation of a stream
-// that runs interest retention (withRetentionConfirmed, leftToTheRetentionDurable).
 type retentionConfirmedKey struct{}
 
-// withRetentionConfirmed is ctx for a stream ensure or a keeper pass of a client that has
-// confirmed this generation's retention durable (retentionHold.confirmed).
 func (c *Client) withRetentionConfirmed(ctx context.Context) context.Context {
 	if !c.retention.confirmed.Load() {
 		return ctx
@@ -228,9 +211,6 @@ func leftToTheRetentionDurable(ctx context.Context, info *nats.StreamInfo) bool 
 		MetadataGeneration(info.Config.Metadata, streamGenerationKey) < streamConfigGeneration
 }
 
-// leavesStreamAsItIs reports whether a stream write made under ctx must leave info as it is: a
-// newer build stamped it (newerBuild), or it waits for this generation's retention durable
-// (leftToTheRetentionDurable).
 func leavesStreamAsItIs(ctx context.Context, info *nats.StreamInfo) bool {
 	return newerBuild(info) || leftToTheRetentionDurable(ctx, info)
 }
@@ -241,7 +221,7 @@ func leavesStreamAsItIs(ctx context.Context, info *nats.StreamInfo) bool {
 // filter on a subject the stream does not carry yet. A stream that does not exist yet is created at
 // limits retention (ensureStreamWithConfig), and holdRetention makes the durable after it.
 func (c *Client) createRetentionDurableFirst(ctx context.Context, js nats.JetStreamContext, cfg *nats.StreamConfig) error {
-	if !c.retentionSteps() {
+	if !c.makesRetentionSteps() {
 		return nil
 	}
 	info, err := readAgain(ctx, c.log(), Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
@@ -264,7 +244,7 @@ func (c *Client) createRetentionDurableFirst(ctx context.Context, js nats.JetStr
 // switch removes no non-CI message. A build leaves the durables and the retention alone on a
 // stream another generation stamped.
 func (c *Client) holdRetention(ctx context.Context, js nats.JetStreamContext, cfg *nats.StreamConfig, retire bool) error {
-	if !c.retentionSteps() {
+	if !c.makesRetentionSteps() {
 		return nil
 	}
 	logger := c.log()

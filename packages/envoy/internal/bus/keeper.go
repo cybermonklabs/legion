@@ -147,8 +147,6 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	js := c.JS()
 	var restored []string
 	if err == nil {
-		// The retention durable comes before the stream's write, so a write that adds subjects to a
-		// stream that runs interest retention lands with a durable already covering them.
 		if err := c.keeperStep(ctx, func(ctx context.Context) error {
 			return c.createRetentionDurableFirst(ctx, js, cfg)
 		}); err != nil && !c.stopped() {
