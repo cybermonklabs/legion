@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
@@ -36,6 +37,9 @@ type caller struct {
 	// authenticated the request: its name, which a handler that acts logs, and the powers that
 	// name carries, which authenticate checks against the route's before the handler runs.
 	account Account
+	// proved is the account that token proved, the key BROKER_API_ACCOUNTS lists the caller
+	// under, which introspectorAuth hands its handler.
+	proved identity.Account
 	// service is the login the ServiceAccount token that authenticated the request made,
 	// machine.Service.VerifyServiceToken's own answer: the service that account logs in as,
 	// the account whose token it presented, and the pod that token was bound to, empty for one
@@ -112,6 +116,11 @@ type Account struct {
 // may reports whether this caller holds p. noPower is held by nobody, so a route that declares
 // none is refused every caller rather than open to all of them.
 func (a Account) may(p power) bool { return p != noPower && a.powers&p == p }
+
+// ReadsTokensBack reports whether this caller reads one of the broker's access tokens back
+// (readsTokensBack): config.Load refuses a BROKER_EXCHANGE_INTROSPECTORS entry that binds a token
+// to a caller that does not, since the token would then be live to nobody.
+func (a Account) ReadsTokensBack() bool { return a.may(readsTokensBack) }
 
 // accountPowers is the broker's whole table of caller names: every name BROKER_API_ACCOUNTS may
 // give a ServiceAccount, and what that name may do. dispatch is Dispatch's server, which relays a
@@ -276,6 +285,16 @@ func accountAuth(needs power, h func(*server, http.ResponseWriter, *http.Request
 	}}
 }
 
+// introspectorAuth is accountAuth for the one route whose answer depends on which listed account
+// calls: introspection, which answers a token BROKER_EXCHANGE_INTROSPECTORS binds to other
+// accounts not live (oauth.Provider.IntrospectAs). Its handler is given the account the caller's
+// token proved, as BROKER_API_ACCOUNTS lists it, in place of the caller's name.
+func introspectorAuth(needs power, h func(*server, http.ResponseWriter, *http.Request, identity.Account)) routeHandler {
+	return routeHandler{auth: authAccount, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
+		h(s, w, r, who.proved)
+	}}
+}
+
 // accountScopedAuth is accountAuth for a handler that reads the caller's whole entry and not its
 // name alone: the App operations, which hold an account to the repositories its entry names
 // (Account.Repositories).
@@ -437,9 +456,10 @@ func routes() []apiRoute {
 		// that caller gives up.
 		{http.MethodPost, "/v1/oauth/token", bounded(wire.OAuthDeadline, public((*server).oauthToken))},
 		// Read one of the broker's access tokens back (RFC 7662): whether it is live and, when it
-		// is, the session, the person and the projects it carries, and the key it is bound to.
-		// Mounted only when the broker runs its OAuth provider.
-		{http.MethodPost, "/v1/oauth/introspect", accountAuth(readsTokensBack, (*server).introspect)},
+		// is, the session, the person and the projects it carries, and the key it is bound to. A
+		// token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the accounts it names
+		// alone. Mounted only when the broker runs its OAuth provider.
+		{http.MethodPost, "/v1/oauth/introspect", introspectorAuth(readsTokensBack, (*server).introspect)},
 		// End one of the broker's own access tokens (RFC 7009), an exchanged pod's or workflow
 		// run's included, which nothing else can end before its own expiry: the form names the
 		// token, the client it was issued to, and optionally which kind to look for first. It

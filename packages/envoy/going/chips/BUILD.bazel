@@ -31,5 +31,4 @@ go_test(
         "//packages/contracts:fixtures/rendered-answers.json",  # keep
     ],
     embed = [":chips"],
-    deps = ["//packages/envoy/internal/dispatch/text"],
 )

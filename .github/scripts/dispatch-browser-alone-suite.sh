@@ -10,14 +10,11 @@
 # <project> is this leg's Playwright project, the alone job's `${{ matrix.project }}`, one of
 # the three `-alone` ones or `chromium-bus`, or the layout target's `chromium-layout`: it is the
 # `--project` the run takes, and it names the blob report this leg writes, the row count file
-# beside it and the title of the sampler's readings. It is an argument rather than a key of the
-# step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives.
+# beside it and the title of the sampler's readings.
 #
 # <workers> is the run's worker count, 1 unless given. Only the layout target gives one, 4: its
 # rows call no `measureDraw`, which refuses a run of more than one worker (below), so they run on
-# four workers, one stack each (.github/ci-notes/dispatch-browser.md#layout-job).
+# four workers, one stack each.
 #
 # What Bazel built for the leg reaches it in the variables
 # .github/scripts/dispatch-browser-built-inputs.sh exports, which the target's command runs first:
@@ -70,9 +67,7 @@ fi
 record=$work/dispatch-e2e-record
 # $work holds everything this step writes, the run directory the stack pool
 # makes (mkdtempSync in os.tmpdir(), in e2e/harness-pool.ts's startPool) among it, which is what
-# the upload steps below read. TMPDIR is exported on the command line, not in this
-# step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget gives.
+# the upload steps below read.
 export TMPDIR="$work"
 # The two directories this step's output is sorted into, each of them one artifact
 # below, as the shard job sorts its own and for the same reason: only the first line
