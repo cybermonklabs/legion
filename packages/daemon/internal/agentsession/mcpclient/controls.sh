@@ -18,12 +18,17 @@ root=$(cd "$daemon/../.." && pwd)
 
 # The tests each control must fail, and the message their failure must hold.
 declare -A runs=(
+	[bearer-file-read-once]='^TestHTTPAuth$/^bearer_file$'
 	[call-retries-once]='^TestCallOutcomes$'
+	[client-credentials-grant-per-call]='^TestHTTPAuth$/^client_credentials$'
 	[env-inherited]='^TestStdioProcess$'
 	[failed-connect-kept]='^TestFailedConnectIsTriedAgain$'
+	[headers-dropped]='^TestHTTPAuth$/^headers$'
 	[json-answer-capped]='^TestJSONAnswerKeepsItsBytes$'
 	[login-uses-metadata-document]='^TestLoginNoRegistration$'
 	[meta-subagent-string]='^TestMeta$'
+	[login-does-not-put]='^TestHarnessMCPLoginStoresTheTokenListUses$'
+	[named-ignores-capture]='^TestOAuthRefusedAfterRefreshNamesLogin$'
 	[no-forced-refresh]='^TestOAuthRefusedTokenRefreshesOnce$'
 	[protocol-floor-off]='^TestProtocols$'
 	[raw-remarshaled]='^TestCallOutcomes$'
@@ -33,12 +38,17 @@ declare -A runs=(
 	[timeout-may-have-run]='^TestCallOutcomes$'
 )
 declare -A messages=(
+	[bearer-file-read-once]='want the token first, then second'
 	[call-retries-once]='block calls, want the one call sent once'
+	[client-credentials-grant-per-call]='want one client credentials grant for two calls'
 	[env-inherited]="the server's environment is"
 	[failed-connect-kept]='want ok from a new connect'
+	[headers-dropped]="want the spec's header"
 	[json-answer-capped]='they differ'
 	[login-uses-metadata-document]='client id metadata document'
 	[meta-subagent-string]='subagent is string, want bool'
+	[login-does-not-put]='mcp_tokens holds 0 rows for the server'
+	[named-ignores-capture]='want an error naming the login command'
 	[no-forced-refresh]='want ok after one refresh'
 	[protocol-floor-off]='want unavailable "protocol 2025-06-18 below 2025-11-25"'
 	[raw-remarshaled]='they differ'
@@ -46,6 +56,11 @@ declare -A messages=(
 	[reader-reads-tokens]='want the read allowed only to the driver'
 	[refresh-without-lock]='at the same time'
 	[timeout-may-have-run]='want timeout'
+)
+# The package whose tests a control runs, when it is not this one: the login command's test is in
+# cmd/legion.
+declare -A packages=(
+	[login-does-not-put]='./cmd/legion'
 )
 
 controls=("$@")
@@ -60,6 +75,7 @@ for control in "${controls[@]}"; do
 	patch=$here/controls/$control.patch
 	run=${runs[$control]:?"control $control names no tests to run"}
 	message=${messages[$control]}
+	package=${packages[$control]:-./internal/agentsession/mcpclient}
 	work=$(mktemp -d "${TMPDIR:-/tmp}/mcpclient-control.XXXXXX")
 	replace=()
 	while IFS= read -r file; do
@@ -76,7 +92,7 @@ for control in "${controls[@]}"; do
 		IFS=,
 		printf '{"Replace":{%s}}\n' "${replace[*]}"
 	) >"$work/overlay.json"
-	if (cd "$daemon" && go test -count=1 -overlay "$work/overlay.json" ./internal/agentsession/mcpclient -run "$run") >"$work/test.log" 2>&1; then
+	if (cd "$daemon" && go test -count=1 -overlay "$work/overlay.json" "$package" -run "$run") >"$work/test.log" 2>&1; then
 		echo "control $control: $run passed against the mutant ($work/test.log)"
 		failed=1
 	elif ! grep -qF -- "$message" "$work/test.log"; then
