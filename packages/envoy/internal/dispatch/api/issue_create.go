@@ -794,18 +794,19 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		if !rankBusy {
 			return
 		}
-		// The wait for the rank lock, outside any transaction: the hold takes it and gives it back
-		// at once, rolled back on a context of its own, and the create begins its attempt again.
-		wait := store.HoldKeys(rankKey)
+		// The wait for the lock the attempt found held, the rank lock or the new issue's owner,
+		// outside any transaction: the hold takes it and gives it back at once, rolled back on a
+		// context of its own, and the create begins its attempt again.
+		wait, waited := store.HoldKeys(rankKey), "project rank allocation"
 		if heldOwner != nil {
-			wait, heldOwner = store.HoldOwners(*heldOwner), nil
+			wait, waited, heldOwner = store.HoldOwners(*heldOwner), "the new issue's owner", nil
 		}
 		tx, err := s.beginHolding(r.Context(), wait)
 		if err == nil {
 			err = rollbackOnItsOwnContext(r.Context(), tx)
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("lock project rank allocation: %w", err))
+			s.writeHandlerError(w, r, fmt.Errorf("lock %s: %w", waited, err))
 			return
 		}
 	}
