@@ -50,13 +50,9 @@ export function IssueReferencedBy({
     () => box.current?.querySelector<HTMLElement>("a[href]") ?? control.current
   );
   return (
-    // The closed foot can draw before the Spec during a page-choice swap. Keep it out of native
-    // scroll anchoring; the opened reference list keeps the browser's default.
-    <div
-      className={`mt-6 min-w-0 space-y-2 ${open ? "" : "[overflow-anchor:none]"}`}
-      data-issue-references=""
-      ref={box}
-    >
+    // A plain box, 24 px under the body: the list the control opens is the region named
+    // "Referenced by" (`ReferencedBy`), so nothing above it takes that name twice.
+    <div className="mt-6 min-w-0 space-y-2" data-issue-references="" ref={box}>
       {issue.referenced_by_count === 0 ? (
         <span className={`inline-flex h-7 items-center text-sm ${textMutedOnSurface}`}>
           {referencedByControlName(0)}
