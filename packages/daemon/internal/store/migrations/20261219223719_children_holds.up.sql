@@ -1,27 +1,56 @@
--- Release the starts that open children used to hold. Agent waits are represented by the same
--- start obligation, live projection and three point rows as 20261218200127_legacy_agent_waits.
+-- 20261219223719_children_holds.up.sql — the holds open children kept on their parents' work, released.
 --
--- Way back, with every daemon sharing this database stopped:
+-- This release holds no start, retro or sign-off for open Dispatch children: only a parent's close
+-- waits for them. Each task of an issue's current generation that the release before held for its
+-- children (plan_tasks.state 'held', hold_reason 'children') runs again at its place, and the task
+-- whose start the issue's wait on its children held (issues.children_wait_start, its owner
+-- children_wait_owner) keeps that start as the task's own: its text, reason, re-admission and
+-- pull-request selection move to plan_tasks.start_*. A released task at a step or a retro waits
+-- for its agent, and is given the start obligation, live projection and three point rows the
+-- workflow core keeps for such a wait, as 20261218200127_legacy_agent_waits writes them, so the
+-- core owes its start at the next fact. The issue stands at the phase its first running task's
+-- place gives, no longer held or awaiting its children. A task held for its children at its merge
+-- (running_kind 'merge') stays as it is: the daemon's boot converts it through the core's ordinary
+-- merger start (workflow's convertLegacyMerges), and a row the core declines stays held, its
+-- hold_reason 'children', until a later boot converts it. An issue in backlog or any other status
+-- outside the workflow is released to its place and waits for no agent: nothing starts it.
+--
+-- It deletes the outbox rows no daemon of this release runs: phase_ended, the supervise retire_task,
+-- the children-first, awaiting-children and retro-held notices and the awaiting_children role
+-- message; then drops children_first_notices and the columns of the issue's wait on its children.
+--
+-- Way back, with every daemon sharing this database stopped. It adds the columns and the table
+-- back, empty, and the release before reads every released task as the running task it is. It
+-- can run again: each statement leaves a shape it already finds as it is.
+--
 -- begin;
--- alter table issues add column children_wait_start text check (children_wait_start <> ''),
---   add column children_wait_task text check (children_wait_task <> ''),
---   add column children_wait_reason text check (children_wait_reason <> ''),
---   add column children_wait_since timestamptz, add column children_wait_children text[],
---   add column children_waited_at timestamptz, add column children_wait_owner text check (children_wait_owner <> ''),
---   add column children_wait_readmission jsonb, add column children_wait_pull_known boolean not null default false,
---   add column children_wait_pull_repo text not null default '', add column children_wait_pull_number integer not null default 0;
--- alter table issues add constraint issues_children_wait_shape check (
---   (children_wait_task is null) = (children_wait_start is null)
---   and (children_wait_reason is null) = (children_wait_start is null)
---   and (children_wait_since is null) = (children_wait_start is null)
---   and (children_wait_owner is null) = (children_wait_start is null)
---   and (children_wait_start is not null or children_wait_children is null)
---   and (phase <> 'awaiting_children' or children_wait_start is not null and held_from is null));
--- alter table issues add constraint issues_children_wait_pull_shape check (
---   (children_wait_pull_repo = '' and children_wait_pull_number = 0)
---   or (children_wait_pull_known and children_wait_pull_repo <> '' and children_wait_pull_number > 0));
--- create table children_first_notices (issue text not null references issues (key) on delete cascade,
---   tree text not null, generation bigint not null check (generation >= 0), told_at timestamptz not null,
+-- alter table issues add column if not exists children_wait_start text check (children_wait_start <> ''),
+--   add column if not exists children_wait_task text check (children_wait_task <> ''),
+--   add column if not exists children_wait_reason text check (children_wait_reason <> ''),
+--   add column if not exists children_wait_since timestamptz, add column if not exists children_wait_children text[],
+--   add column if not exists children_waited_at timestamptz,
+--   add column if not exists children_wait_owner text check (children_wait_owner <> ''),
+--   add column if not exists children_wait_readmission jsonb,
+--   add column if not exists children_wait_pull_known boolean not null default false,
+--   add column if not exists children_wait_pull_repo text not null default '',
+--   add column if not exists children_wait_pull_number integer not null default 0;
+-- alter table issues drop constraint if exists issues_children_wait_shape,
+--   add constraint issues_children_wait_shape check (
+--     (children_wait_task is null) = (children_wait_start is null)
+--     and (children_wait_reason is null) = (children_wait_start is null)
+--     and (children_wait_since is null) = (children_wait_start is null)
+--     and (children_wait_owner is null) = (children_wait_start is null)
+--     and (children_wait_start is not null or children_wait_children is null)
+--     and (phase <> 'awaiting_children' or children_wait_start is not null and held_from is null));
+-- alter table issues drop constraint if exists issues_children_wait_pull_shape,
+--   add constraint issues_children_wait_pull_shape check (
+--     (children_wait_pull_repo = '' and children_wait_pull_number = 0)
+--     or (children_wait_pull_known and children_wait_pull_repo <> '' and children_wait_pull_number > 0));
+-- create table if not exists children_first_notices (
+--   issue text not null references issues (key) on delete cascade,
+--   tree text not null,
+--   generation bigint not null check (generation >= 0),
+--   told_at timestamptz not null,
 --   primary key (issue, tree, generation));
 -- delete from schema_version where version = 20261219223719;
 -- commit;

@@ -26,11 +26,10 @@ func seedStarted(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, s
 // This test reads which issues one pass releases, which keep their slots and which lose them
 // under the ordinary slot rule rather than because of the wait.
 //
-// Two waits count. A Dispatch blocker of the issue that is not done — in_progress, parked, or an
-// issue the daemon holds no mirror row of at all, which is the safe reading
-// (blockers.Unfinished) — and an open Dispatch child the issue's own first phase waits for
-// (record.LineFacts.ChildWaits). An issue in testing or held from implementing gives its row
-// back, as one in implementing does.
+// One wait counts: a Dispatch blocker of the issue that is not done — in_progress, parked, or an
+// issue the daemon holds no mirror row of at all, which is the safe reading (blockers.Unfinished).
+// An open Dispatch child holds nothing of its parent's slot: only the parent's close waits for it.
+// An issue in testing or held from implementing gives its row back, as one in implementing does.
 //
 // In accepting, retro or merging, an issue keeps its slot only with a live binding
 // (record.SlotRule.KeepsSlotAt). A wait in one of those phases gives no slot back
@@ -120,8 +119,8 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 	// next event, the periodic turn or the next boot, and holding is the safe reading.
 	seedStarted(t, pool, noRow, phase.Implementing, nil)
 	seedMirror(t, pool, noRow, "in_progress", unrecorded)
-	// A root at admitted under an open design gate whose own first phase waits for an open
-	// Dispatch child under it, which no link of it names.
+	// A root at admitted under an open design gate with an open Dispatch child under it, which no
+	// link of it names: the child holds nothing of the root's first phase, so the root keeps its row.
 	seedStarted(t, pool, childWait, phase.Admitted, nil)
 	seedGate(t, pool, record.DesignGate{Issue: childWait, ArtifactID: "artifact-11", LatestVersion: 1,
 		ApprovedVersion: new(1), EverOpened: true})
@@ -145,11 +144,11 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 
 	tick(t, pool, admission, "tick")
 
-	assertRowHolders(t, pool, allDone, noLink, onPerson, gateClosed)
+	assertRowHolders(t, pool, childWait, allDone, noLink, onPerson, gateClosed)
 
 	// Each released issue stands in the line for a row of its own again, marked with the moment
 	// its row was taken away, and nothing of its work moved: its phase is where it was.
-	for _, key := range []string{implBlocked, childWait, testing_, heldBlocked, noRow, carriesRun} {
+	for _, key := range []string{implBlocked, testing_, heldBlocked, noRow, carriesRun} {
 		released := issue(t, pool, key)
 		if released.ReleasedForWaitAt == nil || !released.ReleasedForWaitAt.Equal(fixedNow) {
 			t.Errorf("%s was released at %v, want the moment of the pass, %v: the mark is what tells it from an issue that never started", key, released.ReleasedForWaitAt, fixedNow)
@@ -161,11 +160,11 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 	if got := issue(t, pool, heldBlocked); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Implementing {
 		t.Errorf("the released held issue = %#v, want it held from implementing exactly as it stood", got)
 	}
-	for _, key := range []string{implBlocked, childWait, testing_, heldBlocked, noRow, carriesRun} {
+	for _, key := range []string{implBlocked, testing_, heldBlocked, noRow, carriesRun} {
 		assertWaitsOnce(t, pool, key)
 	}
 	line := waitingLine(t, pool, testProject, nil)
-	for _, key := range []string{allDone, noLink, onPerson, gateClosed} {
+	for _, key := range []string{childWait, allDone, noLink, onPerson, gateClosed} {
 		if slices.Contains(line, key) {
 			t.Errorf("%s stands in the waiting line %v, want it out of the line: it holds its slot and waits for none", key, line)
 		}

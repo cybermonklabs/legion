@@ -300,35 +300,31 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		}
 	})
 
-	t.Run("a children-first wait ends when the last open child closes", func(t *testing.T) {
+	t.Run("a root released for a children-first wait gets its row back and starts", func(t *testing.T) {
 		const (
 			parent = "LEGION-60"
 			child  = "LEGION-95"
 		)
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
-		// A tree's own root whose design gate has opened: its own first phase is what waits, and
-		// an open Dispatch child under it is what holds that phase (record.LineFacts.ChildWaits).
+		// A tree's own root whose design gate has opened, with an open Dispatch child under it,
+		// which gave its row back to wait for that child as the release before this one made it
+		// wait (releaseSlotsForWaits). The child holds the root's close alone now, so the pass
+		// gives the row back and the line offers its first phase in the same pass.
 		seedStarted(t, pool, parent, phase.Admitted, nil)
 		seedGate(t, pool, record.DesignGate{Issue: parent, ArtifactID: "artifact-60", LatestVersion: 1,
 			ApprovedVersion: new(1), EverOpened: true})
 		seedMirror(t, pool, parent, "in_progress")
 		seedMirrorChild(t, pool, child, "backlog", parent)
+		releaseForWaitAt(t, pool, parent, fixedNow.Add(-time.Hour))
 
-		tick(t, pool, admission, "the-wait-begins")
-
-		if holdsSlot(t, pool, parent) {
-			t.Fatalf("%s holds a row while its open child goes first, want none", parent)
-		}
-		assertWaitsOnce(t, pool, parent)
-
-		dispatchEvent(t, pool, admission, "the-child-closes", child, "done")
+		tick(t, pool, admission, "the-wait-is-gone")
 
 		if !holdsSlot(t, pool, parent) {
-			t.Fatalf("%s holds no row once its last open child closed, want the one it gave back", parent)
+			t.Fatalf("%s holds no row beside its open child, want the one it gave back: the child holds nothing of its first phase", parent)
 		}
 		if got := issue(t, pool, parent).Phase; got != phase.Planning {
-			t.Fatalf("%s stands in %s once its wait ended, want planning: the row comes back and the line offers its first phase in the same pass", parent, got)
+			t.Fatalf("%s stands in %s, want planning: its open child holds nothing of its first phase", parent, got)
 		}
 	})
 

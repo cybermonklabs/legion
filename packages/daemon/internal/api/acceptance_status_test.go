@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -527,21 +526,15 @@ func TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch(t *testing.T) {
 	}
 }
 
-// The control of the race above, on the same workflow: the sign-off's fact is refused for an issue
-// beneath it that entered the workflow after the judgement, the record still holds the issue in
-// accepting, and Dispatch gets back the needs_review it showed before the write.
+// The control of the race above: the sign-off's fact is refused while the record still holds the
+// issue in accepting, at a run of accepting other than the one the judgement read, and Dispatch
+// gets back the needs_review it showed before the write.
 func TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced(t *testing.T) {
-	h, statuses := newWorkflowAcceptanceHarness(t, func(ctx context.Context, h *harness, _ *workflow.Engine) {
-		parent := "LEGION-208"
-		recordtest.Seed(t, h.store.Pool(), record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: "LEGION-208", Project: testProject, Title: "LEGION-209", Parent: &parent, Generation: 1, Status: "in_progress"}, phase.Planning)
-	})
+	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
+	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_STALE_ENTRY", Message: "the run of accepting the sign-off read no longer stands"}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
-		http.StatusConflict, "SIGNOFF_CHILD_IN_WORKFLOW")
-	if at := recordedPhase(t, h, "LEGION-208"); at != phase.Accepting {
-		t.Fatalf("LEGION-208 is recorded in %s, want accepting still", at)
-	}
+		http.StatusConflict, "SIGNOFF_STALE_ENTRY")
 	if want := []statusWrite{{"LEGION-208", "retro", 7}, {"LEGION-208", "needs_review", 8}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
 	}
@@ -556,10 +549,10 @@ func TestARefusedSignOffLeavesAPersonsLaterCloseInDispatch(t *testing.T) {
 		statuses.moved(issue, "done")
 	})
 	statuses = shown
-	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_CHILD_IN_WORKFLOW", Message: "LEGION-209 is still in the workflow"}
+	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_STALE_ENTRY", Message: "the run of accepting the sign-off read no longer stands"}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
-		http.StatusConflict, "SIGNOFF_CHILD_IN_WORKFLOW")
+		http.StatusConflict, "SIGNOFF_STALE_ENTRY")
 	if got := statuses.issues["LEGION-208"].Status; got != "done" {
 		t.Fatalf("Dispatch shows LEGION-208 %s, want the person's done: the write back landed over it", got)
 	}

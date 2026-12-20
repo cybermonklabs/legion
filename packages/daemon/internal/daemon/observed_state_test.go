@@ -230,7 +230,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			{Issue: "LEGION-190", Index: 5, AdmittedAt: observedAt},
 			{Issue: "LEGION-300", Index: 6, AdmittedAt: observedAt},
 			{Issue: "LEGION-302", Index: 7, AdmittedAt: observedAt},
-			{Issue: "LEGION-196", Index: 8, AdmittedAt: observedAt},
 		} {
 			if err := records.PutSlot(ctx, tx, slot); err != nil {
 				return err

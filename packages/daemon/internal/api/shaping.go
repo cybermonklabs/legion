@@ -2479,6 +2479,22 @@ func withLegacyRootRank(issue Issue) Issue {
 	return issue
 }
 
+// withLegacyTaskHoldReason serves each task the record holds for a reason that reason as its
+// `holdReason`, the key childrenHoldsGoneContract took off the task view, to a caller below that
+// entry, as the release before it served the key. The task list is copied, so the state the
+// source answered is left as it was.
+func withLegacyTaskHoldReason(issue Issue) Issue {
+	if !slices.ContainsFunc(issue.Tasks, func(task TaskView) bool { return task.LegacyHoldReason != "" }) {
+		return issue
+	}
+	tasks := slices.Clone(issue.Tasks)
+	for place := range tasks {
+		tasks[place].showHoldReason = tasks[place].LegacyHoldReason != ""
+	}
+	issue.Tasks = tasks
+	return issue
+}
+
 // withBelowFirstWaitingCount serves a reader below the delivery rank entry the
 // `admission.slots.belowFirstWaiting` it requires, `{"count": 0}`, where no current decision
 // orders the line and the key is absent: the shape the slots-reading entry defined for a line

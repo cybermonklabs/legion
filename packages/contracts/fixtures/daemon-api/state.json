@@ -611,7 +611,6 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-210-implementer",
-          "holdReason": "escalated",
           "counts": {
             "pass": 1
           }
@@ -1438,7 +1437,6 @@
           "position": 2,
           "role": "checker",
           "claim": "legion-legion-legion-241-checker",
-          "holdReason": "escalated",
           "counts": {
             "pass": 0
           }

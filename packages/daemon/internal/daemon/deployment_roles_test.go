@@ -278,8 +278,12 @@ func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	})
 
 	r.d.stop()
-	if _, err := r.st.Pool().Exec(context.Background(), wayBackOf(t, deploymentRolesMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
-		t.Fatalf("the way back of the deployment's roles on the store whose issue of the release before ran to done: %v", err)
+	// A rollback runs the newer ways back first: the children holds' adds back the columns of a
+	// wait on open children that the deployment's roles' way back reads.
+	for _, suffix := range []string{"_children_holds.up.sql", deploymentRolesMigration} {
+		if _, err := r.st.Pool().Exec(context.Background(), wayBackOf(t, suffix), pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("the way back of %s on the store whose issue of the release before ran to done: %v", suffix, err)
+		}
 	}
 	var recorded int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from schema_version where version = $1`,

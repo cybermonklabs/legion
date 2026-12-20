@@ -808,33 +808,21 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		idle(awaiting, awaiting)
 
 		// 2. A child a Dispatch blocked-by link holds where it stands: the waiting line passes over
-		// it every pass until the issue it waits on is done. Its root waits for that child under
-		// the children-first rule — a blocker holds a child alone (blockers.Holdable), so a tree
-		// silent by this wait is one whose root waits too — and the child's own blocker is what
-		// carries it: take the blocked-by rule out of the five and this tree is told, because
-		// nothing would then stand between the child and a stall.
+		// it every pass until the issue it waits on is done. Its root is merged and waits in
+		// verifying for its close, which waits for that child — a wait by design whatever the line
+		// does (waitsForItsChecks) — and the child's own blocker is what carries it: take the
+		// blocked-by rule out of the five and this tree is told, because nothing would then stand
+		// between the child and a stall.
 		const blockedRoot, blockedChild, blocker = "LEGION-510", "LEGION-511", "LEGION-519"
-		seedQuietRoot(t, pool, blockedRoot, "B", phase.Admitted)
+		seedQuietRoot(t, pool, blockedRoot, "B", phase.Verifying)
 		blockedApproved := 1
 		seedGate(t, pool, record.DesignGate{Issue: blockedRoot, ArtifactID: "artifact-510", LatestVersion: 1,
 			ApprovedVersion: &blockedApproved, EverOpened: true})
 		seedQuietChild(t, pool, blockedRoot, blockedChild, "B1", phase.Admitted, "todo")
-		seedMirror(t, pool, blockedRoot, "in_progress")
+		seedMirror(t, pool, blockedRoot, "testing")
 		seedMirrorChild(t, pool, blockedChild, "todo", blockedRoot, blocker)
 		seedMirror(t, pool, blocker, "in_progress")
 		idle(blockedRoot, blockedRoot)
-
-		// 3. A root whose own first phase has not started while a Dispatch child of it is open: the
-		// children-first rule holds it until that child is released and leaves the workflow. Its
-		// design gate stands open, which is where that wait begins.
-		const childrenFirst, openChild = "LEGION-520", "LEGION-521"
-		seedQuietRoot(t, pool, childrenFirst, "C", phase.Admitted)
-		approved := 1
-		seedGate(t, pool, record.DesignGate{Issue: childrenFirst, ArtifactID: "artifact-520", LatestVersion: 1,
-			ApprovedVersion: &approved, EverOpened: true})
-		seedMirror(t, pool, childrenFirst, "in_progress")
-		seedMirrorChild(t, pool, openChild, "backlog", childrenFirst)
-		idle(childrenFirst, childrenFirst)
 
 		// 4. An issue whose start is marked for its admission slot while the slots table names no
 		// row of it: its worker waits for the cap to free one, which is the waiting line working.
@@ -853,16 +841,17 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		})
 		idle(owedStart, owedStart)
 
-		// 5. A child waiting in the line for the first slot of its first phase, under a root that
-		// waits for it: the other shape of the fourth wait, and the one no owed start row names.
-		// The root's design gate stands open, which is what puts its released child in the line.
+		// 5. A child waiting in the line for the first slot of its first phase, under a root merged
+		// and waiting in verifying for its close, which waits for that child: the other shape of the
+		// fourth wait, and the one no owed start row names. The root's design gate stands open,
+		// which is what puts its released child in the line.
 		const firstSlotRoot, firstSlot = "LEGION-760", "LEGION-761"
-		seedQuietRoot(t, pool, firstSlotRoot, "L", phase.Admitted)
+		seedQuietRoot(t, pool, firstSlotRoot, "L", phase.Verifying)
 		firstSlotApproved := 1
 		seedGate(t, pool, record.DesignGate{Issue: firstSlotRoot, ArtifactID: "artifact-760", LatestVersion: 1,
 			ApprovedVersion: &firstSlotApproved, EverOpened: true})
 		seedQuietChild(t, pool, firstSlotRoot, firstSlot, "L1", phase.Admitted, "todo")
-		seedMirror(t, pool, firstSlotRoot, "in_progress")
+		seedMirror(t, pool, firstSlotRoot, "testing")
 		seedMirrorChild(t, pool, firstSlot, "todo", firstSlotRoot)
 		idle(firstSlotRoot, firstSlotRoot)
 
@@ -1036,7 +1025,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 			}
 		}
 
-		settled := settleMovements(t, pool, awaiting, blockedRoot, blockedChild, childrenFirst, owedStart,
+		settled := settleMovements(t, pool, awaiting, blockedRoot, blockedChild, owedStart,
 			firstSlotRoot, firstSlot, stopped, held, awaitingMerge, suspended, mixedAwaiting,
 			mixedAwaitingChild, mixedBlocked, mixedBlockedChild, personRoot, personChild, gatedRoot, gatedChild)
 		admission.now = func() time.Time { return settled.Add(7 * time.Hour) }
@@ -1045,8 +1034,8 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 
 		want := []string{stopped, held, awaitingMerge, suspended, mixedAwaiting, mixedBlocked}
 		if got := stalledRoots(t, pool); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the controller was told of %v, want %v: a tree is silent only where every quiet issue of it waits by design, the two mixed trees are told, and %s waits in the line for its first slot, which is the cap's own hold",
-				got, want, firstSlot)
+			t.Fatalf("the controller was told of %v, want %v: a tree is silent only where every quiet issue of it waits by design, the two mixed trees are told, and %s waits in the line for its first slot, which is the cap's own hold; the notices: %#v",
+				got, want, firstSlot, stalledNotices(t, pool))
 		}
 	})
 
@@ -1056,7 +1045,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	// two projects below hold nothing but trees that wait by design, which is where the clause
 	// decides, and each stands on a database of its own — the clause is a fact of a whole
 	// project, so a deadlock seeded beside the trees above would be no deadlock at all.
-	const deadAwaiting, deadParent, deadChild = "LEGION-800", "LEGION-810", "LEGION-811"
+	const deadAwaiting, deadParent, deadChild, deadBlocker = "LEGION-800", "LEGION-810", "LEGION-811", "LEGION-819"
 	// deadlockedProject seeds one such project and the admission that reads it: a root waiting
 	// on a person, holding a slot the first wait silences, and a root at admitted with one open
 	// Dispatch child under it. The cap is exactly the two slots they hold. opened says whether
@@ -1064,11 +1053,11 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	// the design, which keeps its row through any wait (blockers.waitsOf), and the closed gate
 	// holds the parent and the child alike (design_gate, the second wait): every slot of the
 	// project is held by an issue a wait silences and no slot is free, which is the deadlock.
-	// Where it has opened, the parent's own first phase waits for the child (children_first), and
-	// a started issue that waits on another issue gives its row back (releaseSlotsForWaits): the
-	// pass frees a slot before the measure and the child, standing in the line holding none,
-	// takes it on that same pass, so that project is no deadlock under the composed rule, which
-	// is the case the liveness clause's free-slot term answers. architect is the state of the
+	// Where it has opened, a Dispatch blocker of the parent outside the project's trees holds its
+	// own first phase, and a started issue that waits on another issue gives its row back
+	// (releaseSlotsForWaits): the pass frees a slot before the measure and the child, standing in
+	// the line holding none, takes it on that same pass, so that project is no deadlock under the
+	// composed rule, which is the case the liveness clause's free-slot term answers. architect is the state of the
 	// parent's architect claim, which is the one fact the control changes. t is the subtest's
 	// own, so the database it opens is closed with that subtest and a premise it refuses is
 	// refused there rather than in the test that owns neither.
@@ -1087,7 +1076,12 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		}
 		seedGate(t, deadPool, gate)
 		seedQuietChild(t, deadPool, deadParent, deadChild, "B1", phase.Admitted, "todo")
-		seedMirror(t, deadPool, deadParent, "in_progress")
+		if opened {
+			seedMirror(t, deadPool, deadParent, "in_progress", deadBlocker)
+			seedMirror(t, deadPool, deadBlocker, "in_progress")
+		} else {
+			seedMirror(t, deadPool, deadParent, "in_progress")
+		}
 		seedMirrorChild(t, deadPool, deadChild, "todo", deadParent)
 		deadRecords := claimStore(t, deadPool)
 		seedClaim(t, deadRecords, deadAwaiting, deadAwaiting, claim.RoleArchitect, supervise.StateIdle)
@@ -1170,9 +1164,9 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		}
 	})
 
-	// 16a. The same two trees with the parent's design gate open: the parent's own first phase
-	// waits for its open child, and a started issue that waits on another issue gives its row
-	// back (releaseSlotsForWaits) on the pass, before the measure. Every claim is idle and every
+	// 16a. The same two trees with the parent's design gate open and a Dispatch blocker of the
+	// parent not done: a started issue that waits on another issue gives its row back
+	// (releaseSlotsForWaits) on the pass, before the measure. Every claim is idle and every
 	// remaining slot holder waits by design, so the claim term and the slot term both fail, but
 	// a slot now stands free and the child in the line waits on nothing, so the promotion that
 	// follows the measure starts it on that same pass: the line moves, the free-slot term says
@@ -1192,7 +1186,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		tick(t, freePool, freeAdmission, "released-slot-moves-the-line")
 
 		if got := issue(t, freePool, deadParent); got.ReleasedForWaitAt == nil || holdsSlot(t, freePool, deadParent) {
-			t.Fatalf("%s = %+v holding a slot %t, want it released for the wait on its child: the premise of this case", deadParent,
+			t.Fatalf("%s = %+v holding a slot %t, want it released for the wait on its blocker: the premise of this case", deadParent,
 				got, holdsSlot(t, freePool, deadParent))
 		}
 		if !holdsSlot(t, freePool, deadChild) {

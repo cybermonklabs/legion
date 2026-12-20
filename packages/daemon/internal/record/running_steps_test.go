@@ -507,8 +507,8 @@ func TestAnIssueAtItsMergeReadsTheMergersStep(t *testing.T) {
 		must(t, err)
 		rows, planned, err := readStepRows(ctx, tx, runningStepsSQL, "the running steps", *held)
 		must(t, err)
-		if want := []pods.RunningRow{{Task: "a", Held: true, Kind: PlaceMerge, Role: "merger", Agent: "merger", At: 1}}; !planned || !reflect.DeepEqual(rows, want) {
-			t.Fatalf("the plan rows of %s read as %+v (planned %t), want its merge row with the merger's step: %+v", held.Key, rows, planned, want)
+		if want := []pods.RunningRow{{Task: "a", Held: true, Kind: PlaceMerge, Role: "implementer", Agent: "builder", At: 1}}; !planned || !reflect.DeepEqual(rows, want) {
+			t.Fatalf("the plan rows of %s read as %+v (planned %t), want its merge row carrying the task's last implementation step: %+v", held.Key, rows, planned, want)
 		}
 		pod := IssueStanding(held.Key, pods.StepStanding{Phase: held.Phase, HeldFrom: held.Hold.From, Planned: planned, Running: rows})
 		if !reflect.DeepEqual(pod.Running, heldAtMerge) {

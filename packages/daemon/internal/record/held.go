@@ -116,8 +116,8 @@ var HeldReasons = []HeldReason{
 // HeldBefore reports whether the ladder reads word before other (HeldReasons, HeldReasonOf). It
 // is false where either is not a word of HeldReasons, so the zero row's empty word stands
 // before nothing. The test of `why`'s sentence table (the projection's heldSentences) requires
-// the table to serve under `blocked` exactly the words HeldBefore reads before dispatch_blocker;
-// the table states the rule that serves them.
+// the table to serve under `blocked` the words HeldBefore reads before dispatch_blocker that a
+// blocked issue can carry; the table states the rule that serves them.
 func HeldBefore(word, other HeldReason) bool {
 	rank, otherRank := slices.Index(HeldReasons, word), slices.Index(HeldReasons, other)
 	return rank >= 0 && rank < otherRank

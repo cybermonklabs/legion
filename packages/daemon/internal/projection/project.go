@@ -1540,7 +1540,7 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 		view.Role, view.Agent, view.Claim = string(act.Role), string(act.Agent), stepClaim(project, issue.Key, act, open)
 	}
 	if task.State == record.TaskHeld {
-		view.HoldReason = string(task.HoldReason)
+		view.LegacyHoldReason = string(task.HoldReason)
 	}
 	if task.State == record.TaskRunning {
 		view.Wait = string(task.StepWait)

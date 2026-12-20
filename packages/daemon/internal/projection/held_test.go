@@ -66,15 +66,15 @@ func shutGate(root string) map[record.DesignStep]record.DesignGate {
 // in waiting at once, the one overlap the contract states. Three more are the running tree's
 // ordinary shapes, and they are what the disjointness of the lists turns on, each in the state
 // the admission pass leaves it in: a root whose design gate is shut holds its slot and stands in
-// active, and a root whose children go first and one an unfinished link holds have each given
-// their slot back for that wait (admit.releaseSlotsForWaits) and stand in waiting, with no word
-// against any of them. A held list built from the ladder alone, rather than from the issues the
-// slots and the line leave behind, would give all three a word and claim the daemon runs nothing
-// of a tree it is running.
+// active, a root the release before this one took the slot of for its open child, which holds
+// nothing of it now, and a root an unfinished link holds, which gave its slot back for that wait
+// (admit.releaseSlotsForWaits), each stand in waiting, with no word against any of them. A held
+// list built from the ladder alone, rather than from the issues the slots and the line leave
+// behind, would give all three a word and claim the daemon runs nothing of a tree it is running.
 //
 // admission.blocked is read as well: it keeps its own rows and its overlaps with the lists, so
-// the child a link holds keeps its row there while it stands in held, and the two roots that gave
-// their slot back for a wait keep theirs there while they stand in waiting.
+// the child a link holds keeps its row there while it stands in held, and the root an unfinished
+// link holds keeps its row there while it stands in waiting.
 func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	opened := projectedAt.Add(-time.Hour)
 	answeredAt := projectedAt.Add(-30 * time.Minute)
@@ -104,9 +104,10 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	// gate, and a member of its tree.
 	gatedRoot := treeRoot("LEGION-160", "todo", phase.Admitted)
 	gatedMember := treeMember("LEGION-161", "LEGION-160", "LEGION-160", "todo", phase.Admitted)
-	// A running tree under an open gate: its root waits for the one open child Dispatch shows
-	// under it, so the admission pass has taken its slot back for that wait and marked it
-	// (admit.releaseSlotsForWaits, record.Issue.ReleasedForWaitAt), and its members carry five of
+	// A running tree under an open gate: the release before this one took its root's slot back
+	// for the open child Dispatch shows under it and marked it (record.Issue.ReleasedForWaitAt);
+	// that child holds nothing of it now, so it waits in the line for its slot alone, and its
+	// members carry five of
 	// the words: LEGION-171 dispatch_blocker, LEGION-172 at_work, LEGION-173 accepted_ancestor,
 	// LEGION-174 unclassified and LEGION-176 close_waits. LEGION-172 stands in merging with no live
 	// binding, so it holds no slot. The daemon has accepted it (record.Accepted), so LEGION-173
@@ -196,17 +197,15 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	}
 
 	// LEGION-172, the accepted ancestor in merging, has no live binding and appears in held
-	// as at_work rather than in active. LEGION-185, the root of the tree whose sub-parent waits
-	// on its open child, holds no slot either: it stands at admitted, waiting in the line for one.
-	wantActive := []string{"LEGION-150", "LEGION-160", "LEGION-175", "LEGION-190", "LEGION-196"}
+	// as at_work rather than in active.
+	wantActive := []string{"LEGION-150", "LEGION-160", "LEGION-175", "LEGION-190"}
 	if !reflect.DeepEqual(got.Admission.Active, wantActive) {
 		t.Fatalf("admission.active = %#v, want %#v: every issue holding a slot row, the roots a hold keeps out of the line among them, and neither root that gave its slot back for a wait",
 			got.Admission.Active, wantActive)
 	}
-	// The root at admitted waiting for its first slot comes first; then the two roots that gave
-	// their slot back for a wait and the root a person answered, the work that came back, oldest
-	// first; the root waiting for its tree to be opened starts after them.
-	wantWaiting := []string{"LEGION-185", "LEGION-170", "LEGION-180", "LEGION-190", "LEGION-130"}
+	// The two roots that gave their slot back and the root a person answered, the work that came
+	// back, oldest first; the root waiting for its tree to be opened starts after them.
+	wantWaiting := []string{"LEGION-170", "LEGION-180", "LEGION-190", "LEGION-130"}
 	if !reflect.DeepEqual(got.Admission.Waiting, wantWaiting) {
 		t.Fatalf("admission.waiting = %#v, want %#v", got.Admission.Waiting, wantWaiting)
 	}
@@ -256,17 +255,12 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	}
 
 	// admission.blocked keeps its rows and its overlaps with the lists: the child a link holds
-	// stands in held, and the root whose own first phase waits for its open child and the root an
-	// unfinished link names stand in waiting, having given their slot back for that wait. The
-	// parent in awaiting_children stands in held and in blocked with its open child
-	// (blockers.ChildRows).
+	// stands in held, and the root an unfinished link names stands in waiting, having given its
+	// slot back for that wait. An open child is no row of it.
 	wantBlocked := []api.BlockedIssue{
 		{Issue: "LEGION-130", BlockedBy: []string{"LEGION-903"}},
-		{Issue: "LEGION-170", BlockedBy: []string{"LEGION-171"}},
 		{Issue: "LEGION-171", BlockedBy: []string{"LEGION-900"}},
 		{Issue: "LEGION-180", BlockedBy: []string{"LEGION-901"}},
-		{Issue: "LEGION-181", BlockedBy: []string{"LEGION-182"}},
-		{Issue: "LEGION-186", BlockedBy: []string{"LEGION-187"}},
 	}
 	if !reflect.DeepEqual(got.Admission.Blocked, wantBlocked) {
 		t.Fatalf("admission.blocked = %#v, want %#v", got.Admission.Blocked, wantBlocked)

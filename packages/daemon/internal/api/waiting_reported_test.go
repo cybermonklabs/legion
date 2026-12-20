@@ -202,7 +202,9 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		// An issue the daemon has started, at work, that a Dispatch link holds.
 		{key: startedLink, stands: phase.Implementing, status: "in_progress", tree: startedLink, slotted: true},
 		// A tree's own root the daemon has started whose design gate has opened, with an open
-		// Dispatch child under it, which holds nothing of it: the pass starts its first phase.
+		// Dispatch child under it, which gave its row back to wait for that child as the release
+		// before this one made it wait: the child holds nothing of it now, so the pass gives the
+		// row back and starts its first phase.
 		{key: startedChild, stands: phase.Admitted, status: "in_progress", tree: startedChild, slotted: true},
 		// A root the daemon has not started, which a link holds: it stands in the line and the
 		// promotion passes over it.
@@ -229,6 +231,11 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	}
 	for index, key := range []string{startedLink, startedChild, treeRoot, parked, atWork} {
 		seedWaitSlot(t, st, records, key, index)
+	}
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.ReleaseSlotForWait(ctx, tx, startedChild, waitNow.Add(-time.Hour))
+	}); err != nil {
+		t.Fatalf("release the row of %s for its wait: %v", startedChild, err)
 	}
 	// The design gate of the started root, opened: its architect has handed the work on, so its
 	// own first phase is what the pass starts.

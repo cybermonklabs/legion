@@ -1217,6 +1217,13 @@ type Issue struct {
 // task; and for every task of a held issue, where no work is sent. PhaseEntryRole is present on
 // each other running task, with either number absent where it is 0, as api.Issue's are; a caller
 // below that contract is served the tasks without the three (withoutPhaseEntryRole).
+//
+// LegacyHoldReason is the reason the record holds a held task for, which the issue's
+// children-holds-gone entry took off this view: no hold of this release writes a task's reason,
+// and the one row that still carries one is a merge an earlier release held for its children
+// (`children`) that the boot's conversion has not released yet. A caller below that entry is
+// served it as `holdReason`, as the release before served it (withLegacyTaskHoldReason); every
+// other caller is served no such key.
 type TaskView struct {
 	ID             string           `json:"id"`
 	State          string           `json:"state"`
@@ -1231,13 +1238,28 @@ type TaskView struct {
 	PhaseEntry     int64            `json:"phaseEntry,omitempty"`
 	GivenEntry     int64            `json:"givenEntry,omitempty"`
 	PhaseEntryRole claim.Role       `json:"phaseEntryRole,omitempty"`
-	HoldReason     string           `json:"holdReason,omitempty"`
 	StoppedReason  string           `json:"stoppedReason,omitempty"`
 	Wait           string           `json:"wait,omitempty"`
 	WaitsFor       *AgentStepView   `json:"waitsFor,omitempty"`
 	PullRequest    *PullRequestView `json:"pullRequest,omitempty"`
 	MergeWait      *MergeWaitView   `json:"mergeWait,omitempty"`
 	Counts         TaskCountsView   `json:"counts"`
+
+	LegacyHoldReason string `json:"-"`
+	showHoldReason   bool
+}
+
+// MarshalJSON writes `holdReason` only for a caller below the children-holds-gone entry, which
+// the stand-in marks (withLegacyTaskHoldReason), as WaitingLineView.MarshalJSON writes rootRank.
+func (v TaskView) MarshalJSON() ([]byte, error) {
+	type wire TaskView
+	if !v.showHoldReason {
+		return json.Marshal(wire(v))
+	}
+	return json.Marshal(struct {
+		wire
+		HoldReason string `json:"holdReason,omitempty"`
+	}{wire(v), v.LegacyHoldReason})
 }
 
 // AgentStepView names the agent a task waits for and its delivered step, if it has one.

@@ -134,6 +134,7 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 		name    string
 		payload record.OutboxPayload
 		newKind bool
+		stored  bool
 	} {
 		key, tree := project+"-208", project+"-208"
 		stopper := claim.Token(strings.ToLower(project) + "-" + strings.ToLower(project) + "-" + strings.ToLower(key) + "-architect")
@@ -141,12 +142,15 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 			name    string
 			payload record.OutboxPayload
 			newKind bool
+			// stored queues the row as the release that wrote it stored it, for a kind this
+			// release's writer refuses (record.NewOutboxRow).
+			stored bool
 		}{
 			{name: "the notice of an owner's stop", newKind: true, payload: record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: phase.Testing,
 				StoppedBy: stopper, Reason: "task a of " + key + " was stopped by its owner"}},
 			{name: "the notice of a stop no step could return from", newKind: true, payload: record.Notice{Kind: "task-stopped", Role: claim.RoleTester,
 				Phase: phase.Testing, Reason: "task a of " + key + " was stopped: step 2 (tester) failed and no earlier step of the type implementation can take the work"}},
-			{name: "the notice of a retro held for the issues beneath", newKind: true, payload: record.Notice{Kind: "retro-held",
+			{name: "the notice of a retro held for the issues beneath", newKind: true, stored: true, payload: record.Notice{Kind: "retro-held",
 				Role: claim.RoleImplementer, Phase: phase.Retro, Reason: key + " passed its last step"}},
 			{name: "a stored controller notice from before notice classification", newKind: true, payload: record.ControllerNotice{Kind: "task-stopped",
 				Role: claim.RoleTester, Phase: phase.Testing, StoppedBy: stopper}},
@@ -189,10 +193,13 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				for _, q := range rowsOf(project) {
 					var row record.OutboxRow
 					var err error
-					switch q.payload.(type) {
-					case record.ControllerNotice:
+					switch _, controller := q.payload.(record.ControllerNotice); {
+					case controller:
 						// A rollback can find controller rows that the current writer refuses.
 						row = record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: project + "-208", NextAt: queuedAt}
+						row.Payload, err = json.Marshal(q.payload)
+					case q.stored:
+						row = record.OutboxRow{Kind: record.OutboxKindNotice, Issue: project + "-208", NextAt: queuedAt}
 						row.Payload, err = json.Marshal(q.payload)
 					default:
 						row, err = record.NewOutboxRow(project+"-208", q.payload, queuedAt)
@@ -285,9 +292,20 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 			}
 			for _, h := range holds {
 				hold := h.reason
+				forChildren := hold.Reason == "children"
+				if forChildren {
+					// The release that wrote a hold for children is the one before
+					// 20261219223719_children_holds; this release's writer seeds the plain hold
+					// and the reason is written as that release stored it.
+					hold.Reason = ""
+				}
 				project := strings.SplitN(h.key, "-", 2)[0]
 				putRunIssue(t, store, record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Phase: phase.Held, Hold: &hold,
 					Generation: 1, Status: "testing", Rank: "U"})
+				if forChildren {
+					execAll(t, store, `update issues set hold_reason = 'children' where key = '`+h.key+`'`,
+						`update plan_tasks set hold_reason = 'children' where issue = '`+h.key+`' and state = 'held'`)
+				}
 			}
 			undoTaskAttestations(t, store)
 			runPlanRolesWayBack(t, store)

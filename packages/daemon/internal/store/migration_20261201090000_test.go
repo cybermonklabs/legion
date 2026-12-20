@@ -72,6 +72,14 @@ func putTaskAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key str
 	return id, records.MoveTask(ctx, tx, id, place, record.TaskRunning)
 }
 
+// holdForChildren writes task a of key's generation held for its children, as the release before
+// 20261219223719_children_holds wrote such a hold, which record.Postgres.HoldTask writes no longer.
+func holdForChildren(ctx context.Context, tx pgx.Tx, key string, generation uint64) error {
+	_, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = 'children'
+		where issue = $1 and generation = $2 and task = 'a'`, key, int64(generation))
+	return err
+}
+
 // rowsByFirstWord is each row query answers on store, as rowsAsText reads it, by its first word:
 // the rest of the row after that word's space.
 func rowsByFirstWord(t *testing.T, store *Store, query string) map[string]string {
@@ -189,6 +197,10 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 			switch seed.hold.Reason {
 			case record.HoldTaskStopped:
 				if err := records.StopTask(ctx, tx, id, "The owner stopped the merge.", record.StopOwner); err != nil {
+					return err
+				}
+			case "children":
+				if err := holdForChildren(ctx, tx, seed.key, seed.generation); err != nil {
 					return err
 				}
 			default:
@@ -322,11 +334,10 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			}
 			return records.Enqueue(ctx, tx, row)
 		}
-		held, err := putTaskAt(ctx, tx, records, "LEGION-213", 1, given, record.TaskPlace{Kind: record.PlaceMerge})
-		if err != nil {
+		if _, err := putTaskAt(ctx, tx, records, "LEGION-213", 1, given, record.TaskPlace{Kind: record.PlaceMerge}); err != nil {
 			return err
 		}
-		if err := records.HoldTask(ctx, tx, held, "children"); err != nil {
+		if err := holdForChildren(ctx, tx, "LEGION-213", 1); err != nil {
 			return err
 		}
 		for _, seed := range seeds {

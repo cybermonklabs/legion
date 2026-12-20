@@ -22,15 +22,15 @@ import (
 //     slot of the cap and its tree's architect is stranded, LEGION-101's own phase worker is;
 //   - waiting, the sentence the line already rendered for the member (LEGION-200), with one more
 //     clause for a member a link holds as well (LEGION-201);
-//   - blocked, the three judgements the published list has merged by then: the cycle of
-//     LEGION-301, whose own blocked_by link holds it under its parent, the open children below
-//     LEGION-300, and the Dispatch links LEGION-110 waits on — and LEGION-601, which both of
-//     the last two hold at once and which reads both sentences, the children and then the link;
+//   - blocked, the two judgements the published list has merged by then: the cycle of
+//     LEGION-301, whose own blocked_by link holds it under the root of its tree, and the Dispatch
+//     links LEGION-110 and LEGION-601 wait on;
 //   - unlisted, the issue whose cause the record carries (LEGION-401).
 //
-// And eight issues carry no answer at all. Two are at work on a slot of the cap: LEGION-500,
-// with its implementer running, and LEGION-501, at phase.Held with no earlier phase on the
-// record, which keeps a slot and so stands among the issues at work. Three have left the
+// And ten issues carry no answer at all. Four are at work on a slot of the cap: LEGION-500,
+// with its implementer running, LEGION-501, at phase.Held with no earlier phase on the
+// record, which keeps a slot and so stands among the issues at work, and LEGION-300 and
+// LEGION-600, the roots in implementing of the two trees whose children a link holds. Three have left the
 // workflow: LEGION-502, which is done, LEGION-503, which a person left on the backlog, and
 // LEGION-710, the parked root itself, whose park took its own record out of the workflow while
 // the status of the child below it stands. The other three stand in accepting, retro and
@@ -78,8 +78,10 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			First: "LEGION-200", Waiting: []string{"LEGION-200"},
 			Holders: []record.RankHolder{
 				{Issue: "LEGION-100"},
+				{Issue: "LEGION-300"},
 				{Issue: "LEGION-500"},
 				{Issue: "LEGION-501"},
+				{Issue: "LEGION-600"},
 			},
 		}},
 		issues: []record.Issue{
@@ -91,13 +93,13 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			// The two queued roots of the line, the second of them held by a link as well.
 			lineIssue("LEGION-200", "LEGION-200", "todo", phase.Admitted, "D"),
 			lineIssue("LEGION-201", "LEGION-201", "todo", phase.Admitted, "E"),
-			// The tree whose gate has opened and whose own first phase waits for the Dispatch
-			// children under it, one of which waits for the parent above it in turn.
-			lineIssue("LEGION-300", "LEGION-300", "in_progress", phase.Admitted, "F"),
+			// A running tree whose root works on a slot of the cap, with a child at admitted
+			// whose own blocked_by link names that root above it.
+			lineIssue("LEGION-300", "LEGION-300", "in_progress", phase.Implementing, "F"),
 			lineIssue("LEGION-301", "LEGION-300", "todo", phase.Admitted, "G"),
-			// The second such tree, whose child LEGION-601 both halves hold at once: the open
-			// Dispatch children below it, and a link of its own that is not done.
-			lineIssue("LEGION-600", "LEGION-600", "in_progress", phase.Admitted, "N"),
+			// A second running tree, whose child LEGION-601 a link of its own that is not done
+			// holds at admitted.
+			lineIssue("LEGION-600", "LEGION-600", "in_progress", phase.Implementing, "N"),
 			lineIssue("LEGION-601", "LEGION-600", "todo", phase.Admitted, "O"),
 			// The issue the lists do not place: the record holds it in the workflow under the
 			// word design_gate — it is the root of its own tree, and this fixture records no gate
@@ -134,9 +136,11 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			{Issue: "LEGION-100", Index: 0, AdmittedAt: opened},
 			{Issue: "LEGION-500", Index: 1, AdmittedAt: opened},
 			{Issue: "LEGION-501", Index: 2, AdmittedAt: opened},
+			{Issue: "LEGION-300", Index: 3, AdmittedAt: opened},
+			{Issue: "LEGION-600", Index: 4, AdmittedAt: opened},
 		},
-		// Each of the first two trees runs with its design gate approved, which is what makes a
-		// first phase of theirs a member of the line the children-first wait then holds back.
+		// Each of the two running trees has its design gate approved, so their children's first
+		// phases are the line's to start, and a link is what holds them.
 		// LEGION-700's tree runs on its own record alone, since every member of it carries a
 		// run already; LEGION-710's lifecycle stands open beside it and its tree runs nothing,
 		// because its root lingers.
@@ -159,20 +163,13 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 		mirror: []record.DispatchIssueRow{
 			{Key: "LEGION-110", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900", "LEGION-901"}},
 			{Key: "LEGION-201", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},
-			{Key: "LEGION-300", Project: "LEGION", Status: "in_progress"},
-			// The three open children of LEGION-300, in the order Dispatch lists them; the first
-			// is blocked_by the parent above it, which is the cycle the record names.
+			// The child of LEGION-300, blocked_by the root above it, which is the cycle the
+			// record names.
 			{Key: "LEGION-301", Project: "LEGION", Status: "todo", Parent: "LEGION-300", Blockers: []string{"LEGION-300"}},
-			{Key: "LEGION-302", Project: "LEGION", Status: "todo", Parent: "LEGION-300"},
-			{Key: "LEGION-303", Project: "LEGION", Status: "todo", Parent: "LEGION-300"},
 			{Key: "LEGION-900", Project: "LEGION", Status: "in_progress"},
 			{Key: "LEGION-901", Project: "LEGION", Status: "todo"},
-			// The tree of LEGION-601, whose own two open children stand below it while
-			// LEGION-900 holds it by a link: the two halves of `blocked` on one issue.
 			{Key: "LEGION-600", Project: "LEGION", Status: "in_progress"},
 			{Key: "LEGION-601", Project: "LEGION", Status: "todo", Parent: "LEGION-600", Blockers: []string{"LEGION-900"}},
-			{Key: "LEGION-602", Project: "LEGION", Status: "todo", Parent: "LEGION-601"},
-			{Key: "LEGION-603", Project: "LEGION", Status: "todo", Parent: "LEGION-601"},
 		},
 	}
 	// The claim of one role of one issue, which this fixture builds seven of.
@@ -221,7 +218,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	}
 	// The three lists this pass reads its states off, proved before the sentences are: a fixture
 	// that no longer places an issue where this test reads it would otherwise prove nothing.
-	if want := []string{"LEGION-100", "LEGION-500", "LEGION-501"}; !reflect.DeepEqual(got.Admission.Active, want) {
+	if want := []string{"LEGION-100", "LEGION-300", "LEGION-500", "LEGION-501", "LEGION-600"}; !reflect.DeepEqual(got.Admission.Active, want) {
 		t.Fatalf("admission.active = %#v, want %#v", got.Admission.Active, want)
 	}
 	if want := []string{"LEGION-200", "LEGION-201"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
@@ -230,10 +227,8 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	want := []api.BlockedIssue{
 		{Issue: "LEGION-110", BlockedBy: []string{"LEGION-900", "LEGION-901"}},
 		{Issue: "LEGION-201", BlockedBy: []string{"LEGION-900"}},
-		{Issue: "LEGION-300", BlockedBy: []string{"LEGION-301", "LEGION-302", "LEGION-303"}},
 		{Issue: "LEGION-301", BlockedBy: []string{"LEGION-300"}},
-		{Issue: "LEGION-600", BlockedBy: []string{"LEGION-601"}},
-		{Issue: "LEGION-601", BlockedBy: []string{"LEGION-900", "LEGION-602", "LEGION-603"}},
+		{Issue: "LEGION-601", BlockedBy: []string{"LEGION-900"}},
 	}
 	if !reflect.DeepEqual(got.Admission.Blocked, want) {
 		t.Fatalf("admission.blocked = %#v, want %#v", got.Admission.Blocked, want)
@@ -260,18 +255,10 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 				"It waits on LEGION-900, which is not done."},
 		"LEGION-110": {State: api.WhyBlocked,
 			Reason: "It waits on LEGION-900 and LEGION-901, which are not done."},
-		"LEGION-300": {State: api.WhyBlocked,
-			Reason: "Its own first phase waits for the open issues below it: LEGION-301, LEGION-302 and LEGION-303."},
 		"LEGION-301": {State: api.WhyBlocked,
 			Reason: "A blocked_by link holds it under LEGION-300, which stands above it in its own tree."},
-		"LEGION-600": {State: api.WhyBlocked,
-			Reason: "Its own first phase waits for the open issues below it: LEGION-601."},
-		// Both halves hold this one, and it reads both sentences in the order `blocked` merges
-		// them: closing the children alone would not free it, which the children sentence on
-		// its own would tell a reader it would.
 		"LEGION-601": {State: api.WhyBlocked,
-			Reason: "Its own first phase waits for the open issues below it: LEGION-602 and LEGION-603. " +
-				"It waits on LEGION-900, which is not done."},
+			Reason: "It waits on LEGION-900, which is not done."},
 		"LEGION-401": {State: api.WhyUnlisted,
 			Reason: "The design gate of its tree stands shut: LEGION-401 waits for a person's approval of each gated " +
 				"step's document at its current version, and the daemon starts no issue of that tree until it opens."},

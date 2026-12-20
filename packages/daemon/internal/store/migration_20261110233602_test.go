@@ -49,7 +49,7 @@ func TestTheStartsPastReviewLoseTheSlotMarkAfter20261110233602(t *testing.T) {
 	// The negative controls.
 	queue("supervise", "LEGION-205", start("LEGION-205", "implementing", "implementer"))
 	queue("supervise", "LEGION-206", `{"op":"stop","tree":"LEGION-1","role":"implementer","needsSlot":true}`)
-	queue("notice", "LEGION-207", `{"kind":"children-first","reason":"LEGION-207 waits for the children open under it"}`)
+	queue("notice", "LEGION-207", `{"kind":"worker-died","role":"implementer","reason":"the implementer of LEGION-207 died"}`)
 
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the cutover of the starts past a review: %v", err)
@@ -77,11 +77,11 @@ func TestTheStartsPastReviewLoseTheSlotMarkAfter20261110233602(t *testing.T) {
 
 	var kept int
 	if err := store.Pool().QueryRow(ctx,
-		`select count(*) from outbox where kind = 'notice' and payload->>'kind' = 'children-first' and issue = 'LEGION-207'`).Scan(&kept); err != nil {
-		t.Fatalf("count the children-first notice after the migration: %v", err)
+		`select count(*) from outbox where kind = 'notice' and payload->>'kind' = 'worker-died' and issue = 'LEGION-207'`).Scan(&kept); err != nil {
+		t.Fatalf("count the worker-died notice after the migration: %v", err)
 	}
 	if kept != 1 {
-		t.Errorf("the children-first notice of LEGION-207 stands %d time(s) after the migration, want 1: the statement reads supervise rows and no other kind", kept)
+		t.Errorf("the worker-died notice of LEGION-207 stands %d time(s) after the migration, want 1: the statement reads supervise rows and no other kind", kept)
 	}
 
 	// The task and the phase of a row the statement rewrote are the transition's own still, so

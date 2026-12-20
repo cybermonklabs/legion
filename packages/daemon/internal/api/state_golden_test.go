@@ -258,10 +258,17 @@ func composedFixture(t *testing.T, path string) State {
 			path, apifixture.StateFixturesRewrite, line, held, read)
 	}
 	// The composed fixture shows only the current wire shape. Its starting members are roots,
-	// whose own board place is also the legacy root place used by the serving-down tests.
+	// whose own board place is also the legacy root place used by the serving-down tests, and
+	// each of its held tasks is held for its issue's hold, whose reason the record holds on the
+	// task too, which the serving-down tests read (withLegacyTaskHoldReason).
 	for key, issue := range state.Issues {
 		if line := issue.WaitingLine; line != nil && line.RootKey == key {
 			line.LegacyRootRank = line.OwnRank
+		}
+		for place, task := range issue.Tasks {
+			if task.State == string(record.TaskHeld) {
+				issue.Tasks[place].LegacyHoldReason = issue.HoldReason
+			}
 		}
 	}
 	return state

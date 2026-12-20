@@ -39,10 +39,9 @@ func toldVersions(t *testing.T, pool *pgxpool.Pool, tree string) map[string]map[
 // that had moved with the gate would hide from its holder what that approval changed.
 //
 // Before the opening nothing is written: a registration whose document no person has approved
-// releases nothing, so neither the architect nor any holder has taken a version of it yet. The
-// root's own first phase waits for its open child (children-first), so at the opening's pass only
-// the child starts, and the root, still at admitted with its row given back for the wait, has no
-// holder row: no work of its own has started to take a version.
+// releases nothing, so neither the architect nor any holder has taken a version of it yet. At the
+// opening's pass the child and the root each start their first phase, since an open child holds
+// nothing of its parent's, and each takes the version approved then as its holder.
 func TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -66,19 +65,19 @@ func TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline(
 	}
 
 	// The opening starts no phase itself: admission's pass gives each issue whose first phase can
-	// start the slot it needs, and that start is each member's first working phase. The child
-	// starts; the root's own first phase waits for that open child (record.LineFacts.ChildWaits).
+	// start the slot it needs, and that start is each member's first working phase.
 	admissionPass(t, pool, engine)
 	if got := phaseOf(t, pool, child); got != phase.Planning {
 		t.Fatalf("%s = %s after the opening's pass, want planning", child, got)
 	}
-	assertRootWaitsOnItsChild(t, pool, gatedRoot)
+	assertRootStartsBesideItsChild(t, pool, gatedRoot)
 	released := map[string]map[record.DesignStep]int{
 		gatedRoot + "/architect": {record.DesignStepSpec: 4},
+		gatedRoot + "/holder":    {record.DesignStepSpec: 4},
 		child + "/holder":        {record.DesignStepSpec: 4},
 	}
 	if got := toldVersions(t, pool, gatedRoot); !reflect.DeepEqual(got, released) {
-		t.Fatalf("the told rows once the first phases started = %v, want %v: each holder takes the version approved when its work started, and the waiting root has started none", got, released)
+		t.Fatalf("the told rows once the first phases started = %v, want %v: each holder takes the version approved when its work started", got, released)
 	}
 
 	// A new version closes the gate and a person approves it: the gate opens again, at 5, and no row

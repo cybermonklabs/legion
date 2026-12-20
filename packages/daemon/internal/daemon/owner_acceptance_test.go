@@ -663,6 +663,11 @@ const signOffTimeMigration = 20261217084900
 // runs; the release before writes those columns.
 const noRoundCountMigration = 20261217084908
 
+// childrenHoldsMigration drops the columns of an issue's wait on its open children
+// (20261219223719_children_holds), which the step runs read, so it applies only after the step
+// runs; the release before writes those columns.
+const childrenHoldsMigration = 20261219223719
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
@@ -688,7 +693,8 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
-			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration
+			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
+			migration.Version == childrenHoldsMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

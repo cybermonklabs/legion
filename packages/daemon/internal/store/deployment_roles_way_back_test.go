@@ -373,8 +373,6 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Generation: 1, Linger: 1}),
 		deletes("an issue's close of a role of the deployment", issue, record.SuperviseRequest{Op: "issue_close", Tree: issue, Role: checker,
 			Generation: 1, Reason: issue + " is done"}),
-		deletes("a retirement of the task of a role of the deployment's stopped step", issue, record.SuperviseRequest{Op: "retire_task",
-			Tree: issue, Role: checker, Generation: 1, Phase: phase.Step, Entry: 2}),
 		deletes("a wake's start of a role of the deployment", issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: checker,
 			Generation: 1, Task: "The backstop of " + issue + " came due: read the issue and go on with your step.", WakeKind: "backstop",
 			WakeDetail: "the backstop of " + issue}),

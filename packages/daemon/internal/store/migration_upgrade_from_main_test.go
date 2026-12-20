@@ -262,8 +262,10 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The outbox kinds
 // (20261203030347) then put the task copies' list in the table outbox_kinds, whose foreign key
 // validates those rows too. None of the answer-record migrations rewrites that check or changes
-// the seeded rows. The negative controls are each of the eight kinds taken out of any of
-// the eight lists, where the Migrate below then fails on that pending row.
+// the seeded rows, and every row stands after the upgrade but the phase_ended one, which the
+// children holds' release (20261219223719) deletes: no daemon of this release moves a parent into
+// awaiting_children or runs that kind. The negative controls are each of the eight kinds taken out
+// of any of the eight lists, where the Migrate below then fails on that pending row.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -296,8 +298,12 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, kind).Scan(&pending); err != nil {
 			t.Fatalf("count the %s rows the upgrade left: %v", kind, err)
 		}
-		if pending != 1 {
-			t.Fatalf("%s rows after the upgrade = %d, want the pending one kept", kind, pending)
+		want := 1
+		if kind == "phase_ended" {
+			want = 0
+		}
+		if pending != want {
+			t.Fatalf("%s rows after the upgrade = %d, want %d", kind, pending, want)
 		}
 	}
 }
@@ -698,7 +704,9 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 // The answer migrations can arrive before or after main drops outbox_kinds. The historical
 // baseline with the table lacks the answer records; the post-drop baseline also lacks the
 // lower-numbered agent-message migration. Both upgrades must apply every missing migration once,
-// keep the pending rows and accept agent_message without recreating the dropped table.
+// keep the pending rows and accept agent_message without recreating the dropped table. The one
+// pending row the upgrade does not keep is the phase_ended one, which the children holds' release
+// (20261219223719) deletes, as no daemon of this release runs that kind.
 func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing.T) {
 	t.Parallel()
 	for _, baseline := range []struct {
@@ -740,7 +748,8 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 				},
 				check: func(t *testing.T, store *Store) {
 					kept := rowsAsText(t, store, `select kind from outbox order by kind collate "C"`)
-					if want := slices.Sorted(slices.Values(seeded)); !slices.Equal(kept, want) {
+					want := slices.Sorted(slices.Values(slices.DeleteFunc(slices.Clone(seeded), func(kind string) bool { return kind == "phase_ended" })))
+					if !slices.Equal(kept, want) {
 						t.Errorf("rows after the upgrade = %v, want the pending rows %v", kept, want)
 					}
 					if got := rowsAsText(t, store, `select coalesce(to_regclass('outbox_kinds')::text, 'none')`); !slices.Equal(got, []string{"none"}) {

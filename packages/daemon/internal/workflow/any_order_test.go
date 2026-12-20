@@ -80,7 +80,7 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 		}
 	})
 
-	t.Run("a: a parent whose child still runs is refused its sign-off", func(t *testing.T) {
+	t.Run("a: a parent whose child still runs is signed off", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)
 		root := stepRoot(t, pool, phase.Admitted)
@@ -88,10 +88,10 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		stepChild(t, pool, "LEGION-209", phase.Implementing, nil)
-		if result := signsOff(t, pool, engine, root.Key); refusalCode(result) != "SIGNOFF_CHILD_IN_WORKFLOW" {
-			t.Fatalf("the sign-off of a parent whose child runs = %+v, want SIGNOFF_CHILD_IN_WORKFLOW", result.Refusal)
+		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
+			t.Fatalf("the sign-off of a parent whose child runs = %+v, want it taken: an open child holds nothing of its parent but its close", result.Refusal)
 		}
-		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
+		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
 	})
 
 	t.Run("b: the tester after the owner's acceptance of a review is told the review", func(t *testing.T) {

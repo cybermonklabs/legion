@@ -135,60 +135,6 @@ func TestTheEnginesSettleLeavesAnIssuesOwnRunToTheCore(t *testing.T) {
 	}
 }
 
-// The workflow core reads whether a tree runs nothing yet (State.TreeWaits) from the tree's root at
-// each load, never from a copy it kept: LEGION-208, held before its retro for its children with no
-// child left, is a root whose tree's lifecycle is not yet open under the workflow, so its tree waits
-// and the core's settle releases nothing. Its tree then starts running (its lifecycle opens), and the
-// next settle releases it: it stands in its retro with no hold, and the implementer starts the
-// retro once. The control leaves the tree waiting, and the second settle releases nothing either.
-func TestAHeldRetroIsReleasedByTheFirstSettleAfterItsTreeRuns(t *testing.T) {
-	t.Parallel()
-	for _, runs := range []bool{true, false} {
-		name := "the tree still waits"
-		if runs {
-			name = "the tree runs"
-		}
-		t.Run(name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := stepEngine(nil)
-			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-				Project: "LEGION", Title: "root", Phase: phase.Held, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-			seedIssue(t, pool, root)
-			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-				Branch: claim.IssueBranch(root.Key), HeadSHA: "head", Failing: []string{}})
-			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-			root.Hold = &record.Hold{From: phase.Retro, Reason: "children"}
-			seedAt(t, pool, root, phase.Held)
-			settle := func() {
-				t.Helper()
-				factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.coreEvents.Settle(ctx, tx, root.Key, "settle:"+root.Key)
-				})
-			}
-			settle()
-			if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil {
-				t.Fatalf("%s after a settle while its tree waits stands at %s with hold %+v, want still held before its retro", root.Key, held.Phase, held.Hold)
-			}
-			if runs {
-				seedTreeLifecycle(t, pool, root.Key)
-			}
-			settle()
-			released := issueOf(t, pool, engine, root.Key)
-			starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro)
-			if !runs {
-				if released.Phase != phase.Held || len(starts) != 0 {
-					t.Fatalf("%s after a second settle of a waiting tree stands at %s with retro starts %+v, want held and none", root.Key, released.Phase, starts)
-				}
-				return
-			}
-			if released.Phase != phase.Retro || released.Hold != nil || len(starts) != 1 {
-				t.Fatalf("%s after the settle once its tree runs stands at %s with hold %+v and retro starts %+v, want its retro, no hold and one start",
-					root.Key, released.Phase, released.Hold, starts)
-			}
-		})
-	}
-}
-
 // busyAtWaitedStart is the engine as the workflow core's adapter reaches it (workflowcore.Engine),
 // but for the first start of a step that waited for its agent (StartWaitedStep): before it, busy
 // runs, as a start of another task of the same agent can between the core's agent_available and

@@ -445,10 +445,16 @@ func planHold(s TaskScope) bool {
 // escalation (retryOrEscalate), the operator's restart (restartPhase) — where its plan holds it
 // (planHold), and nil for any other hold. A retry would start the role of the phase the hold is
 // from and an escalation would overwrite the reason, so each is refused with what starts the work
-// again: a later version of its plan (RetryOfStoppedTask).
+// again: a later version of its plan (RetryOfStoppedTask), or, for a merge an earlier release held
+// for its children, the boot's conversion (convertLegacyMerges).
 func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
 	if !planHold(s) {
 		return nil, nil
+	}
+	if legacyHeldMerge(s.walk.planTask()) {
+		return &intake.Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf(
+			"task %s of %s is a merge an earlier release held for its children; the daemon's next boot starts its merger again. This retry changed nothing.",
+			s.walk.Task, s.issue.Key)}, nil
 	}
 	return intake.RetryOfStoppedTask(s.issue.Key, s.walk.Task, s.walk.StoppedReason), nil
 }

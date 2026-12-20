@@ -491,12 +491,11 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 
 // On the line of the retro beside the merge, a pull request merged into another Legion issue's
 // branch (record.PullRequest.MergedIntoIssueBase) closes nothing at the move into merging, as it
-// closes nothing at the merge itself, whichever move it is (startMove, mergeClosesAtMove): the
-// release of a parent held for its child before its merge and its retro, once the child leaves
-// (StartHeldRetro), and the pass of the last step of a parent with nothing beneath it
-// (transition). The parent stays in merging, not done, and the task of the retro beside the merge
-// that the move gives does not say the issue is closed, and says that only a person writes done on
-// the parent, a root (retroStackedMergeTask).
+// closes nothing at the merge itself (startMove, mergeClosesAtMove): the pass of the last step of
+// a parent, with an issue beneath it in the workflow or with nothing beneath it, since an open
+// child holds nothing of its parent's retro. The parent stays in merging, not done, and the task
+// of the retro beside the merge that the move gives does not say the issue is closed, and says
+// that only a person writes done on the parent, a root (retroStackedMergeTask).
 func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testing.T) {
 	t.Parallel()
 	const key, other = "LEGION-208", "LEGION-300"
@@ -561,13 +560,12 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 	t.Run("the pass of the last step with a child beneath", func(t *testing.T) {
 		t.Parallel()
 		pool, engine := reviewing(t, true)
+		mergesIntoOther(t, pool, engine)
+		issueStandsIn(t, pool, key, phase.Reviewing)
+
 		mark := lastOutboxID(t, pool)
 		approveReview(t, pool, engine)
 		staysInMerging(t, pool, engine, mark, "the pass of its review with a child beneath")
-		mergesIntoOther(t, pool, engine)
-		if after := issueOf(t, pool, engine, key); after.Phase != phase.Merging || after.Status == record.DoneStatus {
-			t.Fatalf("%s after its merge into another issue's branch stands in %s, status %s; want it in merging", key, after.Phase, after.Status)
-		}
 	})
 
 	t.Run("the pass of the last step", func(t *testing.T) {

@@ -20,7 +20,9 @@ body: |-
   converted at each boot, as the move into the merge starts it: the merger's start is owed and the
   retro beside the merge opens. A row the boot must not convert (a generation its issue left, a
   tree that lingers) stays held until the tree's re-admission, and a row the workflow core declines
-  is logged and left held while the boot goes on.
+  is logged and left held, its hold reason `children`, until a later boot converts it. A task's
+  `holdReason` is no longer served in `GET /legion/v1/state` or the issue record; a caller below
+  contract entry `20261219231253` is still served it for a task the record holds for a reason.
 time: 2026-12-20T02:56:51Z
 custom:
   Issue: INFRA-3570

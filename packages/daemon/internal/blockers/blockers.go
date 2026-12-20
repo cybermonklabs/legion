@@ -290,20 +290,17 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // and owing no start has not begun, and what it waits on is the line's own question, judged by
 // the rule of its kind (LineWaitsOn).
 //
-// Three waits count. The Dispatch issues it is blocked by that are not done (Unfinished, which
-// counts a blocker the daemon has no row of as not done), and the open children its own first
-// phase waits for (record.LineFacts.ChildWaits, in that judgement's order), each named once, are
-// its issues (record.StartedWait.Issues). The second is the same judgement the line holds an
-// unstarted parent by: a started parent waits for its children exactly as one that never started
-// does, and only the slot it holds differs. The first counts under the slot rule the facts carry
+// Two waits count. The Dispatch issues it is blocked by that are not done (Unfinished, which
+// counts a blocker the daemon has no row of as not done) are its issues
+// (record.StartedWait.Issues). They count under the slot rule the facts carry
 // (record.LineFacts.Rule) only where that rule's link wait gives the slot back
 // (record.SlotRule.LinkWaitGivesBack): a rule whose link wait keeps the slot has its started issue
 // hold its row through that wait, so no release frees it, no mark is written and the line places
-// it in no record.LineWaitingOnIssue entry for it. The third is the declared wait that stands on
+// it in no record.LineWaitingOnIssue entry for it. The second is the declared wait that stands on
 // its worker's run (record.LineFacts.DeclaredWaits), which names no issue and is carried as its
 // text (record.StartedWait.WaitingOn): the worker said it waits, and on what, so the issue is not
-// at work while it does. It counts under every rule, as the children wait does. Under the
-// daemon's own rule all three give the slot back.
+// at work while it does. It counts under every rule. Under the daemon's own rule both give the
+// slot back. An open Dispatch child is no wait: it holds its parent's close alone.
 //
 // An issue that keeps no slot where it stands (record.LineFacts.KeepsSlot, which reads
 // SlotRule.KeepsSlotAt) has no row to give back for a wait, whatever its links say. In accepting,

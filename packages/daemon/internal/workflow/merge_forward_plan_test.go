@@ -366,18 +366,14 @@ func withChecks(message record.MergeForwardMessage, checks ...string) record.Mer
 
 // An ask made in implementing covers implementing alone (mergeForwardOnEntry), and a move to where
 // the merge comes next asks nothing at a conflicting head (classify.MergeComesNext). A parent whose
-// last step is the implementer's is held before its retro while an issue beneath it is still in
-// the workflow (holdBeforeRetro). Neither the hold nor its release into the retro once that issue
-// leaves (StartHeldRetro) asks the merge forward again, and neither tells the architect a
-// checks-red notice: the ask of implementing stays on the record. So the parent reaches merging as
-// a parent that moved into its retro at once does: the move into merging asks the merger to merge
+// last step is the implementer's moves into its retro at the implementer's completion whether or
+// not an issue beneath it is still in the workflow: an open child holds nothing of its parent but
+// its close. The move into the retro asks nobody, since the merge comes next, and tells the
+// implementer that the merge is no longer its work; the move into merging asks the merger to merge
 // the base forward (record.ConflictMergeNext), asks the implementer nothing and holds no merger,
-// and the architect's one checks-red notice names merging. Had the hold or its release asked the
-// implementer again, the merge would have stayed the implementer's, and the move into merging
-// would hold the merger (holdStartedWorker) rather than ask it. The case is the parent with an issue
-// beneath it, held and then released when that issue leaves; the control is the same parent with
-// nothing beneath it, which moves into its retro at the implementer's completion.
-func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) {
+// and the architect's one checks-red notice names merging. The case is the parent with an issue
+// beneath it; the control is the same parent with nothing beneath it.
+func TestAMoveIntoTheRetroWhereTheMergeComesNextLeavesTheMergeToTheMerger(t *testing.T) {
 	t.Parallel()
 	unread := &record.BaseRules{Unread: "HTTP 502"}
 	inImplementing := implementerAsked(phase.Implementing, record.ConflictRulesUnread)
@@ -403,31 +399,21 @@ func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) 
 		name  string
 		child bool
 	}{
-		{name: "held before its retro, then released into it", child: true},
+		{name: "an issue beneath it, into its retro at once", child: true},
 		{name: "control: nothing beneath it, into its retro at once"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer")
-			// The release starts the retro only in a tree that runs (StartHeldRetro, record.TreeRunning).
 			seedTreeLifecycle(t, pool, "LEGION-208")
 			if tc.child {
 				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
 			}
 			confirmsConflict(t, pool, unread)
 			completesImplementingAt(t, pool)
-			want := []record.MergeForwardMessage{inImplementing}
-			if tc.child {
-				// The hold and its release make no move's call (holdBeforeRetro, StartHeldRetro), so
-				// the implementer is told of the merger at the move into merging.
-				asksNothingAgain(t, pool, "the implementer's completion", phase.Held, want)
-				childLeavesDone(t, pool, readsAfter(3*time.Minute))
-				asksNothingAgain(t, pool, "the release into the retro", phase.Retro, want)
-			} else {
-				// The move into the retro asks nobody, since the merge comes next, so the implementer
-				// is told there that the merge is no longer its work.
-				want = append(want, withdrawnIn(phase.Retro, record.ConflictRulesUnread))
-				asksNothingAgain(t, pool, "the implementer's completion", phase.Retro, want)
-			}
+			// The move into the retro asks nobody, since the merge comes next, so the implementer
+			// is told there that the merge is no longer its work.
+			want := []record.MergeForwardMessage{inImplementing, withdrawnIn(phase.Retro, record.ConflictRulesUnread)}
+			asksNothingAgain(t, pool, "the implementer's completion", phase.Retro, want)
 
 			applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 				Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "retro done", Commit: conflictHead})
@@ -435,9 +421,6 @@ func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) 
 				t.Fatalf("after the retro's completion LEGION-208 is in %s, want merging", got)
 			}
 			want = append(want, mergerAsked())
-			if tc.child {
-				want = append(want, withdrawnIn(phase.Merging, record.ConflictMergeNext))
-			}
 			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 				t.Fatalf("after the move into merging the merge-forward messages are %+v, want %+v: the merger is asked, the implementer told once that the merge is no longer its work, and no merger is held",
 					got, want)

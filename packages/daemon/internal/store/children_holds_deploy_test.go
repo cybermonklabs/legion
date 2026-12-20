@@ -5,10 +5,28 @@ import (
 	"testing"
 )
 
+// childrenHoldsVersion is the version of the migration that releases the holds open children kept
+// on their parents' work and drops the columns of an issue's wait on its children
+// (20261219223719_children_holds).
+const childrenHoldsVersion = 20261219223719
+
+// childrenHoldsRelease names the release whose way back that migration's header carries, as a
+// failure to read that block names it.
+const childrenHoldsRelease = "the release that holds no work for open children"
+
+// legacyAgentWaitsVersion is the migration before the children holds' release
+// (20261218200127_legacy_agent_waits), through which these tests migrate the release before.
+const legacyAgentWaitsVersion = 20261218200127
+
+// A database the release before wrote holds a parent awaiting its open children with the start of
+// its tester held on the issue's wait, and a parent held from its retro for its children. The
+// deploy releases both: each task runs at its place, waiting for its agent on a start the
+// workflow core owes (agent_wait_effect names the start obligation the migration opens), and each
+// issue stands at the phase that place gives.
 func TestChildrenHoldDeployReleasesStarts(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, 20261218200127)
+	migrateThrough(t, st, legacyAgentWaitsVersion)
 	execAll(t, st,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 			children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_owner)
@@ -41,10 +59,13 @@ func TestChildrenHoldDeployReleasesStarts(t *testing.T) {
 	}
 }
 
+// The control: an issue a person moved to backlog before the deploy, its task stopped, is still
+// in backlog with its task stopped after it. The migration releases only the holds of open
+// children.
 func TestChildrenHoldDeployKeepsBacklogStopped(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, 20261218200127)
+	migrateThrough(t, st, legacyAgentWaitsVersion)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-803', 'LEGION-803', 'LEGION', 'backlog', 'admitted', 1, 'backlog', 'C', 1)`)
 	execAll(t, st, planSQL("LEGION-803", "a:stopped::0")...)

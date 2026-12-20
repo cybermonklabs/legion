@@ -335,9 +335,11 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 // whose word this table serves under `blocked` reads that sentence rather than the sentence of the
 // links that hold it: closing those would not free it while that word stands, so `why` and
 // `admission.held` name one cause. Those served there are the words the ladder reads before
-// dispatch_blocker (record.HeldBefore), and a test holds the two lists equal. Else — the word is
-// dispatch_blocker or a later one, or the issue has no held row — it reads linkReason, whose own
-// text names the links.
+// dispatch_blocker (record.HeldBefore) that a blocked issue can carry, and a test holds the two
+// lists equal: label_off and ancestry are the ladder's words for a root the line leaves behind,
+// and `admission.blocked` names a root only from the line (blockers.Blocked), so no blocked issue
+// carries either. Else — the word is dispatch_blocker or a later one, or the issue has no held row
+// — it reads linkReason, whose own text names the links.
 //
 // An issue the record holds in the workflow that stands in none of the three lists that place
 // one (api.WhyUnlisted) reads its word's sentence under `unlisted`. Every word but
@@ -374,11 +376,11 @@ var heldSentences = map[record.HeldReason]heldSentence{
 		return "Its tree is parked: " + heldBy + " stands in backlog or icebox, " +
 			"and the daemon starts no issue of that tree until that root is put back at todo."
 	}},
-	record.HeldLabelOff: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(string) string {
+	record.HeldLabelOff: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "It is the root of its own tree and its record says the legion label is off, " +
 			"so nothing hands it to the daemon."
 	}},
-	record.HeldAncestry: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
+	record.HeldAncestry: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "Its Dispatch chain reaches live work above it: " + heldBy + ". " +
 			"It stands as that tree's unreleased work."
 	}},

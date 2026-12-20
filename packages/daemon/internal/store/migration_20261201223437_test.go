@@ -148,7 +148,9 @@ func execAll(t *testing.T, store *Store, statements ...string) {
 
 // The migration adds the phase verifying and the records the close of an issue on its checks
 // reads, and moves no row: on a database of every migration below 20261201223437, every issue the
-// upgrade finds, one in each phase but verifying, keeps its phase, its status and its generation.
+// upgrade finds, one in each phase but verifying, keeps its phase, its status and its generation,
+// but the parent waiting on its open children, which the children holds' release
+// (20261219223719), applied after it, takes to the step its wait held, implementing.
 // After it a write of verifying is taken, and before it refused, and a hold from verifying is
 // refused after it as before, since no role works the phase. Each production check it finds reads
 // generation 0, which binds no generation, and relook 0. Each issue reads its tree's generation as
@@ -204,6 +206,10 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 			values ('legion-LEGION-301-implementer', 'delivery-1', 'a task', now())`)
 	const kept = `select row(key, tree, phase, held_from, generation, status)::text from issues order by key`
 	before := rowsAsText(t, store, kept)
+	released := slices.Clone(before)
+	for i, row := range released {
+		released[i] = strings.Replace(row, ",awaiting_children,", ",implementing,", 1)
+	}
 	verifying := `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-399', 'LEGION-399', 'LEGION', 'merged', 'verifying', 1, 'testing', 'A', 1)`
 	if _, err := store.Pool().Exec(ctx, verifying); err == nil || !strings.Contains(err.Error(), "issues_phase_check") {
@@ -214,8 +220,8 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 		t.Fatalf("migrate through the done-by-checks migration: %v", err)
 	}
 
-	if after := rowsAsText(t, store, kept); !reflect.DeepEqual(after, before) {
-		t.Fatalf("the issues after the migration = %v, want each as the release before left it: %v", after, before)
+	if after := rowsAsText(t, store, kept); !reflect.DeepEqual(after, released) {
+		t.Fatalf("the issues after the migration = %v, want each as the release before left it, the waiting parent released: %v", after, released)
 	}
 	if _, err := store.Pool().Exec(ctx, verifying); err != nil {
 		t.Fatalf("write verifying after the migration: %v", err)

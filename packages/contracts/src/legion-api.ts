@@ -597,6 +597,9 @@ const legionTaskView = z.object({
   phaseEntry: z.number().int().nonnegative().optional(),
   givenEntry: z.number().int().nonnegative().optional(),
   phaseEntryRole: nonEmptyString.optional(),
+  /** Why the record holds a held task. A daemon from entry 20261219231253 (children-holds-gone)
+   * writes it to no caller at that entry or later; an older daemon writes it, so it stays
+   * optional. */
   holdReason: nonEmptyString.optional(),
   stoppedReason: nonEmptyString.optional(),
   wait: nonEmptyString.optional(),

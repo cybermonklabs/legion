@@ -702,13 +702,11 @@ func acrossProjectsBasis() record.GateBasis {
 }
 
 // On the database every project's daemon shares, a root of another project that rests on an
-// issue's approval holds that issue's sign-off and close while it is in the workflow, as a root of
-// the issue's own project does (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), whether or not it is a
-// Dispatch child of the issue: Dispatch's own refusal of an acceptance over an open child sees
-// only the issue's direct children, and OTHR-2 stands under OTHR-1, which is done. LEGION's daemon
-// reads OTHR-2's record whatever project it is in (workflow's RestingRoots), so the sign-off of
-// LEGION-1 is refused naming it, and taken once OTHR-2 is done.
-func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
+// issue's approval holds nothing of that issue's sign-off: an open root resting on an approval is
+// no work of the issue's, and only the issue's own children hold its close. So the sign-off of
+// LEGION-1 is taken while OTHR-2, a root of project OTHR under OTHR-1 (done) under LEGION-1 in
+// Dispatch, still plans on it.
+func TestARestingRootOfAnotherProjectHoldsNoSignOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -724,38 +722,19 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 	openTree(t, pool, "OTHR", "OTHR-2")
 	putOutboxGate(t, pool, raw, record.OpenOnBasis(record.DesignGate{Issue: "OTHR-2", ArtifactID: "artifact-othr-2", LatestVersion: 1}, acrossProjectsBasis()))
 
-	judged := func() *intake.Refusal {
-		t.Helper()
-		var refusal *intake.Refusal
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			entry, err := openStepNow(ctx, tx, raw, "LEGION-1")
-			if err != nil {
-				return err
-			}
-			refusal, _, err = engine.SignOffRefusal(ctx, tx, intake.SignOff{Issue: "LEGION-1", By: architectTopicToken(t, "LEGION-1"), Generation: 1, Entry: entry})
-			return err
-		}); err != nil {
-			t.Fatalf("judge the sign-off of LEGION-1: %v", err)
-		}
-		return refusal
-	}
-	if refusal := judged(); refusal == nil || refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" || !strings.Contains(refusal.Message, "OTHR-2") {
-		t.Fatalf("the sign-off of LEGION-1 while OTHR-2 rests on it = %+v, want SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming OTHR-2", refusal)
-	}
-	// OTHR-2 closes as its own daemon's merge leaves it: done, on the rows its run wrote (seedIssueAt).
+	var refusal *intake.Refusal
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		resting, err := raw.Issue(ctx, tx, "OTHR-2")
-		if err != nil || resting == nil {
-			return fmt.Errorf("read OTHR-2: %v (recorded %t)", err, resting != nil)
+		entry, err := openStepNow(ctx, tx, raw, "LEGION-1")
+		if err != nil {
+			return err
 		}
-		resting.Status, resting.DispatchStatus = "done", "done"
-		_, err = seedIssueAt(ctx, tx, raw, *resting, phase.Done)
+		refusal, _, err = engine.SignOffRefusal(ctx, tx, intake.SignOff{Issue: "LEGION-1", By: architectTopicToken(t, "LEGION-1"), Generation: 1, Entry: entry})
 		return err
 	}); err != nil {
-		t.Fatalf("close OTHR-2: %v", err)
+		t.Fatalf("judge the sign-off of LEGION-1: %v", err)
 	}
-	if refusal := judged(); refusal != nil {
-		t.Fatalf("the sign-off of LEGION-1 once OTHR-2 is done = %+v, want it taken", refusal)
+	if refusal != nil {
+		t.Fatalf("the sign-off of LEGION-1 while OTHR-2 rests on it = %+v, want it taken: a resting root holds no sign-off", refusal)
 	}
 }
 

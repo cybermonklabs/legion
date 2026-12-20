@@ -338,3 +338,28 @@ func TestABootConvertsTheGoodLegacyMergeBesideOneTheCoreDeclines(t *testing.T) {
 		}
 	}
 }
+
+// A retry of a merge an earlier release held for its children, before a boot converts it, is
+// refused TASK_STOPPED naming the boot that starts its merger again, and changes nothing: the row
+// stays held for the conversion and no merger starts. The plan's way of starting a stopped task
+// again, a later version of the plan, is no way of starting this one.
+func TestARetryOfAnUnconvertedLegacyMergeIsRefusedNamingTheBoot(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	const key = "LEGION-208"
+	mark := legacyMergeHeldOnTodaysLine(t, pool, engine, key)
+
+	result := applyFacts(t, pool, engine)("retry-legacy-merge", intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision, Reason: "try again"})
+
+	want := "task default of LEGION-208 is a merge an earlier release held for its children; the daemon's next boot starts its merger again. This retry changed nothing."
+	if result.Refusal == nil || result.Refusal.Code != "TASK_STOPPED" || result.Refusal.Message != want {
+		t.Fatalf("the retry of the unconverted legacy merge = %+v, want TASK_STOPPED %q", result.Refusal, want)
+	}
+	if held := legacyRowsHeld(t, pool, key); held != 1 {
+		t.Fatalf("after the refused retry %s holds %d legacy rows, want its one, held for the boot", key, held)
+	}
+	if mergers, retros := mergersAndRetros(t, pool, key, mark); mergers != 0 || retros != 0 {
+		t.Fatalf("the refused retry started %d mergers and %d retros of %s, want none", mergers, retros, key)
+	}
+}
