@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -130,17 +132,23 @@ type actorReplyObs struct {
 }
 
 // actorSendObserved sends req, a step whose answers two builds are compared at, on stack in a
-// request capture of its own that compares the tables entry's route writes
-// (identifierRouteWrites) beside req's own and reads those the W-to-B list's builders read
-// (identifierWToBCaptureTables), as refusal-build captures a form of a route. It answers the step's
-// observation and the log lines the request caused.
+// request capture of its own over the tables actorStepTables gives it, as refusal-build captures a
+// form of a route. It answers the step's observation and the log lines the request caused.
 func actorSendObserved(t *testing.T, stack *identifierRoleStack, entry identifierInventoryEntry, req identifierBuiltRequest) (actorReplyObs, []string) {
 	t.Helper()
-	req.ExtraTables = identifierWithTables(req.ExtraTables, identifierRouteWrites(entry.Method, entry.Pattern))
-	req.ReadTables = identifierWithTables(req.ReadTables, identifierWToBCaptureTables(entry))
+	req = actorStepTables(entry, req)
 	req.inventoryEffects = &identifierRequestEffectDelta{}
 	ans, te, win, logLines, clocks := stack.sendBuiltWitnessed(t, req)
 	return actorObserve(req, ans, te, win, clocks, stack.Health.Commit, stack.Input.DispatchCommit, stack.sentRequest(req, entry.Pattern)), logLines
+}
+
+// actorStepTables is req with the tables a compared step's capture compares, the tables entry's
+// route writes (identifierRouteWrites) beside req's own, and with those the W-to-B list's builders
+// read (identifierWToBCaptureTables) in its read list.
+func actorStepTables(entry identifierInventoryEntry, req identifierBuiltRequest) identifierBuiltRequest {
+	req.ExtraTables = identifierWithTables(req.ExtraTables, identifierRouteWrites(entry.Method, entry.Pattern))
+	req.ReadTables = identifierWithTables(req.ReadTables, identifierWToBCaptureTables(entry))
+	return req
 }
 
 // actorObserve is a step's observation: req's answer ans with its transfer encoding, window and
@@ -447,6 +455,7 @@ func runActorReplyBranch(
 			req.UserAgent = h.nextUserAgent(strings.ToLower(stack.Role) + "-" + rt.name + "-" + branch + "-" + form)
 			req.Renew = func(t *testing.T) { c.renewListenerSession(t, seeded.replier) }
 			obs, logLines := actorSendObserved(t, stack, entry, req)
+			actorReplyLogThreadRows(t, stack, form, obs)
 			logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
 			if err != nil {
 				t.Errorf("%s %s/%s (%s) parse logs: %v", stack.Role, rt.name, branch, form, err)
@@ -492,6 +501,7 @@ func runActorReplyBranch(
 				actorReplyAssertSideQuestionOpen(t, stack, answered.itemID)
 			}
 			obs, logLines := actorSendObserved(t, stack, entry, req)
+			actorReplyLogThreadRows(t, stack, st.name, obs)
 			if obs.ans.status != st.wantStatus {
 				t.Fatalf("%s %s/%s (%s): status=%d, want %d (body=%s)", stack.Role, rt.name, branch, st.name, obs.ans.status, st.wantStatus, string(obs.ans.body))
 			}
@@ -762,13 +772,37 @@ func actorReplyFormValue(replier, form string) (string, []identifierSideTokenPai
 	}
 }
 
+// actorReplyExtraTables is the tables a reply case compares beside its route's writes. They hold
+// the Inbox rows of the replied-to thread: a reply in an issue's thread, as the role and kept
+// branches' messages and every comment branch's are, moves the row of each person who wrote there,
+// through the trigger its insert fires (user_threads_message and user_threads_comment calling
+// user_threads_record, whose update is
+// store/migrations/20261105093501_user_threads_record_dismissed.up.sql:66-71 at W 6cece6d2, :74-79
+// at B e8e1d26b and H).
 func actorReplyExtraTables(c *actorRowCase, branch string) []string {
 	tables := append(append([]string(nil), c.extraTables()...),
-		"message_deliveries", "comment_deliveries", "request_keys", "request_key_steps", "message_send_request_keys")
+		"message_deliveries", "comment_deliveries", "request_keys", "request_key_steps", "message_send_request_keys", "user_threads")
 	if branch == "definition" {
 		tables = append(tables, "definitions")
 	}
 	return tables
+}
+
+// actorReplyLogThreadRows logs, as `reply-thread-rows:`, each user_threads row the capture of step
+// on stack compared, with its version, replied_at and last_reply_id before and after the step.
+func actorReplyLogThreadRows(t *testing.T, stack *identifierRoleStack, step string, obs actorReplyObs) {
+	t.Helper()
+	var rows []string
+	if effects := obs.observed.RequestEffects; effects != nil {
+		for _, row := range effects.Tables["user_threads"] {
+			before, _ := row.Columns["before"].(map[string]any)
+			after, _ := row.Columns["after"].(map[string]any)
+			rows = append(rows, fmt.Sprintf("%s %v version=%v->%v replied_at=%v->%v last_reply_id=%v->%v",
+				row.Key, row.Columns["operation"], before["version"], after["version"],
+				before["replied_at"], after["replied_at"], before["last_reply_id"], after["last_reply_id"]))
+		}
+	}
+	t.Logf("reply-thread-rows: role=%s case=%s step=%s rows=%d %s", stack.Role, t.Name(), step, len(rows), strings.Join(rows, "; "))
 }
 
 func actorReplyCheckFreshHRefusal(
@@ -1307,6 +1341,156 @@ func TestActorReplyBindsEachStacksSeededEnvelope(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+// TestActorReplyComparesTheThreadRowsItsReplyMoves holds a reply step's capture, on a database of
+// this tree's migrations, to the Inbox row its reply moves. Each reply route's step captures the
+// tables actorStepTables gives it over actorReplyExtraTables. A person's post in an issue's thread
+// and a session's reply to it, inserted with the columns the reply's own insert names
+// (insertSessionReply, answerCommentDelivery), move the person's user_threads row through the
+// thread's trigger: the step's capture compares that row, from version 0 with no reply to version
+// 1 with the reply as its last, and the table guard names no user_threads. Two controls must fail
+// the guard: the set the family captured before, without user_threads, names that table as the
+// census found it; and with the step's own set, a session's reply in a direct thread its person
+// dismissed clears the dismissal through its own trigger, and the guard names
+// user_agent_thread_dismissed, which the set does not hold.
+func TestActorReplyComparesTheThreadRowsItsReplyMoves(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	const (
+		person  = `{"kind":"user","id":"` + idRefPersonEmail + `"}`
+		replier = `{"kind":"session","id":"ar1-rp-thread-new"}`
+		target  = "session:ar1-rp-thread-new"
+	)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('ARTH', 'ARTH', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('ARTH-1', 'ARTH', 1, 'Reply threads', '` + person + `', 'U')`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	insert := func(t *testing.T, statement string, args ...any) string {
+		t.Helper()
+		var id string
+		if err := pool.QueryRow(ctx, statement, args...).Scan(&id); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		return id
+	}
+	rowsOf := func(t *testing.T, table string) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `select count(*) from `+table).Scan(&n); err != nil {
+			t.Fatalf("count the rows of %s: %v", table, err)
+		}
+		return n
+	}
+	changed := func(table string, before, after int) string {
+		return fmt.Sprintf("table %s outside the compared set changed: a row of a table outside the case's compared set was inserted, updated or deleted between its two snapshots (rows before=%d after=%d)", table, before, after)
+	}
+	// window snapshots the database with compared as its compared set and read as its read list,
+	// runs write, and snapshots it again, as a step's capture does around its request. It answers
+	// what write answered, the guard's findings that name table, and the delta of the two
+	// snapshots. The inserts stand in for the reply's row alone, so the guard's findings for the
+	// queues its handler settles in its own transaction are not read.
+	window := func(t *testing.T, compared, read []string, table string, write func(t *testing.T) string) (string, []string, *identifierRequestEffectDelta) {
+		t.Helper()
+		before, err := captureEffectTables(ctx, pool, compared, read)
+		if err != nil {
+			t.Fatalf("the snapshot before: %v", err)
+		}
+		written := write(t)
+		after, err := captureEffectTables(ctx, pool, compared, read)
+		if err != nil {
+			t.Fatalf("the snapshot after: %v", err)
+		}
+		delta, err := identifierRequestEffectsDelta(before, after)
+		if err != nil {
+			t.Fatalf("the delta: %v", err)
+		}
+		var named []string
+		for _, finding := range identifierTableGuard(before, after) {
+			if strings.HasPrefix(finding, "table "+table+" ") {
+				named = append(named, finding)
+			}
+		}
+		return written, named, delta
+	}
+	inv := actorRowLoadInventory()
+	for _, rt := range actorReplyRoutes {
+		t.Run(rt.name, func(t *testing.T) {
+			entry, ok := inv[rt.entryID]
+			if !ok {
+				t.Fatalf("inventory missing reply route %s", rt.entryID)
+			}
+			step := actorStepTables(entry, identifierBuiltRequest{ExtraTables: actorReplyExtraTables(&actorRowCase{entry: entry}, "role")})
+			// thread inserts the person's post on the issue, and answers it and the insert of the
+			// session's reply to it.
+			thread := func(t *testing.T) (string, func(t *testing.T) string) {
+				t.Helper()
+				if rt.comment {
+					root := insert(t, `insert into comments (issue_key, author, body) values ('ARTH-1', $1::jsonb, 'Root.') returning id::text`, person)
+					return root, func(t *testing.T) string {
+						return insert(t, `insert into comments (issue_key, author, body, reply_to) values ('ARTH-1', $1::jsonb, 'Reply.', $2::uuid) returning id::text`, replier, root)
+					}
+				}
+				root := insert(t, `insert into messages (issue_key, author, body, target) values ('ARTH-1', $1::jsonb, 'Root.', $2) returning id::text`, person, target)
+				return root, func(t *testing.T) string {
+					return insert(t, `insert into messages (issue_key, author, body, target, in_reply_to) values ('ARTH-1', $1::jsonb, 'Reply.', $2, $3::uuid) returning id::text`, replier, target, root)
+				}
+			}
+
+			root, reply := thread(t)
+			replyID, named, delta := window(t, step.ExtraTables, step.ReadTables, "user_threads", reply)
+			if len(named) != 0 {
+				t.Fatalf("the step compares user_threads, so the guard must not name it: %q", named)
+			}
+			rows := delta.Tables["user_threads"]
+			key := "login=" + idRefPersonEmail + ",thread_id=" + root
+			if len(rows) != 1 || rows[0].Key != key || rows[0].Columns["operation"] != "changed" {
+				t.Fatalf("the step's capture must compare the person's row %s, changed, and no other: %+v", key, rows)
+			}
+			before, _ := rows[0].Columns["before"].(map[string]any)
+			after, _ := rows[0].Columns["after"].(map[string]any)
+			if fmt.Sprint(before["version"]) != "0" || before["last_reply_id"] != nil || before["replied_at"] != nil ||
+				fmt.Sprint(after["version"]) != "1" || after["last_reply_id"] != replyID || after["replied_at"] == nil {
+				t.Fatalf("the person's row must move from version 0 with no reply to version 1 with reply %s as its last: before %v, after %v", replyID, before, after)
+			}
+
+			t.Run("control-the-set-without-user_threads", func(t *testing.T) {
+				_, reply := thread(t)
+				without := slices.DeleteFunc(slices.Clone(step.ExtraTables), func(table string) bool { return table == "user_threads" })
+				_, named, _ := window(t, without, step.ReadTables, "user_threads", reply)
+				n := rowsOf(t, "user_threads")
+				if want := changed("user_threads", n, n); !slices.Equal(named, []string{want}) {
+					t.Fatalf("the guard must name user_threads, outside the set, as %q: %q", want, named)
+				}
+			})
+			if rt.comment {
+				return
+			}
+			t.Run("control-a-dismissal-the-reply-clears", func(t *testing.T) {
+				root := insert(t, `insert into messages (author, body, target) values ($1::jsonb, 'Direct.', $2) returning id::text`, person, target)
+				if _, err := pool.Exec(ctx, `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ($1, $2::uuid, now())`, idRefPersonEmail, root); err != nil {
+					t.Fatalf("dismiss the direct thread: %v", err)
+				}
+				n := rowsOf(t, "user_agent_thread_dismissed")
+				_, named, _ := window(t, step.ExtraTables, step.ReadTables, "user_agent_thread_dismissed", func(t *testing.T) string {
+					return insert(t, `insert into messages (author, body, target, in_reply_to) values ($1::jsonb, 'Reply.', $2, $3::uuid) returning id::text`, replier, target, root)
+				})
+				if want := changed("user_agent_thread_dismissed", n, n-1); !slices.Equal(named, []string{want}) {
+					t.Fatalf("the guard must name the dismissal the reply cleared, outside the set, as %q: %q", want, named)
+				}
+			})
 		})
 	}
 }
