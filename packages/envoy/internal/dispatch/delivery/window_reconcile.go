@@ -389,8 +389,8 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 }
 
 // Refresh first repairs stale mergeability across its repositories: at most windowMergeableReads
-// candidates, oldest dedicated read time first (readStaleMergeability). It then reads what events
-// and issue links left due between complete passes, in this order:
+// candidates, the stalest of their last read and last repair attempt first (readStaleMergeability).
+// It then reads what events and issue links left due between complete passes, in this order:
 //
 //   - directly (readDirect), with the writers-only read of every pass, each open pull request that
 //     holds an approval a review event recorded and no writers-only read has answered
@@ -658,13 +658,16 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 	return err
 }
 
-// Pass reads stale mergeability and each repository within one windowPassTimeout. It gives the
-// first turn to the repository whose last first turn was longest ago, from a shared record, so a
-// repository started near a deadline still gets a full first turn after a lease handoff. An
-// attempt is recorded before its read starts and is not a complete read. The reads remain
-// sequential and share one GraphQL pace. A failure does not stop another unless the deadline ends;
-// a repository the deadline left unstarted is a failure of the pass, logged as not started.
-// Each repository logs its result and failed stage; every call is counted under the window caller.
+// Pass reads each repository, then repairs stale mergeability with what time is left, within one
+// windowPassTimeout, so the first repository of a pass has the whole budget; the repair also runs
+// at each refresh. It gives the first turn to the repository whose last first turn was longest
+// ago, from a shared record, so a repository started near a deadline still gets a full first turn
+// after a lease handoff. An attempt is recorded before its read starts and is not a complete read.
+// Where the order cannot be read, the repositories are read in configuration order. The reads
+// remain sequential and share one GraphQL pace. A failure does not stop another unless the
+// deadline ends; a repository the deadline left unstarted is a failure of the pass, logged as not
+// started. Each repository logs its result and failed stage; every call is counted under the
+// window caller.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -674,12 +677,10 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	start := r.clock.Now()
 	var cost windowPassCost
 	var errs []error
-	if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
-		errs = append(errs, err)
-	}
 	repos, err := r.repositoriesByAttempt(ctx)
 	if err != nil {
 		errs = append(errs, fmt.Errorf("order merge window repositories: %w", err))
+		repos = r.repos
 	}
 	for i, full := range repos {
 		if ctx.Err() != nil {
@@ -688,16 +689,20 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("merge window %s: not started: %w", full, ctx.Err()))
 			continue
 		}
-		_, err := r.pool.Exec(ctx, `
+		if _, err := r.pool.Exec(ctx, `
 			insert into merge_window_reconcile_attempts (repo, attempted_at, first_at)
 			values ($1, clock_timestamp(), case when $2 then clock_timestamp() end)
 			on conflict (repo) do update set attempted_at = excluded.attempted_at,
-				first_at = case when $2 then excluded.first_at else merge_window_reconcile_attempts.first_at end`, full, i == 0)
-		if err == nil {
-			err = r.repository(ctx, full, &cost)
+				first_at = case when $2 then excluded.first_at else merge_window_reconcile_attempts.first_at end`, full, i == 0); err != nil {
+			errs = append(errs, fmt.Errorf("merge window %s: record attempt: %w", full, err))
 		}
-		if err != nil {
+		if err := r.repository(ctx, full, &cost); err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
+		}
+	}
+	if ctx.Err() == nil {
+		if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	r.logUnread(&cost)

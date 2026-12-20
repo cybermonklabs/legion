@@ -71,8 +71,9 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 				where p.heartbeat_at > now() - make_interval(secs => $4))) as read_since
 		)
 		select repo, number, head_sha, base_ref from (
-			-- One head per facts row: a legacy duplicate head spelled in another case would make
-			-- the batch's attempt upsert update one key twice.
+			-- One head per facts row, the spelling the head writer lands on (storedHeadSpelling: the
+			-- first in sort order), so a legacy duplicate in another case neither makes the batch's
+			-- attempt upsert update one key twice nor validates an answer against a stale row.
 			select distinct on (f.repo, h.number) f.repo, h.number, h.head_sha, h.base_ref,
 				greatest(a.attempted_at, f.mergeable_read_at) as touched
 			from pull_request_heads h
@@ -84,7 +85,7 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 				and lower(h.repo) in (select lower(unnest($1::text[]))) and h.state = 'open'
 				and f.head_sha = h.head_sha
 				and (f.mergeable_read_at is null or f.mergeable_read_at < cutoff.read_since)
-			order by f.repo, h.number, (h.repo = f.repo) desc
+			order by f.repo, h.number, h.repo
 		) stale
 		-- The stalest observation or repair attempt first, so an answer GitHub omitted waits
 		-- behind heads nobody tried since, and an ordinary head keeps its observation's place.

@@ -262,7 +262,9 @@ func TestARepairThatTakesItsMinuteLeavesTheOtherRepositoryItsTurn(t *testing.T) 
 	}
 }
 
-// A slow mergeability query must leave part of the pass for the repository read.
+// A slow mergeability repair must not take the time a repository needs: a repository whose read
+// takes 3m20s, inside the four-minute pass alone, completes though the repair would take its
+// whole minute and more.
 func TestMergeabilityRepairLeavesTimeForTheRepository(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -283,7 +285,7 @@ func TestMergeabilityRepairLeavesTimeForTheRepository(t *testing.T) {
 		case <-ctx.Done():
 		}
 	}
-	fake.beforeQueueOf = func(string) { clock.Advance(2 * time.Second) }
+	fake.beforeQueueOf = func(string) { clock.Advance(200 * time.Second) }
 	fake.mu.Unlock()
 	done := make(chan error, 1)
 	go func() { done <- r.Pass(t.Context()) }()
