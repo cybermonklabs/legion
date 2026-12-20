@@ -913,8 +913,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeBotGroupSizes) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_GROUP_SIZES", dispatchMergeBotGroupSizes(args.MergeBotGroupSizes)))
 	}
-	if args.MergeBotCI != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_CI", args.MergeBotCI))
+	if len(args.MergeBotStacks) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_STACKS", dispatchMergeBotStacks(args.MergeBotStacks)))
 	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
@@ -1023,12 +1023,17 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			corev1.VolumeProjectionArgs{ServiceAccountToken: &corev1.ServiceAccountTokenProjectionArgs{Audience: pulumi.String(s.agentSecretsAudience), ExpirationSeconds: pulumi.Int(agentSecretsTokenSeconds), Path: pulumi.String("agent-secrets-account-token")}},
 		}}})
 	}
+	brokerEnv, brokerMounts, brokerVolumes := s.broker.pod()
+	appEnv = append(appEnv, brokerEnv...)
+	appMounts = append(appMounts, brokerMounts...)
+	appVolumes = append(appVolumes, brokerVolumes...)
 	if s.oidcAudience != "" {
 		// Dispatch verifies a caller's projected ServiceAccount token itself, which is how the
 		// secrets broker's judge reads Dispatch. The issuer is this cluster's own unless
-		// oidcIssuer names another, so a token minted in this cluster needs the audience alone;
-		// it is an Output there, rendered once the cluster's project, location and name resolve.
-		// Dispatch refuses half the pair at boot (oidc.ConfigFromEnv), so both render together.
+		// oidcIssuer names another, or names each cluster Dispatch trusts, so a token minted in
+		// this cluster needs the audience alone; it is an Output there, rendered once the
+		// cluster's project, location and name resolve. Dispatch refuses half the pair at boot
+		// (oidc.PairFromEnv), so both render together.
 		issuer := cloud.issuer
 		if s.oidcIssuer != "" {
 			issuer = pulumi.String(s.oidcIssuer).ToStringOutput()
@@ -1067,13 +1072,25 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			secretEnv("DISPATCH_CANCEL_APP_PEM_B64", cancel.keySecretName, cancel.keySecretKey))
 	}
 	if s.azure.embedder {
-		// Meaning search embeds on Azure AI Foundry. The endpoint, and the deployment when given,
-		// are Inputs, rendered once they resolve, with a seed refused then.
+		// Meaning search embeds on Azure AI Foundry. The endpoint, and the deployment, the hedge
+		// deployment and the keep-warm's deployment when given, are Inputs, rendered once they
+		// resolve, with a seed refused then; the keep-warm's interval is plain, rendered as written.
+		// Each of the last four renders only when set, so a deployment that sets none renders the
+		// pod it rendered before them.
 		appEnv = append(appEnv, valueEnv("DISPATCH_EMBEDDER", "azure"),
 			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_ENDPOINT"), Value: refuseDispatchSeed(args.AzureEmbedEndpoint, dispatch, "azureEmbedEndpoint")},
 			valueEnv("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", strconv.Itoa(s.azure.tokensPerMinute)))
 		if args.AzureEmbedDeployment != nil {
 			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedDeployment, dispatch, "azureEmbedDeployment")})
+		}
+		if args.AzureEmbedHedgeDeployment != nil {
+			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedHedgeDeployment, dispatch, "azureEmbedHedgeDeployment")})
+		}
+		if s.azure.keepWarmInterval != "" {
+			appEnv = append(appEnv, valueEnv("DISPATCH_EMBED_KEEP_WARM_INTERVAL", s.azure.keepWarmInterval))
+		}
+		if args.AzureEmbedKeepWarmDeployment != nil {
+			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedKeepWarmDeployment, dispatch, "azureEmbedKeepWarmDeployment")})
 		}
 	}
 	if key, ok := secrets.byVolume(dispatchAzureKeyVolume); ok {

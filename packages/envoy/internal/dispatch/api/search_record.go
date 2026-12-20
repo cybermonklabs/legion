@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -37,8 +38,11 @@ import (
 // search's once its handler has written its answer, with the status it wrote, and an answerer
 // search's when runSearch returns.
 
-// The steps a search's record lists, each one that ran, in the order it ran, with its time and
-// its outcome (searchStep). No two overlap, so their sum is at most the search's total time.
+// The steps a search's record lists, each one that ran, in the order it began, with its time and
+// its outcome (searchStep). No two overlap but the query's embedding, which a search of the present
+// makes beside its BM25 read (runSearch); embed_wait is the part of it the search waited for once
+// its read, and the capped count after it, had answered. So every step but the embedding together
+// take at most the search's total time.
 const (
 	// searchStepIndexes records a present search that read around missing search indexes.
 	searchStepIndexes = "search_indexes"
@@ -52,8 +56,18 @@ const (
 	// keyword statement alone (runKeywordBusy), canceled where its own context ended first.
 	searchStepMeaningSlot = "meaning_slot"
 	// searchStepEmbed is the query's embedding (embedQuery), for a full search with an embedder.
+	// A search of the present makes it beside its BM25 read (queryEmbedding), and the step stands
+	// where the embedding began, before the read's. It lists each call the embedding sent
+	// (searchStep.Calls).
 	searchStepEmbed = "embed"
-	// searchStepBM25Read is the candidate scoring read before the page statement.
+	// searchStepEmbedWait is how long a search of the present waited, once its BM25 read and the
+	// capped count after it (countBM25) had answered, for the embedding it made beside them
+	// (queryEmbedding.collect): zero where the embedding had already answered. It ends timed_out
+	// where the search ended the embedding to keep its page statement's share of the bound
+	// (searchEmbedWaitReserve), and the search then answers by keywords from its read.
+	searchStepEmbedWait = "embed_wait"
+	// searchStepBM25Read is the candidate scoring read before the page statement, which names the
+	// path the read took (searchStep.Path).
 	searchStepBM25Read = "bm25_read"
 	// searchStepStatement is the keyword or meaning statement over the query as typed.
 	searchStepStatement = "statement"
@@ -89,9 +103,11 @@ var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, search
 
 // The reasons a full search's meaning half fell back to keywords, which its record holds whatever
 // the search's status: no embedder configured; the query's embedding ended by its own bound
-// (searchEmbedTimeout); the search's own context ending while it embedded (a person typing on, a
-// client gone, an answer run's deadline); every other failure of the embedding (an embedder error,
-// a wrong number of vectors), the three of searchFallbackReason; and the meaning statement ended by
+// (searchEmbedTimeout), or by the search's bound less what it keeps for the page statement
+// (searchEmbedWaitReserve, queryEmbedding.collect); the search's own context ending while it
+// embedded (a person typing on, a client gone, an answer run's deadline); every other failure of
+// the embedding (an embedder error, a wrong number of vectors), the three of searchFallbackReason;
+// and the meaning statement ended by
 // its bound, after which the one keyword read ran (runMeaningSearchWithFallback), whether it found
 // hits, answered with degraded meaning_timeout, or found none, answered 503 SEARCH_TIMEOUT. That
 // last is the answer's own word for it (contracts.SearchDegradedMeaningTimeout), so the record and
@@ -153,11 +169,56 @@ const searchRecordWriteNote = "Writes nothing itself. Each search the route serv
 var errSearchWithoutOrigin = errors.New("dispatch search: the search names no origin (searchorigin.Origin's zero value), so it runs nothing and stores no record")
 
 // searchStep is one step of a search as its record lists it: its name (searchStepKeys and the
-// rest), how long it took in microseconds, and its outcome (searchOutcomeOK and the rest).
+// rest), how long it took in microseconds, its outcome (searchOutcomeOK and the rest), for the
+// bm25_read step the path its read took, and for the embed step the calls the embedding sent.
 type searchStep struct {
 	Name    string `json:"name"`
 	US      int64  `json:"us"`
 	Outcome string `json:"outcome"`
+	// Path is the path the bm25_read step's read took, wide or narrow (searchBM25Path.String),
+	// which says which index each kind's candidates came from and how they were scored
+	// (searchBM25PathFor). Every other step, a read that failed before it chose its path, and every
+	// step of a record an older build stored leave it out.
+	Path string `json:"path,omitempty"`
+	// Calls are the HTTP calls the embed step's embedding sent to the model service, in the order
+	// they began (queryEmbedders), listed once the embedding has returned, when each call has
+	// ended (endEmbedding, fillEmbedding). An embedder that lists no calls (only an AzureClient
+	// lists them), every other step and every step of a record an older build stored leave it out.
+	Calls []searchEmbedCall `json:"calls,omitempty"`
+}
+
+// searchEmbedCall is one call a search's query embedding sent, as its embed step lists it
+// (embed.Call): the deployment its body named, cut to embed.CallDeploymentMax bytes; its time in
+// microseconds, from its post to the end of its answer; its outcome; whether its answer was the one
+// the search took; its idle time, the microseconds the endpoint's host had had no call from this
+// process when the embedding began (embed.Call.Idle), since the previous call to the host ended,
+// whatever made that call (a search, the related-item check, the embedding queue or the
+// keep-warm), 0 where another call to the host was in flight then and null where none had ended
+// yet on this process, one value for every call of the embedding; the routing headers of Azure's
+// answer (embed.CallHeaders), each made storable UTF-8 and cut to embed.CallHeaderMax bytes; and
+// the names alone of the answer's other headers, sorted, within embed.CallOtherHeadersMax and
+// embed.CallOtherHeaderBytes. Both header members are left out where no answer came.
+type searchEmbedCall struct {
+	Deployment   string            `json:"deployment"`
+	US           int64             `json:"us"`
+	Outcome      string            `json:"outcome" enum:"ok,failed,canceled,timed_out"`
+	Taken        bool              `json:"taken"`
+	IdleUS       *int64            `json:"idle_us"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	OtherHeaders []string          `json:"other_headers,omitempty"`
+}
+
+// searchEmbedCallsOf is calls as an embed step lists them.
+func searchEmbedCallsOf(calls []embed.Call) []searchEmbedCall {
+	listed := make([]searchEmbedCall, len(calls))
+	for index, call := range calls {
+		listed[index] = searchEmbedCall{Deployment: call.Deployment, US: call.Duration.Microseconds(), Outcome: call.Outcome,
+			Taken: call.Taken, Headers: call.Headers, OtherHeaders: call.OtherHeaders}
+		if call.Idle != nil {
+			listed[index].IdleUS = new(call.Idle.Microseconds())
+		}
+	}
+	return listed
 }
 
 // searchRecordFilters is what a search narrowed by, as its record's filters hold it, each left
@@ -364,20 +425,31 @@ func (t *searchTrace) startBM25() searchStepClock {
 	return t.start(searchStepBM25Read)
 }
 
-// finishBM25 records the candidate read. Where the read answered, it moves the statement's start
+// finishBM25 records the candidate read, with path, the name of the path it took
+// (searchBM25Read.path), on its step. Where the read answered, it moves the statement's start
 // later by the read's recorded time, so the statement step is its whole time less the read's and
 // the two steps add up to the time the statement step spanned. Where the read failed, the page
 // statement never runs, and the statement step is dropped.
-func (c searchStepClock) finishBM25(ctx context.Context, err error) {
+func (c searchStepClock) finishBM25(ctx context.Context, err error, path string) {
 	if c.trace == nil {
 		return
 	}
 	us := c.end(searchOutcome(ctx, err))
+	c.trace.steps[len(c.trace.steps)-1].Path = path
 	if err != nil {
 		c.trace.statement = searchStepClock{}
 		return
 	}
-	c.trace.statement.started = c.trace.statement.started.Add(time.Duration(us) * time.Microsecond)
+	c.trace.outsideStatement(us)
+}
+
+// outsideStatement moves the open statement step's start later by us, so a step that ran inside it
+// (the BM25 read, the wait for the embedding made beside it) is not counted as the statement's own
+// time, and the steps add up to the time the statement step spanned.
+func (t *searchTrace) outsideStatement(us int64) {
+	if t != nil && t.statement.trace != nil {
+		t.statement.started = t.statement.started.Add(time.Duration(us) * time.Microsecond)
+	}
 }
 
 // endStatement ends the open statement step now with the outcome of err on ctx, and records
@@ -401,22 +473,71 @@ func (t *searchTrace) handOffStatement(outcome, next string) searchStepClock {
 }
 
 // endEmbedding records the query's embedding, which embedQuery timed, as ended now: its step,
-// with the outcome reason names (none for an embedding that answered), its time as the record's
-// embed_us, and the reason as the search's fallback reason.
-func (c searchStepClock) endEmbedding(reason string) {
-	outcome := searchOutcomeOK
+// with the outcome reason names (none for an embedding that answered) and the calls it sent,
+// which calls lists, and the embedding as one the search waited for (noteEmbedding). embedQuery
+// calls it once the embedding has returned, when each of its calls has ended.
+func (c searchStepClock) endEmbedding(reason string, calls *embed.CallLog) {
+	us := c.end(embeddingOutcome(reason))
+	if c.trace != nil {
+		c.trace.steps[len(c.trace.steps)-1].Calls = searchEmbedCallsOf(calls.Calls())
+	}
+	c.trace.noteEmbedding(us, reason)
+}
+
+// embedCalls is a new log for the calls a search's query embedding sends, nil with no trace, so
+// an embedding of the related-item check, which carries none, lists nothing.
+func (t *searchTrace) embedCalls() *embed.CallLog {
+	if t == nil {
+		return nil
+	}
+	return new(embed.CallLog)
+}
+
+// noteEmbedding records an embedding the search waited for: its time us as the record's embed_us,
+// and reason as the search's fallback reason.
+func (t *searchTrace) noteEmbedding(us int64, reason string) {
+	if t != nil {
+		t.embedUS, t.fallback = &us, reason
+	}
+}
+
+// embeddingOutcome is the outcome of an embedding's step whose fallback reason is reason
+// (searchFallbackReason): ok for none.
+func embeddingOutcome(reason string) string {
 	switch reason {
 	case searchFallbackEmbedCancelled:
-		outcome = searchOutcomeCanceled
+		return searchOutcomeCanceled
 	case searchFallbackEmbedTimeout:
-		outcome = searchOutcomeTimedOut
+		return searchOutcomeTimedOut
 	case searchFallbackEmbedFailed:
-		outcome = searchOutcomeFailed
+		return searchOutcomeFailed
 	}
-	us := c.end(outcome)
-	if c.trace != nil {
-		c.trace.embedUS, c.trace.fallback = &us, reason
+	return searchOutcomeOK
+}
+
+// reserveEmbedding holds the embedding's step's place, now, for an embedding made on a goroutine
+// of its own (queryEmbedding), which builds nothing of the trace; fillEmbedding writes the step
+// there once the search's own goroutine collects the embedding. It answers the place, -1 with no
+// trace.
+func (t *searchTrace) reserveEmbedding() int {
+	if t == nil {
+		return -1
 	}
+	t.steps = append(t.steps, searchStep{Name: searchStepEmbed})
+	return len(t.steps) - 1
+}
+
+// fillEmbedding writes the step of the embedding reserveEmbedding placed at at, with the outcome
+// reason names, its time us and the calls it sent, which calls lists; its caller has waited for
+// the embedding to return, so each call has ended. Only an embedding the search collected is one
+// it waited for (noteEmbedding); one it ended without collecting, as where its read failed or ran
+// out of time, is a step and nothing else of the record.
+func (t *searchTrace) fillEmbedding(at int, us int64, reason string, calls *embed.CallLog) {
+	if t == nil || at < 0 {
+		return
+	}
+	t.steps[at] = searchStep{Name: searchStepEmbed, US: us, Outcome: embeddingOutcome(reason),
+		Calls: searchEmbedCallsOf(calls.Calls())}
 }
 
 // noteShape records the shape of the statement the search chose (noteShape's), the last one

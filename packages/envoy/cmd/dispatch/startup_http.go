@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -36,12 +38,17 @@ func (state *startupState) prepareServer() {
 	// (joinRegistry, registry.go). A process without NATS announces into the database and leaves
 	// the publish to a process whose bus answers. It announces only the commit it registers under,
 	// with the relation kinds this build writes as tuples, the list graph_edges' tuple arm renders.
+	// In the transaction of a pass that finds every live process serving this build's own stamped
+	// commit, it makes the delivery-rank cutover (api.DeliveryRankCutover) the first time, so the
+	// cutover waits for the last live process of the release before, and commits with that
+	// agreement; every later agreement finds it made.
 	var announcements startup.Publisher
 	if natsClient != nil {
 		announcements = natsClient
 	}
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
+		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
 	})
 
 	routesHandler, background := routes.New(appCtx)
@@ -82,6 +89,7 @@ func (state *startupState) prepareServer() {
 		slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
 			searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
 	} else {
+		// Held duty.
 		go func() {
 			defer close(fillStopped)
 			if err := textversions.Run(ctx, textversions.Config{
@@ -126,11 +134,18 @@ func (state *startupState) prepareServer() {
 		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
 	}
 	countsStopped := make(chan struct{})
+	// Timer that stays.
 	go func() {
 		defer close(countsStopped)
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
+	// The embedder's keep-warm (embed.KeepWarm), with DISPATCH_EMBED_KEEP_WARM_INTERVAL set, sends a
+	// query embedding to its one deployment whenever the endpoint's host has gone that long with no
+	// call from this process, until ctx is cancelled. It starts here, as the router that serves
+	// search does, and holds nothing of the database, so the stops that wait for it (waitKeepWarm)
+	// wait only for its call in flight to end with ctx.
+	waitKeepWarm := startKeepWarm(ctx, clock.Real(), boot.Embedder.KeepWarmInterval, state.keepWarm)
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
 	// and its merge-group cancel worker and will not serve: it cancels ctx, waits for all four to
 	// stop, which releases the intakes' holds and the events the cancel worker left waiting, and
@@ -149,6 +164,7 @@ func (state *startupState) prepareServer() {
 	state.routesHandler = routesHandler
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
+	state.waitKeepWarm = waitKeepWarm
 	state.exitAfterIntakes = exitAfterIntakes
 }
 
@@ -164,6 +180,7 @@ func (state *startupState) serve() {
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts, waitCancel := state.waitIntakes, state.waitFill, state.waitCounts, state.waitCancel
+	waitKeepWarm := state.waitKeepWarm
 	outboxStopped := state.outboxStopped
 	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -184,7 +201,9 @@ func (state *startupState) serve() {
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
-	server := newHTTPServer(handler, time.Now)
+	// Every route's request is timed into the request series as its line is written; the probes
+	// and /metrics write no line, so neither they nor a scrape are timed.
+	server := newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
 	// the process with 1: a supervisor must not read a port clash as a clean stop.
@@ -209,6 +228,8 @@ func (state *startupState) serve() {
 	if embedder != nil {
 		embedderIdentity = embedder.Identity()
 	}
+	// joinRegistry starts this process's heartbeat, prune loop and startup announcer;
+	// registry.go classifies each start.
 	registration, err := joinRegistry(ctx, database, processes.Instance{
 		Commit:             buildCommit,
 		DashboardBuild:     dashboardBuild.Build,
@@ -227,6 +248,7 @@ func (state *startupState) serve() {
 			waitIntakes()
 			waitFill()
 			waitCounts()
+			waitKeepWarm()
 			waitCancel()
 			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 			return
@@ -262,13 +284,15 @@ func (state *startupState) serve() {
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
 	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool, and the merge-group cancel's worker, which
-	// releases through the pool the events it left waiting.
+	// statement in flight rolls back through the pool, the embedder's keep-warm, whose call in
+	// flight ends with ctx, and the merge-group cancel's worker, which releases through the pool
+	// the events it left waiting.
 	waitBackground := func() {
 		background.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		waitKeepWarm()
 		waitCancel()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
@@ -300,6 +324,7 @@ func (state *startupState) startEmbeddingQueue() {
 	if state.embedder != nil {
 		slog.Info("dispatch: starting embedding queue")
 	}
+	// Woken loop with a boot coverage pass, after registry admission.
 	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
 }
 
