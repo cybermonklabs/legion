@@ -554,18 +554,26 @@ theorem mainOut_backward (s : State) (t : Core.Time) (b : Backward) (hc : Rows.C
     refine mainOut_of (t := t) ?_
     unfold applyBackward
     dsimp only
-    refine KeepsMain.emit (KeepsMain.moveBack ?_ ?_)
-    · split
-      · exact KeepsMain.emit (KeepsMain.mk hk rfl)
-      · exact KeepsMain.mk hk rfl
-    · split
-      · rw [emit_eq]; exact hti
-      · exact hti
+    refine kmn_ite ?_ (KeepsMain.emit ?_) <;> refine KeepsMain.moveBack ?_ ?_ <;> split
+    all_goals first
+      | exact KeepsMain.emit (KeepsMain.mk hk rfl)
+      | exact KeepsMain.mk hk rfl
+      | (rw [emit_eq]; exact hti)
+      | exact hti
+
+/-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
+theorem KeepsMain.keepLost {a x : Stepping} {l : Option LostWorker} (h : KeepsMain a x) :
+    KeepsMain a (keepLost x l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq x l
+  rw [hk]
+  exact KeepsMain.mk h rfl
 
 /-- What a retry's or a lost worker's decision does makes no task verifying or done: a start held again sets only its
-task's wait for its agent, and an owe or a re-send writes no task. -/
+task's wait for its agent, a start held for the children writes its task awaiting them, a step entered enters a task as
+a move's entry does, and an owe, a re-send or the notice of a stop writes no task. -/
 theorem mainOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hc : Rows.Contract s) (hm : MergeContract s)
-    (hrh : ∀ ti start since, j = .rehold ti start since → ti < s.tasks.length) :
+    (hrh : ∀ ti start since, j = .rehold ti start since → ti < s.tasks.length)
+    (hen : ∀ ti fresh reason, j = .enter ti fresh reason → ti < s.tasks.length) :
     MainOut s (restartOut s t j) := by
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
     KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
@@ -575,8 +583,19 @@ theorem mainOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hc : Rows.
   | rehold ti start since =>
     exact mainOut_of (KeepsMain.waitAgent (KeepsMain.forgetRunningAgent (KeepsMain.mootOwed hk))
       (KeepsMain.fresh_at hk (hrh ti start since rfl)))
-  | reowe o => exact mainOut_of (KeepsMain.owe hk)
+  | reowe o lost =>
+    rw [S6Judge.restartOut_reowe_eq]
+    exact mainOut_of (KeepsMain.owe (KeepsMain.keepLost hk))
   | resend o => exact mainOut_of (KeepsMain.emit hk)
+  | enter ti fresh reason =>
+    rw [S6Judge.restartOut_enter_eq]
+    exact mainOut_of (KeepsMain.enter hk (KeepsMain.fresh_at hk (hen ti fresh reason rfl)))
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact mainOut_of (KeepsMain.emit (KeepsMain.keepLost hk))
+  | awaitChildren ti reason =>
+    rw [S6Judge.restartOut_awaitChildren_eq]
+    exact mainOut_of (KeepsMain.awaitChildren hk (hk.task ti))
 
 /-- Every step of the copy, from a state whose tasks meet the rows' contract and the loader's contract on tasks that
 merge, writes a stepping the walk reaches. -/
@@ -617,12 +636,13 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
     exact mainOut_backward _ _ _ hc hm
   by_cases h11 : (e.kind == EventRetry) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
-    exact mainOut_restartOut _ _ _ hc hm fun _ _ _ hj => (S6Judge.retryJudge_rehold hj).index
+    exact mainOut_restartOut _ _ _ hc hm (fun _ _ _ hj => (S6Judge.retryJudge_rehold hj).index)
+      (fun _ _ _ hj => (S6Judge.retryJudge_enter hj).index)
   by_cases h12 : (e.kind == EventWorkerLost) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
-    exact mainOut_restartOut _ _ _ hc hm fun _ _ _ hj => by
-      rcases S6Judge.workerLostJudge_shape s e.workerLost with h' | ⟨o, h'⟩ <;> rw [h'] at hj <;>
-        exact absurd hj (by simp)
+    exact mainOut_restartOut _ _ _ hc hm
+      (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_rehold _ _ _ _ _ _))
+      (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_enter _ _ _ _ _ _))
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_same hc hm []
 

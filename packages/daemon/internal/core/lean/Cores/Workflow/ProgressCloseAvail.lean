@@ -118,13 +118,14 @@ theorem fields_update {x : Stepping} {issue tree owner : String} {mergerOwed : B
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {effects : List Effect} {at_ : Core.Time}
+    {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
+    {at_ : Core.Time}
     (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
-      openStep⟩,
+      openStep, lostWorkers⟩,
       effects, at_⟩ :=
   h
 
@@ -134,13 +135,14 @@ theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwe
     {planRoles : List String} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {effects : List Effect} {at_ : Core.Time}
+    {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
+    {at_ : Core.Time}
     (hr : RunsHeld x.s.runs runs) (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
-      openStep⟩,
+      openStep, lostWorkers⟩,
       effects, at_⟩ := by
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h
   exact ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11.trans hr⟩
@@ -382,12 +384,12 @@ theorem Fields.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold
   repeat' fields_step
 
 theorem Fields.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Fields a st) : Fields a (awaitChildren st ti t mb c n) := by
+    {reason : String} (h : Fields a st) : Fields a (awaitChildren st ti t mb c n reason) := by
   fields_unfold [Workflow.awaitChildren]
   repeat' fields_step
 
-theorem Fields.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Fields a st) :
-    Fields a (holdsStart st t mb c n).2 := by
+theorem Fields.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : Fields a st) : Fields a (holdsStart st t mb c n reason).2 := by
   show FieldsP a _
   fields_unfold [Workflow.holdsStart]
   repeat' fields_step
@@ -452,11 +454,11 @@ theorem returnLacking_keeps (st : Stepping) :
 
 /-- Where no hold stands, `holdsStart` holds nothing, and at most resets the record of the holds told
 (`ProgressSettle.holdsStart_free`). -/
-theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) (hb : st.s.beneath = [])
-    (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
-    (holdsStart st t mb c n).1 = false ∧
-      ((holdsStart st t mb c n).2 = st ∨
-        (holdsStart st t mb c n).2 =
+theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
+    (hb : st.s.beneath = []) (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
+    (holdsStart st t mb c n reason).1 = false ∧
+      ((holdsStart st t mb c n reason).2 = st ∨
+        (holdsStart st t mb c n reason).2 =
           { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } }) := by
   have hrh : retroHoldOf st.s t = (default, false) := by
     unfold retroHoldOf
@@ -561,7 +563,7 @@ def released (st : Stepping) (i : Nat) : Stepping :=
 /-- The hold's read of the released start (`Step.lean:801`). -/
 abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
   holdsStart (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack (heldW st i).start.report
-    default
+    default (heldW st i).start.reason
 
 /-- The release where a hold holds the start (`Step.lean:803-805`). -/
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
@@ -652,7 +654,7 @@ theorem releaseFree_tasks {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr
   have hRids : (released st i).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
     rw [hRt]; exact SettleFrame.map_id_set rfl
   obtain ⟨-, hH⟩ := holdsStart_free (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack
-    (heldW st i).start.report default hb hr hc
+    (heldW st i).start.report default (reason := (heldW st i).start.reason) hb hr hc
   have hHr : (heldHold st i).2.s.rows = st.s.rows := by
     rcases hH with h | h <;> rw [h] <;> rfl
   obtain ⟨r, hHt⟩ : ∃ r, (heldHold st i).2.s.tasks =

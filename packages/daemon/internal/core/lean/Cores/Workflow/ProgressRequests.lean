@@ -15,14 +15,19 @@ keeps (`ProgressEntry`, `ProgressEntryMoves`). Guarantee 1 reads them as it read
   step of its line, moved to an earlier place of its line) puts the task, its wait cleared, at that place, exempt, and
   enters it moved back (`moveBack_keeps`, `enter_keeps`): the work it reopens has its start owed there (M1), held for
   its busy agent (M2), or its owner told (M7: the sign-off, or its own pull request merged into the issue's base); at a
-  merge the move takes, it is verifying. The carried defects, the run's end and the posted reason are effects alone.
-- `EventRetry` and `EventWorkerLost` (`restartOut`): a refusal, nothing, a re-send (an effect alone), or an owe of the
-  entry the step stands on (M1): the entry of a run of the record of the owe's task, place and role
-  (`retryJudge_run`, `workerLostJudge_run`), so the owe keeps `EntriesBelow`, and `OwesApart` by `RunsApart`. A fresh
-  retry of a task waiting for its agent holds its start again (`rehold_keeps`): the owes of its step withdrawn, its
-  occupant forgotten, and its start held as the busy hand-off holds one (`waitAgent_keeps`, M2). `waitAgent` writes the
-  task waiting for its agent whatever wait it had, so it holds the start of a task that waits for its agent as it holds
-  the start of that task waiting for nothing (`waitAgent_unwaited`).
+  merge the move takes, it is verifying. The carried defects, the run's end and the posted reason are effects alone; a
+  move that holds its start for children posts no reason.
+- `EventRetry` and `EventWorkerLost` (`restartOut`): a refusal, nothing, a re-send (an effect alone), an owe of the
+  entry the step stands on (M1), or a lost worker's stop at its bound (the architect told, an effect alone): the entry
+  of a run of the record of the owe's task, place and role (`retryJudge_run`, `workerLostJudge_run`), so the owe keeps
+  `EntriesBelow`, and `OwesApart` by `RunsApart`; a lost worker's point is kept in `State.lostWorkers`, which no part
+  of the invariant reads (`fr_keepLost`). A fresh retry of a task waiting for its agent holds its start again
+  (`rehold_keeps`): the owes of its step withdrawn, its occupant forgotten, and its start held as the busy hand-off
+  holds one (`waitAgent_keeps`, M2). `waitAgent` writes the task waiting for its agent whatever wait it had, so it holds
+  the start of a task that waits for its agent as it holds the start of that task waiting for nothing
+  (`waitAgent_unwaited`). A retry of a step no run of it has entered enters the task, which runs free there, as a
+  move's entry does (`enter_keeps`, fresh as the retry asks). A retry whose step an open child holds waits on open
+  children, which no state of the invariant has (`NoHolds`).
 -/
 
 namespace Workflow.ProgressRequests
@@ -42,7 +47,7 @@ theorem step_retry {s : State} {e : Event} (hk : e.kind = EventRetry) :
     EventSettle, EventSettleStart, EventWorkPoint, EventBackward, EventRetry]
 
 theorem step_workerLost {s : State} {e : Event} (hk : e.kind = EventWorkerLost) :
-    step s e = restartOut s e.«at» (workerLostJudge s e.workerLost) := by
+    step s e = restartOut s e.«at» (workerLostJudge s e.«at» e.workerLost) := by
   simp [step, hk, workerLost, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
     EventSettle, EventSettleStart, EventWorkPoint, EventBackward, EventRetry, EventWorkerLost]
 
@@ -93,16 +98,22 @@ theorem moveBack_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Progr
   · exact hPQ x hx hne
 
 /-- A move back nothing refuses keeps the invariant: the moved time and the carried defects keep every field it reads,
-the task moves back (`moveBack_keeps`), and the reason is an effect. -/
+the task moves back (`moveBack_keeps`), and the reason, where the move holds no start for children, is an effect. -/
 theorem applyBackward_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Time} {b : Backward} {ti : Nat}
     {target : Int64} (h : InvAt P s) (hm : S6Judge.Moves s b ti target) :
     ProgressEntry.Keeps P (applyBackward { s, effects := [], «at» := at_ } ti target b) := by
   have hM : ProgressEntry.Keeps P { ({ s, effects := [], «at» := at_ } : Stepping) with s.movedAt := at_ } :=
     (ProgressEntry.Keeps.start h).fr (ProgressEntry.fr_movedAt { s, effects := [], «at» := at_ } at_)
   have htarget := ProgressReport.stepAt_before hm.onLine hm.pos hm.earlier
+  have hpost : ∀ (M : Stepping) (c : Bool) (e : Effect), ProgressEntry.Keeps P M →
+      ProgressEntry.Keeps P (if c = true then M else (emit M e).2) := by
+    intro M c e hK
+    split
+    · exact hK
+    · exact ProgressEntry.emit_keeps hK _
   unfold applyBackward
   dsimp only
-  refine ProgressEntry.emit_keeps ?_ _
+  refine hpost _ _ _ ?_
   split
   · exact moveBack_keeps (ProgressEntry.emit_keeps hM _) hm.index hm.running htarget (fun x hx _ => hx) _ _ _
   · exact moveBack_keeps hM hm.index hm.running htarget (fun x hx _ => hx) _ _ _
@@ -125,19 +136,26 @@ theorem eventKeeps_backward : EventKeeps step EventBackward := by
 
 /-! ## The retry and the lost worker -/
 
-/-- What `restartOut` reads of a decision that holds a start again or owes an entry: the held start's task runs at a
-step of its line waiting for its agent, its start on the claim its line gives; the owe is of the entry of a run of the
-record, of the owe's task, place and role. -/
+/-- What `restartOut` reads of a decision that holds a start again, owes an entry, enters a step or holds a start for
+the children: the held start's task runs at a step of its line waiting for its agent, its start on the claim its line
+gives; the owe is of the entry of a run of the record, of the owe's task, place and role; the task entered runs free at
+a step of its line; a hold for the children has open children to wait on. -/
 def RestartFits (s : State) : Restart → Prop
   | .rehold ti start _ =>
     ti < s.tasks.length ∧ (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).2 = true ∧
       (s.tasks.getD ti default).state = TaskRunning ∧ (s.tasks.getD ti default).wait = WaitAgent ∧
       start.claim = claimOf s (s.tasks.getD ti default) (s.tasks.getD ti default).«at»
-  | .reowe o => ∃ u ∈ s.runs, u.task = o.task ∧ u.place = o.place ∧ u.role = o.role ∧ u.entry = o.entry
+  | .reowe o _ => ∃ u ∈ s.runs, u.task = o.task ∧ u.place = o.place ∧ u.role = o.role ∧ u.entry = o.entry
+  | .enter ti _ _ =>
+    ti < s.tasks.length ∧ (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).2 = true ∧
+      (s.tasks.getD ti default).state = TaskRunning ∧
+      runsFreeAt s.tasks (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» = true
+  | .awaitChildren _ _ => s.openChildren ≠ []
   | _ => True
 
 /-- A retry's owe is of the run its step stands on (`entryRun`), which the judge found. -/
-theorem retryJudge_run {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} (h : retryJudge s at_ r = .reowe o) :
+theorem retryJudge_run {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {lost : Option LostWorker}
+    (h : retryJudge s at_ r = .reowe o lost) :
     ∃ u ∈ s.runs, u.task = o.task ∧ u.place = o.place ∧ u.role = o.role ∧ u.entry = o.entry := by
   unfold retryJudge at h
   dsimp only at h
@@ -153,18 +171,23 @@ theorem retryJudge_run {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} (h : 
   · split at h <;> simp at h
   split at h
   · simp at h
-  rename_i hfree
-  simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hfree
+  split at h
+  · simp at h
+  split at h
+  · simp at h
+  rename_i hfound
+  simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hfound
   split at h
   · simp at h
   · simp only [Restart.reowe.injEq] at h
-    subst h
-    obtain ⟨hm, ht, hp, hr⟩ := (ProgressReport.entryRun_spec _ _ _ _).2 hfree.1.2
+    obtain ⟨rfl, -⟩ := h
+    obtain ⟨hm, ht, hp, hr⟩ := (ProgressReport.entryRun_spec _ _ _ _).2 hfound.1
     exact ⟨_, hm, ht, hp, hr, rfl⟩
 
 /-- A lost worker's owe is of the run its step stands on: the judge reads that run's entry as the lost run's, which is
 not 0, so it found it. -/
-theorem workerLostJudge_run {s : State} {w : WorkerLost} {o : Owe} (h : workerLostJudge s w = .reowe o) :
+theorem workerLostJudge_run {s : State} {at_ : Core.Time} {w : WorkerLost} {o : Owe} {lost : Option LostWorker}
+    (h : workerLostJudge s at_ w = .reowe o lost) :
     ∃ u ∈ s.runs, u.task = o.task ∧ u.place = o.place ∧ u.role = o.role ∧ u.entry = o.entry := by
   unfold workerLostJudge at h
   split at h
@@ -176,8 +199,10 @@ theorem workerLostJudge_run {s : State} {w : WorkerLost} {o : Owe} (h : workerLo
   split at h
   · exact absurd h (by simp)
   rename_i hc
+  split at h
+  · exact absurd h (by simp)
   simp only [Restart.reowe.injEq] at h
-  subst h
+  obtain ⟨rfl, -⟩ := h
   simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false, bne_iff_ne, ne_eq,
     Decidable.not_not, beq_iff_eq] at hc
   obtain ⟨⟨⟨⟨⟨h0, he⟩, -⟩, -⟩, -⟩, -⟩ := hc
@@ -195,15 +220,33 @@ theorem retryJudge_fits (s : State) (at_ : Core.Time) (r : Retry) : RestartFits 
   | refused => trivial
   | nothing => trivial
   | resend => trivial
+  | stopped => trivial
   | rehold ti start since =>
     have R := S6Judge.retryJudge_rehold h
     exact ⟨R.index, R.onLine, R.running, R.waits, R.claim⟩
-  | reowe o => exact retryJudge_run h
+  | reowe o lost => exact retryJudge_run h
+  | enter ti fresh reason =>
+    have E := S6Judge.retryJudge_enter h
+    exact ⟨E.index, E.onLine, E.running, E.free⟩
+  | awaitChildren ti reason =>
+    show s.openChildren ≠ []
+    intro h0
+    have hc := (S6Judge.retryJudge_awaitChildren h).holds
+    unfold childrenHold at hc
+    simp [h0] at hc
 
-theorem workerLostJudge_fits (s : State) (w : WorkerLost) : RestartFits s (workerLostJudge s w) := by
-  rcases S6Judge.workerLostJudge_shape s w with h | ⟨o, h⟩ <;> rw [h]
+theorem workerLostJudge_fits (s : State) (at_ : Core.Time) (w : WorkerLost) :
+    RestartFits s (workerLostJudge s at_ w) := by
+  rcases S6Judge.workerLostJudge_shape s at_ w with h | ⟨o, p, h⟩ | ⟨o, p, l, h⟩ <;> rw [h]
   · trivial
   · exact workerLostJudge_run h
+  · trivial
+
+/-- A lost worker's point (`keepLost`) writes the lost workers alone, which `Same` does not read, and adds no effect. -/
+theorem fr_keepLost (a : Stepping) (l : Option LostWorker) : ProgressEntry.Fr a (keepLost a l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq a l
+  rw [hk]
+  exact ⟨by same_rfl, ProgressEntry.grows_of_eq rfl rfl⟩
 
 /-- `waitAgent` reads no wait of the task it holds: it writes the task waiting for its agent at its own index, so it
 holds the start of a task that waits for its agent as it holds that of the same task waiting for nothing. -/
@@ -285,8 +328,11 @@ theorem rehold_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Time} 
   · exact absurd rfl hne
   · exact hx
 
-/-- `restartOut` keeps the invariant where its decision fits the state (`RestartFits`): a refusal and a re-send add an
-effect, nothing changes nothing, an owe is of a run of the record, and a held start is held again (`rehold_keeps`). -/
+/-- `restartOut` keeps the invariant where its decision fits the state (`RestartFits`): a refusal, a re-send and the
+notice of a stop add an effect (a stop's point is kept in the lost workers, which `Same` does not read), nothing changes
+nothing, an owe is of a run of the record, a held start is held again (`rehold_keeps`), and a step entered enters a
+task that runs free there, exempt for its entry (`enter_keeps`). A hold for the children waits on open children, which
+no state of the invariant has (`NoHolds`). -/
 theorem restartOut_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Time} {d : Restart} (h : InvAt P s)
     (hf : RestartFits s d) (hp : IdsPositive (restartOut s at_ d).2) : InvAt P (restartOut s at_ d).1 := by
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := at_ } := ProgressEntry.Keeps.start h
@@ -294,9 +340,13 @@ theorem restartOut_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Ti
   | refused status code words => exact ProgressReport.invAt_refuse h0 hp
   | nothing => exact h
   | resend o => exact (ProgressEntry.emit_keeps h0 _).invAt hp
-  | reowe o =>
+  | reowe o lost =>
     obtain ⟨u, hu, ht, hpl, hr, he⟩ := hf
-    refine (ProgressEntry.owe_keeps h0 _ o ?_ ?_).invAt hp
+    obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq { s, effects := [], «at» := at_ } lost
+    have hK := h0.fr (fr_keepLost { s, effects := [], «at» := at_ } lost)
+    rw [hk] at hK
+    rw [S6Judge.restartOut_reowe_eq, hk] at hp ⊢
+    refine (ProgressEntry.owe_keeps hK _ o ?_ ?_).invAt hp
     · rw [← he, ← hr]
       exact ProgressReport.int64_le_max_left (ProgressReport.le_highestEntry hu _ rfl)
     · intro x hx h1 h2 h3 h4
@@ -305,6 +355,27 @@ theorem restartOut_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Ti
   | rehold ti start since =>
     obtain ⟨hi, hon, hrun, hwa, hcl⟩ := hf
     exact (rehold_keeps h hi hon hrun hwa hcl since).invAt hp
+  | enter ti fresh reason =>
+    obtain ⟨hi, hon, hrun, hfree⟩ := hf
+    have hN : (s.tasks.map (·.id)).Nodup := (ProgressEntry.invAt_iff.mp h).1.contract.nodup
+    have hw : (s.tasks.getD ti default).wait = "" := by
+      unfold runsFreeAt at hfree
+      rw [C5Frames.taskIndex_nodup hN hi] at hfree
+      simp only [Bool.and_eq_true, beq_iff_eq] at hfree
+      exact hfree.1.2
+    have hK : ProgressEntry.Keeps (((s.tasks.getD ti default).id, (s.tasks.getD ti default).«at») :: P)
+        { s, effects := [], «at» := at_ } := h0.mono fun x hx => List.mem_cons_of_mem _ hx
+    rw [S6Judge.restartOut_enter_eq] at hp ⊢
+    refine (ProgressEntry.enter_keeps hK hi rfl hrun hw hon List.mem_cons_self ?_ false default reason default
+      fresh).invAt hp
+    intro x hx hne
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact absurd rfl hne
+    · exact hx
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq] at hp ⊢
+    exact (ProgressEntry.emit_keeps (h0.fr (fr_keepLost _ (some lost))) _).invAt hp
+  | awaitChildren ti reason => exact absurd (ProgressEntry.invAt_iff.mp h).1.noHolds.2.2.2.1 hf
 
 /-- **A retry keeps the invariant within a fact** (`restartOut_keeps`, `retryJudge_fits`). -/
 theorem eventKeeps_retry : EventKeeps step EventRetry := by
@@ -318,7 +389,7 @@ theorem eventKeeps_workerLost : EventKeeps step EventWorkerLost := by
   intro e s P hk h _ hid
   rw [step_workerLost hk] at hid ⊢
   rw [pendAfter_request (Or.inr (Or.inr hk))]
-  exact restartOut_keeps h (workerLostJudge_fits s e.workerLost) hid
+  exact restartOut_keeps h (workerLostJudge_fits s e.«at» e.workerLost) hid
 
 end Workflow.ProgressRequests
 

@@ -698,12 +698,12 @@ theorem KeepsStarts.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Ret
   repeat' keeps_step
 
 theorem KeepsStarts.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsStarts a x) : KeepsStarts a (awaitChildren x ti t mb c n) := by
+    {reason : String} (h : KeepsStarts a x) : KeepsStarts a (awaitChildren x ti t mb c n reason) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' keeps_step
 
-theorem KeepsStarts.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsStarts a x) : KeepsP a (holdsStart x t mb c n) := by
+theorem KeepsStarts.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : KeepsStarts a x) : KeepsP a (holdsStart x t mb c n reason) := by
   show KeepsP a _
   ok_unfold [Workflow.holdsStart]
   repeat' keeps_step
@@ -726,7 +726,8 @@ theorem KeepsStarts.enterReady {a x : Stepping} {t : Task} {step : LineStep} {cl
   repeat' keeps_step
 
 theorem KeepsStarts.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : KeepsStarts a x) : KeepsStarts a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} {fresh : Bool} (h : KeepsStarts a x) :
+    KeepsStarts a (enter x t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]
   repeat' keeps_step
 
@@ -1103,13 +1104,21 @@ theorem keptBy_backward (s : State) (t : Core.Time) (b : Backward) : KeptBy s (b
   · refine keptBy_of (a := { s, effects := [], «at» := t }) ?_ rfl
     unfold applyBackward
     dsimp only
-    refine KeepsStarts.emit (KeepsStarts.moveBack ?_)
-    split
-    · exact KeepsStarts.emit (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)
-    · exact KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl
+    refine keeps_ite (KeepsStarts.moveBack ?_) (KeepsStarts.emit (KeepsStarts.moveBack ?_)) <;> split
+    all_goals first
+      | exact KeepsStarts.emit (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)
+      | exact KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl
+
+/-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
+theorem KeepsStarts.keepLost {a x : Stepping} {l : Option LostWorker} (h : KeepsStarts a x) :
+    KeepsStarts a (keepLost x l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq x l
+  rw [hk]
+  exact KeepsStarts.mk h rfl rfl rfl
 
 /-- What a retry's or a lost worker's decision does keeps the held starts or ends them: a start held again ends the
-task's earlier wait (`waitAgent`), and an owe or a re-send writes no wait. -/
+task's earlier wait (`waitAgent`), a step entered holds or owes its start as a move's entry does, and an owe, a re-send
+or the notice of a stop writes no wait. -/
 theorem keptBy_restartOut (s : State) (t : Core.Time) (j : Restart) : KeptBy s (restartOut s t j) := by
   cases j with
   | refused status code words => exact keptBy_refuse (KeepsStarts.refl _) rfl
@@ -1117,8 +1126,21 @@ theorem keptBy_restartOut (s : State) (t : Core.Time) (j : Restart) : KeptBy s (
   | rehold ti start since =>
     exact keptBy_of (a := { s, effects := [], «at» := t })
       (KeepsStarts.waitAgent (KeepsStarts.forgetRunningAgent (KeepsStarts.mootOwed (KeepsStarts.refl _)))) rfl
-  | reowe o => exact keptBy_of (a := { s, effects := [], «at» := t }) (KeepsStarts.owe (KeepsStarts.refl _)) rfl
+  | reowe o lost =>
+    rw [S6Judge.restartOut_reowe_eq]
+    exact keptBy_of (a := { s, effects := [], «at» := t })
+      (KeepsStarts.owe (KeepsStarts.keepLost (KeepsStarts.refl _))) rfl
   | resend o => exact keptBy_of (a := { s, effects := [], «at» := t }) (KeepsStarts.emit (KeepsStarts.refl _)) rfl
+  | enter ti fresh reason =>
+    rw [S6Judge.restartOut_enter_eq]
+    exact keptBy_of (a := { s, effects := [], «at» := t }) (KeepsStarts.enter (KeepsStarts.refl _)) rfl
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact keptBy_of (a := { s, effects := [], «at» := t })
+      (KeepsStarts.emit (KeepsStarts.keepLost (KeepsStarts.refl _))) rfl
+  | awaitChildren ti reason =>
+    rw [S6Judge.restartOut_awaitChildren_eq]
+    exact keptBy_of (a := { s, effects := [], «at» := t }) (KeepsStarts.awaitChildren (KeepsStarts.refl _)) rfl
 
 /-- Every step of the copy keeps its input's held starts, or ends them. -/
 theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by

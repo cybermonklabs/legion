@@ -29,7 +29,7 @@ theorem control : (Workflow.step (at_ 3) (NewWorkerLost 200 lostTester)).1.owed.
 theorem refutes : ¬ LostWorkerOwed step := by
   intro h
   have hk := (h (at_ 3) 200 lostTester (run 3 Tester "t" 1) (by decide +kernel) rfl rfl (by decide) (by decide)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
   revert hk
   decide +kernel
 

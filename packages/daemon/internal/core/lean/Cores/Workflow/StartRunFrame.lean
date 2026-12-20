@@ -87,12 +87,13 @@ theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {effects : List Effect}
-    {at' : Core.Time}
+    {lostWorkers : List LostWorker} {at' : Core.Time}
     (h : Rf X G x) :
     Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, openStep⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, openStep, lostWorkers⟩,
+      effects, at'⟩ :=
   h
 
 theorem rf_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Rf X G m) (hk : ∀ y, Rf X G y → Rf X G (k y)) :
@@ -406,12 +407,12 @@ theorem Rf.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   repeat' rf_step
 
 theorem Rf.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Rf X G st) : Rf X G (awaitChildren st ti t mb c n) := by
+    {reason : String} (h : Rf X G st) : Rf X G (awaitChildren st ti t mb c n reason) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' rf_step
 
-theorem Rf.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Rf X G st) :
-    Rf X G (holdsStart st t mb c n).2 := by
+theorem Rf.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : Rf X G st) : Rf X G (holdsStart st t mb c n reason).2 := by
   show RfP X G _
   ok_unfold [Workflow.holdsStart]
   repeat' rf_step
@@ -499,10 +500,16 @@ theorem Rf.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
   ok_unfold [Workflow.enterReady]
   repeat' rf_step
 
-theorem Rf.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Rf X G st) : Rf X G (enter st t mb c reason n) := by
+theorem Rf.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
+    (h : Rf X G st) : Rf X G (enter st t mb c reason n fresh) := by
   ok_unfold [Workflow.enter]
   repeat' rf_step
+
+/-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
+theorem Rf.keepLost {st : Stepping} {l : Option LostWorker} (h : Rf X G st) : Rf X G (keepLost st l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq st l
+  rw [hk]
+  exact h
 
 theorem Rf.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Rf X G st) :
     Rf X G (moveOn st ti c n w) := by
@@ -728,10 +735,7 @@ theorem backward_runsKept (s : State) (t : Core.Time) (b : Backward) : RunsKept 
   · refine runsKept_of ?_
     unfold applyBackward
     dsimp only
-    refine rf_emit (Rf.moveBack ?_)
-    split
-    · exact rf_emit h0
-    · exact h0
+    refine rf_ite (Rf.moveBack ?_) (rf_emit (Rf.moveBack ?_)) <;> split <;> first | exact rf_emit h0 | exact h0
 
 theorem restartOut_runsKept (s : State) (t : Core.Time) (j : Restart) : RunsKept s (restartOut s t j) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
@@ -739,8 +743,19 @@ theorem restartOut_runsKept (s : State) (t : Core.Time) (j : Restart) : RunsKept
   | refused status code words => exact runsKept_refuse h0
   | nothing => exact runsKept_same s
   | rehold ti start since => exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
-  | reowe o => exact runsKept_of (Rf.owe h0)
+  | reowe o lost =>
+    rw [S6Judge.restartOut_reowe_eq]
+    exact runsKept_of (Rf.owe (Rf.keepLost h0))
   | resend o => exact runsKept_of (rf_emit h0)
+  | enter ti fresh reason =>
+    rw [S6Judge.restartOut_enter_eq]
+    exact runsKept_of (Rf.enter h0)
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact runsKept_of (rf_emit (Rf.keepLost h0))
+  | awaitChildren ti reason =>
+    rw [S6Judge.restartOut_awaitChildren_eq]
+    exact runsKept_of (Rf.awaitChildren h0)
 
 /-- The core's step opens no run: every event leaves a sublist of the input's open runs, at the input's generation.
 The one write of `OpenRuns` is the run end's, which drops the runs it finds over. -/

@@ -235,16 +235,13 @@ theorem retryJudge_rehold {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {
       simp only [hrun', hne, Bool.false_eq_true, ↓reduceIte] at hrole
       exact hrole
     exact ⟨index_of_onLine hon, hon, hrun', by simpa using hw, hrole', rfl, hf.1, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · split at h
-    · exact absurd h (by simp)
-    split at h
-    · exact absurd h (by simp)
-    · exact absurd h (by simp)
+  · repeat' (split at h)
+    all_goals exact absurd h (by simp)
 
 /-- What an owe or a re-send of a retry reads: the task the owe names runs free at the owe's place, and the owe is one
 the core makes, of the retry's role and Fresh. -/
-theorem retryJudge_owes {s : State} {at_ : Core.Time} {r : Retry} {o : Owe}
-    (h : retryJudge s at_ r = .reowe o ∨ retryJudge s at_ r = .resend o) :
+theorem retryJudge_owes {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {lost : Option LostWorker}
+    (h : retryJudge s at_ r = .reowe o lost ∨ retryJudge s at_ r = .resend o) :
     runsFreeAt s.tasks o.task o.place = true ∧ o.resent = false ∧ o.fresh = r.fresh ∧ o.role = r.role ∧
       o.task = (s.tasks.getD (retryScope s r) default).id := by
   unfold retryJudge at h
@@ -262,15 +259,142 @@ theorem retryJudge_owes {s : State} {at_ : Core.Time} {r : Retry} {o : Owe}
   split at h
   · simp at h
   rename_i hfree
-  simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hfree
-  split at h <;>
-  · simp only [Restart.reowe.injEq, Restart.resend.injEq, reduceCtorEq, or_false, false_or] at h
+  have hfree' : runsFreeAt s.tasks (s.tasks.getD (retryScope s r) default).id
+      (s.tasks.getD (retryScope s r) default).«at» = true := by simpa using hfree
+  split at h
+  · simp at h
+  split at h
+  · simp at h
+  split at h
+  · simp only [Restart.resend.injEq, reduceCtorEq, false_or] at h
     subst h
-    exact ⟨hfree.1.1, rfl, rfl, rfl, rfl⟩
+    exact ⟨hfree', rfl, rfl, rfl, rfl⟩
+  · simp only [Restart.reowe.injEq, reduceCtorEq, or_false] at h
+    obtain ⟨rfl, -⟩ := h
+    exact ⟨hfree', rfl, rfl, rfl, rfl⟩
 
-/-- A lost worker owes the entry again or changes nothing. -/
-theorem workerLostJudge_shape (s : State) (w : WorkerLost) :
-    workerLostJudge s w = .nothing ∨ ∃ o, workerLostJudge s w = .reowe o := by
+/-- What a retry that enters its task's step reads: a task of the input at `ti`, running at a step of its line whose
+role the retry names, free at its place; the entry is fresh as the retry asks, for the retry's reason. -/
+structure Enters (s : State) (r : Retry) (ti : Nat) (fresh : Bool) (reason : String) : Prop where
+  index : ti < s.tasks.length
+  onLine : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).2 = true
+  running : (s.tasks.getD ti default).state = TaskRunning
+  free : runsFreeAt s.tasks (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» = true
+  role : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.role = r.role
+  asked : fresh = r.fresh
+  why : reason = r.reason
+  scope : ti = retryScope s r
+
+theorem retryJudge_enter {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {fresh : Bool} {reason : String}
+    (h : retryJudge s at_ r = .enter ti fresh reason) : Enters s r ti fresh reason := by
+  unfold retryJudge at h
+  dsimp only at h
+  split at h
+  · exact absurd h (by simp)
+  rename_i h1
+  split at h
+  · exact absurd h (by simp)
+  rename_i h2
+  split at h
+  · exact absurd h (by simp)
+  split at h
+  · exact absurd h (by simp)
+  split at h
+  · split at h <;> exact absurd h (by simp)
+  split at h
+  · exact absurd h (by simp)
+  rename_i hfree
+  split at h
+  · exact absurd h (by simp)
+  split at h
+  · simp only [Restart.enter.injEq] at h
+    obtain ⟨hti, hfr, hre⟩ := h
+    subst hti
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at h1
+    simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at h1
+    obtain ⟨-, ⟨⟨hon, hrole⟩, hrun⟩⟩ := h1
+    have hrun' : (s.tasks.getD (retryScope s r) default).state = TaskRunning := by
+      rcases hrun with hrun | hrun
+      · exact hrun
+      · exact absurd (by simpa using hrun) h2
+    have hrole' : (stepAt (s.tasks.getD (retryScope s r) default)
+        (s.tasks.getD (retryScope s r) default).«at»).1.role = r.role := by
+      have hne : (TaskRunning == TaskHeldForChildren) = false := by decide
+      unfold retryRole at hrole
+      simp only [hrun', hne, Bool.false_eq_true, ↓reduceIte] at hrole
+      exact hrole
+    exact ⟨index_of_onLine hon, hon, hrun', by simpa using hfree, hrole', hfr.symm, hre.symm, rfl⟩
+  · repeat' (split at h)
+    all_goals exact absurd h (by simp)
+
+/-- What a retry that holds its task's start for the children reads: a task of the input at `ti`, running at a step of
+its line whose role the retry names, free at its place, whose step an open child holds (`childrenHold`); the hold's
+reason is the retry's. -/
+structure AwaitsChildren (s : State) (at_ : Core.Time) (r : Retry) (ti : Nat) (reason : String) : Prop where
+  index : ti < s.tasks.length
+  onLine : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).2 = true
+  running : (s.tasks.getD ti default).state = TaskRunning
+  free : runsFreeAt s.tasks (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» = true
+  role : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.role = r.role
+  holds : childrenHold { s, effects := [], «at» := at_ } (s.tasks.getD ti default)
+    (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = true
+  why : reason = r.reason
+  scope : ti = retryScope s r
+
+theorem retryJudge_awaitChildren {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {reason : String}
+    (h : retryJudge s at_ r = .awaitChildren ti reason) : AwaitsChildren s at_ r ti reason := by
+  unfold retryJudge at h
+  dsimp only at h
+  split at h
+  · exact absurd h (by simp)
+  rename_i h1
+  split at h
+  · exact absurd h (by simp)
+  rename_i h2
+  split at h
+  · exact absurd h (by simp)
+  split at h
+  · exact absurd h (by simp)
+  split at h
+  · split at h <;> exact absurd h (by simp)
+  split at h
+  · exact absurd h (by simp)
+  rename_i hfree
+  split at h
+  · rename_i hch
+    simp only [Restart.awaitChildren.injEq] at h
+    obtain ⟨hti, hre⟩ := h
+    subst hti
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at h1
+    simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at h1
+    obtain ⟨-, ⟨⟨hon, hrole⟩, hrun⟩⟩ := h1
+    have hrun' : (s.tasks.getD (retryScope s r) default).state = TaskRunning := by
+      rcases hrun with hrun | hrun
+      · exact hrun
+      · exact absurd (by simpa using hrun) h2
+    have hrole' : (stepAt (s.tasks.getD (retryScope s r) default)
+        (s.tasks.getD (retryScope s r) default).«at»).1.role = r.role := by
+      have hne : (TaskRunning == TaskHeldForChildren) = false := by decide
+      unfold retryRole at hrole
+      simp only [hrun', hne, Bool.false_eq_true, ↓reduceIte] at hrole
+      exact hrole
+    exact ⟨index_of_onLine hon, hon, hrun', by simpa using hfree, hrole', hch, hre.symm, rfl⟩
+  · repeat' (split at h)
+    all_goals exact absurd h (by simp)
+
+/-- Over tasks of distinct ids, the task a retry enters is the one `runsFreeAt` reads: it waits for nothing. -/
+theorem Enters.wait {s : State} {r : Retry} {ti : Nat} {fresh : Bool} {reason : String}
+    (h : Enters s r ti fresh reason) (hN : (s.tasks.map (·.id)).Nodup) : (s.tasks.getD ti default).wait = "" := by
+  have hfree := h.free
+  unfold runsFreeAt at hfree
+  rw [C5Frames.taskIndex_nodup hN h.index] at hfree
+  simp only [Bool.and_eq_true, beq_iff_eq] at hfree
+  exact hfree.1.2
+
+/-- A lost worker owes the entry again with its point, stops at its bound with its point, or changes nothing. -/
+theorem workerLostJudge_shape (s : State) (at_ : Core.Time) (w : WorkerLost) :
+    workerLostJudge s at_ w = .nothing ∨ (∃ o p, workerLostJudge s at_ w = .reowe o (some p)) ∨
+      ∃ o p l, workerLostJudge s at_ w = .stopped o p l := by
   unfold workerLostJudge
   split
   · exact Or.inl rfl
@@ -279,10 +403,27 @@ theorem workerLostJudge_shape (s : State) (w : WorkerLost) :
     · dsimp only
       split
       · exact Or.inl rfl
-      · exact Or.inr ⟨_, rfl⟩
+      · split
+        · exact Or.inr (Or.inr ⟨_, _, _, rfl⟩)
+        · exact Or.inr (Or.inl ⟨_, _, rfl⟩)
+
+/-- No lost worker holds a start again. -/
+theorem workerLostJudge_ne_rehold (s : State) (at_ : Core.Time) (w : WorkerLost) (ti : Nat) (start : Owe)
+    (since : Core.Time) : workerLostJudge s at_ w ≠ .rehold ti start since := by
+  intro hj
+  rcases workerLostJudge_shape s at_ w with h' | ⟨o, p, h'⟩ | ⟨o, p, l, h'⟩ <;> rw [h'] at hj <;>
+    exact absurd hj (by simp)
+
+/-- No lost worker enters a step. -/
+theorem workerLostJudge_ne_enter (s : State) (at_ : Core.Time) (w : WorkerLost) (ti : Nat) (fresh : Bool)
+    (reason : String) : workerLostJudge s at_ w ≠ .enter ti fresh reason := by
+  intro hj
+  rcases workerLostJudge_shape s at_ w with h' | ⟨o, p, h'⟩ | ⟨o, p, l, h'⟩ <;> rw [h'] at hj <;>
+    exact absurd hj (by simp)
 
 /-- What a lost worker's owe reads: the task it names runs free at its place, and the owe is one the core makes. -/
-theorem workerLostJudge_reowe {s : State} {w : WorkerLost} {o : Owe} (h : workerLostJudge s w = .reowe o) :
+theorem workerLostJudge_reowe {s : State} {at_ : Core.Time} {w : WorkerLost} {o : Owe} {lost : Option LostWorker}
+    (h : workerLostJudge s at_ w = .reowe o lost) :
     runsFreeAt s.tasks o.task o.place = true ∧ o.resent = false ∧ o.fresh = false := by
   unfold workerLostJudge at h
   split at h
@@ -293,11 +434,66 @@ theorem workerLostJudge_reowe {s : State} {w : WorkerLost} {o : Owe} (h : worker
   split at h
   · exact absurd h (by simp)
   rename_i hc
+  split at h
+  · exact absurd h (by simp)
   simp only [Restart.reowe.injEq] at h
-  subst h
+  obtain ⟨rfl, -⟩ := h
   simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false, bne_iff_ne, ne_eq,
     Decidable.not_not] at hc
   obtain ⟨⟨⟨⟨-, hC⟩, -⟩, -⟩, -⟩ := hc
   exact ⟨by simpa using hC, rfl, rfl⟩
+
+/-! ## What the decisions write -/
+
+/-- `keepLost` writes the state's lost workers alone. -/
+theorem keepLost_eq (st : Stepping) (l : Option LostWorker) :
+    ∃ lw, keepLost st l = { st with s.lostWorkers := lw } := by
+  cases l with
+  | none => exact ⟨st.s.lostWorkers, rfl⟩
+  | some p => exact ⟨_, rfl⟩
+
+/-- `keepLost` of a point appends it, numbered. -/
+theorem keepLost_some (st : Stepping) (p : LostWorker) :
+    ∃ n, keepLost st (some p) = { st with s.lostWorkers := st.s.lostWorkers ++ [{ p with n }] } :=
+  ⟨_, rfl⟩
+
+/-- The notice a lost worker's stop tells the issue's owner (`restartOut`). -/
+def stoppedNotice (s : State) (o : Owe) (limit : Int64) : Effect :=
+  { (default : Effect) with
+    kind := EffectNotice
+    notice := { (default : Notice) with
+      to := s.owner, kind := NoticeRestartsStopped, task := o.task, place := o.place, role := o.role,
+      phase := o.phase, why := restartsStoppedWords s.issue o limit } }
+
+theorem restartOut_reowe_eq (s : State) (at_ : Core.Time) (o : Owe) (lost : Option LostWorker) :
+    restartOut s at_ (.reowe o lost) =
+      ((owe (keepLost { s, effects := [], «at» := at_ } lost) EffectOweEntry o).s,
+        (owe (keepLost { s, effects := [], «at» := at_ } lost) EffectOweEntry o).effects) := rfl
+
+theorem restartOut_stopped_eq (s : State) (at_ : Core.Time) (o : Owe) (lost : LostWorker) (limit : Int64) :
+    restartOut s at_ (.stopped o lost limit) =
+      ((emit (keepLost { s, effects := [], «at» := at_ } (some lost)) (stoppedNotice s o limit)).2.s,
+        (emit (keepLost { s, effects := [], «at» := at_ } (some lost)) (stoppedNotice s o limit)).2.effects) := rfl
+
+theorem restartOut_enter_eq (s : State) (at_ : Core.Time) (ti : Nat) (fresh : Bool) (reason : String) :
+    restartOut s at_ (.enter ti fresh reason) =
+      ((Workflow.enter { s, effects := [], «at» := at_ } (s.tasks.getD ti default) false default reason default
+          fresh).s,
+        (Workflow.enter { s, effects := [], «at» := at_ } (s.tasks.getD ti default) false default reason default
+          fresh).effects) := rfl
+
+/-- The notice a retry's hold for the children names as the step it holds (`restartOut`): the step of the task at `ti`,
+the retry's reason its cause. -/
+def childrenNotice (s : State) (ti : Nat) (reason : String) : Notice :=
+  { (default : Notice) with
+    phase := (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase,
+    role := (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.role, why := reason }
+
+theorem restartOut_awaitChildren_eq (s : State) (at_ : Core.Time) (ti : Nat) (reason : String) :
+    restartOut s at_ (.awaitChildren ti reason) =
+      ((Workflow.awaitChildren { s, effects := [], «at» := at_ } ti (s.tasks.getD ti default) false default
+          (childrenNotice s ti reason) reason).s,
+        (Workflow.awaitChildren { s, effects := [], «at» := at_ } ti (s.tasks.getD ti default) false default
+          (childrenNotice s ti reason) reason).effects) := rfl
 
 end Workflow.S6Judge

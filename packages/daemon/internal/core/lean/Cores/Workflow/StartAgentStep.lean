@@ -385,11 +385,12 @@ but for the entering task, whose old start the move has ended. -/
 theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     (hidB : (B.s.tasks.getD i default).id = T'.id) (hti : (taskIndex B.s.tasks T'.id).1 = i)
     (hlt : i < B.s.tasks.length) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
-    (hd : C5Frames.DistinctTasks B.s) (hsnap : SnapshotBut B.s [T'.id]) (hap : ApartBut B.s [T'.id]) :
-    RunningSnapshot (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).s ∧
-      OccupantsApart (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).s := by
-  obtain ⟨-, -, -, hE⟩ := enters hidB hti hlt mb c reason ended
-  generalize hSE : (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).s = S at hE ⊢
+    (hd : C5Frames.DistinctTasks B.s) (hsnap : SnapshotBut B.s [T'.id]) (hap : ApartBut B.s [T'.id])
+    (fresh : Bool := false) :
+    RunningSnapshot (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended fresh).s ∧
+      OccupantsApart (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended fresh).s := by
+  obtain ⟨-, -, -, hE⟩ := enters hidB hti hlt mb c reason ended fresh
+  generalize hSE : (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended fresh).s = S at hE ⊢
   have hk : B.s.runningAgentsKnown = true := hsnap.1
   have hleft := left_eq hk T'.id
   have hnone := forgotten_none hsnap.2.1 T'.id

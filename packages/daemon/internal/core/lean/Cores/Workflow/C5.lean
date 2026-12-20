@@ -639,13 +639,14 @@ theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tre
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {openStep : StepEntry}
+    {mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker}
     {at' : Core.Time}
     (h : Ok s e A x) (hlines : C5Frames.LinesFrom s tasks) :
     Ok s e A ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests, evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep⟩, x.effects,
+      x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep, lostWorkers⟩,
+      x.effects,
       at'⟩ :=
   ⟨h.issue, h.owner, h.applied, h.good, h.owed, hlines, h.pull, h.waiters, h.generation, h.settings⟩
 
@@ -1127,14 +1128,14 @@ theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool} {openStep : StepEntry}
+    {mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker}
     {at' : Core.Time}
     (h : Pending s e A task by_ x) :
     Pending s e A task by_ ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests,
       evidence, told, x.s.pullRequest, implementer, movedAt, x.s.tasks, runs, rows, x.s.applied, x.s.owed, lastEffect,
       planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
       linked, closeHeld, entries, x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand, openStep⟩, x.effects, at'⟩ := by
+      mergeCannotLand, openStep, lostWorkers⟩, x.effects, at'⟩ := by
   obtain ⟨a, ha, hm⟩ := h
   exact ⟨a, ha, hm.issue, hm.owner, hm.applied, hm.owed, hm.tasks, hm.pull, hm.generation, hm.waiters, hm.effects,
     hm.settings⟩
@@ -1543,12 +1544,12 @@ theorem Ok.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   repeat' ok_step
 
 theorem Ok.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Ok s e A st) (ht : C5Frames.Linked s t) : Ok s e A (awaitChildren st ti t mb c n) := by
+    {reason : String} (h : Ok s e A st) (ht : C5Frames.Linked s t) : Ok s e A (awaitChildren st ti t mb c n reason) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' ok_step
 
-theorem Ok.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Ok s e A st)
-    (ht : C5Frames.Linked s t) : Ok s e A (holdsStart st t mb c n).2 := by
+theorem Ok.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : Ok s e A st) (ht : C5Frames.Linked s t) : Ok s e A (holdsStart st t mb c n reason).2 := by
   show OkP s e A _
   ok_unfold [Workflow.holdsStart]
   repeat' ok_step
@@ -2357,8 +2358,8 @@ theorem Ok.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : Strin
   ok_unfold [Workflow.takeMerge]
   repeat' ok_step2
 
-theorem holdsStart_agentWaiters (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    (holdsStart st t mb c n).2.s.agentWaiters = st.s.agentWaiters := by
+theorem holdsStart_agentWaiters (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) (reason : String) :
+    (holdsStart st t mb c n reason).2.s.agentWaiters = st.s.agentWaiters := by
   unfold holdsStart holdRetro awaitChildren
   simp only [Id.run]
   repeat' (first | split | rfl | simp only [emit, tellEnded])
@@ -2395,13 +2396,13 @@ theorem Ok.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
 
 /-- `t` stands at `j` of `st`'s tasks, whose ids are distinct: the task `enter` finds again after a
 `holdsStart` that holds nothing is `t`'s id at `t`'s place. -/
-theorem holdsStart_reload {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {j : Nat}
+theorem holdsStart_reload {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String} {j : Nat}
     (hti : taskIndex st.s.tasks t.id = (j, true)) (hjt : st.s.tasks.getD j default = t)
-    (hf : (holdsStart st t mb c n).1 = false) :
-    ((holdsStart st t mb c n).2.s.tasks.getD (taskIndex (holdsStart st t mb c n).2.s.tasks t.id).1 default).id =
-        t.id ∧
-      ((holdsStart st t mb c n).2.s.tasks.getD (taskIndex (holdsStart st t mb c n).2.s.tasks t.id).1 default).«at» =
-        t.«at» := by
+    (hf : (holdsStart st t mb c n reason).1 = false) :
+    ((holdsStart st t mb c n reason).2.s.tasks.getD (taskIndex (holdsStart st t mb c n reason).2.s.tasks t.id).1
+        default).id = t.id ∧
+      ((holdsStart st t mb c n reason).2.s.tasks.getD (taskIndex (holdsStart st t mb c n reason).2.s.tasks t.id).1
+        default).«at» = t.«at» := by
   have hj : j < st.s.tasks.length := by
     have := (C5Frames.taskIndex_found (l := st.s.tasks) (id := t.id) (by rw [hti])).1
     rwa [hti] at this
@@ -2440,8 +2441,8 @@ theorem stands_put {l : List Task} {i : Nat} {x : Task} (hti : taskIndex l x.id 
 
 set_option maxHeartbeats 2000000 in
 theorem Ok.enter {st : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String} {ended : Notice}
-    (h : Ok s e A st) (ht : C5Frames.Linked s t) (hent : MergeEntered s e t.id t.«at») (hpos : StandsIn s st t) :
-    Ok s e A (enter st t movedBack carried reason ended) := by
+    {fresh : Bool} (h : Ok s e A st) (ht : C5Frames.Linked s t) (hent : MergeEntered s e t.id t.«at»)
+    (hpos : StandsIn s st t) : Ok s e A (enter st t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]
   repeat' ok_entry_step
   all_goals first
@@ -3306,14 +3307,14 @@ theorem invalidAgentWait_at {s : State} {w : AgentWaiter} (h : invalidAgentWait 
     exact hw.2
 
 /-- `holdsStart` that holds nothing keeps the id, line and place of the task at `t`'s index. -/
-theorem holdsStart_task {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {ti : Nat}
+theorem holdsStart_task {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String} {ti : Nat}
     (hti : (taskIndex st.s.tasks t.id).1 = ti)
     (hat : (st.s.tasks.getD ti default).id = t.id ∧ (st.s.tasks.getD ti default).line = t.line ∧
       (st.s.tasks.getD ti default).«at» = t.«at»)
-    (hf : (holdsStart st t mb c n).1 = false) :
-    ((holdsStart st t mb c n).2.s.tasks.getD ti default).id = t.id ∧
-      ((holdsStart st t mb c n).2.s.tasks.getD ti default).line = t.line ∧
-      ((holdsStart st t mb c n).2.s.tasks.getD ti default).«at» = t.«at» := by
+    (hf : (holdsStart st t mb c n reason).1 = false) :
+    ((holdsStart st t mb c n reason).2.s.tasks.getD ti default).id = t.id ∧
+      ((holdsStart st t mb c n reason).2.s.tasks.getD ti default).line = t.line ∧
+      ((holdsStart st t mb c n reason).2.s.tasks.getD ti default).«at» = t.«at» := by
   unfold holdsStart at hf ⊢
   simp only [Id.run] at hf ⊢
   split
@@ -3441,6 +3442,12 @@ theorem ok_endRun {st : Stepping} {r : OpenRun} (h : Ok s e A st)
 theorem ok_setOpenRuns {x : Stepping} {l : List OpenRun} (h : Ok s e A x) :
     Ok s e A { x with s.openRuns := l } :=
   ⟨h.issue, h.owner, h.applied, h.good, h.owed, h.lines, h.pull, h.waiters, h.generation, h.settings⟩
+
+/-- A lost worker's point (`keepLost`) writes the lost workers alone, which `Ok` does not read. -/
+theorem ok_keepLost {x : Stepping} {l : Option LostWorker} (h : Ok s e A x) : Ok s e A (keepLost x l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq x l
+  rw [hk]
+  exact ⟨h.issue, h.owner, h.applied, h.good, h.owed, h.lines, h.pull, h.waiters, h.generation, h.settings⟩
 
 /-- A settle's run-end pass: each run it finds over ends, with the tasks still owed for it withdrawn as run
 end. -/
@@ -3974,16 +3981,17 @@ theorem good_backward {t : Core.Time} (he : e.kind = EventBackward) : Good s e (
           ⟨he, _, getD_mem_of_lt hm.index, rfl, hm.pos, hm.earlier⟩)))))⟩
     unfold applyBackward
     dsimp only
-    refine (ok_emit' (A := s.applied) (Ok.moveBack ?_ ?_) rfl).good
-    · split
-      · exact ok_emit' hmv rfl
-      · exact hmv
-    · split
-      · exact hent _ (by rw [emit_eq])
-      · exact hent _ rfl
+    refine (ok_ite (A := s.applied) (Ok.moveBack ?_ ?_) (ok_emit' (Ok.moveBack ?_ ?_) rfl)).good
+    all_goals first
+      | (split
+         · exact ok_emit' hmv rfl
+         · exact hmv)
+      | (split
+         · exact hent _ (by rw [emit_eq])
+         · exact hent _ rfl)
 
-/-- A retry's effects: its refusal, nothing, the start held again as a hand-off of a busy agent's start holds it, or
-the step's current entry owed or re-sent. -/
+/-- A retry's effects: its refusal, nothing, the start held again as a hand-off of a busy agent's start holds it, the
+step's current entry owed or re-sent, or the step entered as a move enters it. -/
 theorem good_retry {t : Core.Time} (he : e.kind = EventRetry) : Good s e (retry s t e.retry).2 := by
   have hpr : e.kind ≠ EventPullRequest := by rw [he]; decide
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t hpr
@@ -4001,20 +4009,41 @@ theorem good_retry {t : Core.Time} (he : e.kind = EventRetry) : Good s e (retry 
       ?_ ?_ (keeps_forgetRunningAgent _ _)).good
     · intro _
       exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
-        ⟨he, _, getD_mem_of_lt hr.index, rfl, rfl, hr.running, hr.waits⟩)))))
+        ⟨he, _, getD_mem_of_lt hr.index, rfl, rfl, hr.running, Or.inl hr.waits⟩)))))
     · exact C5Frames.role_named (C5Frames.linked_getD (C5Frames.lines_refl s) ti) _
-  | reowe o => exact (ok_owe h0 (Or.inr rfl) (S6Judge.retryJudge_owes (Or.inl hj)).2.1).good
+  | reowe o lost =>
+    rw [S6Judge.restartOut_reowe_eq]
+    exact (ok_owe (ok_keepLost h0) (Or.inr rfl) (S6Judge.retryJudge_owes (Or.inl hj)).2.1).good
   | resend o => exact (ok_resend h0 rfl).good
+  | enter ti fresh reason =>
+    have hr := S6Judge.retryJudge_enter hj
+    rw [S6Judge.restartOut_enter_eq]
+    refine (Ok.enter h0 (C5Frames.linked_getD (C5Frames.lines_refl s) ti) ?_ ?_).good
+    · intro hd
+      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+        ⟨he, _, getD_mem_of_lt hr.index, rfl, rfl, hr.running, Or.inr (hr.wait hd)⟩)))))
+    · intro hd
+      exact ⟨ti, C5Frames.taskIndex_nodup hd hr.index, rfl⟩
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact (ok_emit' (ok_keepLost h0) rfl).good
+  | awaitChildren ti reason =>
+    rw [S6Judge.restartOut_awaitChildren_eq]
+    exact (Ok.awaitChildren h0 (C5Frames.linked_getD (C5Frames.lines_refl s) ti)).good
 
-/-- A lost worker's effects: nothing, or the step's current entry owed with its open. -/
+/-- A lost worker's effects: nothing, the step's current entry owed with its open, or, at its bound, the notice that
+its restarts stopped. -/
 theorem good_workerLost {t : Core.Time} (he : e.kind = EventWorkerLost) :
     Good s e (workerLost s t e.workerLost).2 := by
   have hpr : e.kind ≠ EventPullRequest := by rw [he]; decide
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t hpr
   unfold workerLost
-  rcases S6Judge.workerLostJudge_shape s e.workerLost with hj | ⟨o, hj⟩ <;> rw [hj]
+  rcases S6Judge.workerLostJudge_shape s t e.workerLost with hj | ⟨o, p, hj⟩ | ⟨o, p, l, hj⟩ <;> rw [hj]
   · exact good_nil
-  · exact (ok_owe h0 (Or.inr rfl) (S6Judge.workerLostJudge_reowe hj).2.1).good
+  · rw [S6Judge.restartOut_reowe_eq]
+    exact (ok_owe (ok_keepLost h0) (Or.inr rfl) (S6Judge.workerLostJudge_reowe hj).2.1).good
+  · rw [S6Judge.restartOut_stopped_eq]
+    exact (ok_emit' (ok_keepLost h0) rfl).good
 
 /-- The effects of every step of the copy: each `Open` right after its trigger, each `Close` at its
 outcome, each `Moot` at its withdrawal. -/
@@ -4470,18 +4499,25 @@ theorem step_rest {s : State} {e : Event} (h1 : e.kind ≠ EventReport) (h2 : e.
     beq_eq_false_iff_ne.mpr h9, h6', beq_eq_false_iff_ne.mpr h10, beq_eq_false_iff_ne.mpr h11,
     beq_eq_false_iff_ne.mpr h12, Bool.false_eq_true, ↓reduceIte]
 
-/-- A lost worker moots nothing: it owes the step's entry or changes nothing. -/
+/-- A lost worker moots nothing: it owes the step's entry, tells the issue's owner that its restarts stopped, or
+changes nothing. -/
 theorem workerLost_noMoot (s : State) (t : Core.Time) (w : WorkerLost) :
     ∀ f ∈ (workerLost s t w).2, f.kind ≠ EffectMoot := by
   intro f hf
   unfold workerLost at hf
-  rcases S6Judge.workerLostJudge_shape s w with hj | ⟨o, hj⟩ <;> rw [hj] at hf
+  rcases S6Judge.workerLostJudge_shape s t w with hj | ⟨o, p, hj⟩ | ⟨o, p, l, hj⟩ <;> rw [hj] at hf
   · exact absurd hf List.not_mem_nil
-  · rw [restartOut, owe_eq] at hf
+  · obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq { s, effects := [], «at» := t } (some p)
+    rw [S6Judge.restartOut_reowe_eq, hk, owe_eq] at hf
     simp only [owedEffects, List.nil_append, List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false] at hf
     rcases hf with rfl | rfl
     · exact (show EffectOweEntry ≠ EffectMoot by decide)
     · exact (show EffectOpen ≠ EffectMoot by decide)
+  · obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq { s, effects := [], «at» := t } (some p)
+    rw [S6Judge.restartOut_stopped_eq, hk, emit_eq] at hf
+    simp only [List.nil_append, List.mem_singleton] at hf
+    subst hf
+    exact (show EffectNotice ≠ EffectMoot by decide)
 
 /--
 C5 (c): a `Moot` comes only at a `Withdrawing` event. A step obligation's moot names a task owed

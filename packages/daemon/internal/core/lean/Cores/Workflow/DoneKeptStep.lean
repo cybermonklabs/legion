@@ -101,6 +101,13 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : 
         | exact KeepsPast.openRound h
         | kp_step
 
+/-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
+theorem KeepsPast.keepLost {a x : Stepping} {l : Option LostWorker} (h : KeepsPast a x) :
+    KeepsPast a (keepLost x l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq x l
+  rw [hk]
+  exact KeepsPast.mk h rfl rfl
+
 namespace DoneKept
 
 /-- Each task's place and state of a stepping whose `Places` are the input's. -/
@@ -267,21 +274,21 @@ theorem pastOut_backward (s : State) (t : Core.Time) (b : Backward) (hN : (s.tas
     refine pastOut_keeps ?_
     unfold applyBackward
     dsimp only
-    refine KeepsPast.emit (KeepsPast.moveBack ?_ ?_ ?_)
-    · split
-      · exact KeepsPast.emit (KeepsPast.mk hk rfl rfl)
-      · exact KeepsPast.mk hk rfl rfl
-    · split
-      · rw [emit_eq]; exact hM.index
-      · exact hM.index
-    · split
-      · rw [emit_eq]; exact hnd
-      · exact hnd
+    refine kp_ite ?_ (KeepsPast.emit ?_) <;> refine KeepsPast.moveBack ?_ ?_ ?_ <;> split
+    all_goals first
+      | exact KeepsPast.emit (KeepsPast.mk hk rfl rfl)
+      | exact KeepsPast.mk hk rfl rfl
+      | (rw [emit_eq]; exact hM.index)
+      | exact hM.index
+      | (rw [emit_eq]; exact hnd)
+      | exact hnd
 
 /-- What a retry's or a lost worker's decision does makes no task done: a start held again sets only its task's
-wait, and an owe or a re-send writes no task. -/
+wait, a start held for the children writes its task awaiting them, a step entered enters a running task as a move's
+entry does, and an owe, a re-send or the notice of a stop writes no task. -/
 theorem pastOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hN : (s.tasks.map (·.id)).Nodup)
-    (hrh : ∀ ti start since, j = .rehold ti start since → ti < s.tasks.length) :
+    (hrh : ∀ ti start since, j = .rehold ti start since → ti < s.tasks.length)
+    (hen : ∀ ti fresh reason, j = .enter ti fresh reason → ti < s.tasks.length) :
     PastOut s (restartOut s t j) := by
   have hk : KeepsPast (ref s) { s, effects := [], «at» := t } := KeepsPast.refl _ hN
   cases j with
@@ -290,8 +297,19 @@ theorem pastOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hN : (s.ta
   | rehold ti start since =>
     exact pastOut_keeps (KeepsPast.waitAgent (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed hk))
       (KeepsPast.fresh_at hk (hrh ti start since rfl)))
-  | reowe o => exact pastOut_keeps (KeepsPast.owe hk)
+  | reowe o lost =>
+    rw [S6Judge.restartOut_reowe_eq]
+    exact pastOut_keeps (KeepsPast.owe (KeepsPast.keepLost hk))
   | resend o => exact pastOut_keeps (KeepsPast.emit hk)
+  | enter ti fresh reason =>
+    rw [S6Judge.restartOut_enter_eq]
+    exact pastOut_keeps (KeepsPast.enter hk (KeepsPast.fresh_at hk (hen ti fresh reason rfl)))
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact pastOut_keeps (KeepsPast.emit (KeepsPast.keepLost hk))
+  | awaitChildren ti reason =>
+    rw [S6Judge.restartOut_awaitChildren_eq]
+    exact pastOut_keeps (KeepsPast.awaitChildren hk (hk.task ti))
 
 /-- Every step of the copy, from a state with distinct task ids, writes a stepping the walk reaches. -/
 theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (step s e) := by
@@ -328,12 +346,13 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
     exact pastOut_backward _ _ _ hN
   by_cases h11 : (e.kind == EventRetry) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
-    exact pastOut_restartOut _ _ _ hN fun _ _ _ hj => (S6Judge.retryJudge_rehold hj).index
+    exact pastOut_restartOut _ _ _ hN (fun _ _ _ hj => (S6Judge.retryJudge_rehold hj).index)
+      (fun _ _ _ hj => (S6Judge.retryJudge_enter hj).index)
   by_cases h12 : (e.kind == EventWorkerLost) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
-    exact pastOut_restartOut _ _ _ hN fun _ _ _ hj => by
-      rcases S6Judge.workerLostJudge_shape s e.workerLost with h' | ⟨o, h'⟩ <;> rw [h'] at hj <;>
-        exact absurd hj (by simp)
+    exact pastOut_restartOut _ _ _ hN
+      (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_rehold _ _ _ _ _ _))
+      (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_enter _ _ _ _ _ _))
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_same hN []
 

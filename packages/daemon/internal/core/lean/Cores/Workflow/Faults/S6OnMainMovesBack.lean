@@ -48,7 +48,8 @@ theorem control : (Workflow.step mergedAt3 (NewBackward 200 testerBack)).1.tasks
 /-- CLOSED: `OnMainUnchanged` (G1) refuses the plant. -/
 theorem refutes : ¬ OnMainUnchanged step := by
   intro h
-  have hk := h mergedAt3 (NewBackward 200 testerBack) (Or.inl rfl) (by decide) 0 (by decide) (by decide +kernel)
+  have hk := h mergedAt3 (NewBackward 200 testerBack) (Or.inl rfl) (by decide)
+    (fun hr => absurd hr (by decide +kernel)) 0 (by decide) (by decide +kernel)
   revert hk
   decide +kernel
 
@@ -81,7 +82,8 @@ theorem outside_control : (Workflow.step outsideAt3 (NewBackward 200 testerBack)
 /-- CLOSED: `OnMainUnchanged` (G1) refuses the plant. -/
 theorem outside_refutes : ¬ OnMainUnchanged ownPullOnly := by
   intro h
-  have hk := h outsideAt3 (NewBackward 200 testerBack) (Or.inl rfl) (by decide) 0 (by decide) (by decide +kernel)
+  have hk := h outsideAt3 (NewBackward 200 testerBack) (Or.inl rfl) (by decide)
+    (fun hr => absurd hr (by decide +kernel)) 0 (by decide) (by decide +kernel)
   revert hk
   decide +kernel
 

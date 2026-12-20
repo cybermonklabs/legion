@@ -209,17 +209,19 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
 def BackwardEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ 0 < place ∧ place < t.«at»
 
-/-- A fresh retry holds again the start of a task of the input that runs at its place and waits for its agent there
-(INFRA-6532 S6, LEGION's answer to Q5). -/
+/-- A retry enters a task of the input that runs at its place: a fresh retry holds again the start of the task that
+waits for its agent there (INFRA-6532 S6, LEGION's answer to Q5), and a retry of a step no run of it has entered enters
+the task that waits for nothing there (LEGION's decision of 2026-12-18 08:56Z). -/
 def RetryEntry (s : State) (task : String) (place : Int64) : Prop :=
-  ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning ∧ t.wait = WaitAgent
+  ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = "")
 
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
 event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
 `AwaitAgent` hands over; a
 `Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
-whose own head's read lacks an input; a move back's return to an earlier place; and a fresh retry's start held again. -/
+whose own head's read lacks an input; a move back's return to an earlier place; and a retry's start held again or its
+step entered. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨

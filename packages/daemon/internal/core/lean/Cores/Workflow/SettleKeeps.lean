@@ -63,12 +63,14 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
-    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openStep : StepEntry} {effects : List Effect}
+    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openStep : StepEntry}
+    {lostWorkers : List LostWorker} {effects : List Effect}
     (h : Kept a x) :
     Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand, openStep⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand, openStep,
+      lostWorkers⟩,
       effects, x.«at»⟩ :=
   h
 
@@ -348,12 +350,12 @@ theorem Kept.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} 
   repeat' kept_step
 
 theorem Kept.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Kept a st) : Kept a (awaitChildren st ti t mb c n) := by
+    {reason : String} (h : Kept a st) : Kept a (awaitChildren st ti t mb c n reason) := by
   kept_unfold [Workflow.awaitChildren]
   repeat' kept_step
 
-theorem Kept.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Kept a st) :
-    Kept a (holdsStart st t mb c n).2 := by
+theorem Kept.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : Kept a st) : Kept a (holdsStart st t mb c n reason).2 := by
   show KeptP a _
   kept_unfold [Workflow.holdsStart]
   repeat' kept_step
@@ -403,8 +405,8 @@ theorem Kept.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reas
   kept_unfold [Workflow.enterReady]
   repeat' kept_step
 
-theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Kept a st) : Kept a (enter st t mb c reason n) := by
+theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
+    (h : Kept a st) : Kept a (enter st t mb c reason n fresh) := by
   kept_unfold [Workflow.enter]
   repeat' kept_step
 
