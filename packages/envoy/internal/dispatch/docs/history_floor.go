@@ -62,7 +62,7 @@ const deleteSupersededBatchStatement = `
 	with locked as (
 		select version, octet_length(update)::bigint as bytes
 		from doc_updates
-		where artifact_id = $1 and version < $2
+		where artifact_id = $1 and version <= $2
 		order by version
 		limit $4
 		for update skip locked
@@ -73,7 +73,7 @@ const deleteSupersededBatchStatement = `
 		where before = 0 or before + bytes <= $3
 	), deleted as (
 		delete from doc_updates
-		where artifact_id = $1 and version < $2 and version = any(array(select version from chosen))
+		where artifact_id = $1 and version <= $2 and version = any(array(select version from chosen))
 		returning octet_length(update)::bigint as bytes
 	)
 	select count(*), coalesce(sum(bytes), 0)::bigint from deleted`
