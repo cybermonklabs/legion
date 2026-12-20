@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -271,43 +270,9 @@ func TestEveryContractComparisonHasARow(t *testing.T) {
 				c.file, c.line, c.function, c.expr)
 		}
 	}
-	for _, problem := range entryIDProblems(walk) {
-		t.Error(problem)
-	}
-}
-
-// entryIDProblems is what the entry-id check finds in walk: each comparison with an entry's id
-// constant, or, where the walk found no such constant, that it read no entry, since it then lists
-// no comparison with one whatever the code compares.
-func entryIDProblems(walk contractWalk) []string {
-	if len(walk.entryIDConstants) == 0 {
-		return []string{"the walk found no entry's id constant (an untyped 14-digit constant of an internal/api contract_<id>_<slug>.go file), so its check of comparisons with one read nothing"}
-	}
-	problems := make([]string, 0, len(walk.entryIDs))
 	for _, c := range walk.entryIDs {
-		problems = append(problems, fmt.Sprintf("%s:%d, in %s: %s compares %s, an entry's id, which is the time the entry was made and no contract number: compare the entry's number, entryNumber(%s)",
-			c.file, c.line, c.function, c.expr, c.id, c.id))
-	}
-	return problems
-}
-
-// The entry-id check refuses a walk that found no entry's id constant, since such a walk lists no
-// comparison with one whatever the code compares, passes a walk that found some and lists no such
-// comparison, and names each comparison a walk lists.
-func TestTheEntryIDCheckRefusesAWalkThatFoundNoEntry(t *testing.T) {
-	t.Parallel()
-	if problems := entryIDProblems(contractWalk{}); len(problems) != 1 || !strings.Contains(problems[0], "found no entry's id constant") {
-		t.Errorf("the check of a walk that found no entry's id constant = %q, want the one problem that names it", problems)
-	}
-	ids := map[string]bool{"claimStartContract": true}
-	if problems := entryIDProblems(contractWalk{entryIDConstants: ids}); len(problems) != 0 {
-		t.Errorf("the check of a walk that found an entry and no comparison with it = %q, want none", problems)
-	}
-	compared := entryIDComparison{contractComparison: contractComparison{file: "internal/api/claimstart.go", line: 42,
-		function: "retryStart", expr: "contract >= claimStartContract"}, id: "claimStartContract"}
-	problems := entryIDProblems(contractWalk{entryIDConstants: ids, entryIDs: []entryIDComparison{compared}})
-	if len(problems) != 1 || !strings.HasPrefix(problems[0], "internal/api/claimstart.go:42, in retryStart:") {
-		t.Errorf("the check of a walk that lists one comparison with an entry's id = %q, want the one problem that names it", problems)
+		t.Errorf("%s:%d, in %s: %s compares %s, an entry's id, which is the time the entry was made and no contract number: compare the entry's number, entryNumber(%s)",
+			c.file, c.line, c.function, c.expr, c.id, c.id)
 	}
 }
 
@@ -329,13 +294,11 @@ type entryIDComparison struct {
 }
 
 // contractWalk is what walkContractComparisons read: each comparison of a contract number, each
-// comparison with an entry's id constant, the names of the entries' id constants, and the names
-// each file declares at package scope.
+// comparison with an entry's id constant, and the names each file declares at package scope.
 type contractWalk struct {
-	comparisons      []contractComparison
-	entryIDs         []entryIDComparison
-	entryIDConstants map[string]bool
-	declared         map[string]map[string]bool
+	comparisons []contractComparison
+	entryIDs    []entryIDComparison
+	declared    map[string]map[string]bool
 }
 
 // comparisonOperators are the six operators of a comparison.
@@ -381,7 +344,10 @@ func walkContractComparisons(t *testing.T, root string) contractWalk {
 		t.Fatalf("read the Go files under %s: %v", root, err)
 	}
 	ids := entryIDConstants(files)
-	walk := contractWalk{entryIDConstants: ids, declared: map[string]map[string]bool{}}
+	if len(ids) == 0 {
+		t.Fatal("the walk found no entry's id constant (an untyped 14-digit constant of an internal/api contract_<id>_<slug>.go file), so it would list no comparison with one whatever the code compares")
+	}
+	walk := contractWalk{declared: map[string]map[string]bool{}}
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
 		walk.declared[rel] = map[string]bool{}
 		for _, decl := range files[rel].Decls {
