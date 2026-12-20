@@ -6,8 +6,10 @@ package anthropicsdk
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 
+	anthropicapi "github.com/anthropics/anthropic-sdk-go"
 	anthropicopt "github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/grafana/ai-sdk/providers/anthropic"
@@ -64,4 +66,42 @@ func (SDK) CacheMark() provider.ProviderOption {
 func (SDK) IsCacheMark(option provider.ProviderOption) bool {
 	_, marked := option.(anthropic.AnthropicCacheControl)
 	return marked
+}
+
+// Content reads a stream's content blocks with Anthropic's own SDK, whose Accumulate puts each
+// delta into the wire JSON of the block it belongs to and leaves every other byte of that JSON as
+// the start event carried it.
+func (SDK) Content() interface {
+	Add(event json.RawMessage) error
+	Blocks() []json.RawMessage
+} {
+	return &content{}
+}
+
+// content is one stream's content blocks: message is the message its events built so far, and
+// blocks the blocks Blocks last read off it, read again once an event has come since (read).
+type content struct {
+	message anthropicapi.BetaMessage
+	blocks  []json.RawMessage
+	read    bool
+}
+
+func (c *content) Add(event json.RawMessage) error {
+	var e anthropicapi.BetaRawMessageStreamEventUnion
+	if err := e.UnmarshalJSON(event); err != nil {
+		return err
+	}
+	c.read = false
+	return c.message.Accumulate(e)
+}
+
+func (c *content) Blocks() []json.RawMessage {
+	if !c.read {
+		c.blocks = make([]json.RawMessage, len(c.message.Content))
+		for i, block := range c.message.Content {
+			c.blocks[i] = json.RawMessage(block.RawJSON())
+		}
+		c.read = true
+	}
+	return c.blocks
 }
