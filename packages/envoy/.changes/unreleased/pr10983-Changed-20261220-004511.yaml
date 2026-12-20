@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The listener logs `self-health monitor started` at INFO when its self-health monitor has armed its 30 s ticker, once per start.
+
+    The refill live proof, `scripts/e2e-refill.sh`, waits for the answers and log lines each phase observes instead of fixed sleeps, and bounds the self-health ticks by the listener's ready line and that new line: a listener given with `--listener-bin` must log it, or the run fails. A reread or interrupt phase whose observation may reach a tick, or that logs a self-health failure or rebuild, is INVALID unless its judge found a FAIL. The Bazel test `//packages/envoy/scripts:e2e_refill` runs as two shards, `refuse` in one and the other scenarios in the other, each checking that it recorded every verdict it owns, and only on Linux.
+time: 2026-12-20T00:45:11.151333648Z
+custom:
+    Issue: pr10983

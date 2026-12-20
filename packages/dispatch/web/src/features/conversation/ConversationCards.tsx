@@ -668,6 +668,14 @@ function CommentDeliveryList({
   );
 }
 
+/** What a comment's card reads of a document of its issue: the document's id, which the comment's
+ *  anchor names, and where the document stands, which the card's link to it is built from
+ *  (`documentItemPath`). A new version of the document moves none of it. */
+export type IssueDocumentAddress = Pick<
+  Artifact,
+  "id" | "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug"
+>;
+
 export function CommentTurn({
   actionFailure,
   issueArtifacts,
@@ -698,7 +706,7 @@ export function CommentTurn({
   viewerLogin,
 }: {
   actionFailure: CommentActionFailure | undefined;
-  issueArtifacts: ReadonlyMap<string, Artifact>;
+  issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
   composerClassName?: string;
   current: boolean;
   /** The reply a deep link named, marked inside the thread. */

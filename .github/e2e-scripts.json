@@ -19,8 +19,7 @@
     "(each row's why_hosted says which).",
     "Such a row may also carry `head_worker_image: true` when its proof reads the worker image of",
     "its checkout's own commit: e2e.yaml then has worker-image.yaml build that image before the",
-    "proof starts.",
-    "why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first"
+    "proof starts."
   ],
   "hosted": [
     {
@@ -1012,7 +1011,7 @@
     },
     {
       "script": "dispatch-witness-classes.sh",
-      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the reconstructed source, caches and both builds; the caller selects source, harness and optional build-B commits"
+      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the reconstructed source, caches and both builds; the caller selects source, harness and optional build-B commits, and with a harness that waits for the counted schema-admission re-check the source and build B must serve that count (GET /api/v1/artifacts/_test/schema-rechecks, from #10276 on), which an older build answers 404"
     },
     {
       "script": "daemon-go-job.sh",
@@ -1028,7 +1027,11 @@
     },
     {
       "script": "dispatch-historical-search-two-builds.sh",
-      "needs": "a clean committed head and an available historical-reader --base-commit, plus Go, Bun with repository dependencies, curl, psql, git, tar, openssl, python3 and sha256sum. DATABASE_URL must explicitly name a disposable loopback PostgreSQL database with pgvector: the proof resets its schema, runs both builds against it and manipulates only its earlier reader's test registration. Run through the external builds route; keep embeddings_cosine intact."
+      "needs": "a clean committed head from before the retirement of embeddings_cosine (the script refuses a head whose store/retired_indexes.go lists it; the reader release's merge 91611d77 is one) and an available historical-reader --base-commit, plus Go, Bun with repository dependencies, curl, psql, git, tar, openssl, python3 and sha256sum. DATABASE_URL must explicitly name a disposable loopback PostgreSQL database with pgvector: the proof resets its schema, runs both builds against it and manipulates only its earlier reader's test registration. Run through the external builds route."
+    },
+    {
+      "script": "dispatch-cosine-retirement-two-releases.sh",
+      "needs": "a clean committed head that retires embeddings_cosine, the reader release before it (RETIREMENT_TWO_RELEASES_READER_COMMIT) and an earlier historical-reader --base-commit, all three in the checkout, plus Go, Bun with repository dependencies, curl, psql, git, tar, openssl, python3 and sha256sum. DATABASE_URL must explicitly name a disposable loopback PostgreSQL database with pgvector that the login owns: the proof resets its schema, runs three builds against it, holds a maintenance lock for over five minutes and sets two planner settings on it. Run through the external builds route."
     },
     {
       "script": "dispatch-doc-links.sh",
