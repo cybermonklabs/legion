@@ -1475,10 +1475,10 @@ func checkCloseLines(journal, issue string) []string {
 }
 
 // The boot's sweep takes the merge of a migrated issue that awaits a merge GitHub already
-// reported, as the merge would have: a root with no running child, a root with a child still in
-// the workflow, and an issue held from merging, whose hold the move clears, each wait in verifying
-// for its checks, and the root with the running child waits for that child too. An issue whose
-// pull request is open stays as it is. The boot opens no production check, writes its line only
+// reported, as the merge would have: a root with no running child and a root with a child still in
+// the workflow each wait in verifying for its checks, and the root with the running child waits for
+// that child too. An issue whose pull request is open stays as it is. The boot opens no production
+// check, writes its line only
 // where it took a merge, and tells each issue it moved close-waits once. Another project's merged
 // issue is never read here, since the daemon's records hold no record of another project: that
 // case is the daemon package's (TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands).
@@ -1491,27 +1491,21 @@ func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-302", Repo: "sjawhar/legion", Number: 2, Branch: "legion/LEGION-302", HeadSHA: "h2", MergeSHA: "m2", Failing: []string{}})
 	parent := "LEGION-302"
 	seedAt(t, rig.pool, record.Issue{Key: "LEGION-303", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-302", Project: "LEGION", Title: "running child", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "C", LastDispatchSeq: 1}, phase.Implementing)
-	seedAt(t, rig.pool, record.Issue{Key: "LEGION-304", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-304", Project: "LEGION", Title: "held", Phase: phase.Held, Hold: &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}, Generation: 1, Status: "retro", Rank: "D"}, phase.Held)
-	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-304", Repo: "sjawhar/legion", Number: 4, Branch: "legion/LEGION-304", HeadSHA: "h4", Failing: []string{}})
 	seedAt(t, rig.pool, record.Issue{Key: "LEGION-305", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-305", Project: "LEGION", Title: "open", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "E"}, phase.Merging)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-305", Repo: "sjawhar/legion", Number: 5, Branch: "legion/LEGION-305", HeadSHA: "h5", Failing: []string{}})
 
 	rig.apply("boot", intake.DaemonBooted{Boot: 1})
-	for key, want := range map[string]phase.Phase{"LEGION-301": phase.Verifying, "LEGION-302": phase.Verifying, "LEGION-303": phase.Implementing, "LEGION-304": phase.Verifying, "LEGION-305": phase.Merging} {
+	for key, want := range map[string]phase.Phase{"LEGION-301": phase.Verifying, "LEGION-302": phase.Verifying, "LEGION-303": phase.Implementing, "LEGION-305": phase.Merging} {
 		if got := issueAt(t, rig.pool, key); got != want {
 			t.Fatalf("%s after the boot = %s, want %s", key, got, want)
 		}
 	}
-	var held *string
-	if err := rig.pool.QueryRow(context.Background(), "select held_from from issues where key = 'LEGION-304'").Scan(&held); err != nil || held != nil {
-		t.Fatalf("the held issue's hold after its move = %v, %v; want cleared", held, err)
-	}
-	for _, key := range []string{"LEGION-301", "LEGION-302", "LEGION-304", "LEGION-305"} {
+	for _, key := range []string{"LEGION-301", "LEGION-302", "LEGION-305"} {
 		if check := productionCheck(t, rig.pool, key); check != nil {
 			t.Fatalf("%s's check after the boot = %+v, want none: a check opens at a read in verifying", key, check)
 		}
 	}
-	for _, key := range []string{"LEGION-301", "LEGION-302", "LEGION-304"} {
+	for _, key := range []string{"LEGION-301", "LEGION-302"} {
 		if !strings.Contains(rig.logged.String(), `upgrade" issue=`+key) {
 			t.Fatalf("the boot's journal holds no move of %s:\n%s", key, rig.logged.String())
 		}

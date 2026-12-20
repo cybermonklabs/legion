@@ -223,7 +223,7 @@
         },
         {
           "id": "e",
-          "state": "stopped",
+          "state": "held",
           "needs": [],
           "kind": "step",
           "phase": "implementing",
@@ -232,7 +232,7 @@
           "role": "implementer",
           "agent": "implementer-2",
           "claim": "legion-legion-legion-208-implementer-2",
-          "stoppedReason": "its owner stopped e",
+          "holdReason": "children",
           "counts": {
             "pass": 0
           }

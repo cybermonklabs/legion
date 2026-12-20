@@ -43,8 +43,13 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion,
 	failedClaimHoldsVersion}
 
-// failedClaimHoldsVersion is the version of 20261219212515_failed_claim_holds.
-const failedClaimHoldsVersion = 20261219212515
+// failedClaimHoldsVersion is the version of 20261219212515_failed_claim_holds, and
+// failedClaimHoldsRelease the release its way back returns to, as a failure to read that block
+// names it.
+const (
+	failedClaimHoldsVersion = 20261219212515
+	failedClaimHoldsRelease = "the release that holds a task for its worker's failed claim"
+)
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {

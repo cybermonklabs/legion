@@ -161,7 +161,7 @@
       "role": "implementer",
       "agent": "implementer-2",
       "claim": "legion-legion-legion-208-implementer-2",
-      "holdReason": "escalated",
+      "holdReason": "children",
       "counts": {
         "pass": 0
       }

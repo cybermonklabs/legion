@@ -168,7 +168,6 @@ func decodeFailureState(t *testing.T, body []byte) servedFailureState {
 	return served
 }
 
-
 // A claim whose failure is recorded exposes it through state and the operator's claim list.
 //
 // The record is driven through the supervision's own terminal path rather than written by hand:

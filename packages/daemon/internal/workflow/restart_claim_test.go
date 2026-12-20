@@ -69,15 +69,17 @@ func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
+		before := len(superviseRowsOf(t, pool, root.Key, "start"))
 		result := applyFacts(t, pool, engine)("restart", intake.RestartPhase{Issue: root.Key, Role: claim.RoleImplementer, Claim: keyed})
 		if result.Refusal == nil || result.Refusal.Code == "PHASE_NOT_RESTARTED" {
 			t.Fatalf("the restart = %+v, want the plan hold's own refusal, before any claim is read", result.Refusal)
 		}
-		if starts := superviseRowsOf(t, pool, root.Key, "start"); len(starts) != 0 {
-			t.Fatalf("the refused restart queued %+v, want nothing: no step runs at admitted", starts)
+		if starts := superviseRowsOf(t, pool, root.Key, "start"); len(starts) != before {
+			t.Fatalf("the refused restart queued %+v beyond the %d before it, want nothing", starts[before:], before)
 		}
 		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held {
 			t.Fatalf("%s stands in %s, want it still held for its stopped task", root.Key, issue.Phase)

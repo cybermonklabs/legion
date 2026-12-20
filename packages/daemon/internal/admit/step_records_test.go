@@ -272,26 +272,6 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		handOverAtTheLingersEnd(t, pool, admission, engine, awaiting)
 		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2))
 	})
-	// The member is held from merging when the linger closes: the hand-over raises its generation
-	// and the promotion starts no worker of a held member, so the promotion's own start
-	// (workflow.Engine.StartStepRecord) opens the new generation's merge, after it ends the run of
-	// the generation before, which the linger left open. Its merge then ends that new run passed.
-	t.Run("a hand-over of a member held from merging", func(t *testing.T) {
-		pool, admission, engine := seedFinishingTree(t)
-		seedAwaitingPullRequest(t, pool)
-		held := issue(t, pool, awaiting)
-		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
-		putIssue(t, pool, held)
-		closeFinishingTree(t, pool, admission, engine)
-		handOverAtTheLingersEnd(t, pool, admission, engine, awaiting)
-		if got := issue(t, pool, awaiting); got.Generation != 2 {
-			t.Fatalf("the handed-over member stands at generation %d, want 2", got.Generation)
-		}
-		if result, err := applyRankedFact(t, context.Background(), pool, "github", "merged-5", intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5"}, engine, admission); err != nil || result.Refusal != nil {
-			t.Fatalf("merge %s = %+v, %v", awaiting, result.Refusal, err)
-		}
-		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2), end("passed", "merge", 0, 2, 2))
-	})
 }
 
 // putOwnArchitect records the claim of the accepting member's own architect in state, suspended by
@@ -315,8 +295,8 @@ func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimStat
 // A tree admitted again starts each member's step again: the linger ended each member's run
 // stopped, the run its seed opened (recordtest.SeedAt), and the promotion starts a new run of the
 // same place, another record. A member whose phase worker the promotion starts gets it from that
-// start (workflow.Engine.StartPromotedWorker); a member in accepting, whose role is an architect,
-// and one held from testing, whose hold starts no worker, get it from the promotion's own start
+// start (workflow.Engine.StartPromotedWorker), the members in planning and in testing among them;
+// a member in accepting, whose role is an architect, gets it from the promotion's own start
 // (workflow.Engine.StartStepRecord).
 //
 // The member in accepting is the work of its own architect, the owner of its acceptance

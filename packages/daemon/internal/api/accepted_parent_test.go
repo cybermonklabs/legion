@@ -31,7 +31,9 @@ func acceptPhase(t *testing.T, h *harness, key string, at phase.Phase) {
 // merging is accepted still (record.Accepted).
 func holdFrom(t *testing.T, h *harness, key string, at phase.Phase) {
 	t.Helper()
-	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase, issue.Hold = phase.Held, &record.Hold{From: at, Reason: record.HoldTaskStopped} })
+	setIssue(t, h, key, func(issue *record.Issue) {
+		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: at, Reason: record.HoldTaskStopped}
+	})
 }
 
 // ownersBacklog is the owning architect's own write of backlog on key in Dispatch, as the event

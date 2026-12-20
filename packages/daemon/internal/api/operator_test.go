@@ -665,7 +665,6 @@ func failedPhaseWorker(t *testing.T, handler intake.Handler, role claim.Role) (*
 	return h, token
 }
 
-
 // A retry the workflow applies but that leaves the issue held relaunched nothing — a lingering
 // tree's members stay where they stood — so the operator is answered 409 naming the issue, the
 // phase and the claim, never 202.

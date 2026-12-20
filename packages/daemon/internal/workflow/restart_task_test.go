@@ -69,8 +69,7 @@ func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 // shows. A todo on a root held for the issues beneath it leaves the hold, writes back over the todo
 // the status the record keeps, and one log line says why. A task that is done, or left the workflow
 // with its issue, after a person moved its stopped root to done or to backlog has nothing left to
-// start: a todo on it is refused nothing and starts nothing. The twin: a todo on a root with no plan
-// rows that a failed claim holds puts back the phase the hold is from and starts its role, as today.
+// start: a todo on it is refused nothing and starts nothing.
 func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 	t.Parallel()
 	t.Run("a task stopped at testing starts again at step 1", func(t *testing.T) {
@@ -233,32 +232,6 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("the twin: a root on today's plan that a failed claim holds is released as today", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		root := stepRoot(t, pool, phase.Held)
-		root.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
-		seedAt(t, pool, root, phase.Held)
-
-		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-			t.Fatalf("the todo was refused: %+v", result.Refusal)
-		}
-
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
-			t.Fatalf("%s on today's plan after the todo stands in %s with hold %+v, want implementing with no hold", root.Key, issue.Phase, issue.Hold)
-		}
-		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
-		if len(starts) != 1 || starts[0].Phase != phase.Implementing || !strings.Contains(starts[0].Task, "Reason: the issue was set to todo while its phase was held.") {
-			t.Fatalf("the implementer's starts = %+v, want one of implementing naming the release", starts)
-		}
-		if got := statusWrites(t, pool, root.Key); len(got) != 1 || got[0] != record.OrdinaryStatusWrite("in_progress", "todo", "") {
-			t.Fatalf("the status writes = %+v, want the one of implementing over the todo", got)
-		}
-		if line := logged.String(); !strings.Contains(line, "workflow: a held phase is released") || strings.Contains(line, "task_restarted") {
-			t.Fatalf("the log of the todo = %q, want the release of a held phase and no restart of a task", line)
-		}
-	})
 }
 
 // stoppedWithItsGateOpen is stoppedAtTesting on a root whose gate stands open at version 3 of its
@@ -371,17 +344,15 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 // worker, queues the reconcile of the tree's news as a move does (queueMovedNews): a hold owes the
 // issue nothing (record.OwedNews names a held issue UntoldHeld), so a version of the design
 // approved while it was held would reach the holder of the phase entered with no change set
-// recorded, which that start cannot carry. The three releases are the restart of a stopped task
-// at step 1 (startAtFirstStep); the retry of any other hold back into the phase it is from
-// (retryPhase), here a person's todo on a root on today's plan that a failed claim holds; and
-// the start of a parent's retro once nothing beneath it has work still to happen (StartHeldRetro,
-// record.WorkBeneath), for a parent walking `implementer reviewer`. Each is crossed with its
-// control, a holder that took the approved version, which is owed nothing and queues no
-// reconcile. The holder each release starts is the implementer, and what it took is its own
-// record: the restart and the retro bring it back to its task, where it keeps the record its first
-// entry wrote and is owed what that record lacks, and the retry, with no record of its own, starts
-// from the issue's. The deployment gates the spec of each root, and no reconcile stands queued
-// before the release, so the count is the release's own.
+// recorded, which that start cannot carry. The two releases are the restart of a stopped task at
+// step 1 (startAtFirstStep) and the start of a parent's retro once nothing beneath it has work
+// still to happen (StartHeldRetro, record.WorkBeneath), for a parent walking `implementer
+// reviewer`. Each is crossed with its control, a holder that took the approved version, which is
+// owed nothing and queues no reconcile. The holder each release starts is the implementer, and
+// what it took is its own record: the restart and the retro bring it back to its task, where it
+// keeps the record its first entry wrote and is owed what that record lacks. The deployment gates
+// the spec of each root, and no reconcile stands queued before the release, so the count is the
+// release's own.
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
 	for _, release := range []struct {
@@ -392,25 +363,6 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 		release func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
 	}{
 		{name: "the restart of a stopped task", held: stoppedWithItsGateOpen, release: restartsAtStepOne},
-		{
-			name: "the retry of a held phase",
-			held: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
-				t.Helper()
-				root := stepRoot(t, pool, phase.Held)
-				root.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
-				seedAt(t, pool, root, phase.Held)
-				return root
-			},
-			release: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
-				t.Helper()
-				if result := applyFacts(t, pool, engine)("todo", personsTodo(key)); result.Refusal != nil {
-					t.Fatalf("the todo was refused: %+v", result.Refusal)
-				}
-				if issue := issueOf(t, pool, engine, key); issue.Phase != phase.Implementing || issue.Hold != nil {
-					t.Fatalf("%s after the todo stands in %s with hold %+v, want implementing with no hold", key, issue.Phase, issue.Hold)
-				}
-			},
-		},
 		{
 			name: "the start of a held retro",
 			held: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {

@@ -7,6 +7,7 @@ import (
 )
 
 func TestHistoricalHeldNoticeSummaryParsesForRehold(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		summary string
 		kind    record.NoticeKind

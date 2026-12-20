@@ -13,6 +13,7 @@ import (
 )
 
 func TestQueuedLegacyHeldNoticeIsDeliveredAsHistorical(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		reason     string
@@ -26,6 +27,7 @@ func TestQueuedLegacyHeldNoticeIsDeliveredAsHistorical(t *testing.T) {
 		{"children hold to architect", "children", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)

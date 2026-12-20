@@ -19,6 +19,7 @@ import (
 )
 
 func TestMigratedLegacyNoticeDoesNotDescribeALaterStop(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	url := testdb.Database(t, "legacy_notice_deploy")
 	st, err := store.Open(ctx, url)

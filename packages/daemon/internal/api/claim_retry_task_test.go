@@ -152,7 +152,6 @@ func heldTasks(t *testing.T, seed heldTaskSeed) (*harness, *factRecorder, claim.
 	return h, facts, token
 }
 
-
 // taskStates is each task of LEGION-209's plan as the store holds it now: its state and its place.
 func taskStates(t *testing.T, h *harness) map[string]record.PlanTask {
 	t.Helper()
@@ -227,4 +226,3 @@ func TestRetryRoutesRestartTheRequestedRunningTask(t *testing.T) {
 		})
 	}
 }
-

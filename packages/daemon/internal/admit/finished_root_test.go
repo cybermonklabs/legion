@@ -30,7 +30,7 @@ import (
 const (
 	finishedRoot = "LEGION-1"
 	planning     = "LEGION-2" // mid-run in its first phases: handed over
-	heldTesting  = "LEGION-3" // held from testing: handed over
+	heldTesting  = "LEGION-3" // in testing, its run open: handed over
 	inRetro      = "LEGION-4" // in retro, past an approved review: handed over
 	awaiting     = "LEGION-5" // in merging, not merged yet: handed over
 	inAccepting  = "LEGION-6" // waiting on its architect's acceptance: handed over
@@ -1016,8 +1016,7 @@ func seedFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler)
 	child := func(key string, at phase.Phase, status string) record.Issue {
 		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: finishedRoot, Project: testProject, Title: key, Parent: &parent, Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: "B", LastDispatchSeq: 3}
 	}
-	held := child(heldTesting, phase.Held, "testing")
-	held.Hold = &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
+	held := child(heldTesting, phase.Testing, "testing")
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		root, err := records.Issue(ctx, tx, finishedRoot)
