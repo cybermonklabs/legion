@@ -298,11 +298,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	h.origin = mergewindowtest.NewOrigin(t)
 	h.work = h.origin.Clone(t)
 	serverRoot := strings.TrimPrefix(h.origin.URL(), "file://")
-	owner, name := runtimeOwner, runtimeName
-	if err := os.MkdirAll(filepath.Join(serverRoot, owner), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(serverRoot, runtimeOwner), 0700); err != nil {
 		t.Fatal(err)
 	}
-	h.bare = filepath.Join(serverRoot, owner, name+".git")
+	h.bare = filepath.Join(serverRoot, runtimeOwner, runtimeName+".git")
 	if err := os.Symlink(filepath.Join(serverRoot, "o", "r.git"), h.bare); err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +362,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 			if extra, held := scenario.ExtraChecks[p.Number][check]; held {
 				conclusion = extra
 			}
-			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: owner, Repo: name, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
 				t.Fatal(err)
 			}
 		}

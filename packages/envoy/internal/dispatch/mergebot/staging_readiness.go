@@ -95,6 +95,9 @@ func readinessFact(r Readiness) string {
 	return string(r.Reason)
 }
 
+// memberAdmission is the window's admission of number at head. A head the window holds can be
+// missing from its admission list, with the hold recorded only as that head's verdict, so a held
+// member reads as a Held admission rather than as no admission.
 func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewindow.Admission, bool) {
 	if i := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == number && a.Head == head }); i >= 0 {
 		return e.Admissions[i], true
