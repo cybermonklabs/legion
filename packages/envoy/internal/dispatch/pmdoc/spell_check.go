@@ -35,9 +35,10 @@ type blockSpeller struct {
 	// removed reports that its front matter is taken out, or it is left an empty paragraph.
 	removed bool
 	reading blockReading
-	// misreads is each set of rungs (rungsKey) a reading in the place being spelled read otherwise:
+	// misreads is each set of rungs (rungsKey) a reading in the place being spelled read otherwise,
+	// with the textblocks it misread where that reading was local (localMisreads), nil otherwise:
 	// the same rungs write the same bytes there, so no later reading there renders them again.
-	misreads map[string]bool
+	misreads map[string]map[string]bool
 }
 
 // blockReading is where a block's reading of itself stands: how many forward rounds it read; done,
@@ -108,7 +109,7 @@ func (b *blockSpeller) build() {
 	}
 	for _, key := range order {
 		replace.add(paths[key], func(textblock *Node) *Node {
-			children, spans := b.inline(textblock.Children, 0, inline[key])
+			children, spans := b.inline(textblock.Children, inline[key])
 			b.spans[key] = spans
 			return withChildren(textblock, children)
 		})
@@ -176,29 +177,26 @@ type spellEntry struct {
 	nodes []int
 }
 
-// inline is children, a run of a textblock's children from lo on, with each ladder node of indexes
-// at its rung, and where each stands in the flattened text they write, by the node's place in
-// indexes, which are a run of the block's nodes in order. A title changes no node's count, so
-// titles are written first, over the part of their run that children holds; then each code span
-// and HTML value, which children holds whole, from the end. A node writes no more entries than it
-// replaces, so each is written in place, the entries it leaves over emptied, and every index still
-// names its node.
-func (b *blockSpeller) inline(children []*Node, lo int, indexes []int) ([]*Node, []nodeSpan) {
+// inline is children, a textblock's children, with each ladder node of indexes at its rung, and
+// where each stands in the flattened text they write, by the node's place in indexes, which are a
+// run of the block's nodes in order. A title changes no node's count, so titles are written first;
+// then each code span and HTML value, which children holds whole, from the end. A node writes no
+// more entries than it replaces, so each is written in place, the entries it leaves over emptied,
+// and every index still names its node.
+func (b *blockSpeller) inline(children []*Node, indexes []int) ([]*Node, []nodeSpan) {
 	entries := make([]spellEntry, len(children))
 	for at, child := range children {
 		entries[at].node = child
 	}
-	hi := lo + len(children)
 	for _, index := range indexes {
 		n := b.nodes[index]
-		from, to := max(n.from, lo)-lo, min(n.to, hi)-lo
-		for at := from; at < to; at++ {
+		for at := n.from; at < n.to; at++ {
 			entries[at].nodes = append(entries[at].nodes, index)
 		}
 		if n.kind != ladderLinkTitle && n.kind != ladderImageTitle || n.rung() < rungFallback {
 			continue
 		}
-		for at := from; at < to; at++ {
+		for at := n.from; at < n.to; at++ {
 			entries[at].node = n.titleAtRung(entries[at].node)
 		}
 	}
@@ -208,7 +206,7 @@ func (b *blockSpeller) inline(children []*Node, lo int, indexes []int) ([]*Node,
 		if n.kind == ladderLinkTitle || n.kind == ladderImageTitle {
 			continue
 		}
-		replaced := entries[n.from-lo : n.to-lo]
+		replaced := entries[n.from:n.to]
 		var tags []int
 		for _, entry := range replaced {
 			tags = append(tags, entry.nodes...)
@@ -248,7 +246,7 @@ func (b *blockSpeller) inline(children []*Node, lo int, indexes []int) ([]*Node,
 				written[offset].node = &copied
 			}
 		}
-		start, end := n.from-lo, n.to-lo
+		start, end := n.from, n.to
 		copy(entries[start:end], written)
 		clear(entries[start+len(written) : end])
 		switch {
@@ -455,10 +453,8 @@ func (b *blockSpeller) addRungs(rungs *spellRungs, index int, asGiven bool) {
 func (n *ladderNode) addRung(rungs *spellRungs, index int, asGiven bool) {
 	switch n.rung() {
 	case rungReferences:
-		for _, title := range n.titles() {
-			if title != "" {
-				rungs.add(&rungs.titles, index, title)
-			}
+		for title := range n.keyedTitles() {
+			rungs.add(&rungs.titles, index, title)
 		}
 	case rungDelimiter:
 		if rungs.codes == nil {
@@ -677,9 +673,9 @@ func (b *blockSpeller) readAt(r *renderer, at blockPlace) (blockVerdict, error) 
 	verdict, err := b.check(string(r.b.Bytes()[at.start.length:]), at.first, at.last, at.notes)
 	if err == nil && !verdict.readsBack {
 		if b.misreads == nil {
-			b.misreads = make(map[string]bool)
+			b.misreads = make(map[string]map[string]bool)
 		}
-		b.misreads[b.rungsKey()] = true
+		b.misreads[b.rungsKey()] = b.localMisreads(verdict)
 	}
 	return verdict, err
 }

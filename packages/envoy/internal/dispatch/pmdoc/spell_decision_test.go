@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/alonetest"
 )
 
 func TestRestoringCodeSplitsTheHeadersOfLaterCode(t *testing.T) {
@@ -51,35 +53,81 @@ func TestRestoringCodeSplitsTheHeadersOfLaterCode(t *testing.T) {
 	}
 }
 
-// A restore that reads the moves of several textblocks together takes back each move that reads
-// back. Back at its first choice, the first code span opens a fence over the paragraphs after it,
-// which misreads them too, so that reading is not local and the batch is halved; the third
-// misreads inside its own paragraph and goes back alone; the second and the fourth read back.
+// A restore reads the moves of a block's textblocks together and takes each move that reads back.
+// Where its reading misreads only inside textblocks that hold its moves, it keeps the textblocks
+// that read back and halves the moves of the misread ones together: the second and the fourth
+// paragraphs read back, the first misreads alone, and in the third the first of its two code spans
+// misreads and the second reads back. That batch is read fewer times than halving it alone reads
+// it. Where a move opens a fence over the paragraphs after it, the reading is not local and the
+// batch is halved.
 func TestARestoreTakesBackEachTextblockThatReadsBack(t *testing.T) {
-	t.Parallel()
-	paragraph := func(code string) *Node {
-		return seededParagraph(seededText("x "), seededCodeSpan(code), seededText(" y"))
+	const child = "PMDOC_RESTORE_TOGETHER_ALONE"
+	if !alonetest.Child(child) {
+		alonetest.Run(t, child, 1)
+		return
 	}
-	typed := seededCallout(paragraph("a\n```\nb"), paragraph("&\n``"), paragraph("b\n|-|\nc"), paragraph("&\n``"))
-	typed.Attrs.BlockID = Some("typed")
-	b := newBlockSpeller(typed, true)
-	for _, n := range b.nodes {
-		n.untried = false
-		if n.at = slices.Index(n.ladder, rungRemoval); n.at < 0 {
-			t.Fatal("the code has no removal spelling")
+	paragraph := func(codes ...string) *Node {
+		children := []*Node{seededText("x ")}
+		for index, code := range codes {
+			if index > 0 {
+				children = append(children, seededText(" y "))
+			}
+			children = append(children, seededCodeSpan(code))
 		}
+		return seededParagraph(append(children, seededText(" z"))...)
 	}
-	r, at := renderedRestoreBlock(t, b)
-	if err := b.restore(r, at); err != nil {
-		t.Fatal(err)
-	}
-	requireReadsBack(t, r.b.String(), &Node{Type: "doc", Children: []*Node{b.tree}})
-	for index, n := range b.nodes {
-		if back := n.codeKey(false) == "&\n``"; back != (n.at == 0) {
-			t.Fatalf("code span %d stands at rung %d of %v", index, n.at, n.ladder)
+	local := [][]string{{"b\n|-|\nc"}, {"&\n``"}, {"b\n|-|\nc", "&\n``"}, {"&\n``"}}
+	fence := [][]string{{"a\n```\nb"}, {"&\n``"}, {"b\n|-|\nc"}, {"&\n``"}}
+	speller := func(codes [][]string) *blockSpeller {
+		var paragraphs []*Node
+		for _, spans := range codes {
+			paragraphs = append(paragraphs, paragraph(spans...))
 		}
+		typed := seededCallout(paragraphs...)
+		typed.Attrs.BlockID = Some("typed")
+		b := newBlockSpeller(typed, true)
+		for _, n := range b.nodes {
+			n.untried = false
+			if n.at = slices.Index(n.ladder, rungRemoval); n.at < 0 {
+				t.Fatal("the code has no removal spelling")
+			}
+		}
+		return b
 	}
-	requireRestoreFixedPoint(t, b)
+	for name, codes := range map[string][][]string{"local": local, "a fence": fence} {
+		b := speller(codes)
+		r, at := renderedRestoreBlock(t, b)
+		if err := b.restore(r, at); err != nil {
+			t.Fatal(err)
+		}
+		requireReadsBack(t, r.b.String(), &Node{Type: "doc", Children: []*Node{b.tree}})
+		for index, n := range b.nodes {
+			if back := n.codeKey(false) == "&\n``"; back != (n.at == 0) {
+				t.Fatalf("%s: code span %d stands at rung %d of %v", name, index, n.at, n.ladder)
+			}
+		}
+		requireRestoreFixedPoint(t, b)
+	}
+	// The local batch, every node back to its first choice, read together and by halves alone.
+	batch := func(restore func(*blockSpeller, *renderer, blockPlace, []restoreMove) (bool, bool, error)) (uint64, string) {
+		b := speller(local)
+		r, at := renderedRestoreBlock(t, b)
+		moves := make([]restoreMove, len(b.nodes))
+		for index, n := range b.nodes {
+			moves[index] = restoreMove{node: n, before: n.at, next: 0}
+		}
+		before := spellWorkSnapshot()
+		if _, _, err := restore(b, r, at, moves); err != nil {
+			t.Fatal(err)
+		}
+		return spellWorkSnapshot().minus(before).parsed, b.rungsKey()
+	}
+	together, rungs := batch((*blockSpeller).restoreTogether)
+	halved, halvedRungs := batch((*blockSpeller).halveBatch)
+	if rungs != halvedRungs || together >= halved {
+		t.Fatalf("reading the batch together parsed %d bytes to rungs %q, halving it %d bytes to rungs %q", together, rungs, halved, halvedRungs)
+	}
+	alonetest.Measured(t, "the local batch: together parsed %d bytes, by halves %d", together, halved)
 }
 
 func TestSteppedTitlesKeepReferencesWithoutChangingTheirContent(t *testing.T) {

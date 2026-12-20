@@ -93,7 +93,7 @@ func (c *escapeContext) spell(spelling runSpelling, hasLink, bareURL bool) {
 }
 
 // needsInlineEscape decides one character from the text alone.
-func needsInlineEscape(value string, offset int, char rune, context *escapeContext) bool {
+func needsInlineEscape(value string, offset int, char rune, context escapeContext) bool {
 	textLineStart := context.textLineStart
 	switch char {
 	case '\\':
@@ -607,7 +607,7 @@ func numericEntity(char rune) string {
 
 // besideDelimiter reports whether the run of delimiter holding offset touches a mark's run of the
 // same character, which it would join.
-func besideDelimiter(value string, offset int, delimiter byte, context *escapeContext) bool {
+func besideDelimiter(value string, offset int, delimiter byte, context escapeContext) bool {
 	start, end := context.scan.delimiterBounds(offset, delimiter)
 	return start == 0 && context.opener == delimiter || end == len(value) && context.closer == delimiter
 }

@@ -99,6 +99,7 @@ go_library(
         "render_html_line.go",
         "render_inline.go",
         "render_list_spacing.go",
+        "render_raw_html.go",
         "render_scope.go",
         "render_table.go",
         "retype.go",

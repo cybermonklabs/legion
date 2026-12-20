@@ -67,11 +67,10 @@ type boundRendering struct {
 	// blankCandidates is how many blocks holding a candidate wrote an empty code block with a
 	// line between its fences (blank): only those depend on emptyCode between two length checks.
 	blankCandidates int
-	// gen counts each part's replacements, and other is each blank part's length written the
-	// other way than bare, as of a generation (otherLength); both are kept only where the
-	// document holds a blank block. otherSum is how much longer the counted blank parts are
-	// written so, as of sumBare; stale is each blank part replaced since (otherTotal).
-	gen      []int
+	// other is each blank part's length written the other way than bare, less its length as
+	// written, where counted; otherSum is the counted parts' sum, as of sumBare, and stale is each
+	// blank part replaced since (otherTotal). They are kept only where the document holds a blank
+	// block.
 	other    []otherLength
 	otherSum int
 	sumBare  bool
@@ -79,9 +78,8 @@ type boundRendering struct {
 }
 
 type otherLength struct {
-	gen, length, delta int
-	bare, held         bool
-	counted, queued    bool
+	delta   int
+	counted bool
 }
 
 func newBoundRendering(s *documentSpeller) *boundRendering {
@@ -93,7 +91,6 @@ func newBoundRendering(s *documentSpeller) *boundRendering {
 	t.different = make([]bool, len(s.parts))
 	t.recorded = make([]bool, len(s.parts))
 	if s.blankCode {
-		t.gen = make([]int, len(s.parts))
 		t.other = make([]otherLength, len(s.parts))
 		t.sumBare = t.bare
 	}
@@ -106,8 +103,8 @@ func newBoundRendering(s *documentSpeller) *boundRendering {
 		if part.blank && s.blocks[index] != nil {
 			t.blankCandidates++
 		}
-		if t.gen != nil && part.blank && !part.removed {
-			t.queue(index)
+		if t.other != nil && part.blank && !part.removed {
+			t.stale = append(t.stale, index)
 		}
 		if s.blankCode && !sameBoundBytes(part, t.context[index]) {
 			t.different[index] = true
@@ -178,40 +175,27 @@ func (t *boundRendering) replace(index int, next boundBlock) {
 		}
 	}
 	t.s.parts[index] = next
-	if t.gen != nil {
-		t.gen[index]++
+	if t.other != nil {
 		if other := &t.other[index]; other.counted {
 			t.otherSum -= other.delta
 			other.counted = false
 		}
 		if next.blank && !next.removed {
-			t.queue(index)
+			t.stale = append(t.stale, index)
 		}
 	}
 	t.dirty = t.dirty || !sameBoundBytes(old, next) || old.first != next.first || old.marker != next.marker || old.spans != next.spans || old.tree.Type != next.tree.Type
 }
 
-func (t *boundRendering) queue(index int) {
-	if !t.other[index].queued {
-		t.other[index].queued = true
-		t.stale = append(t.stale, index)
-	}
-}
-
 // otherLength is the length of the blank part at index written the other way than bare. Only a
 // part holding no candidate is read so, whose render moves no rung.
 func (t *boundRendering) otherLength(index int) (int, error) {
-	if other := t.other[index]; other.held && other.gen == t.gen[index] && other.bare != t.bare {
-		return other.length, nil
-	}
 	t.bare = !t.bare
 	part, err := t.render(index, false)
 	t.bare = !t.bare
 	if err != nil {
 		return 0, err
 	}
-	other := &t.other[index]
-	other.gen, other.length, other.bare, other.held = t.gen[index], len(part.bytes), !t.bare, true
 	return len(part.bytes), nil
 }
 
@@ -223,7 +207,7 @@ func (t *boundRendering) otherTotal() (int, error) {
 		for index, part := range t.s.parts {
 			t.other[index].counted = false
 			if part.blank && !part.removed {
-				t.queue(index)
+				t.stale = append(t.stale, index)
 			}
 		}
 		t.otherSum, t.sumBare = 0, t.bare
@@ -231,15 +215,13 @@ func (t *boundRendering) otherTotal() (int, error) {
 	for len(t.stale) > 0 {
 		index := t.stale[len(t.stale)-1]
 		t.stale = t.stale[:len(t.stale)-1]
-		t.other[index].queued = false
 		if part := t.s.parts[index]; part.blank && !part.removed && !t.other[index].counted {
 			length, err := t.otherLength(index)
 			if err != nil {
 				return 0, err
 			}
-			other := &t.other[index]
-			other.delta, other.counted = length-len(part.bytes), true
-			t.otherSum += other.delta
+			t.other[index] = otherLength{delta: length - len(part.bytes), counted: true}
+			t.otherSum += t.other[index].delta
 		}
 	}
 	return t.otherSum, nil
@@ -251,7 +233,7 @@ func (t *boundRendering) otherTotal() (int, error) {
 // where the two ways of writing them would act otherwise: one fits room and the other does not,
 // or same reports that the two excesses take otherwise (a nil same, that they never do).
 func (t *boundRendering) excess(room int, same func(low, high int) bool) (int, error) {
-	if t.blankCandidates == 0 && t.dirty && t.s.blankCode && t.gen != nil {
+	if t.blankCandidates == 0 && t.dirty && t.s.blankCode && t.other != nil {
 		other, err := t.otherTotal()
 		if err != nil {
 			return 0, err

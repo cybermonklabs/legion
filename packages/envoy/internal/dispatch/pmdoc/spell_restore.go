@@ -113,9 +113,9 @@ func textblockGroups(moves []restoreMove) [][]restoreMove {
 // takeLocal reads groups' moves together, the block's other nodes where they stand, and keeps the
 // groups whose textblock reads back. Each misread group goes back to where it stood and, holding
 // more than one move, is split, and the first halves are taken together, then the second halves with
-// what that took. It reports whether it took a move, whether its last reading was of the rungs it
-// leaves and read back (current), and false for local where a reading was not local, after which
-// its caller puts the moves back.
+// what that took. A set of rungs already read (misreads) is not read again. It reports whether it
+// took a move, whether its last reading was of the rungs it leaves and read back (current), and
+// false for local where a reading was not local, after which its caller puts the moves back.
 func (b *blockSpeller) takeLocal(r *renderer, at blockPlace, groups [][]restoreMove) (taken, current, local bool, err error) {
 	if len(groups) == 0 {
 		return false, false, true, nil
@@ -125,12 +125,16 @@ func (b *blockSpeller) takeLocal(r *renderer, at blockPlace, groups [][]restoreM
 			move.node.at = move.next
 		}
 	}
-	verdict, err := b.reread(r, at)
-	if err != nil || verdict.readsBack {
-		return verdict.readsBack, verdict.readsBack, true, err
+	key := b.rungsKey()
+	misread, known := b.misreads[key]
+	if !known {
+		verdict, err := b.reread(r, at)
+		if err != nil || verdict.readsBack {
+			return verdict.readsBack, verdict.readsBack, true, err
+		}
+		misread = b.misreads[key]
 	}
-	misread, local := b.localMisreads(verdict)
-	if !local {
+	if misread == nil {
 		return false, false, false, nil
 	}
 	var firsts, seconds [][]restoreMove
@@ -166,21 +170,21 @@ func (b *blockSpeller) takeLocal(r *renderer, at blockPlace, groups [][]restoreM
 	return taken, current, true, nil
 }
 
-// localMisreads is the path of each textblock a reading misreads, by pathKey, and whether the
-// reading is local: it runs past none of the block's bytes, reads one block that holds the written
-// block's blocks in their places (sameBlocks), and misreads only inside textblocks.
-func (b *blockSpeller) localMisreads(verdict blockVerdict) (map[string]bool, bool) {
+// localMisreads is the path of each textblock a reading misreads, by pathKey, where the reading is
+// local: it runs past none of the block's bytes, reads one block that holds the written block's
+// blocks in their places (sameBlocks), and misreads only inside textblocks; nil where it is not.
+func (b *blockSpeller) localMisreads(verdict blockVerdict) map[string]bool {
 	if verdict.crossing || verdict.refused || len(verdict.parsed) != 1 || !sameBlocks(b.want, verdict.parsed[0]) {
-		return nil, false
+		return nil
 	}
 	misread := make(map[string]bool, len(verdict.misread))
 	for _, m := range verdict.misread {
 		if m.got == nil || !isTextblock(nodeAtPath(b.want, m.path).Type) {
-			return nil, false
+			return nil
 		}
 		misread[pathKey(m.path)] = true
 	}
-	return misread, true
+	return misread
 }
 
 // sameBlocks reports whether got holds want's blocks in their places: the same containers, each
@@ -219,7 +223,7 @@ func (b *blockSpeller) halveBatch(r *renderer, at blockPlace, moves []restoreMov
 	for _, move := range moves {
 		move.node.at = move.next
 	}
-	if !b.misreads[b.rungsKey()] {
+	if _, misread := b.misreads[b.rungsKey()]; !misread {
 		verdict, err := b.reread(r, at)
 		if err != nil {
 			return false, false, err

@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"iter"
 	"slices"
 	"strings"
 
@@ -157,15 +158,25 @@ func (n *ladderNode) rungKeys() []string {
 	switch {
 	case n.untried:
 	case n.kind == ladderLinkTitle || n.kind == ladderImageTitle:
-		for _, title := range n.titles() {
-			if title != "" {
-				keys = append(keys, `"`+title)
-			}
+		for title := range n.keyedTitles() {
+			keys = append(keys, `"`+title)
 		}
 	case n.kind == ladderCode:
 		keys = append(keys, "`"+n.codeKey(false))
 	}
 	return keys
+}
+
+// keyedTitles is each of a title node's titles that a render keys its rung by: every one that is
+// not empty.
+func (n *ladderNode) keyedTitles() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, title := range n.titles() {
+			if title != "" && !yield(title) {
+				return
+			}
+		}
+	}
 }
 
 // startUntried sets the node at its first lossy rung where no faithful rung of its reads back in
@@ -180,13 +191,17 @@ func (n *ladderNode) startUntried(untried bool) {
 // HTML node of that value. No faithful rung of an HTML value changes its bytes, and text written
 // after it cannot make it one node of the same value, so a value that is not reads back as other
 // nodes wherever it stands. A value holding a carriage return or a U+0000, which a read changes,
-// is not judged here.
+// and one whose read is refused, such as a later line a directive's syntax opens, are not judged
+// here: holdsUnkeptLine judges their lines.
 func oneHTMLConstruct(value string) bool {
+	spellScanWork.Add(2 * uint64(len(value)))
 	if strings.ContainsAny(value, "\r\x00") {
 		return true
 	}
-	nodes, err := readInline("x "+value, inlineMarkdown.run, parser.NewContext(), nil)
-	return err == nil && len(nodes) == 2 && nodes[1].Type == "html" && attrsOf[HTMLAttrs](nodes[1].Attrs.Core).Value.Value() == value
+	source := "x " + value
+	spellCopyWork.Add(uint64(len(source)))
+	nodes, err := readInline(source, inlineMarkdown.run, parser.NewContext(), nil)
+	return err != nil || len(nodes) == 2 && nodes[1].Type == "html" && attrsOf[HTMLAttrs](nodes[1].Attrs.Core).Value.Value() == value
 }
 
 // breakLinePlace is where an HTML value stands as to the line a hard break opens: off it, on it, or
@@ -361,9 +376,11 @@ func (n *ladderNode) bytesAt(at int) string {
 				text.WriteString(n.texts[offset])
 			}
 		}
-		delimiter := strings.Repeat("`", longestRun(text.String(), '`')+1)
-		if r == rungDelimiter {
-			delimiter = n.delimiter
+		delimiter := n.delimiter
+		if r != rungDelimiter {
+			delimiter = strings.Repeat("`", longestRun(text.String(), '`')+1)
+			spellScanWork.Add(uint64(text.Len()))
+			spellCopyWork.Add(uint64(len(delimiter)))
 		}
 		spellCopyWork.Add(uint64(2*len(delimiter) + 2*text.Len()))
 		return delimiter + text.String() + delimiter
