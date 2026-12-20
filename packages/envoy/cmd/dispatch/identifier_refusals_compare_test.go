@@ -9352,7 +9352,9 @@ type identifierInventoryModeRecord struct {
 // compared, its two B answers compared under b-on-h-database, or not comparable, the rows the
 // prior-state check holds differing between the two databases B answers on before B's requests
 // (famMiscPriorStateDiffs), so its answers were never compared. Class is the case's class and
-// RowsByClass counts its differing rows by their own; Rows names the first
+// RowsByClass counts its differing rows by their own; RowsByHold counts them by the strongest read
+// that held each (famMiscHoldOf): the request's own seed or writes, a keyed read or the viewer, a
+// classified whole-table read, or one the census could not classify. Rows names the first
 // idRefMixedBuildRowsKept of them, each by its table and the SHA-256 of its key, which can hold a
 // protected identifier, with why the check held it. Unread names each side whose prior rows its
 // capture did not read. Selection is which rows the check held, and why.
@@ -9361,6 +9363,7 @@ type identifierMixedBuildRecord struct {
 	Outcome     string                         `json:"outcome"`
 	Class       string                         `json:"class,omitempty"`
 	RowsByClass map[string]int                 `json:"differing_rows_by_class,omitempty"`
+	RowsByHold  map[string]int                 `json:"differing_rows_by_hold,omitempty"`
 	Rows        []identifierMixedBuildRow      `json:"rows,omitempty"`
 	Unread      []string                       `json:"unread_sides,omitempty"`
 	Selection   *identifierMixedBuildSelection `json:"selection,omitempty"`
@@ -9387,13 +9390,14 @@ type identifierMixedBuildSelection struct {
 }
 
 // identifierMixedBuildSite is one read site of the route (famMiscReadSite): its table, its file:line
-// in B's tree, its rule, the key columns of a keyed one, the constants a keyed or matched one sets
-// columns to, and the values a conflict one inserts.
+// in B's tree, its rule, the key and prefix columns of a keyed one, the constants a keyed or matched
+// one sets columns to, and the values a conflict one inserts.
 type identifierMixedBuildSite struct {
 	Table    string                                  `json:"table"`
 	Pos      string                                  `json:"pos"`
 	Rule     string                                  `json:"rule"`
 	Keys     []string                                `json:"keys,omitempty"`
+	Prefix   []string                                `json:"prefix,omitempty"`
 	Match    map[string][]string                     `json:"match,omitempty"`
 	Inserted map[string]identifierMixedBuildInserted `json:"inserted,omitempty"`
 }
