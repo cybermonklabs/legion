@@ -234,18 +234,12 @@ func ReadProject(ctx context.Context, pool *store.Pool, project string, now time
 		filed: func(ctx context.Context, p *Population) error {
 			return p.readFiled(ctx, pool, project, now)
 		},
-		issues: func(ctx context.Context, tx pgx.Tx, p *Population) error {
-			return p.readIssues(ctx, tx, project)
-		},
-		current: func(ctx context.Context, tx pgx.Tx, _ *Population) (legion.Current, error) {
-			return legion.ReadCurrent(ctx, tx, project)
-		},
 		scope:  func(p *Population) []string { return p.Keys },
 		placed: func(*Population, []string) []string { return nil },
 		phaseWork: func(ctx context.Context, _ []string) (map[string]struct{}, error) {
 			return legion.PhaseWorkKeys(ctx, pool)
 		},
-	})
+	}.readWhole(project))
 }
 
 // ReadIssues is the population the facts of the named issues are recomputed from, so a consumer
@@ -280,26 +274,28 @@ func ReadProject(ctx context.Context, pool *store.Pool, project string, now time
 // An issue's inputs come out the same either way, so the population, and the facts and filings
 // computed from it, are the ones a computation that keeps nothing reads (Kept, "rows").
 func ReadIssues(ctx context.Context, pool *store.Pool, project string, keys, filed []string, now time.Time, kept *Kept) (*Population, error) {
-	return readIssuesOf(ctx, pool, project, keys, filed, now, kept, false)
+	return read(ctx, pool, project, now, kept, narrowReaders(pool, project, keys, filed))
 }
 
 // ReadIssuesWhole is ReadIssues of the same keys, filings and kept inputs, with the project's
-// issues and the daemon's report of them read whole (readIssues, legion.ReadCurrent) in place of
-// the walk of the keys' trees: the population holds every issue of the project, and its scope,
-// its phase work and the facts and filings computed from it are ReadIssues'. It is the read a
-// computation of so many keys takes that the walk of their trees would cost more than the two
-// whole reads (legionfacts' readsWhole): each issue the walk reaches costs it several index
-// probes, and a whole read of the project's issues one scan.
+// issues and the daemon's report of them read whole (readers.readWhole) in place of the walk of
+// the keys' trees: the population holds every issue of the project, and its scope, its phase work
+// and the facts and filings computed from it are ReadIssues'. It is the read a computation of so
+// many keys takes that the walk of their trees would cost more than the two whole reads
+// (legionfacts' readsWhole): each issue the walk reaches costs it several index probes, and a
+// whole read of the project's issues one scan.
 func ReadIssuesWhole(ctx context.Context, pool *store.Pool, project string, keys, filed []string, now time.Time, kept *Kept) (*Population, error) {
-	return readIssuesOf(ctx, pool, project, keys, filed, now, kept, true)
+	return read(ctx, pool, project, now, kept, narrowReaders(pool, project, keys, filed).readWhole(project))
 }
 
-// readIssuesOf is ReadIssues, and ReadIssuesWhole where whole is true.
-func readIssuesOf(ctx context.Context, pool *store.Pool, project string, keys, filed []string, now time.Time, kept *Kept, whole bool) (*Population, error) {
-	// seeds is what both scope walks start from, the keys and each filing's filer: the walk in the
-	// database that chooses the issues the read holds, and treeScopeKeys over those issues.
+// narrowReaders is ReadIssues' readers: the filings of filed, the issues the walk of the trees of
+// its seeds chooses and the daemon's report of them, and the scope, placed issues and phase work of
+// those seeds. Its seeds, what both scope walks start from, are the keys and each filing's filer:
+// the walk in the database that chooses the issues the read holds, and treeScopeKeys over those
+// issues.
+func narrowReaders(pool *store.Pool, project string, keys, filed []string) readers {
 	seeds := func(p *Population) []string { return slices.Concat(keys, p.filerKeys()) }
-	of := readers{
+	return readers{
 		filed: func(ctx context.Context, p *Population) error {
 			return p.readFiledIssues(ctx, pool, project, filed)
 		},
@@ -315,16 +311,9 @@ func readIssuesOf(ctx context.Context, pool *store.Pool, project string, keys, f
 			return legion.PhaseWorkOf(ctx, pool, placed)
 		},
 	}
-	if whole {
-		of.issues = func(ctx context.Context, tx pgx.Tx, p *Population) error { return p.readIssues(ctx, tx, project) }
-		of.current = func(ctx context.Context, tx pgx.Tx, _ *Population) (legion.Current, error) {
-			return legion.ReadCurrent(ctx, tx, project)
-		}
-	}
-	return read(ctx, pool, project, now, kept, of)
 }
 
-// readers is what the two readers tell their shared body (read): filed reads the population's
+// readers is what the readers tell their shared body (read): filed reads the population's
 // filings, before the issues are read because a narrow read's issues are chosen from each
 // filing's filer and filed issue; issues reads the issues the population holds, and current
 // the daemon's report of them, in the transaction the scope's observations are read in; scope
@@ -340,7 +329,17 @@ type readers struct {
 	phaseWork func(ctx context.Context, placed []string) (map[string]struct{}, error)
 }
 
-// read is the body the two readers share, from the beginning to `to`, keeping what it read in kept
+// readWhole is of with the project's issues and the daemon's report of them read whole: every
+// issue of the project (readIssues) and what the daemon reports of every one (legion.ReadCurrent).
+func (of readers) readWhole(project string) readers {
+	of.issues = func(ctx context.Context, tx pgx.Tx, p *Population) error { return p.readIssues(ctx, tx, project) }
+	of.current = func(ctx context.Context, tx pgx.Tx, _ *Population) (legion.Current, error) {
+		return legion.ReadCurrent(ctx, tx, project)
+	}
+	return of
+}
+
+// read is the body the readers share, from the beginning to `to`, keeping what it read in kept
 // where kept is not nil (Kept.plan, Kept.keep).
 func read(ctx context.Context, pool *store.Pool, project string, to time.Time, kept *Kept, of readers) (*Population, error) {
 	population := &Population{Project: project, To: to, Issues: map[string]*Issue{}}
@@ -639,9 +638,9 @@ var scopeLinksStatement = scopeWalk + `
 // scopeWalkMode is how both scope statements are sent: unnamed, in one round trip
 // (pgx.QueryExecModeExec), so no connection keeps them as prepared statements and Postgres plans
 // each call for its own project and seeds. Under a generic plan the recursive terms' estimates put
-// the parents' union at millions of rows, and a review on Postgres 16 with INFRA's shape measured
-// the walk of one seed at 13.75 ms against 1.63 ms under the plan for its values; a connection's
-// statement cache could settle on that plan after its first calls.
+// the parents' union at millions of rows, and that plan walks one seed about eight times slower
+// than the plan for its values; a connection's statement cache could settle on that plan after its
+// first calls.
 const scopeWalkMode = pgx.QueryExecModeExec
 
 // filedKeys is the filed issue of every filing the population read.

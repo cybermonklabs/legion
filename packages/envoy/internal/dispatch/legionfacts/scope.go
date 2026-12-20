@@ -180,31 +180,29 @@ type projectStanding struct {
 // writes the count it answered: a project that truly holds no row any more is marked with none
 // and is left alone from then on.
 //
-// It also answers the stamped builds it found serving, this process's own where it is stamped
-// among them, sorted (stampedBuilds): the registry's half of what an idle pass compares
-// (idlePass).
-func legionProjects(ctx context.Context, q store.Queryer, self process, now, rollAt time.Time, lost bool) (map[string]projectStanding, time.Time, []string, error) {
+// It answers each project's standing with the roll row's moment and the stamped builds it found
+// (projectsRead).
+func legionProjects(ctx context.Context, q store.Queryer, self process, now, rollAt time.Time, lost bool) (projectsRead, error) {
 	live, err := processes.Live(ctx, q)
 	if err != nil {
-		return nil, time.Time{}, nil, err
+		return projectsRead{}, err
 	}
 	serving := map[string]bool{}
 	for _, one := range live {
 		serving[one.Commit] = true
 	}
-	stamped := stampedBuilds(live, self)
-	roll := len(stamped) > 1
+	read := projectsRead{projects: map[string]projectStanding{}, rollAt: rollAt, stamped: stampedBuilds(live, self)}
+	roll := read.roll()
 	rows, err := q.Query(ctx, legionProjectsQuery, self.build, self.started, now.Add(-registryLag()), rollAt)
 	if err != nil {
-		return nil, time.Time{}, nil, fmt.Errorf("read the projects Legion works: %w", err)
+		return projectsRead{}, fmt.Errorf("read the projects Legion works: %w", err)
 	}
 	defer rows.Close()
-	projects := map[string]projectStanding{}
 	for rows.Next() {
 		var key, recorded string
 		var unrecorded, ours, before, emptied, aged, rolledOver bool
 		if err := rows.Scan(&key, &unrecorded, &ours, &before, &emptied, &recorded, &aged, &rolledOver); err != nil {
-			return nil, time.Time{}, nil, fmt.Errorf("read the projects Legion works: %w", err)
+			return projectsRead{}, fmt.Errorf("read the projects Legion works: %w", err)
 		}
 		recordedOther := !unrecorded && !ours
 		// rolledOver is a record written at or before the roll row's moment, the last page that
@@ -219,15 +217,30 @@ func legionProjects(ctx context.Context, q store.Queryer, self process, now, rol
 		if standing.yielded && aged && releaseCommit.MatchString(recorded) && !serving[recorded] {
 			standing = projectStanding{whole: true, taken: recorded}
 		}
-		projects[key] = standing
+		read.projects[key] = standing
 	}
 	if err := rows.Err(); err != nil {
-		return nil, time.Time{}, nil, fmt.Errorf("read the projects Legion works: %w", err)
+		return projectsRead{}, fmt.Errorf("read the projects Legion works: %w", err)
 	}
 	if roll {
-		rollAt = now
+		read.rollAt = now
 	}
-	return projects, rollAt, stamped, nil
+	return read, nil
+}
+
+// projectsRead is what legionProjects answers: each project's standing (projects); the moment the
+// roll row is to hold (rollAt), now where the read found a roll and the moment it was given
+// otherwise; and the stamped builds it found serving, this process's own where it is stamped among
+// them, sorted (stampedBuilds), the registry's half of what an idle pass compares (idlePass).
+type projectsRead struct {
+	projects map[string]projectStanding
+	rollAt   time.Time
+	stamped  []string
+}
+
+// roll is whether the read found a roll: two or more stamped builds serving at once.
+func (r projectsRead) roll() bool {
+	return len(r.stamped) > 1
 }
 
 // stampedBuilds is the stamped commits of the live processes, with self's build where it is

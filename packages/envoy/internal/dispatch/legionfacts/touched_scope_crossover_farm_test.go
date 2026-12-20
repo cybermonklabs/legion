@@ -20,15 +20,15 @@ var crossoverSeeds = []int{1, 8, 32, 64, 128, 192, 256, 384, 512, 768, 1024, 153
 // crossoverReps is how many times each read runs at each size; the cost of one is the mean.
 const crossoverReps = 3
 
-// TestTheScopeWalkCrossesMainsWholeReads (INFRA-3663, D-3) measures where the walk of the keys'
+// TestTheScopeWalkCrossesTheWholeReads measures where the walk of the keys'
 // trees (metrics.ReadIssues: the walk of the issues and the daemon's report of the issues it
-// holds) costs as much as main's whole reads (metrics.ReadIssuesWhole: the project's issues and
+// holds) costs as much as the whole reads (metrics.ReadIssuesWhole: the project's issues and
 // the daemon's report of the whole project), on INFRA's size (legiontest.Seed, 1,532 trees of six,
 // 9,192 issues), by the execution time pg_stat_statements counts for each class of factsReads. At
 // each size of crossoverSeeds it computes that many open issues, each in a tree of its own,
 // crossoverReps times by each read, and logs the two costs, the buffers, the size as a share of the
 // project's rows and the choice the consumer makes there (projectSize.readsWhole); the first size
-// at which the walk costs as much as the whole reads is the crossover, which the PR records.
+// at which the walk costs as much as the whole reads is the crossover.
 //
 // It fails unless the choice is the cheaper read wherever the two differ by a margin the timing
 // cannot blur: the whole reads at every size whose walk costs more than one and a half times them,
@@ -37,7 +37,7 @@ const crossoverReps = 3
 //
 // A server that does not preload pg_stat_statements has no cost to read: the test fails saying
 // UNKNOWN (runWorkload's reset).
-func TestTheScopeWalkCrossesMainsWholeReads(t *testing.T) {
+func TestTheScopeWalkCrossesTheWholeReads(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
 	pool := database.Pool
@@ -59,7 +59,7 @@ func TestTheScopeWalkCrossesMainsWholeReads(t *testing.T) {
 	size := projectSize{project: fixture.Project, rows: int64(len(rows)), read: true}
 
 	walkClasses := []string{"the walk of the touched trees (readScopeIssues, metrics.TreeLinksOf)", "the daemon's report of the held issues (legion.ReadCurrentOf)"}
-	wholeClasses := []string{"the project's issues (main's readIssues and metrics.TreeLinks)", "the daemon's report of the whole project (main's legion.ReadCurrent)"}
+	wholeClasses := []string{"the project's issues (readIssues, metrics.ProjectTreeLinks)", "the daemon's report of the whole project (legion.ReadCurrent)"}
 	measure := func(read issuesRead, keys []string, classes []string) workloadCost {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `select pg_stat_statements_reset()`); err != nil {

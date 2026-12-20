@@ -154,7 +154,8 @@ func parentsAbove(whole *Population, keys []string) map[string]bool {
 // TestTheScopeWalkInTheDatabaseIsTheScopeOfTheWholeProject: the one statement that walks a scope
 // in the database (scopeWalk) answers the scope treeScopeKeys answers over every issue of the
 // project, for every issue of a history of every shape the tree step and the walks' stopping rules
-// turn on (scopeHistory), and for sets of several keys:
+// turn on (scopeHistory), and for sets of several keys. metrics.ProjectTreeLinks, the links of the
+// whole project the consumer reads where its keys are many, answers the whole read's links, and:
 //
 //   - metrics.TreeLinksOf answers the scope's issues, each with the issue the whole project's
 //     links name above it, and no other issue;
@@ -174,6 +175,13 @@ func TestTheScopeWalkInTheDatabaseIsTheScopeOfTheWholeProject(t *testing.T) {
 		t.Fatalf("read TREES whole: %v", err)
 	}
 	links := wholeLinks(whole)
+	project, err := ProjectTreeLinks(ctx, database.Pool, "TREES")
+	if err != nil {
+		t.Fatalf("read TREES's links whole: %v", err)
+	}
+	if !maps.Equal(project, links) {
+		t.Errorf("ProjectTreeLinks answers %v, and the whole read's links are %v", project, links)
+	}
 	for _, key := range []string{"T-12", "T-18", "T-19"} {
 		if root := whole.TreeRoot(key); root != "OTHER-1" {
 			t.Fatalf("the whole read puts %s under %s, want OTHER-1, so the history holds no tree whose root TREES does not hold", key, root)
@@ -338,7 +346,7 @@ func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
 // read does, since no issue has that key.
 //
 // Control, first, on the history before the write: the same write in a rolled-back transaction,
-// with the index the plan first named, a B-tree of the project and the tree's text, in place of
+// with a B-tree of the project and the tree's text in place of
 // the hash index, fails, as the intake's write would.
 func TestTheIntakeRecordsAReportedTreeOfAnyLength(t *testing.T) {
 	database := scopeHistory(t, 0)

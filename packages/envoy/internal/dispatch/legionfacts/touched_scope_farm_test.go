@@ -32,8 +32,7 @@ const (
 	workloadIssues       = 9192
 	workloadObservations = 100
 	workloadTouchedTrees = 10
-	// workloadHourly is the observations an hour of the hour of 12 December 2026 that
-	// dispatch://INFRA-7766's R6 readings measured in production (8,865), which the rows an hour
+	// workloadHourly is production's observations in one busy hour (8,865), which the rows an hour
 	// below are scaled by: arithmetic, not a reading.
 	workloadHourly = 8865
 	// workloadEventsChannel is api.EventsChannel, which this package cannot import (api imports it):
@@ -49,24 +48,23 @@ type factsRead struct {
 }
 
 // factsReads is the reads of a pass that grow with the project or with the trees it touches: the
-// reads of the project's issues and of its daemon's report on main, the walk of the touched trees
+// reads of the project's issues and of its daemon's report whole, the walk of the touched trees
 // and the report of the issues it holds that replace them, beside the scope's whole observations
 // (Query Insights' full-history statement in production), the projects' standing and every
 // statement of the database. tree marks the reads of issues and legion_current, which the bound
 // holds to the trees a pass touches.
 var factsReads = []factsRead{
-	{"the project's issues (main's readIssues and metrics.TreeLinks)", true, regexp.MustCompile(`from issues where project_key = \$1`)},
-	{"the daemon's report of the whole project (main's legion.ReadCurrent)", true, regexp.MustCompile(`from legion_current where project = \$1 and \(value`)},
+	{"the project's issues (readIssues, metrics.ProjectTreeLinks)", true, regexp.MustCompile(`from issues where project_key = \$1`)},
+	{"the daemon's report of the whole project (legion.ReadCurrent)", true, regexp.MustCompile(`from legion_current where project = \$1 and \(value`)},
 	{"the walk of the touched trees (readScopeIssues, metrics.TreeLinksOf)", true, regexp.MustCompile(`^\s*with recursive climbed`)},
 	{"the daemon's report of the held issues (legion.ReadCurrentOf)", true, regexp.MustCompile(`from legion_current where project = \$1 and issue_key = any`)},
 	{"the scope's whole observations (the full-history statement)", false, regexp.MustCompile(`from legion_observations where project = \$1 and issue_key = any\(\$2\)`)},
 	{"the projects' standing (legionProjects)", false, regexp.MustCompile(`from projects project left join issue_facts_computed`)},
 }
 
-// TestTheFactsReadsOfAWorkloadStayTreeSizedOnAnInfraSizedRig (INFRA-3663, D-3) stands in for slice
-// D's dispatch-idle-cost run -workload (PR D-T, which nobody has built): the facts loop as the
-// server runs it, on INFRA's size, under a workload of observations, with pg_stat_statements read
-// over the workload. The file runs unchanged on main and on the head, so one Job runs both arms.
+// TestTheFactsReadsOfAWorkloadStayTreeSizedOnAnInfraSizedRig: the facts loop as the server runs
+// it, on INFRA's size, under a workload of observations, with pg_stat_statements read over the
+// workload.
 //
 // The rig is legiontest.Seed's history of 1,532 trees, 9,192 issues. Two processes of one stamped
 // release run the loop (run), each with its own listener hub on the channels the server's loop
@@ -86,10 +84,13 @@ var factsReads = []factsRead{
 // It then writes five moves of the admission block, each the waiting line of the first 200 open
 // issues turned by one more place: a page that reads such a move recomputes the tree of every open
 // issue (openRows), so its scope is every tree of the rig, where the walk of the touched trees costs
-// more than main's whole reads (TestTheScopeWalkCrossesMainsWholeReads). The same lines are logged
-// for the moves, and the test fails unless their computations sent no walk of the trees: the
-// consumer reads such a project whole (projectSize.readsWhole). On main, which never walks, the
-// bound holds trivially; main's arm fails the observations' bound above.
+// more than the whole reads (TestTheScopeWalkCrossesTheWholeReads). The same lines are logged for
+// the moves, and the test fails unless their computations sent no walk of the trees: the consumer
+// reads such a project whole (projectSize.readsWhole).
+//
+// Each check fails as UNKNOWN, and not as a pass, where factsReads recognized no statement of the
+// read it bounds: the observations must have sent a walk of the touched trees, and the moves a
+// whole read of the project's issues.
 //
 // A server that does not preload pg_stat_statements has no cost to read: the test fails saying
 // UNKNOWN, and never reads zero.
@@ -136,6 +137,9 @@ func TestTheFactsReadsOfAWorkloadStayTreeSizedOnAnInfraSizedRig(t *testing.T) {
 		t.Errorf("the reads of issues and of legion_current answered %d rows an observation, over %d, a twentieth of the project's %d issues: the facts pass reads the project and not the trees it touches",
 			treeRows/workloadObservations, bound, issues)
 	}
+	if walk := costs["the walk of the touched trees (readScopeIssues, metrics.TreeLinksOf)"]; walk.calls == 0 {
+		t.Errorf("UNKNOWN: the observations sent no statement factsReads takes for the walk of the touched trees, so the bound above counted no narrow read")
+	}
 
 	waiting := slices.Clone(fixture.Open[:min(200, len(fixture.Open))])
 	moves := make([]workloadWrite, 5)
@@ -148,6 +152,9 @@ func TestTheFactsReadsOfAWorkloadStayTreeSizedOnAnInfraSizedRig(t *testing.T) {
 	if walked := admission["the walk of the touched trees (readScopeIssues, metrics.TreeLinksOf)"]; walked.calls > 0 {
 		t.Errorf("the moves of the admission block sent %d walks of the trees, %.1f ms, where every open row's tree is read cheaper whole",
 			walked.calls, walked.ms)
+	}
+	if whole := admission["the project's issues (readIssues, metrics.ProjectTreeLinks)"]; whole.calls == 0 {
+		t.Errorf("UNKNOWN: the moves sent no statement factsReads takes for a whole read of the project's issues, so the walk check cannot tell a whole read from an unrecognized one")
 	}
 }
 

@@ -72,13 +72,13 @@ const Freshness = time.Minute
 // 0.6 ms finding none over the rig and 1.1 ms to 1.2 ms over four times it, and 1.3 ms and
 // 4.1 ms to 4.2 ms finding every row of the project written by another build.
 //
-// Every pass that computes a project narrowly also reads the tree links of the trees its feeds'
-// keys stand in (metrics.TreeLinksOf), one walk of those trees in the database, which reads their
-// rows and none of the rest of the project; metrics.ReadIssues then reads the issues of the trees
-// of the set the pass states by the same walk. Neither reads the project's issues or its daemon's
-// report of them whole, so a narrow pass's reads grow with the trees it touches and not with the
-// project (TestANarrowPassReadsOnlyTheTouchedTrees). A page that read a move of the admission block
-// touches the tree of every open issue (openRows), so its walk covers most of a project's trees.
+// A pass that computes a project narrowly reads the tree links of the trees its feeds' keys stand
+// in (metrics.TreeLinksOf), then the issues of the trees of the set it states and the daemon's
+// report of them (metrics.ReadIssues), each by one walk of those trees in the database, so its
+// reads grow with the trees it touches and not with the project
+// (TestANarrowPassReadsOnlyTheTouchedTrees). A computation of so many keys that the walk would
+// cost more, as a move of the admission block's every open row (openRows), reads the project's
+// issues and the daemon's report whole instead (projectSize.readsWhole).
 //
 // A page that reads a `tree` observation marks that issue moved, as it marks an issue whose
 // parent link moved (touch), so it makes the two reads of leftTrees over that issue's project:
@@ -712,10 +712,11 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 			return pageRead{}, err
 		}
 	}
-	projects, rollAt, builds, err := legionProjects(ctx, deps.Pool, self, now, cursors.rollAt, read.lost)
+	judged, err := legionProjects(ctx, deps.Pool, self, now, cursors.rollAt, read.lost)
 	if err != nil {
 		return pageRead{}, err
 	}
+	projects := judged.projects
 
 	work := map[string]*projectWork{}
 	needed := func(project string) *projectWork {
@@ -876,12 +877,12 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 	// keeps it once the page commits (writePage), and an idle pass compares it (idlePass).
 	var standing *pageStanding
 	if unfed {
-		settled := len(builds) <= 1
+		settled := !judged.roll()
 		for _, one := range projects {
 			settled = settled && !one.yielded
 		}
 		// The roll row holds the moment to the microsecond, as keptInputs.committed keeps it.
-		standing = &pageStanding{stamped: builds, settings: settings, settled: settled, rollAt: rollAt.Truncate(time.Microsecond)}
+		standing = &pageStanding{stamped: judged.stamped, settings: settings, settled: settled, rollAt: judged.rollAt.Truncate(time.Microsecond)}
 	}
 	return pageRead{
 		from:      cursors,
@@ -893,7 +894,7 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 				through: read.observations.position, ahead: read.observations.ahead, aheadAt: now, stamped: stamped,
 			},
 			changes: delivery.ChangeCursor{Seq: read.changes.position, At: read.changes.at, ReadAt: read.changes.readAt},
-			rollAt:  rollAt,
+			rollAt:  judged.rollAt,
 		},
 		now: now,
 		ran: ran,
@@ -1004,12 +1005,12 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 	}
 	size := projectSize{project: project}
 	named := slices.Sorted(maps.Keys(work.keys))
-	whole, err := size.readsWhole(ctx, pool, len(named))
+	linksWhole, err := size.readsWhole(ctx, pool, len(named))
 	if err != nil {
 		return projectPass{}, err
 	}
 	var above map[string]string
-	if whole {
+	if linksWhole {
 		above, err = metrics.ProjectTreeLinks(ctx, pool, project)
 	} else {
 		above, err = metrics.TreeLinksOf(ctx, pool, project, named)
@@ -1025,13 +1026,17 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 	if err != nil {
 		return projectPass{}, err
 	}
-	read := metrics.ReadIssues
-	if whole, err = size.readsWhole(ctx, pool, len(keys)); err != nil {
+	populationWhole, err := size.readsWhole(ctx, pool, len(keys))
+	if err != nil {
 		return projectPass{}, err
-	} else if whole {
-		read = metrics.ReadIssuesWhole
 	}
-	rows, filings, err := computeKeysWith(ctx, read, pool, project, keys, filed, now, kept)
+	var rows []Row
+	var filings []Filing
+	if populationWhole {
+		rows, filings, err = computeKeysWith(ctx, metrics.ReadIssuesWhole, pool, project, keys, filed, now, kept)
+	} else {
+		rows, filings, err = computeKeys(ctx, pool, project, keys, filed, now, kept)
+	}
 	if err != nil {
 		return projectPass{}, err
 	}
@@ -1042,15 +1047,20 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 }
 
 // wholeReadFloor and wholeReadShare are where a computation's walk of its keys' trees costs about
-// what reading the project whole does (projectSize.readsWhole). TestTheScopeWalkCrossesMainsWholeReads
+// what reading the project whole does (projectSize.readsWhole). TestTheScopeWalkCrossesTheWholeReads
 // measures both on INFRA's size (legiontest.Seed, 9,192 issues in trees of six, 7,660 rows): the
 // walk costs each issue it reaches several index probes, the whole reads one scan of the project's
-// issues and one of the daemon's report, about 95 to 130 ms there. On 2026-12-20 the walk cost
-// 0.46 of the whole reads at 128 keys (a 60th of the rows), 0.91 at 256 (a 30th), 1.06 at 384 (a
-// 20th) and 5.36 at 1,532, every open row's. A 32nd of the rows is 240 keys there, just below the
-// crossover, so each read is at most about the other's cost on either side, and never above the two
-// of each that main sent. The floor keeps a computation of a few keys of a small project on the
-// walk, where both cost a few milliseconds.
+// issues and one of the daemon's report, about 95 to 130 ms there. The walk cost 0.46 of the whole
+// reads at 128 keys (a 60th of the rows), 0.91 at 256 (a 30th), 1.06 at 384 (a 20th) and 5.36 at
+// 1,532, every open row's. A 32nd of the rows is 240 keys there, just below the crossover, so each
+// read is at most about the other's cost on either side. The floor keeps a computation of a few
+// keys of a small project on the walk, where both cost a few milliseconds.
+//
+// The rows are a proxy for the whole reads' cost: they count the project's stored Legion rows,
+// where the whole reads grow with its issues and its daemon's report. A project with many issues
+// that carry no Legion work turns to the whole read sooner than its own crossover, which costs it
+// no more than the whole reads themselves: the project's links (metrics.ProjectTreeLinks) and its
+// population (metrics.ReadIssuesWhole), each reading its issues and its daemon's report once.
 const (
 	wholeReadFloor = 64
 	wholeReadShare = 32

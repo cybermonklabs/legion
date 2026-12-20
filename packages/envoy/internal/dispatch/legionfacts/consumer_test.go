@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -211,30 +212,18 @@ func statedSet(t *testing.T, run *consumer, keys []string, moved map[string]bool
 }
 
 // projectLinks is every issue of the project by the issue above it by the one tree step
-// (legion.TreeAbove), "" for an issue nothing stands above, read whole: the daemon's report of every
-// issue of the project (legion.ReadCurrent) and every issue's parent link. It is the tests' own
-// reading of the links, which reads neither the scope walk the pass reads its links by
+// (legion.TreeAbove), "" for an issue nothing stands above, read whole (metrics.ProjectTreeLinks,
+// which metrics' TestTheScopeWalkInTheDatabaseIsTheScopeOfTheWholeProject holds to the whole
+// read's links). It reads neither the scope walk the pass reads its links by
 // (metrics.TreeLinksOf) nor rowsTouchedBy, so a check that climbs or descends it states something
 // of both.
 func projectLinks(t *testing.T, pool *store.Pool, project string) map[string]string {
 	t.Helper()
-	current, err := legion.ReadCurrent(t.Context(), pool, project)
+	links, err := metrics.ProjectTreeLinks(t.Context(), pool, project)
 	if err != nil {
-		t.Fatalf("read what the daemon reports of %s: %v", project, err)
+		t.Fatalf("read the links of %s whole: %v", project, err)
 	}
-	rows, err := pool.Query(t.Context(), `select key, coalesce(parent_key, '') from issues where project_key = $1`, project)
-	if err != nil {
-		t.Fatalf("read the issues of %s: %v", project, err)
-	}
-	above := map[string]string{}
-	var key, parent string
-	if _, err := pgx.ForEachRow(rows, []any{&key, &parent}, func() error {
-		above[key], _ = legion.TreeAbove(key, legion.TreeNode{Tree: current.Reported[key], Parent: parent})
-		return nil
-	}); err != nil {
-		t.Fatalf("read the issues of %s: %v", project, err)
-	}
-	return above
+	return links
 }
 
 // outside is the keys of got that want does not hold.
@@ -1160,7 +1149,7 @@ func tracedPass(t *testing.T, run *consumer) ([]timedStatement, []string) {
 	return tracer.Statements(), changed
 }
 
-// TestANarrowPassReadsOnlyTheTouchedTrees (INFRA-3663, D-3): a pass over an observation of one
+// TestANarrowPassReadsOnlyTheTouchedTrees: a pass over an observation of one
 // issue reads the issues of the tree that issue stands in and the daemon's report of them, and no
 // other issue of the project. The rig's two trees each grow to 50 issues: 22 children below each
 // root by their parent link, and 22 the daemon reports in the root's tree with no parent link of
@@ -1353,7 +1342,7 @@ func sameCursorRows(a, b map[string]cursor) bool {
 	return maps.EqualFunc(a, b, func(x, y cursor) bool { return x.position == y.position && x.updatedAt.Equal(y.updatedAt) })
 }
 
-// TestAPassWithEveryFeedAtItsHeadReadsNoProject (INFRA-3663, D-3): a pass of a stamped build
+// TestAPassWithEveryFeedAtItsHeadReadsNoProject: a pass of a stamped build
 // whose feeds all stand at their heads, whose workflow feed holds nothing, and whose registry and
 // Legion settings stand where its last page read them, reads its head probes alone and writes
 // nothing, its cursors' stamps included (requireIdle). Each thing an idle pass probes moves the next
@@ -1429,7 +1418,7 @@ func untilIdle(t *testing.T, run *consumer, what string) {
 	t.Fatalf("%s: no pass of four was idle", what)
 }
 
-// TestEachProbeOfAnIdlePassBringsBackAPage (INFRA-3663, D-3): each probe of an idle pass
+// TestEachProbeOfAnIdlePassBringsBackAPage: each probe of an idle pass
 // (idlePass) answers for a write that owes a page, so after each of these writes the next pass
 // of a stamped build reads a page (requireNotIdle), and the passes after it are idle again
 // (untilIdle):
@@ -1540,13 +1529,13 @@ func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 	untilIdle(t, run, "after the compare")
 }
 
-// TestAnIdlePassOfAnotherProcessLeavesTheHoldersInputsWarm (INFRA-3663, D-3): two processes of one
+// TestAnIdlePassOfAnotherProcessLeavesTheHoldersInputsWarm: two processes of one
 // release share the lease, and both are woken by each commit, so the one that found the lease held
 // passes after the other's passes have read the commit and the change rows its write appended. That
 // pass is idle and writes no cursor row, so the process that read the commit still finds the cursor
 // rows its own page wrote (keptInputs.judge), and its next computation of the tree it read holds
 // the tree's inputs: it sends no read of the tree's whole observations. A pass that stamped its
-// cursors there, as every pass did before idle passes, made the other process forget every input
+// cursors there would make the other process forget every input
 // and read the tree cold. Where the other process runs the pass over the change rows instead, it
 // reads a page and the holder reads cold after it (pass's doc).
 func TestAnIdlePassOfAnotherProcessLeavesTheHoldersInputsWarm(t *testing.T) {
