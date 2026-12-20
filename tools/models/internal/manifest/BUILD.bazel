@@ -57,5 +57,9 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":manifest"],
+    # The workspace tests run the go command over generated workspaces, about 700 s in one process,
+    # too close to the deadline on a loaded runner; rules_go's test main deals the package's tests
+    # round-robin over the shards (TEST_SHARD_INDEX, TEST_TOTAL_SHARDS).
+    shard_count = 4,
     deps = ["//tools/internal/testcheckout"],
 )
