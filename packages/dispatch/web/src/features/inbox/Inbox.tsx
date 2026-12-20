@@ -203,7 +203,7 @@ import {
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
-import { INBOX_WAITING_ON_ME, inboxWaitingOn } from "./one-read";
+import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME, inboxWaitingOn } from "./one-read";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
@@ -3994,8 +3994,11 @@ function InboxBody({
   // an unread list as empty would be no number of the reader's. No switch is drawn beside an
   // agent narrowing or in the Dismissed view, where a count over the whole inbox would
   // contradict the list under it.
+  // The reader's own list and every open ask both hold each ask waiting on the reader, so the
+  // list itself is counted; a list of one other person's asks holds none of them, and the one
+  // read's count of them is (`needsYouBesideList`).
   const waiting =
-    waitingOn === INBOX_WAITING_ON_ME
+    waitingOn === INBOX_WAITING_ON_ME || waitingOn === INBOX_WAITING_ON_ANYONE
       ? needsYou(adoptedInbox ?? [], credentials.requests, viewer)
       : needsYouBesideList(askCounts?.asks_waiting, ownAsks ?? [], credentials.requests, viewer);
   const counted =

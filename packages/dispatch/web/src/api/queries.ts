@@ -157,15 +157,18 @@ function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRe
 }
 
 /** The prefix of the Inbox's asks, one read for each `waiting_on` the page has drawn: a write
- *  that moves an ask edits every one of them, and a refresh of the prefix reads each again. */
+ *  that moves an ask edits every one of them, and a refresh of the prefix reads each again. The
+ *  reader's own list is the prefix itself. */
 export const inboxKey = ["inbox"] as const;
 
 /** The asks the Inbox lists for `waitingOn` (`inboxWaitingOn`: `me` by default, one person, or
- *  `anyone`), each with its thread, from the one read (`readMyInbox`). The Inbox page and its
- *  drawer read it, and nothing else does: a surface that counts asks reads a count read. */
+ *  `anyone`), each with its thread, from the one read (`readMyInbox`). The reader's own list keeps
+ *  the key `["inbox"]` the Inbox's one list always had, and another `waiting_on` reads under
+ *  `["inbox", waitingOn]`. The Inbox page and its drawer read it, and nothing else does: a surface
+ *  that counts asks reads a count read. */
 export const inboxQuery = (waitingOn: string = INBOX_WAITING_ON_ME) =>
   queryOptions({
-    queryKey: [...inboxKey, waitingOn],
+    queryKey: waitingOn === INBOX_WAITING_ON_ME ? inboxKey : [...inboxKey, waitingOn],
     queryFn: async ({ client }) => {
       const fetch = beginInboxFetch(client);
       let asks: InboxRow[] | undefined;

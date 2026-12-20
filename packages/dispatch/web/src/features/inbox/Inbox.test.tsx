@@ -709,7 +709,7 @@ test("below 1280 px with no row open, `y` reads as moving nobody on a thread row
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox();
+  const { unmount } = renderInbox("/", { asksReadBefore: rows });
   const effectOfY = () => appKeymap.effectOf(new KeyboardEvent("keydown", { key: "y" }));
 
   try {
@@ -4241,7 +4241,9 @@ const COUNTED = /, \d+ rows?$/;
 // is a Question - and while the reader's thread read is out or refused no Type value carries a
 // count, the asks' types included: "Question, 2 rows" would leave out the question threads still
 // to come. Every other field counts asks and threads together, so none of its values carries a
-// count until the thread read has answered either.
+// count until the thread read has answered either. A cold load reads the asks with the threads in
+// one request, so the held and refused passes start from asks an earlier read left
+// (`asksReadBefore`: Done, which reads the asks and not the threads, then the list).
 test("no field draws a count while the thread read is out or refused, the Type list's ask types included, and the read's counts once it answers", async () => {
   const user = userEvent.setup();
   const asks = [
@@ -4265,7 +4267,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
           new ApiError(500, { code: "TEST_REFUSED", error: "test refusal" })
         );
       }
-      const { queryClient, unmount } = renderInbox();
+      const { queryClient, unmount } = renderInbox("/", { asksReadBefore: asks });
       try {
         await screen.findByText("Second question?");
         // The read is out, or Dispatch has refused it.
@@ -5228,12 +5230,16 @@ test("Blocked on you counts the reader's own questions, and does not move when t
   } finally {
     everyone.unmount();
   }
+  // One other person's list holds none of the reader's questions: the control counts them from
+  // the one read's count of the asks waiting on the reader, which the server answers as one.
+  const waitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const narrowed = renderInbox(`/?assignee=${FIXTURE_PROJECT_DEFAULT}`);
   try {
     await screen.findByText("Orphan question?");
-    expect(screen.getByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
   } finally {
     narrowed.unmount();
+    waitingCount.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -8394,7 +8400,7 @@ test("the Inbox ask and Reply tags show P0 and give the source in their name and
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?group=priority&item=own-p0");
+  const { unmount } = renderInbox("/?group=priority&item=own-p0", { asksReadBefore: rows });
   try {
     await threads.land([inheritedReply]);
     await screen.findByText("Root", { exact: true });
@@ -8674,7 +8680,7 @@ test("?item= naming a thread row whose read lands after the asks' selects that r
   const getIssue = mockIssueReads();
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?item=reply:c1");
+  const { unmount } = renderInbox("/?item=reply:c1", { asksReadBefore: rows });
 
   try {
     // The asks' read has landed; the threads' read, where the named row is, is still out, so
@@ -8705,7 +8711,7 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
   const getIssue = mockIssueReads();
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?item=reply:c1");
+  const { unmount } = renderInbox("/?item=reply:c1", { asksReadBefore: rows });
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
@@ -8744,7 +8750,7 @@ test("a thread read held during a row press cannot open the default pane before 
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?assignee=everyone");
+  const { unmount } = renderInbox("/?assignee=everyone", { asksReadBefore: rows });
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
@@ -8805,12 +8811,14 @@ test("a thread read that answers no rows at all (`rows: null`) still lets the co
   }
 });
 
-// The thread read starts only once the sign-in read has answered, so it can land after the asks
-// read. A view whose rows are threads cannot say nothing needs the reader until it has: the next
-// commit would take that back. Here the asks read lands last, once the thread read is out and the
-// credential read has answered, so the first list the view draws over it is one that could say
-// so; in each row below but the column's, the view's filters drop its one ask, so the view lists
-// none of it.
+// A view whose rows are threads cannot say nothing needs the reader until its thread read has
+// answered: the next commit would take that back. A cold load reads the asks with the threads in
+// one request, so the rows below start from asks an earlier read left (`asksReadBefore`: a reader
+// who opened Done, which reads the asks and not the threads, then the list), with the first
+// thread read out. This waits until that read is out and the credential read has answered, so the
+// list drawn then is one that could say so; in each row below but the column's, the view's filters
+// drop its one ask, so the view lists none of it. The asks' own answer, which the suite composes
+// beside the threads' (`__tests__/network.ts`), is let go here too.
 async function landAsksWhileThreadsAreOut(
   asks: ReturnType<typeof Promise.withResolvers<InboxRow[]>>,
   rows: InboxRow[],
@@ -8833,7 +8841,7 @@ test("a view of thread rows says nothing needs the reader only once its thread r
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=reply");
+  const { queryClient, unmount } = renderInbox("/?type=reply", { asksReadBefore: rows });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -8859,7 +8867,7 @@ test("a view of thread rows whose thread read answers none says nothing needs th
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=reply");
+  const { queryClient, unmount } = renderInbox("/?type=reply", { asksReadBefore: rows });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -8885,7 +8893,7 @@ test("a view of Questions waits for the thread read, since an answered question'
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=question");
+  const { queryClient, unmount } = renderInbox("/?type=question", { asksReadBefore: rows });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -8907,26 +8915,29 @@ test("a view of Questions waits for the thread read, since an answered question'
   }
 });
 
-test("a view whose assignee filter names somebody else says nothing matches it without waiting for the thread read", async () => {
-  // The reader's own question, which a view of bob's rows does not list; a thread row is the
-  // reader's alone, so that view lists none whatever the thread read answers.
+// A view of another person's asks reads them in one request with the reader's threads, and lists
+// no thread row whatever that answers: a thread row is the reader's alone. So it says nothing
+// matches as soon as that read answers, with nothing left to wait for.
+test("a view whose assignee filter names somebody else says nothing matches it once its one read answers", async () => {
+  // The reader's own question, which a view of bob's rows does not list.
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const asks = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
-  const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?assignee=bob");
+  const { unmount } = renderInbox("/?assignee=bob");
 
   try {
-    // The thread read is out, and stays out to the end of the row.
-    await landAsksWhileThreadsAreOut(asks, rows, queryClient);
+    await act(async () => {
+      asks.resolve(rows);
+      await asks.promise;
+    });
+    await screen.findByRole("region", { name: "Inbox list" });
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
     expect(within(emptyState).getByText("Nothing matches this filter")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
     expect(rowIds()).toEqual([]);
   } finally {
     unmount();
-    threads.restore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -8940,7 +8951,7 @@ test("a view whose Urgency filter leaves out none says nothing needs the reader 
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?urgency=high");
+  const { queryClient, unmount } = renderInbox("/?urgency=high", { asksReadBefore: rows });
 
   try {
     // The thread read is out, and stays out to the end of the row.
@@ -8970,7 +8981,7 @@ test.each([
     const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
     const getAsk = mockAskReads(rows);
     const threads = holdThreadsRead();
-    const { queryClient, unmount } = renderInbox(path);
+    const { queryClient, unmount } = renderInbox(path, { asksReadBefore: rows });
 
     try {
       // The thread read is out, and stays out to the end of the row.
@@ -8997,7 +9008,9 @@ test("a view whose Priority filter admits none over Agent rows says nothing need
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=agent&priority=none");
+  const { queryClient, unmount } = renderInbox("/?type=agent&priority=none", {
+    asksReadBefore: rows,
+  });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -9029,7 +9042,9 @@ test("a view whose Urgency filter leaves out none selects its first row beside t
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=question&urgency=med");
+  const { queryClient, unmount } = renderInbox("/?type=question&urgency=med", {
+    asksReadBefore: rows,
+  });
 
   try {
     // The thread read is out, and stays out to the end of the row.
@@ -9060,7 +9075,9 @@ test("a view whose Urgency filter leaves out none over Agent rows and questions 
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=agent,question&urgency=high&item=ask-b");
+  const { queryClient, unmount } = renderInbox("/?type=agent,question&urgency=high&item=ask-b", {
+    asksReadBefore: rows,
+  });
 
   try {
     // The thread read is out, and stays out to the end of the row.
