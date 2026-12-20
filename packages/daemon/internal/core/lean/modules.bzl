@@ -522,6 +522,7 @@ MODULES = {
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.LegacyWaitUnconverted",
+        "Cores.Workflow.Faults.MergeOfMainWaits",
         "Cores.Workflow.Faults.MergeTakenOffMain",
         "Cores.Workflow.Faults.MergedGateReads",
         "Cores.Workflow.Faults.MergedGateWaits",
@@ -602,6 +603,7 @@ MODULES = {
         "Cores.Workflow.MergedNeverBackStep",
         "Cores.Workflow.MergedNeverBackWalk",
         "Cores.Workflow.MergedRejectionRules",
+        "Cores.Workflow.MergesOfMain",
         "Cores.Workflow.OnMainRejoin",
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Proofs",
@@ -883,6 +885,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LegacyWaitUnconverted": [
         "Cores.Workflow.LegacyWaitsTable",
+    ],
+    "Cores.Workflow.Faults.MergeOfMainWaits": [
+        "Cores.Workflow.MergesOfMain",
     ],
     "Cores.Workflow.Faults.MergeTakenOffMain": [
         "Cores.Workflow.MergeDoneStep",
@@ -1192,6 +1197,9 @@ MODULES = {
     ],
     "Cores.Workflow.Merger": [
         "Cores.Workflow.Stepping",
+    ],
+    "Cores.Workflow.MergesOfMain": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.OnMainRejoin": [
         "Cores.Workflow.SettleAttest",

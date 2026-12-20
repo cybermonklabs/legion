@@ -2723,7 +2723,7 @@ GROUPS = [
         "TestStepStandsAnswersFromTheClaimsCustomStep",
         "TestSupervisedReadersRaceWithNoAdd",
         "TestTaskAttestationReadsDropStaleEntriesAndPositions",
-        "TestTaskAttestationReadsUseTheRecordedMergedHeadAfterBranchDeletion",
+        "TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion",
         "TestTerminalReplayAppliesPersistedReadyFactOnce",
         "TestTesterAWithdrawalAppliedWhileTheUploadRunsReachesTheNextVersion",
         "TestTheAcceptanceOfATaskAheadOfAnotherIsHeldByItsOwner",
