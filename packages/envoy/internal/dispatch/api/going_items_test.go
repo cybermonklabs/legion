@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -175,10 +177,38 @@ func TestASearchHitCarriesItsSnippetAsPlainText(t *testing.T) {
 	}
 }
 
+// TestANamedIssueJoinsOnlyWhereTheAskerMaySeeIt: the issues a question names are read as issue hits
+// only where the run's project holds them and the viewer sees their project: of ITEM-7 (seen),
+// SECRET-1 (a project the viewer does not see) and ITEM-99 (no issue), a viewer that sees ITEM is
+// answered ITEM-7 alone, with its title and href; scoped to another project, it is answered none.
+func TestANamedIssueJoinsOnlyWhereTheAskerMaySeeIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustExecItemText(t, database.Pool, `insert into projects (key, name, default_assignee) values ('ITEM', 'Items', 'alice'), ('SECRET', 'Secrets', 'alice')`)
+	mustExecItemText(t, database.Pool, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('ITEM-7', 'ITEM', 7, 'The heron count', 'todo', '{"kind":"user","id":"alice"}', 'A'),
+		       ('SECRET-1', 'SECRET', 1, 'The hidden count', 'todo', '{"kind":"user","id":"alice"}', 'B')`)
+	viewer := model.Viewer{Person: "ada", Open: true, Sees: []string{"ITEM"}}
+	keys := []string{"SECRET-1", "ITEM-7", "ITEM-99"}
+	hits, err := goingNamedIssues(context.Background(), database.Pool, keys, "", viewer)
+	if err != nil {
+		t.Fatalf("goingNamedIssues: %v", err)
+	}
+	want := []going.Hit{{Kind: "issue", ID: "ITEM-7", Title: "The heron count", Href: "/issues/ITEM-7"}}
+	if !slices.Equal(hits, want) {
+		t.Errorf("the viewer was answered %+v, want %+v", hits, want)
+	}
+	if hits, err := goingNamedIssues(context.Background(), database.Pool, keys, "OTHER", viewer); err != nil || len(hits) != 0 {
+		t.Errorf("scoped to project OTHER, the viewer was answered %+v, %v, want none", hits, err)
+	}
+}
+
 // TestAnIssueHitCarriesItsFields: an issue hit's body is its snippet and then its fields, read in
 // the same statement as the page's passages: its status, its assignee, how many of its children
-// are open (any status but done) and who holds its claim. An issue with three open children and
-// one done child names 3; one with no assignee and no claim says so.
+// are open (any status but done), who holds its claim and its pull requests. An issue with three
+// open children and one done child names 3; one with no assignee, no claim and no pull request
+// says so.
 func TestAnIssueHitCarriesItsFields(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -202,11 +232,46 @@ func TestAnIssueHitCarriesItsFields(t *testing.T) {
 		t.Fatalf("goingItemText: %v", err)
 	}
 	for key, want := range map[string]string{
-		"issue:ITEM-7": "The heron count\nstatus: in_progress; assignee: ada@example.test; open children: 3; claimed by: session s-ada",
-		"issue:ITEM-8": "A quiet issue\nstatus: triage; assignee: none; open children: 0; claimed by: nobody",
+		"issue:ITEM-7": "The heron count\nstatus: in_progress; assignee: ada@example.test; open children: 3; claimed by: session s-ada; pull requests: none",
+		"issue:ITEM-8": "A quiet issue\nstatus: triage; assignee: none; open children: 0; claimed by: nobody; pull requests: none",
 	} {
 		if got := texts[key]; got != want {
 			t.Errorf("%s reads %q, want %q", key, got, want)
 		}
+	}
+}
+
+// TestAnIssueHitCarriesItsPullRequests: an issue hit's fields end with its pull requests, newest
+// number first, each with its state where Dispatch holds its row: the pull request attributed to
+// the issue (pull_request_heads.issue_key) and each pull request its external links name, read in
+// the same statement as its other fields. A link that names no pull request is none, and a pull
+// request named both ways is named once. So a question that asks which pull request did an
+// issue's work is answered from the hit (INFRA-1588 plan, the parent's ruling of 08:1xZ: #5283 on
+// INFRA-5534).
+func TestAnIssueHitCarriesItsPullRequests(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustExecItemText(t, database.Pool, `insert into projects (key, name, default_assignee) values ('ITEM', 'Items', 'alice')`)
+	mustExecItemText(t, database.Pool, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('ITEM-7', 'ITEM', 7, 'The heron count', 'done', '{"kind":"user","id":"alice"}', 'A')`)
+	mustExecItemText(t, database.Pool, `
+		insert into pull_request_heads (repo, number, head_sha, state, issue_key, url)
+		values ('acme/heron', 12, 'aaaaaaaa', 'merged', 'ITEM-7', 'https://github.com/acme/heron/pull/12'),
+		       ('acme/heron', 9, 'bbbbbbbb', 'closed', null, 'https://github.com/acme/heron/pull/9')`)
+	mustExecItemText(t, database.Pool, `
+		insert into issue_external_links (issue_key, url, kind)
+		values ('ITEM-7', 'https://github.com/acme/heron/pull/12', 'url'),
+		       ('ITEM-7', 'https://github.com/acme/heron/pull/9', 'url'),
+		       ('ITEM-7', 'https://github.com/acme/other/pull/20', 'url'),
+		       ('ITEM-7', 'https://example.test/the-heron-notes', 'url')`)
+	texts, err := goingItemText(context.Background(), database.Pool,
+		[]going.Hit{{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Snippet: "The heron count"}}, 600)
+	if err != nil {
+		t.Fatalf("goingItemText: %v", err)
+	}
+	want := "The heron count\nstatus: done; assignee: none; open children: 0; claimed by: nobody; pull requests: #20, #12 (merged), #9 (closed)"
+	if got := texts["issue:ITEM-7"]; got != want {
+		t.Errorf("the issue hit reads %q, want %q", got, want)
 	}
 }

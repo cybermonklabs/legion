@@ -276,6 +276,7 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 		Words:  request.Words,
 		Search: s.goingSearch(origin, request.Project, request.Author, caller),
 		Bodies: s.goingBodies(request.ID),
+		Named:  s.goingNamed(request.Project, caller),
 		OnOutcome: func(outcome going.Outcome) error {
 			used := outcome.Usage
 			record.InputTokens, record.OutputTokens = used.Input, used.Output
@@ -336,6 +337,20 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 			hits = append(hits, goingHitOf(result))
 		}
 		return hits, nil
+	}
+}
+
+// goingNamed answers going.Request.Named for the run: the issues among keys that the question's
+// project holds and its author may read, the credential resolved again as each search resolves it
+// (goingSearch), so an issue the words name joins the seed only where that credential could open
+// it (goingNamedIssues).
+func (s *server) goingNamed(project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
+	return func(ctx context.Context, keys []string) ([]going.Hit, error) {
+		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+		if err != nil {
+			return nil, err
+		}
+		return goingNamedIssues(ctx, s.deps.Store.Pool, keys, project, viewer)
 	}
 }
 

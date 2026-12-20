@@ -8,7 +8,10 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -26,8 +29,11 @@ import (
 // (goingItemText).
 //
 // An issue hit is given its fields: its status, its assignee, how many of its children are open -
-// any status but done, as an issue's progress counts its children done - and who holds its claim,
-// so a status, count or "who" question is answered from the hit itself.
+// any status but done, as an issue's progress counts its children done - who holds its claim, and
+// its pull requests: the one attributed to it (pull_request_heads.issue_key) and each its external
+// links name (refs.PullRequestURLPattern), newest number first, each with its state where Dispatch
+// holds its row, a pull request named both ways named once. So a status, count, "who" or "which
+// pull request" question is answered from the hit itself.
 //
 // The id is cast once, guarded (store.CastableUUID): an id in no uuid spelling resolves to no row
 // rather than answering SQLSTATE 22P02 for the whole page. The cut is made here, where the row is
@@ -38,7 +44,7 @@ var goingItemTextQuery = `with wanted as (
     from unnest($1::text[], $2::text[], $3::text[]) as w(kind, id, block)
 )
 select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.text) - 150), $4::int),
-       null::text, null::text, null::int, null::text, null::text
+       null::text, null::text, null::int, null::text, null::text, null::text
   from wanted w
   join lateral (select a.markdown from artifact_versions a where a.artifact_id = w.uuid order by a.number desc limit 1) v on true
   join lateral (select b.text from document_block_texts b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
@@ -46,7 +52,16 @@ select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.tex
 union all
 select 'issue', i.key, null, i.status, i.assignee,
        (select count(*)::int from issues c where c.parent_key = i.key and c.status <> 'done'),
-       i.claimed_by->>'kind', i.claimed_by->>'id'
+       i.claimed_by->>'kind', i.claimed_by->>'id',
+       (select string_agg('#' || p.number || coalesce(' (' || p.state || ')', ''), ', ' order by p.number desc)
+          from (select h.number, h.state from pull_request_heads h where h.issue_key = i.key
+                union
+                select m.part[3]::int,
+                       (select h.state from pull_request_heads h
+                         where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int)
+                  from issue_external_links l
+                  cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part) m
+                 where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) p)
   from wanted w
   join issues i on i.key = w.id
  where w.kind = 'issue'`
@@ -56,10 +71,10 @@ select 'issue', i.key, null, i.status, i.assignee,
 // (#b-<id>) is given the passage that block stands in (goingItemTextQuery); every other hit, and a
 // block hit whose passage could not be read, is given search's own snippet for it
 // (going.Hit.Snippet), cut in Go as text.HeadRunes cuts; and an issue hit's body ends with a line
-// of its fields, its status, assignee, open children and claim holder (issueFields), read in the
-// same statement as the page's passages. A hit with no passage, no fields and a snippet of white
-// space alone is absent from the answer, which is a body that showed a reader nothing. A page that
-// names no block and no issue makes no statement.
+// of its fields, its status, assignee, open children, claim holder and pull requests (issueFields),
+// read in the same statement as the page's passages. A hit with no passage, no fields and a snippet
+// of white space alone is absent from the answer, which is a body that showed a reader nothing. A
+// page that names no block and no issue makes no statement.
 func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]string, error) {
 	texts := map[string]string{}
 	var kinds, ids, blocks []string
@@ -82,9 +97,9 @@ func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, rune
 	defer rows.Close()
 	for rows.Next() {
 		var kind, id string
-		var passage, status, assignee, claimKind, claimID *string
+		var passage, status, assignee, claimKind, claimID, pulls *string
 		var openChildren *int32
-		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &claimKind, &claimID); err != nil {
+		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &claimKind, &claimID, &pulls); err != nil {
 			return nil, err
 		}
 		key := going.Hit{Kind: kind, ID: id}.Key()
@@ -94,7 +109,7 @@ func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, rune
 			if openChildren != nil {
 				open = int(*openChildren)
 			}
-			fields := issueFields(deref(status), deref(assignee), open, deref(claimKind), deref(claimID))
+			fields := issueFields(deref(status), deref(assignee), open, deref(claimKind), deref(claimID), deref(pulls))
 			if snippet := texts[key]; snippet != "" {
 				fields = snippet + "\n" + fields
 			}
@@ -110,10 +125,11 @@ func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, rune
 }
 
 // issueFields is the line of an issue hit's fields the model is given beside its snippet: its
-// status, its assignee ("none" where it has none), how many of its children are open, and who
-// holds its claim, by kind and id ("nobody" where no one does), such as "status: in_progress;
-// assignee: ada@example.test; open children: 3; claimed by: session s-ada".
-func issueFields(status, assignee string, openChildren int, claimKind, claimID string) string {
+// status, its assignee ("none" where it has none), how many of its children are open, who holds
+// its claim, by kind and id ("nobody" where no one does), and its pull requests as
+// goingItemTextQuery lists them ("none" where it has none), such as "status: done; assignee:
+// ada@example.test; open children: 3; claimed by: session s-ada; pull requests: #12 (merged)".
+func issueFields(status, assignee string, openChildren int, claimKind, claimID, pulls string) string {
 	if assignee == "" {
 		assignee = "none"
 	}
@@ -121,7 +137,11 @@ func issueFields(status, assignee string, openChildren int, claimKind, claimID s
 	if claimID != "" {
 		claim = strings.TrimSpace(claimKind + " " + claimID)
 	}
-	return fmt.Sprintf("status: %s; assignee: %s; open children: %d; claimed by: %s", status, assignee, openChildren, claim)
+	if pulls == "" {
+		pulls = "none"
+	}
+	return fmt.Sprintf("status: %s; assignee: %s; open children: %d; claimed by: %s; pull requests: %s",
+		status, assignee, openChildren, claim, pulls)
 }
 
 // hrefBlock is the block a hit's href names, the id after its "#b-" as search writes it
@@ -142,4 +162,33 @@ func hrefBlock(href string) (string, bool) {
 func goingHitOf(result displaymodel.SearchResult) going.Hit {
 	snippet := html.UnescapeString(strings.NewReplacer("<mark>", "", "</mark>", "").Replace(result.Snippet))
 	return going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href, Snippet: snippet}
+}
+
+// goingNamedQuery reads the issues among $1 that project $2 holds (every project where $2 is
+// empty) and the viewer $3 sees (access.ProjectClause over access.VisibilityArgument), with each
+// one's title, in the order $1 names them.
+var goingNamedQuery = `select i.key, i.title from issues i
+ where i.key = any($1::text[]) and ($2 = '' or i.project_key = $2) and ` + access.ProjectClause("i.project_key", "$3") + `
+ order by array_position($1::text[], i.key)`
+
+// goingNamedIssues is each issue among keys that the run's project holds and viewer sees, as search
+// gives an issue hit: kind issue, the key as its id, its title and its href. A key of another
+// project, of a project the viewer does not see, or of no issue is answered nothing, so a key the
+// words name joins the seed (going.Request.Named) only where the person asking could open the
+// issue and the run's own search could have found it.
+func goingNamedIssues(ctx context.Context, pool *store.Pool, keys []string, project string, viewer model.Viewer) ([]going.Hit, error) {
+	rows, err := pool.Query(ctx, goingNamedQuery, keys, project, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var hits []going.Hit
+	for rows.Next() {
+		var key, title string
+		if err := rows.Scan(&key, &title); err != nil {
+			return nil, err
+		}
+		hits = append(hits, going.Hit{Kind: "issue", ID: key, Title: title, Href: "/issues/" + url.PathEscape(key)})
+	}
+	return hits, rows.Err()
 }

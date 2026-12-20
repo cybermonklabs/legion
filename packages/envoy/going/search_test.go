@@ -114,3 +114,100 @@ func TestTheSeedNamesFifteenHitsByReference(t *testing.T) {
 		t.Errorf("the reader was shown %q, want %q, each link reduced to its words", got, want)
 	}
 }
+
+// TestTheIssueTheQuestionNamesJoinsTheSeed: an issue key the question names joins the seed as an
+// issue hit, with its body, where the seeding search's first 15 hits do not hold it: it is the
+// seed's first item, reference 1, and the search's 15th hit is the one it replaces, so the seed
+// stays at 15 hits. Production's search for "How many open issues does INFRA-6 have as children?"
+// returned 20 hits and not INFRA-6 (INFRA-1588 S3, the parent's ruling of 08:3xZ). A key the
+// first 15 hits already hold is not asked for again, and a key the run's author may not read
+// (Named answers nothing for it) leaves the seed as search gave it.
+func TestTheIssueTheQuestionNamesJoinsTheSeed(t *testing.T) {
+	t.Parallel()
+	const words = "How many open issues does DEMO-6 have as children, and what does DEMO-3 hold?"
+	named := going.Hit{Kind: "issue", ID: "DEMO-6", Title: "The flock", Href: "/issues/DEMO-6"}
+	for _, c := range []struct {
+		name     string
+		readable map[string]going.Hit
+		reply    string
+		first    string
+		last     string
+	}{
+		{name: "a key the author may read", readable: map[string]going.Hit{"DEMO-6": named},
+			reply: "[DEMO-6](1) has 24 open children.", first: "DEMO-6", last: "DEMO-14"},
+		{name: "a key the author may not read", readable: nil,
+			reply: "The closest is [DEMO-1](1).", first: "DEMO-1", last: "DEMO-15"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			search := &reads{bodies: map[string]string{named.Key(): "status: in_progress; open children: 24"}, named: c.readable}
+			for i := range 20 {
+				hit := going.Hit{Kind: "issue", ID: fmt.Sprintf("DEMO-%d", i+1), Title: fmt.Sprintf("Hit %d", i+1), Href: fmt.Sprintf("/issues/DEMO-%d", i+1)}
+				if hit.ID == "DEMO-6" {
+					hit = going.Hit{Kind: "document", ID: "doc-6", Title: "A note", Href: "/issues/DEMO-2/spec"}
+				}
+				search.hits = append(search.hits, hit)
+			}
+			model := goingtest.NewModel(t, answer(c.reply))
+			stream := &answerStream{}
+			if err := testAnswerer(t, model, going.AnswererConfig{}).Run(t.Context(), search.request(words, stream), stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			stream.ended(t)
+			if len(search.asked) != 1 || len(search.asked[0]) != 1 || search.asked[0][0] != "DEMO-6" {
+				t.Fatalf("the run asked for the named issues %v, want [[DEMO-6]]: DEMO-3 is among the first 15 hits", search.asked)
+			}
+			var asked string
+			for _, message := range model.Requests()[0].Messages {
+				if message.Role == "user" {
+					asked += message.Content
+				}
+			}
+			if got := strings.Count(asked, "\n--- item\n"); got != 15 {
+				t.Fatalf("the call was given %d items, want 15", got)
+			}
+			if first := "\n--- item\nkind: issue\nid: " + c.first + "\n"; strings.Index(asked, first) != strings.Index(asked, "\n--- item\n") {
+				t.Errorf("the seed's first item is not %s:\n%s", c.first, asked)
+			}
+			if !strings.Contains(asked, "\nid: "+c.last+"\n") || strings.Contains(asked, fmt.Sprintf("\nid: DEMO-%d\n", lastNumber(c.last)+1)) {
+				t.Errorf("the seed's last hit is not %s, the search's rank-15 hit replaced by the named issue:\n%s", c.last, asked)
+			}
+		})
+	}
+}
+
+// lastNumber is the number of an issue key such as DEMO-14.
+func lastNumber(key string) int {
+	var number int
+	fmt.Sscanf(key[strings.LastIndex(key, "-")+1:], "%d", &number)
+	return number
+}
+
+// TestTheRulesStateAnIssuesPullRequestAsTheAnswer: an issue hit's fields list its pull requests
+// (api's goingItemText), and the rules the call carries tell the model that a pull request an
+// issue lists answers a question of which pull request did that issue's work, stated as the
+// answer. Without that rule the card, given INFRA-5534 with "pull requests: #5283 (merged)",
+// answered "The items do not name the pull request outright. The closest is INFRA-5534, which is
+// done with pull request #5283 merged", which the grader counted useful 1 time in 3 (INFRA-1588 S3,
+// the parent's ruling of 08:3xZ). The rules before this one are the control: they hold no such
+// sentence.
+func TestTheRulesStateAnIssuesPullRequestAsTheAnswer(t *testing.T) {
+	t.Parallel()
+	model := goingtest.NewModel(t, answer("[DEMO-12](1) is the route."))
+	stream := &answerStream{}
+	if err := testAnswerer(t, model, going.AnswererConfig{}).Run(t.Context(), testReads().request("which pull request made the route", stream), stream.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	stream.ended(t)
+	var rules string
+	for _, message := range model.Requests()[0].Messages {
+		if message.Role == "system" {
+			rules += message.Content
+		}
+	}
+	for _, want := range []string{"pull requests", "state that pull request as the answer"} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("the call's rules do not say %q:\n%s", want, rules)
+		}
+	}
+}

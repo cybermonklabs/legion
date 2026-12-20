@@ -249,9 +249,10 @@ func (s *answerStream) code(t *testing.T) string {
 	return data.Code
 }
 
-// reads is the two reads a run makes through its caller: it answers every search with the same
-// hits and counts the words each search was made with, which is how a test sees the run's own
-// seeding search counted as the first.
+// reads is the reads a run makes through its caller: it answers every search with the same hits
+// and counts the words each search was made with, which is how a test sees the run's own seeding
+// search counted as the first; and it answers the issues the words name from named, recording
+// each list of keys it was asked for.
 type reads struct {
 	hits    []going.Hit
 	bodies  map[string]string
@@ -260,6 +261,10 @@ type reads struct {
 	// served is how many searches are answered before err is: zero fails the run's own seeding
 	// search, and one fails the first search the model asks for.
 	served int
+	// named is the issues the run's author may read by key, which Named answers; asked is every
+	// list of keys Named was asked for.
+	named map[string]going.Hit
+	asked [][]string
 }
 
 // request is one question over these reads, whose outcome stream records.
@@ -284,6 +289,16 @@ func (r *reads) request(words string, stream *answerStream) going.Request {
 			for _, hit := range hits {
 				if body, ok := r.bodies[hit.Key()]; ok {
 					found[hit.Key()] = body
+				}
+			}
+			return found, nil
+		},
+		Named: func(_ context.Context, keys []string) ([]going.Hit, error) {
+			r.asked = append(r.asked, keys)
+			var found []going.Hit
+			for _, key := range keys {
+				if hit, ok := r.named[key]; ok {
+					found = append(found, hit)
 				}
 			}
 			return found, nil

@@ -185,7 +185,7 @@ func (a *Answerer) Blocks() (blocks, known bool) {
 
 // Request is one question and the reads the answerer makes through its caller, which is what
 // lets this package stay outside internal/ while the reads live in the API package. Search and
-// Bodies are required.
+// Bodies are required; a nil Named joins no issue the words name.
 type Request struct {
 	// Words is the question.
 	Words string
@@ -199,6 +199,11 @@ type Request struct {
 	// Bodies answers each hit's own stored text, keyed by Hit.Key, already cut to
 	// contracts.GoingHitRuneMax runes per hit. A hit it answers nothing for has no body.
 	Bodies func(ctx context.Context, hits []Hit) (map[string]string, error)
+	// Named answers, as search would give their hits, the issues among keys that the caller may
+	// read: kind issue, the key as its id, its title and its href. A key it answers nothing for is
+	// an issue the caller may not read, or none. The seeding search asks it for each issue key the
+	// words name that its first seedHitMax hits do not hold (answerRun.search).
+	Named func(ctx context.Context, keys []string) ([]Hit, error)
 	// OnOutcome, when set, is told what the answer came to, once, just before the terminal
 	// frame of every run that asked the model, and after every other frame of an answer that
 	// ends through the filter, so a frame it emits follows the answer's text. An error from it
