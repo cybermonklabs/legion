@@ -347,6 +347,13 @@ func TestTheDocumentSearchRebuildResumesKeepsEverySaveAndAHeldReaderRefusesItsSw
 		}
 		return *c
 	}
+	// The batch waits for every transaction older than the start, in any database of the server, so
+	// the stalled step is a batch only once they have ended.
+	testwait.Until(t, "every transaction older than the rebuild's start to end", func() (bool, bool) {
+		var past bool
+		err := store.Pool.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) > rebuild_xid from document_search_cutover`).Scan(&past)
+		return past, err == nil && past
+	})
 	unstall := stallDocumentSearch(t, ctx, store, "document_search_rebuild", "insert", documents[0], 6)
 	before := cursor()
 	if step, err := store.StepDocumentSearchRebuild(ctx); err == nil {
