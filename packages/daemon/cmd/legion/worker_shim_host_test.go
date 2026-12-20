@@ -595,9 +595,9 @@ const firstDeadline = 5 * time.Second
 
 // fatalRecorder is t with Fatalf recorded and the goroutine ended, as t.Fatalf does, so a control
 // reads the failure a deadline row reports (underARecorder). It keeps each line the row logs as
-// well as logging it to t, so a control reads whether the row ran its program again. A testwait
-// wait under it gives up recordedWaitSpan after it begins (Deadline), so a check a control means
-// to fail fails in seconds rather than near the test binary's deadline.
+// well as logging it to t, so a control reads which runs the row ran again (lateStartRetries). A
+// testwait wait under it gives up recordedWaitSpan after it begins (Deadline), so a check a
+// control means to fail fails in seconds rather than near the test binary's deadline.
 type fatalRecorder struct {
 	testing.TB
 	message string
@@ -610,6 +610,7 @@ func (f *fatalRecorder) Fatalf(format string, args ...any) {
 }
 
 func (f *fatalRecorder) Logf(format string, args ...any) {
+	f.TB.Helper()
 	f.logged = append(f.logged, fmt.Sprintf(format, args...))
 	f.TB.Logf(format, args...)
 }
@@ -643,27 +644,42 @@ func underARecorder(t *testing.T, row func(report testing.TB)) *fatalRecorder {
 
 // endsBeforeItsDeadline is a program that writes both pids of its group, as sleepsInItsGroup
 // does, and then ends its child and exits 0 at once, long before any deadline a row gives it:
-// what a row reads of a helper that cut its deadline short. Both deadline rows fail its first run
-// at atItsDeadline's check of a run that ended before its deadline, though it wrote both pids,
-// rather than judge that run or run it again (failedRunOneEarly).
+// what a row reads of a helper that cut its deadline short. Both deadline rows fail the first run
+// a late start did not cut short at atItsDeadline's check of a run that ended before its deadline,
+// though it wrote both pids, rather than judge that run or run it again (failedRunOneEarly).
 const endsBeforeItsDeadline = "#!/bin/sh\necho $$ >\"$1\"\nsleep 86400 &\necho $! >>\"$1\"\nkill $!\n"
 
-// failedRunOneEarly fails t unless recorder holds a deadline row's failure of its first run at
-// atItsDeadline's check of a run that ended before its deadline, with no run logged as run again.
+// lateStartRetries fails t unless each line the row logged under recorder is atItsDeadline's retry
+// of a run whose program wrote fewer than both its pids, and answers the number of the run after
+// them: the first run a late start did not cut short.
+func lateStartRetries(t *testing.T, recorder *fatalRecorder) int {
+	t.Helper()
+	for i, line := range recorder.logged {
+		if !strings.HasPrefix(line, fmt.Sprintf("run %d: the program wrote 0 of its two pids ", i+1)) &&
+			!strings.HasPrefix(line, fmt.Sprintf("run %d: the program wrote 1 of its two pids ", i+1)) {
+			t.Errorf("the row logged %q, want only retries of runs whose program wrote fewer than both its pids", line)
+		}
+	}
+	return len(recorder.logged) + 1
+}
+
+// failedRunOneEarly fails t unless recorder holds a deadline row's failure, at atItsDeadline's
+// check of a run that ended before its deadline, of the first run a late start did not cut short:
+// the run after those a loaded machine started too late to write both pids, which atItsDeadline
+// ran again (lateStartRetries).
 func failedRunOneEarly(t *testing.T, recorder *fatalRecorder) {
 	t.Helper()
-	if !strings.HasPrefix(recorder.message, "run 1 ended at ") || !strings.Contains(recorder.message, ", before its deadline ") {
-		t.Errorf("the row failed with %q, want its first run failed for ending before its deadline", recorder.message)
-	}
-	if len(recorder.logged) != 0 {
-		t.Errorf("the row logged %q, want it to run its program once", recorder.logged)
+	run := lateStartRetries(t, recorder)
+	if !strings.HasPrefix(recorder.message, fmt.Sprintf("run %d ended at ", run)) || !strings.Contains(recorder.message, ", before its deadline ") {
+		t.Errorf("the row failed with %q, want its run %d failed for ending before its deadline", recorder.message, run)
 	}
 }
 
 // A control of TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline's check of a run that ended
 // before its deadline: a program that writes both pids and exits long before its deadline fails
-// the row's first run there, so the check that tells a late start from a helper that cut its
-// deadline short can fail. The round-trip's control row reads the same through the switch.
+// the first run a late start did not cut short there, so the check that tells a late start from a
+// helper that cut its deadline short can fail. The round-trip's control row reads the same through
+// the switch.
 func TestTheDirectDeadlineRowFailsARunThatEndsBeforeItsDeadline(t *testing.T) {
 	t.Parallel()
 	failedRunOneEarly(t, underARecorder(t, func(report testing.TB) {
@@ -684,10 +700,10 @@ func outlivesTheDeadline(hold, child string) string {
 }
 
 // A control of TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline's own check that the group
-// went: a program whose child outlives the deadline's stop fails the row on its first run at that
-// check, which names the child still there and not the program's own process, which the stop
-// ended. The line testwait writes to standard error as that check gives up is the failure this
-// control reads.
+// went: a program whose child outlives the deadline's stop fails the row at that check on the
+// first run a late start did not cut short, and the check names the child still there and not the
+// program's own process, which the stop ended. The line testwait writes to standard error as that
+// check gives up is the failure this control reads.
 func TestTheDirectDeadlineRowFailsAChildThatOutlivesTheDeadline(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("setsid"); err != nil {
@@ -709,9 +725,7 @@ func TestTheDirectDeadlineRowFailsAChildThatOutlivesTheDeadline(t *testing.T) {
 	if !strings.Contains(recorder.message, "gave up waiting for the run's whole process group") || !strings.HasSuffix(recorder.message, want) {
 		t.Errorf("the row failed with %q, want it to give up on its group's going with the child alone still there, %q", recorder.message, want)
 	}
-	if len(recorder.logged) != 0 {
-		t.Errorf("the row logged %q, want it to run its program once", recorder.logged)
-	}
+	lateStartRetries(t, recorder)
 }
 
 // paneUserForTheSwitch is who the round-trip runs its helpers as, the sudo it runs them through
@@ -960,8 +974,8 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	})
 
 	// A control of the row above: a program that writes both pids and exits long before its
-	// deadline fails the row's first run at atItsDeadline's check of a run that ended before its
-	// deadline, so that check can fail through the switch as well
+	// deadline fails the first run a late start did not cut short at atItsDeadline's check of a
+	// run that ended before its deadline, so that check can fail through the switch as well
 	// (TestTheDirectDeadlineRowFailsARunThatEndsBeforeItsDeadline reads it without one).
 	t.Run("the deadline row fails a run that ends before its deadline", func(t *testing.T) {
 		t.Parallel()
