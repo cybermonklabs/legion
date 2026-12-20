@@ -513,6 +513,7 @@ go_test(
         "touched_blocks_test.go",
         "typed_block_delete_test.go",
         "typed_block_insert_test.go",
+        "unobserved_commit_test.go",
         "upload_anchors_test.go",
         "upload_container_id_test.go",
         "upload_memory_test.go",
