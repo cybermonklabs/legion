@@ -21,6 +21,7 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
+import { EVERY_WRITE } from "../writes/write-groups";
 import { useWriteSelection, useWrites } from "../writes/write-store";
 import { DISCARD_LABEL } from "../writes/write-words";
 import {
@@ -61,7 +62,7 @@ export function useBroadcastQueue(composing: boolean): {
 } {
   const navigate = useNavigate();
   const writes = useWrites();
-  const rows = useWriteSelection("broadcasts", broadcastRows);
+  const rows = useWriteSelection("broadcasts", [EVERY_WRITE], broadcastRows);
   const [openedAt] = useState(Date.now);
   // A same-tick double press reaches the handler twice before React re-renders without the
   // composer, so the second would queue the same request; this ref drops it until the next task.

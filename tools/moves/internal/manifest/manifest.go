@@ -435,13 +435,16 @@ func Pathspecs(patterns []string) []string {
 	specs := make([]string, len(patterns))
 	for i, p := range patterns {
 		magic := ":(literal)"
-		if strings.ContainsAny(p, "*?[") {
+		if IsGlob(p) {
 			magic = ":(glob)"
 		}
 		specs[i] = magic + p
 	}
 	return specs
 }
+
+// IsGlob reports whether p holds a glob character, *, ? or [, so that Pathspecs reads it as a glob.
+func IsGlob(p string) bool { return strings.ContainsAny(p, "*?[") }
 
 // Select returns which paths the patterns select. An empty pattern list or path list selects
 // nothing and runs no git command.
