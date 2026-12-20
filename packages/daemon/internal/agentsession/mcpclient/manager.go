@@ -175,7 +175,7 @@ func (m *Manager) acquire(ctx context.Context, k ConnKey, s ServerSpec) (*conn, 
 	digest := specDigest(s)
 	m.mu.Lock()
 	c := m.conns[k]
-	if c != nil && (c.digest != digest || c.gone.Load()) {
+	if c != nil && (c.digest != digest || c.gone.Load() || c.failed()) {
 		m.dropLocked(c)
 		c = nil
 	}
@@ -268,6 +268,17 @@ func (m *Manager) Close(k ConnKey) error {
 	return c.shut()
 }
 
+// failed reports whether c finished opening with an error: a connect whose first caller gave up
+// waiting stays in the map until the next use replaces it.
+func (c *conn) failed() bool {
+	select {
+	case <-c.ready:
+		return c.err != nil
+	default:
+		return false
+	}
+}
+
 func (c *conn) shut() error {
 	var err error
 	if c.cs != nil {
@@ -350,7 +361,9 @@ func (m *Manager) connect(c *conn, s ServerSpec) {
 		}
 		transport, c.oauth = t, st
 	}
-	cs, err := m.client.Connect(ctx, transport, nil)
+	// The initialize request's own record of a 401, which names a refused token's error.
+	cp := &capture{}
+	cs, err := m.client.Connect(withCapture(ctx, cp), transport, nil)
 	if err != nil {
 		if c.proc != nil {
 			c.proc.stop()
@@ -358,7 +371,7 @@ func (m *Manager) connect(c *conn, s ServerSpec) {
 				err = fmt.Errorf("%w; its stderr ends: %s", err, tail)
 			}
 		}
-		c.err = c.oauth.named(err)
+		c.err = c.oauth.named(cp, err)
 		return
 	}
 	c.protocol = cs.InitializeResult().ProtocolVersion
@@ -466,7 +479,7 @@ func (m *Manager) Call(ctx context.Context, k ConnKey, s ServerSpec, tool string
 	case errorBody != nil:
 		return Outcome{Status: StatusError, Raw: errorBody}, err
 	case !sent:
-		return Outcome{Status: StatusError}, c.oauth.named(fmt.Errorf("not sent: %w", err))
+		return Outcome{Status: StatusError}, c.oauth.named(cp, fmt.Errorf("not sent: %w", err))
 	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
 		return Outcome{Status: StatusTimeout}, fmt.Errorf("%s gave no answer to %s within its deadline; the call was cancelled: %w", s.Name, tool, err)
 	default:

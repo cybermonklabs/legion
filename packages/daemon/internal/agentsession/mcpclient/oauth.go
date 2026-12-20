@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -160,10 +159,6 @@ type storedTokens struct {
 	secret string
 	tokens TokenStore
 	client *http.Client
-
-	// refused is whether the server's last answer was 401, so a request the SDK gives up on after
-	// its one retry is named a login needed.
-	refused atomic.Bool
 }
 
 func (h *storedTokens) TokenSource(context.Context) (oauth2.TokenSource, error) { return h, nil }
@@ -216,20 +211,22 @@ func (h *storedTokens) Authorize(ctx context.Context, req *http.Request, resp *h
 	return nil
 }
 
-// watch is base, which records whether each answer was 401.
+// watch is base, which records in the request's capture, when it has one, whether the answer was
+// 401: per request, so a refusal of one call never names another call's error.
 func (h *storedTokens) watch(base http.RoundTripper) http.RoundTripper {
 	return roundTripper(func(r *http.Request) (*http.Response, error) {
 		resp, err := base.RoundTrip(r)
-		if err == nil {
-			h.refused.Store(resp.StatusCode == http.StatusUnauthorized)
+		if cp := captureOf(r.Context()); cp != nil && err == nil {
+			cp.setRefused(resp.StatusCode == http.StatusUnauthorized)
 		}
 		return resp, err
 	})
 }
 
-// named is err, named a login needed when the server refused the request's token.
-func (h *storedTokens) named(err error) error {
-	if h != nil && err != nil && h.refused.Load() && !strings.Contains(err.Error(), "login needed") {
+// named is err, named a login needed when the server refused the token of the request cp records:
+// a request the SDK gives up on after its one retry following a refresh.
+func (h *storedTokens) named(cp *capture, err error) error {
+	if h != nil && err != nil && cp.wasRefused() && !strings.Contains(err.Error(), "login needed") {
 		return fmt.Errorf("%w: %w", loginNeeded(h.server), err)
 	}
 	return err

@@ -83,6 +83,7 @@ type Line struct {
 type Server struct {
 	mcp       *mcp.Server
 	protocols []string
+	json      bool
 
 	mu      sync.Mutex
 	record  *os.File
@@ -264,6 +265,13 @@ func (f *frameWriter) Write(p []byte) (int, error) {
 
 func (f *frameWriter) Close() error { return nil }
 
+// AnswerJSON makes Handler answer each request with one JSON body instead of an event stream, and
+// returns s.
+func (s *Server) AnswerJSON() *Server {
+	s.json = true
+	return s
+}
+
 // Handler serves the server over Streamable HTTP at every path. A server that speaks 2026-07-28
 // serves each request on its own, as the SDK serves that protocol only statelessly; one that speaks
 // only older versions keeps a session per client.
@@ -271,7 +279,7 @@ func (s *Server) Handler() http.Handler {
 	stateless := len(s.protocols) == 0 || slices.ContainsFunc(s.protocols, func(v string) bool { return v >= "2026-07-28" })
 	// A 2026-07-28 client cancels a call by ending its request: the call's context ends with it.
 	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.mcp },
-		&mcp.StreamableHTTPOptions{Stateless: stateless, PropagateRequestCancellation: true})
+		&mcp.StreamableHTTPOptions{Stateless: stateless, PropagateRequestCancellation: true, JSONResponse: s.json})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rw := &responseRecorder{ResponseWriter: w}
 		h.ServeHTTP(rw, r)

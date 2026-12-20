@@ -14,10 +14,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// The statuses. A server is StatusOK or StatusUnavailable; a call is StatusOK, StatusError (it
-// never left this process, the server answered a JSON-RPC error, or the tool's result says
-// isError), StatusTimeout (it passed its deadline and was cancelled at the server), or
-// StatusMayHaveRun (it may have reached the server, and no answer came back).
+// The statuses. A server is StatusOK or StatusUnavailable. A call is StatusOK; StatusError, which
+// covers a call that never left this process, an HTTP 4xx answer, a JSON-RPC error answer, and a
+// result that says isError, after which the tool did run; StatusTimeout (it passed its deadline and
+// was cancelled at the server); or StatusMayHaveRun (it may have reached the server, and no answer
+// came back). No status permits sending the call again: only the call's own idempotency key, the
+// value under legionacp.KeyToolCallID, can make a second send safe.
 const (
 	StatusOK          = "ok"
 	StatusUnavailable = "unavailable"
@@ -35,20 +37,24 @@ type Outcome struct {
 	Raw    []byte
 }
 
-// maxFrame bounds the bytes kept of one answer while it is read: the SDK refuses a larger stdio line
-// or SSE event itself.
+// maxFrame bounds the bytes kept of one stdio frame or one server-sent event while it is read: the
+// SDK itself refuses a larger stdio line (mcp.DefaultMaxLineLength) or event
+// (mcp.DefaultMaxEventSize), both 16 MiB. A JSON response body has no bound, as the SDK reads it
+// whole.
 const maxFrame = mcp.DefaultMaxLineLength
 
 // capture is what the transport saw of one tools/call: its JSON-RPC id, whether it may have reached
-// the server, and the bytes of the answer's result or error member as they arrived. Call puts one
-// in the call's context, where the stdio connection (stdioConn) and the HTTP transport
-// (captureTransport) find it.
+// the server, the bytes of the answer's result or error member as they arrived, and whether the
+// server's last answer to a request made under it was 401. Call puts one in the call's context,
+// and connect one in the connect's, where the stdio connection (stdioConn), the HTTP transport
+// (captureTransport) and the OAuth handler's transport (storedTokens.watch) find it.
 type capture struct {
 	mu        sync.Mutex
 	id        string
 	sent      bool
 	result    []byte
 	errorBody []byte
+	refused   bool
 }
 
 type captureKey struct{}
@@ -89,6 +95,19 @@ func (c *capture) state() (id string, sent bool, result, errorBody []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.id, c.sent, c.result, c.errorBody
+}
+
+// setRefused records whether the server's answer to a request made under c was 401.
+func (c *capture) setRefused(refused bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refused = refused
+}
+
+func (c *capture) wasRefused() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.refused
 }
 
 // idKey is a JSON-RPC id as its compact JSON text, the one form both a decoded jsonrpc.ID and the
@@ -267,20 +286,13 @@ type captureTransport struct {
 
 func (t captureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	cp := captureOf(r.Context())
-	if cp == nil || r.Method != http.MethodPost || r.GetBody == nil || r.Context().Err() != nil {
+	if cp == nil || r.Method != http.MethodPost || r.Context().Err() != nil {
 		return t.base.RoundTrip(r)
 	}
-	body, err := r.GetBody()
-	if err != nil {
+	id, call := toolsCall(r)
+	if !call {
 		return t.base.RoundTrip(r)
 	}
-	raw, err := io.ReadAll(io.LimitReader(body, maxFrame))
-	_ = body.Close()
-	var call wireMessage
-	if err != nil || json.Unmarshal(raw, &call) != nil || call.Method == nil || *call.Method != "tools/call" || call.ID == nil {
-		return t.base.RoundTrip(r)
-	}
-	id := idKey(call.ID)
 	cp.begin(id)
 	var wrote bool
 	var wroteMu sync.Mutex
@@ -309,6 +321,30 @@ func (t captureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// toolsCall reads r's body: the id of the tools/call it holds, and false only for a body read as
+// some other message. A body it cannot read counts as a call with no id it knows, so its send is
+// still marked and only its answer's bytes go uncaptured.
+func toolsCall(r *http.Request) (id string, call bool) {
+	if r.GetBody == nil {
+		return "", true
+	}
+	body, err := r.GetBody()
+	if err != nil {
+		return "", true
+	}
+	// The whole body: the SDK holds it in memory already, and a truncated one does not parse.
+	raw, err := io.ReadAll(body)
+	_ = body.Close()
+	var m wireMessage
+	if err != nil || json.Unmarshal(raw, &m) != nil {
+		return "", true
+	}
+	if m.Method == nil || *m.Method != "tools/call" || m.ID == nil {
+		return "", false
+	}
+	return idKey(m.ID), true
+}
+
 // answerReader is a response body that hands the message answering its call to the call's capture
 // while the SDK reads it: at the end of a JSON body, or at the end of each server-sent event.
 type answerReader struct {
@@ -317,10 +353,12 @@ type answerReader struct {
 	id      string
 	capture *capture
 
-	buf  []byte
-	line []byte
-	data [][]byte
-	done bool
+	buf         []byte
+	line        []byte
+	lineDropped bool
+	data        [][]byte
+	dataDropped bool
+	done        bool
 }
 
 func (a *answerReader) Read(p []byte) (int, error) {
@@ -329,7 +367,8 @@ func (a *answerReader) Read(p []byte) (int, error) {
 		for _, b := range p[:n] {
 			a.sseByte(b)
 		}
-	} else if len(a.buf)+n <= maxFrame {
+	} else {
+		// As the SDK reads a JSON body: whole, with no bound.
 		a.buf = append(a.buf, p[:n]...)
 	}
 	if err == io.EOF {
@@ -356,21 +395,28 @@ func (a *answerReader) finish() {
 	a.message(a.buf)
 }
 
+// sseByte reads one byte of an event stream. A line longer than maxFrame drops its whole event, as
+// the SDK refuses such an event.
 func (a *answerReader) sseByte(b byte) {
 	if b != '\n' {
 		if len(a.line) < maxFrame {
 			a.line = append(a.line, b)
+		} else {
+			a.lineDropped = true
 		}
 		return
 	}
 	line := bytes.TrimSuffix(a.line, []byte("\r"))
-	a.line = a.line[:0]
+	dropped := a.lineDropped
+	a.line, a.lineDropped = a.line[:0], false
 	switch {
+	case dropped:
+		a.dataDropped = true
 	case len(line) == 0:
-		if len(a.data) > 0 {
+		if len(a.data) > 0 && !a.dataDropped {
 			a.message(bytes.Join(a.data, []byte("\n")))
 		}
-		a.data = nil
+		a.data, a.dataDropped = nil, false
 	case bytes.HasPrefix(line, []byte("data:")):
 		data := bytes.TrimPrefix(bytes.TrimPrefix(line, []byte("data:")), []byte(" "))
 		a.data = append(a.data, bytes.Clone(data))

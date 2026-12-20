@@ -4,11 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient/testserver"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // mcpServerEnv names the MCP test server's runfile under Bazel (BUILD.bazel); go test builds it.
@@ -80,5 +92,110 @@ func TestHarnessMCPListRefusesAConfigurationItCannotRun(t *testing.T) {
 	if code := runHarnessMCPList(context.Background(), config, "", &stdout, &stderr); code != 1 || stdout.Len() != 0 ||
 		!strings.Contains(stderr.String(), `apify: json: unknown field "lazy"`) {
 		t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1, nothing listed, and the refused field named", code, stdout.String(), stderr.String())
+	}
+}
+
+// urlWriter is a command's standard output that hands each line that is an http URL to urls.
+type urlWriter struct {
+	mu   sync.Mutex
+	out  bytes.Buffer
+	urls chan string
+}
+
+func (w *urlWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.out.Write(p)
+	for _, line := range strings.Split(string(p), "\n") {
+		if strings.HasPrefix(line, "http://") {
+			select {
+			case w.urls <- line:
+			default:
+			}
+		}
+	}
+	return len(p), nil
+}
+
+func (w *urlWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.out.String()
+}
+
+// `legion harness mcp login` prints the authorization URL, takes the redirect a person's browser
+// brings to its callback, and stores the token in the database the configuration's
+// harness.postgres_dsn_file names; `legion harness mcp list` then reaches the server with it.
+func TestHarnessMCPLoginStoresTheTokenListUses(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn := testdb.Database(t, "legion_cmd_mcp_login")
+	sessions, err := sessionlog.Open(ctx, dsn, sessionlog.Config{Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sessions.Close)
+	if _, err := sessions.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	as := testserver.NewOAuthServer(map[string]string{"legion": ""})
+	asServer := httptest.NewServer(as)
+	t.Cleanup(asServer.Close)
+	as.SetIssuer(asServer.URL)
+	mcpServer := httptest.NewServer(testserver.New(nil).Protected(as))
+	t.Cleanup(mcpServer.Close)
+	dir := t.TempDir()
+	dsnFile := filepath.Join(dir, "dsn")
+	if err := os.WriteFile(dsnFile, []byte(dsn+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{"harness": map[string]any{
+		"postgres_dsn_file": dsnFile,
+		"extensions": map[string]any{"mcp_servers": map[string]any{
+			"oauthsrv": map[string]any{"type": "http", "url": mcpServer.URL + "/mcp", "oauth": map[string]any{"clientId": "legion"}},
+		}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "harness.yaml")
+	if err := os.WriteFile(config, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout := &urlWriter{urls: make(chan string, 1)}
+	var stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() { done <- runHarnessMCPLogin(ctx, config, "oauthsrv", true, stdout, &stderr) }()
+	authURL := testwait.Receive(t, "the authorization URL the login prints", stdout.urls)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, authURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: &http.Transport{}}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the browser's redirect to the callback got %s", resp.Status)
+	}
+	code := testwait.Receive(t, "the login's exit", done)
+	if code != 0 || !strings.Contains(stdout.String(), "logged in to oauthsrv: the token of client legion for "+mcpServer.URL+"/mcp") {
+		t.Fatalf("login exit %d, stdout %q, stderr %q; want exit 0 and the stored token named", code, stdout.String(), stderr.String())
+	}
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	err = pool.QueryRow(ctx, `select count(*) from mcp_tokens where issuer = $1 and client_id = 'legion' and resource = $2`, as.Issuer(), mcpServer.URL+"/mcp").Scan(&rows)
+	pool.Close()
+	if err != nil || rows != 1 {
+		t.Fatalf("mcp_tokens holds %d rows for the server, %v; want 1", rows, err)
+	}
+	var listOut, listErr bytes.Buffer
+	const want = "server=oauthsrv placement=driver protocol=2026-07-28 status=ok tools=6\n"
+	if code := runHarnessMCPList(ctx, config, "", &listOut, &listErr); code != 0 || !strings.HasPrefix(listOut.String(), want) {
+		t.Fatalf("list after the login: exit %d, stdout %q, stderr %q; want exit 0 and %q", code, listOut.String(), listErr.String(), want)
 	}
 }

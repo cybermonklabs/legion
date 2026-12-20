@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -289,6 +291,11 @@ func TestMeta(t *testing.T) {
 						got[k] = v
 					}
 				}
+				if v, ok := got[legionacp.KeySubagent].(bool); !ok {
+					t.Fatalf("the %s call's subagent is %T, want bool", name, got[legionacp.KeySubagent])
+				} else if v != want[name][legionacp.KeySubagent] {
+					t.Fatalf("the %s call's subagent is %v, want %v", name, v, want[name][legionacp.KeySubagent])
+				}
 				if !maps.Equal(got, want[name]) {
 					t.Fatalf("the %s call's _meta = %v, want %v", name, got, want[name])
 				}
@@ -470,9 +477,12 @@ func TestStdioProcess(t *testing.T) {
 		t.Fatalf("%d started lines, want 1", len(started))
 	}
 	l := started[0]
-	if l.PPID != os.Getpid() || l.PGID != l.PID || l.Cwd != workspace || !slices.Equal(l.Env, []string{"MCP_TEST_SPEC"}) {
-		t.Fatalf("the server started with ppid %d, pgid %d (pid %d), cwd %s, environment %v; want ppid %d, its own group, cwd %s, environment [MCP_TEST_SPEC]",
-			l.PPID, l.PGID, l.PID, l.Cwd, l.Env, os.Getpid(), workspace)
+	if !slices.Equal(l.Env, []string{"MCP_TEST_SPEC"}) {
+		t.Fatalf("the server's environment is %v, want only MCP_TEST_SPEC", l.Env)
+	}
+	if l.PPID != os.Getpid() || l.PGID != l.PID || l.Cwd != workspace {
+		t.Fatalf("the server started with ppid %d, pgid %d (pid %d), cwd %s; want ppid %d, its own group, cwd %s",
+			l.PPID, l.PGID, l.PID, l.Cwd, os.Getpid(), workspace)
 	}
 }
 
@@ -514,18 +524,39 @@ func TestStdioCredentialHelper(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Fatalf("the helper runs as uid %d, want root", os.Getuid())
 	}
+	// Straight under the temporary root, which every user may cross: the directories t.TempDir makes
+	// are 0700 under a 0700 parent that root owns, and Bazel's runfiles sit under its output base.
+	// The tool user writes its record here, runs the server's copy from here, and starts here.
+	open, err := os.MkdirTemp("", "mcp-credential-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(open) })
+	if err := os.Chmod(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	server, err := os.ReadFile(serverBinary(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := filepath.Join(open, "mcptestserver")
+	if err := os.WriteFile(command, server, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		name string
-		cred *syscall.Credential
-		uid  int
+		name, record string
+		cred         *syscall.Credential
+		uid          int
 	}{
-		{"the tool user", &syscall.Credential{Uid: 65534, Gid: 65534}, 65534},
-		{"control: no tool user", nil, 0},
+		{"the tool user", "tool.jsonl", &syscall.Credential{Uid: 65534, Gid: 65534}, 65534},
+		{"control: no tool user", "control.jsonl", nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			record := recordPath(t)
+			record := filepath.Join(open, tc.record)
 			s := stdioSpec(t, "srv", nil, record)
-			if got := newManager(t, Options{ToolCred: tc.cred}).List(testwait.Context(t), ConnKey{Server: s.Name}, s); got.Status != StatusOK {
+			s.Command = command
+			k := ConnKey{Server: s.Name, Workspace: open}
+			if got := newManager(t, Options{ToolCred: tc.cred}).List(testwait.Context(t), k, s); got.Status != StatusOK {
 				t.Fatalf("List = %+v; want ok", got.ServerStatus)
 			}
 			if started := linesOf(readRecord(t, record), testserver.KindStarted, ""); len(started) != 1 || started[0].UID != tc.uid {
@@ -1069,5 +1100,218 @@ func TestParseServers(t *testing.T) {
 		!strings.Contains(err.Error(), `a: json: unknown field "lazy"`) || !strings.Contains(err.Error(), "b: legionPlacement") ||
 		!strings.Contains(err.Error(), "c: a stdio server takes no auth") || !strings.Contains(err.Error(), "d: auth bearer_file needs bearerTokenFile") {
 		t.Fatalf("ParseServers of four bad servers = %v; want each named", err)
+	}
+}
+
+// A connect that fails after its first caller gave up waiting is not kept: the next use of its key
+// connects again.
+func TestFailedConnectIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	h := testserver.New(nil).Handler()
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	var serving atomic.Bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serving.Load() {
+			h.ServeHTTP(w, r)
+			return
+		}
+		<-release
+		http.Error(w, "not serving yet", http.StatusInternalServerError)
+	}))
+	t.Cleanup(ts.Close)
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	s := httpSpec("srv", ts.URL+"/mcp")
+	m := newManager(t, Options{})
+	k := ConnKey{Server: s.Name}
+	short, cancel := context.WithTimeout(testwait.Context(t), 200*time.Millisecond)
+	defer cancel()
+	if got := m.List(short, k, s); got.Status != StatusUnavailable {
+		t.Fatalf("List whose caller gives up = %+v; want unavailable", got.ServerStatus)
+	}
+	releaseOnce.Do(func() { close(release) })
+	testwait.Eventually(t, "the abandoned connect fails", func() bool {
+		m.mu.Lock()
+		c := m.conns[k]
+		m.mu.Unlock()
+		if c == nil {
+			return true
+		}
+		select {
+		case <-c.ready:
+			return true
+		default:
+			return false
+		}
+	})
+	serving.Store(true)
+	if got := m.List(testwait.Context(t), k, s); got.Status != StatusOK {
+		t.Fatalf("List after the abandoned connect failed = %+v; want ok from a new connect", got.ServerStatus)
+	}
+}
+
+// toolsCall counts every POST under a call as the call unless it reads the body as another message:
+// a call longer than maxFrame, and a body it cannot read, still count, so their sends are marked.
+func TestToolsCall(t *testing.T) {
+	t.Parallel()
+	post := func(body string) *http.Request {
+		r, err := http.NewRequest(http.MethodPost, "http://127.0.0.1/mcp", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	unreadable := post(`{}`)
+	unreadable.GetBody = func() (io.ReadCloser, error) { return nil, errors.New("the body is gone") }
+	long := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"echo","arguments":{"text":%q}}}`, strings.Repeat("x", maxFrame))
+	for _, c := range []struct {
+		name string
+		r    *http.Request
+		id   string
+		call bool
+	}{
+		{"a call", post(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo"}}`), "3", true},
+		{"a call longer than maxFrame", post(long), "7", true},
+		{"a body it cannot read", unreadable, "", true},
+		{"a notification", post(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}`), "", false},
+		{"another request", post(`{"jsonrpc":"2.0","id":4,"method":"tools/list"}`), "", false},
+	} {
+		if id, call := toolsCall(c.r); id != c.id || call != c.call {
+			t.Errorf("toolsCall of %s = %q, %v; want %q, %v", c.name, id, call, c.id, c.call)
+		}
+	}
+}
+
+// Over a JSON response body, Raw is the bytes the server sent however long the answer, as the SDK
+// reads such a body whole.
+func TestJSONAnswerKeepsItsBytes(t *testing.T) {
+	t.Parallel()
+	record := recordPath(t)
+	srv, err := testserver.New(nil).AnswerJSON().Record(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	s := httpSpec("srv", ts.URL+"/mcp")
+	out, err := newManager(t, Options{}).Call(testwait.Context(t), ConnKey{Server: s.Name}, s, "big",
+		json.RawMessage(fmt.Sprintf(`{"n":%d}`, maxFrame+1000)), Meta{Session: rootID, Root: rootID})
+	if err != nil || out.Status != StatusOK {
+		t.Fatalf("Call of big over a JSON body = {Status:%s}, %v; want ok", out.Status, err)
+	}
+	call := linesOf(readRecord(t, record), testserver.KindCall, "big")
+	if len(call) != 1 {
+		t.Fatalf("the server recorded %d big calls, want 1", len(call))
+	}
+	sent := lineFor(t, record, testserver.KindResponse, call[0].ID)
+	if !bytes.Equal(out.Raw, sent.Result) {
+		t.Fatalf("Raw holds %d bytes, the server sent %d: they differ", len(out.Raw), len(sent.Result))
+	}
+}
+
+// An http server's credentials from the spec reach it on each request: auth bearer_file reads its
+// file again for each one, headers go on every request, and auth client_credentials gets one token
+// from the client credentials grant and keeps it.
+func TestHTTPAuth(t *testing.T) {
+	t.Parallel()
+	meta := Meta{Session: rootID, Root: rootID}
+	echo := json.RawMessage(`{"text":"hi"}`)
+	t.Run("bearer_file", func(t *testing.T) {
+		t.Parallel()
+		record := recordPath(t)
+		srv, err := testserver.New(nil).Record(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := srv.Handler()
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !ok || (tok != "first" && tok != "second") {
+				http.Error(w, "no valid bearer token", http.StatusUnauthorized)
+				return
+			}
+			// The call line keeps the token the request carried.
+			r.Header.Set(testserver.SessionHeader, tok)
+			h.ServeHTTP(w, r)
+		}))
+		t.Cleanup(ts.Close)
+		file := filepath.Join(t.TempDir(), "token")
+		s := httpSpec("srv", ts.URL+"/mcp")
+		s.Auth, s.BearerTokenFile = AuthBearerFile, file
+		m := newManager(t, Options{})
+		for _, tok := range []string{"first", "second"} {
+			if err := os.WriteFile(file, []byte(tok+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := m.Call(testwait.Context(t), ConnKey{Server: s.Name}, s, "echo", echo, meta); err != nil || out.Status != StatusOK {
+				t.Fatalf("Call with the file holding %s = %+v, %v; want ok", tok, out, err)
+			}
+		}
+		calls := linesOf(readRecord(t, record), testserver.KindCall, "echo")
+		if len(calls) != 2 || calls[0].Session != "first" || calls[1].Session != "second" {
+			t.Fatalf("the calls carried %+v; want the token first, then second", calls)
+		}
+	})
+	t.Run("headers", func(t *testing.T) {
+		t.Parallel()
+		_, endpoint, record := httpServer(t, nil)
+		s := httpSpec("srv", endpoint)
+		s.Headers = map[string]string{testserver.SessionHeader: "from-headers"}
+		if out, err := newManager(t, Options{}).Call(testwait.Context(t), ConnKey{Server: s.Name}, s, "echo", echo, meta); err != nil || out.Status != StatusOK {
+			t.Fatalf("Call = %+v, %v; want ok", out, err)
+		}
+		if calls := linesOf(readRecord(t, record), testserver.KindCall, "echo"); len(calls) != 1 || calls[0].Session != "from-headers" {
+			t.Fatalf("the calls carried %+v; want the spec's header", calls)
+		}
+	})
+	t.Run("client_credentials", func(t *testing.T) {
+		t.Parallel()
+		as := testserver.NewOAuthServer(map[string]string{"svc": "s3cret"})
+		asServer := httptest.NewServer(as)
+		t.Cleanup(asServer.Close)
+		as.SetIssuer(asServer.URL)
+		srv := testserver.New(nil)
+		mcpServer := httptest.NewServer(srv.Protected(as))
+		t.Cleanup(mcpServer.Close)
+		secret := filepath.Join(t.TempDir(), "secret")
+		if err := os.WriteFile(secret, []byte("s3cret\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s := httpSpec("svc", mcpServer.URL+"/mcp")
+		s.Auth, s.OAuth = AuthClientCredentials, &OAuthSpec{ClientID: "svc", ClientSecretFile: secret}
+		m := newManager(t, Options{})
+		for range 2 {
+			if out, err := m.Call(testwait.Context(t), ConnKey{Server: s.Name}, s, "echo", echo, meta); err != nil || out.Status != StatusOK {
+				t.Fatalf("Call = %+v, %v; the authorization server saw %v; want ok", out, err, as.Events())
+			}
+		}
+		if n := as.Count(testserver.EventClientCredential); n != 1 {
+			t.Fatalf("the authorization server saw %v; want one client credentials grant for two calls", as.Events())
+		}
+	})
+}
+
+// A server that refuses the refreshed token too makes the call an error that names the login
+// command, after one refresh, and the call never reaches the tool.
+func TestOAuthRefusedAfterRefreshNamesLogin(t *testing.T) {
+	t.Parallel()
+	r := newOAuthRig(t)
+	tokens := r.tokens(t, "driver")
+	m := newManager(t, Options{Tokens: tokens})
+	k, meta := ConnKey{Server: r.server.Name}, Meta{Session: rootID, Root: rootID}
+	r.login(t, tokens)
+	if out, err := m.Call(testwait.Context(t), k, r.server, "echo", json.RawMessage(`{"text":"warm"}`), meta); err != nil || out.Status != StatusOK {
+		t.Fatalf("first Call = %+v, %v; want ok", out, err)
+	}
+	r.as.RefuseTokens.Store(true)
+	out, err := m.Call(testwait.Context(t), k, r.server, "echo", json.RawMessage(`{"text":"refused"}`), meta)
+	if out.Status != StatusError || err == nil || !strings.Contains(err.Error(), "login needed: legion harness mcp login oauthsrv") {
+		t.Fatalf("Call whose every token the server refuses = %+v, %v; want an error naming the login command", out, err)
+	}
+	if n := r.as.Count(testserver.EventRefresh); n != 1 {
+		t.Fatalf("the authorization server saw %d refreshes, want 1", n)
+	}
+	if calls := linesOf(readRecord(t, r.record), testserver.KindCall, "echo"); len(calls) != 1 {
+		t.Fatalf("the tool ran %d times, want 1: the refused attempts never reach it", len(calls))
 	}
 }

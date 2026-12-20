@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -31,6 +32,8 @@ type OAuthServer struct {
 	// RefreshDelay holds each refresh grant's answer this long, so two clients that refresh one token
 	// at once both send it before either has the new one.
 	RefreshDelay time.Duration
+	// RefuseTokens makes the resource server refuse every access token, those issued later too.
+	RefuseTokens atomic.Bool
 
 	mu      sync.Mutex
 	issuer  string
@@ -127,12 +130,12 @@ func (o *OAuthServer) Revoke(tok string) {
 }
 
 // Verify is the resource server's check of an access token: one this server issued, not expired,
-// for the resource http://<host>/mcp the request reached.
+// for the resource http://<host>/mcp the request reached, unless RefuseTokens is set.
 func (o *OAuthServer) Verify(_ context.Context, tok string, req *http.Request) (*auth.TokenInfo, error) {
 	o.mu.Lock()
 	g, ok := o.access[tok]
 	o.mu.Unlock()
-	if !ok || g.resource != "http://"+req.Host+"/mcp" {
+	if !ok || g.resource != "http://"+req.Host+"/mcp" || o.RefuseTokens.Load() {
 		return nil, fmt.Errorf("%w: unknown token or another resource's", auth.ErrInvalidToken)
 	}
 	return &auth.TokenInfo{Scopes: g.scopes, Expiration: g.expires}, nil

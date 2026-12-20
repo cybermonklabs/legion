@@ -3,9 +3,10 @@
 // and calls them with the session's identity in each call's _meta, and keeps the OAuth tokens of
 // the servers that need one in the harness database, where every driver reads and refreshes them.
 //
-// A call that may have reached its server is never sent again: Call reports it may_have_run
-// instead, and only a call that provably never left this process is an error a caller may retry.
-// A server that negotiates a protocol older than MinProtocol is unavailable.
+// Call never sends a call twice, and no Outcome status permits a caller to send it again: a call
+// that may have reached its server is may_have_run, and an error covers a call that never left this
+// process, an HTTP 4xx answer, a JSON-RPC error answer, and a result that says isError, after which
+// the tool did run. A server that negotiates a protocol older than MinProtocol is unavailable.
 package mcpclient
 
 import (
