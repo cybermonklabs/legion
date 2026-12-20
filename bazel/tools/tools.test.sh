@@ -211,8 +211,10 @@ case $tool in
     # the sandbox's own /tmp.
     sockets=$(mktemp -d /tmp/tool-tmux.XXXXXX)
     trap 'tmux -S "$sockets/s" kill-server 2>/dev/null; rm -rf -- "$sockets"' EXIT
-    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control 'sleep 30' || fail "tmux could not start a detached session"
-    # The pane's shell execs the command, so for a moment the pane may still name the shell.
+    # tmux runs the command with its default shell, the login shell of the test's user. Debian 13's
+    # dash does not exec a -c command's last program (Ubuntu's bash does), so the command execs it
+    # itself; for a moment the pane may still name the shell.
+    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control 'exec sleep 30' || fail "tmux could not start a detached session"
     for _ in $(seq 50); do
       panes=$(tmux -S "$sockets/s" list-panes -a -F '#{session_name} #{pane_current_command}') || fail "tmux list-panes failed"
       [ "$panes" = "control sleep" ] && break

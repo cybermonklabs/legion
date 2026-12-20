@@ -137,10 +137,11 @@ TOOLS = {
     "squawk": struct(path = ["//bazel/tools:squawk"]),
     # Ubuntu 24.04's tar (bazel/deb/packages.lock.json), in place of the runner image's.
     "tar": struct(path = ["@tar//:tar"]),
-    # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
-    # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
-    # libraries the repository's host-runtime.json keys, and in LEGION_TEST_TMUX, the variable
-    # pi-envoy's tmux place test reads the tmux it runs from.
+    # Ubuntu 24.04's tmux with the libevent, libutempter and libtinfo it links (bazel/deb, the tmux
+    # package; libtinfo because tmux needs the symbols of that exact ncurses, which another image's
+    # libtinfo lacks): its wrapper's directory first on PATH, so `tmux` answers with the pinned
+    # build, whose other host libraries the repository's host-runtime.json keys, and in
+    # LEGION_TEST_TMUX, the variable pi-envoy's tmux place test reads the tmux it runs from.
     "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
     # The uv the worker image ships, pinned by its Dockerfile's ARG UV_VERSION and ARG UV_SHA256
     # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox

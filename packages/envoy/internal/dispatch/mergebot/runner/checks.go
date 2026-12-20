@@ -59,6 +59,13 @@ const (
 		"the group route test-arm64 leg 1 runs the graph checks (the graph-checks entry)."
 	dailyReason = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never " +
 		"on a group run; the runner's daily pair is plan task t-re-daily's."
+	// The host legs' refusing programs (.github/scripts/undeclared-tool-stubs.sh): checked at #11114's
+	// head 3cfd205a, packages/envoy/docker/merge-bot-runner.Dockerfile writes none, and the runner's
+	// tests run on the executor (--config=remote), whose workers' images agent-infra builds and
+	// which write none either (agent-infra main d39f21b8).
+	undeclaredToolsReason = "No runner equivalent yet: neither the runner's image nor the " +
+		"executor's workers write /opt/legion-undeclared-tools, so a runner run does not refuse a " +
+		"test that runs a declared tool's program undeclared, as a host leg of the group run does."
 )
 
 // recorded is the runner's own record of a check it runs as a script or as part of its run: a
@@ -171,11 +178,13 @@ var RequiredChecks = func() []Check {
 		"uses ./.github/actions/install-crane",
 		"uses ./.github/actions/install-elan",
 		"uses ./.github/actions/install-model-tools",
-		"Pull the test container images",
-		"Set up Bazel",
 	} {
 		checks = append(checks, setup("test-arm64", step))
 	}
+	checks = append(checks,
+		notNeeded("undeclared-tools", "test-arm64", "Shadow the runner's copies of the declared tools for cacheable tests", undeclaredToolsReason, true),
+		setup("test-arm64", "Pull the test container images"),
+		setup("test-arm64", "Set up Bazel"))
 	checks = append(checks, legChecks("test-arm64", true)...)
 	checks = append(checks,
 		setup("test-arm64", "Set up Go for the graph checks"),
@@ -217,10 +226,12 @@ var RequiredChecks = func() []Check {
 		"uses docker/setup-buildx-action",
 		"Pull the test container images",
 		"Install the prepush strace recorder",
-		"Set up Bazel",
 	} {
 		checks = append(checks, setup("test-x86_64", step))
 	}
+	checks = append(checks,
+		notNeeded("undeclared-tools", "test-x86_64", "Shadow the runner's copies of the declared tools for cacheable tests", undeclaredToolsReason, true),
+		setup("test-x86_64", "Set up Bazel"))
 	checks = append(checks, legChecks("test-x86_64", true)...)
 
 	checks = append(checks, legSetup("test-browser")...)

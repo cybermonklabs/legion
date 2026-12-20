@@ -184,7 +184,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `source_tree_git` is `source_tree` with the tree made a git repository of one commit, with a fixed author, committer and date, for a test that stamps a build with the checkout's `HEAD` or reads its git status.
 
-- `tmux` declares Ubuntu 24.04's tmux, the build the runner images install, with the libevent and libutempter it links: locked packages of `bazel/deb/packages.lock.json`, unpacked as `postgresql`'s are, with the same `host-runtime.json` of the host libraries it loads.
+- `tmux` declares Ubuntu 24.04's tmux, the build the runner images install, with the libevent, libutempter and libtinfo it links: locked packages of `bazel/deb/packages.lock.json`, unpacked as `postgresql`'s are, with the same `host-runtime.json` of the host libraries it loads.
+  libtinfo is among them because tmux needs the symbol version of Ubuntu's ncurses 6.4 (`NCURSES6_TINFO_6.4.current`), which another image's libtinfo lacks: on the Debian 13 legion-remote-test image, the host's libtinfo made `tmux -V` fail.
   The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH` and in `LEGION_TEST_TMUX`, the variable pi-envoy's tmux place test reads its tmux from; tmux publishes no binary of its own.
 
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.

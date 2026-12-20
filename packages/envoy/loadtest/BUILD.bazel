@@ -378,7 +378,8 @@ harness_test(
 # runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
 # deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part units compares
 # nats.yaml with a fresh render by the helm on PATH, which here is the declared helm
-# (bazel/tools/defs.bzl), so the render fetches nothing. Part open-docs reads two files of this
+# (bazel/tools/defs.bzl), so the render fetches nothing. The parts that build the stored-order
+# checker unpack its sources with the declared tar. Part open-docs reads two files of this
 # directory outside cluster/: the reading cluster.sh copies into the drive's pod, and the cgroup
 # sample it parses.
 # keep
@@ -400,7 +401,10 @@ tool_harness_test(
     parts = "--parts",
     shard_count = 4,
     tags = ["x86_64"],
-    tools = ["helm"],
+    tools = [
+        "helm",
+        "tar",
+    ],
 )
 
 # Job test-x86_64: vm.sh's fourteen parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):

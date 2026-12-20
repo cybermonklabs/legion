@@ -173,8 +173,8 @@ def ts_control_test(name, patch, driver, command, data, checks = "", **kwargs):
     """A TypeScript control: its patch applied to a bun_script_test's copy, and the mutant checked.
 
     The test's copy holds contracts' generated API modules (API_GENERATED, its overlay), and its
-    `before` script applies the patch with `patch --batch --forward --fuzz=0 -p1`, failing with the
-    control's name where it does not apply.
+    `before` script applies the patch with `patch --batch --forward --fuzz=0 -p1`, the declared
+    patch tool, failing with the control's name where it does not apply.
     The apply line and the `name`_patch target, which the inventory reads, are both written from
     the one `patch` here, so a test cannot carry a patch the inventory counts and apply another.
 
@@ -186,7 +186,7 @@ def ts_control_test(name, patch, driver, command, data, checks = "", **kwargs):
       command: the last check, run in `directory`, as bun_script_test's command.
       data: the files the checks read.
       checks: more of the `before` script, run after the apply.
-      **kwargs: the rest of bun_script_test's attributes, `directory` among them.
+      **kwargs: the rest of bun_script_test's attributes, `directory` and `tools` among them.
     """
     if patch.startswith("//") or patch.startswith(":") or ":" in patch:
         fail("ts_control_test %s: patch %s must be a file of this package, named by its path from it" % (name, patch))
@@ -198,6 +198,7 @@ def ts_control_test(name, patch, driver, command, data, checks = "", **kwargs):
         overlay = API_GENERATED,
         command = command,
         data = [driver, patch] + data,
+        tools = ["patch"] + kwargs.pop("tools", []),
         **kwargs
     )
     _control_patch(

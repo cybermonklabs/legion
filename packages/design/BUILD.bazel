@@ -15,6 +15,7 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]),
+    tools = ["node"],
 )
 
 # The sources a package that imports @legion/design reads: the checks and the theme, the manifest,

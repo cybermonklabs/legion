@@ -1,12 +1,12 @@
-load("//bazel/sh:defs.bzl", "deadline_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # Job test-arm64: the search-measure helpers' thirteen unittest modules in scripts/search-measure.
 # Stand-ins answer for Dispatch and the model gateway on 127.0.0.1, so the tests need no outside
-# network; pg_test.py reads Envoy's DSN corpus. stream_test's CopyIntoPostgresTest runs the real
-# psql against the Postgres the postgres service starts (LEGION_TEST_PG_DSN), and fails under
-# GITHUB_ACTIONS without one. harness_test takes services only for a harness of this package, so
-# this target is the deadline_test harness_test makes of a label src, with the service added.
-deadline_test(
+# network; pg_test.py reads Envoy's DSN corpus. stream_test's CopyIntoPostgresTest runs the
+# declared psql (the postgresql tool) against the Postgres the postgres service starts
+# (LEGION_TEST_PG_DSN), and fails under GITHUB_ACTIONS without one. tool_harness_test runs the label
+# src from the runfiles tree under with-tools.sh, with the service added.
+tool_harness_test(
     name = "unittest_test",
     src = "//bazel/sh:python-unittest.sh",
     args = [
@@ -26,10 +26,10 @@ deadline_test(
         "dispatch_read_test",
     ],
     data = glob(["**"]) + [
-        "//:bazel_pins",
         "//packages/envoy/scripts:reads_scripts_search_measure",
     ],
     services = ["postgres"],
+    tools = ["postgresql"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

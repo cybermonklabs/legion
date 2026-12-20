@@ -403,7 +403,8 @@ bun_test(
 # T37) take the Postgres and NATS they are given when that NATS runs JetStream
 # (controller-p0-services.ts), which nats_jetstream does, so no row starts a container. Its rig runs
 # Bazel's builds of the rig's programs (_RIG_BINARIES), which it keys by the tree's label-texts key
-# (SKILL_SCENARIOS_PREBUILT_KEY, in the copy's git index).
+# (SKILL_SCENARIOS_PREBUILT_KEY, in the copy's git index), and asks that Postgres with the declared
+# psql (rig.sh's pg_sql).
 bun_test(
     name = "bun_test_controller_p0",
     srcs = _CONTROLLER_P0_TESTS,
@@ -420,7 +421,7 @@ bun_test(
         "postgres_bun",
     ],
     tags = ["x86_64"],
-    tools = _GO_TOOLS,
+    tools = _GO_TOOLS + ["postgresql"],
 )
 
 # The replay tests, in the sandbox under block-network, in four workers, which cpu:4 reserves as it

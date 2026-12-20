@@ -817,8 +817,8 @@ change_base(
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
 
-# tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
-# links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
+# tmux, Ubuntu 24.04's build that the runner images install, with the libevent, libutempter and
+# libtinfo it links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
 deb_package(
     name = "tmux",
     executables = {"tmux": "usr/bin/tmux"},

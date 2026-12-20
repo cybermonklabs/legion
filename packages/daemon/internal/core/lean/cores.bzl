@@ -389,8 +389,9 @@ def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, 
     _runner(name + "_test", mode_args, entry, data, name + "_go_tests", fuzz_binary, [], deadline)
 
 def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline):
-    """A test that runs entry-test.sh with lean, lake, go (its test2json) and leancores, and the
-    coverage-instrumented fuzz binary in FUZZ_BINARY."""
+    """A test that runs entry-test.sh with lean, lake, go (its test2json), tar (its copy of each
+    binary's package directory) and leancores, and the coverage-instrumented fuzz binary in
+    FUZZ_BINARY."""
     args = list(mode_args)
     env = {"LEANCORES": "$(rlocationpath //packages/daemon/internal/core/lean/leancores)"}
     if entry:
@@ -408,6 +409,7 @@ def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline)
         tools = [
             "go",
             "lean",
+            "tar",
         ],
         args = args,
         data = data + [
