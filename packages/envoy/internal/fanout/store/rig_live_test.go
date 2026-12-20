@@ -58,13 +58,19 @@ type world struct {
 	writer jetstream.JetStream
 }
 
-// startWorld starts a rig whose fan-out user reads through durables, makes fan-out's stores, and
-// connects the operator and the writer.
+// readerPartitions is the partition count whose reader durables of envoy_presence and
+// envoy_session_positions the world makes and fan-out's user reads through: the two partitions an
+// owner of these tests reads or runs on.
+const readerPartitions = 2
+
+// startWorld starts a rig whose fan-out user reads through durables and the reader durables of
+// readerPartitions partitions, makes fan-out's stores and those reader durables, and connects the
+// operator and the writer.
 func startWorld(t *testing.T, durables ...string) *world {
 	t.Helper()
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables})
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: readerPartitions})
 	operatorConn := rig.Connect(t, 0, rig.Operator)
-	stores := fanouttest.Stores(t, operatorConn, fanouttest.Options{})
+	stores := fanouttest.Stores(t, operatorConn, fanouttest.Options{Partitions: readerPartitions})
 	return &world{
 		rig:          rig,
 		stores:       stores,

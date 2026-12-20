@@ -15,7 +15,15 @@
     },
     {
       "name": "a partition that has applied a pass record, its newest pass of any kind",
-      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
+    },
+    {
+      "name": "a partition whose readers have each a position",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"presence_stream_id\":\"prs-1\",\"presence_seq\":0,\"positions_stream_id\":\"pos-1\",\"positions_seq\":4410}"
+    },
+    {
+      "name": "every pair a checkpoint holds",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"covered_copy_seq\":51,\"pass_stream_id\":\"src-1\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\",\"lowest_held_stream_id\":\"src-1\",\"lowest_held_seq\":702,\"unlinked_stream_id\":\"src-0\",\"unlinked_seq\":3,\"withheld_stream_id\":\"src-1\",\"withheld_seq\":690,\"presence_stream_id\":\"prs-1\",\"presence_seq\":12,\"positions_stream_id\":\"pos-1\",\"positions_seq\":4410}"
     },
     {
       "name": "a kept field in the checkpoint",
@@ -25,20 +33,80 @@
   ],
   "refused": [
     {
+      "name": "a last pass sequence and stored time without the pass's identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
+    },
+    {
+      "name": "a pass's identity without its sequence and stored time",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\"}"
+    },
+    {
       "name": "a last pass sequence without its stored time",
-      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"last_pass_seq\":874}"
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"last_pass_seq\":874}"
+    },
+    {
+      "name": "a lowest held source's identity without its sequence",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"lowest_held_stream_id\":\"src-1\"}"
+    },
+    {
+      "name": "a lowest held source's sequence without its identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"lowest_held_seq\":702}"
+    },
+    {
+      "name": "a first unlinked position's identity without its sequence",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"unlinked_stream_id\":\"src-0\"}"
+    },
+    {
+      "name": "a first unlinked position's sequence without its identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"unlinked_seq\":3}"
+    },
+    {
+      "name": "a first withheld source's identity without its sequence",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"withheld_stream_id\":\"src-1\"}"
+    },
+    {
+      "name": "a first withheld source's sequence without its identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"withheld_seq\":690}"
+    },
+    {
+      "name": "a presence reader's bucket identity without its sequence",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"presence_stream_id\":\"prs-1\"}"
+    },
+    {
+      "name": "a presence reader's sequence without its bucket identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"presence_seq\":12}"
+    },
+    {
+      "name": "a positions reader's bucket identity without its sequence",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"positions_stream_id\":\"pos-1\"}"
+    },
+    {
+      "name": "a positions reader's sequence without its bucket identity",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"positions_seq\":4410}"
+    },
+    {
+      "name": "a lowest held sequence of 0",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"lowest_held_stream_id\":\"src-1\",\"lowest_held_seq\":0}"
+    },
+    {
+      "name": "a covered copy sequence of 0",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"covered_copy_seq\":0}"
+    },
+    {
+      "name": "a presence reader's bucket identity holding a space",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"presence_stream_id\":\"prs 1\",\"presence_seq\":12}"
     },
     {
       "name": "a last pass stored time without its sequence",
-      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
     },
     {
       "name": "a last pass sequence of 0",
-      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"last_pass_seq\":0,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"last_pass_seq\":0,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
     },
     {
       "name": "a last pass stored time that is not a canonical time",
-      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12 04:00:30Z\"}"
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12 04:00:30Z\"}"
     },
     {
       "name": "no source sequence",

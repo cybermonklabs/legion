@@ -71,7 +71,7 @@ func newWorld(t *testing.T, arm string, expires bool) *world {
 	t.Helper()
 	hub := fanouttest.Cluster(t)
 	conn := testnats.Connect(t, hub.URL())
-	options := fanouttest.Options{}
+	options := fanouttest.Options{Partitions: 1}
 	if expires {
 		options.NotificationsAge = time.Second
 	}

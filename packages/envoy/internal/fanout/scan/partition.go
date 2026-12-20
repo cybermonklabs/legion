@@ -26,9 +26,10 @@ import (
 )
 
 // Partition is one partition's owner as the scan arm runs it: the store's owner of the partition,
-// its copy writer, the protocol core it decides sources with, its durable, its tail readers, its
-// writers of both streams and, for partition 0, the authority writer. Its steps (CopyStep,
-// CommitStep, Pass, Run) run on one goroutine at a time, the core's.
+// its copy writer, the protocol core it decides sources with, its durable, its readers of
+// envoy_presence and envoy_session_positions, its writers of both streams and, for partition 0,
+// the authority writer. Its steps (CopyStep, CommitStep, Pass, Run) run on one goroutine at a time,
+// the core's.
 type Partition struct {
 	cfg       Config
 	partition uint32
@@ -47,7 +48,14 @@ type Partition struct {
 	durable   jetstream.Consumer
 	presence  *store.PresenceReader
 	positions *store.PositionReader
-	authority *store.AuthorityWriter
+	// recorded are the readers' positions the recovered checkpoint names, where Start resets them;
+	// presenceAt is the presence reader's position that the core's state holds, recorded's until
+	// the reader first applies what it read; weighed is the positions reader's last weighed write
+	// as of the last commit.
+	recorded   readerPositions
+	presenceAt store.ReaderPosition
+	weighed    uint64
+	authority  *store.AuthorityWriter
 	// mailboxes and notifications are the owner's writers of each stream.
 	mailboxes, notifications *softlimit.Writer
 	// identity is ENVOY_NOTIFICATIONS' identity as the recovery read it, every source's StreamID.
@@ -56,8 +64,8 @@ type Partition struct {
 	// checkpoint names; zero before any.
 	restore listenerwire.RecoveryLink
 
-	// halt ends running: the owner's intervals, the writers' readings and the tail readers, which
-	// runs counts; halted is closed once they have ended.
+	// halt ends running: the owner's intervals, the writers' readings and the readers, which runs
+	// counts; halted is closed once they have ended.
 	running  context.Context
 	halt     context.CancelFunc
 	runs     sync.WaitGroup
@@ -125,8 +133,20 @@ type delivery struct {
 // and the mailbox identity mailboxes.
 type keptCheckpoint struct {
 	through           uint64
-	state             protocol.State
+	state             snapshot
 	source, mailboxes string
+}
+
+// snapshot is a state of the core and the presence reader's position the state holds, which a
+// checkpoint that carries the state names (Partition.presenceAt).
+type snapshot struct {
+	state    protocol.State
+	presence store.ReaderPosition
+}
+
+// readerPositions are the positions of the presence and positions readers a checkpoint names.
+type readerPositions struct {
+	presence, positions store.ReaderPosition
 }
 
 // heldSource is the source the core holds for a read, the state before the core took it where it
@@ -134,7 +154,7 @@ type keptCheckpoint struct {
 // the head-record adapter could not make yet (head), which the core has not taken.
 type heldSource struct {
 	src      protocol.Source
-	before   *protocol.State
+	before   *snapshot
 	backfill *store.Backfill
 	head     bool
 }
@@ -148,7 +168,7 @@ type owed struct {
 	writes   []protocol.Write
 	stored   int
 	backfill *store.Backfill
-	before   *protocol.State
+	before   *snapshot
 	refusal  error
 }
 
@@ -359,6 +379,15 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	if rec.Checkpoint != nil && rec.Checkpoint.RecoveryID != "" && rec.Checkpoint.RestoredThrough != nil {
 		p.restore = listenerwire.RecoveryLink{RecoveryID: rec.Checkpoint.RecoveryID, RestoredThrough: *rec.Checkpoint.RestoredThrough}
 	}
+	if c := rec.Checkpoint; c != nil {
+		if c.PresenceSeq != nil {
+			p.recorded.presence = store.ReaderPosition{StreamID: c.PresenceStreamID, Seq: *c.PresenceSeq}
+		}
+		if c.PositionsSeq != nil {
+			p.recorded.positions = store.ReaderPosition{StreamID: c.PositionsStreamID, Seq: *c.PositionsSeq}
+		}
+	}
+	p.presenceAt = p.recorded.presence
 	if p.partition == 0 {
 		authority := p.cfg.Authority
 		authority.Stored = state.Authority
@@ -432,7 +461,7 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	state := p.core.State()
+	state := snapshot{state: p.core.State(), presence: p.presenceAt}
 	if p.held != nil && p.held.before != nil {
 		state = *p.held.before
 	}
@@ -449,13 +478,13 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 			p.incoming = append(p.incoming, src)
 		}
 	}
-	state = p.core.State()
-	state.Applied = rec.After
+	next := p.core.State()
+	next.Applied = rec.After
 	if p.core, err = protocol.New(protocol.Config{
 		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
 		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits, Visibility: p.cfg.Visibility,
 		FreshnessWindow: p.cfg.FreshnessWindow,
-	}, state); err != nil {
+	}, next); err != nil {
 		return false, err
 	}
 	if p.identity != rec.Chain.Identity {
@@ -486,8 +515,11 @@ func (p *Partition) recoverAfterHold(ctx context.Context) error {
 }
 
 // Start ends the owner's activation once its rebuild has ended: it opens the partition's durable,
-// or, for a routed owner, its fed readers, starts both tail readers, and commits its first
-// checkpoint, through the rebuild's end, so its later batches accept it. The owner's steps refuse
+// which a routed owner has none of, starts its readers of envoy_presence and
+// envoy_session_positions, each through the partition's reader durable reset to the position the
+// recovered checkpoint names (store.Owner.ReadPresence, store.Owner.ReadPositions), and commits its
+// first checkpoint, through the rebuild's end, so its later batches accept it. A bucket whose
+// stream carries no identity refuses the activation, naming the bucket. The owner's steps refuse
 // to run before it.
 func (p *Partition) Start(ctx context.Context) error {
 	switch {
@@ -497,23 +529,16 @@ func (p *Partition) Start(ctx context.Context) error {
 		return errors.New("scan: the owner starts only once its activation and its rebuild have ended")
 	}
 	var err error
-	if p.routed {
-		if p.presence, err = p.owner.FeedPresence(p.cfg.Partitions); err != nil {
-			return err
-		}
-		if p.positions, err = p.owner.FeedPositions(p.cfg.Partitions); err != nil {
-			return err
-		}
-	} else {
+	if !p.routed {
 		if p.durable, err = p.js.Consumer(ctx, bus.Stream, Durable(p.partition)); err != nil {
 			return fmt.Errorf("scan: open partition %d's durable %s: %w", p.partition, Durable(p.partition), err)
 		}
-		if p.presence, err = p.owner.ReadPresence(ctx, p.cfg.Partitions); err != nil {
-			return err
-		}
-		if p.positions, err = p.owner.ReadPositions(ctx, p.cfg.Partitions); err != nil {
-			return err
-		}
+	}
+	if p.presence, err = p.owner.ReadPresence(ctx, p.cfg.Partitions, ReaderDurable(native.PresenceBucket, p.partition), p.recorded.presence); err != nil {
+		return err
+	}
+	if p.positions, err = p.owner.ReadPositions(ctx, p.cfg.Partitions, ReaderDurable(native.PositionsBucket, p.partition), p.recorded.positions); err != nil {
+		return err
 	}
 	p.started = true
 	return p.CommitStep(ctx)
@@ -649,22 +674,26 @@ func (p *Partition) CommitStep(ctx context.Context) error {
 // commitProgress commits the checkpoint through the last source before the first unsettled one,
 // or the core holds, and the state keys of envoy_fanout that changed by then, the core's state as
 // of that source, where either, an identity or the last restore passed moved since the last
-// commit. While a rebuild in place runs, the rebuild starts below the committed checkpoint, and
-// the commit names what the owner kept when it recovered in place (kept) instead: the source it
-// had reached then, its state as of that source and the identities before the restore, with the
-// restore before it as the last one passed, so a checkpoint never goes back and an owner that
-// recovers the partition before the rebuild ends still owes the restore's rebuild.
+// commit, or the positions reader weighed a write of the partition's sessions since. The checkpoint
+// names each reader's position in the same batch: the presence reader's that the committed state
+// holds, and the last write the positions reader weighed, whose receipts it has counted. While a
+// rebuild in place runs, the rebuild starts below the committed checkpoint, and the commit names
+// what the owner kept when it recovered in place (kept) instead: the source it had reached then,
+// its state as of that source and the identities before the restore, with the restore before it as
+// the last one passed, so a checkpoint never goes back and an owner that recovers the partition
+// before the rebuild ends still owes the restore's rebuild.
 func (p *Partition) commitProgress(ctx context.Context) error {
 	through, state := p.checkpointState()
 	identity, mailboxes := p.identity, ""
 	if k := p.kept; k != nil {
 		through, state, identity, mailboxes = k.through, k.state, k.source, k.mailboxes
 	}
-	changed, next, err := p.changes(state)
+	changed, next, err := p.changes(state.state)
 	if err != nil {
 		return err
 	}
-	if p.committed && through == p.accepted && len(changed) == 0 &&
+	weighed := p.positions.Weighed()
+	if p.committed && through == p.accepted && len(changed) == 0 && weighed == p.weighed &&
 		identity == p.checkpoint.SourceStreamID && p.restore.RecoveryID == p.checkpoint.RecoveryID {
 		return nil
 	}
@@ -678,18 +707,24 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 		restored := p.restore.RestoredThrough
 		checkpoint.RecoveryID, checkpoint.RestoredThrough = p.restore.RecoveryID, &restored
 	}
-	if state.Cut != nil {
-		seq := state.Cut.Seq
-		checkpoint.CutStreamID, checkpoint.CutSeq = state.Cut.StreamID, &seq
+	if cut := state.state.Cut; cut != nil {
+		seq := cut.Seq
+		checkpoint.CutStreamID, checkpoint.CutSeq = cut.StreamID, &seq
 	}
-	if state.LastPass != nil {
-		seq := state.LastPass.Seq
-		checkpoint.LastPassSeq, checkpoint.LastPassAt = &seq, state.LastPass.At
+	if pass := state.state.LastPass; pass != nil {
+		seq := pass.Seq
+		checkpoint.PassStreamID, checkpoint.LastPassSeq, checkpoint.LastPassAt = identity, &seq, pass.At
 	}
+	if presence := state.presence; presence.StreamID != "" {
+		seq := presence.Seq
+		checkpoint.PresenceStreamID, checkpoint.PresenceSeq = presence.StreamID, &seq
+	}
+	positions := p.positions.Position()
+	checkpoint.PositionsStreamID, checkpoint.PositionsSeq = positions.StreamID, &positions.Seq
 	if err := p.commit(ctx, checkpoint, changed); err != nil {
 		return err
 	}
-	p.committed, p.accepted, p.saved = true, through, next
+	p.committed, p.accepted, p.saved, p.weighed = true, through, next, weighed
 	return nil
 }
 
@@ -844,7 +879,7 @@ func (p *Partition) untilPass() time.Duration {
 }
 
 // Drain ends the owner's activation in order: it stops the owner's intervals, the writers'
-// readings and the tail readers, commits a checkpoint through the last settled source, which
+// readings and the readers, commits a checkpoint through the last settled source, which
 // acknowledges what it covers, hands back every delivery it does not cover (release,
 // store.Owner.Release), so the next owner receives each at once, and takes the partition's
 // liveness key out where it still names this owner, so another replica acquires the partition at
@@ -879,7 +914,7 @@ func (p *Partition) Drain(ctx context.Context) error {
 	return nil
 }
 
-// Close stops the owner's intervals, the writers' readings and the tail readers. The owner then
+// Close stops the owner's intervals, the writers' readings and the readers. The owner then
 // renews nothing, and its liveness key ages out.
 func (p *Partition) Close() {
 	p.haltOnce.Do(func() {
@@ -1074,10 +1109,9 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 			}
 		}
 	}
-	var before *protocol.State
+	var before *snapshot
 	if changesState(cls.Class) && (p.held != nil || len(p.queue) > 0 || p.controlHeld || registration) {
-		state := p.core.State()
-		before = &state
+		before = &snapshot{state: p.core.State(), presence: p.presenceAt}
 	}
 	result, err := p.core.Step(src)
 	if err != nil {
@@ -1113,7 +1147,7 @@ func (p *Partition) confirms(cls protocol.Classification, known *protocol.Contex
 
 // owedOf is what result, src's, owes: its copies and markers, in order. A wake and a retirement
 // request are no part of this arm: the core's decision that one is owed is all it builds.
-func (p *Partition) owedOf(src protocol.Source, result protocol.Result, before *protocol.State, backfill *store.Backfill) *owed {
+func (p *Partition) owedOf(src protocol.Source, result protocol.Result, before *snapshot, backfill *store.Backfill) *owed {
 	o := &owed{src: src, notice: result.Class == protocol.ClassSenderNotice, before: before, backfill: backfill}
 	for _, w := range result.Writes {
 		if w.Kind == protocol.WriteCopy || w.Kind == protocol.WriteMarker {
@@ -1285,9 +1319,10 @@ func (p *Partition) store(ctx context.Context, o *owed) error {
 }
 
 // checkpointState is where the next checkpoint goes, the last source before the first unsettled
-// one or the one the core holds, and the core's state as of that source: the state before the
-// first source after it that may have changed it, or the core's state where none did.
-func (p *Partition) checkpointState() (uint64, protocol.State) {
+// one or the one the core holds, and the core's state as of that source with the presence reader's
+// position it holds: the state before the first source after it that may have changed it, or the
+// core's state where none did.
+func (p *Partition) checkpointState() (uint64, snapshot) {
 	for _, o := range p.queue {
 		if o.before != nil {
 			return p.settled, *o.before
@@ -1296,5 +1331,5 @@ func (p *Partition) checkpointState() (uint64, protocol.State) {
 	if p.held != nil && p.held.before != nil {
 		return p.settled, *p.held.before
 	}
-	return p.settled, p.core.State()
+	return p.settled, snapshot{state: p.core.State(), presence: p.presenceAt}
 }

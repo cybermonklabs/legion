@@ -1,0 +1,19 @@
+Control presence-reset-to-tail of fanout-v-ops-replay: a partition's first start resets its presence
+reader past envoy_presence's last sequence rather than to 1, so it misses each presence stored
+before its start, and on a shortened clock weighs absence before a live session's presence (p2).
+It must fail TestAFirstStartReadsThePresenceBucketFromItsFirstStoredMessage in store and
+TestAFirstStartReadsEveryPresenceAndCountsNoRetainedPosition in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^(TestAFirstStartReadsThePresenceBucketFromItsFirstStoredMessage|TestAFirstStartReadsEveryPresenceAndCountsNoRetainedPosition)$' ./internal/fanout/store/ ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -274,7 +274,8 @@
+ 		return nil, fmt.Errorf("store: partition %d is no partition of %d", o.cfg.Partition, partitions)
+ 	}
+ 	p := &PresenceReader{partitions: partitions, tailed: make(chan struct{})}
+-	r, err := o.openReader(ctx, native.PresenceBucket, durable, recorded, func(uint64) uint64 { return 1 }, p.take)
++	// Control presence-reset-to-tail: with no checkpoint the presence reader starts past the bucket's last sequence.
++	r, err := o.openReader(ctx, native.PresenceBucket, durable, recorded, func(last uint64) uint64 { return last + 1 }, p.take)
+ 	if err != nil {
+ 		return nil, err
+ 	}

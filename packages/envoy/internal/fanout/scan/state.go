@@ -37,9 +37,9 @@ const kvOperationHeader = "KV-Operation"
 
 // stateQuantum is how far a context's stored presence or absence clock may lag the core's before
 // a state batch writes the context again. A session's presence and every absent context's clock
-// move each second; written at each move they would rewrite every such key once a second. A new
-// owner reads the presence bucket's tail itself before it weighs absence, and an absence clock
-// stored up to this much short only retires its context that much later.
+// move each second; written at each move they would rewrite every such key once a second. A
+// successor's presence reader reads again every presence after the position the checkpoint names,
+// and an absence clock stored up to this much short only retires its context that much later.
 const stateQuantum = time.Minute
 
 // stateSubject is key's subject in envoy_fanout.

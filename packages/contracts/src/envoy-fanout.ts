@@ -114,9 +114,10 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  * - FanoutOwner: a term, a holder, a phase and two fence sequences, every one at its longest.
  * - FanoutFence: a term, a holder, a phase and a fence sequence, every one at its longest.
  * - FanoutLiveness: a holder and a term, each at its longest.
- * - FanoutCheckpoint: two stream identities and a cut identity of STREAM_ID_MAX_BYTES each, four
- *   sequences, a last pass time and a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one
- *   JSON writes as two.
+ * - FanoutCheckpoint: nine stream identities of STREAM_ID_MAX_BYTES each (the source, the
+ *   mailboxes, the cut, the applied pass, the lowest held source, the first unlinked position, the
+ *   first withheld source and both readers' buckets), ten sequences, a last pass time and a
+ *   recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two.
  * - FanoutNonce: a 32-character nonce and a settling sequence at its longest.
  * - FanoutContextState: the status `registered`, a change id, a cut, a retirement sequence, a
  *   revision, an epoch and a count of authority parts, FANOUT_LIMITS.context_topics accepted and
@@ -127,9 +128,16 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
 export const FANOUT_OWNER_MAX_BYTES = 381;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
-export const FANOUT_CHECKPOINT_MAX_BYTES = 960;
+export const FANOUT_CHECKPOINT_MAX_BYTES = 1688;
 export const FANOUT_NONCE_MAX_BYTES = 74;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34605;
+
+/**
+ * The version of FanoutCheckpoint's codec, which the role service reads beside fan-out: version 1,
+ * the first that ships, declares every pair the checkpoint holds, the lowest held source's among
+ * them, and each later change of the codec raises it by one.
+ */
+export const FANOUT_CHECKPOINT_CODEC_VERSION = 1;
 
 /**
  * The largest encoded authority state, one project's state on one partition. The state is one KV
@@ -273,9 +281,14 @@ export const FANOUT_SHAPES = {
     together: [
       ["recovery_id", "restored_through"],
       ["cut_stream_id", "cut_seq"],
-      ["last_pass_seq", "last_pass_at"],
+      ["pass_stream_id", "last_pass_seq", "last_pass_at"],
+      ["lowest_held_stream_id", "lowest_held_seq"],
+      ["unlinked_stream_id", "unlinked_seq"],
+      ["withheld_stream_id", "withheld_seq"],
+      ["presence_stream_id", "presence_seq"],
+      ["positions_stream_id", "positions_seq"],
     ],
-    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored, the identities it was read and copied under, the restore it last passed, the agent-input cut mapped to the current source identity, and the newest authority pass record the partition applied. The role service reads it, with FanoutPartition, to release a sender notice only once its partition's checkpoint passed it.",
+    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored, the identities it was read and copied under, the coverage position of its copies, the restore it last passed, the agent-input cut mapped to the current source identity, the newest authority pass record the partition applied, its lowest held source, its first unlinked position and first withheld source, and the position of each of its readers of envoy_presence and envoy_session_positions. Each position is a stream identity with a sequence, written in the same batch as the state it covers and compared only under its own identity. The role service reads it, with FanoutPartition, to release a sender notice only once its partition's checkpoint passed it and no held source of the partition is at or below it.",
     fields: [
       {
         name: "source_stream_id",
@@ -294,6 +307,13 @@ export const FANOUT_SHAPES = {
         go: "MailboxStreamID",
         type: { of: "stream_id" },
         doc: "The identity of ENVOY_MAILBOXES the copies up to source_seq were written under.",
+      },
+      {
+        name: "covered_copy_seq",
+        go: "CoveredCopySeq",
+        type: seq(1),
+        optional: true,
+        doc: "The coverage position of the partition's copy pieces: the highest acknowledged copy sequence in ENVOY_MAILBOXES under mailbox_stream_id; absent before any.",
       },
       {
         name: "recovery_id",
@@ -324,6 +344,13 @@ export const FANOUT_SHAPES = {
         doc: "The cut's sequence under cut_stream_id: a family source above it is routed.",
       },
       {
+        name: "pass_stream_id",
+        go: "PassStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_NOTIFICATIONS under which the partition read the pass record at last_pass_seq.",
+      },
+      {
         name: "last_pass_seq",
         go: "LastPassSeq",
         type: seq(1),
@@ -336,6 +363,76 @@ export const FANOUT_SHAPES = {
         type: { of: "time" },
         optional: true,
         doc: "That pass record's stored time.",
+      },
+      {
+        name: "lowest_held_stream_id",
+        go: "LowestHeldStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_NOTIFICATIONS of the partition's lowest held source: the lowest hold position among the partition's held sessions, by sequence under the partition's current identity of the stream. Absent, with lowest_held_seq, when no source is held. A sender notice whose source identity differs from it counts as at or above the lowest held source, so a restore never makes the role service release a charge early.",
+      },
+      {
+        name: "lowest_held_seq",
+        go: "LowestHeldSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The lowest held source's sequence under lowest_held_stream_id.",
+      },
+      {
+        name: "unlinked_stream_id",
+        go: "UnlinkedStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_NOTIFICATIONS of the first record of the source-evidence families that the source-evidence rule found unlinked, which the partition records, counts and alerts on; absent, with unlinked_seq, before any.",
+      },
+      {
+        name: "unlinked_seq",
+        go: "UnlinkedSeq",
+        type: seq(1),
+        optional: true,
+        doc: "That record's sequence under unlinked_stream_id.",
+      },
+      {
+        name: "withheld_stream_id",
+        go: "WithheldStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_NOTIFICATIONS of the first GitHub source the partition withholds with repository_withheld while no source-evidence cut entry is valid; absent, with withheld_seq, before any.",
+      },
+      {
+        name: "withheld_seq",
+        go: "WithheldSeq",
+        type: seq(1),
+        optional: true,
+        doc: "That source's sequence under withheld_stream_id.",
+      },
+      {
+        name: "presence_stream_id",
+        go: "PresenceStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of KV_envoy_presence, its envoy_stream_id, that presence_seq is a sequence of; absent, with presence_seq, before the partition's presence reader read the bucket.",
+      },
+      {
+        name: "presence_seq",
+        go: "PresenceSeq",
+        type: seq(0),
+        optional: true,
+        doc: "The last sequence of KV_envoy_presence the partition's presence reader took whose presence the state of this batch applies; 0 before the first. A successor resets the reader to the sequence after it, and resets it as with no checkpoint where the bucket's identity is no longer presence_stream_id.",
+      },
+      {
+        name: "positions_stream_id",
+        go: "PositionsStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of KV_envoy_session_positions, its envoy_stream_id, that positions_seq is a sequence of; absent, with positions_seq, before the partition's positions reader read the bucket.",
+      },
+      {
+        name: "positions_seq",
+        go: "PositionsSeq",
+        type: seq(0),
+        optional: true,
+        doc: "The last sequence of KV_envoy_session_positions the partition's positions reader took and weighed into the receipt series by the time of this batch. A successor resets the reader to the sequence after it, and resets it as with no checkpoint where the bucket's identity is no longer positions_stream_id.",
       },
     ],
   },
@@ -526,12 +623,24 @@ export interface FanoutCheckpoint extends Kept {
   readonly source_stream_id: string;
   readonly source_seq: number;
   readonly mailbox_stream_id: string;
+  readonly covered_copy_seq?: number;
   readonly recovery_id?: string;
   readonly restored_through?: number;
   readonly cut_stream_id?: string;
   readonly cut_seq?: number;
+  readonly pass_stream_id?: string;
   readonly last_pass_seq?: number;
   readonly last_pass_at?: string;
+  readonly lowest_held_stream_id?: string;
+  readonly lowest_held_seq?: number;
+  readonly unlinked_stream_id?: string;
+  readonly unlinked_seq?: number;
+  readonly withheld_stream_id?: string;
+  readonly withheld_seq?: number;
+  readonly presence_stream_id?: string;
+  readonly presence_seq?: number;
+  readonly positions_stream_id?: string;
+  readonly positions_seq?: number;
 }
 
 export interface FanoutNonce extends Kept {

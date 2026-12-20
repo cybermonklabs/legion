@@ -309,11 +309,9 @@ func (r *replay) setup() {
 	}
 	if r.profile == "absence" {
 		// A registration starts its absence clock at its stored time, and a routed owner checks
-		// absence only at its run's interval, which is past the limit: the setup's router owner
-		// takes the router's tail and leaves its clock unmoved.
-		if ra, ok := r.arm.(*routerArm); ok {
-			r.must("take the router's tail of envoy_presence", ra.awaitTail(1))
-		} else {
+		// absence only at its run's interval, which is past the limit: the setup leaves the router
+		// owner's clock unmoved.
+		if _, ok := r.arm.(*routerArm); !ok {
 			r.must("check absence once at the owner's clock", r.arm.checkAbsence(1))
 		}
 		r.must("decide the setup's sources", r.settleAll(1))

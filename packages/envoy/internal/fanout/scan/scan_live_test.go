@@ -139,40 +139,44 @@ func TestTheScanArmCopiesEveryEligibleSourceOnceInOrderAcrossATakeover(t *testin
 }
 
 // A replica's arm reads through one durable for each partition and no other consumer of
-// ENVOY_NOTIFICATIONS, and keeps no consumer of ENVOY_MAILBOXES, whatever the sessions: with one
-// session's context registered and with twenty-five sessions' across every partition, the
-// durables are exactly scan.Durable of each partition, ENVOY_MAILBOXES has no consumer, and each
-// of the presence and positions buckets has one tail reader for each partition's owner.
+// ENVOY_NOTIFICATIONS, keeps no consumer of ENVOY_MAILBOXES, and reads the presence and positions
+// buckets only through the reader durables provisioning made, creating none, whatever the
+// sessions: with one session's context registered and with twenty-five sessions' across every
+// partition, the durables are exactly scan.Durable of each partition, ENVOY_MAILBOXES has no
+// consumer, and each bucket's consumers are exactly scan.ReaderDurable of each partition.
 func TestTheScanArmKeepsOneDurablePerPartitionWhateverTheSessions(t *testing.T) {
 	const partitions = 4
 	w := startWorld(t, partitions, fanouttest.Options{})
 	a := w.startArm(t, 0, w.config("replica-a", unbounded))
 	w.awaitOwned(t, a.Arm, "the replica to own every partition")
-	var durables []string
+	var durables, presence, positions []string
 	for p := range uint32(partitions) {
 		durables = append(durables, scan.Durable(p))
 		if want := "envoy-fanout-p" + strconv.Itoa(int(p)); scan.Durable(p) != want {
 			t.Fatalf("scan.Durable(%d) = %q, want %q", p, scan.Durable(p), want)
 		}
+		presence = append(presence, scan.ReaderDurable(native.PresenceBucket, p))
+		positions = append(positions, scan.ReaderDurable(native.PositionsBucket, p))
 	}
 	slices.Sort(durables)
+	slices.Sort(presence)
+	slices.Sort(positions)
 	type objects struct {
-		notifications, mailboxes []string
-		presence, positions      int
+		notifications, mailboxes, presence, positions []string
 	}
 	read := func() objects {
 		return objects{
 			notifications: w.consumers(t, bus.Stream),
 			mailboxes:     w.consumers(t, native.MailboxStream),
-			presence:      len(w.consumers(t, "KV_"+native.PresenceBucket)),
-			positions:     len(w.consumers(t, "KV_"+native.PositionsBucket)),
+			presence:      w.consumers(t, "KV_"+native.PresenceBucket),
+			positions:     w.consumers(t, "KV_"+native.PositionsBucket),
 		}
 	}
 	require := func(what string, got objects) {
 		t.Helper()
-		if !slices.Equal(got.notifications, durables) || len(got.mailboxes) != 0 || got.presence != partitions || got.positions != partitions {
-			t.Fatalf("with %s: ENVOY_NOTIFICATIONS' consumers are %v, ENVOY_MAILBOXES' %v, and the presence and positions buckets hold %d and %d consumers; want exactly %v, none, and %d each",
-				what, got.notifications, got.mailboxes, got.presence, got.positions, durables, partitions)
+		if !slices.Equal(got.notifications, durables) || len(got.mailboxes) != 0 || !slices.Equal(got.presence, presence) || !slices.Equal(got.positions, positions) {
+			t.Fatalf("with %s: ENVOY_NOTIFICATIONS' consumers are %v, ENVOY_MAILBOXES' %v, and the presence and positions buckets' %v and %v; want exactly %v, none, %v and %v",
+				what, got.notifications, got.mailboxes, got.presence, got.positions, durables, presence, positions)
 		}
 	}
 

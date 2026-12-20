@@ -71,9 +71,12 @@ type world struct {
 
 func startWorld(t *testing.T) *world {
 	t.Helper()
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
+	// The reader durables of envoy_presence and envoy_session_positions of the two partitions a
+	// routed owner's test runs on.
+	const readerPartitions = 2
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Partitions: readerPartitions})
 	operatorConn := rig.Connect(t, 0, rig.Operator)
-	fanouttest.Stores(t, operatorConn, fanouttest.Options{NotificationsMaxBytes: hardLimit, MailboxesMaxBytes: hardLimit})
+	fanouttest.Stores(t, operatorConn, fanouttest.Options{NotificationsMaxBytes: hardLimit, MailboxesMaxBytes: hardLimit, Partitions: readerPartitions})
 	w := &world{
 		rig:      rig,
 		operator: jetStream(t, operatorConn),

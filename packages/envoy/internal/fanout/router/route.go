@@ -55,14 +55,12 @@ type Router struct {
 	reconnects          uint64
 	violation           error
 
-	// running ends the router's intervals, its writer's readings, its tail readers and its answers
-	// to tail requests; halted is closed once they have ended.
+	// running ends the router's intervals and its writer's readings; halted is closed once they have
+	// ended.
 	running  context.Context
 	halt     context.CancelFunc
 	halted   chan struct{}
 	haltOnce sync.Once
-	tails    []*tailRouter
-	tailSub  *nats.Subscription
 
 	// heads is the head-record adapter, reading envoy_context_records through client, and
 	// contexts each context's state as the router's index holds it, by the rule in force.
@@ -109,8 +107,7 @@ type routedSource struct {
 // through which its copy fence is admitted, and takes its first reading; acquires the slot in
 // every step (store.Acquire) and keeps the slot's intervals from then on, its liveness among them;
 // reads both streams' identities, its checkpoint and the follows of every context the owners
-// committed; opens its durable; starts its readers of envoy_presence and envoy_session_positions
-// and its answers to tail requests; and commits its first checkpoint, the one it recovered, so its
+// committed; opens its durable; and commits its first checkpoint, the one it recovered, so its
 // later batches accept it.
 func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, error) {
 	if err := cfg.check(); err != nil {
@@ -183,19 +180,6 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 	}
 	if r.durable, err = js.Consumer(ctx, bus.Stream, Durable()); err != nil {
 		return nil, fmt.Errorf("router: open its durable %s: %w", Durable(), err)
-	}
-	for _, t := range []struct {
-		bucket string
-		step   Step
-	}{{native.PresenceBucket, StepPresence}, {native.PositionsBucket, StepPosition}} {
-		tail, err := r.startTail(ctx, &runs, t.bucket, t.step)
-		if err != nil {
-			return nil, err
-		}
-		r.tails = append(r.tails, tail)
-	}
-	if r.tailSub, err = conn.Subscribe(TailSubject, r.answerTail); err != nil {
-		return nil, fmt.Errorf("router: answer tail requests on %s: %w", TailSubject, err)
 	}
 	if err := r.commit(ctx, r.committed); err != nil {
 		return nil, err
@@ -484,13 +468,12 @@ func (r *Router) Run(ctx context.Context) error {
 	}
 }
 
-// Drain ends the router's term in order: it stops its intervals, its writer's readings, its tail
-// readers and its answers to tail requests, hands back every delivery it has not acknowledged
-// (release, store.Owner.Release), so the next router receives each at once, and takes its liveness
-// key out where it still names this term, so another replica takes the router over at once. It
-// commits nothing more: the owners a commit step asks may be draining beside it, and the next
-// router routes again each source routed since this one's last checkpoint, which every owner past
-// it answers at once.
+// Drain ends the router's term in order: it stops its intervals and its writer's readings, hands
+// back every delivery it has not acknowledged (release, store.Owner.Release), so the next router
+// receives each at once, and takes its liveness key out where it still names this term, so another
+// replica takes the router over at once. It commits nothing more: the owners a commit step asks may
+// be draining beside it, and the next router routes again each source routed since this one's last
+// checkpoint, which every owner past it answers at once.
 func (r *Router) Drain(ctx context.Context) error {
 	r.Close()
 	<-r.halted
@@ -518,18 +501,10 @@ func (r *Router) Drain(ctx context.Context) error {
 	return nil
 }
 
-// Close stops the router's intervals, its writer's readings, its tail readers and its answers to
-// tail requests. The router then renews nothing, and its liveness key ages out.
+// Close stops the router's intervals and its writer's readings. The router then renews nothing,
+// and its liveness key ages out.
 func (r *Router) Close() {
-	r.haltOnce.Do(func() {
-		r.halt()
-		for _, t := range r.tails {
-			t.stop()
-		}
-		if r.tailSub != nil {
-			_ = r.tailSub.Unsubscribe()
-		}
-	})
+	r.haltOnce.Do(r.halt)
 }
 
 // stopped is the slot owner's stop, or ctx's error once ctx ended. At the owner's stop it hands

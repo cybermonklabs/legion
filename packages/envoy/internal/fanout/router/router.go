@@ -48,7 +48,7 @@
 //
 // # Owners
 //
-// An owner (Owner) is a scan arm partition owner run with no durable and no tail reader, which
+// An owner (Owner) is a scan arm partition owner run with no durable on ENVOY_NOTIFICATIONS, which
 // takes its sources from routes, and refuses a route whose term is below the router term it last
 // read, from the router's owner key. A route names the last source the router routed to the
 // partition before it (Route.After); an owner that has not taken that source, a new owner of the
@@ -57,12 +57,9 @@
 //
 // # Presence and positions
 //
-// The router reads envoy_presence and envoy_session_positions once, through one tail reader of each
-// (store.Owner.ReadTail), and publishes each write to the owner of its session's partition
-// (store.TailSession), whose fed readers take it (StepPresence, StepPosition); an owner that takes
-// its partition over asks the router for the newest value of each of its keys (TailSubject).
-// Nothing is acknowledged for them: they are the newest values of two buckets, which a new router
-// reads again.
+// Each owner reads envoy_presence and envoy_session_positions itself, as the scan arm's owner does:
+// through its partition's provisioned reader durable on each bucket (scan.ReaderDurable), reset to
+// the position its checkpoint names at its activation and takeover. The router reads neither.
 //
 // # Context records
 //
@@ -129,10 +126,6 @@ func RouteSubject(partition uint32) string {
 	return RoutePrefix + "partition." + strconv.FormatUint(uint64(partition), 10)
 }
 
-// TailSubject is the subject on which a partition's new owner asks the router for the newest value
-// of each of its keys of envoy_presence and envoy_session_positions (TailRequest).
-const TailSubject = RoutePrefix + "tail"
-
 // InboxPrefix is the inbox prefix of fan-out's storage connections, the router's among them: each
 // answer to one of its requests, JetStream's and an owner's confirmation of a route, comes on
 // _INBOX_envoy_fanout.<id>, the one reply family fan-out's grant lets it take.
@@ -148,7 +141,7 @@ type Config struct {
 	// is admitted through, the epoch of envoy_context_records' source, and the intervals.
 	scan.Config
 	// RouteWait is how long the router waits for an owner's answer to a route before it sends the
-	// route again, and an owner for the router's answer to a tail request; 0 for DefaultRouteWait.
+	// route again; 0 for DefaultRouteWait.
 	RouteWait time.Duration
 }
 

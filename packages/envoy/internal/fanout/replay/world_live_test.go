@@ -117,12 +117,13 @@ type world struct {
 	durable jetstream.ConsumerConfig
 }
 
-// startWorld starts a trace's rig for an arm whose durable is durable.
+// startWorld starts a trace's rig for an arm whose durable is durable, with the reader durables of
+// its one partition on envoy_presence and envoy_session_positions.
 func startWorld(t *testing.T, durable jetstream.ConsumerConfig) *world {
 	t.Helper()
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{durable.Durable}})
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{durable.Durable}, Partitions: 1})
 	operatorConn := rig.Connect(t, 0, rig.Operator)
-	fanouttest.Stores(t, operatorConn, fanouttest.Options{})
+	fanouttest.Stores(t, operatorConn, fanouttest.Options{Partitions: 1})
 	w := &world{
 		t: t, rig: rig, operatorConn: operatorConn, operator: jetStream(t, operatorConn),
 		leader: &bus.Client{Conn: operatorConn}, writer: jetStream(t, rig.Connect(t, 2, rig.Writer)),

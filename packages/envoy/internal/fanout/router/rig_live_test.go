@@ -82,14 +82,16 @@ type world struct {
 	cipher        *cipherStandIn
 }
 
-// startWorld starts a rig of options whose fan-out user reads through the router's durable, makes
-// fan-out's stores, envoy_context_records and its source, and the durable as provisioning does
-// (router.ConsumerConfig), and starts the stand-in of Cipher, answering project with no
+// startWorld starts a rig of options whose fan-out user reads through the router's durable and the
+// reader durables of partitions partitions, makes fan-out's stores, envoy_context_records and its
+// source, and each durable as provisioning does (router.ConsumerConfig,
+// scan.ReaderConsumerConfig), and starts the stand-in of Cipher, answering project with no
 // repository.
 func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *world {
 	t.Helper()
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{router.Durable()}})
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: []string{router.Durable()}, Partitions: partitions})
 	operatorConn := rig.Connect(t, 0, rig.Operator)
+	options.Partitions = partitions
 	fanouttest.Stores(t, operatorConn, options)
 	heads := fanouttest.ContextHeads(t, operatorConn)
 	w := &world{

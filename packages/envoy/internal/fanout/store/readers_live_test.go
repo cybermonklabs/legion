@@ -1,7 +1,8 @@
 //go:build natslive
 
-// The owner's tail readers of envoy_presence and envoy_session_positions, against the buckets the
-// rig makes, written as a session's libraries write them, by the operator here.
+// The owner's readers of envoy_presence and envoy_session_positions, each through its partition's
+// reader durable, against the buckets the rig makes, written as a session's libraries write them, by
+// the operator here.
 
 package store_test
 
@@ -11,13 +12,14 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -67,31 +69,18 @@ func (w *world) putPresence(t *testing.T, sid, instance string) uint64 {
 	return revision
 }
 
-// The owner reads envoy_presence to its tail before it checks absence. A context whose absence
-// clock its former owner left a minute short of 72 hours has a presence stored before the owner's
-// activation, and the owner's reads of the presence bucket are held back. The owner's first two
-// checks of absence, two minutes apart, wait for the tail; once the reads go on, the presence is
-// applied before the clock counts, so neither check owes the context's retirement. A presence of
-// another partition's session is not applied.
-func TestTheOwnerReadsThePresenceTailBeforeCheckingAbsence(t *testing.T) {
-	w := startWorld(t)
-	const partitions = 2
-	sidA := sessionOf(t, "ses_presence", 0, partitions)
-	sidB := sessionOf(t, "ses_presence", 1, partitions)
-	w.putPresence(t, sidA, "instance-a")
-	w.putPresence(t, sidB, "instance-b")
-	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
-	// Every pull of the owner's connection is held back: the presence reader's own among them.
-	pulls := proxy.Withhold("", `"batch"`)
-	reader, err := owner.ReadPresence(testnats.Context(t), partitions)
-	if err != nil {
-		t.Fatalf("the owner's presence reader: %v", err)
-	}
-	t.Cleanup(reader.Stop)
+// checked is one absence check's answer.
+type checked struct {
+	writes []protocol.Write
+	err    error
+}
 
-	key := protocol.ContextKey{Session: sidA, Context: ctxN(1)}
+// nearLimit is a core of partition 0 of partitions in which sid's context has been absent for a
+// minute short of protocol.AbsenceLimit, as its former owner left the clock.
+func nearLimit(t *testing.T, sid string, partitions uint32) *protocol.Partition {
+	t.Helper()
 	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: partitions, ScopePermits: native.ScopePermits, Visibility: privateProjects{}}, protocol.State{
-		Contexts: map[protocol.ContextKey]protocol.ContextState{key: {
+		Contexts: map[protocol.ContextKey]protocol.ContextState{{Session: sid, Context: ctxN(1)}: {
 			Status: listenerwire.FanoutContextStatusRegistered, Change: newChangeID(), Cut: 1, Revision: 1, Epoch: 1, Parts: 1,
 			Scope: testScope, Absence: protocol.AbsenceLimit - time.Minute,
 		}},
@@ -99,10 +88,12 @@ func TestTheOwnerReadsThePresenceTailBeforeCheckingAbsence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
 	}
-	type checked struct {
-		writes []protocol.Write
-		err    error
-	}
+	return core
+}
+
+// checkTwice runs reader's first two checks of absence on core, two minutes apart on the owner's
+// clock, in a goroutine of their own, and answers each on the channel it returns.
+func checkTwice(t *testing.T, reader *store.PresenceReader, core *protocol.Partition) <-chan checked {
 	checks := make(chan checked, 2)
 	now := time.Now()
 	go func() {
@@ -114,23 +105,143 @@ func TestTheOwnerReadsThePresenceTailBeforeCheckingAbsence(t *testing.T) {
 			}
 		}
 	}()
-	testwait.Receive(t, "the presence reader's pull, held back", pulls.Held())
-	pulls.Release()
+	return checks
+}
+
+// requireNoRetirement fails the test unless both checks answer and owe nothing.
+func requireNoRetirement(t *testing.T, checks <-chan checked) {
+	t.Helper()
 	for i := range 2 {
 		got := testwait.Receive(t, fmt.Sprintf("absence check %d", i+1), checks)
 		if got.err != nil {
 			t.Fatalf("absence check %d: %v", i+1, got.err)
 		}
 		for _, write := range got.writes {
-			t.Errorf("absence check %d owes a %s of %s/%s naming revision %d: the clock counted before the presence tail was read", i+1, write.Kind, write.Session, write.Context, write.Revision)
+			t.Errorf("absence check %d owes a %s of %s/%s naming revision %d: the clock counted before the session's newest presence was read", i+1, write.Kind, write.Session, write.Context, write.Revision)
 		}
 	}
-	state := core.State()
-	if _, ok := state.Presence[sidA]; !ok {
-		t.Errorf("the core holds no presence of %s, whose presence the bucket held", sidA)
+}
+
+// ageOut has envoy_presence's stream remove every message it holds by age, as the operator, and
+// then keep its messages again, so its first sequence is past each one stored before.
+func (w *world) ageOut(t *testing.T) {
+	t.Helper()
+	stream := "KV_" + native.PresenceBucket
+	s, err := w.operator.Stream(testnats.Context(t), stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", stream, err)
 	}
-	if at, ok := state.Presence[sidB]; ok {
-		t.Errorf("the core holds a presence of %s at %s, a session of another partition", sidB, at)
+	kept := s.CachedInfo().Config
+	aged := kept
+	aged.MaxAge, aged.Duplicates = time.Second, time.Second
+	if _, err := w.operator.UpdateStream(testnats.Context(t), aged); err != nil {
+		t.Fatalf("give %s an age of a second: %v", stream, err)
+	}
+	testwait.Until(t, stream+" to remove its messages by age", func() (uint64, bool) {
+		info, err := s.Info(testnats.Context(t))
+		if err != nil {
+			t.Fatalf("read %s: %v", stream, err)
+		}
+		return info.State.Msgs, info.State.Msgs == 0
+	})
+	if _, err := w.operator.UpdateStream(testnats.Context(t), kept); err != nil {
+		t.Fatalf("give %s its configuration back: %v", stream, err)
+	}
+}
+
+// A partition's first start resets its presence reader to envoy_presence's first sequence: with
+// age removal having raised the stream's first sequence above 1, the reader reads from the first
+// stored message, the presence of a session whose context its former owner left a minute short of
+// the absence limit, which a first start on a shortened clock must not retire. The owner's first two
+// checks of absence, two minutes apart, owe no retirement, and the core holds the presence, of the
+// stream's first stored message.
+func TestAFirstStartReadsThePresenceBucketFromItsFirstStoredMessage(t *testing.T) {
+	w := startWorld(t)
+	const partitions = 2
+	sid := sessionOf(t, "ses_first", 0, partitions)
+	w.putPresence(t, sessionOf(t, "ses_filler", 1, partitions), "instance-filler")
+	w.ageOut(t)
+	first := w.putPresence(t, sid, "instance-a")
+	if first <= 1 {
+		t.Fatalf("the presence is stored at %d, want a first sequence above 1", first)
+	}
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	reader, err := owner.ReadPresence(testnats.Context(t), partitions, scan.ReaderDurable(native.PresenceBucket, 0), store.ReaderPosition{})
+	if err != nil {
+		t.Fatalf("the owner's presence reader: %v", err)
+	}
+	t.Cleanup(reader.Stop)
+	core := nearLimit(t, sid, partitions)
+	requireNoRetirement(t, checkTwice(t, reader, core))
+	if _, ok := core.State().Presence[sid]; !ok {
+		t.Errorf("the core holds no presence of %s, which the stream's first stored message holds", sid)
+	}
+	if got := reader.Applied(); got.Seq != first || got.StreamID != w.streamID(t, "KV_"+native.PresenceBucket) {
+		t.Errorf("the reader's applied position is %+v, want %d under the bucket's identity", got, first)
+	}
+}
+
+// The owner's first check of absence waits until a delivery reaches the last sequence of
+// envoy_presence that the stream's leader answered after the reader's reset, whatever the
+// durable's own server reports. A returned session's newest presence is stored at the leader after
+// another session's, before the owner's activation. The presence durable delivers both while the
+// server's answers to the owner's connection are held back, until each pull that took them has
+// given up, so both deliveries are lost on their way: the durable's server holds nothing pending
+// while the reader has read neither. The owner's first two checks, two minutes apart on a clock its
+// former owner left a minute short of the absence limit, wait; a later write shows the reader the
+// skipped deliveries, it reads the newest presence again, and neither check owes the session's
+// retirement.
+func TestTheFirstAbsenceCheckWaitsForTheLeadersLastPresence(t *testing.T) {
+	w := startWorld(t)
+	const partitions = 2
+	sid := sessionOf(t, "ses_returned", 0, partitions)
+	other := sessionOf(t, "ses_other", 1, partitions)
+	w.putPresence(t, other, "instance-b")
+	newest := w.putPresence(t, sid, "instance-a")
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	durable := scan.ReaderDurable(native.PresenceBucket, 0)
+	next := "$JS.API.CONSUMER.MSG.NEXT.KV_" + native.PresenceBucket + "." + durable
+	pulls := func() int {
+		n := 0
+		for _, pull := range proxy.Traffic().PullRequests {
+			if pull.Subject == next {
+				n++
+			}
+		}
+		return n
+	}
+	// The reader's pulls of one delivery are held back until the server's answers are.
+	held := proxy.Withhold(next, `"batch":1`)
+	reader, err := owner.ReadPresence(testnats.Context(t), partitions, durable, store.ReaderPosition{})
+	if err != nil {
+		t.Fatalf("the owner's presence reader: %v", err)
+	}
+	t.Cleanup(reader.Stop)
+	testwait.Receive(t, "the reader's first pull, held back", held.Held())
+	proxy.FreezeServerReplies()
+	held.Release()
+	testwait.Until(t, "the presence durable to deliver the newest presence", func() (uint64, bool) {
+		got := fanouttest.ReaderDelivered(t, w.operator, native.PresenceBucket, 0)
+		return got, got >= newest
+	})
+	delivered := pulls()
+	testwait.Until(t, "a pull of the reader after the one that took the newest presence gave up", func() (int, bool) {
+		n := pulls()
+		return n, n > delivered
+	})
+	proxy.Restore()
+
+	core := nearLimit(t, sid, partitions)
+	before := pulls()
+	checks := checkTwice(t, reader, core)
+	testwait.Until(t, "two more pulls of the presence reader, or an absence check's answer", func() (int, bool) {
+		n := pulls()
+		return n, len(checks) > 0 || n >= before+2
+	})
+	w.putPresence(t, other, "instance-b")
+	requireNoRetirement(t, checks)
+	if _, ok := core.State().Presence[sid]; !ok {
+		t.Errorf("the core holds no presence of %s, whose newest presence the leader held", sid)
 	}
 }
 
@@ -182,10 +293,11 @@ func (p *positionWriter) write(t *testing.T, change func(*native.NativePosition)
 // nothing of either for an accounted write, which handles nothing, whether it advances read_seq past
 // copies the merged view excludes or moves only the watermark, nor for a registered write, which
 // sets read_seq to 0, nor for a write of another partition's session, whose mailbox subject names
-// it, nor for a position stored under another context's key. A position the bucket held before the
-// reader started counts nothing. Each row's write is followed by a repeat-only write of
-// a fence context of the partition, one more delivery again, so the row reads the counts once the
-// reader has read past its write.
+// it, nor for a position stored under another context's key. A handled position the bucket held
+// before the reader's first start counts nothing: the reader starts past the bucket's last
+// sequence. Each row's write is followed by a repeat-only write of a fence context of the
+// partition, one more delivery again, so the row reads the counts once the reader has read past its
+// write.
 func TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition(t *testing.T) {
 	w := startWorld(t)
 	const partitions = 2
@@ -197,7 +309,7 @@ func TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition(t *testing.T)
 	context.write(t, func(p *native.NativePosition) {
 		p.Outcome, p.ReadSeq, p.MailboxSeq, p.SourceStreamID, p.SourceSeq = native.OutcomeHandled, 5, 5, notifications, 5
 	})
-	reader, err := owner.ReadPositions(testnats.Context(t), partitions)
+	reader, err := owner.ReadPositions(testnats.Context(t), partitions, scan.ReaderDurable(native.PositionsBucket, 0), store.ReaderPosition{})
 	if err != nil {
 		t.Fatalf("the owner's position reader: %v", err)
 	}
@@ -303,57 +415,105 @@ func TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition(t *testing.T)
 	}
 }
 
-// The session whose partition's owner reads a value of a tail reader's bucket: a presence's is the
-// session its key names, and a native position's the session its mailbox subject names, since its
-// key, n.<pkey>, is a digest that names none. A legacy position, a predecessor's progress, a value
-// that is no native position, a position stored under another context's key and a position's
-// removal name no session.
-func TestTailSessionIsTheSessionWhosePartitionReadsAValue(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const sid = "ses_tail"
-		keyOf := func(ctx string) string {
-			key, err := native.NativePositionKey(sid, ctx)
-			if err != nil {
-				t.Fatalf("the position key of %s/%s: %v", sid, ctx, err)
-			}
-			return key
+// setIdentity sets stream's identity in its metadata to identity, or takes it out where identity is
+// "", as the operator: a stand-in for a bucket provisioning made with no identity, or for the new
+// identity a restore writes.
+func (w *world) setIdentity(t *testing.T, stream, identity string) {
+	t.Helper()
+	s, err := w.operator.Stream(testnats.Context(t), stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", stream, err)
+	}
+	cfg := s.CachedInfo().Config
+	metadata := map[string]string{}
+	for key, value := range cfg.Metadata {
+		if key != bus.StreamIDMetadataKey {
+			metadata[key] = value
 		}
-		position, err := native.EncodeNativePosition(native.NativePosition{
-			MailboxStreamID: "mailboxes-1", MailboxSubject: mailboxOf(t, sid, ctxN(1)),
-			RegistrationSeq: 1, RegistrationStream: strings.Repeat("a", 64), Outcome: native.OutcomeRegistered,
-		})
-		if err != nil {
-			t.Fatalf("encode a native position: %v", err)
-		}
-		legacyKey, err := native.LegacyPositionKey(sid)
-		if err != nil {
-			t.Fatalf("the legacy position key of %s: %v", sid, err)
-		}
-		legacy, err := native.EncodeLegacyPosition(native.LegacyPosition{SourceStreamID: "notifications-1", SourceSeq: 3})
-		if err != nil {
-			t.Fatalf("encode a legacy position: %v", err)
-		}
-		progressKey, err := native.PredecessorProgressKey(sid, ctxN(1), "ses_predecessor")
-		if err != nil {
-			t.Fatalf("the predecessor-progress key of %s: %v", sid, err)
-		}
-		for _, row := range []struct {
-			name   string
-			bucket string
-			value  store.TailValue
-			want   string
-		}{
-			{"a presence", native.PresenceBucket, store.TailValue{Key: sid + "._"}, sid},
-			{"a native position", native.PositionsBucket, store.TailValue{Key: keyOf(ctxN(1)), Data: position}, sid},
-			{"a legacy position", native.PositionsBucket, store.TailValue{Key: legacyKey, Data: legacy}, ""},
-			{"a predecessor's progress", native.PositionsBucket, store.TailValue{Key: progressKey, Data: position}, ""},
-			{"a value that is no native position", native.PositionsBucket, store.TailValue{Key: keyOf(ctxN(1)), Data: legacy}, ""},
-			{"a position stored under another context's key", native.PositionsBucket, store.TailValue{Key: keyOf(ctxN(2)), Data: position}, ""},
-			{"a position's removal", native.PositionsBucket, store.TailValue{Key: keyOf(ctxN(1)), Removes: true}, ""},
-		} {
-			if got, ok := store.TailSession(row.bucket, row.value); got != row.want || ok != (row.want != "") {
-				t.Errorf("TailSession of %s = %q, %t; want %q", row.name, got, ok, row.want)
-			}
-		}
+	}
+	if identity != "" {
+		metadata[bus.StreamIDMetadataKey] = identity
+	}
+	cfg.Metadata = metadata
+	if _, err := w.operator.UpdateStream(testnats.Context(t), cfg); err != nil {
+		t.Fatalf("set %s's identity to %q: %v", stream, identity, err)
+	}
+}
+
+// An owner reads a bucket only under its stream's identity: with envoy_presence's or
+// envoy_session_positions' identity taken out of its stream's metadata, the owner's reader of it
+// refuses to start, naming the bucket.
+func TestAReaderRefusesABucketWithNoIdentity(t *testing.T) {
+	w := startWorld(t)
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	w.setIdentity(t, "KV_"+native.PresenceBucket, "")
+	w.setIdentity(t, "KV_"+native.PositionsBucket, "")
+	if r, err := owner.ReadPresence(testnats.Context(t), readerPartitions, scan.ReaderDurable(native.PresenceBucket, 0), store.ReaderPosition{}); err == nil {
+		r.Stop()
+		t.Errorf("the presence reader started on a bucket with no identity")
+	} else if !strings.Contains(err.Error(), native.PresenceBucket) {
+		t.Errorf("the presence reader refused with %q, which names no %s", err, native.PresenceBucket)
+	}
+	if r, err := owner.ReadPositions(testnats.Context(t), readerPartitions, scan.ReaderDurable(native.PositionsBucket, 0), store.ReaderPosition{}); err == nil {
+		r.Stop()
+		t.Errorf("the positions reader started on a bucket with no identity")
+	} else if !strings.Contains(err.Error(), native.PositionsBucket) {
+		t.Errorf("the positions reader refused with %q, which names no %s", err, native.PositionsBucket)
+	}
+}
+
+// A reader compares the position its checkpoint recorded only under its own identity, and only at
+// or below its bucket's last sequence: a handled position stored before the reader starts counts no
+// receipt when the recorded position names another identity of envoy_session_positions, or names
+// its identity past the bucket's last sequence, as a restore leaves it, since the reader then starts
+// past the bucket's last sequence as with no checkpoint; and counts one when the recorded position
+// names the bucket's own identity at a sequence before it.
+func TestAReaderComparesItsRecordedPositionOnlyUnderItsIdentity(t *testing.T) {
+	w := startWorld(t)
+	const partitions = 2
+	sid := sessionOf(t, "ses_identity", 0, partitions)
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	context := w.positionWriter(t, sid, ctxN(1))
+	notifications := w.streamID(t, bus.Stream)
+	context.write(t, func(p *native.NativePosition) {
+		p.Outcome, p.ReadSeq, p.MailboxSeq, p.SourceStreamID, p.SourceSeq = native.OutcomeHandled, 5, 5, notifications, 5
+	})
+	identity := w.streamID(t, "KV_"+native.PositionsBucket)
+	durable := scan.ReaderDurable(native.PositionsBucket, 0)
+	stored, err := w.bucket(t, native.PositionsBucket).Get(testnats.Context(t), context.key)
+	if err != nil {
+		t.Fatalf("read the stored position: %v", err)
+	}
+
+	other, err := owner.ReadPositions(testnats.Context(t), partitions, durable, store.ReaderPosition{StreamID: "positions-before-a-restore", Seq: 0})
+	if err != nil {
+		t.Fatalf("the positions reader under another recorded identity: %v", err)
+	}
+	if got := other.Position(); got != (store.ReaderPosition{StreamID: identity, Seq: stored.Revision()}) {
+		t.Errorf("under another recorded identity the reader starts at %+v, want past the bucket's last sequence %d under %s", got, stored.Revision(), identity)
+	}
+	other.Stop()
+	if got := other.Receipts(); got != 0 {
+		t.Errorf("under another recorded identity the reader counted %d receipts of a position stored before it, want none", got)
+	}
+
+	restored, err := owner.ReadPositions(testnats.Context(t), partitions, durable, store.ReaderPosition{StreamID: identity, Seq: stored.Revision() + 5})
+	if err != nil {
+		t.Fatalf("the positions reader past the bucket's last sequence: %v", err)
+	}
+	if got := restored.Position(); got != (store.ReaderPosition{StreamID: identity, Seq: stored.Revision()}) {
+		t.Errorf("with its recorded position past the bucket's last sequence %d the reader starts at %+v, want at that last sequence", stored.Revision(), got)
+	}
+	restored.Stop()
+
+	// A durable no reader has pulled, so no pull of the stopped reader takes its deliveries.
+	own, err := owner.ReadPositions(testnats.Context(t), partitions, scan.ReaderDurable(native.PositionsBucket, 1), store.ReaderPosition{StreamID: identity, Seq: stored.Revision() - 1})
+	if err != nil {
+		t.Fatalf("the positions reader under its own recorded identity: %v", err)
+	}
+	t.Cleanup(own.Stop)
+	testwait.Until(t, "the receipt of the position after the recorded one", func() (uint64, bool) {
+		got := own.Receipts()
+		return got, got == 1
 	})
 }

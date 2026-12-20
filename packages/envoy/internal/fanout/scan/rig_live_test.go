@@ -69,17 +69,19 @@ type world struct {
 }
 
 // startWorld starts a rig of options whose fan-out user reads through the durables of partitions
-// partitions, makes fan-out's stores, envoy_context_records and its source, and each durable as
-// provisioning does (scan.ConsumerConfig), and starts the stand-in of Cipher, answering project
-// with no repository.
+// partitions, on ENVOY_NOTIFICATIONS and on both buckets, makes fan-out's stores,
+// envoy_context_records and its source, and each durable as provisioning does
+// (scan.ConsumerConfig, scan.ReaderConsumerConfig), and starts the stand-in of Cipher, answering
+// project with no repository.
 func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *world {
 	t.Helper()
 	var durables []string
 	for p := range partitions {
 		durables = append(durables, scan.Durable(p))
 	}
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables})
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: partitions})
 	operatorConn := rig.Connect(t, 0, rig.Operator)
+	options.Partitions = partitions
 	fanouttest.Stores(t, operatorConn, options)
 	heads := fanouttest.ContextHeads(t, operatorConn)
 	w := &world{

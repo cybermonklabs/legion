@@ -8,23 +8,22 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
-	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A routed owner is a partition's owner as the read-once router arm (internal/fanout/router) runs
-// it: the same Partition, core, store and steps as this arm's, with no durable of its own and no
-// tail reader. The router reads every source once and hands the owner of each partition it
-// concerns that source (Offer), and the presence and position writes of its sessions' keys
-// (TakePresence, TakePosition); the owner decides and stores in turn (Turn), and commits its
+// it: the same Partition, core, store and steps as this arm's, with no durable of its own on
+// ENVOY_NOTIFICATIONS. The router reads every source once and hands the owner of each partition it
+// concerns that source (Offer); the owner decides and stores in turn (Turn), and commits its
 // checkpoint at the router's commit step (CommitThrough). The router alone acknowledges a source,
-// once every owner it concerns has committed a checkpoint that passes it. The methods below run on
-// the owner's one goroutine, as CopyStep and CommitStep do, but TakePresence and TakePosition,
-// which any goroutine may call.
+// once every owner it concerns has committed a checkpoint that passes it. The owner reads
+// envoy_presence and envoy_session_positions itself, through its partition's reader durables, as
+// this arm's owner does. The methods below run on the owner's one goroutine, as CopyStep and
+// CommitStep do.
 
 // ActivateRouted acquires partition of cfg on conn and recovers it as Activate does, for the
-// read-once router arm: it opens no durable, and its presence and positions readers read no bucket
-// but take what the router hands them (store.Owner.FeedPresence, store.Owner.FeedPositions).
+// read-once router arm: it opens no durable on ENVOY_NOTIFICATIONS, and its presence and positions
+// readers read its partition's reader durables as Activate's owner's do.
 func ActivateRouted(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Partition, error) {
 	return activate(ctx, conn, cfg, partition, true)
 }
@@ -148,19 +147,17 @@ func (p *Partition) CommitThrough(ctx context.Context, through uint64) error {
 // for it (store.Owner.RequestRetirement). Fan-out writes no retirement commit: catch-up commits
 // one while the head key still holds that revision. A request the owner could not store, its
 // admission refused among them, is requested again at the next check while the core still holds
-// that context registered at that revision. A routed owner checks nothing before the router has
-// handed it envoy_presence's tail, so it never waits for a tail the router has not handed it yet.
+// that context registered at that revision. The core's state holds from then on each presence the
+// reader took, which the next checkpoint names (Partition.presenceAt).
 func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	if !p.started {
 		return errNotStarted
-	}
-	if p.routed && !p.presence.Tailed() {
-		return nil
 	}
 	owed, err := p.presence.CheckAbsence(ctx, p.core, now)
 	if err != nil {
 		return err
 	}
+	p.presenceAt = p.presence.Applied()
 	requests := append(p.retirements, owed...)
 	p.retirements = nil
 	for _, w := range requests {
@@ -179,11 +176,3 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	}
 	return nil
 }
-
-// TakePresence hands the owner's fed presence reader v, a value of envoy_presence of a key of its
-// partition, or one that marks the bucket's tail read (store.PresenceReader.Take).
-func (p *Partition) TakePresence(v store.TailValue) { p.presence.Take(v) }
-
-// TakePosition hands the owner's fed positions reader v, a value of envoy_session_positions of a
-// key of its partition (store.PositionReader.Take).
-func (p *Partition) TakePosition(v store.TailValue) { p.positions.Take(v) }

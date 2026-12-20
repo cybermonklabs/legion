@@ -1,0 +1,19 @@
+Control pending-count-tail of fanout-v-ops-replay: the owner's first absence check marks the
+presence tail read on its reader durable's own pending count, which its server reports whatever
+the reader has received, so with a delivery of a returned session's newest presence lost on its
+way it weighs absence before that presence and owes the session's retirement (p5).
+It must fail TestTheFirstAbsenceCheckWaitsForTheLeadersLastPresence:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestTheFirstAbsenceCheckWaitsForTheLeadersLastPresence$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -357,6 +357,9 @@
+ func (p *PresenceReader) CheckAbsence(ctx context.Context, core *protocol.Partition, now time.Time) ([]protocol.Write, error) {
+ 	owner := p.r.owner
+ 	if !p.appliedTail {
++		if info, err := p.r.consumer.Info(ctx); err == nil && info.NumPending == 0 { // Control pending-count-tail: the durable's own pending count marks the tail read.
++			p.tailedOnce.Do(func() { close(p.tailed) }) // Control pending-count-tail: no delivery need reach the leader's last sequence.
++		} // Control pending-count-tail.
+ 		select {
+ 		case <-p.tailed:
+ 		case <-owner.ctx.Done():

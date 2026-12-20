@@ -36,6 +36,9 @@ type Options struct {
 	// NotificationsMaxBytes and MailboxesMaxBytes are each stream's byte limit, which a test of a
 	// soft limit sets small; 0 for none, as the fixed settings declare none.
 	NotificationsMaxBytes, MailboxesMaxBytes int64
+	// Partitions is the partition count whose reader durables of envoy_presence and
+	// envoy_session_positions Stores makes (ProvisionReaders); 0 makes none.
+	Partitions uint32
 }
 
 // privateWakeLane is the private wake lane of every project,
@@ -56,7 +59,8 @@ var privateWakeLane = "private.*." + contracts.LegionWakeSubject("*")
 //     topology.FanoutLivenessFixedSettings declare them.
 //   - envoy_presence, envoy_session_positions and envoy_transfers, as their owners' fixed settings
 //     declare them (topology.PresenceFixedSettings, SessionPositionsFixedSettings and
-//     TransfersFixedSettings).
+//     TransfersFixedSettings), envoy_presence and envoy_session_positions each with a stream
+//     identity, under which an owner reads it.
 func declared(options Options) []topology.Store {
 	age := cmp.Or(options.NotificationsAge, contracts.DeliveryDuplicateWindow)
 	notifications := topology.Store{
@@ -87,13 +91,19 @@ func declared(options Options) []topology.Store {
 	mailboxes := topology.MailboxFixedSettings()
 	mailboxes.Stream.MaxBytes = options.MailboxesMaxBytes
 	mailboxes.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	presence := topology.PresenceFixedSettings()
+	presenceStream := presence.Config()
+	presenceStream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	presence.Stream, presence.Bucket = &presenceStream, nil
+	positions := topology.SessionPositionsFixedSettings()
+	positions.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 	return []topology.Store{
 		notifications,
 		mailboxes,
 		topology.FanoutStateFixedSettings(),
 		topology.FanoutLivenessFixedSettings(),
-		topology.PresenceFixedSettings(),
-		topology.SessionPositionsFixedSettings(),
+		presence,
+		positions,
 		topology.TransfersFixedSettings(),
 	}
 }
@@ -125,6 +135,7 @@ func Stores(t testing.TB, conn *natsgo.Conn, options Options) []topology.Store {
 	for _, store := range stores {
 		testnats.AwaitStreamCopies(t, js, store.Name(), store.Config().Replicas)
 	}
+	ProvisionReaders(t, conn, options.Partitions)
 	return stores
 }
 
@@ -148,6 +159,9 @@ type RigConfig struct {
 	// names, that the storage user reads through: a scan arm's one for each partition, or the
 	// router's one.
 	Durables []string
+	// Partitions is the partition count whose reader durables of envoy_presence and
+	// envoy_session_positions the storage user reads through (ReaderGrant).
+	Partitions uint32
 	// DaemonTokens and SessionIDs are testnats.CatchupClusterConfig's: a daemon user for each
 	// project token, and a session user for each session id.
 	DaemonTokens, SessionIDs []string
@@ -159,8 +173,7 @@ type RigConfig struct {
 const fanoutInboxPrefix = router.InboxPrefix
 
 // fanoutRoutes are the router arm's route requests (router.RouteFamily), which a router publishes
-// and a partition owner subscribes to, and a new owner's tail request, which an owner publishes
-// and the router subscribes to, all as the storage user.
+// and a partition owner subscribes to, as the storage user.
 const fanoutRoutes = router.RouteFamily
 
 // jetStreamAPI is the prefix of every subject of JetStream's API.
@@ -176,7 +189,7 @@ func StartRig(t testing.TB, config RigConfig) *Rig {
 		Fanout:      testnats.CatchupUser{Seed: fanoutSeed, Public: fanoutPublic, InboxPrefix: fanoutInboxPrefix},
 		RoleService: testnats.CatchupUser{Seed: roleSeed, Public: rolePublic},
 	}
-	publish, subscribe := fanoutGrant(config.Durables)
+	publish, subscribe := fanoutGrant(config.Durables, config.Partitions)
 	rig.CatchupCluster = testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold: listenerwire.CatchupResponseThresholdDefaultMs * time.Millisecond,
 		DaemonTokens:      config.DaemonTokens,
@@ -209,7 +222,8 @@ func (r *Rig) ConnectFanout(t testing.TB, member int, opts ...natsgo.Option) (*n
 
 // fanoutGrant is fan-out's storage user's grant, the permissions a deployment gives fan-out's
 // store-account identity, each the least its writes and reads need, with the durables of
-// ENVOY_NOTIFICATIONS it reads through by their canonical names. It publishes:
+// ENVOY_NOTIFICATIONS it reads through by their canonical names and the reader durables of
+// partitions partitions. It publishes:
 //
 //   - session copies and markers, and mailbox fences, into ENVOY_MAILBOXES, and copy fences,
 //     retirement requests, authority changes and pass records into ENVOY_NOTIFICATIONS;
@@ -223,14 +237,16 @@ func (r *Rig) ConnectFanout(t testing.TB, member int, opts ...natsgo.Option) (*n
 //     and their information and the stored-message reads a stream's leader answers;
 //   - the information and next-message requests of each of its durables, and their
 //     acknowledgements, in both of nats-server's acknowledgement subject forms;
-//   - the ordered consumers it reads envoy_presence and envoy_session_positions through;
+//   - the information of envoy_presence's and envoy_session_positions' streams, and the
+//     information, next-message requests and resets of each reader durable (ReaderGrant), and no
+//     consumer create on either bucket;
 //   - envoy_fanout's writes (compare-and-set puts and atomic batches), direct gets, information and
 //     the stored-message reads its leader answers, the liveness bucket's writes, direct gets and
 //     information, and the direct gets and information of envoy_private_projects;
 //   - the router arm's route requests and their answers, under fanoutInboxPrefix.
 //
 // It subscribes to its own inbox prefix and to the route requests.
-func fanoutGrant(durables []string) (publish, subscribe []string) {
+func fanoutGrant(durables []string, partitions uint32) (publish, subscribe []string) {
 	notifications, mailboxes := bus.Stream, native.MailboxStream
 	state := "KV_" + topology.FanoutStateBucket
 	liveness := "KV_" + topology.FanoutLivenessBucket
@@ -265,9 +281,7 @@ func fanoutGrant(durables []string) (publish, subscribe []string) {
 			"$JS.ACK.*.*."+notifications+"."+durable+".>",
 		)
 	}
-	for _, bucket := range []string{"KV_" + native.PresenceBucket, "KV_" + native.PositionsBucket} {
-		publish = append(publish, orderedReads(bucket)...)
-	}
+	publish = append(publish, ReaderGrant(partitions)...)
 	publish = append(publish,
 		"$KV."+topology.FanoutStateBucket+".>",
 		jetStreamAPI+"DIRECT.GET."+state,
@@ -285,18 +299,4 @@ func fanoutGrant(durables []string) (publish, subscribe []string) {
 		fanoutInboxPrefix+".>",
 	)
 	return publish, []string{fanoutInboxPrefix + ".>", fanoutRoutes}
-}
-
-// orderedReads are the publishes an ordered consumer of stream sends: the stream's information,
-// the consumer's create, and its delete when it starts over, its pulls, and the answers to the
-// server's flow control of a pushed one.
-func orderedReads(stream string) []string {
-	return []string{
-		jetStreamAPI + "STREAM.INFO." + stream,
-		jetStreamAPI + "CONSUMER.CREATE." + stream,
-		jetStreamAPI + "CONSUMER.CREATE." + stream + ".>",
-		jetStreamAPI + "CONSUMER.DELETE." + stream + ".>",
-		jetStreamAPI + "CONSUMER.MSG.NEXT." + stream + ".>",
-		"$JS.FC." + stream + ".>",
-	}
 }

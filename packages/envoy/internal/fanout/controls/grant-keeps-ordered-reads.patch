@@ -1,0 +1,24 @@
+Control grant-keeps-ordered-reads of fanout-v-ops-replay: fan-out's grant keeps the ordered reads
+of envoy_presence and envoy_session_positions beside the reader durables, consumer creates among
+them, so fan-out's CONSUMER.CREATE on either bucket succeeds (p4).
+It must fail TestTheFanoutUserCreatesNoConsumerOnEitherBucket:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestTheFanoutUserCreatesNoConsumerOnEitherBucket$' ./internal/fanout/fanouttest/
+
+--- a/packages/envoy/internal/fanout/fanouttest/fanouttest.go
++++ b/packages/envoy/internal/fanout/fanouttest/fanouttest.go
+@@ -282,6 +282,15 @@
+ 		)
+ 	}
+ 	publish = append(publish, ReaderGrant(partitions)...)
++	for _, bucket := range []string{"KV_" + native.PresenceBucket, "KV_" + native.PositionsBucket} { // Control grant-keeps-ordered-reads: the grant keeps each bucket's ordered reads.
++		publish = append(publish, // Control grant-keeps-ordered-reads.
++			jetStreamAPI+"CONSUMER.CREATE."+bucket,            // Control grant-keeps-ordered-reads.
++			jetStreamAPI+"CONSUMER.CREATE."+bucket+".>",       // Control grant-keeps-ordered-reads.
++			jetStreamAPI+"CONSUMER.DELETE."+bucket+".>",       // Control grant-keeps-ordered-reads.
++			jetStreamAPI+"CONSUMER.MSG.NEXT."+bucket+".>",     // Control grant-keeps-ordered-reads.
++			"$JS.FC."+bucket+".>",                             // Control grant-keeps-ordered-reads.
++		) // Control grant-keeps-ordered-reads.
++	} // Control grant-keeps-ordered-reads.
+ 	publish = append(publish,
+ 		"$KV."+topology.FanoutStateBucket+".>",
+ 		jetStreamAPI+"DIRECT.GET."+state,

@@ -389,18 +389,15 @@ type routerArm struct {
 	owners map[int]*router.Owner
 	stops  map[int]func()
 	conns  map[int]connection
-	// watch is a storage connection no hold cuts, on which marks takes each mark of the router's
-	// tail of envoy_presence routed to partition 0; tailed is each model term whose owner holds it.
-	watch  *natsgo.Conn
-	marks  chan struct{}
-	tailed map[int]bool
+	// watch is a storage connection no hold cuts, on which resumedThrough asks an owner its
+	// position.
+	watch *natsgo.Conn
 }
 
 func newRouterArm(w *world) *routerArm {
 	return &routerArm{
 		w: w, clocks: map[int]*clocktest.Fake{}, acq: map[int]*router.OwnerAcquisition{},
 		owners: map[int]*router.Owner{}, stops: map[int]func(){}, conns: map[int]connection{},
-		marks: make(chan struct{}, 16), tailed: map[int]bool{},
 	}
 }
 
@@ -416,8 +413,8 @@ func routerConfig(w *world, term int, clk *clocktest.Fake) router.Config {
 	return cfg
 }
 
-// activateRouter activates the router in setup, and watches the routes to partition 0 for the
-// marks of the router's tail of envoy_presence (awaitTail).
+// activateRouter activates the router in setup, and opens the connection resumedThrough asks an
+// owner its position on.
 func (a *routerArm) activateRouter() error {
 	conn, proxy := connect(a.w, 1)
 	a.rconn = connection{conn, proxy}
@@ -430,50 +427,6 @@ func (a *routerArm) activateRouter() error {
 	a.router = r
 	a.w.t.Cleanup(r.Close)
 	a.watch, _ = a.w.rig.ConnectFanout(a.w.t, 2)
-	if _, err := a.watch.Subscribe(router.RouteSubject(0), func(msg *natsgo.Msg) {
-		var route router.Route
-		if json.Unmarshal(msg.Data, &route) == nil && route.Step == router.StepPresence && route.Write != nil && route.Write.ReachesTail {
-			select {
-			case a.marks <- struct{}{}:
-			default:
-			}
-		}
-	}); err != nil {
-		return fmt.Errorf("watch the routes to partition 0: %w", err)
-	}
-	return a.watch.Flush()
-}
-
-// awaitTail waits until term's owner holds the router's tail of envoy_presence, before which a
-// routed owner weighs no absence (scan.Partition.CheckAbsence). The owner asks the router for its
-// tail at its run's turns, and asks again only once its own clock passes its route bound, so while
-// no mark of the tail comes the owner's clock moves by that bound. A commit step the owner answers
-// behind, sent once the mark came, is answered only after the owner took every route before it.
-func (a *routerArm) awaitTail(term int) error {
-	if a.tailed[term] {
-		return nil
-	}
-	o, err := a.owner(term)
-	if err != nil {
-		return err
-	}
-	routeWait := routerConfig(a.w, term, nil).RouteWait
-	testwait.Until(a.w.t, fmt.Sprintf("the router's tail of envoy_presence routed to term %d's owner", term), func() (bool, bool) {
-		select {
-		case <-a.marks:
-			return true, true
-		case <-time.After(routeWait):
-			a.advance(term, routeWait)
-			return false, o.Err() != nil
-		}
-	})
-	if o.Err() != nil {
-		return nil
-	}
-	if _, err := a.resumedThrough(term); err != nil {
-		return err
-	}
-	a.tailed[term] = true
 	return nil
 }
 
@@ -559,15 +512,11 @@ func (a *routerArm) rebuildStep(term int) (bool, error) {
 	return o.RebuildStep(ctx)
 }
 
-// start starts term's owner and its Run, which serves its routes until the test ends. A mark of
-// the router's tail routed before it is no answer to this owner's tail request.
+// start starts term's owner and its Run, which serves its routes until the test ends.
 func (a *routerArm) start(term int) error {
 	o, err := a.owner(term)
 	if err != nil {
 		return err
-	}
-	for len(a.marks) > 0 {
-		<-a.marks
 	}
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
@@ -600,7 +549,6 @@ func (a *routerArm) stop(term int) {
 	} else if acq, ok := a.acq[term]; ok {
 		acq.Close()
 	}
-	a.tailed[term] = false
 }
 
 // advance waits for a routed owner's turn both before and after moving its clock. Otherwise the
@@ -667,9 +615,10 @@ func (a *routerArm) pass(term int) error {
 }
 
 // checkAbsence moves term's owner's clock to its next checkpoint interval, at which its run checks
-// absence, once the owner holds the router's tail of envoy_presence.
+// absence, once its presence reader has read envoy_presence to its tail
+// (scan.Partition.CheckAbsence).
 func (a *routerArm) checkAbsence(term int) error {
-	if err := a.awaitTail(term); err != nil {
+	if _, err := a.owner(term); err != nil {
 		return err
 	}
 	a.advance(term, absenceEvery)
