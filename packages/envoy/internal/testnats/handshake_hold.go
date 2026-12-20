@@ -88,9 +88,7 @@ func StartHandshakeHold(t testing.TB, target string) *HandshakeHold {
 	go h.serve()
 	relayed := *server
 	relayed.Host = listener.Addr().String()
-	// The client's side of a frozen write (FreezeWrite, HoldStalledWrite) is the proxy's receive
-	// buffer and the client's send buffer; both are the kernel's smallest, the first here and the
-	// second in startStalledPublishes, so no 64 KiB publish fits and the first one parks for good.
+	// FreezeWrite's doc says why the proxy's receive window is the kernel's smallest.
 	h.Proxy = StartProxy(t, relayed.String(), ProxySmallestClientWindow())
 	return h
 }
@@ -462,11 +460,11 @@ type FrozenWrite struct {
 // The parked write is the first publish's, and so stalled for good: the proxy's receive buffer
 // (ProxySmallestClientWindow) and the client's send buffer (startStalledPublishes) are the
 // kernel's smallest, together less than one 64 KiB publish, so no publish can return until the link
-// thaws or the write is ended. With buffers the kernel sizes itself, the client's send buffer kept
-// growing after a write had parked: on gVisor, 48 more publishes returned within a second, so the
-// row's Close found nats.go's lock free between two of them and the frozen write's publish answered
-// nats.go's closed connection rather than the deadline. FreezeWrite fails the test when a publish
-// returned before the write parked.
+// thaws or the write is ended. With a send buffer the kernel sizes itself, the buffer can grow after
+// a write has parked and let later publishes return, and the row's Close can then take nats.go's
+// lock between two of them, so the frozen write's publish answers nats.go's closed connection
+// rather than the deadline. FreezeWrite fails the test when a publish returned before the write
+// parked.
 //
 // Thaw, and the test's end, thaw the proxy (Restore) and stop the publishes. It fails the test by
 // name, and returns a FrozenWrite whose Ended fails it too, when conn is not connected, the one-byte
@@ -550,8 +548,7 @@ func (h *HandshakeHold) startStalledPublishes(t *testing.T, conn *natsgo.Conn, h
 		t.Errorf("%v", err)
 		return nil, nil, release, false
 	}
-	// The client's send buffer is the kernel's smallest, as the proxy's receive buffer is, so the
-	// first 64 KiB publish parks for good (FreezeWrite's doc says why it must).
+	// FreezeWrite's doc says why the client's send buffer is the kernel's smallest.
 	if err := setSmallestSendBuffer(lock, conn); err != nil {
 		t.Errorf("testnats: give the client's socket at %s the smallest send buffer, so no publish fits past the frozen proxy: %v", reader, err)
 		return nil, nil, release, false
@@ -767,10 +764,10 @@ func connLockOf(conn *natsgo.Conn) (*sync.RWMutex, error) {
 	return (*sync.RWMutex)(unsafe.Pointer(field.UnsafeAddr())), nil
 }
 
-// setSmallestSendBuffer gives the socket under conn the kernel's smallest send buffer: the kernel
-// raises 1 to its minimum and, the size being set, sizes it no more itself. It reads nats.go's
-// connection (the Conn's conn field, nats.go v1.55.0 nats.go:667) under lock, conn's connection
-// lock, and the socket under it through the wrappers a dialer put around it (socketOf).
+// setSmallestSendBuffer gives the socket under conn the kernel's smallest send buffer
+// (setSmallestBuffer). It reads nats.go's connection (the Conn's conn field, nats.go v1.55.0
+// nats.go:667) under lock, conn's connection lock, and the socket under it through the wrappers a
+// dialer put around it (socketOf).
 func setSmallestSendBuffer(lock *sync.RWMutex, conn *natsgo.Conn) error {
 	lock.RLock()
 	field := reflect.ValueOf(conn).Elem().FieldByName("conn")
@@ -784,17 +781,7 @@ func setSmallestSendBuffer(lock *sync.RWMutex, conn *natsgo.Conn) error {
 	if err != nil {
 		return err
 	}
-	raw, err := socket.SyscallConn()
-	if err != nil {
-		return err
-	}
-	var set error
-	if err := raw.Control(func(fd uintptr) {
-		set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_SNDBUF, 1)
-	}); err != nil {
-		return err
-	}
-	return set
+	return setSmallestBuffer(socket, syscall.SO_SNDBUF)
 }
 
 // socketOf returns the socket under c: c itself when it is one (syscall.Conn), else the socket under

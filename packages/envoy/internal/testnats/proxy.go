@@ -119,16 +119,16 @@ func ProxySmallestClientWindow() ProxyOption {
 	return func(p *Proxy) { p.smallestClientWindow = true }
 }
 
-// setSmallestReceiveBuffer sets the kernel's smallest receive buffer on conn's socket: the kernel
-// raises 1 to its minimum.
-func setSmallestReceiveBuffer(conn syscall.Conn) error {
+// setSmallestBuffer sets the kernel's smallest size of conn's socket buffer option (SO_RCVBUF or
+// SO_SNDBUF): the kernel raises 1 to its minimum and, the size being set, sizes it no more itself.
+func setSmallestBuffer(conn syscall.Conn, option int) error {
 	raw, err := conn.SyscallConn()
 	if err != nil {
 		return err
 	}
 	var set error
 	if err := raw.Control(func(fd uintptr) {
-		set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1)
+		set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, option, 1)
 	}); err != nil {
 		return err
 	}
@@ -166,7 +166,7 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 		option(p)
 	}
 	if p.smallestClientWindow {
-		if err := setSmallestReceiveBuffer(listener.(syscall.Conn)); err != nil {
+		if err := setSmallestBuffer(listener.(syscall.Conn), syscall.SO_RCVBUF); err != nil {
 			_ = listener.Close()
 			t.Fatalf("give the NATS proxy's listener the smallest receive buffer: %v", err)
 		}
@@ -492,7 +492,7 @@ func (p *Proxy) serve() {
 			return
 		}
 		if p.smallestClientWindow {
-			if err := setSmallestReceiveBuffer(client.(syscall.Conn)); err != nil {
+			if err := setSmallestBuffer(client.(syscall.Conn), syscall.SO_RCVBUF); err != nil {
 				_ = client.Close()
 				continue
 			}
