@@ -556,6 +556,25 @@ class Routes(unittest.TestCase):
             self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
             self.assertNotIn(audit, [label for job in JOBS for label in graph.labels(job)], route)
 
+    def test_a_ci_excluded_test_is_left_out_of_every_route_and_a_manual_one_is_not(self):
+        # A test tagged ci-excluded needs a server no CI configuration starts: no route places it,
+        # manual or not. The control: a test tagged manual alone is still placed.
+        excluded = "//a:opt_in_server_test"
+        control = "//a:independent_manual_test"
+        fixture = dict(GRAPH)
+        fixture[excluded] = {"kind": "go_test", "tags": ["manual", "ci-excluded"]}
+        fixture[control] = {"kind": "sh_test", "tags": ["manual"]}
+        for route, kwargs in (("pull_request", {"impacted": [excluded, control]}),
+                              ("group", {"impacted": EVERYTHING + [excluded, control], "event": "merge_group",
+                                         "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
+                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
+                              ("named", {"job": "test-arm64", "event": "workflow_dispatch", "ref": "refs/heads/feature"})):
+            graph = Graph(fixture)
+            self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+            placed = {label for job in JOBS for label in graph.labels(job)}
+            self.assertNotIn(excluded, placed, route)
+            self.assertIn(control, placed, route)
+
     def test_shared_image_is_excluded_from_every_route(self):
         image = "//packages/envoy:smoke_image"
         control = "//x:ordinary_image_test"
