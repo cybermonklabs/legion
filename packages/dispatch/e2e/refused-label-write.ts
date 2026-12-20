@@ -1,7 +1,7 @@
 import { patchIssue } from "./api";
 import { holdFirstRequest } from "./editor";
 import type { DispatchProcess } from "./harness-processes";
-import { keptEntry, pendingWrites, watchRoutedAnswers, watchWrites } from "./keyed-writes";
+import { keptEntry, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
 import { navigateInApp } from "./sends";
 import { expect, type Page } from "./test";
 
@@ -16,10 +16,10 @@ export async function refuseLabelSave(
   const path = `/api/v1/issues/${issue.key}`;
   const label = "kept-through-retire";
   const saves = watchWrites(page, "PATCH", path);
-  // The hold below is added after the reader, so it runs first, and its release of the held save
-  // (`fallback`) passes it on to the reader. It sends every later save on with `continue()`, past
-  // the reader, so `answers` lists the held save's answer alone; `saves` counts every attempt.
-  const answers = await watchRoutedAnswers(page, "PATCH", path);
+  // The page-side reader (`watchAnswers`), not the route's: the held save, released by the hold
+  // below with `fallback`, reached the route reader in Chromium, but in WebKit it listed no answer
+  // in 15 s (live-socket.e2e.ts's retired-build row, @webkit).
+  const answers = watchAnswers(page, "PATCH", path);
   const { held } = await holdFirstRequest(page, new RegExp(`${path}$`), { method: "PATCH" });
   await navigateInApp(page, `/issues/${issue.key}`);
   await expect(page.getByRole("heading", { level: 1, name: issue.title })).toBeVisible();
