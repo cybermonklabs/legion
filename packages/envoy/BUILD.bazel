@@ -1373,6 +1373,7 @@ step_test(
         "//tools:pinned_go_licenses",
     ],
     deadline = 1200,
+    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
     env_inherit = ["ENVOY_SMOKE_IMAGE"],
     tags = [
         "ci-shared-image",
