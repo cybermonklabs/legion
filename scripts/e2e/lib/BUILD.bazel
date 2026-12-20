@@ -142,14 +142,15 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The port keeper packages/envoy/scripts/dev-stack.sh starts its servers on, and host-tools.sh,
-# which dev-stack.sh and project-secrets-check.sh source, which the harnesses of those scripts hold
-# (//packages/envoy/scripts:dev_stack_test and :project_secrets_check_test).
+# These helpers must be in the Envoy script harnesses' runfiles: dev-stack.sh and
+# card-questions.sh use held-port.py, dev-stack.sh and project-secrets-check.sh source host-tools.sh,
+# and card-questions.sh sources port-file.sh.
 filegroup(
     name = "reads_envoy_scripts",
     srcs = [
         "held-port.py",
         "host-tools.sh",
+        "port-file.sh",
     ],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
