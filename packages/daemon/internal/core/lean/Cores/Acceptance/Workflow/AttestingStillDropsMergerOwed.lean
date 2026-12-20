@@ -66,6 +66,9 @@ theorem rejoinAttester_mergerOwed (st : Stepping) (ti : Nat) :
   dsimp only [Id.run, pure, bind]
   split
   · rfl
+  split
+  -- while a task verifies the rejoin is the wait for that verifying, which writes one task's wait
+  · rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e] <;> try rfl
   · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq]
 
 theorem finishAttested_mergerOwed (st : Stepping) : (finishAttested st).s.mergerOwed = st.s.mergerOwed := by

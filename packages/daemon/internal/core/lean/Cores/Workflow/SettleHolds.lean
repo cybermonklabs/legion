@@ -281,14 +281,6 @@ theorem settleAt_verifies (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) 
     have hti : taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id = (n, true) := by
       rw [← getD_id (hxI.1.2.2.1.trans hids.symm) n]
       exact taskIndex_nodup hxN hxl
-    have hAt : ∀ y : Stepping,
-        settleBody (finishAttested st).s ((finishAttested st).s.tasks.getD n default) x =
-          ForInStep.yield y → y = SettleAttest.settleAt st (n + 1) := by
-      intro y hy
-      have hinj := (SettleAttest.settleBody_yield (finishAttested st).s
-        ((finishAttested st).s.tasks.getD n default) x).symm.trans hy
-      injection hinj with hinj
-      rw [← hinj, SettleAttest.settleAt_succ st hn, hxAt]
     have hrej : aTaskVerifies x.s.tasks = true → aTaskVerifies (rejoinAttester x n).s.tasks = true := by
       intro hvx
       refine verifies_frame (rejoin_frame x n).1 hvx fun hnv => ?_
@@ -311,14 +303,29 @@ theorem settleAt_verifies (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) 
         subst hjeq
         rw [← hyAt] at hvj
         exact hvj
-    unfold settleBody
-    dsimp only [Id.run, pure, bind]
-    rw [hti]
-    try dsimp only
-    split
-    · exact ⟨_, rfl, ⟨rejoin_step hxI hW.2, hAt _ rfl⟩, hVof _ hrej (hAt _ rfl)⟩
-    split
-    · exact ⟨_, rfl, ⟨hxI.skip, hAt _ rfl⟩, hVof _ (fun hvx => hvx) (hAt _ rfl)⟩
+    -- the pass yields the settle's next stepping, `settleAt st (n + 1)`; read it by the branch the body takes
+    have hyield := SettleAttest.settleBody_yield (finishAttested st).s ((finishAttested st).s.tasks.getD n default) x
+    refine ⟨_, hyield, ?_⟩
+    have hnext : settleStep (finishAttested st).s ((finishAttested st).s.tasks.getD n default) x =
+        SettleAttest.settleAt st (n + 1) := by
+      rw [SettleAttest.settleAt_succ st hn, hxAt]
+    generalize settleStep (finishAttested st).s ((finishAttested st).s.tasks.getD n default) x = Y at hyield hnext ⊢
+    suffices hY : Inv st (finishAttested st).s.tasks (n + 1) Y ∧
+        (aTaskVerifies x.s.tasks = true → aTaskVerifies Y.s.tasks = true) from
+      ⟨⟨hY.1, hnext⟩, hVof _ hY.2 hnext⟩
+    have hS := hW.2
+    unfold settleBody at hyield
+    dsimp only [Id.run, pure, bind] at hyield
+    rw [hti] at hyield
+    try dsimp only at hyield
+    split at hyield
+    · injection hyield with e
+      subst e
+      exact ⟨rejoin_step hxI hS, hrej⟩
+    split at hyield
+    · injection hyield with e
+      subst e
+      exact ⟨hxI.skip, fun hvx => hvx⟩
     rename_i hB
     obtain ⟨hr, hwt⟩ := guard_bools hB
     have hxS : x.s.tasks.getD n default = (finishAttested st).s.tasks.getD n default := by
@@ -331,13 +338,12 @@ theorem settleAt_verifies (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) 
       verifies_frame (moveOn_frame x n c e w hxl hxN).1 hvx fun hnv => by
         rw [hxr] at hnv
         exact absurd hnv (by decide)
-    repeat' split
-    all_goals refine ⟨_, rfl, ?_⟩
+    repeat' split at hyield
+    all_goals (injection hyield with e; subst e)
     all_goals first
-      | with_reducible exact ⟨⟨hxI.skip, hAt _ rfl⟩, hVof _ (fun hvx => hvx) (hAt _ rfl)⟩
-      | with_reducible exact ⟨⟨rejoin_step hxI hW.2, hAt _ rfl⟩, hVof _ hrej (hAt _ rfl)⟩
-      | with_reducible exact ⟨⟨move_step hxI hW.2 hxl hxN hr hwt _ _ _ (endingOf_task _ _ _ _ _),
-          hAt _ rfl⟩, hVof _ (hmove _ _ _) (hAt _ rfl)⟩
+      | exact ⟨hxI.skip, fun hvx => hvx⟩
+      | exact ⟨rejoin_step hxI hS, hrej⟩
+      | exact ⟨move_step hxI hS hxl hxN hr hwt _ _ _ (endingOf_task _ _ _ _ _), hmove _ _ _⟩
   have hfinal : settleAttestations st =
       (forIn (finishAttested st).s.tasks (finishAttested st) (settleBody (finishAttested st).s)).run := by
     rw [settleAttestations_eq, if_neg (by simp [ha, hl])]

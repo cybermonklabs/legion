@@ -828,7 +828,10 @@ theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone
       show KeepsDone a (lackingStep x.s t p)
       unfold lackingStep
       split
-      · exact KeepsDone.returnMoved hp
+      · split
+        -- while a task verifies the pass holds the task: the wait writes only its wait
+        · exact KeepsDone.waitVerifying hp
+        · exact KeepsDone.returnMoved hp
       · split
         · exact KeepsDone.rejoinAttester hp
         · exact hp
