@@ -3,39 +3,449 @@ package sessionanswers
 import (
 	"context"
 	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Position is where an answers read took up to in the event log.
+// Position is where an answers read took up to in the event log, which its cursor carries to the
+// next read (Changes). ID is the newest event at or below the read's horizon, every event at or
+// below which is final, 0 for a log that held none; CreatedAt is that event's created_at, which
+// tells the event from another the id names once the log is reset. Unsettled is the created_at of
+// the oldest event at or below ID of the destination arm's kind (a person's, of the five types
+// that carry a person's words) whose publication the outbox had not settled when the read took
+// the position, zero where none was: the outbox records each destination it reached as it reaches
+// it (outbox.recordBatch), and stops changing an event's destinations only once it sets
+// published_at, so such an event can reach the session after the read, below ID.
 type Position struct {
 	ID        int64
 	CreatedAt time.Time
 	Unsettled time.Time
 }
 
-// Change is what an after read answers.
+// Change is what an after read answers: the items it touched that the session's list renders now,
+// at their current words and in the list's order; the items it touched that the session reached
+// and its list no longer renders, by kind and id; and the position the next read takes up from.
 type Change struct {
 	Changed []model.SessionAnswer
 	Removed []model.SessionAnswerRef
 	Next    Position
 }
 
-// ErrCursorStale is a cursor the event log no longer holds.
+// ErrCursorStale is a cursor the event log no longer holds: its event is gone, or the id names an
+// event of another created_at, as it does once the log is reset and fills again; or the log's
+// events after it reach back further than the oldest window an after read renders, which a read
+// would walk whole.
 var ErrCursorStale = errors.New("the answers cursor names a place the event log no longer holds")
 
-// Cursor is the position's cursor.
-func (p Position) Cursor() string { return "" }
+// ErrCursorMalformed is a text no answers read wrote as a cursor.
+var ErrCursorMalformed = errors.New("not a cursor an answers read answered")
 
-// ParseCursor reads a cursor.
-func ParseCursor(string) (Position, error) { return Position{}, errors.New("not read") }
+// cursorPattern is a cursor's text: the position's ID, its CreatedAt and, where one is set, its
+// Unsettled, each a decimal without a sign or a leading zero, the times in microseconds since the
+// Unix epoch (0 for the zero time), joined by dots.
+var cursorPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,18})(?:\.([1-9][0-9]{0,18}))?$`)
 
-// PositionAt is the position at horizon.
-func PositionAt(context.Context, *store.Pool, int64) (Position, error) { return Position{}, nil }
+// Cursor is the text of the position a client hands back as ?after= (ParseCursor). It is opaque to
+// a client: only this package reads it.
+func (p Position) Cursor() string {
+	cursor := strconv.FormatInt(p.ID, 10) + "." + strconv.FormatInt(microseconds(p.CreatedAt), 10)
+	if !p.Unsettled.IsZero() {
+		cursor += "." + strconv.FormatInt(microseconds(p.Unsettled), 10)
+	}
+	return cursor
+}
 
-// Changes is the after read.
-func Changes(context.Context, *store.Pool, string, Position, int64, time.Time, bool) (Change, error) {
-	return Change{}, nil
+// ParseCursor reads the position a cursor carries (Position.Cursor), refusing any other text
+// (ErrCursorMalformed).
+func ParseCursor(cursor string) (Position, error) {
+	parts := cursorPattern.FindStringSubmatch(cursor)
+	if parts == nil {
+		return Position{}, ErrCursorMalformed
+	}
+	var numbers [3]int64
+	for index, part := range parts[1:] {
+		if part == "" {
+			continue
+		}
+		number, err := strconv.ParseInt(part, 10, 64)
+		if err != nil {
+			return Position{}, ErrCursorMalformed
+		}
+		numbers[index] = number
+	}
+	return Position{ID: numbers[0], CreatedAt: fromMicroseconds(numbers[1]), Unsettled: fromMicroseconds(numbers[2])}, nil
+}
+
+func microseconds(at time.Time) int64 {
+	if at.IsZero() {
+		return 0
+	}
+	return at.UnixMicro()
+}
+
+func fromMicroseconds(us int64) time.Time {
+	if us == 0 {
+		return time.Time{}
+	}
+	return time.UnixMicro(us).UTC()
+}
+
+// positionQuery reads the position at the horizon $1 (Position): the newest event at or below it,
+// read backward along the primary key, and the oldest created_at of the destination arm's events
+// at or below it whose publication is not settled, read through the outbox's own indexes of the
+// events it has not published (events_outbox_owner, which holds every unpublished event that is no
+// pending subscription command, migration 20261101143203), a handful where the outbox keeps up.
+var positionQuery = `
+	select coalesce(p.id, 0), p.created_at, u.unsettled
+	from (select 1) one
+	left join lateral (
+		select e.id, e.created_at from events e where e.id <= $1 order by e.id desc limit 1
+	) p on true
+	cross join lateral (
+		select min(e.created_at) as unsettled
+		from events e
+		where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
+		  and e.actor->>'kind' = 'user' and e.type in ` + model.PersonWordsEventTypesSQL + `
+		  and e.id <= $1
+	) u`
+
+// PositionAt is the position at horizon, an event id at or below which every event is final (api's
+// sinceHorizon), as a read of the present takes it before it reads the list: a publication the
+// outbox settles after this read reached the list's read, or is the position's Unsettled.
+func PositionAt(ctx context.Context, pool *store.Pool, horizon int64) (Position, error) {
+	return readPosition(ctx, pool, horizon)
+}
+
+func readPosition(ctx context.Context, db queryRower, horizon int64) (Position, error) {
+	var position Position
+	var createdAt, unsettled *time.Time
+	if err := db.QueryRow(ctx, positionQuery, horizon).Scan(&position.ID, &createdAt, &unsettled); err != nil {
+		return Position{}, fmt.Errorf("read the answers position at event %d: %w", horizon, err)
+	}
+	if createdAt != nil {
+		position.CreatedAt = createdAt.UTC()
+	}
+	if unsettled != nil {
+		position.Unsettled = unsettled.UTC()
+	}
+	return position, nil
+}
+
+type queryRower interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// cursorCheckQuery reads what the event log holds at the cursor's event $1: that event's
+// created_at, the log's newest id, and the created_at of the first event after it.
+const cursorCheckQuery = `
+	select (select e.created_at from events e where e.id = $1),
+	       (select max(e.id) from events e),
+	       (select e.created_at from events e where e.id > $1 order by e.id limit 1)`
+
+// touchedQuery lists the items an after read touched, by kind and id: 'ask' for an ask's answer
+// and decline, 'comment' and 'message'. It reads two sources.
+//
+// The events after the cursor's event $1 up to the horizon $2, read along the primary key, of any
+// type and any actor: every event whose payload names an item or what an item renders from. An
+// ask's events name the ask (its answer, its decline, its wording, its owner), and an
+// ask.edited or a change of its followers names every comment in its thread too, which renders
+// the ask's question and whether the session owns the ask; a comment's or a suggestion's events
+// name the comment, and a mention's receipt (comment.delivery) the comment it delivered; a
+// message's events name the message and the message it replies to, whose command outcome a reply
+// decides, and a delivery's receipt, an accept and a withdrawal name the message delivered. The
+// read names an event's items whoever wrote it and wherever the outbox published it, so it is held
+// to no topic: the edit of a comment a mention delivered reaches only the comment's route, and a
+// retraction a document's settlement writes reaches only the ask's followers, yet either changes
+// what a session the comment or the answer reached reads. Which items are the session's is the
+// render's to say (changedQuery, reachedQuery).
+//
+// The destination arm's events at or below the cursor's event whose publication was not settled
+// at the cursor's read, from their created_at $3 (Position.Unsettled; null reads none), whose
+// published_destinations now hold the session's topic $4: an event the outbox published to the
+// session after that read. They are read through events_person_words_destinations, as the full
+// read reads the session's window, from $3 rather than from the window's start.
+var touchedQuery = `
+	with logged as materialized (
+		select e.type, e.payload from events e where e.id > $1 and e.id <= $2
+	), named as (
+		select 'ask' as kind, payload->>'id' as id from logged
+		where type like 'ask.%' and type not in ('ask.follower_added', 'ask.follower_removed')
+		union all
+		select 'ask', payload->>'ask_id' from logged where type in ('ask.follower_added', 'ask.follower_removed')
+		union all
+		select 'thread', payload->>'id' from logged where type = 'ask.edited'
+		union all
+		select 'thread', payload->>'ask_id' from logged where type in ('ask.follower_added', 'ask.follower_removed')
+		union all
+		select 'comment', payload->>'id' from logged
+		where (type like 'comment.%' and type <> 'comment.delivery') or type like 'suggestion.%'
+		union all
+		select 'comment', payload->>'comment_id' from logged where type = 'comment.delivery'
+		union all
+		select 'message', payload->>'id' from logged
+		where type in ('message.created', 'message.answered', 'message.edited', 'message.deleted')
+		union all
+		select 'message', payload->>'in_reply_to' from logged where type in ('message.created', 'message.answered')
+		union all
+		select 'message', payload->>'message_id' from logged
+		where type in ('message.delivery', 'message.accepted', 'message.withdrawn')
+		union all
+		select case when e.type in ('ask.answered', 'ask.resolved') then 'ask'
+		            when e.type = 'comment.created' then 'comment' else 'message' end,
+		       e.payload->>'id'
+		from events e
+		where e.actor->>'kind' = 'user' and e.type in ` + model.PersonWordsEventTypesSQL + `
+		  and e.created_at >= $3 and e.published_destinations @> array[$4::text] and e.id <= $1
+	)
+	select kind, id from named where kind <> 'thread' and id is not null
+	union
+	select 'comment', c.id::text from comments c
+	where c.ask_id::text in (select id from named where kind = 'thread' and id is not null)`
+
+// touchedDestinations is the destination arm of query (S1) held to the items an after read
+// touched, an arm for each kind of item, each read by the touched ids through the index of its
+// events' payload ids (events_ask_payload_id, events_comment_created_id, events_message_state),
+// so it reads no event of the session's window that names no touched item: $4 the touched asks,
+// $5 the touched comments, $6 the touched messages.
+var touchedDestinations = destinationColumns + `
+		from events e
+		where e.actor->>'kind' = 'user' and e.type in ('ask.answered', 'ask.resolved')
+		  and e.payload->>'id' = any($4::text[])
+		  and e.created_at >= $2 and e.published_destinations @> array[$3::text]
+		union all
+		` + destinationColumns + `
+		from events e
+		where e.actor->>'kind' = 'user' and e.type = 'comment.created'
+		  and e.payload->>'id' = any($5::text[])
+		  and e.created_at >= $2 and e.published_destinations @> array[$3::text]
+		union all
+		` + destinationColumns + `
+		from events e
+		where e.actor->>'kind' = 'user' and e.type in ('message.created', 'message.answered')
+		  and e.payload->>'id' = any($6::text[])
+		  and e.created_at >= $2 and e.published_destinations @> array[$3::text]`
+
+// touchedFilter holds the delivery arms of itemSources to the touched items: the mentions to the
+// touched comments $7, read by comment_deliveries' primary key, the message deliveries to the
+// touched messages $8, read by message_deliveries' primary key, and the failed receipts to the
+// touched messages $6.
+var touchedFilter = sourceFilter{
+	mentions:       ` and cd.comment_id = any($7::uuid[])`,
+	deliveries:     ` and md.message_id = any($8::uuid[])`,
+	failedReceipts: ` and e.payload->>'message_id' = any($6::text[])`,
+}
+
+// touchedSources is the sources of query held to the touched items: $1 the session, $2 the
+// window's start, $3 the session's topic, and $4 to $8 the touched items (touchedDestinations,
+// touchedFilter).
+func touchedSources(commandOutcomes bool) string {
+	return `
+	with reached_by_destination as (
+		` + touchedDestinations + `
+	), ` + itemSources(presentAnswerEvents, commandOutcomes, touchedFilter)
+}
+
+// changedQuery renders the touched items the session's list holds, as query renders its window:
+// every row query would read for a touched item, and no other.
+func changedQuery(commandOutcomes bool) string {
+	return touchedSources(commandOutcomes) + itemRows + itemOrder
+}
+
+// reachedQuery lists the touched items the session reached, by kind and id: each its sources
+// name, whatever the list renders of it. A reached item the list does not render is one it no
+// longer holds (Change.Removed).
+func reachedQuery(commandOutcomes bool) string {
+	return touchedSources(commandOutcomes) + `
+	select 'answer', id from answer_ids
+	union all
+	select 'declined', id from decline_ids
+	union all
+	select 'comment', id from comment_ids
+	union all
+	select 'message', id from message_ids
+	union all
+	select 'message', id from failed_receipt_ids where id is not null`
+}
+
+var (
+	changed        = changedQuery(false)
+	commandChanged = changedQuery(true)
+	reached        = reachedQuery(false)
+	commandReached = reachedQuery(true)
+)
+
+// Changes is session's after read: what changed in its answers since the read that took the
+// position after, up to horizon upTo, an event id at or below which every event is final. Each item
+// an event after after.ID names (touchedQuery), and each item of an event at or below it that the
+// outbox published to the session after that read, is rendered as List renders it with since as
+// the window's start: rendered, it is Changed; not rendered but reached by the session through one
+// of List's sources, it is Removed. An item a change reached through no event that names it - the
+// title of its issue, the name of its document - keeps what the session last read until the
+// session reads its whole list again. A horizon below after.ID, a process whose horizon is behind
+// the one that answered the cursor, reads up to after.ID: every event at or below it was final
+// then.
+//
+// It refuses a cursor the log no longer holds (ErrCursorStale): one whose event is gone or has
+// another created_at, and one whose log after it reaches back before since, which is no window
+// the read renders. It reads in one repeatable-read snapshot, which every event at or below upTo
+// is in, so the next position's Unsettled names each publication this read did not see settled.
+func Changes(ctx context.Context, pool *store.Pool, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
+	upTo = max(upTo, after.ID)
+	var change Change
+	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		if err = checkCursor(ctx, tx, after, since); err != nil {
+			return err
+		}
+		if change.Next, err = readPosition(ctx, tx, upTo); err != nil {
+			return err
+		}
+		touched, err := readTouched(ctx, tx, session, after, upTo, since)
+		if err != nil {
+			return err
+		}
+		if touched.empty() {
+			return nil
+		}
+		change.Changed, change.Removed, err = renderTouched(ctx, tx, session, since, touched, commandOutcomes)
+		return err
+	})
+	if err != nil {
+		return Change{}, fmt.Errorf("read session %q answers after %s: %w", session, after.Cursor(), err)
+	}
+	if change.Changed == nil {
+		change.Changed = []model.SessionAnswer{}
+	}
+	if change.Removed == nil {
+		change.Removed = []model.SessionAnswerRef{}
+	}
+	return change, nil
+}
+
+// checkCursor refuses after where the log no longer holds it (ErrCursorStale).
+func checkCursor(ctx context.Context, tx pgx.Tx, after Position, since time.Time) error {
+	var createdAt, next *time.Time
+	var newest *int64
+	if err := tx.QueryRow(ctx, cursorCheckQuery, after.ID).Scan(&createdAt, &newest, &next); err != nil {
+		return fmt.Errorf("read the cursor's event: %w", err)
+	}
+	switch {
+	case after.ID > 0 && createdAt == nil:
+		return fmt.Errorf("%w: the log holds no event %d (newest %v)", ErrCursorStale, after.ID, newest)
+	case after.ID > 0 && createdAt.UnixMicro() != after.CreatedAt.UnixMicro():
+		return fmt.Errorf("%w: event %d was created at %s, not %s", ErrCursorStale, after.ID, createdAt.UTC(), after.CreatedAt)
+	case next != nil && next.Before(since):
+		return fmt.Errorf("%w: the event after %d was created at %s, before %s", ErrCursorStale, after.ID, next.UTC(), since)
+	}
+	return nil
+}
+
+// touchedItems are the ids touchedQuery named, by kind.
+type touchedItems struct {
+	asks, comments, messages []string
+}
+
+func (t touchedItems) empty() bool {
+	return len(t.asks) == 0 && len(t.comments) == 0 && len(t.messages) == 0
+}
+
+func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position, upTo int64, since time.Time) (touchedItems, error) {
+	var unsettled *time.Time
+	if !after.Unsettled.IsZero() {
+		unsettled = new(after.Unsettled)
+		if unsettled.Before(since) {
+			unsettled = &since
+		}
+	}
+	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, unsettled, contracts.LegacyAgentSubject(session))
+	if err != nil {
+		return touchedItems{}, fmt.Errorf("read the touched items: %w", err)
+	}
+	var touched touchedItems
+	var kind, id string
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, func() error {
+		switch kind {
+		case "ask":
+			touched.asks = append(touched.asks, id)
+		case "comment":
+			touched.comments = append(touched.comments, id)
+		case "message":
+			touched.messages = append(touched.messages, id)
+		}
+		return nil
+	}); err != nil {
+		return touchedItems{}, fmt.Errorf("read the touched items: %w", err)
+	}
+	return touched, nil
+}
+
+// renderTouched renders touched as List does (changedQuery) and names each touched item the session
+// reached that the render left out (reachedQuery), in kind and id order.
+func renderTouched(ctx context.Context, tx pgx.Tx, session string, since time.Time, touched touchedItems, commandOutcomes bool) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
+	render, reach := changed, reached
+	if commandOutcomes {
+		render, reach = commandChanged, commandReached
+	}
+	arguments := []any{
+		session, since, contracts.LegacyAgentSubject(session),
+		touched.asks, touched.comments, touched.messages, uuids(touched.comments), uuids(touched.messages),
+	}
+	batch := &pgx.Batch{}
+	var items []model.SessionAnswer
+	batch.Queue(render, arguments...).Query(func(rows pgx.Rows) error {
+		var err error
+		items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
+			return scan(row, session)
+		})
+		return err
+	})
+	var reachedRefs []model.SessionAnswerRef
+	batch.Queue(reach, arguments...).Query(func(rows pgx.Rows) error {
+		var err error
+		reachedRefs, err = pgx.CollectRows(rows, pgx.RowToStructByPos[model.SessionAnswerRef])
+		return err
+	})
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, nil, fmt.Errorf("render the touched items: %w", err)
+	}
+	rendered := make(map[model.SessionAnswerRef]bool, len(items))
+	for _, item := range items {
+		rendered[model.SessionAnswerRef{Kind: item.Kind, ID: item.ID}] = true
+	}
+	var removed []model.SessionAnswerRef
+	for _, ref := range reachedRefs {
+		if !rendered[ref] && !slices.Contains(removed, ref) {
+			removed = append(removed, ref)
+		}
+	}
+	slices.SortFunc(removed, func(a, b model.SessionAnswerRef) int {
+		if order := strings.Compare(a.Kind, b.Kind); order != 0 {
+			return order
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return items, removed, nil
+}
+
+// uuids is each of ids that is a UUID, as the delivery tables key their items: an event's payload
+// can name an id that is none, which no delivery row holds.
+func uuids(ids []string) []uuid.UUID {
+	parsed := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if value, err := uuid.Parse(id); err == nil {
+			parsed = append(parsed, value)
+		}
+	}
+	return parsed
 }
