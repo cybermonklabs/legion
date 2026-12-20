@@ -359,9 +359,6 @@ const (
 	// endAtLingering is LEGION-209 at its acceptance under LEGION-208, a root that lingers, whose
 	// own architect holds no role: an architect stopped with its finished tree.
 	endAtLingering
-	// endAtHeld is LEGION-208 held from its acceptance for its stopped task: a step that no longer
-	// runs.
-	endAtHeld
 	// endAtUnroutable is LEGION-209 at its acceptance under LEGION-900, which is not recorded: an
 	// issue with no architect.
 	endAtUnroutable
@@ -389,9 +386,6 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	switch shape {
 	case endAtOwn:
 		issues = []record.Issue{root}
-	case endAtHeld:
-		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped}
-		issues = []record.Issue{root}
 	case endAtLingering:
 		linger := time.Now().UTC().Add(time.Hour)
 		root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &linger
@@ -407,8 +401,7 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	architect := mustClaimToken(t, key, claim.RoleArchitect)
 	for run := int64(1); run <= starts; run++ {
 		status := record.RunEnded
-		// The stop of a held issue's task ended the run of its step (recordtest.SeedAt).
-		if run == starts && shape != endAtHeld {
+		if run == starts {
 			status = record.RunOpen
 		}
 		seedAcceptanceRun(t, base.pool, key, "default", run, architect, status, base.at.Add(-time.Hour))
@@ -460,7 +453,7 @@ func (c *endCase) rehold() {
 // listener reports after the row finished, an hour later, so the end stays the finish; (c) a
 // holder that refuses the delivery mode; (d) NATS that denies the listener the forward; (e) no
 // holder, where the architect will not hold its role again; (f) an issue with no architect; (g) an
-// architect stopped with its finished tree; (h) a step that no longer runs; (i) the listener's
+// architect stopped with its finished tree; (h) the listener's
 // refusal of the message itself, which ends the row in finishRefused rather than in finish
 // (endRefused). A last row holds a stale notice: run 2 of the acceptance started while the
 // owner-step of run 1 was queued, and the end of the notice of run 1 leaves owner_notice_ended_at
@@ -513,8 +506,7 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 404 Not Found: %w", notify.ErrNoHolder)})},
 		{name: "(f) an issue with no architect", shape: endAtUnroutable, starts: 1, end: endsAt(&outboxPublisher{})},
 		{name: "(g) an architect stopped with its finished tree", shape: endAtLingering, starts: 1, end: endsAt(&outboxPublisher{})},
-		{name: "(h) a step that no longer runs", shape: endAtHeld, state: supervise.StateIdle, starts: 1, end: endsAt(&outboxPublisher{})},
-		{name: "(i) the listener refuses the message itself", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
+		{name: "(h) the listener refuses the message itself", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
 			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 413 Request Entity Too Large: %w",
 				notify.ErrMessageRefused{Status: 413, Message: "too large to publish whole: an envelope of 1114573 bytes against the server's max payload of 1048576 bytes"})})},
 		{name: "a stale notice of run 1 after run 2 started", shape: endAtOwn, state: supervise.StateIdle, starts: 2,

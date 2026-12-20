@@ -171,7 +171,9 @@ func taskStates(t *testing.T, h *harness) map[string]record.PlanTask {
 	return got
 }
 
-// Each retry route restarts the requested claim's running step without holding either task.
+// Each retry route restarts the requested claim's running step without holding either task. Both
+// tasks stand at a reviewer step, so the issue stands in reviewing, the phase the retried
+// reviewer works (worksPhase); the retried claim is b's.
 func TestRetryRoutesRestartTheRequestedRunningTask(t *testing.T) {
 	for _, route := range []struct {
 		name  string
@@ -194,14 +196,15 @@ func TestRetryRoutesRestartTheRequestedRunningTask(t *testing.T) {
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			h, facts, token := heldTasks(t, heldTaskSeed{
-				phase: phase.Implementing,
+				phase: phase.Reviewing,
 				steps: []record.PlanStep{
 					{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+					{Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
 					{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
 					{Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
 					{Task: "c", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
 				},
-				at: []heldTaskAt{{task: "a", place: 1}, {task: "b", place: 2}}, retried: "reviewer",
+				at: []heldTaskAt{{task: "a", place: 2}, {task: "b", place: 2}}, retried: "reviewer",
 			})
 			response := route.ask(t, h, token)
 			if response.Code >= http.StatusMultipleChoices {

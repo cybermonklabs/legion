@@ -6,7 +6,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -76,8 +75,7 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 // after the boot is the one the issue stood at, by that step's role, and no step of an earlier place
 // is taken. The claims the boot resumes keep the sessions the release before recorded
 // (resumedInItsSession). The deploy releases the held issue's hold
-// (20261219212515_failed_claim_holds), and it goes on once the operator retries its failed tester
-// (retryFailed).
+// (20261219212515_failed_claim_holds), and the boot resumes its tester as it resumes the others.
 //
 // Its control (the check's second): the boot starts each issue of one task that the release before
 // left at a step again at its first step. In workflow's booted (internal/workflow/resume.go), after
@@ -101,12 +99,8 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 			r := newLeftIssueRig(t, tc.left)
 			r.meet(claim.RoleArchitect)
 			r.resumedInItsSession(claim.RoleArchitect)
-			if tc.left.held {
-				r.retryFailed()
-			} else {
-				r.meet(tc.left.role())
-				r.resumedInItsSession(tc.left.role())
-			}
+			r.meet(tc.left.role())
+			r.resumedInItsSession(tc.left.role())
 			r.walkOn(nil)
 			r.wentOnFromItsStep()
 		})
@@ -155,18 +149,6 @@ func (r *leftIssueRig) branchesGiven() []string {
 		r.t.Fatal(err)
 	}
 	return given
-}
-
-// retryFailed is the operator's retry of the failed claim of the step the issue stands at
-// (`legion claims retry`, POST /legion/v1/operator/claims/<token>/retry), which starts that step's
-// phase again.
-func (r *leftIssueRig) retryFailed() {
-	r.t.Helper()
-	token := r.token(r.left.role())
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true)
-	if status/100 != 2 {
-		r.t.Fatalf("the operator's retry of %s's failed %s = %d %s, want it taken", r.key, r.left.role(), status, body)
-	}
 }
 
 // wentOnFromItsStep fails the test unless the issue went on from the step the release before left

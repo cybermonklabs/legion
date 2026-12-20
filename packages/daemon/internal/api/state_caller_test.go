@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -1459,6 +1460,12 @@ func servedShape(want map[string]any, contract int) {
 	}
 	for _, issue := range want["issues"].(map[string]any) {
 		issue := issue.(map[string]any)
+		// A caller below OwnerPlanContract is served neither hold reason that entry added
+		// (withoutUnadmittedHoldReason).
+		if reason, held := issue["holdReason"].(string); held && contract < OwnerPlanContract &&
+			(reason == string(record.HoldTaskStopped) || reason == string(record.HoldForChildren)) {
+			delete(issue, "holdReason")
+		}
 		if belowNoRoundCount {
 			workers, _ := issue["workers"].(map[string]any)
 			for _, worker := range workers {
