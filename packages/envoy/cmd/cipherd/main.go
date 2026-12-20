@@ -61,6 +61,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
@@ -442,10 +443,15 @@ func main() {
 	}
 	// The broker's one reader of Google group members, which every decision site asks who is a
 	// member of a group: the policy's sets (the loader stamps it on each), the request machine,
-	// its chain check and the approval page. A full policy load names its groups to it; it reads
-	// each once an hour (Start, below, at the first load) with the reader account's token
+	// its chain check, the approval page, and the roster check of a person's pod (persons, below).
+	// A full policy load names its groups and the roster groups to it; it reads each once an hour
+	// (Start, below, at the first load) with the reader account's token
 	// (BROKER_DIRECTORY_ACCOUNT), minted with this pod's own credential.
 	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
+	// Whom a person's pod acts for (BROKER_PERSON_ROSTER_GROUPS), which the token login, each
+	// enrolment, renewal and signed call of such a pod, and the request machine read through the
+	// enroll service; nil with no roster.
+	persons := newPersons(cfg, "", &secrets.OwnGoogleCredential{}, groupReader)
 	// The one retry policy and process-wide retry budget of the minters that call over HTTP
 	// (newRequestMachine), and the broker's one Cloud KMS, which signs for each github-app-kms
 	// secret: the policy's check of each such secret's binding (policy.Loader.CheckValue) and
@@ -455,6 +461,11 @@ func main() {
 	kms := newKMS()
 	loader := policyLoader(cfg, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
 	loader.ProjectChecks = projectAccess != nil
+	if persons != nil {
+		// The token exchange of a person's pod asks this same decision (identity.Shared.PersonPods),
+		// so a pod's exchange, login and enrolment key on one decision of whom it acts for.
+		cfg.Identity = cfg.Identity.WithPersonPods(persons)
+	}
 	identities, err := identityboot.Open(ctx, cfg.Identity, issuerKeys)
 	fatal(err)
 	// The URL of the first issuer of BROKER_K8S_OIDC_ISSUER, written into each Kubernetes row that
@@ -567,7 +578,7 @@ func main() {
 	enr := &enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
-		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Projects: projectAccess,
+		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
 	}
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
 	// A machine login the edge opened is signed for BROKER_EDGE_URL, and the launcher credential
@@ -579,6 +590,7 @@ func main() {
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, retry, kms, dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
 	reqMachine.Issuers, reqMachine.ProjectRepositories = identities.Issuers, projectRepositories
+	reqMachine.Persons = enr
 	reqMachine.ScopeTokenReleases = requests.NewScopeTokenReleases(registry)
 	reqMachine.ScopeTokenChecks = requests.NewScopeTokenChecks(registry)
 	requestMachine.Store(reqMachine)
@@ -620,9 +632,12 @@ func main() {
 	// subject token and the listed identities read above. The grant is composed either way: a
 	// broker told about no issuer accepts no subject token at all, which boot.Open said once at
 	// boot rather than leaving an operator to read it out of a refusal. The launcher credential
-	// and the sign-in are minted and recorded only for a type whose provider names one.
+	// and the sign-in are minted and recorded only for a type whose provider names one. The
+	// entries BROKER_EXCHANGE_INTROSPECTORS binds mint tokens the listed callers it names alone
+	// read back.
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enroll.PersonSignIns(endUnrecordedSignIns(projectAccess))}
+		PersonSignIns: enroll.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors}
+	logIntrospectors(cfg)
 	// The hold of refused people (internal/cipher/hold) asks Dispatch through the exchange's own
 	// client, so the two share one cache of person answers and one call per person, and answers
 	// from what that client keeps in person_standing (projectClient.Keep, above) for when Dispatch
@@ -1672,7 +1687,6 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		Audience: cfg.PublicURL, EdgeAudience: cfg.EdgeURL, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Replay: replay,
 		ServicesByAccount: cfg.ServicesByAccount,
 		ServiceEnrollers:  cfg.ServiceEnrollers,
-		PodOperators:      cfg.PodOperators,
 		AzureLoginSecret:  cfg.AzureLoginSecret,
 		// Each type whose minter calls an endpoint the local stack stands in for carries that
 		// stand-in when the stack named it, and the real one otherwise: a minter left zero mints
@@ -1838,6 +1852,51 @@ func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *g
 	}
 }
 
+// personPodCallTimeout bounds each call to a person's pods' cluster: a person's pod's login, its
+// enrolment and each renewal wait for it.
+const personPodCallTimeout = 10 * time.Second
+
+// newPersons is the broker's decision of whom a person's pod acts for (podperson.Persons), nil
+// with no BROKER_PERSON_ROSTER_GROUPS: the cluster BROKER_PERSON_POD_ISSUER names, read at
+// BROKER_PERSON_POD_API with the token of BROKER_PERSON_POD_ACCOUNT, which it mints at IAM's
+// generateAccessToken (iamURL, Google's when empty, where a test names its stand-in) with own,
+// this pod's own Google credential; every audience the broker takes a pod's token for
+// (BROKER_K8S_OIDC_AUDIENCE and BROKER_EXCHANGE_K8S_AUDIENCE), which each TokenReview names;
+// reader, the broker's group reader, for the roster groups; and the accounts the broker's settings
+// name (settingsNamed), which are no person's pods at any decision.
+func newPersons(cfg config.Config, iamURL string, own oauth2.TokenSource, reader record.Groups) *podperson.Persons {
+	if len(cfg.PersonRosters) == 0 {
+		return nil
+	}
+	return &podperson.Persons{
+		Issuer: cfg.PersonPodIssuer, Rosters: cfg.PersonRosters, Domain: cfg.PersonDomain, Audiences: cfg.Identity.PodAudiences(), Groups: reader,
+		Named: settingsNamed(cfg),
+		Cluster: &podperson.APIServer{
+			URL: cfg.PersonPodAPI, HTTP: &http.Client{Timeout: personPodCallTimeout},
+			Source: groups.NewTokenSource(groups.TokenOptions{Account: cfg.PersonPodAccount, Scopes: podperson.Scopes, IAMCredentialsURL: iamURL, Default: own}),
+		},
+	}
+}
+
+// settingsNamed is each account BROKER_POD_OPERATORS, BROKER_SERVICE_LOGINS or BROKER_SERVICES
+// names, with why (podperson.Persons.Named): an account a setting names is that setting's, never a
+// person's pod's, at every decision that asks Rostered (the token login, the enrolment, a renewal
+// and each signed call), whatever namespace the account is in. An account two
+// settings name gives the first of them, in that order.
+func settingsNamed(cfg config.Config) map[string]string {
+	named := map[string]string{}
+	for account, service := range cfg.ServicesByAccount {
+		named[account] = "BROKER_SERVICES binds it to the service " + service
+	}
+	for account := range cfg.ServiceLogins {
+		named[account] = "BROKER_SERVICE_LOGINS names it, as a service's account"
+	}
+	for account := range cfg.PodOperators {
+		named[account] = "BROKER_POD_OPERATORS maps it to a person, and such an account logs in only through its BROKER_SERVICE_LOGINS entry"
+	}
+	return named
+}
+
 // policyLoader is the loader of the broker's policy: the namespace secretStore holds under
 // BROKER_SECRETS_PREFIX, the registered services, the service-account bindings, the profiles file,
 // the store-read counter on registry, groupReader, which the loader's Current stamps on every set
@@ -1851,7 +1910,8 @@ func policyLoader(cfg config.Config, secretStore secretstore.Store, profiles pol
 	// name's grants. With no profiles file it serves no profile and refuses every github-app
 	// secret, whose tokens a profile alone scopes.
 	return policy.Loader{Store: secretStore, Prefix: cfg.Secrets.Prefix(), Services: serviceNames(cfg), ServiceAccounts: cfg.ServiceAccountSecrets, Profiles: profiles,
-		StoreReads: policy.NewStoreReads(registry), Groups: groupReader, UppercaseNamesOff: cfg.UppercaseNamesOff, CheckValue: githubApp.CheckValue}
+		StoreReads: policy.NewStoreReads(registry), Groups: groupReader, Rosters: podperson.RosterGroups(cfg.PersonRosters),
+		UppercaseNamesOff: cfg.UppercaseNamesOff, CheckValue: githubApp.CheckValue}
 }
 
 // firstGroupReadsWait bounds how long the first policy load waits for the group reads it started
@@ -1972,6 +2032,21 @@ func logPodRegistrars(cfg config.Config, identities identityboot.Boot) {
 			slog.Warn("pod-session registrar cannot log in", "registrar", registrar,
 				"detail", "BROKER_POD_REGISTRARS names this account and BROKER_SERVICE_LOGINS does not list it, so it registers no pod")
 		}
+	}
+}
+
+// logIntrospectors logs, once at boot, what BROKER_EXCHANGE_INTROSPECTORS binds: how many exchange
+// entries, none being a broker whose every token every listed caller reads back, and a line for
+// each bound entry naming its account and the listed accounts that alone read its tokens back, in
+// the order of the accounts' addresses.
+func logIntrospectors(cfg config.Config) {
+	slog.Info("introspection bindings", "entries", len(cfg.Introspectors))
+	for _, account := range slices.SortedFunc(maps.Keys(cfg.Introspectors), func(a, b identity.Account) int { return strings.Compare(a.Address, b.Address) }) {
+		readers := make([]string, len(cfg.Introspectors[account]))
+		for i, reader := range cfg.Introspectors[account] {
+			readers[i] = reader.Address
+		}
+		slog.Info("introspection binding", "account", account.Address, "introspectors", strings.Join(readers, " "))
 	}
 }
 

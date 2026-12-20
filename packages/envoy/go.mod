@@ -73,6 +73,7 @@ require (
 	golang.org/x/term v0.49.0
 	golang.org/x/text v0.45.0
 	golang.org/x/time v0.16.0
+	golang.org/x/tools v0.54.0
 	google.golang.org/api v0.312.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
@@ -187,7 +188,7 @@ require (
 	go.opentelemetry.io/proto/otlp v1.11.1 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/tools v0.54.0 // indirect
+	golang.org/x/mod v0.44.0 // indirect
 	google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c // indirect
@@ -225,10 +226,16 @@ require (
 //   Doc.OnGuardedRefused, reaches every peer once, and drains the ordinary parked structs it
 //   unblocked in its own commit. Server.OnRoomReady runs once persistence is registered, and a
 //   PeerClose's Stateless payload goes out before the refusal's SyncStatus and close.
+// - Under Server.AnswerOnceStored, a frame is answered 1 only once every commit the room made
+//   before the answer was decided is stored, numbered from the document's update log under its
+//   lock; a frame that only parks is answered as one that commits nothing. The update log also
+//   holds a commit whose observer events could not be built, marked LoggedUpdate.Unobserved: no
+//   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
+//   (internal/dispatch/docs/websocket.go, classifyDrained).
 //
 // packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
 // fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.20
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the

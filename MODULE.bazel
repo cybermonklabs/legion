@@ -39,7 +39,9 @@ single_version_override(
 # tag (bazel/images/tags.bzl) is the one the row of this digest gives
 # (.github/scripts/check-ci-images.sh holds both), and a pull is added with the first test that
 # starts the image. An index whose arm64 image is linux/arm64/v8 is named so: rules_oci matches the
-# platform string whole.
+# platform string whole. A new image's oci.pull also needs its per-platform repositories
+# (<name>_linux_amd64, and <name>_linux_arm64 or <name>_linux_arm64_v8) in the use_repo call
+# below, which `bazel mod tidy` adds.
 bazel_dep(name = "rules_oci", version = "2.3.5")
 
 oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
@@ -48,7 +50,7 @@ oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 # starts.
 oci.pull(
     name = "ci_pgvector_textsearch",
-    digest = "sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6",
+    digest = "sha256:62290c152baede4ad93807440b93898a358586f5bf1aec0a9e5f1927522c006a",
     image = "ghcr.io/cybermonklabs/legion/ci",
     platforms = [
         "linux/amd64",
@@ -79,11 +81,63 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+
+# The clickhouse-server row: the Image of the event store's image helper
+# (packages/envoy/internal/eventstoreimage), the ClickHouse the event store's container tests start
+# (telemetry_containers_test and the event_store_containers_test of cmd/dispatch and cmd/listener).
+oci.pull(
+    name = "ci_clickhouse_server",
+    digest = "sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
+# The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
+# start.
+oci.pull(
+    name = "ci_nats_2_15_4_alpine",
+    digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+
+# The connect-4.123.0 row: the ReaderImage of telemetrytest's image helper, the reader the event
+# store's container tests start.
+oci.pull(
+    name = "ci_redpanda_connect",
+    digest = "sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
 use_repo(
     oci,
     "ci_busybox",
+    "ci_busybox_linux_amd64",
+    "ci_busybox_linux_arm64_v8",
+    "ci_clickhouse_server",
+    "ci_clickhouse_server_linux_amd64",
+    "ci_clickhouse_server_linux_arm64",
     "ci_nats_2_10",
+    "ci_nats_2_10_linux_amd64",
+    "ci_nats_2_10_linux_arm64_v8",
+    "ci_nats_2_15_4_alpine",
+    "ci_nats_2_15_4_alpine_linux_amd64",
+    "ci_nats_2_15_4_alpine_linux_arm64_v8",
     "ci_pgvector_textsearch",
+    "ci_pgvector_textsearch_linux_amd64",
+    "ci_pgvector_textsearch_linux_arm64",
+    "ci_redpanda_connect",
+    "ci_redpanda_connect_linux_amd64",
+    "ci_redpanda_connect_linux_arm64",
 )
 
 # The tools tests run as declared inputs, one repository for each CPU type, which
@@ -139,6 +193,24 @@ ci_tools_archive(
     ci_tools = "//:.github/ci-tools.yaml",
     executable = "jj",
     row = "jj-aarch64",
+)
+
+# The watchman the worker image ships as jj's filesystem monitor: the row's digest is of the binary
+# itself, the member of the release zip, so the repository holds that one file.
+ci_tools_archive(
+    name = "watchman_linux_amd64",
+    build_file_content = 'exports_files(["watchman"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "watchman",
+    row = "watchman",
+)
+
+ci_tools_archive(
+    name = "watchman_linux_arm64",
+    build_file_content = 'exports_files(["watchman"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "watchman",
+    row = "watchman-aarch64",
 )
 
 ci_tools_archive(
@@ -317,6 +389,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "bazelisk_linux_amd64",
+    build_file_content = 'exports_files(["bazelisk"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "bazelisk",
+    row = "bazelisk",
+)
+
+ci_tools_archive(
+    name = "bazelisk_linux_arm64",
+    build_file_content = 'exports_files(["bazelisk"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "bazelisk",
+    row = "bazelisk-aarch64",
+)
+
+ci_tools_archive(
     name = "crane_linux_amd64",
     build_file_content = 'exports_files(["crane"])',
     ci_tools = "//:.github/ci-tools.yaml",
@@ -448,6 +536,14 @@ go_module_proxy_repository(
     ],
 )
 
+# Registry and archive inputs for the nested Bazel downloader configuration test.
+downloader_registry = use_repo_rule("//.github/actions/setup-bazel:downloader-registry.bzl", "downloader_registry")
+
+downloader_registry(
+    name = "downloader_config_registry",
+    bazel_version = "//:.bazelversion",
+)
+
 # The modules of the envoy module of each commit production Dispatch served that pi-legion's replay
 # tests build a parser of (bazel/tools/served-modules), which //packages/pi-legion:served_parsers
 # alone reads: a tree of their own, so the shared tree every go-tool test holds neither carries
@@ -458,6 +554,15 @@ go_module_proxy_repository(
         "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
         "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
     ],
+)
+
+# The modules go-licenses links, as tools/pinned/go-licenses pins them: a tree of their own, which
+# //packages/envoy:merge_window_image hands its image build in place of a module proxy, so that
+# build reads no proxy.golang.org or sum.golang.org, and the shared tree every go-tool test holds
+# neither carries their zips nor changes its key when go-licenses is raised.
+go_module_proxy_repository(
+    name = "go_module_proxy_go_licenses",
+    srcs = ["@@//tools:pinned_go_licenses"],
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -569,6 +674,43 @@ http_archive(
     build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
     sha256 = "e82e23057f9d1a917cb3a41464f6e6b5ca65c7095d11df0b287626b399471931",
     urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
+)
+
+# Playwright's Chromium for Playwright 1.64.1, bun.lock's, as `playwright install chromium` lays it
+# out (playwright-core's browsers.json): Chrome for Testing 156.0.8078.4 (chromium revision 1248),
+# which chromium.executablePath() names; its headless shell (chromium-headless-shell 1248), which
+# Playwright launches for a headless page; and ffmpeg 1013, which records a page's video. For the
+# Dispatch browser targets that run Playwright on the host (bazel/tools/defs.bzl's
+# playwright_chromium tool, bazel/chromium.bzl). Each sha256 is that of the archive every address
+# after it serves: Playwright's own download hosts first, then Chrome for Testing's. A Playwright
+# release that installs other revisions moves each directory, the version in its addresses and its
+# digest together; until then each such target fails in e2e/global-setup.ts or at launch, naming the
+# executable it wants.
+playwright_browsers = use_repo_rule("//bazel:chromium.bzl", "playwright_browsers")
+
+playwright_browsers(
+    name = "playwright_chromium_linux_amd64",
+    archives = {
+        "chromium-1248": [
+            "43fd31766c7533a02dda2ded5ad50c2f861cd5400be7509c0abad71129f79d79",
+            "https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux64/chrome-linux64.zip",
+            "https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.4/linux64/chrome-linux64.zip",
+        ],
+        "chromium_headless_shell-1248": [
+            "c3e50596aef52c58f8fda3c6b3411c33d34c88b177b3ed1c2243359fd3b8ba20",
+            "https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux64/chrome-headless-shell-linux64.zip",
+            "https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.4/linux64/chrome-headless-shell-linux64.zip",
+        ],
+        "ffmpeg-1013": [
+            "ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679",
+            "https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip",
+            "https://playwright.download.prss.microsoft.com/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip",
+        ],
+    },
+    programs = [
+        "chromium-1248/chrome-linux64/chrome",
+        "chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell",
+    ],
 )
 
 # The source of each commit production Dispatch served that pi-legion's replay tests build a parser
