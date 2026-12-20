@@ -1,0 +1,130 @@
+diff --git a/packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx b/packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx
+index e405f47..31fc0a6 100644
+--- a/packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx
++++ b/packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx
+@@ -18,6 +18,7 @@ import { createPortal, flushSync } from "react-dom";
+ 
+ import { dispatchOrigins } from "../../api/origins";
+ import type { DisplayTree } from "../../api/types";
++import { renewInboxOpenContent } from "../../lib/inbox-open-paint";
+ import { keepTheReadersPlace } from "../doc/readers-place";
+ import {
+   type AskBlockHost,
+@@ -29,6 +30,7 @@ import { drawCodeHighlights } from "./code-highlighting";
+ import type { TextExtent } from "./code-ranges";
+ import { registerBodyReferences } from "./copy-references";
+ import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
++import { drawnSources } from "./drawn-sources";
+ import { drawGitHubSnippets } from "./github-snippets";
+ import { useHeldMarkdown } from "./held-markdown";
+ import { TextAskCard } from "./markdown-cards";
+@@ -993,6 +995,7 @@ export function useRenderedMarkdown(
+   /** A running preserving paint and the latest ready answer, if one arrived while it ran. */
+   const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
+   const drawing = useRef<(() => void) | undefined>(undefined);
++  const afterCompletion = useRef<(() => void) | undefined>(undefined);
+   /** The watch of the element's table cells' one-line widths. It outlives a paint, since its own
+    *  observer reads the cells a repaint changes and the tables it adds: started by the first
+    *  paint that leaves a table in the element, and stopped once the element is gone or another
+@@ -1098,6 +1101,7 @@ export function useRenderedMarkdown(
+     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
+       drawing.current?.();
+       drawing.current = undefined;
++      afterCompletion.current = undefined;
+       const replacesPending = wasPending.current;
+       if (runner === undefined) wasPending.current = owed();
+       const first =
+@@ -1186,7 +1190,25 @@ export function useRenderedMarkdown(
+       const finish = (prepared: PreparedPaint, openFence = openMermaidFence): void => {
+         settlePending();
+         land(prepared);
+-        drawing.current = drawAddOns(element, openFence);
++        const bindDrawing = (): void => {
++          drawing.current = drawAddOns(element, openFence);
++        };
++        if (inboxOpenTiming === undefined || owed()) bindDrawing();
++        else {
++          afterCompletion.current = bindDrawing;
++          renewInboxOpenContent({
++            done: () => {
++              afterCompletion.current?.();
++              afterCompletion.current = undefined;
++            },
++            identifier: inboxOpenTiming,
++            renewed: (previous, fresh) => {
++              const source = drawnSources.get(previous);
++              if (source !== undefined) drawnSources.set(fresh, source);
++            },
++            root: element,
++          });
++        }
+         if (element.querySelector("table") !== null) drawCellLines();
+         notifyRendered();
+       };
+diff --git a/packages/dispatch/web/src/lib/inbox-open-paint.tsx b/packages/dispatch/web/src/lib/inbox-open-paint.tsx
+index d110cab..9d7d248 100644
+--- a/packages/dispatch/web/src/lib/inbox-open-paint.tsx
++++ b/packages/dispatch/web/src/lib/inbox-open-paint.tsx
+@@ -1,5 +1,6 @@
+ import { createContext, type ReactNode, type Ref, useContext, useId, useState } from "react";
+ 
++import { visible } from "./browser-timing-draws";
+ import {
+   INBOX_OPEN_TEXT_BOX_ATTRIBUTE,
+   inboxOpenIdentifier,
+@@ -90,3 +91,55 @@ export function InboxOpenTextBox({
+     </span>
+   );
+ }
++
++/** The elements Chromium credits words to, which a renewal moves into a fresh element. */
++const TEXT_HOLDERS = "[data-snippet-part], p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
++
++/** The holder whose words a renewal moves: the first in view where the body is shown, else the
++ *  first. */
++function renewalTarget(root: HTMLElement): HTMLElement | undefined {
++  const shown = visible(root, true);
++  const texts = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
++  let first: HTMLElement | undefined;
++  for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
++    if (text.textContent?.trim() === "") continue;
++    const holder = text.parentElement?.closest<HTMLElement>(TEXT_HOLDERS);
++    if (
++      holder == null ||
++      !root.contains(holder) ||
++      holder.closest(".dispatch-mermaid") !== null ||
++      holder.querySelector("[data-markdown-pending]") !== null
++    )
++      continue;
++    first ??= holder;
++    if (!shown || visible(holder)) return holder;
++  }
++  return first;
++}
++
++/** A body whose completed text takes a fresh element carrying `identifier`. */
++export interface InboxOpenRenewal {
++  readonly root: HTMLElement;
++  readonly identifier: string | undefined;
++  readonly renewed?: (previous: HTMLElement, fresh: HTMLElement) => void;
++  readonly done?: () => void;
++}
++
++/** Moves the words of the body's holder into a fresh copy of it, tagged, in place of it. */
++function renew({ identifier, renewed, root }: InboxOpenRenewal): void {
++  const holder = renewalTarget(root);
++  if (holder === undefined) return;
++  const fresh = holder.cloneNode(false) as HTMLElement;
++  if (identifier !== undefined) fresh.setAttribute("elementtiming", identifier);
++  fresh.append(...holder.childNodes);
++  holder.replaceWith(fresh);
++  renewed?.(holder, fresh);
++}
++
++/** Renews the body at the end of this task, whether or not an open waits for its paint. */
++export function renewInboxOpenContent(renewal: InboxOpenRenewal): void {
++  queueMicrotask(() => {
++    if (renewal.root.isConnected) renew(renewal);
++    renewal.done?.();
++  });
++}

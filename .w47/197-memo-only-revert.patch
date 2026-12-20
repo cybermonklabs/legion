@@ -1,0 +1,25 @@
+diff --git a/packages/dispatch/web/src/lib/inbox-open-watch.ts b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+index 819a187189..4c672730f9 100644
+--- a/packages/dispatch/web/src/lib/inbox-open-watch.ts
++++ b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+@@ -397,18 +397,8 @@ export function waitForInboxOpen(
+   };
+   const completeContent = (): boolean => {
+     const at = performance.now();
+-    // Each visibility read lays the page out, so a body's answer is kept for this pass and an
+-    // element in a body that is not shown takes none of its own: a long thread holds thousands
+-    // of tagged elements, nearly all of them below the fold.
+-    const shown = new Map<Element, boolean>();
+-    const bodyShown = (body: Element): boolean => {
+-      let answer = shown.get(body);
+-      if (answer === undefined) {
+-        answer = body.closest(selector) !== null && inboxOpenInView(body);
+-        shown.set(body, answer);
+-      }
+-      return answer;
+-    };
++    const bodyShown = (body: Element): boolean =>
++      body.closest(selector) !== null && inboxOpenInView(body);
+     const witnesses: Element[] = [];
+     const inView: Element[] = [];
+     for (const element of root.querySelectorAll("[elementtiming]")) {

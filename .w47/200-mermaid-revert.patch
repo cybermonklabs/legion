@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts b/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
+index 7a29bc3a16..63bd9f1dd5 100644
+--- a/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
++++ b/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
+@@ -267,7 +267,7 @@ const drawnBlocks = new WeakSet<HTMLPreElement>();
+ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): void {
+   if ("unavailable" in drawn) return;
+   const document = pre.ownerDocument;
+-  const timing = pre.getAttribute("elementtiming");
++  const timing = null as string | null;
+   const figure = document.createElement("figure");
+   figure.className = "dispatch-mermaid";
+   const details = document.createElement("details");

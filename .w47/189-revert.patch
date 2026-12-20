@@ -1,0 +1,40 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index 0deb2283ad..7d9468dc9d 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -993,13 +993,9 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+     blockId,
+     early,
+     inView:
+-      thread !== undefined
+-        ? thread.markId === null
+-          ? null
+-          : `[data-id="${CSS.escape(thread.markId)}"]`
+-        : decision === undefined
+-          ? null
+-          : `[data-ask-card="${CSS.escape(item)}"], [data-ask-record="${CSS.escape(item)}"]`,
++      thread === undefined || thread.markId === null
++        ? null
++        : `[data-id="${CSS.escape(thread.markId)}"]`,
+     inViewHiddenOnly: thread === undefined,
+     issueKey,
+     item,
+@@ -1084,14 +1080,14 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+   } else if (fallFrom.current?.item !== item && document.scroller.current !== null) {
+     fallFrom.current = { item, top: document.scroller.current.scrollTop };
+   }
+-  // The question's result is drawn once its early form is, or once the column is on the path
+-  // with no early form: the form ended, the block placed with its readiness still out, or the
+-  // card fallen back.
++  // The question's result is drawn once the column is on the base's path: the footer placed
++  // under its block, the form ended, the block placed with its readiness still out, or the card
++  // fallen back.
+   useInboxOpenResult(
+     decision?.open,
+     decision !== undefined &&
+       !unreadable &&
+-      (earlyForm?.kind !== "waiting" || lateItem === item || fallsBack)
++      (placed || earlyForm?.kind === "ended" || lateItem === item || fallsBack)
+       ? decision.ask
+       : undefined,
+     item,

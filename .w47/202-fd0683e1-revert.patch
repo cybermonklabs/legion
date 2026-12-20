@@ -1,0 +1,35 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index d7b1830033..d7d4193796 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -645,10 +645,9 @@ export function useEarlyForm({
+ 
+ /** The selected decision's footer as its block takes it (`AskBlockFooterHost.onPlaced`). */
+ export function useFooterOnPlaced(footers: DecisionFooters, item: string) {
+-  const { currentFooter, setKept, setPlacedBlock } = footers;
++  const { currentFooter, setPlacedBlock } = footers;
+   // The selected decision's block tells what it reads, and hands over the footer it would draw
+-  // itself, which the footer draws once another item is selected; the block has then received
+-  // the footer, which stays its block's.
++  // itself.
+   const onPlaced = useMemo(
+     () =>
+       currentFooter === undefined
+@@ -660,16 +659,8 @@ export function useFooterOnPlaced(footers: DecisionFooters, item: string) {
+                 ? current
+                 : { block, item }
+             );
+-            setKept((current) =>
+-              current.footers.get(item) === currentFooter
+-                ? current
+-                : {
+-                    artifactId: current.artifactId,
+-                    footers: new Map(current.footers).set(item, currentFooter),
+-                  }
+-            );
+           },
+-    [currentFooter, item, setKept, setPlacedBlock]
++    [currentFooter, item, setPlacedBlock]
+   );
+   return onPlaced;
+ }

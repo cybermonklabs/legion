@@ -1,0 +1,30 @@
+diff --git a/packages/dispatch/web/src/features/refs/SessionName.tsx b/packages/dispatch/web/src/features/refs/SessionName.tsx
+index 809232129e..e8d350a0ee 100644
+--- a/packages/dispatch/web/src/features/refs/SessionName.tsx
++++ b/packages/dispatch/web/src/features/refs/SessionName.tsx
+@@ -274,8 +274,8 @@ export function SessionAgentName({
+   const state = registry.state(sessionId);
+   const cuts = useContext(BylineCutsLine);
+   const linked = variant.kind !== "static" && variant.kind !== "control";
+-  // Inside an Inbox result the name is a box of its own, built again for each name and state it
+-  // shows, so Chromium times the paint of what it shows now. Where the host wraps its line, the
++  // Inside an Inbox result the name is a box of its own, which draws a settled name in place.
++  // Where the host wraps its line, the
+   // box is inline and positioned (`WRAPPING_NAME_CLASS`): the name breaks across lines and takes
+   // its link's colour and underline, as its words do. Where the host cuts the line, the box is
+   // an inline-block (`NAME_BOX_CLASS`), which takes neither its link's colour and underline nor
+@@ -288,12 +288,12 @@ export function SessionAgentName({
+       <InboxOpenTextBox
+         className={WRAPPING_NAME_CLASS}
+         identifier={identifier}
+-        shows={[state, name]}
++        shows={[]}
+       >
+         {words}
+       </InboxOpenTextBox>
+     ) : (
+-      <InboxOpenTextBox className={NAME_BOX_CLASS} identifier={identifier} shows={[state, name]}>
++      <InboxOpenTextBox className={NAME_BOX_CLASS} identifier={identifier} shows={[]}>
+         {linked ? (
+           <span
+             className={`${tooltips ? LINK_WORDS_CLASS : PAGE_LINK_WORDS_CLASS}${inline === true || !tooltips ? " underline" : ""}`}

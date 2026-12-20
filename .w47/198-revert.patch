@@ -1,0 +1,28 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index 40a1cbcec6..f56183f4f6 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -418,10 +418,7 @@ function useDocumentAtBlock({
+   // for what it says. A column beside a list offers neither, so it reads the text itself, under
+   // the page's own key, and falls back to the card rather than mounting a document that cannot
+   // open.
+-  const textQuery = useQuery({
+-    ...liveTextQueryOptions(artifactId),
+-    enabled: settled && !roomFree,
+-  });
++  const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
+ 
+   const artifact = artifactQuery.data;
+   // A document whose own admission failed after this column's read succeeded falls back too: the
+@@ -429,9 +426,8 @@ function useDocumentAtBlock({
+   // shows, so the document reports it here instead (`onUnavailable`). The report names the
+   // document it is about, so selecting another row is not answered with the last one's failure.
+   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
+-  const failed =
+-    !roomFree && (artifactQuery.isError || textQuery.isError || unavailable === artifactId);
+-  const showsDocument = roomFree || (!failed && artifact !== undefined);
++  const failed = artifactQuery.isError || textQuery.isError || unavailable === artifactId;
++  const showsDocument = !failed && artifact !== undefined;
+ 
+   // The editor draws its blocks after the socket syncs, and a diagram or a picture moves them
+   // again afterwards, so the placement runs on every change of the drawn document: the scroll

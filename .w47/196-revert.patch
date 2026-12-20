@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/threads/staged-replies.tsx b/packages/dispatch/web/src/features/threads/staged-replies.tsx
+index aa39eddb8b..47c7413dc8 100644
+--- a/packages/dispatch/web/src/features/threads/staged-replies.tsx
++++ b/packages/dispatch/web/src/features/threads/staged-replies.tsx
+@@ -103,7 +103,7 @@ export function useStagedReplies<Reply extends { readonly id: string; readonly b
+ ): { readonly drawn: readonly Reply[]; readonly finish: () => void } {
+   const opening = useInboxOpenElementTiming();
+   const target = shown.findIndex((reply) => reply.id === current);
+-  const first = drawnEnd(shown, target + 1);
++  const first = target < 0 ? DRAWN_REPLIES : target + 1 + DRAWN_REPLIES;
+   const [stage, setStage] = useState<Stage>({ at: null, count: first, key, opening });
+   const ours = isStaging(stage, key, opening);
+   if (!ours) setStage({ at: null, count: first, key, opening });

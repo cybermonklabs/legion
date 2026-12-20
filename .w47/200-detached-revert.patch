@@ -1,0 +1,278 @@
+diff --git a/packages/dispatch/web/src/features/refs/MarkdownBody.tsx b/packages/dispatch/web/src/features/refs/MarkdownBody.tsx
+index e267194..dac03ad 100644
+--- a/packages/dispatch/web/src/features/refs/MarkdownBody.tsx
++++ b/packages/dispatch/web/src/features/refs/MarkdownBody.tsx
+@@ -9,7 +9,7 @@ import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+ import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
+ import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+ import { paintInlineMarkdown } from "./paint-inline-markdown";
+-import { nodeCount, opensForAttach, type SliceYield } from "./reconcile-markdown";
++import { nodeCount, type SliceYield } from "./reconcile-markdown";
+ import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
+ import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
+ import { RecordIssue } from "./role-holders";
+@@ -128,15 +128,10 @@ function* buildBlockInSlices(
+   return element;
+ }
+ 
+-/** Attach a small subtree whole, and a text holder whole however large, in a task of its own.
+- *  Attach a larger block container's shell first, then its children (`opensForAttach`). */
++/** Attach a small subtree whole. Attach a larger subtree's shell first, then its children. */
+ function* attachNode(parent: Node, node: Node, batch: { left: number }): Generator<SliceYield> {
+   const size = nodeCount(node, ATTACH_BATCH + 1);
+-  if (size <= ATTACH_BATCH || !opensForAttach(node)) {
+-    if (size > ATTACH_BATCH && batch.left < ATTACH_BATCH) {
+-      batch.left = ATTACH_BATCH;
+-      yield "page";
+-    }
++  if (size <= ATTACH_BATCH) {
+     parent.appendChild(node);
+     batch.left -= size;
+     if (batch.left <= 0) {
+diff --git a/packages/dispatch/web/src/features/refs/SessionName.tsx b/packages/dispatch/web/src/features/refs/SessionName.tsx
+index 8092321..71b4166 100644
+--- a/packages/dispatch/web/src/features/refs/SessionName.tsx
++++ b/packages/dispatch/web/src/features/refs/SessionName.tsx
+@@ -4,11 +4,23 @@ import {
+   sessionLabel,
+   shortSessionId,
+ } from "@legion/contracts/actor-label";
+-import { createContext, type MouseEventHandler, type ReactNode, useContext, useState } from "react";
++import {
++  createContext,
++  type MouseEventHandler,
++  type ReactNode,
++  useContext,
++  useLayoutEffect,
++  useRef,
++  useState,
++} from "react";
+ 
+ import type { Actor } from "../../api/types";
+ import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
+-import { InboxOpenTextBox, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
++import {
++  InboxOpenTextBox,
++  renewInboxOpenResultAround,
++  useInboxOpenElementTiming,
++} from "../../lib/inbox-open-paint";
+ import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
+ import {
+   liveDotBg,
+@@ -274,6 +286,22 @@ export function SessionAgentName({
+   const state = registry.state(sessionId);
+   const cuts = useContext(BylineCutsLine);
+   const linked = variant.kind !== "static" && variant.kind !== "control";
++  // Where the byline then draws other than it drew while naming, the result's bodies take a
++  // fresh paint.
++  const bylineRef = useRef<HTMLSpanElement>(null);
++  const drawnWhileNaming = useRef<string | undefined>(undefined);
++  const drawn = `${state}\0${name}`;
++  useLayoutEffect(() => {
++    if (naming) {
++      drawnWhileNaming.current ??= drawn;
++      return;
++    }
++    const before = drawnWhileNaming.current;
++    drawnWhileNaming.current = undefined;
++    const byline = bylineRef.current;
++    if (before === undefined || before === drawn || byline === null) return;
++    renewInboxOpenResultAround(byline);
++  }, [drawn, naming]);
+   // Inside an Inbox result the name is a box of its own, built again for each name and state it
+   // shows, so Chromium times the paint of what it shows now. Where the host wraps its line, the
+   // box is inline and positioned (`WRAPPING_NAME_CLASS`): the name breaks across lines and takes
+@@ -357,6 +385,7 @@ export function SessionAgentName({
+       data-agent-name={sessionId}
+       data-agent-state={state}
+       {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: naming ? "" : undefined }}
++      ref={bylineRef}
+       title={tooltips && name === shortSessionId(sessionId) ? sessionId : undefined}
+       {...(fallbackMark === undefined ? page?.authorText : undefined)}
+     >
+diff --git a/packages/dispatch/web/src/features/refs/reconcile-markdown.ts b/packages/dispatch/web/src/features/refs/reconcile-markdown.ts
+index 8fb08a2..5e664a8 100644
+--- a/packages/dispatch/web/src/features/refs/reconcile-markdown.ts
++++ b/packages/dispatch/web/src/features/refs/reconcile-markdown.ts
+@@ -534,12 +534,7 @@ export function* reconcileMarkdown(
+ 
+   function* attach(parent: Node, node: ChildNode, before: Node | null): Generator<SliceYield> {
+     const size = batchLimit === Infinity ? 1 : nodeCount(node, batchLimit + 1);
+-    if (size <= batchLimit || !opensForAttach(node)) {
+-      // A holder of more nodes than a batch goes in whole, in a task of its own.
+-      if (size > batchLimit && left < batchLimit) {
+-        left = batchLimit;
+-        yield "page";
+-      }
++    if (size <= batchLimit) {
+       if (previous === undefined) rememberSubtree(node);
+       parent.insertBefore(node, before);
+       yield* spent(size);
+diff --git a/packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx b/packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx
+index e405f47..31fc0a6 100644
+--- a/packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx
++++ b/packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx
+@@ -18,6 +18,7 @@ import { createPortal, flushSync } from "react-dom";
+ 
+ import { dispatchOrigins } from "../../api/origins";
+ import type { DisplayTree } from "../../api/types";
++import { renewInboxOpenContent } from "../../lib/inbox-open-paint";
+ import { keepTheReadersPlace } from "../doc/readers-place";
+ import {
+   type AskBlockHost,
+@@ -29,6 +30,7 @@ import { drawCodeHighlights } from "./code-highlighting";
+ import type { TextExtent } from "./code-ranges";
+ import { registerBodyReferences } from "./copy-references";
+ import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
++import { drawnSources } from "./drawn-sources";
+ import { drawGitHubSnippets } from "./github-snippets";
+ import { useHeldMarkdown } from "./held-markdown";
+ import { TextAskCard } from "./markdown-cards";
+@@ -993,6 +995,7 @@ export function useRenderedMarkdown(
+   /** A running preserving paint and the latest ready answer, if one arrived while it ran. */
+   const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
+   const drawing = useRef<(() => void) | undefined>(undefined);
++  const afterCompletion = useRef<(() => void) | undefined>(undefined);
+   /** The watch of the element's table cells' one-line widths. It outlives a paint, since its own
+    *  observer reads the cells a repaint changes and the tables it adds: started by the first
+    *  paint that leaves a table in the element, and stopped once the element is gone or another
+@@ -1098,6 +1101,7 @@ export function useRenderedMarkdown(
+     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
+       drawing.current?.();
+       drawing.current = undefined;
++      afterCompletion.current = undefined;
+       const replacesPending = wasPending.current;
+       if (runner === undefined) wasPending.current = owed();
+       const first =
+@@ -1186,7 +1190,25 @@ export function useRenderedMarkdown(
+       const finish = (prepared: PreparedPaint, openFence = openMermaidFence): void => {
+         settlePending();
+         land(prepared);
+-        drawing.current = drawAddOns(element, openFence);
++        const bindDrawing = (): void => {
++          drawing.current = drawAddOns(element, openFence);
++        };
++        if (inboxOpenTiming === undefined || owed()) bindDrawing();
++        else {
++          afterCompletion.current = bindDrawing;
++          renewInboxOpenContent({
++            done: () => {
++              afterCompletion.current?.();
++              afterCompletion.current = undefined;
++            },
++            identifier: inboxOpenTiming,
++            renewed: (previous, fresh) => {
++              const source = drawnSources.get(previous);
++              if (source !== undefined) drawnSources.set(fresh, source);
++            },
++            root: element,
++          });
++        }
+         if (element.querySelector("table") !== null) drawCellLines();
+         notifyRendered();
+       };
+diff --git a/packages/dispatch/web/src/lib/browser-timings.ts b/packages/dispatch/web/src/lib/browser-timings.ts
+index 2638dac..bb9bd6c 100644
+--- a/packages/dispatch/web/src/lib/browser-timings.ts
++++ b/packages/dispatch/web/src/lib/browser-timings.ts
+@@ -192,6 +192,14 @@ const inboxPaintHolds = new Map<
+   { readonly held: InboxPaintHold; readonly timeout: ReturnType<typeof setTimeout> }
+ >();
+ 
++/** Whether an Inbox open waits for its paint: from its press until its paint hold is released and
++ *  its result watch has stopped, whichever is later. */
++export function inboxOpenWaits(): boolean {
++  if (inboxPaintHolds.size > 0) return true;
++  for (const { press } of namedDraws) if (press.name === TIMING_MARK.inboxOpen) return true;
++  return false;
++}
++
+ function releaseInboxPaints(press: NamedPress): void {
+   if (press.name !== TIMING_MARK.inboxOpen) return;
+   const holding = inboxPaintHolds.get(press);
+diff --git a/packages/dispatch/web/src/lib/inbox-open-paint.tsx b/packages/dispatch/web/src/lib/inbox-open-paint.tsx
+index d110cab..1cd8e5a 100644
+--- a/packages/dispatch/web/src/lib/inbox-open-paint.tsx
++++ b/packages/dispatch/web/src/lib/inbox-open-paint.tsx
+@@ -1,10 +1,13 @@
+ import { createContext, type ReactNode, type Ref, useContext, useId, useState } from "react";
+ 
++import { visible } from "./browser-timing-draws";
++import { inboxOpenWaits } from "./browser-timings";
+ import {
+   INBOX_OPEN_TEXT_BOX_ATTRIBUTE,
+   inboxOpenIdentifier,
+   inboxOpenPrefix,
+ } from "./inbox-open-end";
++import { INBOX_OPEN_BODY_ATTRIBUTE } from "./timing-contract";
+ 
+ /** The Inbox's selection generation (`PaneSelection.generation`), which every change of selection
+  *  mints anew. A result drawn under no Inbox list, as a surface's own test draws it, stays in the
+@@ -90,3 +93,67 @@ export function InboxOpenTextBox({
+     </span>
+   );
+ }
++
++/** The elements Chromium credits words to, which a renewal moves into a fresh element. */
++const TEXT_HOLDERS = "[data-snippet-part], p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
++
++/** The holder whose words a renewal moves: the first in view where the body is shown, else the
++ *  first. */
++function renewalTarget(root: HTMLElement): HTMLElement | undefined {
++  const shown = visible(root, true);
++  const texts = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
++  let first: HTMLElement | undefined;
++  for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
++    if (text.textContent?.trim() === "") continue;
++    const holder = text.parentElement?.closest<HTMLElement>(TEXT_HOLDERS);
++    if (
++      holder == null ||
++      !root.contains(holder) ||
++      holder.closest(".dispatch-mermaid") !== null ||
++      holder.querySelector("[data-markdown-pending]") !== null
++    )
++      continue;
++    first ??= holder;
++    if (!shown || visible(holder)) return holder;
++  }
++  return first;
++}
++
++/** A body whose completed text takes a fresh element carrying `identifier`. */
++export interface InboxOpenRenewal {
++  readonly root: HTMLElement;
++  readonly identifier: string | undefined;
++  readonly renewed?: (previous: HTMLElement, fresh: HTMLElement) => void;
++  readonly done?: () => void;
++}
++
++/** Moves the words of the body's holder into a fresh copy of it, tagged, in place of it. */
++function renew({ identifier, renewed, root }: InboxOpenRenewal): void {
++  const holder = renewalTarget(root);
++  if (holder === undefined) return;
++  const fresh = holder.cloneNode(false) as HTMLElement;
++  if (identifier !== undefined) fresh.setAttribute("elementtiming", identifier);
++  fresh.append(...holder.childNodes);
++  holder.replaceWith(fresh);
++  renewed?.(holder, fresh);
++}
++
++/** Renews the body at the end of this task while an open waits for its paint; `done` runs
++ *  either way. */
++export function renewInboxOpenContent(renewal: InboxOpenRenewal): void {
++  queueMicrotask(() => {
++    if (renewal.root.isConnected && inboxOpenWaits()) renew(renewal);
++    renewal.done?.();
++  });
++}
++
++/** Draws the bodies of the result `element` is in again, while an open waits: what `element`
++ *  draws changed after those bodies painted. */
++export function renewInboxOpenResultAround(element: Element): void {
++  if (!inboxOpenWaits()) return;
++  const around = element.closest("[data-inbox-thread]");
++  if (around === null) return;
++  for (const body of around.querySelectorAll<HTMLElement>(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)) {
++    renewInboxOpenContent({ identifier: undefined, root: body });
++  }
++}

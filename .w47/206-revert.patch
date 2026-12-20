@@ -1,0 +1,50 @@
+diff --git a/packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx b/packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx
+index e405f47..0dc62c2 100644
+--- a/packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx
++++ b/packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx
+@@ -18,6 +18,7 @@ import { createPortal, flushSync } from "react-dom";
+ 
+ import { dispatchOrigins } from "../../api/origins";
+ import type { DisplayTree } from "../../api/types";
++import { inboxOpenWaits } from "../../lib/browser-timings";
+ import { keepTheReadersPlace } from "../doc/readers-place";
+ import {
+   type AskBlockHost,
+@@ -960,6 +961,7 @@ export function useRenderedMarkdown(
+   const [staged, setStaged] = useState<PortalSet | undefined>(undefined);
+   const [isFallback, setIsFallback] = useState(false);
+   const [isPending, setIsPending] = useState(false);
++  const [, setCompletedPaint] = useState(0);
+   /** The last complete formatted source in the element. */
+   const painted = useRef<string | undefined>(undefined);
+   /** The last complete display tree painted in the element. */
+@@ -1124,6 +1126,10 @@ export function useRenderedMarkdown(
+         return pending;
+       };
+       const notifyRendered = (): void => {
++        if (!owed() && inboxOpenTiming !== undefined && inboxOpenWaits()) {
++          // While an open waits, a completed paint is handed to it in a commit of its own.
++          setCompletedPaint((version) => version + 1);
++        }
+         if (replacesPending) {
+           for (const listener of [...latePaintListeners]) {
+             if (runner !== undefined && preservingPaint.current !== runner) return;
+diff --git a/packages/dispatch/web/src/lib/browser-timings.ts b/packages/dispatch/web/src/lib/browser-timings.ts
+index 2638dac..bb9bd6c 100644
+--- a/packages/dispatch/web/src/lib/browser-timings.ts
++++ b/packages/dispatch/web/src/lib/browser-timings.ts
+@@ -192,6 +192,14 @@ const inboxPaintHolds = new Map<
+   { readonly held: InboxPaintHold; readonly timeout: ReturnType<typeof setTimeout> }
+ >();
+ 
++/** Whether an Inbox open waits for its paint: from its press until its paint hold is released and
++ *  its result watch has stopped, whichever is later. */
++export function inboxOpenWaits(): boolean {
++  if (inboxPaintHolds.size > 0) return true;
++  for (const { press } of namedDraws) if (press.name === TIMING_MARK.inboxOpen) return true;
++  return false;
++}
++
+ function releaseInboxPaints(press: NamedPress): void {
+   if (press.name !== TIMING_MARK.inboxOpen) return;
+   const holding = inboxPaintHolds.get(press);
