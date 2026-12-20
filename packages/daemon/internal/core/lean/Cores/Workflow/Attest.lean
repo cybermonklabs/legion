@@ -307,10 +307,13 @@ def ownRequestOnMainWords (pull head task : String) : String :=
 
 /-- Go's `inputsRequestOnMainWords`: the words told the reviewer of `task` where a review of the pull request `pull` at
 `head` requested changes and every task the request fails, `failed`, is already on main: no return can take that work
-back, and the verdict of the step's completion decides what it records. -/
+back, and the verdict of the step's completion decides what it records (`verdictOf` reads it where GitHub does not
+decide). A fail that names no task fails the step's one input, so the reviewer names the tasks it fails only where the
+step attests more than one. -/
 def inputsRequestOnMainWords (pull head task : String) (failed : List String) : String :=
   s!"A review of {pull} at head {head} requested changes in task {task}'s step, and every task the request fails, {fmtStrings failed}, is already on main, so no return can take that work back. Nothing was sent back. " ++
-    "Complete this step with your verdict, naming those tasks if it fails them: a fail records a defect of the issue for each, which the issue's next change carries."
+    "Complete this step with your verdict: a pass records nothing, and a fail records a defect of the issue for each task it fails, which the issue's next change carries; " ++
+    "name the tasks it fails where the step attests more than one."
 
 /-- Go's `failStandsOnMainWords`: the words told the agent of `task`'s step at `head` once its fail stands because
 every task it fails, `failed`, is already on main (`recordMergedDefects`): `task`'s own work where it fails `task`
@@ -452,39 +455,45 @@ decides a round or passes the step"). -/
 def githubDecides (s : State) (t : Task) (tasks : List String) : Bool :=
   !onMain t && !onMainFailure s tasks
 
-/-- Go's `verdictOf`: the verdict a completion of `role` in `t`'s step gives that step: a reviewer's only where `t`'s own
-work is already on main, where its report alone decides the round; elsewhere the round stays GitHub's for now, so a
-reviewer's verdict there gives none (INFRA-3570 plan task p-mc-review-pass widens this read). Every other role's verdict
-is as it reported it. -/
-def verdictOf (t : Task) (role verdict : String) : String :=
-  if role == Reviewer && !onMain t then "" else verdict
+/-- Go's `verdictOf`: the verdict a completion of `role` in `t`'s step, which attests `inputs`, gives that step: a
+reviewer's only where GitHub does not decide the step for that work (`githubDecides` false: `t`'s own work is on main,
+or every input it attests is), where its report alone decides the round (LEGION, 2026-12-20 18:36Z: for an attester the
+work is its inputs); elsewhere the round stays GitHub's for now, so a reviewer's verdict there gives none (INFRA-3570
+plan task p-mc-review-pass widens this read). Every other role's verdict is as it reported it. -/
+def verdictOf (s : State) (t : Task) (inputs : List String) (role verdict : String) : String :=
+  if role == Reviewer && githubDecides s t inputs then "" else verdict
 
 /-- Go's `rowSendsBack`: `row`, the completion of `t`'s step at its place, would send `t` back: a test, step or review
-whose verdict is a fail (`verdictOf`), or, where `t` stands at its review and GitHub decides it (`githubDecides`), the
-reviewer's row requests changes on `t`'s own pull request, which rejects the round (`pullRound`). -/
+whose verdict is a fail (`verdictOf`, of `t`'s own work), or, where `t` stands at its review and GitHub decides it
+(`githubDecides`), the reviewer's row requests changes on `t`'s own pull request, which rejects the round
+(`pullRound`). -/
 def rowSendsBack (s : State) (t : Task) (row : Row) : Bool :=
   (standing t == Testing || standing t == StepPhase || standing t == Reviewing) &&
-      verdictOf t row.role row.verdict == VerdictFail ||
+      verdictOf s t [t.id] row.role row.verdict == VerdictFail ||
     standing t == Reviewing && row.decision.state == DecisionChangesRequested && githubDecides s t [t.id]
 
 /-- Go's `reportFails`: a completion of `role` in `t`'s step whose verdict is `verdict` and that names `failed` is a
-failure of the inputs the step attests: its verdict is a fail (`verdictOf`), or it is a reviewer's that names a task, or
-one beside a request for changes on GitHub where GitHub decides the step (`githubDecides`). -/
+failure of the inputs the step attests: its verdict is a fail (`verdictOf`), or it is a reviewer's that names a task and
+does not itself pass, or one beside a request for changes on GitHub where GitHub decides the step (`githubDecides`). A
+reviewer's pass that names tasks fails nothing, so `attestationReport` refuses it FAILED_TASKS_NEED_FAILURE, as it
+refuses a tester's (LEGION, 2026-12-20 18:36Z). -/
 def reportFails (s : State) (t : Task) (inputs : List String) (role verdict : String) (failed : List String)
     (decision : ReviewDecision) : Bool :=
-  verdictOf t role verdict == VerdictFail || role == Reviewer && (failed.length > 0 ||
+  verdictOf s t inputs role verdict == VerdictFail || role == Reviewer && (failed.length > 0 && verdict != VerdictPass ||
     decision.state == DecisionChangesRequested && githubDecides s t inputs)
 
 /-- Go's `settleAttestations` reading of a rejection from `row`, the completion of `t`'s step at its place, before its
-guard for a failure of work on main (`mergedFailure`): its verdict is a fail where the report decides (`verdictOf`), or
-its row holds a request for changes on GitHub and `t`'s own work is not on main, whose report alone decides it. A
-request that fails an input whose work is on main still rejoins, to read the merged head (ff955f0f). -/
-def rowRejects (t : Task) (row : Row) : Bool :=
-  verdictOf t row.role row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested && !onMain t
+guard for a failure of work on main (`mergedFailure`): its verdict is a fail where the report decides (`verdictOf`, of
+the inputs the step attests), or its row holds a request for changes on GitHub and `t`'s own work is not on main, whose
+report alone decides it. A request that fails an input whose work is on main still rejoins, to read the merged head
+(ff955f0f). -/
+def rowRejects (s : State) (t : Task) (row : Row) : Bool :=
+  verdictOf s t (attestedInputs s t t.«at») row.role row.verdict == VerdictFail ||
+    row.decision.state == DecisionChangesRequested && !onMain t
 
 /-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
 `t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval
-of a task whose own work is not on main, else `pass`. -/
+where GitHub decides the step (`githubDecides`; its round's approval passes it), else `pass`. -/
 def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation := Id.run do
   let inputs := attestedInputs s t t.«at»
   let fails := reportFails s t inputs r.role r.verdict r.failedTasks row.decision
@@ -493,7 +502,7 @@ def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
   let mut kept : List Attestation := []
   for id in inputs do
     let mut verdict := VerdictPass
-    if r.role == Reviewer && !fails && !onMain t then
+    if r.role == Reviewer && !fails && githubDecides s t inputs then
       verdict := VerdictRead
     if failed.contains id then
       verdict := VerdictFail
@@ -689,8 +698,8 @@ def settledPullRequestWords (task commit : String) (pr : PullRequest) : String :
 "" where none. Before every other clause, a current completion of an implementation whose own pull request is closed
 without merging, or merged at another head, is refused (`implementsOnSettledPullRequest`). A failure that names work
 already on main is taken as any other: it stands (`recordMergedDefects`). Where GitHub does not decide the step
-(`githubDecides`), its decision neither fails nor holds the report, and a reviewer's pass of `t` whose own work is on
-main attests as a pass: the report alone decides. -/
+(`githubDecides`), its decision neither fails nor holds the report, and a reviewer's pass there attests as a pass: the
+report alone decides. -/
 def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     List Attestation × String × String := Id.run do
   if current && implementsOnSettledPullRequest s t r then

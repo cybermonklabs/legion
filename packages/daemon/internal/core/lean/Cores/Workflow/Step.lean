@@ -875,12 +875,14 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         else returnWork st' ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
     -- No round can send back work on main (`rejectedAttestation`): a failure of a task on main returns the inputs it names
-    -- that are not on main, as at a test. Else the report alone decides a step of work on main: its pass moves on whatever
-    -- GitHub holds, and a request for changes there is told, not applied (spec v135, "A review round").
+    -- that are not on main, as at a test. Else the report alone decides a step of work on main, the task's own or, for an
+    -- attester, every input it attests (LEGION 2026-12-20 18:41Z): its pass moves on whatever GitHub holds, and a request
+    -- for changes there is told, not applied (spec v135, "A review round").
     let (merged, st') := recordMergedDefects st t row r
     st := if merged then goesOnFailed st' ti carried ended worked
       else if onMain t && (namedFailed st'.s t row).length > 0 then returnWork st' ti 0 carried "" ended worked
-      else if onMain t then moveOn (tellRequestOnMain st' t row «at») ti carried ended worked
+      else if !githubDecides st'.s t (attestedInputs st'.s t t.«at») then
+        moveOn (tellRequestOnMain st' t row «at») ti carried ended worked
       else settleRound st' ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with

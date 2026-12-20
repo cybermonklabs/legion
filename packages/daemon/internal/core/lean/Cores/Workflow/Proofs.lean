@@ -364,7 +364,8 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
     let (merged, st') := recordMergedDefects st t row r
     st := if merged then goesOnFailed st' ti carried ended worked
       else if onMain t && (namedFailed st'.s t row).length > 0 then returnWork st' ti 0 carried "" ended worked
-      else if onMain t then moveOn (tellRequestOnMain st' t row «at») ti carried ended worked
+      else if !githubDecides st'.s t (attestedInputs st'.s t t.«at») then
+        moveOn (tellRequestOnMain st' t row «at») ti carried ended worked
       else settleRound st' ti row (reviewRound s t (Case.row s r) «at») «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
@@ -1149,6 +1150,19 @@ returns the inputs it names (`returnWork` at 0); no round settles. -/
 def ownReturns (s : State) (t : Core.Time) (r : Report) : Bool :=
   onMain (Case.task s r) && (namedFailed (reviewSt s t r).2.s (Case.task s r) (completedRow s t r)).length > 0
 
+/-- Whether GitHub decides the review step `report` reads (`githubDecides`, of the inputs the step attests), on the
+stepping that reads it (`reviewSt`): not where the task's own work is on main, nor where every input its step attests is
+(LEGION 2026-12-20 18:41Z); there `report`'s third review branch moves the task on, the report alone deciding. -/
+def githubDecidesOf (s : State) (t : Core.Time) (r : Report) : Bool :=
+  githubDecides (reviewSt s t r).2.s (Case.task s r) (attestedInputs (reviewSt s t r).2.s (Case.task s r) (Case.task s r).«at»)
+
+/-- A review GitHub decides is of a task whose own work is not on main. -/
+theorem onMain_of_githubDecidesOf {s : State} {t : Core.Time} {r : Report} (h : githubDecidesOf s t r = true) :
+    onMain (Case.task s r) = false := by
+  unfold githubDecidesOf githubDecides at h
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
+  exact h.1
+
 /-- Whether the failure `report` reads names only tasks on main (`recordMergedDefects`'s answer), in the branch that
 reads it: a review, or a test or step that fails. -/
 def mergedOf (s : State) (t : Core.Time) (r : Report) : Bool :=
@@ -1227,15 +1241,16 @@ variable (s : State) (t : Core.Time) (r : Report)
 /-- Clauses 7 and 8: taken, and of the phase `T` stands at. -/
 def Valid : Prop := Taken s r ∧ Current s r
 
-/-- Clause 7: the report passes its phase. A review passes on its round's approval only for a task whose own work is
-not on main: a review of work on main is decided by its report alone (`ReviewOnMain`). -/
+/-- Clause 7: the report passes its phase. A review passes on its round's approval only where GitHub decides the step
+(`githubDecidesOf`): a review of work on main, the task's own or every input it attests, is decided by its report alone
+(`ReviewOnMain`). -/
 def Passing : Prop :=
   Case.stands s r = Planning ∨ Case.stands s r = Retro ∨
   Case.stands s r = Implementing ∧ appliesImplementation s.pullRequest = true ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∨
   Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundApproved ∧
-    mergedOf s t r = false ∧ onMain (Case.task s r) = false
+    mergedOf s t r = false ∧ githubDecidesOf s t r = true
 
 /-- A failure `report` reads (`recordMergedDefects`): a test or step that fails, or a review. -/
 def ReadsFailure : Prop :=
@@ -1254,19 +1269,20 @@ def OwnMainFailed : Prop :=
       Case.stands s r = Reviewing ∧ ownReturns s t r = true)
 
 /-- Clause 8: the report fails its phase, the task it would send back is not on main, and the failure holds work not on
-main. A failure every task of which is on main goes on (`MergedFailed`). A review of a task whose work is on main is
-decided by its report alone (`ReviewOnMain`). -/
+main. A failure every task of which is on main goes on (`MergedFailed`). A review GitHub does not decide is decided by
+its report alone (`ReviewOnMain`). -/
 def Failed : Prop :=
   ((Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictFail ∧ onMain (Case.task s r) = false ∨
   Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundRejected ∧
-    onMain (Case.task s r) = false) ∧ mergedOf s t r = false
+    githubDecidesOf s t r = true) ∧ mergedOf s t r = false
 
-/-- INFRA-3570 spec v135, "A review round": the review of a task whose own work is on main, whose failure names no task
-(none goes on, `mergedOf`, and none returns, `ownReturns`), is decided by its report alone, whatever GitHub holds: the
-task moves on as after a pass, and a request for changes on GitHub, on its own pull request or a linked one, is told to
-the reviewer once (`tellRequestOnMain`). No review on GitHub decides its round. -/
+/-- INFRA-3570 spec v135, "A review round": the review GitHub does not decide (`githubDecidesOf`: the task's own work is
+on main, or every input its step attests is, LEGION 2026-12-20 18:41Z), whose failure names no task (none goes on,
+`mergedOf`, and none returns, `ownReturns`), is decided by its report alone, whatever GitHub holds: the task moves on as
+after a pass, and a request for changes on GitHub, on its own pull request or a linked one, is told to the reviewer once
+(`tellRequestOnMain`). No review on GitHub decides its round. -/
 def ReviewOnMain : Prop :=
-  Case.stands s r = Reviewing ∧ onMain (Case.task s r) = true ∧ mergedOf s t r = false ∧ ownReturns s t r = false
+  Case.stands s r = Reviewing ∧ githubDecidesOf s t r = false ∧ mergedOf s t r = false ∧ ownReturns s t r = false
 
 /-- Group 4, rule 3: a merger's completion that serves no run repeats one its receipt says was taken. -/
 def RepeatsReceipt : Prop :=
@@ -1343,10 +1359,10 @@ def HeldImplementation : Prop :=
   Case.stands s r = Implementing ∧ r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧
     s.pullRequest.head ≠ r.commit
 
-/-- Group 2: the round of the reviewer's completion is stuck, for a task whose own work is not on main. -/
+/-- Group 2: the round of the reviewer's completion is stuck, where GitHub decides the step (`githubDecidesOf`). -/
 def Stuck : Prop :=
   Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundStuck ∧
-    mergedOf s t r = false ∧ onMain (Case.task s r) = false
+    mergedOf s t r = false ∧ githubDecidesOf s t r = true
 
 /-- A valid report that moves no task: none of the above, no review decided by its report alone (`ReviewOnMain`), and
 no failure that goes on (`MergedFailed`) or is a failure of work on main (`OwnMainFailed`). -/
@@ -1902,14 +1918,14 @@ theorem afterTaken_reviewing (hc : Case.current s r = true)
         goesOnFailed (reviewBase s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r)
       else if ownReturns s t r = true then
         returnWork (reviewBase s t r) (Case.index s r) 0 (carried s t r) "" (ended s t r) (worked s t r)
-      else if onMain (Case.task s r) = true then
+      else if (!githubDecidesOf s t r) = true then
         moveOn (tellRequestOnMain (reviewBase s t r) (Case.task s r) (completedRow s t r) t) (Case.index s r)
           (carried s t r) (ended s t r) (worked s t r)
       else
         settleRound (reviewBase s t r) (Case.index s r) (completedRow s t r)
           (reviewRound s (Case.task s r) (Case.row s r) t) t (carried s t r) (ended s t r) (worked s t r))) := by
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
-    rateStep, reviewSt, reviewBase, ownReturns]
+    rateStep, reviewSt, reviewBase, ownReturns, githubDecidesOf]
   simp only [hc, hl, hp, hi, ht, hv, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
     Bool.and_false]
   rfl
@@ -2923,12 +2939,12 @@ theorem ownReturns_off (hv : Valid s r) (ha : s.attests = false) (hm : mergedOf 
     simpa using h1
   · simp
 
-/-- On a plan that does not attest, a review of a task whose own work is not on main that does not go on (`mergedOf`)
-settles its round from rule 17's taken step: it records nothing, and a task on main with named failures (the return of
+/-- On a plan that does not attest, a review GitHub decides (`githubDecidesOf`) that does not go on (`mergedOf`) settles
+its round from rule 17's taken step: it records nothing, and a task on main with named failures (the return of
 `report`'s second branch) is not reached. -/
 theorem afterTaken_reviewing_off (hv : Valid s r) (ha : s.attests = false) (hm : mergedOf s t r = false)
     (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
-    (hR : Case.stands s r = Reviewing) (hom : onMain (Case.task s r) = false) :
+    (hR : Case.stands s r = Reviewing) (hgd : githubDecidesOf s t r = true) :
     afterTaken s t r = readStep s t r (rateStep s t r
       (settleRound (takenSt s t r) (Case.index s r) (completedRow s t r)
         (reviewRound s (Case.task s r) (Case.row s r) t) t (carried s t r) (ended s t r) (worked s t r))) := by
@@ -2940,7 +2956,7 @@ theorem afterTaken_reviewing_off (hv : Valid s r) (ha : s.attests = false) (hm :
   have hb : reviewBase s t r = takenSt s t r := by unfold reviewBase; rw [hrs]
   rw [afterTaken_reviewing hv.2 hl (by rw [hR]; decide) (by rw [hR]; decide) (by rw [hR]; decide) (by rw [hR]; decide),
     hrm, ownReturns_off hv ha hm hR, hb]
-  simp only [hom, Bool.false_eq_true, ↓reduceIte]
+  simp only [hgd, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
 
 /-- A review that does not go on settles from rule 17's taken step, its defects emitted first (`defectsOf`). -/
 theorem reviewBase_open (hR : Case.stands s r = Reviewing) (hm : mergedOf s t r = false) :
@@ -2957,18 +2973,20 @@ theorem reviewBase_open (hR : Case.stands s r = Reviewing) (hm : mergedOf s t r 
 theorem reviewSt_open (hR : Case.stands s r = Reviewing) (hm : mergedOf s t r = false) : (reviewSt s t r).1 = false := by
   simpa [mergedOf, hR] using hm
 
-/-- A review of a task whose own work is not on main that does not go on (`mergedOf`), and so takes no second branch
-(`ownReturns`), settles its round from rule 17's taken step, its defects emitted first. -/
+/-- A review GitHub decides (`githubDecidesOf`, so of a task whose own work is not on main) that does not go on
+(`mergedOf`), and so takes no second branch (`ownReturns`), settles its round from rule 17's taken step, its defects
+emitted first. -/
 theorem afterTaken_reviewing_on (hc : Case.current s r = true)
     (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
-    (hR : Case.stands s r = Reviewing) (hm : mergedOf s t r = false) (hom : onMain (Case.task s r) = false) :
+    (hR : Case.stands s r = Reviewing) (hm : mergedOf s t r = false) (hgd : githubDecidesOf s t r = true) :
     afterTaken s t r = readStep s t r (rateStep s t r
       (settleRound (reviewFrom s t r) (Case.index s r) (completedRow s t r)
         (reviewRound s (Case.task s r) (Case.row s r) t) t (carried s t r) (ended s t r) (worked s t r))) := by
-  have ho : ownReturns s t r = false := by simp only [ownReturns, hom, Bool.false_and]
+  have ho : ownReturns s t r = false := by
+    simp only [ownReturns, onMain_of_githubDecidesOf hgd, Bool.false_and]
   rw [afterTaken_reviewing hc hl (by rw [hR]; decide) (by rw [hR]; decide) (by rw [hR]; decide) (by rw [hR]; decide),
     reviewSt_open hR hm, ho, reviewBase_open hR hm]
-  simp only [hom, Bool.false_eq_true, ↓reduceIte]
+  simp only [hgd, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
 
 /-- The round reads no allocator. -/
 theorem reviewRound_last (x : State) (L : Core.EffectID) (T : Task) (row : Row) (t : Core.Time) :
@@ -3003,8 +3021,9 @@ theorem testFailSt_off_main (hv : Valid s r) (ha : s.attests = false) (hT : onMa
     (testFailSt s t r).1 = true := by
   have hS : (stepTaken s t r).s.attests = false := by rw [stepTaken_off ha hv.2]; exact ha
   have hsb : rowSendsBack (stepTaken s t r).s (Case.task s r) (completedRow s t r) = true := by
-    have hv' : verdictOf (Case.task s r) (completedRow s t r).role (completedRow s t r).verdict = VerdictFail := by
-      unfold verdictOf
+    have hv' : verdictOf (stepTaken s t r).s (Case.task s r) [(Case.task s r).id] (completedRow s t r).role
+        (completedRow s t r).verdict = VerdictFail := by
+      unfold verdictOf githubDecides
       rw [completedRow_verdict, hf, hT]
       simp
     have hst : (standing (Case.task s r) == Testing || standing (Case.task s r) == StepPhase ||
@@ -4151,10 +4170,10 @@ theorem clause_still (hv : Valid s r) (ha : s.attests = false) (hs : Still s t r
       cases hmg : mergedOf s t r
       · rfl
       · exact absurd ⟨Or.inr hV, hmg⟩ hnmf
-    have hTm : onMain (Case.task s r) = false := by
-      cases hm : onMain (Case.task s r)
-      · rfl
+    have hTm : githubDecidesOf s t r = true := by
+      cases hm : githubDecidesOf s t r
       · exact absurd ⟨hV, hm, hmg', ownReturns_off hv ha hmg' hV⟩ hnm
+      · rfl
     have hopen : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundOpen := by
       cases h : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1
       · rfl
@@ -5130,7 +5149,7 @@ def DeferredRound (s : State) (t : Core.Time) (r : Report) : Prop :=
     (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundStuck ∧
     (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).2.1 = .stuckUndecided ∧
     (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).2.2 = 0 ∧ mergedOf s t r = false ∧
-    onMain (Case.task s r) = false
+    githubDecidesOf s t r = true
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (DeferredRound s t r) := by
   unfold DeferredRound; infer_instance
@@ -7037,7 +7056,7 @@ def PassingStep (s : State) (t : Core.Time) (r : Report) : Prop :=
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∨
   Case.stands s r = Reviewing ∧
     (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundApproved ∧
-    (reviewApproves s t r).1 = true ∧ mergedOf s t r = false ∧ onMain (Case.task s r) = false
+    (reviewApproves s t r).1 = true ∧ mergedOf s t r = false ∧ githubDecidesOf s t r = true
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (PassingStep s t r) := by
   unfold PassingStep; infer_instance
@@ -7590,7 +7609,7 @@ def StillAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict ≠ VerdictPass ∧ r.verdict ≠ VerdictFail ∨
   Case.stands s r = Reviewing ∧
     (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundOpen ∧
-    mergedOf s t r = false ∧ onMain (Case.task s r) = false ∨
+    mergedOf s t r = false ∧ githubDecidesOf s t r = true ∨
   Case.stands s r ≠ Planning ∧ Case.stands s r ≠ Retro ∧ Case.stands s r ≠ Implementing ∧
     Case.stands s r ≠ Testing ∧ Case.stands s r ≠ StepPhase ∧ Case.stands s r ≠ Reviewing
 
@@ -7690,7 +7709,7 @@ owner's review-stuck notice; no task moves. -/
 theorem clause_stuck_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hR : Case.stands s r = Reviewing)
     (hround : (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundStuck)
-    (hmg : mergedOf s t r = false) (hown : onMain (Case.task s r) = false) :
+    (hmg : mergedOf s t r = false) (hown : githubDecidesOf s t r = true) :
     StuckAttest s t r (report s t r) := by
   have hc : Case.current s r = true := hv.2
   have hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false := by
@@ -7805,7 +7824,7 @@ def DeferredRoundAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
   (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundStuck ∧
   (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).2.1 = .stuckUndecided ∧
   (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).2.2 = 0 ∧
-  mergedOf s t r = false ∧ onMain (Case.task s r) = false
+  mergedOf s t r = false ∧ githubDecidesOf s t r = true
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (DeferredRoundAttest s t r) := by
   unfold DeferredRoundAttest; infer_instance
@@ -7958,7 +7977,7 @@ def FailedAttest (s : State) (t : Core.Time) (r : Report) : Prop :=
     onMain (Case.task s r) = false ∨
   Case.stands s r = Reviewing ∧
     (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundRejected ∧
-    (reviewRejects s t r).1 = true ∧ onMain (Case.task s r) = false) ∧ mergedOf s t r = false
+    (reviewRejects s t r).1 = true ∧ githubDecidesOf s t r = true) ∧ mergedOf s t r = false
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (FailedAttest s t r) := by
   unfold FailedAttest; infer_instance
@@ -8308,7 +8327,7 @@ theorem afterTaken_failAttest (hv : Valid s r) (_ha : s.attests = true) (hnl : �
     have hf' : (r.verdict == VerdictFail) = true := by rw [hfail]; rfl
     have h1 : (testFailSt s t r).1 = false := by rw [hts]
     simp only [hp', hf', h1, Bool.false_eq_true, ↓reduceIte, failBase, failRt, failReason, hnr]
-  · have hown : onMain (Case.task s r) = false := hTm
+  · have hown : githubDecidesOf s t r = true := hTm
     have hround' : (reviewRound (reviewFrom s t r).s ((reviewFrom s t r).s.tasks.getD (Case.index s r) default)
         (completedRow s t r) t).outcome = .roundRejected := by
       rw [reviewRound_from]; exact RoundRules.copy_outcome hround
@@ -8499,7 +8518,9 @@ theorem normalReturn_of_ret (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     simp only [List.length_map] at this
     rw [this]; exact hlt
   have hTm : onMain (Case.task s r) = false := by
-    rcases hf with ⟨⟨-, -, h⟩ | ⟨-, -, -, h⟩, -⟩ <;> exact h
+    rcases hf with ⟨⟨-, -, h⟩ | ⟨-, -, -, h⟩, -⟩
+    · exact h
+    · exact onMain_of_githubDecidesOf h
   have hmB : onMain ((failBase s t r).s.tasks.getD (Case.index s r) default) = false := by
     obtain ⟨L, ev, he⟩ := failBase_attestTaken (t := t) hc ha hf
     rw [he]
@@ -8674,7 +8695,7 @@ end
 def ReviewAttestRefused (s : State) (t : Core.Time) (r : Report) : Prop :=
   Case.stands s r = Reviewing ∧
     (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundApproved ∧
-    (reviewApproves s t r).1 = false ∧ mergedOf s t r = false ∧ onMain (Case.task s r) = false
+    (reviewApproves s t r).1 = false ∧ mergedOf s t r = false ∧ githubDecidesOf s t r = true
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (ReviewAttestRefused s t r) := by
   unfold ReviewAttestRefused; infer_instance
@@ -8821,7 +8842,7 @@ on nor takes `report`'s second branch. -/
 def ReviewRejectRefused (s : State) (t : Core.Time) (r : Report) : Prop :=
   Case.stands s r = Reviewing ∧
     (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundRejected ∧
-    (reviewRejects s t r).1 = false ∧ mergedOf s t r = false ∧ onMain (Case.task s r) = false
+    (reviewRejects s t r).1 = false ∧ mergedOf s t r = false ∧ githubDecidesOf s t r = true
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (ReviewRejectRefused s t r) := by
   unfold ReviewRejectRefused; infer_instance
@@ -8892,7 +8913,7 @@ theorem failedAttest_cases (hv : Valid s r) (ha : s.attests = true) (hf : Failed
   · exact Or.inl ⟨Or.inl h, hmg⟩
   · have hround : (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 =
         .roundRejected := by rw [roundRule_taken hv ha]; exact hr
-    have hown : onMain (Case.task s r) = false := hTm
+    have hown : githubDecidesOf s t r = true := hTm
     cases hrej : (reviewRejects s t r).1
     · exact Or.inr ⟨h, hround, hrej, hmg, hown⟩
     · exact Or.inl ⟨Or.inr ⟨h, hround, hrej, hTm⟩, hmg⟩
@@ -8969,10 +8990,10 @@ theorem stillAttest_of_still (hv : Valid s r) (ha : s.attests = true) (hs : Stil
           simp only [ownReturns, Bool.and_eq_true] at h
           exact h.1
         exact absurd ⟨hTm, hmg, Or.inr ⟨hV, h⟩⟩ hnom
-    have hTm : onMain (Case.task s r) = false := by
-      cases hm : onMain (Case.task s r)
-      · rfl
+    have hTm : githubDecidesOf s t r = true := by
+      cases hm : githubDecidesOf s t r
       · exact absurd ⟨hV, hm, hmg, hown⟩ hnm
+      · rfl
     have hopen : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundOpen := by
       cases h : (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1
       · rfl
@@ -9233,7 +9254,7 @@ theorem clause_reviewOnMain (hv : Valid s r) (ho : ReviewOnMain s t r) :
   have h1 : (reviewSt s t r).1 = false := by simpa [mergedOf, hRb] using hmg
   rw [afterTaken_reviewing hc hl (by rw [stands_beq hV, stands_beq hV]; decide) (by rw [stands_beq hV]; decide)
     (by rw [stands_beq hV, stands_beq hV]; decide) (by rw [stands_beq hV]; decide)]
-  simp only [h1, hown, hTm, Bool.false_eq_true, ↓reduceIte, failureSt, hRb, reviewBase]
+  simp only [h1, hown, hTm, Bool.not_false, Bool.false_eq_true, ↓reduceIte, failureSt, hRb, reviewBase]
 
 end
 
@@ -9300,7 +9321,7 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
       StaysAttest s t r out (defectsOf s t r ++ roundOf s t r)) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → Case.stands s r = Reviewing →
       (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundStuck →
-      mergedOf s t r = false → onMain (Case.task s r) = false → StuckAttest s t r out) ∧
+      mergedOf s t r = false → githubDecidesOf s t r = true → StuckAttest s t r out) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → DeferredRoundAttest s t r →
       StaysAttest s t r out (defectsOf s t r ++ roundOf s t r)) ∧
     (Valid s r → s.attests = true → ¬ LateReviewed s r → FailedAttest s t r →
@@ -11016,7 +11037,7 @@ def Passing : Prop :=
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (stands s r = Testing ∨ stands s r = StepPhase) ∧ r.verdict = VerdictPass ∨
   stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundApproved ∧
-    Workflow.mergedOf s t r = false ∧ onMain (task s r) = false
+    Workflow.mergedOf s t r = false ∧ Workflow.githubDecidesOf s t r = true
 
 /-- INFRA-3570 spec v129 R7: a test or step that fails, or a review, whose failure names only tasks on main
 (`Workflow.mergedOf`, `recordMergedDefects`'s reading): it stands, records its defects and goes on. -/
@@ -11036,12 +11057,13 @@ whose work is not on main (LEGION 2026-12-17 22:52Z), whose failure holds work n
 def Failed : Prop :=
   ((stands s r = Testing ∨ stands s r = StepPhase) ∧ r.verdict = VerdictFail ∧ onMain (task s r) = false ∨
   stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundRejected ∧
-    onMain (task s r) = false) ∧ Workflow.mergedOf s t r = false
+    Workflow.githubDecidesOf s t r = true) ∧ Workflow.mergedOf s t r = false
 
-/-- INFRA-3570 spec v135, "A review round": the review of a task whose own work is on main, whose failure neither goes
-on nor names failures (R7), is decided by its report alone. -/
+/-- INFRA-3570 spec v135, "A review round": the review GitHub does not decide (the task's own work, or every input its
+step attests, is on main, LEGION 2026-12-20 18:41Z), whose failure neither goes on nor names failures (R7), is decided by
+its report alone. -/
 def ReviewOnMain : Prop :=
-  stands s r = Reviewing ∧ onMain (task s r) = true ∧ Workflow.mergedOf s t r = false ∧
+  stands s r = Reviewing ∧ Workflow.githubDecidesOf s t r = false ∧ Workflow.mergedOf s t r = false ∧
     Workflow.ownReturns s t r = false
 
 /-- Rule 3 (doc.go:433-436): the merger's newest receipt at r.Commit is of s.Generation and the task r.Task names stands
@@ -11067,7 +11089,7 @@ def HeldImplementation : Prop :=
 /-- The review round stuck (doc.go:746-755), for a task whose own work is not on main. -/
 def Stuck : Prop :=
   stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundStuck ∧
-    Workflow.mergedOf s t r = false ∧ onMain (task s r) = false
+    Workflow.mergedOf s t r = false ∧ Workflow.githubDecidesOf s t r = true
 
 /-- A valid report that moves no task. -/
 def Still : Prop :=
@@ -11084,7 +11106,7 @@ def DeferredRound : Prop :=
     (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundStuck ∧
     (RoundRules.roundRule s (task s r) (completedRow s t r) t).2.1 = .stuckUndecided ∧
     (RoundRules.roundRule s (task s r) (completedRow s t r) t).2.2 = 0 ∧ Workflow.mergedOf s t r = false ∧
-    onMain (task s r) = false
+    Workflow.githubDecidesOf s t r = true
 
 /-- Clause 10's outcome (`Workflow.InvalidOutcome`), its cases read from doc.go. -/
 def InvalidOutcome (out : State × List Effect) : Prop :=
@@ -11221,7 +11243,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
       StaysAttestWith S s t r out (defectsOf s t r ++ roundOf s t r)) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → ReportRule.stands s r = Reviewing →
       (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundStuck →
-      mergedOf s t r = false → onMain (Case.task s r) = false → StuckAttestWith S s t r out) ∧
+      mergedOf s t r = false → githubDecidesOf s t r = true → StuckAttestWith S s t r out) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → DeferredRoundAttest s t r →
       StaysAttestWith S s t r out (defectsOf s t r ++ roundOf s t r)) ∧
     (ReportRule.Valid s r → s.attests = true → ¬ ReportRule.Late s r → FailedAttest s t r →

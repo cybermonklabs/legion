@@ -429,7 +429,8 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
     st := if merged then goesOnFailedGate gate st' ti carried ended worked
       else if onMain t && (namedFailed st'.s t row).length > 0 then
         returnWorkGate gate st' ti 0 carried "" ended worked
-      else if onMain t then moveOnGate gate (tellRequestOnMain st' t row «at») ti carried ended worked
+      else if !githubDecides st'.s t (attestedInputs st'.s t t.«at») then
+        moveOnGate gate (tellRequestOnMain st' t row «at») ti carried ended worked
       else settleRoundGate gate st' ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with

@@ -359,7 +359,8 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
     let (merged, st') := recordMergedDefects st t row r
     st := if merged then goesOnFailed st' ti carried ended worked
       else if onMain t && (namedFailed st'.s t row).length > 0 then returnWork st' ti 0 carried "" ended worked
-      else if onMain t then moveOn (tellRequestOnMain st' t row «at») ti carried ended worked
+      else if !githubDecides st'.s t (attestedInputs st'.s t t.«at») then
+        moveOn (tellRequestOnMain st' t row «at») ti carried ended worked
       else round st' ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with

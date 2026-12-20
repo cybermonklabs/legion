@@ -29,12 +29,14 @@ instance (s : State) (t : Task) (ids : List String) : Decidable (GitHubDecides s
   unfold GitHubDecides; infer_instance
 
 /-- doc.go rule 14c: `r`, of `t`'s step, fails the inputs it attests, `inputs`, where its verdict is fail (verdictOf: a
-reviewer's verdict only where `t`'s own work is on main; elsewhere none yet, which INFRA-3570 plan task
-p-mc-review-pass widens), or where it is the reviewer's and names failed tasks, or its row requested changes where
-GitHub decides the step (`GitHubDecides`). -/
+reviewer's verdict only where GitHub does not decide the step, that is where `t`'s own work is on main or every input it
+attests is; elsewhere none yet, which INFRA-3570 plan task p-mc-review-pass widens), or where it is the reviewer's and
+names failed tasks without a pass verdict, or its row requested changes where GitHub decides the step (`GitHubDecides`).
+A reviewer's pass that names failed tasks fails nothing (LEGION 2026-12-20 18:36Z). -/
 def Fails (s : State) (t : Task) (inputs : List String) (row : Row) (r : Report) : Prop :=
-  r.verdict = VerdictFail ∧ (r.role = Reviewer → onMain t = true) ∨
-    r.role = Reviewer ∧ (r.failedTasks ≠ [] ∨ row.decision.state = DecisionChangesRequested ∧ GitHubDecides s t inputs)
+  r.verdict = VerdictFail ∧ (r.role = Reviewer → ¬ GitHubDecides s t inputs) ∨
+    r.role = Reviewer ∧ (r.failedTasks ≠ [] ∧ r.verdict ≠ VerdictPass ∨
+      row.decision.state = DecisionChangesRequested ∧ GitHubDecides s t inputs)
 
 instance (s : State) (t : Task) (inputs : List String) (row : Row) (r : Report) :
     Decidable (Fails s t inputs row r) := by
@@ -291,8 +293,9 @@ theorem fails_iff (s : State) (t : Task) (inputs : List String) (row : Row) (r :
     reportFails s t inputs r.role r.verdict r.failedTasks row.decision = true ↔ Fails s t inputs row r := by
   unfold reportFails verdictOf Fails
   rw [← githubDecides_iff]
-  by_cases hR : r.role = Reviewer <;> by_cases hM : onMain t = true <;>
-    simp [hR, hM, VerdictFail, List.length_pos_iff]
+  by_cases hR : r.role = Reviewer <;> by_cases hG : githubDecides s t inputs = true <;>
+    by_cases hP : r.verdict = VerdictPass <;>
+    simp [hR, hG, hP, VerdictFail, VerdictPass, List.length_pos_iff]
 
 /-- The copy's `attestationReport` refuses with `namedCode`, and where it refuses nothing, the failed inputs it settles
 on hold one exactly where `FailedHolds` says. -/

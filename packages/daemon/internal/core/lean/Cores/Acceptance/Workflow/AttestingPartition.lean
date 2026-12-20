@@ -9,9 +9,10 @@ plan: `PassingStep` (split by `GateLets` and its negation `GateHoldsAny`), `Held
 round at reviewing, `FailedAttest` (split by `NormalReturnAttest` and `EmptyFailedAttest`, `fail_split`),
 `ReviewAttestRefused`, `ReviewRejectRefused`, and, since INFRA-3570 spec v129 R7, the failure every task of which is on
 main (`MergedFailed`), the failure of a task whose own work is on main (`OwnMainFailed`), and, since spec v135 ("A review
-round"), the review of such a task whose failure names no task, decided by its report alone (`ReviewOnMain`). Each case
-but the last three holds work not on main whose failure does not go on (`mergedOf` false and, at a review, the task's
-own work not on main). With `LateReviewed` this covers every valid report on an attesting plan. What each clause pins
+round"), the review GitHub does not decide (`githubDecidesOf` false: the task's own work, or every input its step
+attests, is on main), whose failure names no task, decided by its report alone (`ReviewOnMain`). Each case but the last
+three holds work not on main whose failure does not go on (`mergedOf` false and, at a review, GitHub deciding the step).
+With `LateReviewed` this covers every valid report on an attesting plan. What each clause pins
 is the frame question of `StuckForgesApproval.lean`, `StillDropsMergerOwed.lean` and `StuckForgetsHeldStart.lean`.
 -/
 
@@ -28,7 +29,7 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
     PassingStep s t r ∨ HeldImplementation s r ∨ StillAttest s t r ∨
     (Case.stands s r = Reviewing ∧
       (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundStuck ∧
-      mergedOf s t r = false ∧ onMain (Case.task s r) = false) ∨
+      mergedOf s t r = false ∧ githubDecidesOf s t r = true) ∨
     FailedAttest s t r ∨ ReviewAttestRefused s t r ∨ ReviewRejectRefused s t r ∨
     MergedFailed s t r ∨ OwnMainFailed s t r ∨ ReviewOnMain s t r := by
   by_cases hP : Case.stands s r = Planning ∨ Case.stands s r = Retro
@@ -58,8 +59,8 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
     cases hw : ownReturns s t r
     case true => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
       ⟨onMain_of_ownReturns hw, hm, Or.inr ⟨hR, hw⟩⟩))))))))
-    cases hon : onMain (Case.task s r)
-    case true => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+    cases hon : githubDecidesOf s t r
+    case false => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
       ⟨hR, hon, hm, hw⟩))))))))
     cases ho : (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome
     · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inl ⟨hR, RoundRules.rule_outcome ho, hm, hon⟩)))))
