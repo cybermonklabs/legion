@@ -163,7 +163,19 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		layout, err := installedLayout(ctx, source, appRole, claim.RoleController, served, renames, installed, ghrepo.Repository{})
+		owners, err := source.InstalledOwners(ctx, appRole)
+		if err != nil {
+			return ghconfig.Bundle{}, fmt.Errorf("read the owners the %s App is installed on for %s: %w", appRole, claim.RoleController, err)
+		}
+		// A bundle asked for with no default, as a launch's and an empty-default controller's
+		// refresh ask, records the owners it read only once its mint succeeds, or where there is
+		// no owner to mint: a refused mint would record an owner no replacement pod could be
+		// handed, and the drift read would replace the pod for it at every launch. A named default
+		// records the read before its mint, as every role bundle does (installedLayout).
+		if defaultOwner != "" {
+			installed.record(appRole, owners)
+		}
+		layout, err := bundleDirs(owners, served, renames, ghrepo.Repository{})
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
@@ -174,7 +186,11 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		if owner != "" && !layout.owners[owner] {
 			return ghconfig.Bundle{}, fmt.Errorf("the controller's default owner %q %w", owner, ErrDefaultOwnerNotInstalled)
 		}
-		return mintBundle(ctx, source, appRole, claim.RoleController, true, owner, layout, left, log)
+		bundle, err := mintBundle(ctx, source, appRole, claim.RoleController, true, owner, layout, left, log)
+		if owner == "" && (err == nil || len(layout.owners) == 0) {
+			installed.record(appRole, owners)
+		}
+		return bundle, err
 	}
 }
 
@@ -272,7 +288,9 @@ func (l *LeftOut) left(dir string, roles []AppRole) bool {
 // a launch's addressing has its App's owners from the first launch on.
 //
 // It is what it says and no more: the installations as the last bundle build of that App read
-// them, which may be a minute old and may have been read for another role of the same App.
+// them, which may be a minute old and may have been read for another role of the same App. A
+// controller bundle asked for without a default records its read only after a successful mint,
+// or when the read establishes that there is no owner to mint for.
 // That is what an honest comparison a pod is replaced on may use, while every bundle makes its
 // own read (InstalledOwners): a pod is a thing of the last launch, so comparing it against the
 // last read is the question the drift check asks, and the bundle a replacement pod is handed is
@@ -305,8 +323,7 @@ func NewInstalled() *Installed {
 }
 
 // record holds the owners role's App was read installed on by a bundle's build
-// (installedLayout), replacing what an earlier build's read held: an account that removed the
-// App is gone from the answer at once, as it is from the bundle that read it. It is the one read
+// (installedLayout or ControllerCredential), replacing an earlier read. It is the one read
 // a pod is compared against (GitHubDirs); the boot's read is RecordProof's.
 func (i *Installed) record(role AppRole, owners []string) {
 	if i == nil {
