@@ -115,7 +115,7 @@ func (d *decider) exactSpecs(ctx context.Context, bound batchBound) (int, error)
 	}
 	exact, err := measureSpecs(ctx, d.tx, specEntriesQuery, specs)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("count %d specs exactly: %w", len(specs), err)
 	}
 	var again decided
 	for index, c := range d.counted {
