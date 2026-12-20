@@ -192,7 +192,7 @@ func (b *replayBoot) rewriteIssues(value any) {
 // replayRowSpec is what a row is seeded as: its name, the phase its issue stands in, whether its
 // issue's reviewer completed its round (a person's approval then decides it), whether its
 // implementer's claim is a launch the boot relaunches (the handoff route's), whether its facts take
-// no project barrier (intake.TestHooks.Unserialized), the branch of its pull request ("" for the
+// no project barrier (testpg.TransactUnserialized), the branch of its pull request ("" for the
 // issue's own) and, for a renamed repository, the name the record keeps it under and the name GitHub serves
 // and the facts spell.
 type replayRowSpec struct {
@@ -366,8 +366,12 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 	}
 	b.board.show(key, status)
 	b.board.sequence(key, rank, 1)
-	restore := intake.UseTestHooksFor(number, intake.TestHooks{BeforeTransaction: r.beforeTransaction, AfterPullRequestKeys: r.afterKeys,
-		AfterKeptRead: r.afterKeptRead, Applied: r.appliedFact, Unserialized: spec.unserialized})
+	hooks := intake.TestHooks{BeforeTransaction: r.beforeTransaction, AfterPullRequestKeys: r.afterKeys,
+		AfterKeptRead: r.afterKeptRead, Applied: r.appliedFact}
+	if spec.unserialized {
+		hooks.Transact = testpg.TransactUnserialized
+	}
+	restore := intake.UseTestHooksFor(number, hooks)
 	t.Cleanup(restore)
 	b.mu.Lock()
 	b.rows = append(b.rows, r)

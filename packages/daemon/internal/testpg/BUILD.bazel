@@ -9,6 +9,7 @@ go_library(
         "barrier.go",
         "template.go",
         "testpg.go",
+        "unserialized.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/testpg",
     visibility = ["//packages/daemon:__subpackages__"],

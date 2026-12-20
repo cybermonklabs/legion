@@ -20,6 +20,7 @@ go_test(
     name = "treelock_test",
     srcs = [
         "fallback_test.go",
+        "lock_order_test.go",
         "treelock_test.go",
     ],
     deps = [

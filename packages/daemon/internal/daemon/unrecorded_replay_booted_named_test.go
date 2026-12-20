@@ -52,7 +52,7 @@ func replayNamedSubtests(t *testing.T) {
 	// before any fact lock, so pg_locks shows that wait). The kept facts apply before the live
 	// synchronize, and the final record holds its head.
 	//
-	// The row's facts take no fact lock of their own (TestHooks.Unserialized), but the workflow
+	// The row's facts take no fact lock of their own (testpg.TransactUnserialized), but the workflow
 	// runner each applies through takes it (workflowcore's LockComposition) after the identity lock,
 	// inside the fact's transaction, the recorder's included. So the test holds no fact lock: a hold
 	// across the recorder's transaction stops the recorder at the runner while the hold waits for the

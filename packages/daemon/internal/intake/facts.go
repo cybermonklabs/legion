@@ -3814,25 +3814,24 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 // requests it can record, made before its gate and its transaction (resolveKeptReviews), and then
 // the fact's transaction. unnamed is the pull requests an earlier attempt of the fact recorded
 // without naming them, which this attempt takes the keys of with its own (ErrPullRequestKeyNotHeld).
-// A fact of a test that takes away the barrier and the gate (TestHooks.Unserialized) runs in a
-// transaction counted in facts that takes neither before its handlers
-// (store.TransactUnserializedForTests), so only the identity lock can put it in series with
-// another up to its handlers; a handler that asks for the barrier, such as the workflow core's
-// apply, takes it there, exclusive.
+// A test may run the fact in a transaction of its own (TestHooks.Transact); the one that takes away
+// the barrier and the gate (testpg.TransactUnserialized) takes neither before the handlers, so only
+// the identity lock can put the fact in series with another up to its handlers, and a handler that
+// asks for the barrier, such as the workflow core's apply, takes it there, exclusive.
 func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, unnamed []PullRequestLink, handlers []Handler,
 	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
 	// The fact's transaction names read committed rather than taking the database's default level:
 	// a fact's writes that wait on another transaction's write of their row read that row again once
 	// it commits, the claim's message mark of a listener's report among them
 	// (store.MarkClaimMessageTx), and at repeatable read such a write fails to serialize instead. The
-	// runner's own transaction names it (store.TransactScoped), and so does the test hook's. A join
+	// runner's own transaction names it (store.TransactScoped), and so does testpg's unserialized one. A join
 	// is unchanged by it: an open transaction that names no level is read committed already.
 	transact := func(write func(context.Context, pgx.Tx) error) error {
 		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
 	}
-	if hooks != nil && hooks.Unserialized {
+	if hooks != nil && hooks.Transact != nil {
 		transact = func(write func(context.Context, pgx.Tx) error) error {
-			return store.TransactUnserializedForTests(ctx, pool, write)
+			return hooks.Transact(ctx, pool, write)
 		}
 	}
 	var writes *store.InFlight

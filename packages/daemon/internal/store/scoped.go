@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"testing"
 
 	"github.com/jackc/pgx/v5"
 
@@ -87,24 +86,4 @@ func scopedWrite(what string, scope treelock.Scope, write func(context.Context, 
 		}
 		return write(ctx, tx)
 	}
-}
-
-// TransactUnserializedForTests is the transaction of a fact a test runs with no fact gate and no
-// barrier taken before its body (intake.TestHooks.Unserialized): read committed, counted in facts,
-// and marked the runner's, so a take inside it, such as the workflow core's (corerun's
-// LockComposition), takes the barrier exclusive where it is asked, after what the test puts the
-// fact in series on. On a context whose transaction is open, write joins it and marks nothing.
-// Outside a test binary it panics (testing.Testing), so production opens such a transaction only
-// through TransactScoped.
-func TransactUnserializedForTests(ctx context.Context, pool TxPool, write func(context.Context, pgx.Tx) error) error {
-	if !testing.Testing() {
-		panic("store: TransactUnserializedForTests outside a test binary")
-	}
-	if pg.CommitScoped(ctx) {
-		return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, write)
-	}
-	return pg.TransactRaw(pg.InClass(ctx, pg.ClassFacts), pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
-		treelock.HeldOf(ctx).MarkRunner()
-		return write(ctx, tx)
-	})
 }
