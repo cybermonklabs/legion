@@ -158,6 +158,7 @@ Where reach is unknown, execution rates measured for slow tests and browser shar
 A fresh or daily-pair run counts every test as uncached.
 The selector places a test whose uncached estimate exceeds its time budget first on a leg alone where possible.
 It then places exclusive work, other serial work (external or resource-tagged) and ordinary work, longest first within each group.
+It keeps two reached, non-exclusive tests whose `resources:memory` tags together exceed the leg's memory budget (`.bazelrc`'s `build:ci --local_resources=memory`) on different legs where a leg without such a test exists, since Bazel would run them one after the other on one leg; it refuses a budget that is no whole number of MB, and with no budget line the rule is off.
 It preserves the full uncached sum separately for time limits.
 The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows.
 Each run's directory holds its leg artifacts and `ci-targets` (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`) beside its API object (`gh api repos/{owner}/{repo}/actions/runs/<run> > <artifacts>/<run>/run.json`).
@@ -192,6 +193,7 @@ Each test job's matrix is the leg numbers `targets` writes for it, 1 to the coun
 The selector sizes each class using 600 seconds of expected work per leg, or its longest expected item where that is longer.
 It reserves room for serial tests estimated at 200 seconds or more and spreads serial work up to the greater of 200 seconds or the longest serial test per leg, within the job's maximum of 12, 15 and 7 legs respectively.
 It also spreads uncached work where possible so the existing family and hosted-runner time limits can cover it.
+It takes a leg more, within the same maximum, where the packing would still leave two such clashing tests on one leg.
 A class that selected nothing still takes one leg: GitHub fails a job whose matrix has no row ("Matrix vector 'leg' does not contain any values", `actions/runner`'s `WorkflowTemplateConverter.cs`), and no job's `if:` may read a selection, so the job cannot skip itself.
 That leg's part is empty: `ci-leg.sh restores`, its first step after the download, writes `empty=true`, and every restore, install and setup step of the leg skips on that step output, so the leg runs only its checkout, its download, `ci-leg.sh`'s validate and verdict, which pass a validated empty part, and its upload.
 An empty leg whose entry says `docker` is the exception: targets gave it the test Docker's canary, a `ci-step` test in no part, because the route kept the canary and its class selected no requires-docker test, so `restores` writes `empty=false`, and the leg sets up, runs the canary's step, and passes its empty part in validate and verdict.

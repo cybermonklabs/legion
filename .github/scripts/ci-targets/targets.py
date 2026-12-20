@@ -69,7 +69,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      expected work and spreads serial work, within JOBS' caps. It also spreads uncached work to
      fit the existing family and hosted-runner time limits where possible. A test larger than
      that budget goes first on a leg alone; otherwise LPT places exclusive work first, then other
-     serial (external or resource-tagged) work, then the rest. The listener image's readers
+     serial (external or resource-tagged) work, then the rest, and keeps two reached tests whose
+     resources:memory reservations together exceed the leg's memory budget (.bazelrc's
+     build:ci --local_resources=memory) on different legs, adding a leg where that is needed and
+     the job's cap allows. The listener image's readers
      all go to one more leg, test-x86_64's last, whose preparation builds the image once for them
      (ci-leg.sh prepare), and the class's other tests go to the legs before
      it, so only that leg builds the image and no other waits for it; a selection with no reader
@@ -174,6 +177,14 @@ EXCLUSIVE_TAG = "exclusive"
 # 50601219288 go_vet_linux's host go compiles reached 5.5 GB and load 30 on a 4-CPU test-arm64 leg.
 # Bazel still runs it beside other tests (it is not exclusive), but the packing counts it whole.
 RESOURCE_TAG_PREFIXES = ("cpu:", "resources:cpu:", "resources:memory:")
+# The memory a test leg's Bazel hands its local actions at once: .bazelrc's
+# `build:ci --local_resources=memory=<MB>`. Two tests whose resources:memory reservations together
+# exceed it cannot run at once on a leg, so on one leg they run one after the other: in the merged
+# tree of INFRA-6469, go_vet_linux (7,100 MB, 572 s) and dispatch_checkout_builds_test (5,800 MB,
+# 307 s) shared a leg, and it was the longest. The packing keeps such tests on different legs.
+BAZELRC = Path(".bazelrc")
+LEG_MEMORY_LINE = re.compile(r"^\s*build:ci\s+--local_resources=memory=(\S+)\s*(?:#.*)?$")
+MEMORY_TAG = "resources:memory:"
 # The variables through which a test reads the listener image, which the image leg alone builds.
 IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
@@ -582,6 +593,45 @@ def read_table(path=TIMES):
     return table
 
 
+def leg_memory_budget(path=BAZELRC):
+    """The MB of memory a leg's Bazel hands its local actions at once: the last
+    `build:ci --local_resources=memory=<MB>` line of .bazelrc, as Bazel reads them in order, or None
+    where .bazelrc sets none (Bazel's default then depends on the machine, so no pair is known to
+    clash). A value that is no whole number of MB is refused: which tests can share a leg is
+    then unknown."""
+    if not path.exists():
+        return None
+    budget = None
+    for line in path.read_text().splitlines():
+        match = LEG_MEMORY_LINE.match(line)
+        if match:
+            if not match.group(1).isdigit():
+                raise Refusal(f"{path} sets build:ci --local_resources=memory={match.group(1)}, no whole number of "
+                              f"MB, so which reached tests can share a test leg is unknown: write the MB")
+            budget = int(match.group(1))
+    return budget
+
+
+def memory_reservations(labels, tests):
+    """The MB each label reserves through a resources:memory tag; labels with none are left out."""
+    reservations = {}
+    for label in labels:
+        for tag in tests[label]["tags"]:
+            if tag.startswith(MEMORY_TAG):
+                try:
+                    reservations[label] = float(tag[len(MEMORY_TAG):])
+                except ValueError:
+                    raise Refusal(f"{label} carries {tag}, whose value is no number of MB") from None
+    return reservations
+
+
+def memory_clash(label, part, memory, limit):
+    """Whether label's memory reservation and that of a test already in part exceed limit together,
+    so Bazel would run the two one after the other on a leg."""
+    return (limit is not None and label in memory
+            and any(item in memory and memory[item] + memory[label] > limit for item in part))
+
+
 def nearest_rank_p90(values):
     ordered = sorted(values)
     return ordered[math.ceil(0.9 * len(ordered)) - 1]
@@ -648,8 +698,9 @@ def expected_costs(times, tests, reached, fresh):
     return costs, serial
 
 
-def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=None):
-    """At most `most` legs; give expensive serial work room before packing it."""
+def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=None, memory=None, memory_limit=None):
+    """At most `most` legs; give expensive serial work room before packing it, and a leg more where
+    the packing would leave two tests whose memory reservations clash on one leg."""
     if not times:
         return 0
     share = max(LEG_SECONDS, max(times.values()))
@@ -668,19 +719,30 @@ def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=No
             if all(len(part) <= 1 or math.fsum(cold[label] for label in part) <= cold_limit for part in parts):
                 break
             count += 1
+    if memory and memory_limit is not None:
+        while count < min(most, len(times)):
+            parts, _ = pack(times, count, serial, exclusive, cold, cold_limit, memory, memory_limit)
+            if not any(memory_clash(label, part[:index], memory, memory_limit)
+                       for part in parts for index, label in enumerate(part)):
+                break
+            count += 1
     return count
 
 
-def pack(times, legs, serial=None, exclusive=None, cold=None, cold_limit=None):
-    """LPT packing: exclusive, then other serial, then parallel work."""
+def pack(times, legs, serial=None, exclusive=None, cold=None, cold_limit=None, memory=None, memory_limit=None):
+    """LPT packing: exclusive, then other serial, then parallel work. A test whose memory reservation
+    clashes with one already on a leg (memory_clash) goes to a leg without such a test where one
+    exists."""
     parts, loads, cold_loads = [[] for _ in range(legs)], [0] * legs, [0] * legs
-    serial, exclusive = serial or {}, exclusive or set()
+    serial, exclusive, memory = serial or {}, exclusive or set(), memory or {}
     for label in sorted(times, key=lambda label: (not (cold is not None and cold[label] > cold_limit),
                                                    label not in exclusive, label not in serial, -times[label], label)):
         candidates = [leg for leg in range(legs) if cold is None or not parts[leg]
                       or math.fsum([cold[label], *(cold[item] for item in parts[leg])]) <= cold_limit]
-        leg = min(candidates, key=lambda leg: (loads[leg], bool(parts[leg]), leg)) if candidates else min(
-            range(legs), key=lambda leg: (cold_loads[leg], loads[leg], leg))
+        leg = min(candidates, key=lambda leg: (memory_clash(label, parts[leg], memory, memory_limit), loads[leg],
+                                               bool(parts[leg]), leg)) if candidates else min(
+            range(legs), key=lambda leg: (memory_clash(label, parts[leg], memory, memory_limit), cold_loads[leg],
+                                          loads[leg], leg))
         parts[leg].append(label)
         loads[leg] += times[label]
         if cold is not None:
@@ -872,6 +934,7 @@ def select(args):
     pair = daily_pair == "true"
 
     out = Path(args.out)
+    memory_limit = leg_memory_budget()
     (out / "parts").mkdir(parents=True, exist_ok=True)
     legs, timeouts, ordinary, daily_steps = {}, {}, {}, {}
     for job, (_, most) in JOBS.items():
@@ -886,8 +949,12 @@ def select(args):
         cold = {label: times[label] for label in others}
         budget = cold_budget_seconds(limit, setup, pair)
         capacity = budget
-        count = leg_count(others, most - 1 if image else most, other_serial, exclusive, cold, capacity)
-        parts, expected_loads = pack(others, count, other_serial, exclusive, cold, capacity)
+        # A test that runs alone (exclusive) or is expected to be a cache hit (not serial) holds no
+        # memory beside another test.
+        memory = memory_reservations([label for label in other_serial if label not in exclusive], tests)
+        count = leg_count(others, most - 1 if image else most, other_serial, exclusive, cold, capacity, memory,
+                          memory_limit)
+        parts, expected_loads = pack(others, count, other_serial, exclusive, cold, capacity, memory, memory_limit)
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)

@@ -1209,6 +1209,49 @@ class WorkThatRuns(unittest.TestCase):
                     self.assertEqual([[label for label in legs[n]["labels"] if label in heavy] for n in ("1", "2")],
                                      [["//h:first_test"], ["//h:second_test"]])
 
+    def test_tests_whose_memory_clashes_go_to_different_legs(self):
+        # Bazel admits a test while the memory reserved beside it fits the leg's budget, .bazelrc's
+        # build:ci --local_resources=memory, so two tests whose resources:memory tags exceed it
+        # together run one after the other on one leg. Two such 500 s tests in a merge group cost
+        # one leg by work, so the packing takes a second leg for them; a pair that fits, or a tree
+        # whose .bazelrc names no budget, keeps one leg. A budget that is no number is refused.
+        heavy = ["//m:first_test", "//m:second_test"]
+        short = [f"//m:short_{n}_test" for n in range(3)]
+        rows = {label: {"uncached_seconds": 500} for label in heavy}
+        rows.update({label: {"uncached_seconds": 10} for label in short})
+        for memory, rc, legs_wanted in (((7100, 5800), "build:ci --local_resources=memory=9600\n", [1, 2]),
+                                        ((4000, 5000), "build:ci --local_resources=memory=9600\n", [1]),
+                                        ((7100, 5800), "build:ci --jobs=4\n", [1])):
+            with self.subTest(memory=memory, rc=rc):
+                fixture = {label: {"kind": "sh_test", "tags": [f"resources:memory:{mb}"]}
+                           for label, mb in zip(heavy, memory)}
+                fixture.update({label: {"kind": "sh_test"} for label in short})
+                graph = Graph(graph=fixture, table={"targets": rows})
+                graph.change(".bazelrc", rc)
+                self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+                self.assertEqual(graph.leg_numbers()["test-arm64"], legs_wanted)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], heavy + short)
+                if legs_wanted == [1, 2]:
+                    self.assertEqual(sorted(sorted(label for label in legs[n]["labels"] if label in heavy)
+                                            for n in ("1", "2")), [["//m:first_test"], ["//m:second_test"]])
+        graph = Graph(graph={heavy[0]: {"kind": "sh_test", "tags": ["resources:memory:7100"]}},
+                      table={"targets": rows})
+        graph.change(".bazelrc", "build:ci --local_resources=memory=HOST_RAM*.5\n")
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 1)
+        self.assertIn("no whole number of MB", graph.stderr)
+
+    def test_a_memory_clash_moves_a_test_to_a_leg_without_one(self):
+        # Longest first onto the least-loaded leg puts the 450 s test beside the 500 s one, whose
+        # reservation it cannot share 9,600 MB with: it goes to the other leg instead.
+        targets = QueryFailures().module()
+        costs = {"//p:long": 1000, "//p:first": 500, "//p:second": 450}
+        memory = {"//p:first": 7100, "//p:second": 5800}
+        parts, _ = targets.pack(costs, 2, costs, set(), None, None, memory, 9600)
+        self.assertCountEqual(parts, [["//p:long", "//p:second"], ["//p:first"]])
+        parts, _ = targets.pack(costs, 2, costs, set(), None, None, memory, 13000)
+        self.assertCountEqual(parts, [["//p:long"], ["//p:first", "//p:second"]])
+
     def test_an_unreached_test_adds_only_its_cache_check(self):
         # A change to a file ci.yaml executes selects every test, but bazel-diff still names what
         # the change reaches: the unreached 900 s test is a remote-cache hit, so both tests share
