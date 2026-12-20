@@ -575,17 +575,17 @@ func TestAMergeQueueRemovalTheStreamRefusesEndsTheRow(t *testing.T) {
 	row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now()))
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleMerger))
 
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("the merge-queue removal the stream refused = %v, want the row ended", err)
-	}
+	err := runner.execute(context.Background(), row)
 	if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic {
 		t.Fatalf("publishes = %#v, want the one to %s the stream refused", published, topic)
 	}
+	settleFinalAnswer(t, runner, logs, row, err)
 	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "pullRequest": float64(86),
 		"head": "sha-1", "topic": topic})
 	cause := notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_m"}
 	publisher.err = fmt.Errorf("publish notice to the merger's topic: %w", cause)
-	if err := runner.execute(context.Background(), row); !errors.Is(err, cause) {
+	retried := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now()))
+	if err := runner.execute(context.Background(), retried); !errors.Is(err, cause) {
 		t.Fatalf("the merge-queue removal its merger did not confirm = %v, want the answer as a failure, retried", err)
 	}
 }

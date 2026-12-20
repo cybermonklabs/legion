@@ -179,10 +179,11 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // 4xx except a 408, any 429, a complete coded 401 BROKER_TOKEN_NOT_ACTIVE whose exact presentation
 // the broker token transport invalidated, and the 404 of a role with no live holder) refuse every
 // attempt until something outside this daemon changes, so each finishes undelivered with one
-// ERROR line rather than holding every later notice to that architect behind the fence
-// (refusedForGood). A holder only unresponsive — its session past the listener's live window and
-// still inside its gone horizon — holds the role yet, so its notice is kept whole: no copy is spent
-// and no slot of the re-hold schedule with it, and the row waits
+// ERROR line rather than holding every later notice to that architect behind the fence: the run
+// carries the answer to settle (roleRefusalEnd), and the row's finish logs the line once it
+// commits (finishRefused). A holder only unresponsive — its session past the listener's live
+// window and still inside its gone horizon — holds the role yet, so its notice is kept whole: no
+// copy is spent and no slot of the re-hold schedule with it, and the row waits
 // (wait.ErrWaiting), tried again on the outbox's backoff until the session's heartbeats land,
 // which is what reaches a session stalled under box load once it answers again
 // (dispatch://INFRA-392). That answer is logged as the wait it is, naming the holder and the
@@ -196,8 +197,8 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // ERROR line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused) but the
 // record below. Any other failure is the row's, retried on its backoff. A notice of a pod that no
 // path can read writes how each ending handled here that finishes its row ended on the store's
-// record of that read (noReaderNoticeEnded), and its refused finish writes that the listener refused
-// it (refusedNoReaderEnd); where the re-hold queues a copy, the copy writes the record when it ends,
+// record of that read (noReaderNoticeEnded), and a refused finish writes how the listener refused
+// it (noReaderRefusalEnd); where the re-hold queues a copy, the copy writes the record when it ends,
 // and where it queues none, the re-hold writes it (reholdNotice). A delivery
 // writes nothing over a report of the same publish's failed forward that a re-hold already
 // handled, since an earlier listener can send that report before its answer reaches this
@@ -248,18 +249,17 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 		return nil
 	case errors.As(published, &refused):
-		r.log.Error("outbox notice finished undelivered: its architect's session does not advertise the delivery mode",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "holder", refused.Holder, "error", published)
-		return r.endNoticeLocally(ctx, row, payload,
-			"not delivered: its architect's session does not take the notice's delivery mode")
+		return newRoleRefusalEnd(published, "not delivered: its architect's session does not take the notice's delivery mode", func() {
+			r.log.Error("outbox notice finished undelivered: its architect's session does not advertise the delivery mode",
+				"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "holder", refused.Holder, "error", published)
+		})
 	case errors.As(published, &denied):
-		r.log.Error("outbox notice finished undelivered: the listener's NATS grant denied the forward to its architect",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "reason", denied.Message, "error", published)
-		return r.endNoticeLocally(ctx, row, payload,
-			"not delivered: the listener's NATS grant denied the forward to its architect")
-	case r.refusedForGood(refusal, "the notice",
-		"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect):
-		return r.endNoticeLocally(ctx, row, payload, refusal.noticeOutcome())
+		return newRoleRefusalEnd(published, "not delivered: the listener's NATS grant denied the forward to its architect", func() {
+			r.log.Error("outbox notice finished undelivered: the listener's NATS grant denied the forward to its architect",
+				"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "reason", denied.Message, "error", published)
+		})
+	case refusal != nil:
+		return r.roleRefusalEndOf(refusal, "notice", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
 	case errors.Is(published, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the notice for %s waits for its architect %s, whose session the listener reports %s: %w",
 			row.Issue, architect, notify.StateUnresponsive, published)
@@ -329,9 +329,9 @@ func (r *outbox) leasedNoticeSettle(ctx context.Context, row record.OutboxRow, n
 // again. A row that waits writes nothing. A row whose copy is queued in its place, or that a
 // re-hold ends with no copy, writes nothing here either: the re-hold clears the record while the
 // copy waits, or writes how the notice ended (reholdNotice). The controller's row writes the
-// controller's record (controllerNotice), never the architect's. A row the listener refused for the
-// message itself writes its record in its refused finish's own transaction instead
-// (refusedNoReaderEnd).
+// controller's record (controllerNotice), never the architect's. A row ended by a final answer, the
+// listener's refusal of the message itself among them, writes its record in its refused finish's
+// own transaction instead (noReaderRefusalEnd).
 func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
 	observed, ok := noReaderNoticeRow(row.ID, notice)
 	if !ok {
@@ -357,19 +357,18 @@ func noReaderNoticeRow(row int64, notice record.Notice) (int64, bool) {
 	return cmp.Or(notice.ResendOf, row), true
 }
 
-// refusedNoReaderOutcome starts the outcome refusedNoReaderEnd writes on the store's record of a
-// read of a pod no path can read, for a notice whose message the listener refused for the message
-// itself; the refusal, as the row keeps it, follows it.
+// refusedNoReaderOutcome starts the outcome a notice whose message the listener refused for the
+// message itself writes on the store's record of a read of a pod no path can read
+// (noReaderRefusalEnd); the refusal, as the row keeps it, follows it.
 const refusedNoReaderOutcome = "not delivered: the listener refused the message itself: "
 
-// refusedNoReaderEnd selects the record write for a row whose message the listener refused
-// (messageRefused, finishRefused). Only architect and controller notices are decoded.
+// noReaderRefusalEnd selects the record write for a row that a refusal ends (finishRefused):
+// outcome is how the refusal ended the notice. Only architect and controller notices are decoded.
 // noReaderNoticeRow selects the original row, and noReaderRecordEndedTx writes the end for that
-// row's recipient, as it does for ordinary endings. The outcome includes the refusal as the row
-// and its ERROR line keep it (kept), with no moment of delivery. endRefused runs the write before
-// the delete in the finish's own transaction, so both commit together or neither does. Other rows
-// return no write.
-func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(context.Context, pgx.Tx) error, error) {
+// row's recipient, as it does for ordinary endings, with no moment of delivery. endRefused and
+// endNotice run the write before the delete in the finish's own transaction, so both commit
+// together or neither does. Other rows return no write.
+func (r *outbox) noReaderRefusalEnd(row record.OutboxRow, outcome string) (func(context.Context, pgx.Tx) error, error) {
 	recipient := store.NoReaderArchitect
 	switch row.Kind {
 	case record.OutboxKindNotice:
@@ -394,7 +393,7 @@ func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(con
 		return nil, nil
 	}
 	return func(ctx context.Context, tx pgx.Tx) error {
-		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, recipient, "", refusedNoReaderOutcome+kept)
+		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, recipient, "", outcome)
 	}, nil
 }
 

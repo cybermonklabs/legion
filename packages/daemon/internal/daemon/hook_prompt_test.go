@@ -120,8 +120,9 @@ func TestAHookPromptTheStreamRefusesEndsTheRow(t *testing.T) {
 	if !permanentRefusal(row, err) {
 		t.Fatalf("the hook prompt the stream refused = %v (permanent=%t), want *keptRoleMessageUndelivered so finishRefused posts the issue message", err, permanentRefusal(row, err))
 	}
-	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "hook": firedHook.Hook,
-		"role": string(claim.RoleImplementer), "count": float64(firedHook.Count)})
+	if lines := loggedLines(t, logs.String(), `"level":"ERROR"`); len(lines) != 0 {
+		t.Fatalf("ERROR lines %v before the row's settle, want none: the row's finish logs the line once it commits", lines)
+	}
 
 	// End-to-end through the outbox: one ERROR line and the issue message naming status and code.
 	dbLogs := &syncBuffer{}

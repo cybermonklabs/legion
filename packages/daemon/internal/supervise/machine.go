@@ -3601,10 +3601,10 @@ type UpdateAskOutcome int
 const (
 	// UpdateAskDelivered is a publish that reached a session: the claim is marked asked.
 	UpdateAskDelivered UpdateAskOutcome = iota + 1
-	// UpdateAskUndelivered is a publish no live session took: the role's topic has no holder
-	// (notify.ErrNoHolder), the message bus stream refused the ask (notify.ErrStreamRefused), or
-	// the listener gave any other answer it gives the ask however often it is sent
-	// (notify.FinalRefusal). Nothing is marked, so the sweep asks the claim again.
+	// UpdateAskUndelivered is a publish no live session took because the role's topic has no
+	// holder (notify.ErrNoHolder). Nothing is marked, so the sweep asks the claim again. A final
+	// answer the listener gives the ask however often it is sent is the publish's error instead,
+	// and the outbox ends the ask's row on it.
 	UpdateAskUndelivered
 	// UpdateAskAlreadyDelivered is an ask of a round an earlier ask of which reached a session:
 	// nothing is published.

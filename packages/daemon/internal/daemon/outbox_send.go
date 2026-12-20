@@ -97,9 +97,9 @@ func (r *outbox) beforeRoleSend(ctx context.Context, row record.OutboxRow) error
 
 // noticeEndedLocally is a Notice row whose own execution already ran its pre-end action (a
 // hand-over, a parked decision or a controller copy, each written under the row's lease by
-// leasedSettle, a final-refusal log, or the one line of a close-wait notice whose issue left
-// verifying) and now commits its logical terminal end in one transaction with its leased finish
-// (endNotice), as the end of a notice the listener refused for the message itself does
+// leasedSettle, the line of a notice no architect will take, or the one line of a close-wait
+// notice whose issue left verifying) and now commits its logical terminal end in one transaction
+// with its leased finish (endNotice), as the end of a notice a final answer refused does
 // (finishRefused): a lost finish loses that end with it, and the row's next run evaluates it
 // again. Bare record.ErrNoticeEnded instead marks a row that observed state.Ended: a surviving
 // continuation, which still must run its own kept-claim hand-over before finishing, or the same
@@ -204,9 +204,9 @@ func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, ha
 
 // endNotice is the one transaction of a notice row's local end (finishEndedNotice, for each local
 // end a run returns, the drop of a close-wait notice whose issue left verifying among them, and the
-// end of a notice the listener refused for the message itself, finishRefused), so a finish that is
-// lost loses the end with it: follow where set, a write that takes the lifecycle serializer before
-// every settlement lock (refusedNoReaderEnd), then the settlement's locks, the terminal marker under
+// end of a notice a final answer refused, finishRefused), so a finish that is lost loses the end
+// with it: follow where set, a write that takes the lifecycle serializer before every settlement
+// lock (noReaderRefusalEnd), then the settlement's locks, the terminal marker under
 // the row's lease (EndNotice), the settlement of what its catch-up named and the physical finish;
 // told runs once it commits. A lease another run holds, or a row gone, answers
 // record.ErrOutboxLeaseLost and rolls the whole transaction back.

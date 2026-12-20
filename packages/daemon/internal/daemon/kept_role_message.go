@@ -29,6 +29,8 @@ const keptRoleMessageHoldBound = time.Hour
 type keptRoleMessage struct {
 	// what names the kind in the end's error: "the hook prompt".
 	what string
+	// noun names the kind in the line of a final answer: "hook prompt".
+	noun string
 	// subject names this message in the row's waits and errors and in the wake it asks for: "the
 	// review hook's prompt for LEGION-208", "the end of LEGION-208's testing phase".
 	subject string
@@ -46,8 +48,9 @@ type keptRoleMessage struct {
 	fields []any
 }
 
-// keptRoleMessageOutcome separates a refusal already logged at ERROR from an end before a
-// publish. Only hookPrompt converts either outcome to an issue-message failure.
+// keptRoleMessageOutcome is a kept role message's end before a publish, or its final answer
+// (refusal), whose cause is then the run's end that carries the answer's line to the row's finish
+// (roleRefusalEnd). Only hookPrompt converts either outcome to an issue-message failure.
 type keptRoleMessageOutcome struct {
 	what    string
 	why     string
@@ -165,9 +168,10 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //     and the row ends at that run with one ERROR line and no follow-up of the kind
 //     (messageRefused, permanentRefusal, finishRefused);
 //   - every other final refusal, including a message bus stream refusal: the row ends undelivered
-//     with one ERROR line built from the flow's name and the classified status, code and stream
-//     detail (refusedForGood). A typed outcome lets only the hook prompt turn this end into an
-//     atomic issue-message failure;
+//     with one ERROR line built from the message's noun and the classified status, code and
+//     stream detail, which the row's finish logs once it commits (roleRefusalEndOf,
+//     finishRefused). A typed outcome lets only the hook prompt turn this end into an atomic
+//     issue-message failure;
 //   - every other failure (a 5xx, a 504, a transport error, a 408, any 429, or a broker
 //     401 whose token was dropped): the error is returned, wrapped with the message's subject,
 //     and the row keeps its retry under its own key.
@@ -188,7 +192,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused): no notice,
 // no message on the issue, not the one an undelivered hook prompt writes either. A notice of a pod
 // no path can read writes only how it ended on the store's record of that read
-// (refusedNoReaderEnd). The listener refuses the same message the same way however often it is
+// (noReaderRefusalEnd). The listener refuses the same message the same way however often it is
 // sent, so a retry would never end.
 //
 // The six other executors each have their own rules for the publisher's other answers:
@@ -210,10 +214,10 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // the time a role nobody holds is claimed; and updateAsk's round ends at its bound whether or not
 // the role answers. So whoever changes the rule for a topic with no holder must read all ten
 // flows over nine kinds, the three of this flow and roleMessage's conflict-notice flow among them,
-// not this function alone. All ten end the row with one ERROR line on the stream's refusal
-// (notify.ErrStreamRefused) and on every other answer the listener gives the message however often
-// it is sent (notify.FinalRefusal, refusedForGood), a 403 capability or publish denial among them:
-// a retry could only repeat the refusal for ever.
+// not this function alone. All ten end the row with one ERROR line, logged once the row's finish
+// commits (roleRefusalEnd, finishRefused), on the stream's refusal (notify.ErrStreamRefused) and on
+// every other answer the listener gives the message however often it is sent (notify.FinalRefusal),
+// a 403 capability or publish denial among them: a retry could only repeat the refusal for ever.
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageOutcome, error) {
 	wake, err := r.claimWakeOf(ctx, token)
 	if err != nil {
@@ -241,8 +245,8 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		return nil, nil
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return nil, boundedRoleRetry{at: bound, err: wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)}
-	case r.refusedForGood(refusal, m.what, m.fields...):
-		return &keptRoleMessageOutcome{what: m.what, cause: err, refusal: refusal}, nil
+	case refusal != nil:
+		return &keptRoleMessageOutcome{what: m.what, cause: r.roleRefusalEndOf(refusal, m.noun, m.fields...), refusal: refusal}, nil
 	}
 	return nil, boundedRoleRetry{at: bound, err: fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)}
 }

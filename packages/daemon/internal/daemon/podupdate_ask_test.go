@@ -225,9 +225,7 @@ func TestPodUpdateAskTheStreamRefusesEndsTheRow(t *testing.T) {
 	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleImplementer: askedRound})
 	row := askRow(t, runner, claim.RoleImplementer)
 
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("the ask the stream refused = %v, want the row ended", err)
-	}
+	settleFinalAnswer(t, runner, logs, row, runner.execute(context.Background(), row))
 	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "round": askedRound,
 		"role": string(claim.RoleImplementer), "topic": notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))})
 	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 0 {

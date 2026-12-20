@@ -111,8 +111,8 @@ func TestAPhaseEndedMessageRetriesAnUnconfirmedDeliveryEndsFinalRefusalsAndWaits
 			publisher.err = fmt.Errorf("publish notice to the tester's topic: %w", tc.err)
 			err := runner.execute(ctx, row)
 			if tc.final {
-				if err != nil {
-					t.Fatalf("the phase-ended message answered %v = %v, want the row ended: the listener refuses it however often it is sent", tc.err, err)
+				if !permanentRefusal(row, err) {
+					t.Fatalf("the phase-ended message answered %v = %v, want its final answer, which ends the row at its settle: the listener refuses it however often it is sent", tc.err, err)
 				}
 				return
 			}

@@ -42,6 +42,10 @@ body: |-
     A continuation that finishes after its logical notice already ended publishes nothing and
     now logs INFO `outbox notice finished without publishing: its logical notice already ended`
     after its finish commits, with `row`, `kind` and `issue` fields.
+    Each final refusal's ERROR line, and its kind's follow-up, comes only once the row's
+    lease-fenced finish commits: a run whose finish fails, rolls back or loses its lease to another
+    run logs no final refusal, so the run that does end the row logs the one line. An update ask
+    that met a final refusal is no longer counted an undelivered ask; its row ends on the answer.
 
     A state event the stream refuses now ends its row with an ERROR line naming the dropped
     sequence, as a denied publish or a message the listener refuses already did. It no longer

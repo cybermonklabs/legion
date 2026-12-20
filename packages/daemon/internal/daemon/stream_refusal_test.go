@@ -43,6 +43,23 @@ func streamRefusedLine(t *testing.T, logs string, fields map[string]any) map[str
 	return line
 }
 
+// settleFinalAnswer settles row, leased in runner's pool, on err, its run's answer, as runRow does,
+// and fails the test unless err is a final answer that ends the row (permanentRefusal), the run
+// logged no ERROR line before the settle, and the settle ended the row.
+func settleFinalAnswer(t *testing.T, runner *outbox, logs *syncBuffer, row record.OutboxRow, err error) {
+	t.Helper()
+	if !permanentRefusal(row, err) {
+		t.Fatalf("the run of row %d = %v, want its final answer, on which its settle ends the row", row.ID, err)
+	}
+	if lines := loggedLines(t, logs.String(), `"level":"ERROR"`); len(lines) != 0 {
+		t.Fatalf("ERROR lines %v before the settle of row %d, want none: the row's finish logs the line once it commits", lines, row.ID)
+	}
+	runner.settle(context.Background(), row, err)
+	if outboxRowStands(t, runner.pool, row.ID) {
+		t.Fatalf("row %d stands after its settle, want it ended", row.ID)
+	}
+}
+
 // A role message whose forward the message bus stream refuses is answered 409 stream_refused, with
 // no Retry-After, by a listener that tells the stream's refusal apart, the only listener that
 // answers it: the stream refuses that message however often it is sent (a sealed stream, a message
@@ -70,13 +87,13 @@ func TestARoleMessageTheStreamRefusesEndsWithOneError(t *testing.T) {
 	logs := &syncBuffer{}
 	// The publisher sends on the server's own transport, whose connections no other test's server
 	// closes (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
-	runner := &outbox{pool: pool, records: records, log: jsonLogger(logs), notices: notify.NewWithTransport(listener.URL, listener.Client().Transport)}
+	runner := &outbox{pool: pool, records: records, log: jsonLogger(logs), now: time.Now,
+		notices: notify.NewWithTransport(listener.URL, listener.Client().Transport)}
 
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("execute a role message the stream refused = %v, want the row ended: the stream refuses it however often it is sent", err)
-	}
+	err := runner.execute(context.Background(), row)
 	if got := publishes.Load(); got != 1 {
 		t.Fatalf("the listener was sent %d publishes, want the one the stream refused", got)
 	}
+	settleFinalAnswer(t, runner, logs, row, err)
 	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "role": "implementer"})
 }

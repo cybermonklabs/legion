@@ -2574,14 +2574,30 @@ func (r *keptRun) retryRow(row record.OutboxRow, runErr error) error {
 }
 
 // settleRow settles a row whose run returned runErr as its lane settles it (outbox.go's settle).
-// An end of the row's logical notice, the run's own or one it observed, and an end RetryOutbox
-// finds already committed, go to the runner's finalizer (finishEndedNotice), which owes the
-// kept-claim hand-over only for an end the run did not make itself; any other error is retried
-// (retryRow). settle itself is not called: it retries on the row's backoff by the runner's clock
-// and finishes a refusal no retry repairs, where the run's compressed time retries every failure
-// at once. A finalizer that fails leaves the row leased, as settle leaves it, so the run lets that
-// lease lapse as it lets a crash's (noteCrash).
+// A final answer of the listener the run carries (roleRefusalEnd) is settled by settle itself,
+// which finishes the row refused and logs the answer's line once that finish commits
+// (finishRefused). An end of the row's logical notice, the run's own or one it observed, and an
+// end RetryOutbox finds already committed, go to the runner's finalizer (finishEndedNotice), which
+// owes the kept-claim hand-over only for an end the run did not make itself; any other error is
+// retried (retryRow). settle is not called for those: it retries on the row's backoff by the
+// runner's clock, where the run's compressed time retries every failure at once. A finish that
+// fails leaves the row leased, as settle leaves it, so the run lets that lease lapse as it lets a
+// crash's (noteCrash).
 func (r *keptRun) settleRow(row record.OutboxRow, runErr error) error {
+	var end *roleRefusalEnd
+	if errors.As(runErr, &end) {
+		r.runner.settle(r.ctx, row, runErr)
+		var leased bool
+		if err := r.pool.QueryRow(r.ctx, "select exists (select 1 from outbox where id = $1 and lease_token = $2)",
+			row.ID, row.LeaseToken).Scan(&leased); err != nil {
+			return fmt.Errorf("read the lease of outbox row %d after its settle: %w", row.ID, err)
+		}
+		if leased {
+			r.tracef("finish-lost id=%d: the finish of its final answer failed and left its lease", row.ID)
+			r.noteCrash(row)
+		}
+		return nil
+	}
 	handOverKept := true
 	if errors.Is(runErr, record.ErrNoticeEnded) {
 		var local noticeEndedLocally

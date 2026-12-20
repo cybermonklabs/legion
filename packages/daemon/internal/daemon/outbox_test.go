@@ -1432,12 +1432,11 @@ func TestOutboxControllerNoticeTheStreamRefusesEndsTheRow(t *testing.T) {
 	logs := &syncBuffer{}
 	runner := &outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records, notices: publisher, log: jsonLogger(logs), now: time.Now}
 
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("execute a controller notice the stream refused = %v, want the row ended", err)
-	}
+	settleFinalAnswer(t, runner, logs, row, runner.execute(context.Background(), row))
 	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "kind": "held", "topic": controllerRoleTopic})
 	publisher.err = errors.New("listener unavailable")
-	if err := runner.execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "listener unavailable") {
+	retried := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
+	if err := runner.execute(context.Background(), retried); err == nil || !strings.Contains(err.Error(), "listener unavailable") {
 		t.Fatalf("a controller notice the listener did not take = %v, want the failure, retried", err)
 	}
 }
@@ -1496,27 +1495,27 @@ func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now()))
-	publisher := &outboxPublisher{err: fmt.Errorf(`publish notice to notifications.role.implementer: listener returned 403 Forbidden: {"reason":"capability","holder":"ses_impl"}: %w`,
-		notify.ErrRefusedByHolder{Holder: "ses_impl"})}
+	publisher := &outboxPublisher{}
 	client := &outboxDispatch{}
 	runner := &outbox{pool: pool, records: records, log: quietLogger(), notices: publisher, dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("execute a role message its holder refused: %v", err)
-	}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_impl"`
-	publisher.err = fmt.Errorf(`publish notice to notifications.role.implementer: listener returned 403 Forbidden: {"error":%q}: %w`, denial, notify.ErrPublishDenied{Message: denial})
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("execute a role message the listener was denied: %v", err)
+	for _, answer := range []error{
+		fmt.Errorf(`publish notice to notifications.role.implementer: listener returned 403 Forbidden: {"reason":"capability","holder":"ses_impl"}: %w`,
+			notify.ErrRefusedByHolder{Holder: "ses_impl"}),
+		fmt.Errorf(`publish notice to notifications.role.implementer: listener returned 403 Forbidden: {"error":%q}: %w`, denial, notify.ErrPublishDenied{Message: denial}),
+		fmt.Errorf(`publish notice to notifications.role.implementer: listener returned 409 Conflict: {"error":%q}: %w`,
+			streamRefusal, notify.ErrStreamRefused{Message: streamRefusal}),
+	} {
+		logs := &syncBuffer{}
+		runner.log, publisher.err = jsonLogger(logs), answer
+		refused := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now()))
+		settleFinalAnswer(t, runner, logs, refused, runner.execute(context.Background(), refused))
+		var stream notify.ErrStreamRefused
+		if errors.As(answer, &stream) {
+			streamRefusedLine(t, logs.String(), map[string]any{"row": float64(refused.ID), "issue": refused.Issue, "role": "implementer"})
+		}
 	}
-	logs := &syncBuffer{}
-	runner.log = jsonLogger(logs)
-	publisher.err = fmt.Errorf(`publish notice to notifications.role.implementer: listener returned 409 Conflict: {"error":%q}: %w`,
-		streamRefusal, notify.ErrStreamRefused{Message: streamRefusal})
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("execute a role message the stream refused: %v", err)
-	}
-	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "role": "implementer"})
 	runner.log = quietLogger()
 	for _, reason := range []string{notify.ReasonReceiptTimeout, notify.ReasonDeliveryFailed} {
 		publisher.err = fmt.Errorf("publish notice to notifications.role.implementer: listener returned 504 Gateway Timeout: %w", notify.ErrNotDelivered{Reason: reason, Holder: "ses_impl"})
@@ -1740,7 +1739,7 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 //
 // A notice of a pod no path can read (record.WorkspaceNoReaderNotice), the architect's, a copy of
 // it a re-hold queued (record.Notice.ResendOf) and the controller's, also writes how it ended on the
-// store's record of that read, in the finish's own transaction (refusedNoReaderEnd): its
+// store's record of that read, in the finish's own transaction (noReaderRefusalEnd): its
 // recipient's end says the listener refused the message itself, then the refusal, with no moment of
 // delivery, a copy writing the record of the row it copies, and the other recipient's end stays as
 // it was. Where the store refuses that write, the row is kept with no refusal line, and its run

@@ -160,7 +160,8 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 		return nil
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
-		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
+		what: "the merge-queue removal of " + row.Issue, noun: "merge-queue removal of " + row.Issue,
+		message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",
 		delivered:  "outbox merge-queue removal delivered to the merger"})
 }
@@ -168,9 +169,9 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 // heldMessage is one message a row delivers to a role of its issue and holds until a session of
 // that role takes it (deliverHeld): the issue, the message's phase, the role's claim token and
 // role, what names the message in the row's waits and errors ("the merge-queue removal of
+// LEGION-208"), noun names it in the line of a final answer ("merge-queue removal of
 // LEGION-208"), the text published, the attributes of the row's log lines, and the two lines the
-// delivery itself logs: the row's end on a claim that failed or retired, and the delivery. A final
-// refusal's line is built from what by the shared classifier (refusedForGood). Each
+// delivery itself logs: the row's end on a claim that failed or retired, and the delivery. Each
 // message is for the session of the role's current launch: it is published only once that launch
 // has registered its session, and while the role's claim has no launch yet the row waits for the
 // claim's first launch to register its session, whatever the listener would answer. It is
@@ -191,6 +192,7 @@ type heldMessage struct {
 	token               claim.Token
 	role                claim.Role
 	what                string
+	noun                string
 	message             string
 	attributes          []any
 	claimEnded          string
@@ -231,11 +233,12 @@ type heldMessage struct {
 // one its record holds now: the row waits while its machine starts it again, on its session, for
 // the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). A message the message
 // bus stream refuses (notify.ErrStreamRefused) ends the row undelivered with one ERROR line, built
-// from m.what with the topic, status, code and stream detail. Every other final refusal
+// from m.noun with the topic, status, code and stream detail. Every other final refusal
 // (notify.FinalRefusal: a holder that does not advertise the delivery mode and a forward the
-// listener's own NATS grant denies among them) ends it with the same classified diagnostic
-// (refusedForGood), but a message the listener refuses for itself (notify.ErrMessageRefused),
-// which ends with one ERROR line and no follow-up (messageRefused, finishRefused). A holder that
+// listener's own NATS grant denies among them) ends it with the same classified diagnostic. The
+// run carries the answer to settle (roleRefusalEndOf), and the line is logged once the row's finish
+// commits (finishRefused). A message the listener refuses for itself (notify.ErrMessageRefused)
+// ends with one ERROR line and no follow-up (messageRefused, finishRefused). A holder that
 // did not confirm in time (notify.ErrNotDelivered) keeps the ordinary retry, as it does for a hook
 // prompt.
 //
@@ -355,8 +358,8 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for a session to hold its %s's role: %w", m.what, m.role, published)
 	case errors.Is(published, notify.ErrHolderUnresponsive):
 		return wait.Errorf("%s waits for its %s, whose session the listener reports %s: %w", m.what, m.role, notify.StateUnresponsive, published)
-	case r.refusedForGood(refusal, m.what, append(m.attributes, "topic", topic)...):
-		return nil
+	case refusal != nil:
+		return r.roleRefusalEndOf(refusal, m.noun, append(m.attributes, "topic", topic)...)
 	}
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
 }
