@@ -40,6 +40,8 @@ type policy struct {
 	fileModules map[string]fileModuleAnswer
 	// kits holds the directory of each name of kitsFile, repository-relative.
 	kits map[string]bool
+	// trees are the directories of dispatchTrees that exist (existingTrees).
+	trees []string
 }
 
 // fileModuleAnswer is what fileModule gives for a file: the module, or the error.
@@ -56,7 +58,7 @@ func newPolicy(set *tables.Set, fsys fs.FS, modulePath string) (*policy, error) 
 	claims := set.ModuleClaims()
 	p := &policy{set: set, fsys: fsys, modulePath: modulePath, claims: claims, dirClaims: directoryClaims(claims),
 		importable: map[string]bool{}, libNotes: map[string]bool{}, eventsFiles: map[string]bool{},
-		closures: map[string][]string{}, fileModules: map[string]fileModuleAnswer{}, kits: map[string]bool{}}
+		closures: map[string][]string{}, fileModules: map[string]fileModuleAnswer{}, kits: map[string]bool{}, trees: existingTrees(fsys)}
 	for _, kit := range kits {
 		p.kits[tables.EnvoyTree+"/"+kit] = true
 	}
@@ -174,16 +176,14 @@ func (p *policy) Refusals(file, imp string) ([]string, error) {
 
 // treeFile says whether file lies in a tree of dispatchTrees.
 func (p *policy) treeFile(file string) bool {
-	return slices.ContainsFunc(dispatchTrees, func(tree string) bool {
-		return strings.HasPrefix(file, tables.EnvoyTree+"/"+tree+"/")
-	})
+	return slices.ContainsFunc(p.trees, func(tree string) bool { return strings.HasPrefix(file, tree+"/") })
 }
 
 // heldInternal says whether dir is one of Dispatch's importable packages under internal/: one that a
 // module holds, or one of a tree of dispatchTrees.
 func (p *policy) heldInternal(dir string) bool {
-	return under(dir, internalDir) && p.importable[dir] && (p.holder(dir) != "" || slices.ContainsFunc(dispatchTrees, func(tree string) bool {
-		return under(dir, tables.EnvoyTree+"/"+tree)
+	return under(dir, internalDir) && p.importable[dir] && (p.holder(dir) != "" || slices.ContainsFunc(p.trees, func(tree string) bool {
+		return under(dir, tree)
 	}))
 }
 
@@ -237,10 +237,8 @@ func (p *policy) Rules() []string {
 			code = code || c.Kind == tables.DirectoryClaim || tables.IsNonTestGo(c.Path)
 		}
 	}
-	for _, tree := range dispatchTrees {
-		if info, err := fs.Stat(p.fsys, tables.EnvoyTree+"/"+tree); err == nil && info.IsDir() {
-			dispatch = true
-		}
+	if len(p.trees) > 0 {
+		dispatch = true
 	}
 	if wire {
 		names = append(names, wireRule)

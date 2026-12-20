@@ -57,28 +57,23 @@ func baselineGaps(t *testing.T, envoy string) pairGaps {
 			t.Errorf("%s: %v", file, err)
 			continue
 		}
-		importer, _ := tables.EnvoyRel(path.Dir(file))
-		ownFile, _ := tables.EnvoyRel(file)
 		for _, imp := range imports {
 			rules, err := pol.Refusals(file, imp)
 			if err != nil {
 				t.Errorf("%s: %v", file, err)
 			}
 			for _, rule := range rules {
-				key := refusedPair{importer, baselineName(repo.modulePath, imp), rule}
-				if crossingRule(rule) {
-					key.importer = ownFile
-				}
+				key := refusedPair{listOf(rule).importer(file), baselineName(repo.modulePath, imp), rule}
 				refused[key] = append(refused[key], file)
 			}
 		}
 	}
 
-	baseline, err := readBaseline(repo.envoy, set)
+	baseline, err := readList(repo.envoy, baselineList, set)
 	if err != nil {
 		t.Fatal(err)
 	}
-	crossingLines, err := readCrossing(repo.envoy, set)
+	crossingLines, err := readList(repo.envoy, crossingList, set)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +83,7 @@ func baselineGaps(t *testing.T, envoy string) pairGaps {
 		key := refusedPair{line.Importer, baselineName(repo.modulePath, line.Imported), line.Rule}
 		held[key] = true
 		if _, ok := refused[key]; !ok {
-			gaps.unused = append(gaps.unused, listOf(line.Rule)+": "+line.String())
+			gaps.unused = append(gaps.unused, listOf(line.Rule).file+": "+line.String())
 		}
 	}
 	for key, files := range refused {
@@ -96,7 +91,7 @@ func baselineGaps(t *testing.T, envoy string) pairGaps {
 			continue
 		}
 		gaps.missing = append(gaps.missing, fmt.Sprintf("%s %s %s: no line of %s holds the pair, which the rule refuses in %s",
-			key.importer, key.imported, key.rule, listOf(key.rule), strings.Join(files, ", ")))
+			key.importer, key.imported, key.rule, listOf(key.rule).file, strings.Join(files, ", ")))
 		switch {
 		case strings.HasPrefix(key.rule, orderPrefix):
 			gaps.kinds["the module order"]++

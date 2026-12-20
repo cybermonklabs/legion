@@ -20,15 +20,17 @@ import (
 // modules and that the crossing rules divide.
 const internalDir = tables.EnvoyTree + "/internal"
 
-// dispatchTrees are trees under packages/envoy that are Dispatch's code though no module note
-// claims them yet: four commands of Dispatch's tooling, the code-rule analyzers and the test
-// helpers only Dispatch's code imports, all of which move to dispatch/ with Dispatch. Reading them
-// as Dispatch's before a note claims them keeps that claim from turning their imports into new
-// crossing lines, which the shrink-only list would refuse. No module rule decides them; the
-// crossing rules read each that exists as Dispatch's, and its packages under internal/ as
-// Dispatch's packages.
+// dispatchTrees are the trees under packages/envoy that are Dispatch's code whatever a note claims
+// inside them: every path of the root module's R11, and the rows of the spec's table "Envoy's
+// imports of Dispatch" that move with Dispatch (the code-rule analyzers and the test helpers only
+// Dispatch's code imports). Reading the table's rows as Dispatch's before a note claims them keeps
+// that claim from turning their imports into new crossing lines, which the shrink-only list would
+// refuse. The crossing rules read each that exists as Dispatch's, and its packages under internal/
+// as Dispatch's packages.
 var dispatchTrees = []string{
-	"cmd/architecture-check", "cmd/ci-report", "cmd/merge-window-replay", "cmd/spec-check",
+	"internal/dispatch", "cmd/dispatch", "cmd/dispatch-seed", "cmd/dispatch-route-adopt", "cmd/spec-check", "cmd/architecture-check",
+	"cmd/merge-window", "cmd/merge-window-replay", "cmd/ci-report", "dispatchblocks", "dispatchbody", "steprecord", "subjectforms",
+	"going", "loadtest",
 	"cmd/code-rules", "internal/lint", "internal/ordertest", "internal/runnerlog", "internal/stacktest", "internal/testbaseline",
 }
 
@@ -72,6 +74,8 @@ func crossingEntry(c tables.ModuleClaim) (string, bool) {
 
 // dispatchFiles are the files entries of Dispatch's code: crossingEntry of each module's claims, in
 // the order of the modules and of their claims, then the tree of each of dispatchTrees that exists.
+// A claim inside a tree keeps its own entry, so that a move map that takes its path out of the tree
+// rewrites that entry, as write would write it, in a pull request that runs no write.
 func (g *generator) dispatchFiles() []string {
 	var files []string
 	add := func(entry string) {
@@ -86,18 +90,19 @@ func (g *generator) dispatchFiles() []string {
 			}
 		}
 	}
-	for _, dir := range g.treeDirs() {
+	for _, dir := range g.trees {
 		add(treeFiles(dir))
 	}
 	return files
 }
 
-// treeDirs are the directories of dispatchTrees that exist, repository-relative.
-func (g *generator) treeDirs() []string {
+// existingTrees gives the directories of dispatchTrees that exist in fsys, repository-relative, in
+// the list's order: what the generator and the policy read as Dispatch's trees.
+func existingTrees(fsys fs.FS) []string {
 	var dirs []string
 	for _, tree := range dispatchTrees {
 		dir := tables.EnvoyTree + "/" + tree
-		if info, err := fs.Stat(g.fsys, dir); err == nil && info.IsDir() {
+		if info, err := fs.Stat(fsys, dir); err == nil && info.IsDir() {
 			dirs = append(dirs, dir)
 		}
 	}
@@ -116,7 +121,7 @@ func (g *generator) heldInternal() []string {
 		}
 	}
 	for _, dir := range slices.Sorted(maps.Keys(g.importable)) {
-		if under(dir, internalDir) && !slices.Contains(dirs, dir) && slices.ContainsFunc(g.treeDirs(), func(tree string) bool { return under(dir, tree) }) {
+		if under(dir, internalDir) && !slices.Contains(dirs, dir) && slices.ContainsFunc(g.trees, func(tree string) bool { return under(dir, tree) }) {
 			dirs = append(dirs, dir)
 		}
 	}
@@ -175,4 +180,29 @@ func (g *generator) stayRule() (rule, bool) {
 		files = append(files, "!"+entry)
 	}
 	return rule{Name: stayRule, ListMode: "lax", Files: files, Deny: deny}, true
+}
+
+// crossingFiles gives every Go file that the crossing rules decide, sorted: each .go file under
+// packages/envoy, test files and the module infra among them, but a file whose name starts with .
+// or _, which go/build leaves out, and the files under testdata and under a directory whose name
+// starts with ., which no import path can name. A directory whose name starts with _ is walked:
+// go's ... wildcard leaves it out, so the lint never loads it, but a file that imports its package
+// by path builds it. It reads no build constraint, so a file that only a tag no lint run sets
+// builds, such as odatrace or race, is decided all the same.
+func crossingFiles(fsys fs.FS) ([]string, error) {
+	var files []string
+	err := fs.WalkDir(fsys, tables.EnvoyTree, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		base := entry.Name()
+		switch {
+		case entry.IsDir() && name != tables.EnvoyTree && (strings.HasPrefix(base, ".") || base == "testdata"):
+			return fs.SkipDir
+		case !entry.IsDir() && strings.HasSuffix(base, ".go") && !strings.HasPrefix(base, ".") && !strings.HasPrefix(base, "_"):
+			files = append(files, name)
+		}
+		return nil
+	})
+	return files, err
 }

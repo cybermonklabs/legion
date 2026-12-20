@@ -227,6 +227,17 @@ def tree_checks_targets():
         ],
     )
 
+    # Job test-arm64: the boundary check's crossing lint runs, one for each tag set of each module and
+    # platform, and its failure where go_build_tags.py prints no set (stand-ins for go and python3).
+    harness_test(
+        name = "dispatch_boundary_test",
+        src = "dispatch-boundary.test.sh",
+        data = [
+            "dispatch-boundary.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # None of the tree's lint checks carries a class tag, so each runs in test-arm64. The two checks
     # that ask Bazel about the tree (the image trigger check and the test inventory) are no target,
     # since a Bazel test cannot run Bazel: they are steps of ci.yaml's targets job. The Gazelle diff
@@ -424,6 +435,8 @@ def tree_checks_targets():
             "//packages/envoy/internal/dispatch:tree",
             # The module the script builds golangci-lint from.
             "//tools:pinned_golangci_lint",
+            # The move maps, whose manifests check --base reads for the rewrites a carried map makes.
+            "//tools/moves/registry:all_files",
             # The pin the check reads golangci-lint's version from (GolangciVersion).
             "//tools/quality/internal/tools:golangci.go",
         ],

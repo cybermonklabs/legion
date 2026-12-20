@@ -41,12 +41,14 @@ go_test(
     srcs = [
         "baseline_test.go",
         "check_test.go",
+        "crossing_test.go",
         "fixture_test.go",
         "moves_test.go",
         "patterns_test.go",
         "policy_test.go",
         "prove_golangci_test.go",
         "prove_test.go",
+        "shrink_test.go",
         "write_test.go",
     ],
     # Its tests read the module (testcheckout) and run the declared go (go list) and the runner's

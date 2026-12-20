@@ -538,6 +538,7 @@ func TestTheCrossingRulesFromASmallNoteSet(t *testing.T) {
 		"**/" + tables.EnvoyTree + "/internal/weborigin/dispatch_*_test.go",
 		"**/" + dispatchDir + "/text/**.go",
 		"**/" + tables.EnvoyTree + "/cmd/dispatch/**.go",
+		"**/" + dispatchDir + "/**.go",
 		"**/" + tables.EnvoyTree + "/cmd/spec-check/**.go",
 		"**/" + tables.EnvoyTree + "/cmd/code-rules/**.go",
 		"**/" + tables.EnvoyTree + "/internal/lint/**.go",
@@ -572,6 +573,7 @@ func TestTheCrossingRulesFromASmallNoteSet(t *testing.T) {
 	}{
 		{dispatchDir + "/asks/asks_test.go", true},
 		{dispatchDir + "/text/text.go", true},
+		{dispatchDir + "/zzonly/zzonly_test.go", true},
 		{tables.EnvoyTree + "/internal/weborigin/dispatch_one_test.go", true},
 		{tables.EnvoyTree + "/cmd/spec-check/main.go", true},
 		{tables.EnvoyTree + "/cmd/code-rules/main.go", true},
@@ -641,12 +643,12 @@ func TestEachLineSExclusionGoesToTheFileOfItsRule(t *testing.T) {
 func TestWriteKeepsEveryLineOutsideItsMarkers(t *testing.T) {
 	t.Parallel()
 	real := map[string]string{}
-	for _, name := range lintFiles {
-		data, err := os.ReadFile(filepath.Join(realEnvoy(t), name))
+	for _, l := range lists {
+		data, err := os.ReadFile(filepath.Join(realEnvoy(t), l.lint))
 		if err != nil {
 			t.Fatal(err)
 		}
-		real[name] = string(data)
+		real[l.lint] = string(data)
 	}
 	for _, tc := range []struct {
 		name string

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -34,9 +35,57 @@ const (
 	contractPrefix  = "dispatch-contract-"
 )
 
-// crossingRule says whether rule is one of the three crossing rules, those of crossingFile.
-func crossingRule(rule string) bool {
-	return rule == reachesRule || rule == cipherRule || rule == stayRule
+// list is one of the two lists of the imports that a rule refuses today, each with its own file,
+// rules, lint file and importer form. The baseline holds the module rules' lines, each naming the
+// importing package's directory; the crossing list holds the crossing rules' lines, each naming the
+// importing file, since a cut deletes the lines of the files it moves.
+type list struct {
+	file   string // the list, under packages/envoy
+	lint   string // the lint file that holds the list's rules and its lines' exclusions
+	byFile bool   // a line names the importing file, else the importing package's directory
+}
+
+var (
+	baselineList = list{file: baselineFile, lint: lintFile}
+	crossingList = list{file: crossingListFile, lint: crossingFile, byFile: true}
+	// lists are the two, in the order write fills their lint files.
+	lists = []list{baselineList, crossingList}
+)
+
+// listOf gives the list that holds the lines of the rule named rule: the crossing list for the
+// three crossing rules, and the baseline for every other.
+func listOf(rule string) list {
+	if rule == reachesRule || rule == cipherRule || rule == stayRule {
+		return crossingList
+	}
+	return baselineList
+}
+
+// importer gives the importer that a line of the list names for file, a repository-relative Go
+// file under packages/envoy.
+func (l list) importer(file string) string {
+	if !l.byFile {
+		file = path.Dir(file)
+	}
+	rel, _ := tables.EnvoyRel(file)
+	return rel
+}
+
+// importerField is how the list names a line's first field.
+func (l list) importerField() string {
+	if l.byFile {
+		return "<importing file>"
+	}
+	return "<importing package>"
+}
+
+// exclusionPath gives the path of the exclusion that write makes for a line of the list whose
+// importer is importer, relative to packages/envoy: the file alone, or the package's own files.
+func (l list) exclusionPath(importer string) string {
+	if l.byFile {
+		return "^" + regexp.QuoteMeta(importer) + "$"
+	}
+	return "^" + regexp.QuoteMeta(importer) + `/[^/]+\.go$`
 }
 
 // baselineLine is one line of the baseline or of the crossing list: an import that a rule refuses
@@ -66,22 +115,14 @@ var (
 	partName = regexp.MustCompile(`^[a-z]+(-[a-z]+)+$`)
 )
 
-// readBaseline reads the baseline of the packages/envoy at envoy, and readCrossing its crossing
-// list, and each returns its lines sorted, by parseList over the module notes that set holds.
-func readBaseline(envoy string, set *tables.Set) ([]baselineLine, error) {
-	return readList(envoy, baselineFile, set, false)
-}
-
-func readCrossing(envoy string, set *tables.Set) ([]baselineLine, error) {
-	return readList(envoy, crossingListFile, set, true)
-}
-
-func readList(envoy, name string, set *tables.Set, crossing bool) ([]baselineLine, error) {
-	data, err := os.ReadFile(filepath.Join(envoy, filepath.FromSlash(name)))
+// readList reads the list l of the packages/envoy at envoy and returns its lines sorted, by
+// parseList over the module notes that set holds.
+func readList(envoy string, l list, set *tables.Set) ([]baselineLine, error) {
+	data, err := os.ReadFile(filepath.Join(envoy, filepath.FromSlash(l.file)))
 	if err != nil {
 		return nil, err
 	}
-	return parseList(name, data, moduleIDs(set), crossing)
+	return parseList(l.file, data, moduleIDs(set), l)
 }
 
 // moduleIDs holds the id of each module note that set holds.
@@ -93,19 +134,14 @@ func moduleIDs(set *tables.Set) map[string]bool {
 	return ids
 }
 
-// parseList reads the list named name, the crossing list where crossing is true and else the
-// baseline, and returns its lines sorted. It refuses, naming each line, a line of another count of
-// fields than four, a rule of no form that write makes, an order or contract rule that names no
-// module (modules holds the ids of the module notes), a crossing rule in the baseline and any other
-// in the crossing list, an importer that is no Go file's path in the crossing list and one that is
-// in the baseline, a remover that is neither an issue key nor a plan part's name, and two lines for
-// one importer, import and rule. A line whose rule write does not make at the head is no failure
-// here.
-func parseList(name string, data []byte, modules map[string]bool, crossing bool) ([]baselineLine, error) {
-	importer := "<importing package>"
-	if crossing {
-		importer = "<importing file>"
-	}
+// parseList reads the list l from data, named name, and returns its lines sorted. It refuses,
+// naming each line, a line of another count of fields than four, a rule of no form that write
+// makes, an order or contract rule that names no module (modules holds the ids of the module
+// notes), a rule whose lines the other list holds, an importer of the other list's form, a remover
+// that is neither an issue key nor a plan part's name, and two lines for one importer, import and
+// rule. A line whose rule write does not make at the head is no failure here.
+func parseList(name string, data []byte, modules map[string]bool, l list) ([]baselineLine, error) {
+	importer := l.importerField()
 	var lines []baselineLine
 	var problems []error
 	seen := map[[3]string]int{}
@@ -126,13 +162,13 @@ func parseList(name string, data []byte, modules map[string]bool, crossing bool)
 		}
 		goFile := strings.HasSuffix(line.Importer, ".go")
 		switch {
-		case crossing && !crossingRule(line.Rule):
+		case listOf(line.Rule) != l && l.byFile:
 			fail("the rule %s is no crossing rule (%s, %s or %s), and the crossing list holds their lines alone", line.Rule, reachesRule, cipherRule, stayRule)
-		case !crossing && crossingRule(line.Rule):
-			fail("the rule %s is a crossing rule, whose lines are in %s", line.Rule, crossingListFile)
-		case crossing && !goFile:
+		case listOf(line.Rule) != l:
+			fail("the rule %s is a crossing rule, whose lines are in %s", line.Rule, listOf(line.Rule).file)
+		case l.byFile && !goFile:
 			fail("the importer %q is no Go file's path, and a line of a crossing rule names the importing file", line.Importer)
-		case !crossing && goFile:
+		case !l.byFile && goFile:
 			fail("the importer %q is a Go file's path, and a line of a module rule names the importing package's directory", line.Importer)
 		}
 		if !issueKey.MatchString(line.Key) && !partName.MatchString(line.Key) {

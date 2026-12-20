@@ -24,8 +24,10 @@
 // them, whatever its build constraint. It prints a warning, which leaves its status as it is, for
 // what a move leaves and the next write drops. check --exact also fails where a byte of a
 // generated section, of the list or of a sorted list differs from write's. --base also fails on a
-// line of the crossing list or a kit name that the base commit's list does not hold, but for a
-// one-for-one rename by a move map the head adds.
+// line of the crossing list or a kit name that the base commit's list does not hold, but for one
+// that a carried map rewrites: a move map that the head's registry adds, that names the list among
+// its non_go_targets, and that moves the line's importing file or imported package (a file_rename,
+// a go_decl_extract or a file_split) or renames the kit (a file_rename).
 //
 // patterns prints each pattern of the committed lint-packages.txt that covers a package that go's
 // ... wildcard loads, in the list's order: the lint's input.
@@ -61,8 +63,8 @@ commands:
                   crossing.txt and shared-kits.txt
   check [--exact] [--base <commit>]
                   compare what the committed outputs decide with what write makes, writing nothing;
-                  --exact also compares their bytes and refuses a crossing line no import needs, and
-                  --base refuses a crossing line or a kit that the commit's list does not hold
+                  --exact also compares their bytes, and --base refuses a crossing line or a kit that
+                  the commit's list does not hold and no move map the head adds rewrites
   patterns        print the patterns of internal/dispatch/tables/lint-packages.txt that cover a package
   prove           plant the proof's rows in two scratch trees, check that each loads, run golangci-lint's
                   depguard over them with each lint file and hold its reports to each row's expected

@@ -64,20 +64,20 @@ func writeOutputs(repo repository) ([]output, error) {
 // outputsOf prints the model into write's outputs, writing nothing.
 func outputsOf(repo repository, m *model) ([]output, error) {
 	var outs []output
-	for _, name := range lintFiles {
-		data, err := os.ReadFile(filepath.Join(repo.envoy, name))
+	for _, l := range lists {
+		data, err := os.ReadFile(filepath.Join(repo.envoy, l.lint))
 		if err != nil {
 			return nil, err
 		}
-		rules, exclusions := m.sections(name)
-		lint, err := fillSections(name, data, rules, exclusions)
+		rules, exclusions := m.sections(l)
+		lint, err := fillSections(l.lint, data, rules, exclusions)
 		if err != nil {
 			return nil, err
 		}
-		if err := readBack(name, lint, rules, exclusions); err != nil {
+		if err := readBack(l.lint, lint, rules, exclusions); err != nil {
 			return nil, err
 		}
-		outs = append(outs, output{name, lint})
+		outs = append(outs, output{l.lint, lint})
 	}
 	return append(outs,
 		output{lintPackagesFile, []byte(strings.Join(m.Patterns, "\n") + "\n")},

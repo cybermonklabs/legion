@@ -46,16 +46,15 @@ type model struct {
 }
 
 // sections gives the rules and the exclusions that write prints between the markers of the lint
-// file named file: the crossing rules and the crossing list's exclusions in crossingFile, every
-// other rule and the baseline's exclusions in lintFile.
-func (m *model) sections(file string) ([]rule, []exclusion) {
+// file of the list l: the rules whose lines l holds, and the exclusions of l's lines.
+func (m *model) sections(l list) ([]rule, []exclusion) {
 	var rules []rule
 	for _, r := range m.Rules {
-		if lintFileOf(r.Name) == file {
+		if listOf(r.Name) == l {
 			rules = append(rules, r)
 		}
 	}
-	if file == crossingFile {
+	if l == crossingList {
 		return rules, m.CrossingExclusions
 	}
 	return rules, m.Exclusions
@@ -84,11 +83,11 @@ func buildModel(repo repository) (*model, error) {
 // refuses a list that its parser refuses and a set of rules that depguard would not read as
 // written.
 func makeModel(repo repository, set *tables.Set) (*model, error) {
-	baseline, err := readBaseline(repo.envoy, set)
+	baseline, err := readList(repo.envoy, baselineList, set)
 	if err != nil {
 		return nil, err
 	}
-	crossing, err := readCrossing(repo.envoy, set)
+	crossing, err := readList(repo.envoy, crossingList, set)
 	if err != nil {
 		return nil, err
 	}
@@ -135,11 +134,13 @@ type generator struct {
 	contracts map[string][]string
 	// kits are the kits' directories, repository-relative, sorted.
 	kits []string
+	// trees are the directories of dispatchTrees that exist (existingTrees).
+	trees []string
 }
 
 func newGenerator(set *tables.Set, fsys fs.FS, modulePath string, kits []string) (*generator, error) {
 	g := &generator{set: set, fsys: fsys, modulePath: modulePath, claims: map[string][]tables.ModuleClaim{},
-		importable: map[string]bool{}, held: map[string][]string{}, contracts: map[string][]string{}}
+		importable: map[string]bool{}, held: map[string][]string{}, contracts: map[string][]string{}, trees: existingTrees(fsys)}
 	for _, kit := range kits {
 		g.kits = append(g.kits, tables.EnvoyTree+"/"+kit)
 	}
@@ -501,10 +502,7 @@ func (g *generator) allPositiveFiles() []string {
 func (g *generator) exclusions(lines []baselineLine) []exclusion {
 	exclusions := make([]exclusion, 0, len(lines))
 	for _, line := range lines {
-		path := "^" + regexp.QuoteMeta(line.Importer) + `/[^/]+\.go$`
-		if crossingRule(line.Rule) {
-			path = "^" + regexp.QuoteMeta(line.Importer) + "$"
-		}
+		path := listOf(line.Rule).exclusionPath(line.Importer)
 		exclusions = append(exclusions, exclusion{
 			Path: path,
 			Text: "^" + regexp.QuoteMeta(depguardMessage(baselineImportPath(g.fsys, g.modulePath, line.Imported), line.Rule)),

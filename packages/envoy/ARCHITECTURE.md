@@ -80,9 +80,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- Dispatch's code, every path a Dispatch module note claims and the trees that move to `dispatch/` with it though no note claims them yet (`dispatchTrees` in `cmd/dispatch-modules`), imports no package under `internal/` but Dispatch's own and a shared kit's; the code that stays in `packages/envoy`, `infra/` included, imports none of Dispatch's packages under `internal/`; and both hold for test files and for a file of any build constraint (`.golangci-crossing.yml`).
+- Dispatch's code, every path a Dispatch module note claims, every path the root module's R11 names, whole, and the trees that move to `dispatch/` with it though no note claims them yet (`dispatchTrees` in `cmd/dispatch-modules`), imports no package under `internal/` but Dispatch's own and a shared kit's; the code that stays in `packages/envoy`, `infra/` included, imports none of Dispatch's packages under `internal/`; and both hold for test files and for a file of any build constraint (`.golangci-crossing.yml`).
   A shared kit is a package that two or more products import and none owns, listed in `cmd/dispatch-modules/shared-kits.txt`.
   Each import across that line is allowed only by its line of `cmd/dispatch-modules/crossing.txt`, one for each importing file and imported package, and that list and the list of shared kits only shrink.
+  A line or a kit name that the base does not hold passes only where a move map that the pull request carries rewrites it, moving the line's importing file or imported package or renaming the kit, and names that list among its `non_go_targets` (`cmd/dispatch-modules/shrink.go`).
   Each of Dispatch's packages imports only what its module note allows, and Dispatch's server uses none of the bus client's raw NATS handles, except where `.golangci-boundaries.yml` lists an exclusion: those files still break the module order or use a raw handle.
   CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.

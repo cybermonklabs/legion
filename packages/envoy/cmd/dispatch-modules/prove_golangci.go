@@ -406,7 +406,7 @@ func oneLine(text string) string { return strings.Join(strings.Fields(text), " "
 func (p *proof) lintContext(run *proofRun, exe, goos, goarch string, rows []*proofRow) ([]string, error) {
 	label := contextLabel(goos, goarch)
 	var findings []reportFinding
-	for _, name := range lintFiles {
+	for _, l := range lists {
 		report, err := os.CreateTemp(filepath.Dir(run.Root), fmt.Sprintf("run%d-golangci-lint-*.json", run.Number))
 		if err != nil {
 			return nil, err
@@ -416,7 +416,7 @@ func (p *proof) lintContext(run *proofRun, exe, goos, goarch string, rows []*pro
 			return nil, err
 		}
 		defer os.Remove(reportPath)
-		args := append([]string{"run", "-c", name, "--enable-only", "depguard", "--output.json.path", reportPath, "--output.text.path", "stderr"}, fixturePatterns(rows)...)
+		args := append([]string{"run", "-c", l.lint, "--enable-only", "depguard", "--output.json.path", reportPath, "--output.text.path", "stderr"}, fixturePatterns(rows)...)
 		_, stderr, exit, err := command(filepath.Join(run.Root, tables.EnvoyTree), contextEnv(goos, goarch), exe, args...)
 		if err != nil {
 			return nil, err
@@ -427,10 +427,10 @@ func (p *proof) lintContext(run *proofRun, exe, goos, goarch string, rows []*pro
 				return nil, err
 			}
 		}
-		rules := slices.DeleteFunc(slices.Clone(run.WriteRules), func(rule string) bool { return lintFileOf(rule) != name })
+		rules := slices.DeleteFunc(slices.Clone(run.WriteRules), func(rule string) bool { return listOf(rule) != l })
 		found, err := readReport(exit, data, stderr, rules)
 		if err != nil {
-			return runProblems(run, fmt.Sprintf("golangci-lint -c %s%s: %v", name, label, err)), nil
+			return runProblems(run, fmt.Sprintf("golangci-lint -c %s%s: %v", l.lint, label, err)), nil
 		}
 		findings = append(findings, found...)
 	}

@@ -577,7 +577,7 @@ const scratchLineKey = "LEGION-1"
 // the closure, which the rule refuses. Where no line qualifies, it adds a scratch line for a refused
 // pair of two scratch packages to run 2's baseline and plants that pair the same way.
 func (pl *proofPlanner) baseline() {
-	lines, err := readBaseline(pl.repo.envoy, pl.set)
+	lines, err := readList(pl.repo.envoy, baselineList, pl.set)
 	if err != nil {
 		pl.problem("the baseline row: %v", err)
 		return

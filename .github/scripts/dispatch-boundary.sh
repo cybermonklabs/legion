@@ -30,6 +30,8 @@
 #
 # Run from the checkout's root, with GITHUB_EVENT_NAME and LEGION_BASE_SHA set:
 #   .github/scripts/with-legion-base.sh DISPATCH_MODULES_BASE .github/scripts/dispatch-boundary.sh
+# The tests of its crossing lint loop are in dispatch-boundary.test.sh, which a test leg of ci.yaml
+# runs.
 set -euo pipefail
 
 cd "$(dirname "$0")/../../packages/envoy"
@@ -61,12 +63,13 @@ patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
 if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
 
 # The crossing lint: each module from its own directory, each platform, each tag set. A set is the
-# whole go flag -tags=<tags>, -tags= for the set with no tag.
+# whole go flag -tags=<tags>, -tags= for the set with no tag; go_build_tags.py prints at least that
+# one, so where it exits 0 and prints none the run fails rather than lint with no set read.
 for module in . infra; do
   config=.golangci-crossing.yml
   [ "$module" = . ] || config=../.golangci-crossing.yml
   for goos in linux darwin; do
-    if ! sets=$(cd "$module" && python3 "$scripts/go_build_tags.py" . "$goos" arm64); then
+    if ! sets=$(cd "$module" && python3 "$scripts/go_build_tags.py" . "$goos" arm64) || [ -z "$sets" ]; then
       echo "::error::go_build_tags.py printed no tag set for packages/envoy/$module on $goos/arm64"
       status=1
       continue

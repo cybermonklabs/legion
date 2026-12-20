@@ -69,3 +69,25 @@ func formatKits(kits []string) []byte {
 	}
 	return []byte(b.String())
 }
+
+// kits fails on a kit of kitsFile that no file of Dispatch's code imports, by the files that
+// dispatch-reaches-envoy-through-public-packages of rules matches: the kit list only shrinks, so
+// the change that removes a kit's last import deletes the kit.
+func (c *checker) kits(m *model, rules []*decided, imports map[string][]string) {
+	imported := map[string]bool{}
+	for _, d := range rules {
+		if d.rule.Name != reachesRule {
+			continue
+		}
+		for file := range d.files {
+			for _, imp := range imports[file] {
+				imported[imp] = true
+			}
+		}
+	}
+	for _, kit := range m.Kits {
+		if !imported[c.repo.modulePath+"/"+kit] {
+			c.fail("%s: no file of Dispatch's code imports the kit %s, and the kit list only shrinks: a change that removes the last import deletes the kit", kitsFile, kit)
+		}
+	}
+}

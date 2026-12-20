@@ -14,6 +14,12 @@ import (
 func TestTheBaselineParserRefusesEachMalformedLine(t *testing.T) {
 	t.Parallel()
 	modules := map[string]bool{"lib": true, "asks": true}
+	listFor := func(crossing bool) list {
+		if crossing {
+			return crossingList
+		}
+		return baselineList
+	}
 	for _, tc := range []struct {
 		name, text, want string
 		// crossing says that the text is the crossing list's, and not the baseline's.
@@ -44,7 +50,7 @@ func TestTheBaselineParserRefusesEachMalformedLine(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if lines, err := parseList("baseline.txt", []byte(tc.text), modules, tc.crossing); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if lines, err := parseList("baseline.txt", []byte(tc.text), modules, listFor(tc.crossing)); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("parseList(%q) = %v, %v; want an error with %q", tc.text, lines, err, tc.want)
 			}
 		})
@@ -73,7 +79,7 @@ func TestTheBaselineParserRefusesEachMalformedLine(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			text := strings.Join(tc.lines, "\n") + "\n"
-			lines, err := parseList("baseline.txt", []byte(text), modules, tc.crossing)
+			lines, err := parseList("baseline.txt", []byte(text), modules, listFor(tc.crossing))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -221,7 +227,7 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 			"other/" + row.line.Importer + "/x.go": false,
 			row.line.Importer + "/x.go.orig":       false,
 		}
-		if crossingRule(row.line.Rule) {
+		if listOf(row.line.Rule) == crossingList {
 			dir := filepath.Dir(row.line.Importer)
 			files = map[string]bool{
 				row.line.Importer:                                      true,

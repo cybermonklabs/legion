@@ -878,7 +878,7 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		entry := own + "graphstore/nodes$"
 		lacking := map[string][]string{}
 		for _, r := range m.Rules {
-			file := lintFileOf(r.Name)
+			file := listOf(r.Name).lint
 			if slices.Contains(r.Deny, entry) {
 				lacking[file] = append(lacking[file], r.Name+"'s deny list")
 			}
@@ -891,7 +891,8 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		}
 		check, exact := checkBoth(t, root)
 		for _, r := range []checkResult{check, exact} {
-			for _, file := range lintFiles {
+			for _, l := range lists {
+				file := l.lint
 				requireFailure(t, r, file+", "+rulesSection.name+": the package "+nodes+" has no entry "+entry+" in the committed "+strings.Join(lacking[file], ", ")+
 					", which write's model holds: write has not run since the package was added")
 			}
@@ -966,8 +967,8 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		check, _ := checkBoth(t, root)
 		requirePasses(t, check, unused(zzaccessLine, "no import needs it"))
 		prepared := map[string]map[string]rule{}
-		for _, name := range lintFiles {
-			prepared[name], _ = readFixtureFile(t, root, tables.EnvoyTree+"/"+name)
+		for _, l := range lists {
+			prepared[l.lint], _ = readFixtureFile(t, root, tables.EnvoyTree+"/"+l.lint)
 		}
 		carry(t, root, map[string]string{zzaccess + "/grant.go": "package zzaccess\n\n" + importLine("internal/dispatch/model") + "\ntype Grant struct{ Item model.Item }\n"},
 			claimPath("access/access.go"))

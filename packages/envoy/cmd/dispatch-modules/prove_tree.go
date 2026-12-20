@@ -8,7 +8,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -179,40 +178,40 @@ func (p *proof) check(run *proofRun) ([]string, error) {
 
 	run.Rules = pol.Rules()
 	run.WriteRules = nil
-	exclusions := map[string][]compiledExclusion{}
-	for _, name := range lintFiles {
-		data, err := os.ReadFile(filepath.Join(run.Root, tables.EnvoyTree, name))
+	exclusions := map[list][]compiledExclusion{}
+	for _, l := range lists {
+		data, err := os.ReadFile(filepath.Join(run.Root, tables.EnvoyTree, l.lint))
 		if err != nil {
 			return nil, err
 		}
-		sections, err := readSections(name, data)
+		sections, err := readSections(l.lint, data)
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range sections.rules {
 			run.WriteRules = append(run.WriteRules, r.Name)
 		}
-		exclusions[name] = compileExclusions(sections.exclusions, func(e exclusion, err error) {
-			fail("the tree's exclusion of %s for %s in %s does not compile: %v", e.Path, e.Text, name, err)
+		exclusions[l] = compileExclusions(sections.exclusions, func(e exclusion, err error) {
+			fail("the tree's exclusion of %s for %s in %s does not compile: %v", e.Path, e.Text, l.lint, err)
 		})
 	}
 	slices.Sort(run.WriteRules)
 	for _, name := range run.Rules {
 		if !slices.Contains(run.WriteRules, name) {
-			fail("Rules names the rule %s, and write made no such rule in the tree's %s", name, lintFileOf(name))
+			fail("Rules names the rule %s, and write made no such rule in the tree's %s", name, listOf(name).lint)
 		}
 	}
 	for _, name := range run.WriteRules {
 		if !slices.Contains(run.Rules, name) {
-			fail("write made the rule %s in the tree's %s, and Rules does not name it", name, lintFileOf(name))
+			fail("write made the rule %s in the tree's %s, and Rules does not name it", name, listOf(name).lint)
 		}
 	}
 
-	baseline, err := readBaseline(filepath.Join(run.Root, tables.EnvoyTree), pol.set)
+	baseline, err := readList(filepath.Join(run.Root, tables.EnvoyTree), baselineList, pol.set)
 	if err != nil {
 		return nil, err
 	}
-	crossing, err := readCrossing(filepath.Join(run.Root, tables.EnvoyTree), pol.set)
+	crossing, err := readList(filepath.Join(run.Root, tables.EnvoyTree), crossingList, pol.set)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +231,6 @@ func (p *proof) check(run *proofRun) ([]string, error) {
 			planted[r.File] = got
 		}
 		r.Refused, r.Dropped = map[string][]string{}, map[string][]string{}
-		pkgImporter, _ := tables.EnvoyRel(path.Dir(r.File))
 		rel, _ := tables.EnvoyRel(r.File)
 		for _, imp := range r.Imports {
 			if !slices.Contains(got, imp) {
@@ -254,18 +252,16 @@ func (p *proof) check(run *proofRun) ([]string, error) {
 			}
 			r.Refused[imp] = refused
 			for _, rule := range refused {
-				importer := pkgImporter
-				if crossingRule(rule) {
-					importer = rel
-				}
+				l := listOf(rule)
+				importer := l.importer(r.File)
 				if !held[refusedPair{importer, imp, rule}] {
 					continue
 				}
 				r.Dropped[imp] = append(r.Dropped[imp], rule)
 				message := depguardMessage(imp, rule)
-				if !excluded(exclusions[lintFileOf(rule)], rel, message) {
+				if !excluded(exclusions[l], rel, message) {
 					fail("the row %q: a line of the tree's %s holds %s's import of %s under %s, and no exclusion of the tree's %s drops the finding %q in %s",
-						r.Name, listOf(rule), importer, imp, rule, lintFileOf(rule), message, rel)
+						r.Name, l.file, importer, imp, rule, l.lint, message, rel)
 				}
 			}
 			if r.Want == nil {

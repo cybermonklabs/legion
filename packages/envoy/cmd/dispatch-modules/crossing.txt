@@ -520,7 +520,7 @@ internal/dispatch/specresults/reads.go internal/cipher/oauthwire dispatch-cipher
 internal/dispatch/specresults/reads_test.go internal/cipher/oauthwire dispatch-cipher-published-only INFRA-7329
 internal/dispatch/specresults/specresults.go internal/cipher/oauthwire dispatch-cipher-published-only INFRA-7329
 internal/dispatch/store/check_constraints_test.go internal/cipher/oauthwire dispatch-cipher-published-only INFRA-7329
-internal/eventstoreimage/main_test.go internal/dispatch/testlimits dispatch-internal-from-dispatch-only rm-claims
+internal/eventstoreimage/main_test.go internal/dispatch/testlimits dispatch-internal-from-dispatch-only rm-cut-rest
 internal/integration/bucket_replicas_test.go internal/dispatch/redeliver dispatch-internal-from-dispatch-only rm-cut-after-bus
 internal/integration/webhook_redelivery_sweep_test.go internal/dispatch/auth dispatch-internal-from-dispatch-only rm-cut-envoy
 internal/integration/webhook_redelivery_sweep_test.go internal/dispatch/githubapp dispatch-internal-from-dispatch-only rm-cut-envoy
