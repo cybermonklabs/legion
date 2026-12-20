@@ -23,7 +23,8 @@ body: |-
   counts every issue after a deploy, the issues with the most links first; a daily sweep (tried
   again after a minute, then after twice as long up to an hour, until a sweep of the day ends),
   the restore script, `envoy-dispatch mark-backlink-counts` and a rewriting migration repair what
-  bypasses the marks; each process logs and records once a minute the age of its oldest unacknowledged
+  bypasses the marks. The fill and the sweep plan no parallel worker, and a write that changes
+  nothing the count reads runs no mark insert. Each process logs and records once a minute the age of its oldest unacknowledged
   mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens one connection more for
   the sweep's lease and one for the socket's relay, 130 in all. On `envoy-infra:gcp:Dispatch`'s
   default database tier, 500 connections less PostgreSQL's 3 reserved slots leave 497, which admit
