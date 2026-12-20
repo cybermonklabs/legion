@@ -1150,6 +1150,7 @@ filegroup(
         "//packages/envoy/internal/lint/errorbody:all_files",
         "//packages/envoy/internal/lint/evalsimports:all_files",
         "//packages/envoy/internal/lint/eventinsert:all_files",
+        "//packages/envoy/internal/lint/eventtypes:all_files",
         "//packages/envoy/internal/lint/expectsreply:all_files",
         "//packages/envoy/internal/lint/fixtureimports:all_files",
         "//packages/envoy/internal/lint/formgate:all_files",
