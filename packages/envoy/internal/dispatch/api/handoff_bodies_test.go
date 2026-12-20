@@ -324,7 +324,7 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 		}
 	})
 
-	t.Run("with the trees header a first body whose trees pass the limit is sent without them", func(t *testing.T) {
+	t.Run("with the trees header a first body whose trees pass the limit is sent with them, and the rest are left", func(t *testing.T) {
 		body, markdown := denseMarkdownHandoff(t)
 		sent := len(encodedForTest(t, body))
 		if trees := len(pmdoc.DisplayJSON(markdown, pmdoc.DisplayLatest)); sent > contracts.HandoffBodiesMaxBytes || sent+trees <= contracts.HandoffBodiesMaxBytes {
@@ -333,12 +333,9 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 		}
 		dense := recordedHandoff(t, handler, issue.Key, "dense", body)
 		answer := decodeHandoffBodies(t, treesRequest(t, handler, asking(dense.ID, planned.ID), true))
-		requireBodies(t, answer, []wireHandoffBody{stored(dense.ID, body), stored(planned.ID, plannedBody)}, []string{})
-		if trees := answer.Bodies[0].FieldTrees; trees != nil {
-			t.Errorf("the first body is sent with the trees %v, want none: they pass the limit", slices.Sorted(maps.Keys(trees)))
-		}
-		if trees := answer.Bodies[1].FieldTrees; len(trees) != 1 {
-			t.Errorf("the entry after it carries the trees %v, want its one string's", slices.Sorted(maps.Keys(trees)))
+		requireBodies(t, answer, []wireHandoffBody{stored(dense.ID, body)}, []string{planned.ID})
+		if trees := answer.Bodies[0].FieldTrees; len(trees) == 0 {
+			t.Errorf("the first body is sent with no trees, want them: the first entry is answered whole, whatever its size")
 		}
 	})
 }
