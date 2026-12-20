@@ -12,18 +12,18 @@ import (
 )
 
 // A worker whose process dies mid-turn is relaunched as the same session, and Oh My Pi does not
-// continue an interrupted turn on resume. So the task goes back to waiting: unconfirmed, under a
-// new id the new process's shim has no record of, and re-sent when the relaunched agent is ready,
-// behind the one sentence that says its turn was interrupted — once, however often that happens,
-// and never written into the task text, which stays the workflow's. The task is not retired and
-// its run is not marked served until a turn of it ends.
+// continue an interrupted turn on resume. So the task goes back to waiting: unconfirmed, under its
+// id, which the new process's shim has no record of, and re-sent when the relaunched agent is
+// ready, behind the one sentence that says its turn was interrupted — once, however often that
+// happens, and never written into the task text, which stays the workflow's. The task is not
+// retired and its run is not marked served until a turn of it ends.
 func TestATaskInterruptedByADeathIsResentToTheRelaunchedAgent(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
-	sent := h.wantPrompts(1)[0].DeliveryID
+	task := h.wantPrompts(1)[0].DeliveryID
 
 	for death := 1; death <= 2; death++ {
 		h.observe(runtime.Gone)
@@ -31,8 +31,8 @@ func TestATaskInterruptedByADeathIsResentToTheRelaunchedAgent(t *testing.T) {
 
 		prompts := h.wantPrompts(1 + death)
 		resent := prompts[death]
-		if resent.DeliveryID == sent {
-			t.Fatalf("death %d: the task was re-sent as %s, the id the dead process's turn ran under", death, sent)
+		if resent.DeliveryID != task {
+			t.Fatalf("death %d: the task was re-sent as %s, want its own id %s", death, resent.DeliveryID, task)
 		}
 		if want := interruptedTask(h.claim().EndedWork.Cause) + "implement the plan"; resent.Message != want {
 			t.Fatalf("death %d: re-sent %q, want %q", death, resent.Message, want)
@@ -48,7 +48,6 @@ func TestATaskInterruptedByADeathIsResentToTheRelaunchedAgent(t *testing.T) {
 		if p := stored.Pending; p.Task != "implement the plan" || !p.Interrupted {
 			t.Fatalf("death %d: stored task %q interrupted=%v, want the workflow's text marked interrupted", death, p.Task, p.Interrupted)
 		}
-		sent = resent.DeliveryID
 		h.must(StreamTurnStart{Claim: testToken})
 		h.wantState(StateWorking)
 	}
@@ -151,8 +150,8 @@ func TestARefusalOfTheResentTaskIsJudgedAgainstItsOwnAcknowledgement(t *testing.
 	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: "the model provider refused the request"})
 
 	h.wantBudgets(Budgets{Deaths: 1, PromptFailures: 1})
-	if p := h.pending(); p.ID == resent || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the refusal = %+v, want the task kept unread and unconfirmed under a new id", p)
+	if p := h.pending(); p.ID != resent || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after the refusal = %+v, want the task %s kept unread and unconfirmed under its id", p, resent)
 	}
 }
 

@@ -40,7 +40,7 @@ func TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone(t *testing.T) {
 			if tc.move {
 				fact.StatusMoveSeq = fact.Seq
 			}
-			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "echo", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", "echo", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the event: %v", err)
 			}
 			got := *issueRecord(t, pool, "LEGION-2")

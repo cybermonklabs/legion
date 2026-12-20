@@ -29,13 +29,14 @@ func (installedOnBoth) InstalledOwners(context.Context, appauth.AppRole) ([]stri
 }
 
 // bothInstalledBundle writes the bundle appauth.GitHubCredential builds for an implementer whose
-// issue is recorded on sjawhar/legion, in a project that serves cybermonklabs/legion with the pair
-// sjawhar/legion -> cybermonklabs/legion configured and the App installed on both owners.
+// issue is recorded on sjawhar/legion and whose claim works sjawhar/ygo too, in a project that
+// serves cybermonklabs/legion with the pair sjawhar/legion -> cybermonklabs/legion configured and
+// the App installed on both owners.
 func bothInstalledBundle(t *testing.T) (root, defaultDir string) {
 	t.Helper()
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
 	served := servesOneOf([]ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion")})
-	credential := appauth.GitHubCredential(installedOnBoth{}, served, pair, nil, nil, appauth.RoleApps{}, slog.Default())
+	credential := appauth.GitHubCredential(installedOnBoth{}, served, pair, nil, nil, appauth.RoleApps{}, claimsSjawharYgo, slog.Default())
 	bundle, err := credential(context.Background(), "", legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
 	if err != nil {
 		t.Fatalf("build the bundle: %v", err)
@@ -53,9 +54,9 @@ func bothInstalledBundle(t *testing.T) (root, defaultDir string) {
 // https://github.com/sjawhar/legion, which GitHub serves as cybermonklabs/legion, so `legion
 // git-credential` and `legion gh` must hand that request the lease of cybermonklabs, whose
 // installation holds the repository; the sjawhar installation does not hold it, and its token
-// cannot push there. Every other repository of sjawhar is reached by sjawhar's own lease, since
-// the pair moved one repository and not the account. R2: a role can push to any repository its
-// App is installed on.
+// cannot push there. Every other repository of sjawhar the claim works, sjawhar/ygo here, is
+// reached by sjawhar's own lease, since the pair moved one repository and not the account: a role
+// can push to each repository of its claim that its App is installed on.
 func TestARenamedRepositoryKeepsItsNewOwnersLeaseWhileTheAppIsInstalledOnBothOwners(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
 	for _, tc := range []struct{ path, token string }{

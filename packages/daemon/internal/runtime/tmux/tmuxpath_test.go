@@ -19,6 +19,7 @@ import (
 // (internal/daemon's TestTheDaemonRunsTheTmuxLegionTmuxPathNames), and New takes the absolute
 // path alone.
 func TestThePaneMarkerNamesTheTmuxTheBootResolved(t *testing.T) {
+	t.Parallel()
 	pinned := writeStubTmux(t, t.TempDir())
 
 	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) { o.TmuxPath = pinned })
@@ -34,6 +35,7 @@ func TestThePaneMarkerNamesTheTmuxTheBootResolved(t *testing.T) {
 // runtime, so an empty or relative path is a runtime built by something else — a test, the
 // skill-scenario rig — whose panes would mark their windows with whatever tmux a PATH leads with.
 func TestNewRefusesATmuxThatIsNoAbsolutePath(t *testing.T) {
+	t.Parallel()
 	for _, tmuxPath := range []string{"", "tmux"} {
 		_, err := New(tmuxPathOptions(t.TempDir(), tmuxPath))
 		want := `tmux runtime: the tmux this daemon runs is "` + tmuxPath + `", which is no absolute path`

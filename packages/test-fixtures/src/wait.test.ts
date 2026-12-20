@@ -1,5 +1,13 @@
 import { afterEach, expect, jest, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { spawnWithin } from "./row-clock";
+import { temporaryDirectories } from "./temporary-directories";
 import { quiet, settled, span, timeLeft, until } from "./wait";
+
+const makeDirectory = temporaryDirectories("test-fixtures-wait");
+/** Bun's start and one quick row, well under the package command's guard of 30,000 ms. */
+const NO_MARK_CHILD_BOUND_MS = 20_000;
 
 // A row that holds Bun's fake clock and is ended by the command's guard (a `span` whose refusal
 // regressed waits a timer the held clock never fires) never reaches its own `finally`, so the real
@@ -132,6 +140,36 @@ test("timeLeft is the time before the row's deadline", () => {
   const first = timeLeft();
   expect(first).toBeGreaterThan(0);
   expect(timeLeft()).toBeLessThanOrEqual(first);
+});
+
+/**
+ * With no row-deadline preload each wait counts from its own start, so the time a row has left is
+ * the guard less the margin at every reading: 4000 ms under `--timeout 5000`. A difference of two
+ * readings of the clock would land a rounding step either side of that, so the time left could
+ * rise from one reading to the next.
+ */
+test("with no row-deadline preload, timeLeft is the guard less the margin at every reading", () => {
+  const work = makeDirectory("no-mark");
+  writeFileSync(
+    join(work, "left.test.ts"),
+    `import { expect, test } from "bun:test";
+import { timeLeft } from ${JSON.stringify(join(import.meta.dir, "wait"))};
+
+test("timeLeft read with no mark", () => {
+  const readings = new Set<number>();
+  for (let read = 0; read < 2_000; read += 1) readings.add(timeLeft());
+  expect([...readings]).toEqual([4_000]);
+});
+`
+  );
+  const child = spawnWithin(
+    { part: "the child bun test with no preload", boundMs: NO_MARK_CHILD_BOUND_MS },
+    [process.execPath, "test", "--timeout", "5000", "./left.test.ts"],
+    { cwd: work }
+  );
+  const output = `${child.stdout.toString()}${child.stderr.toString()}`;
+  expect(output).toMatch(/^ 1 pass$/m);
+  expect(child.exitCode, output).toBe(0);
 });
 
 async function* noEvents(): AsyncGenerator<never> {

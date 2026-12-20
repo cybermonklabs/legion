@@ -12,6 +12,8 @@ go_library(
     srcs = [
         "apply.go",
         "check.go",
+        "create.go",
+        "filestore.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/topology",
@@ -26,10 +28,12 @@ go_library(
 go_test(
     name = "topology_test",
     srcs = [
+        "create_test.go",
         "export_test.go",
         "isolation_test.go",
         "remake_delete_forced_order_test.go",
         "remake_forced_order_test.go",
+        "remake_lagging_forced_order_test.go",
         "show_internal_test.go",
         "topology_test.go",
         "write_wait_test.go",

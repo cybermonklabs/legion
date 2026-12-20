@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // CursorFill is one boot fill of a projection that its triggers keep from then on: a pass in
@@ -62,10 +63,10 @@ const cursorFillXidPoll = 50 * time.Millisecond
 
 // lockPriorityMembersQuery takes, exclusive, the one transaction-scoped advisory lock shared by the
 // triggers of priority_members and issue_resolved and by every boot fill's batches, so a batch runs
-// after every writer that held the lock before it and beside none (cmd/dispatch/README.md,
-// "Database migrations", says which writer takes it in which mode). Migration 20261203101732's
-// priority_members_lock spells the key, which both recompute functions take through the same
-// function.
+// after every writer that held the lock before it and beside none. The lock comment in
+// migrations/20261206010101_priority_members_fields_trigger.up.sql says which writer takes it in
+// which mode. Migration 20261203101732's priority_members_lock spells the key, which both
+// recompute functions take through the same function.
 const lockPriorityMembersQuery = `select public.priority_members_lock()`
 
 // fillNextKeysQuery reads the next keyset page of issues above the cursor.
@@ -175,7 +176,7 @@ func (f *CursorFill) waitForMigrationXid(ctx context.Context, s *Store) (cursor 
 // finds no issue left runs the fill's last statement, where it has one, in the transaction that
 // records the fill done.
 func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, false, fmt.Errorf("begin %s %s fill batch: %w", f.article, f.name, err)

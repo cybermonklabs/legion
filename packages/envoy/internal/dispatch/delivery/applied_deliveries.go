@@ -77,6 +77,20 @@ func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	return tag.RowsAffected() == 1, nil
 }
 
+// effectClaimed reports whether the delivery ctx carries recorded effect before: false for a ctx
+// with no delivery. A claim commits with its effect's write (claimEffect), so true says the write
+// landed.
+func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error) {
+	delivery := deliveryIDOf(ctx)
+	if delivery == "" {
+		return false, nil
+	}
+	var claimed bool
+	err := q.QueryRow(ctx, `select exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $2)`,
+		delivery, effect).Scan(&claimed)
+	return claimed, err
+}
+
 // appliedOnce runs write as effect of the delivery ctx carries, once: in one transaction with the
 // effect's claim, and not at all where the delivery applied the effect before. A ctx with no
 // delivery runs write on the pool.

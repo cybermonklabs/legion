@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -137,9 +137,9 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 // meantime, and a queue that stays longer than one attempt would never let the fact through.
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
 	// A machine calls this inside its own decision, on its own goroutine and beside its siblings,
-	// so the fact is applied under a hold mark of this call's own (store.ForConcurrentWorker). The
+	// so the fact is applied under a hold mark of this call's own (pg.Worker). The
 	// context carries no deadline and no cancellation, for the reasons above.
-	ctx := store.ForConcurrentWorker(context.Background())
+	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 	if err := w.applyTerminal(ctx, c, state); err != nil {
 		w.log.Error("apply supervision terminal fact", "claim", c.Token, "state", state, "error", err)
 		select {
@@ -234,8 +234,8 @@ func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 	}
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		// hold mark of its own (pg.Worker).
+		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		fact := intake.TaskConfirmed{Issue: c.Issue, Role: c.Role, Generation: c.Generation}
 		id, delivery := fmt.Sprintf("task-confirmed:%s:%d", c.Token, c.Generation), ""
@@ -311,8 +311,8 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 	}
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		// hold mark of its own (pg.Worker).
+		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		// A read that fails decides nothing: the apply below skips an applied id under the lock.
 		if repeats {
@@ -365,10 +365,10 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	told.Claim = intake.NamedClaim(c)
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (store.ForConcurrentWorker). The notices are their own transaction,
-		// so it owns the commit hook their writes register (projectRecords, store.OnCommit), as
+		// hold mark of its own (pg.Worker). The notices are their own transaction,
+		// so it owns the commit hook their writes register (projectRecords, pg.OnCommit), as
 		// ApplyFact does for a fact's rows: each row's lane is woken once the two commit.
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if tellsArchitect {

@@ -13,7 +13,7 @@
 // database it served alone (TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole).
 //
 // Every row uses the harness in twobuild_harness_test.go (openPreviousBuild, newTwoBuilds,
-// migrateInOrder, stop, jsonBody) and the process helpers in processes_test.go and
+// migrateInOrder, jsonBody) and the process helpers in processes_test.go (including stop) and
 // shutdown_test.go.
 
 package main

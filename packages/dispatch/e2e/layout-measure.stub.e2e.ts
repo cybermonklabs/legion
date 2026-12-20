@@ -18,22 +18,30 @@ import { webDistOf } from "./harness-processes";
 import {
   expectDrawnInPinnedFaces,
   judgeReading,
-  type LayoutFailure,
   PINNED_FACE_SHEET,
   PINNED_FAMILIES,
   pinFontFaces,
 } from "./layout-check";
-import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
+import { type LayoutReading, measureLayout } from "./layout-measure";
+import {
+  type DrawnBreach,
+  entries,
+  failureIdentities,
+  LONG,
+  measure,
+  missedBreaches,
+} from "./layout-measure-page";
 import { openCappedGroups } from "./layout-routes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { trackDocumentRequests, waitForRouteSettled } from "./review-routes";
+import {
+  type RouteAnsweredRequests,
+  trackDocumentRequests,
+  waitForRouteSettled,
+} from "./review-routes";
 import { stubbed } from "./stub/stub-test";
 
 // No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed(async () => ({}));
-
-/** Words enough to run past any box below. */
-const LONG = "a line of words much wider than the box it is drawn in, with no place to break it";
 
 /** An 80-character path with no space, which no line of a narrow box can hold; the browser may
  *  break it at its hyphens. */
@@ -45,43 +53,6 @@ const BARE_PATH = "packages/dispatch/e2e/acceptance/convertedverificationcheckwi
 /** A one-pixel picture, drawn as wide as an `img` is told to be. */
 const PIXEL = `data:image/png;base64,${ONE_PIXEL_PNG}`;
 
-/** `count` spans, each one entry of a group. */
-function entries(count: number): string {
-  return Array.from({ length: count }, (_, index) => `<span>entry ${index + 1}</span>`).join(" ");
-}
-
-/** What names each failure of `judgeReading`, without its message: its type and its place, and
- *  for a breach its kind, locator and count. */
-function failureIdentities(failures: readonly LayoutFailure[]): unknown[] {
-  return failures.map((failure) =>
-    failure.type === "breach"
-      ? {
-          count: failure.count,
-          element: failure.element,
-          kind: failure.kind,
-          place: failure.place,
-          type: failure.type,
-        }
-      : { place: failure.place, type: failure.type }
-  );
-}
-
-/** The viewport the controls draw in: a phone's width. */
-const PHONE_SIZE = { height: 900, width: 360 } as const;
-
-/** Draws `body` as a page's own region at a phone's width, and reads it as a layout row reads a
- *  page. The viewport is written only when it is another size: a row's later cases find it set. */
-async function measure(page: Page, body: string): Promise<LayoutReading> {
-  const size = page.viewportSize();
-  if (size === null || size.width !== PHONE_SIZE.width || size.height !== PHONE_SIZE.height) {
-    await page.setViewportSize(PHONE_SIZE);
-  }
-  await page.setContent(
-    `<!doctype html><html><body style="margin: 0"><main data-testid="main-content">${body}</main></body></html>`
-  );
-  return await page.evaluate(measureLayout);
-}
-
 /** A row of chips that scrolls sideways: the defect the judgement controls below list. */
 const chipStrip = {
   body: `<div data-testid="strip" style="overflow-x: auto; white-space: nowrap; width: 200px">${entries(12)}</div>`,
@@ -91,12 +62,7 @@ const chipStrip = {
 } as const;
 
 /** Each defect the rule names, the page that draws it, and the breach it must be reported as. */
-const defects: readonly {
-  readonly name: string;
-  readonly body: string;
-  readonly kind: LayoutBreach["kind"];
-  readonly locator: string;
-}[] = [
+const defects: readonly DrawnBreach[] = [
   {
     body: '<div data-testid="wide" style="height: 20px; width: 900px"></div>',
     kind: "page-scroll",
@@ -502,15 +468,10 @@ const allowed = [
 test("the layout measure reports each defect the rule names, by kind and by locator @pr", async ({
   page,
 }) => {
-  const missed: string[] = [];
-  for (const defect of defects) {
-    const reading = await measure(page, defect.body);
-    const said = reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
-    if (said.join(" | ") !== `${defect.kind} ${defect.locator}`) {
-      missed.push(`${defect.name}: read as [${said.join(" | ")}]`);
-    }
-  }
-  expect(missed, "defects the measure did not report as their one breach").toEqual([]);
+  expect(
+    await missedBreaches(page, defects),
+    "defects the measure did not report as their one breach"
+  ).toEqual([]);
 });
 
 test("the layout measure reports nothing of what the rule allows @pr", async ({ page }) => {
@@ -541,7 +502,7 @@ const OVERRIDDEN_STACKS: readonly { selector: string; property: string; why: str
   },
   {
     property: "--font-sans",
-    selector: "html:has([data-issue-page])",
+    selector: "html[data-issue-page-drawn]",
     why: "the new issue page's, which opens with the Inter the build ships (Dispatch Inter)",
   },
 ];
@@ -649,7 +610,7 @@ test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page
   expect(said(unscrolled)).toEqual(expected);
   await page.evaluate(() => window.scrollTo(540, 0));
   expect(await page.evaluate(() => window.scrollX)).toBe(540);
-  expect(said(await page.evaluate(measureLayout))).toEqual(expected);
+  expect(said(await page.evaluate(measureLayout, { column: false }))).toEqual(expected);
 });
 
 // A row that measures text requires each pinned face to load (`pinFontFaces`, which it calls once,
@@ -733,9 +694,11 @@ test("a pinned face that does not load fails pinFontFaces, one the page draws fa
   await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Inter 400 (error)");
 });
 
-/** How long the settle row holds the shown document's own count read, and then the Inbox mark,
- *  before it lets each go. */
-const HOLD_MS = 1000;
+/** The poll of the settle wait from which the settle row lets the shown document's own count
+ *  read, and then the Inbox mark, go: the wait answers on two final readings in a row
+ *  (`waitForInboxCountUnmarked`), so one that ignored the read or the mark answers in its second
+ *  poll, and one that reads it begins its third still holding. */
+const LET_GO_AT_POLL = 3;
 
 // The settle wait of a page answered from routes holds while an element carries the Inbox
 // number's mark (`data-inbox-count-pending`), and while a read of the number that the document the
@@ -749,12 +712,13 @@ const HOLD_MS = 1000;
 //
 // The bound. The wait has no window, so each half's bound is the moment the row lets the read or
 // the mark go: a wait that reads it returns after that moment, and one that ignored it would
-// return in its second poll, which reads the number final again, about `HOLD_MS` before it.
+// return in its second poll, which reads the number final again, before it. The row lets each go
+// once the wait has begun its third poll (`LET_GO_AT_POLL`), counted where each poll begins, at
+// its read of the requests in flight, or once the wait has answered, whichever comes first.
 //
 // Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
 // the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
-// given away). That lane is at 329 of the 350 rows dispatch://INFRA-1407's R1 allows.
-// SLOW(>=2s): a page held mid-reload, then its read held 1 s and the Inbox mark held 1 s.
+// given away).
 test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox count reads, and on no replaced one's @pr", async ({
   page,
 }) => {
@@ -803,33 +767,50 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after.request()));
 
   const drawn = { ready: (current: Page) => [current.getByRole("main")] };
+  // The requests in flight as the wait reads them, each poll's reading counted.
+  let polls = 0;
+  let letGo: { readonly at: number; readonly reached: () => void } | undefined;
+  const counted: RouteAnsweredRequests = {
+    answers: "routes",
+    inFlight: () => {
+      polls += 1;
+      if (letGo !== undefined && polls >= letGo.at) letGo.reached();
+      return requests.inFlight();
+    },
+  };
+  /** Settles once the wait has begun its `LET_GO_AT_POLL`th poll from now, or has answered. */
+  const heldUntil = (settled: Promise<unknown>): Promise<unknown> => {
+    const reached = Promise.withResolvers<void>();
+    letGo = { at: polls + LET_GO_AT_POLL, reached: reached.resolve };
+    return Promise.race([reached.promise, settled]);
+  };
+  const order: string[] = [];
 
-  let answeredAt = 0;
-  const answer = (async () => {
-    // Held long enough that a wait which ignored the read would settle well before it is answered.
-    await page.waitForTimeout(HOLD_MS);
-    answeredAt = Date.now();
-    await shown.fulfill({ json: { count: 0 } });
-  })();
-  await waitForRouteSettled(page, drawn, requests);
-  const settledOnRead = Date.now();
-  await answer;
-  expect(settledOnRead).toBeGreaterThanOrEqual(answeredAt);
+  const settledOnRead = waitForRouteSettled(page, drawn, counted).then(() =>
+    order.push("settled on the read")
+  );
+  await heldUntil(settledOnRead);
+  order.push("read answered");
+  await shown.fulfill({ json: { count: 0 } });
+  await settledOnRead;
+  expect(order).toEqual(["read answered", "settled on the read"]);
 
   // The mark, with nothing in flight: the shown read has had its answer.
   const marked = page.getByRole("main");
   await marked.evaluate((element) => element.setAttribute("data-inbox-count-pending", ""));
-  let unmarkedAt = 0;
-  const unmark = (async () => {
-    // Held as the read was, so a wait which ignored the mark would settle well before it goes.
-    await page.waitForTimeout(HOLD_MS);
-    unmarkedAt = Date.now();
-    await marked.evaluate((element) => element.removeAttribute("data-inbox-count-pending"));
-  })();
-  await waitForRouteSettled(page, drawn, requests);
-  const settledOnMark = Date.now();
-  await unmark;
-  expect(settledOnMark).toBeGreaterThanOrEqual(unmarkedAt);
+  const settledOnMark = waitForRouteSettled(page, drawn, counted).then(() =>
+    order.push("settled on the mark")
+  );
+  await heldUntil(settledOnMark);
+  order.push("mark gone");
+  await marked.evaluate((element) => element.removeAttribute("data-inbox-count-pending"));
+  await settledOnMark;
+  expect(order).toEqual([
+    "read answered",
+    "settled on the read",
+    "mark gone",
+    "settled on the mark",
+  ]);
 });
 
 test("a layout reading fails on a blank page, and on any breach of a drawn one @pr", async ({
@@ -851,9 +832,9 @@ test("a layout reading fails on a blank page, and on any breach of a drawn one @
       `<nav>${"<span>shell</span> ".repeat(200)}</nav>`
     );
   });
-  expect(failureIdentities(judgeReading(place, await page.evaluate(measureLayout)))).toEqual([
-    { place, type: "too-few-elements" },
-  ]);
+  expect(
+    failureIdentities(judgeReading(place, await page.evaluate(measureLayout, { column: false })))
+  ).toEqual([{ place, type: "too-few-elements" }]);
 
   const drawn = await measure(page, entries(120));
   expect(judgeReading(place, drawn)).toEqual([]);

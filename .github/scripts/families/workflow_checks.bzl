@@ -6,7 +6,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
-# 10, 12 to 14, 18 and 19 (postgres_service_steps.py, bun_test_steps.py and ci_workflow_rules.py),
+# 10, 12 to 14 and 18 (postgres_service_steps.py, bun_test_steps.py and ci_workflow_rules.py),
 # the modules they read, rule 7's command line (postgres-service-settings.sh), and the fill
 # producer whose platforms verb rule 14 runs for ci-caches.yaml's dynamic matrix
 # (bazel/cache-fill.sh). Every target that runs the check names this one list, so a module the
@@ -48,7 +48,7 @@ def workflow_checks_targets():
         tools = ["pyyaml"],
     )
 
-    # Job test-arm64: the workflow file check's rules 12 to 14, 18 and 19, ci_workflow_rules.py's,
+    # Job test-arm64: the workflow file check's rules 12 to 14 and 18, ci_workflow_rules.py's,
     # over fixtures of its own, through the real check-workflow-files.sh.
     harness_test(
         name = "ci_workflow_rules_test",
@@ -74,17 +74,14 @@ def workflow_checks_targets():
     # Job test-arm64: every workflow file GitHub can read and its size. It reads every workflow,
     # every action file and every non-test .github/scripts/*.sh (rule 6's helper_reachers search for
     # scripts reaching gh-read.sh), runs postgres-service-settings.sh --command for its rule 7 and
-    # bazel/cache-fill.sh platforms for its rule 14, reads each spec file for rule 19 (m)'s program
-    # checks (ci_workflow_rules.py, program_checks), and imports the modules beside it, each
+    # bazel/cache-fill.sh platforms for its rule 14, and imports the modules beside it, each
     # declared, so its copy of the runfiles holds every file it reads; a workflow added later is in
-    # //:github_workflows' glob, an action in //.github/actions:tree, a script in :all_files, and a
-    # spec file in //:dispatch_spec.
+    # //:github_workflows' glob, an action in //.github/actions:tree and a script in :all_files.
     harness_test(
         name = "check_workflow_files",
         src = "check-workflow-files.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             ":all_files",
-            "//:dispatch_spec",
             "//.github/actions:tree",
         ],
     )

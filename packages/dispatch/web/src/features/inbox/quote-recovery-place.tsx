@@ -11,7 +11,7 @@ import {
 import { causedByReader, focusLost } from "../../components/focus-place";
 import { READER_ACTS } from "../../components/reader-acts";
 import { AnchoringHold } from "../shell/native-anchoring";
-import { watchFocusLeaving } from "../shell/roving";
+import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 import { onQuote } from "../threads/quote-reply";
 
 /** Quote's pending landing accepts only acts that continue its Retry, without renewing it.
@@ -153,11 +153,15 @@ export function useQuoteRecovery({
           return true;
         }
       );
+      // A focus on an element that holds the turn - `<main>`, where a mouse press in the thread
+      // or a page change puts it - is no move of the reader's away from the turn (`focusIsLoose`).
       const quiet = () =>
         landing.aborted ||
         touch !== undefined ||
         lost() ||
-        (!focusLost() && turn?.contains(document.activeElement) !== true);
+        (!focusLost() &&
+          !focusIsLoose(turn ?? null) &&
+          turn?.contains(document.activeElement) !== true);
       pendingQuote.current = {
         quiet,
         region: turn?.parentElement ?? null,

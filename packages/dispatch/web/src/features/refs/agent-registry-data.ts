@@ -148,7 +148,15 @@ export function registeredTitle(
   agents: readonly Titled[] | undefined,
   sessionId: string
 ): string | undefined {
-  const title = registeredAgent(agents, sessionId)?.title.trim();
+  return agents === undefined ? undefined : titleIn(registryLookup(agents).titles, sessionId);
+}
+
+/** The title `titles` gives `sessionId`, by `registeredTitle`'s rule. */
+export function titleIn(
+  titles: ReadonlyMap<string, string>,
+  sessionId: string
+): string | undefined {
+  const title = titles.get(sessionId)?.trim();
   return title === undefined || title === "" ? undefined : title;
 }
 

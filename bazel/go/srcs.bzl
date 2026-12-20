@@ -10,7 +10,8 @@ compiles nothing: only the source files are its outputs. The test also holds //:
 workspace and module files the host go reads.
 
 A wrapped go_test is named by its public label, whose data directly holds the inner Go test.
-The aspect takes that test's GoArchive, as for a direct Go test dependency.
+bazel/go/inner_archive.bzl's aspect takes that test's GoArchive, as for a direct Go test
+dependency.
 
 A test that reads the source files of a package of another module names that package's import
 path in external_importpaths of a go_srcs whose deps build with it, and finds the files through
@@ -22,43 +23,14 @@ files private to it, and an internal package private to that module, but Bazel c
 on direct dependencies alone, so a dep that imports the package reaches its files.
 """
 
-load("@rules_go//go:def.bzl", "GoArchive")
-
-_InnerArchiveInfo = provider(
-    doc = "The GoArchive of the inner test of a wrapped go_test, read from its public test.",
-    fields = {"archive": "the inner test's GoArchive"},
-)
-
-def _inner_archive_impl(target, ctx):
-    if GoArchive in target:
-        return []
-    inner = (target.label.workspace_name, target.label.package, target.label.name + "_inner")
-    for dep in getattr(ctx.rule.attr, "data", None) or []:
-        if (dep.label.workspace_name, dep.label.package, dep.label.name) == inner and GoArchive in dep:
-            return [_InnerArchiveInfo(archive = dep[GoArchive])]
-    return []
-
-# Applied to each dep alone (it follows no attribute further): of a wrapped go_test's public test,
-# the GoArchive of its inner test.
-_inner_archive = aspect(
-    implementation = _inner_archive_impl,
-    doc = "Of a wrapped go_test's public test, the GoArchive of its inner test <name>_inner.",
-)
-
-def _archive(dep):
-    if GoArchive in dep:
-        return dep[GoArchive]
-    if _InnerArchiveInfo in dep:
-        return dep[_InnerArchiveInfo].archive
-    fail(("go_srcs: %s is no go_binary, go_library or go_test, and no wrapped go_test whose data " +
-          "holds its inner test %s_inner (bazel/go/defs.bzl)") % (dep.label, dep.label.name))
+load(":inner_archive.bzl", "go_archive", "inner_archive")
 
 def _go_srcs_impl(ctx):
     external = {importpath: True for importpath in ctx.attr.external_importpaths}
     found = {}
     files = []
     for dep in ctx.attr.deps:
-        for package in _archive(dep).transitive.to_list():
+        for package in go_archive("go_srcs", dep).transitive.to_list():
             if package.label.workspace_name:
                 if package.importpath not in external:
                     # A package the host go fetches from its proxy or its module cache.
@@ -78,7 +50,7 @@ go_srcs = rule(
     implementation = _go_srcs_impl,
     attrs = {
         "deps": attr.label_list(
-            aspects = [_inner_archive],
+            aspects = [inner_archive],
             mandatory = True,
             doc = "The Go targets whose sources are read, including wrapped go_test public labels.",
         ),

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `schemas/dispatch-openapi/`, `schemas/dispatch-openapi-v2/` and the API types generated from
+  them have two optional members: `MyReplyRow.subject_piece` and `PersonNode.title_piece`. Each
+  is `true` when the line beside it is a piece of its text, not the start, so a U+FEFF at its
+  start is text. Each is sent only beside `subject_tree` or `title_tree`, and is left out for a
+  line that starts its text.
+time: 2026-12-13T09:55:00Z
+custom:
+    Issue: subject-extent

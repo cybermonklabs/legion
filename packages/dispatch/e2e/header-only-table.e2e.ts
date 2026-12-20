@@ -1,6 +1,7 @@
 /** @stack real the browser's editor syncs the document the server's live room holds (`/ws/doc`),
  *  and the stored text and versions a write would change are the server's */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { SAVE_AFTER_MS } from "../web/src/features/priorities/InPlaceField";
 import {
   createIssue,
   createPriority,
@@ -11,9 +12,14 @@ import {
   latestVersion,
   listPriorities,
 } from "./api";
+import { watchDocumentWrites } from "./document-writes";
 import { documentEditor, openSpec, placeCaret } from "./editor";
+import { sql } from "./psql";
 import { engineTables } from "./read-back";
+import { spendPageClock } from "./round-trips";
+import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, test } from "./test";
+import { watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 // A table with a header row alone reads, in Go's parse and in the headless engine, as that row and
@@ -77,6 +83,19 @@ async function storedTableAndParagraphs(id: string, afterTheTable: string) {
   return { paragraphsKept: stored.endsWith(afterTheTable), tables: engineTables(stored) };
 }
 
+/** Waits until the server owes the document `id` no settlement. The row of
+ *  `doc_settlements_pending` stands from the transaction that appends an update the document's
+ *  room took until the settlement that covers it, which deletes the row in the transaction that
+ *  writes its version (`docs/pending_authors.go`, `updateOwedStatement`). So once none is owed,
+ *  every update the room took, a page's or the server's own, is settled: a version any of them
+ *  makes is stored. */
+async function expectSettled(id: string): Promise<void> {
+  const owed = `select count(*) from doc_settlements_pending where artifact_id = ${sqlLiteral(id)}`;
+  await expect
+    .poll(() => sql(owed), { message: "the server never settled the document" })
+    .toBe("0");
+}
+
 /** Drags the mouse, in steps, from the middle of the cell of `editor` holding `from` to the middle
  *  of the cell holding `to`, as a reader drags across a table. */
 async function dragAcrossCells(page: Page, editor: Locator, from: string, to: string) {
@@ -98,9 +117,9 @@ async function dragAcrossCells(page: Page, editor: Locator, from: string, to: st
 }
 
 test.describe("opening a document whose table has a header row alone", () => {
-  // SLOW(>=2s): about 9 s in an issue pod's Chromium runs: two opens of the live document, a 5 s
-  // absence window in which the first open must write nothing, a keystroke, and the poll of the
-  // stored text until the server holds the repaired table.
+  // SLOW(>=2s): two opens of the live document, the first held until every frame it sent its
+  // document is read and the server owes the document no settlement, a keystroke, and the poll of
+  // the stored text until the server holds the repaired table.
   test("writes no version at the open, and the reader's first edit inside it still repairs the table", async ({
     browser,
   }) => {
@@ -115,15 +134,23 @@ test.describe("opening a document whose table has a header row alone", () => {
     const opened = await asUser(browser, "alice");
     try {
       const page = await opened.newPage();
+      const sent = await watchDocumentWrites(page);
       await openSpec(page, issue.key, "h1");
-      // An absence window, in which the open must write nothing: a repair the open made is written
-      // within a task of the open, and the room settles it 250 ms after its last update, so five
-      // seconds hold both with room to spare on a loaded machine.
-      await page.waitForTimeout(5_000);
+      // A reader's caret move, a transaction that is no edit: the binding writes a repair the
+      // editor made at the open only at its next transaction (`progressive-build.ts`), so this
+      // move is what would carry one to the room.
+      await placeCaret(page, "after", "h1");
+      // A repair goes out on the document's socket at the transaction that makes it, and the room
+      // writes a version only of what such a frame brings it: once every frame the page sent is
+      // read, the open has had every chance to write.
+      await sent.heard();
+      expect(sent.writes, "the open or the caret move sent its document a write").toEqual([]);
     } finally {
       await opened.close();
     }
-
+    // What the server makes of what it holds: a version the open or the server itself wrote is
+    // stored once the server owes the document no settlement.
+    await expectSettled(id);
     expect(
       (await getArtifactText(id)).markdown,
       "opening the document changed its stored text"
@@ -149,8 +176,6 @@ test.describe("opening a document whose table has a header row alone", () => {
 });
 
 test.describe("another writer's change that brings a table with a header row alone to an open document", () => {
-  // SLOW(>=2s): the row holds the open document through a 5 s absence window after the other
-  // writer's change, in which the open editor must write nothing, on top of the open itself.
   test("writes no version from the open editor and leaves the stored text as that change made it", async ({
     browser,
   }) => {
@@ -161,6 +186,7 @@ test.describe("another writer's change that brings a table with a header row alo
     let written: { text: string; version: number };
     try {
       const page = await context.newPage();
+      const sent = await watchDocumentWrites(page);
       await openSpec(page, issue.key, paragraphs.reading.paragraphs[1].text);
       const before = await latestVersion(id);
       // An agent appends the table through the API, a writer with no live editor, which writes
@@ -183,14 +209,17 @@ test.describe("another writer's change that brings a table with a header row alo
       // editor made of a remote change only at the editor's next transaction, so this move is
       // what would carry such a repair to the room.
       await placeCaret(page, "after", paragraphs.reading.paragraphs[1].text);
-      // An absence window, in which the open editor must write nothing: a repair the caret move
-      // carried reaches the room within a task, and the room settles it 250 ms after its last
-      // update, so five seconds hold both with room to spare on a loaded machine.
-      await page.waitForTimeout(5_000);
+      // A repair the caret move carried goes out on the document's socket at that move, and the
+      // room writes a version only of what such a frame brings it: once every frame the page sent
+      // is read, the open editor has had every chance to write.
+      await sent.heard();
+      expect(sent.writes, "the open editor sent its document a write").toEqual([]);
     } finally {
       await context.close();
     }
-
+    // What the server makes of what it holds: a version the open editor or the server itself
+    // wrote is stored once the server owes the document no settlement.
+    await expectSettled(id);
     expect(
       (await getArtifactText(id)).markdown,
       "the open editor changed the stored text the other writer's change made"
@@ -223,9 +252,9 @@ test.describe("the arrow keys and a drag in a table with a header row alone that
       edit: (page: Page) => page.keyboard.type("y"),
     },
   ]) {
-    // SLOW(>=2s): one open of the live document, a 1 s absence window in which the caret move and
-    // the arrow key must write nothing, the edit, and the poll of the stored text until the
-    // server holds the edited table.
+    // SLOW(>=2s): one open of the live document, the caret move and the arrow key held until every
+    // frame the page sent its document is read and the server owes the document no settlement,
+    // the edit, and the poll of the stored text until the server holds the edited table.
     test(`Shift+ArrowDown from h1 selects that cell alone and writes no version, and ${does}`, async ({
       browser,
     }) => {
@@ -234,6 +263,7 @@ test.describe("the arrow keys and a drag in a table with a header row alone that
       const context = await asUser(browser, "alice");
       try {
         const page = await context.newPage();
+        const sent = await watchDocumentWrites(page);
         await openSpec(page, issue.key, "h1");
         await placeCaret(page, "after", "h1");
         await page.keyboard.press("Shift+ArrowDown");
@@ -241,10 +271,15 @@ test.describe("the arrow keys and a drag in a table with a header row alone that
           documentEditor(page).locator(".selectedCell"),
           "Shift+ArrowDown selected another thing than the one header cell"
         ).toHaveCount(1);
-        // An absence window, in which the caret move and the arrow key must write nothing: the
-        // room settles a version 250 ms after its last update, so a version either of them wrote
-        // would land inside this second.
-        await page.waitForTimeout(1_000);
+        // A write either of them made goes out on the document's socket at the transaction that
+        // makes it, and the room writes a version only of what such a frame brings it: once every
+        // frame the page sent is read, both have had every chance to write.
+        await sent.heard();
+        expect(
+          sent.writes,
+          "the caret move or the arrow key, neither of them an edit, sent the document a write"
+        ).toEqual([]);
+        await expectSettled(id);
         expect(
           await latestVersion(id),
           "the caret move or the arrow key, neither of them an edit, wrote a version"
@@ -270,9 +305,9 @@ test.describe("the arrow keys and a drag in a table with a header row alone that
   // A drag from `h1` to `h2` selects the two cells of the header row, a rectangle that spans no
   // slot of the empty body row, and writes nothing; Backspace empties those two cells alone, keeps
   // both columns and the paragraphs after the table, and repairs the table.
-  // SLOW(>=2s): one open of the live document, a mouse drag, a 1 s absence window in which the
-  // drag must write nothing, Backspace, and the poll of the stored text until the server holds
-  // the edited table.
+  // SLOW(>=2s): one open of the live document, a mouse drag held until every frame the page sent
+  // its document is read and the server owes the document no settlement, Backspace, and the poll
+  // of the stored text until the server holds the edited table.
   test("a drag from h1 to h2 selects those two cells alone and writes no version, and Backspace empties them alone", async ({
     browser,
   }) => {
@@ -281,6 +316,7 @@ test.describe("the arrow keys and a drag in a table with a header row alone that
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
+      const sent = await watchDocumentWrites(page);
       await openSpec(page, issue.key, "h1");
       const editor = documentEditor(page);
       await dragAcrossCells(page, editor, "h1", "h2");
@@ -288,9 +324,12 @@ test.describe("the arrow keys and a drag in a table with a header row alone that
         editor.locator(".selectedCell"),
         "the drag selected other cells than h1 and h2"
       ).toHaveCount(2);
-      // An absence window, in which the drag must write nothing: the room settles a version 250 ms
-      // after its last update, so a version a repair the drag made would land inside this second.
-      await page.waitForTimeout(1_000);
+      // A repair the drag made goes out on the document's socket at the drag's transaction, and
+      // the room writes a version only of what such a frame brings it: once every frame the page
+      // sent is read, the drag has had every chance to write.
+      await sent.heard();
+      expect(sent.writes, "the drag, which is no edit, sent the document a write").toEqual([]);
+      await expectSettled(id);
       expect(await latestVersion(id), "the drag, which is no edit, wrote a version").toBe(version);
       expect((await getArtifactText(id)).markdown, "the drag changed the stored text").toBe(stored);
 
@@ -358,9 +397,9 @@ test.describe("a drag across a short row of a table in a priority's description,
       to: "d",
     },
   ]) {
-    // SLOW(>=2s): one open of a priority's page, a mouse drag, a 1 s absence window in which the
-    // drag must write nothing, Backspace and a blur, and the poll of the stored description until
-    // the server holds the edited table.
+    // SLOW(>=2s): one open of a priority's page, a mouse drag, the editor's save wait spent on the
+    // page's clock, Backspace and a blur, and the poll of the stored description until the server
+    // holds the edited table.
     test(`a drag from ${from} to ${to} across ${name} selects those two cells alone and writes nothing, and Backspace empties them alone`, async ({
       browser,
     }) => {
@@ -377,6 +416,10 @@ test.describe("a drag across a short row of a table in a priority's description,
       try {
         const page = await context.newPage();
         await page.setViewportSize({ height: 900, width: 1440 });
+        // The page's clock, which the absence window below runs, and the watch of the page's
+        // requests, which says when none is out: both from the load on.
+        await page.clock.install();
+        const traffic = watchApiRequests(page);
         await page.goto(`/priorities/${priority.id}`);
         const editor = page.getByRole("textbox", { exact: true, name: "Description" });
         await expect
@@ -388,9 +431,16 @@ test.describe("a drag across a short row of a table in a priority's description,
           `the drag selected other cells than ${from} and ${to}`
         ).toHaveCount(2);
         // An absence window, in which the drag must write nothing: the editor writes the
-        // description 500 ms after its last change (`SAVE_AFTER_MS`), so a repair the drag made
-        // would reach the server inside this second.
-        await page.waitForTimeout(1_000);
+        // description `SAVE_AFTER_MS` after its last change, so the save wait is spent on the
+        // page's clock, and once the requests that span started have ended, a write a repair the
+        // drag made has reached the server.
+        await spendPageClock(
+          page,
+          SAVE_AFTER_MS,
+          () => traffic.quietFor(0),
+          true,
+          "a request the page sent in the save wait never ended"
+        );
         expect(await storedDescription(), "the drag, which is no edit, wrote the description").toBe(
           stored
         );

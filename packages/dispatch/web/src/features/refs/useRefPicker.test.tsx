@@ -449,7 +449,8 @@ test("whole search keeps the keyword highlight on the same item when the order c
  *  `block_id`. A search of the present finds a document by its words alone, and its whole answer
  *  names the block its nearest window covers (`block_id`, and the `#b-` fragment its `href`
  *  carries) only for a document among the first matches whose windows fit in the search's window
- *  budget; a search at a past time names the block of the window its meaning arm matched. */
+ *  budget; an earlier serving build can still answer a past-time document hit with the block of
+ *  the window its meaning arm matched, so clients keep reading that response. */
 const notesDocumentHit: SearchResult = {
   artifact: { name: "notes.md", slug: "notes-md" },
   href: "/issues/CORE-2/artifacts/notes-md?q=notes",

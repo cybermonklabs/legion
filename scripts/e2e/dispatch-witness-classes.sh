@@ -56,8 +56,11 @@ dispatch_witness_check() {
   if ((rc != 0 && failed == 0)); then failed=$rc; fi
   return 0
 }
+# dispatch_witness_ensure_commit <commit>: fetches the commit from origin when the checkout lacks
+# it. The fetch takes no depth, since a depth would make a developer's whole clone shallow, and
+# leaves file contents out; git fetches each file from origin as a later read names it.
 dispatch_witness_ensure_commit() {
-  git -C "$root" cat-file -e "$1^{commit}" 2>/dev/null || (cd -- "$root" && .github/scripts/fetch-depth-if-shallow.sh --depth=1 --quiet --filter=blob:none origin "$1")
+  git -C "$root" cat-file -e "$1^{commit}" 2>/dev/null || git -C "$root" fetch --quiet --filter=blob:none origin "$1"
 }
 dispatch_witness_resolve_overlay() {
   local path

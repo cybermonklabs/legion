@@ -37,10 +37,11 @@ func replaySpec(t *testing.T, logs *lockedBuffer, feed *dispatchFeed) ConsumerSp
 	return spec
 }
 
-// giveUpsOf is the replay and the discard of CAPTURE's give-ups on pool, applying with handlers.
+// giveUpsOf is the replay and the discard of CAPTURE's give-ups on pool, counted as the daemon's own
+// pool is (countedFixturePool), applying with handlers.
 func giveUpsOf(t *testing.T, pool store.TxPool, spec ConsumerSpec, handlers ...Handler) *GiveUps {
 	t.Helper()
-	giveUps, err := NewGiveUps(Records{Pool: pool, Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }}, handlers...)
+	giveUps, err := NewGiveUps(Records{Pool: countedFixturePool(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }}, handlers...)
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)
 	}
@@ -193,7 +194,7 @@ func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) 
 		prepared.Add(1)
 		return issue, nil
 	}
-	consumers, err := OpenConsumers(ctx, js, pool, spec)
+	consumers, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -423,7 +424,7 @@ func TestAReplayOfAnEarlierStreamsMessageKeepsThatStreamsTime(t *testing.T) {
 			if !given.StoredAt.Before(current) {
 				t.Fatalf("the record's message was stored at %s, want it before the current stream's creation at %s", given.StoredAt, current)
 			}
-			giveUps, err := NewGiveUps(Records{Pool: pool, Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }, created: current},
+			giveUps, err := NewGiveUps(Records{Pool: countedFixturePool(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }, created: current},
 				&keysHandler{})
 			if err != nil {
 				t.Fatalf("NewGiveUps: %v", err)

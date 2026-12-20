@@ -26,7 +26,7 @@ import (
 // timedDecide wraps Decide and calls observe with every decision's request, error, and elapsed
 // duration, including decisions that returned an error: a decision past its budget that failed is
 // still past it.
-func timedDecide(observe func(req Request, err error, took time.Duration)) decideFunc {
+func timedDecide(observe func(req Request, err error, took time.Duration)) DecideFunc {
 	return func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		began := time.Now()
 		decision, err := Decide(ctx, deps, services, req)

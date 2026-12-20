@@ -212,14 +212,16 @@ The kernel can also stop a process that the classifier protects ("The score", ab
 Each process it names has the guard's own `ended` line, so a reader finds a process stopped for memory by the same line in either sandbox:
 
 ```text
-launcher: memory guard: ended pid=<pid> role=<role> size=<bytes> reading=<bytes> counter=<bytes> shmem=<bytes> limit=<bytes> rule=kernel sizes=kernel less_parent=0 new_read=- executable="<name>"
+launcher: memory guard: ended pid=<pid> role=<role> size=<bytes> reading=<bytes> counter=<bytes> shmem=<bytes> limit=<bytes> rule=kernel sizes=kernel less_parent=0 new_read=- warm_up=- first=- executable="<name>"
 ```
 
 The guest watch fills it from what it read:
 
 - `pid`, `role` and `executable` are the stopped process's, as the guard's lines give them, and `role=none` names a process of no role.
 
-- `rule` and `sizes` are both `kernel`, `less_parent` is 0 and `new_read` is `-`: the kernel chose the process, by sizes of its own, where the guard's own line names the rule of its order, the sizes it chose by, what it took off a fork's size and what its reads at the mark read.
+- `rule` and `sizes` are both `kernel`, `less_parent` is 0 and `new_read` is `-`.
+  The kernel chose the process by sizes of its own, not by the guard's order or reads at the mark.
+  `warm_up=- first=-` means no guard decision chose the kill.
 
 - `size` is the process's resident size at the last scan whose snapshot came before the pass, at a scan or at a wake, that saw SIGKILL pending in it, so its size before the kernel freed its memory.
   The kernel raises the counter before it sends SIGKILL and frees the memory only after it, and a scan reads the processes before the counter and their `status` after both, so a process that the watch already held and that a scan read while its memory was freed shows SIGKILL pending at that same scan.

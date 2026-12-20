@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch handoff-read` names the step's session after the writer where the handoff names one:
+  "written by session legion-daemon:P for session <step session>", for a handoff the issue's Legion
+  daemon wrote as itself for a step (its `step_session`).
+time: 2026-12-16T09:48:57Z
+custom:
+  Issue: pr9774

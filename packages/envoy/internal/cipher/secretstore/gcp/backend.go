@@ -50,13 +50,15 @@ func (Backend) RereadBudget() ratelimit.Limit { return RereadBudget }
 func (Backend) Variables() []string           { return []string{keyVariable} }
 
 // OpenStore opens Secret Manager under Application Default Credentials (NewClient) and reads the
-// agent secrets on the key cfg names.
+// agent secrets on the key cfg names, and writes a person's container under the same credentials
+// (newBrokerWriter).
 func (Backend) OpenStore(ctx context.Context, cfg secretstore.Config, _ secretstore.OpenEnv) (secretstore.Opened, error) {
 	client, err := NewClient(ctx)
 	if err != nil {
 		return secretstore.Opened{}, err
 	}
-	return secretstore.Opened{Store: New(client, cfg.(config).keyName), Credentials: "application-default", Close: client.Close}, nil
+	store := New(client, cfg.(config).keyName)
+	return secretstore.Opened{Store: store, Credentials: "application-default", Close: client.Close, Writer: newBrokerWriter(store, cfg.(config).prefix)}, nil
 }
 
 // Kind is the store's kind as the CLI's lines name it.
