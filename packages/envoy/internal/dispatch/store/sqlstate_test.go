@@ -1,0 +1,147 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func TestSQLStateIsComparesTheNamedCode(t *testing.T) {
+	t.Parallel()
+	codes := []string{
+		pgerrcode.UniqueViolation, pgerrcode.InvalidTextRepresentation, pgerrcode.UndefinedTable,
+		pgerrcode.InsufficientPrivilege, pgerrcode.LockNotAvailable, pgerrcode.ObjectInUse, pgerrcode.QueryCanceled,
+	}
+	pgErr := &pgconn.PgError{Code: pgerrcode.QueryCanceled}
+	type row struct {
+		name string
+		err  error
+		want *pgconn.PgError
+		code string
+	}
+	rows := []row{
+		{"wrapped twice", fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", pgErr)), pgErr, pgerrcode.QueryCanceled},
+		{"other error", errors.New("statement failed"), nil, ""},
+		{"nil error", nil, nil, ""},
+		{"typed nil PgError", (*pgconn.PgError)(nil), nil, ""},
+	}
+	for _, code := range codes {
+		e := &pgconn.PgError{Code: code, Message: "original message"}
+		rows = append(rows, row{code, e, e, code})
+	}
+	for _, tt := range rows {
+		t.Run(tt.name, func(t *testing.T) {
+			s := ReadSQLState(tt.err)
+			if s.PgError() != tt.want {
+				t.Fatalf("PgError() = %v, want original error %v", s.PgError(), tt.want)
+			}
+			for _, code := range codes {
+				want := tt.code == code
+				if got := s.Is(code); got != want {
+					t.Errorf("Is(%s) = %v, want %v", code, got, want)
+				}
+			}
+		})
+	}
+	if got := ReadSQLState(&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "permission denied"}).PgError(); got == nil || got.Message != "permission denied" {
+		t.Errorf("PgError() = %v, want the original permission message", got)
+	}
+	s := SQLStateOf(pgerrcode.QueryCanceled)
+	if s.PgError() != nil || !s.Is(pgerrcode.QueryCanceled) || !s.Is(pgerrcode.UniqueViolation, pgerrcode.QueryCanceled) || s.Is(pgerrcode.UniqueViolation, pgerrcode.UndefinedTable) || s.Is() {
+		t.Error("a code recorded as text should match its own code, alone or in a list, and carry no PgError")
+	}
+}
+
+func TestSQLStateReadsEachClassAsThePrefixDid(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		class    string
+		classify func(SQLState) bool
+		listed   func(string) bool
+		members  []string
+		unlisted string
+	}{
+		{pgerrcode.DataException, SQLState.DataException, pgerrcode.IsDataException, []string{pgerrcode.InvalidTextRepresentation}, "P07"},
+		{pgerrcode.IntegrityConstraintViolation, SQLState.IntegrityConstraintViolation, pgerrcode.IsIntegrityConstraintViolation, []string{pgerrcode.UniqueViolation}, "ZZZ"},
+		{pgerrcode.TransactionRollback, SQLState.TransactionRollback, pgerrcode.IsTransactionRollback, []string{pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected}, "ZZZ"},
+		{pgerrcode.ObjectNotInPrerequisiteState, SQLState.ObjectNotInPrerequisiteState, pgerrcode.IsObjectNotInPrerequisiteState, []string{pgerrcode.LockNotAvailable, pgerrcode.ObjectInUse}, "ZZZ"},
+		{pgerrcode.ConnectionException, SQLState.ConnectionException, pgerrcode.IsConnectionException, []string{pgerrcode.ConnectionFailure}, "ZZZ"},
+		{pgerrcode.InsufficientResources, SQLState.InsufficientResources, pgerrcode.IsInsufficientResources, []string{pgerrcode.TooManyConnections}, "ZZZ"},
+		{pgerrcode.OperatorIntervention, SQLState.OperatorIntervention, pgerrcode.IsOperatorIntervention, []string{pgerrcode.QueryCanceled, pgerrcode.AdminShutdown}, "ZZZ"},
+		{pgerrcode.SystemError, SQLState.SystemError, pgerrcode.IsSystemError, []string{pgerrcode.IOError}, "P03"},
+	} {
+		t.Run(tt.class, func(t *testing.T) {
+			prefix := tt.class[:2]
+			unlisted := prefix + tt.unlisted
+			if tt.listed(unlisted) {
+				t.Fatalf("pgerrcode lists %s; the prefix fallback needs an unlisted code", unlisted)
+			}
+			for _, code := range append(tt.members, unlisted, pgerrcode.UndefinedTable, "") {
+				if got, want := tt.classify(SQLStateOf(code)), strings.HasPrefix(code, prefix); got != want {
+					t.Errorf("class %s for %q = %v, want %v (the old prefix check)", prefix, code, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestTextNamesSQLStateFindsTheCodeAPrintedErrorNames(t *testing.T) {
+	t.Parallel()
+	two := "first SQLSTATE " + pgerrcode.UniqueViolation + "; second SQLSTATE " + pgerrcode.QueryCanceled
+	for _, tt := range []struct {
+		name, text string
+		codes      []string
+		want       bool
+	}{
+		{"first of two codes", two, []string{pgerrcode.UniqueViolation}, true},
+		{"second of two codes", two, []string{pgerrcode.QueryCanceled}, true},
+		{"a list names any one of its codes", two, []string{pgerrcode.UndefinedColumn, pgerrcode.QueryCanceled}, true},
+		{"neither code", two, []string{pgerrcode.UndefinedColumn}, false},
+		{"a code with no SQLSTATE before it names none", "SQLSTATE: missing; code " + pgerrcode.QueryCanceled, []string{pgerrcode.QueryCanceled}, false},
+		{"fewer than five characters", "SQLSTATE " + pgerrcode.QueryCanceled[:4], []string{pgerrcode.QueryCanceled}, false},
+		{"no SQLSTATE", "the statement failed", []string{pgerrcode.QueryCanceled}, false},
+		{"code prefix of a longer word", "SQLSTATE " + pgerrcode.QueryCanceled + "X", []string{pgerrcode.QueryCanceled}, false},
+		{"marker suffix of a longer word", "NOTSQLSTATE " + pgerrcode.QueryCanceled, []string{pgerrcode.QueryCanceled}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := TextNamesSQLState(tt.text, tt.codes...); got != tt.want {
+				t.Errorf("TextNamesSQLState(%q, %q) = %v, want %v", tt.text, tt.codes, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReadCancellationTellsATimeoutFromACallerThatLeft(t *testing.T) {
+	t.Parallel()
+	live := context.Background()
+	ended, cancel := context.WithCancel(live)
+	cancel()
+	spent, stop := context.WithDeadline(live, time.Now().Add(-time.Second))
+	defer stop()
+	canceled := fmt.Errorf("statement: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled})
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want Cancellation
+	}{
+		{"caller still waiting", live, canceled, TimedOut},
+		{"caller canceled", ended, canceled, CallerLeft},
+		{"caller deadline expired", spent, canceled, CallerLeft},
+		{"context error without SQLSTATE", ended, context.Canceled, NotCanceled},
+		{"another SQLSTATE", live, &pgconn.PgError{Code: pgerrcode.UniqueViolation}, NotCanceled},
+		{"no error", live, nil, NotCanceled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ReadCancellation(tt.ctx, tt.err); got != tt.want {
+				t.Errorf("ReadCancellation(%v, %v) = %v, want %v", tt.ctx.Err(), tt.err, got, tt.want)
+			}
+		})
+	}
+}
