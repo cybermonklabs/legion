@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"path"
 	"slices"
 	"strconv"
@@ -30,9 +31,11 @@ const DSNSetting = "harness.postgres_dsn_file"
 const DefaultLease = 30 * time.Second
 
 // Config is the log's configuration. Lease is how long an Acquire or a Renew holds a lease, by the
-// database's clock; a test shortens it.
+// database's clock; a test shortens it. Log takes the log's lines, the process's default logger
+// where it is nil.
 type Config struct {
 	Lease time.Duration
+	Log   *slog.Logger
 }
 
 // PG is the Log over Postgres. Its pool reaches the database directly, not through a transaction
@@ -49,7 +52,11 @@ func Open(ctx context.Context, dsn string, cfg Config) (*PG, error) {
 	if cfg.Lease <= 0 {
 		cfg.Lease = DefaultLease
 	}
-	pool, err := pg.Open(ctx, dsn)
+	var opts []pg.Option
+	if cfg.Log != nil {
+		opts = append(opts, pg.WithLog(cfg.Log))
+	}
+	pool, err := pg.Open(ctx, dsn, opts...)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
 	}
@@ -150,14 +157,60 @@ func (l *PG) Migrate(ctx context.Context) (int, error) {
 	return applied, nil
 }
 
+// CheckSchema answers ErrSchemaOld, naming the missing migrations, when the database has not
+// recorded every migration this binary embeds. It only reads schema_version, so any role's login
+// can run it before it serves; Migrate is the operator's step that brings the schema forward.
+func (l *PG) CheckSchema(ctx context.Context) error {
+	all, err := loadMigrations(migrationFiles)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		missing = missing[:0]
+		var exists bool
+		if err := tx.QueryRow(ctx, pg.Read(`select to_regclass('schema_version') is not null`)).Scan(&exists); err != nil {
+			return err
+		}
+		recorded := map[int64]bool{}
+		if exists {
+			rows, err := tx.Query(ctx, pg.Read(`select version from schema_version`))
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var version int64
+				if err := rows.Scan(&version); err != nil {
+					return err
+				}
+				recorded[version] = true
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+		}
+		for _, m := range all {
+			if !recorded[m.version] {
+				missing = append(missing, m.name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("sessionlog: check the schema: %w", err)
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: the database has not applied %v", ErrSchemaOld, missing)
+	}
+	return nil
+}
+
 // Create records a new session. Its id is a version 7 UUID, so ids grow with time and new rows
 // land at the end of the primary key's index.
 func (l *PG) Create(ctx context.Context, s SessionSpec) (uuid.UUID, error) {
 	if s.Depth < 0 {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: depth %d is negative", s.Depth)
-	}
-	if s.Key != "" && s.Parent == nil {
-		return uuid.Nil, fmt.Errorf("sessionlog: create: key %q names no parent", s.Key)
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -198,11 +251,11 @@ func (l *PG) Create(ctx context.Context, s SessionSpec) (uuid.UUID, error) {
 		err := tx.QueryRow(ctx, pg.Write(`
 			insert into sessions (id, parent_id, root_id, depth, detached, agent, agent_digest, workspace, tools, env, create_key)
 			values ($1, $2, coalesce($3, (select root_id from sessions where id = $2), $1), $4, $5, $6, $7, $8, $9, $10, $11)
-			on conflict (parent_id, create_key) where create_key is not null do nothing
+			on conflict do nothing
 			returning id`,
 			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key)).Scan(&created)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
+			return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id is not distinct from $1 and create_key = $2`,
 				s.Parent, key)).Scan(&created)
 		}
 		return err

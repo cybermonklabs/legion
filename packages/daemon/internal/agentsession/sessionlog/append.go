@@ -14,12 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// Channel is the channel every commit that adds events notifies, with a Notification as payload.
+// Channel is the channel every commit that adds events notifies, with a Notice as payload.
 const Channel = "agentsession"
 
-// Notification is the payload of a NOTIFY on Channel: the session and its head seq once the
-// commit landed.
-type Notification struct {
+// Notice is the payload of a NOTIFY on Channel: the session and its head seq once the commit
+// landed. Follow yields one whose Session is uuid.Nil after a redial.
+type Notice struct {
 	Session uuid.UUID `json:"session"`
 	Seq     int64     `json:"seq"`
 }
@@ -33,12 +33,12 @@ const (
 	leaseDoor                    // Write: fenced by the caller's epoch
 )
 
-// AppendInput appends one input, cancel request or compaction request.
-func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, in event.Event) (int64, bool, error) {
+// AppendInput appends one gateway input under opts.
+func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts AppendOpts) (int64, bool, error) {
 	var seq int64
 	var dup bool
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		seqs, dups, err := appendEvents(ctx, tx, sid, nil, gatewayDoor, []event.Event{in})
+		seqs, dups, err := appendEvents(ctx, tx, sid, nil, gatewayDoor, opts, []event.Event{in})
 		if err != nil {
 			return err
 		}
@@ -56,7 +56,7 @@ func (l *PG) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event
 	var seqs []int64
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		var err error
-		seqs, _, err = appendEvents(ctx, tx, sid, nil, executorDoor, evs)
+		seqs, _, err = appendEvents(ctx, tx, sid, nil, executorDoor, AppendOpts{}, evs)
 		return err
 	})
 	if err != nil {
@@ -70,7 +70,7 @@ func (l *PG) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event
 	var seqs []int64
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		var err error
-		seqs, _, err = appendEvents(ctx, tx, sid, &epoch, leaseDoor, evs)
+		seqs, _, err = appendEvents(ctx, tx, sid, &epoch, leaseDoor, AppendOpts{}, evs)
 		return err
 	})
 	if err != nil {
@@ -79,12 +79,31 @@ func (l *PG) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event
 	return seqs, nil
 }
 
+// WriteChunks stores chunks as call's output chunks from, from+1, ..., fenced by epoch as Write is.
+func (l *PG) WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error {
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if _, err := lockHead(ctx, tx, sid, &epoch); err != nil {
+			return err
+		}
+		for i, chunk := range chunks {
+			if err := storeChunk(ctx, tx, sid, callID, from+i, chunk); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("sessionlog: write chunks of %s call %s at epoch %d: %w", sid, callID, epoch, err)
+	}
+	return nil
+}
+
 // appendEvents appends evs to session sid in tx, under the lock of the session's row, which it
 // takes first and, with epoch, only while the fence holds. Every check below reads the log under
 // that lock, so no other append of the session runs between a check and its insert. It answers
 // each event's seq (0 for a chunk) and whether it was a repeat that appended nothing. The row's
 // head seq and summary are written back, and the commit notified, once, after the last event.
-func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, through door, evs []event.Event) ([]int64, []bool, error) {
+func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, through door, opts AppendOpts, evs []event.Event) ([]int64, []bool, error) {
 	h, err := lockHead(ctx, tx, sid, epoch)
 	if err != nil {
 		return nil, nil, err
@@ -104,7 +123,7 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 			return nil, nil, fmt.Errorf("event %d (%s): %w: %w", i, ev.Kind, ErrWriter, err)
 		}
 		ev.Body = body
-		seqs[i], dups[i], err = h.apply(ctx, tx, through, ev)
+		seqs[i], dups[i], err = h.apply(ctx, tx, through, opts, ev)
 		if err != nil {
 			return nil, nil, fmt.Errorf("event %d (%s): %w", i, ev.Kind, err)
 		}
@@ -115,7 +134,7 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 	if err := h.save(ctx, tx); err != nil {
 		return nil, nil, err
 	}
-	payload, err := json.Marshal(Notification{Session: sid, Seq: h.seq})
+	payload, err := json.Marshal(Notice{Session: sid, Seq: h.seq})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -123,6 +142,16 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 		return nil, nil, fmt.Errorf("notify %s: %w", Channel, err)
 	}
 	return seqs, dups, nil
+}
+
+// gatewayKind reports whether kind comes through the gateway's door.
+func gatewayKind(kind event.Kind) bool {
+	switch kind {
+	case event.KindInput, event.KindCancelRequested, event.KindCompactRequested, event.KindCloseRequested,
+		event.KindWorkspaceSet:
+		return true
+	}
+	return false
 }
 
 // admit refuses an event its door does not take: the gateway's door takes inputs and requests,
@@ -134,11 +163,7 @@ func admit(through door, ev event.Event) error {
 	}
 	switch through {
 	case gatewayDoor:
-		switch ev.Kind {
-		case event.KindInput, event.KindCancelRequested, event.KindCompactRequested:
-			if ev.Author == event.AuthorExecutor {
-				return ErrWriter
-			}
+		if gatewayKind(ev.Kind) && ev.Author != event.AuthorExecutor {
 			return nil
 		}
 	case executorDoor:
@@ -146,17 +171,15 @@ func admit(through door, ev event.Event) error {
 			return nil
 		}
 	case leaseDoor:
-		switch ev.Kind {
-		case event.KindInput, event.KindCancelRequested, event.KindCompactRequested, event.KindOutputChunk:
+		switch {
+		case gatewayKind(ev.Kind) || ev.Kind == event.KindOutputChunk:
 			return ErrWriter
-		case event.KindToolStarted:
+		case ev.Kind == event.KindToolStarted:
 			if ev.Author == event.AuthorExecutor {
 				return nil
 			}
-		default:
-			if ev.Author == event.AuthorDriver {
-				return nil
-			}
+		case ev.Author == event.AuthorDriver:
+			return nil
 		}
 	}
 	return ErrWriter
@@ -174,6 +197,10 @@ type lockedHead struct {
 	state             State
 	checkpointSeq     int64
 	childEndPublished bool
+	compactPending    bool
+	closePending      bool
+	workspace         *event.WorkspaceRef
+	workspaceSet      bool
 	changed           bool
 }
 
@@ -189,9 +216,10 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
 	h := &lockedHead{sid: sid}
 	var state string
 	err := tx.QueryRow(ctx, pg.Write(`select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state,
-			checkpoint_seq, child_end_published
+			checkpoint_seq, child_end_published, compact_pending, close_pending
 		from sessions where `+where+` for no key update`, args...)).Scan(
-		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &state, &h.checkpointSeq, &h.childEndPublished)
+		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &state, &h.checkpointSeq, &h.childEndPublished,
+		&h.compactPending, &h.closePending)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
 			return nil, ErrNoSession
@@ -206,46 +234,35 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
 }
 
 func (h *lockedHead) save(ctx context.Context, tx pg.Tx) error {
+	var workspace *string
+	if h.workspace != nil {
+		encoded, err := json.Marshal(h.workspace)
+		if err != nil {
+			return err
+		}
+		text := string(encoded)
+		workspace = &text
+	}
 	_, err := tx.Exec(ctx, pg.Write(`update sessions set head_seq = $2, pending_inputs = $3, pending_wake = $4,
-			open_turn = $5, open_calls = $6, state = $7, checkpoint_seq = $8, child_end_published = $9
+			open_turn = $5, open_calls = $6, state = $7, checkpoint_seq = $8, child_end_published = $9, compact_pending = $12,
+			close_pending = $13,
+			workspace = case when $10 then $11::jsonb else workspace end
 		where id = $1`,
 		h.sid, h.seq, h.pendingInputs, h.pendingWake, h.openTurn, h.openCalls, string(h.state), h.checkpointSeq,
-		h.childEndPublished))
+		h.childEndPublished, h.workspaceSet, workspace, h.compactPending, h.closePending))
 	return err
 }
 
 // apply checks ev against what the log holds, inserts it under the next seq and updates the
 // summary. A repeated delivery, and a second result for a call, insert nothing and answer the
 // first entry's seq. A chunk is stored by (call, n) and answers seq 0.
-func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, ev event.Event) (int64, bool, error) {
+func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, opts AppendOpts, ev event.Event) (int64, bool, error) {
 	switch ev.Kind {
 	case event.KindOutputChunk:
 		return 0, false, insertChunk(ctx, tx, ev)
-	case event.KindInput, event.KindCancelRequested, event.KindCompactRequested:
-		var b struct {
-			DeliveryID string `json:"delivery_id"`
-			Wake       bool   `json:"wake"`
-		}
-		if err := json.Unmarshal(ev.Body, &b); err != nil {
-			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
-		}
-		if b.DeliveryID == "" && ev.Kind != event.KindCancelRequested {
-			return 0, false, fmt.Errorf("%w: %s needs a delivery id", ErrWriter, ev.Kind)
-		}
-		if b.DeliveryID != "" {
-			first, found, err := deliverySeq(ctx, tx, h.sid, b.DeliveryID)
-			if err != nil || found {
-				return first, found, err
-			}
-		}
-		seq, err := h.insert(ctx, tx, ev)
-		if err == nil && ev.Kind == event.KindInput {
-			h.pendingInputs = append(h.pendingInputs, seq)
-			if b.Wake {
-				h.pendingWake = append(h.pendingWake, seq)
-			}
-		}
-		return seq, false, err
+	case event.KindInput, event.KindCancelRequested, event.KindCompactRequested, event.KindCloseRequested,
+		event.KindWorkspaceSet:
+		return h.applyGateway(ctx, tx, opts, ev)
 	case event.KindToolPlanned, event.KindToolStarted, event.KindToolResult:
 		return h.applyCall(ctx, tx, through, ev)
 	case event.KindTurnStarted, event.KindTurnEnded:
@@ -283,7 +300,13 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, ev event
 		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {
-			h.checkpointSeq = seq
+			h.checkpointSeq, h.compactPending = seq, false
+		}
+		return seq, false, err
+	case event.KindCompactionFailed:
+		seq, err := h.insert(ctx, tx, ev)
+		if err == nil {
+			h.compactPending = false
 		}
 		return seq, false, err
 	case event.KindSessionEnded:
@@ -302,6 +325,84 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, ev event
 		seq, err := h.insert(ctx, tx, ev)
 		return seq, false, err
 	}
+}
+
+// applyGateway takes a gateway input. Its delivery id is checked first, so a repeat answers the
+// first entry whatever opts say. IfIdle then refuses it while a turn is open or a wake input waits
+// for a turn, and WakeWhenAllOf decides an input's wake flag from the delivery ids the session
+// holds, all read under the row's lock.
+func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, opts AppendOpts, ev event.Event) (int64, bool, error) {
+	var b struct {
+		DeliveryID string              `json:"delivery_id"`
+		Wake       bool                `json:"wake"`
+		Workspace  *event.WorkspaceRef `json:"workspace"`
+	}
+	if err := json.Unmarshal(ev.Body, &b); err != nil {
+		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+	}
+	if b.DeliveryID == "" {
+		return 0, false, fmt.Errorf("%w: %s needs a delivery id", ErrWriter, ev.Kind)
+	}
+	first, found, err := deliverySeq(ctx, tx, h.sid, b.DeliveryID)
+	if err != nil || found {
+		return first, found, err
+	}
+	busy := h.openTurn > 0 || len(h.pendingWake) > 0
+	if opts.IfIdle && busy {
+		return 0, false, ErrBusy
+	}
+	if opts.IfBusy && !busy {
+		return 0, false, ErrIdle
+	}
+	wake := b.Wake
+	if ev.Kind == event.KindInput && len(opts.WakeWhenAllOf) > 0 {
+		wake = true
+		for _, id := range opts.WakeWhenAllOf {
+			if id == b.DeliveryID {
+				continue
+			}
+			_, found, err := deliverySeq(ctx, tx, h.sid, id)
+			if err != nil {
+				return 0, false, err
+			}
+			if !found {
+				wake = false
+				break
+			}
+		}
+		if wake != b.Wake {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(ev.Body, &fields); err != nil {
+				return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+			}
+			fields["wake"], _ = json.Marshal(wake)
+			body, err := json.Marshal(fields)
+			if err != nil {
+				return 0, false, err
+			}
+			ev.Body = body
+		}
+	}
+	seq, err := h.insert(ctx, tx, ev)
+	if err != nil {
+		return 0, false, err
+	}
+	switch ev.Kind {
+	case event.KindInput:
+		// A quiet input waits for no turn: one at or before a checkpoint is in its window, and
+		// one after it is in the tail, so only a wake input is unfinished.
+		if wake {
+			h.pendingInputs = append(h.pendingInputs, seq)
+			h.pendingWake = append(h.pendingWake, seq)
+		}
+	case event.KindCompactRequested:
+		h.compactPending = true
+	case event.KindCloseRequested:
+		h.closePending = true
+	case event.KindWorkspaceSet:
+		h.workspace, h.workspaceSet = b.Workspace, true
+	}
+	return seq, false, nil
 }
 
 // applyCall takes a call's plan, start or result. A call is planned once in a turn and started
@@ -324,13 +425,12 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 	if err != nil {
 		return 0, false, err
 	}
-	planned, started, result := call.planned, call.started, call.result
 	switch ev.Kind {
 	case event.KindToolPlanned:
 		if b.Turn <= 0 {
 			return 0, false, fmt.Errorf("%w: call %s names turn %d", ErrWriter, b.CallID, b.Turn)
 		}
-		if planned {
+		if call.planned {
 			return 0, false, fmt.Errorf("%w: call %s is already planned", ErrWriter, b.CallID)
 		}
 		seq, err := h.insert(ctx, tx, ev)
@@ -340,11 +440,11 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 		return seq, false, err
 	case event.KindToolStarted:
 		switch {
-		case !planned:
+		case !call.planned:
 			return 0, false, fmt.Errorf("call %s: %w", b.CallID, ErrNotPlanned)
-		case started:
+		case call.started:
 			return 0, false, fmt.Errorf("call %s: %w", b.CallID, ErrStarted)
-		case result > 0:
+		case call.result > 0:
 			return 0, false, fmt.Errorf("call %s: %w", b.CallID, ErrResultExists)
 		}
 		var cancelled bool
@@ -362,11 +462,11 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 		if !resultStatus(through, b.Status) {
 			return 0, false, fmt.Errorf("%w: status %q from %s", ErrWriter, b.Status, ev.Author)
 		}
-		if !planned {
+		if !call.planned {
 			return 0, false, fmt.Errorf("call %s: %w", b.CallID, ErrNotPlanned)
 		}
-		if result > 0 {
-			return result, true, nil
+		if call.result > 0 {
+			return call.result, true, nil
 		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {
@@ -419,26 +519,7 @@ func storeChunk(ctx context.Context, tx pg.Tx, sid uuid.UUID, call string, n int
 	return err
 }
 
-// WriteChunks stores chunks as call's output chunks from, from+1, ..., fenced by epoch as Write is.
-func (l *PG) WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error {
-	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		if _, err := lockHead(ctx, tx, sid, &epoch); err != nil {
-			return err
-		}
-		for i, chunk := range chunks {
-			if err := storeChunk(ctx, tx, sid, callID, from+i, chunk); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("sessionlog: write chunks of %s call %s at epoch %d: %w", sid, callID, epoch, err)
-	}
-	return nil
-}
-
-// deliverySeq is the seq of session sid's input of delivery id, if it holds one.
+// deliverySeq is the seq of session sid's gateway input of delivery id, if it holds one.
 func deliverySeq(ctx context.Context, tx pg.Tx, sid uuid.UUID, id string) (int64, bool, error) {
 	var seq int64
 	err := tx.QueryRow(ctx, pg.Read(`select seq from events where session_id = $1 and delivery_id = $2`, sid, id)).Scan(&seq)

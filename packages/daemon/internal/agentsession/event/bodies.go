@@ -67,7 +67,7 @@ type Fault struct {
 }
 
 // ToolPlanned is the body of KindToolPlanned: the call as the model wrote it, recorded before it
-// runs.
+// runs. EndsTurn marks a call whose result ends the turn once every result of its step is in.
 type ToolPlanned struct {
 	Turn       int             `json:"turn"`
 	CallID     string          `json:"call_id"`
@@ -75,6 +75,7 @@ type ToolPlanned struct {
 	Args       json.RawMessage `json:"args"`
 	Placement  Placement       `json:"placement"`
 	DeadlineMS int64           `json:"deadline_ms"`
+	EndsTurn   bool            `json:"ends_turn,omitempty"`
 }
 
 // Placement is where a tool runs.
@@ -130,14 +131,67 @@ type OutputChunk struct {
 }
 
 // CancelRequested is the body of KindCancelRequested. It names no turn: the driver applies it to
-// the turn running when it reads it.
-type CancelRequested struct{}
+// the turn running when it reads it. Like an input, it is kept once per delivery id.
+type CancelRequested struct {
+	DeliveryID string `json:"delivery_id"`
+}
+
+// CompactionFailed is the body of KindCompactionFailed, written once when no method of Order
+// produced a checkpoint: each method's attempt, what they spent together, and why it ended.
+// Every compact_requested ends in a checkpoint or one of these.
+type CompactionFailed struct {
+	Order    []Method  `json:"order"`
+	Attempts []Attempt `json:"attempts"`
+	Usage    Usage     `json:"usage"`
+	Reason   string    `json:"reason"`
+}
+
+// ReasonNothingToCompact is a compaction_failed's reason when the core finds no exchange boundary
+// after the newest checkpoint.
+const ReasonNothingToCompact = "nothing_to_compact"
+
+// Attempt is one compaction method that fell through, why, and what it spent.
+type Attempt struct {
+	Method Method `json:"method"`
+	Reason string `json:"reason"`
+	Usage  Usage  `json:"usage"`
+}
 
 // CompactRequested is the body of KindCompactRequested: a client asks for a compaction by Method,
 // empty for the agent definition's order. Like an input, it is kept once per delivery id.
 type CompactRequested struct {
 	DeliveryID string `json:"delivery_id"`
 	Method     Method `json:"method"`
+}
+
+// CloseRequested is the body of KindCloseRequested: a client, or a closing parent's driver, asks
+// the session to end. Like an input, it is kept once per delivery id.
+type CloseRequested struct {
+	DeliveryID string `json:"delivery_id"`
+	Reason     string `json:"reason"`
+}
+
+// WorkspaceSet is the body of KindWorkspaceSet: the session's workspace from now on, nil for none.
+// Like an input, it is kept once per delivery id.
+type WorkspaceSet struct {
+	DeliveryID string          `json:"delivery_id"`
+	Workspace  *WorkspaceRef   `json:"workspace"`
+	Reason     WorkspaceReason `json:"reason"`
+}
+
+// WorkspaceReason is why a session's workspace changed.
+type WorkspaceReason string
+
+const (
+	WorkspaceRelease WorkspaceReason = "release"
+	WorkspacePause   WorkspaceReason = "pause"
+)
+
+// WorkspaceRef names the workspace a session's tools run in: the executor beside it and the
+// directory there. A session with no workspace gets only driver-placed tools.
+type WorkspaceRef struct {
+	ExecutorID string `json:"executor_id"`
+	Dir        string `json:"dir"`
 }
 
 // CancelApplied is the body of KindCancelApplied.
@@ -147,13 +201,15 @@ type CancelApplied struct {
 }
 
 // TurnEnded is the body of KindTurnEnded. InputSeqs is every input the turn took: those of its
-// turn_started and those that joined it.
+// turn_started and those that joined it. EndedBy is the call whose result ended the turn, if one
+// did.
 type TurnEnded struct {
 	Turn      int      `json:"turn"`
 	Code      TurnCode `json:"code"`
 	Model     string   `json:"model"`
 	Usage     Usage    `json:"usage"`
 	InputSeqs []int64  `json:"input_seqs"`
+	EndedBy   string   `json:"ended_by,omitempty"`
 }
 
 // TurnCode is how a turn ended.
@@ -182,6 +238,8 @@ type Checkpoint struct {
 	WindowHead  *WindowHead  `json:"window_head,omitempty"`
 	WindowItems []Item       `json:"window_items"`
 	Provider    *ProviderRef `json:"provider,omitempty"`
+	// Attempts are the methods that fell through before the one that wrote this checkpoint.
+	Attempts []Attempt `json:"attempts,omitempty"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the

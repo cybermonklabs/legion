@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -24,19 +27,28 @@ import (
 // openLog is a migrated log on a database of the test's own, with leases of lease.
 func openLog(t *testing.T, lease time.Duration) *PG {
 	t.Helper()
+	l, _ := openLogAt(t, testdb.Database(t, "legion_sessionlog"), lease)
+	return l
+}
+
+// openLogAt is a migrated log on dsn, with leases of lease and its lines in a buffer of the
+// test's, and the buffer.
+func openLogAt(t *testing.T, dsn string, lease time.Duration) (*PG, *testlog.Buffer) {
+	t.Helper()
 	ctx := testwait.Context(t)
-	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Lease: lease})
+	lines := new(testlog.Buffer)
+	l, err := Open(ctx, dsn, Config{Lease: lease, Log: slog.New(slog.NewTextHandler(lines, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(l.Close)
-	if n, err := l.Migrate(ctx); err != nil || n != 1 {
-		t.Fatalf("migrate an empty database: applied %d, %v; want 1, nil", n, err)
+	if n, err := l.Migrate(ctx); err != nil || n > 1 {
+		t.Fatalf("migrate: applied %d, %v; want at most 1, nil", n, err)
 	}
 	if n, err := l.Migrate(ctx); err != nil || n != 0 {
 		t.Fatalf("migrate again: applied %d, %v; want 0, nil", n, err)
 	}
-	return l
+	return l, lines
 }
 
 func newSession(t *testing.T, l *PG) uuid.UUID {
@@ -309,7 +321,7 @@ func TestADuplicateDeliveryAppendsOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range senders {
 		wg.Go(func() {
-			seq, dup, err := l.AppendInput(ctx, sid, input(t, "delivery-1", true, "hello"))
+			seq, dup, err := l.AppendInput(ctx, sid, input(t, "delivery-1", true, "hello"), AppendOpts{})
 			answers[i] = answer{seq, dup, err}
 		})
 	}
@@ -326,7 +338,7 @@ func TestADuplicateDeliveryAppendsOnce(t *testing.T) {
 	if firsts != 1 {
 		t.Fatalf("%d sends were not repeats, want 1", firsts)
 	}
-	if seq, dup, err := l.AppendInput(ctx, sid, input(t, "delivery-1", true, "hello again")); err != nil || seq != 1 || !dup {
+	if seq, dup, err := l.AppendInput(ctx, sid, input(t, "delivery-1", true, "hello again"), AppendOpts{}); err != nil || seq != 1 || !dup {
 		t.Fatalf("a later repeat answered %d, %v, %v; want 1, true", seq, dup, err)
 	}
 
@@ -335,7 +347,7 @@ func TestADuplicateDeliveryAppendsOnce(t *testing.T) {
 	for g := range senders {
 		wg.Go(func() {
 			for i := range 10 {
-				seq, dup, err := l.AppendInput(ctx, sid, input(t, uuid.NewString(), g%2 == 0, "x"))
+				seq, dup, err := l.AppendInput(ctx, sid, input(t, uuid.NewString(), g%2 == 0, "x"), AppendOpts{})
 				if err != nil || dup {
 					t.Errorf("append %d of sender %d: %d, %v, %v", i, g, seq, dup, err)
 					return
@@ -362,7 +374,7 @@ func TestADuplicateDeliveryAppendsOnce(t *testing.T) {
 		if err != nil {
 			t.Fatalf("after %d notifications %v: %v", len(notified), notified, err)
 		}
-		var note Notification
+		var note Notice
 		if err := json.Unmarshal([]byte(n.Payload), &note); err != nil || note.Session != sid {
 			t.Fatalf("notification %q: %v", n.Payload, err)
 		}
@@ -403,8 +415,8 @@ func TestADuplicateDeliveryAppendsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Head.HeadSeq != 83 || len(snap.Head.PendingInputs) != 81 || len(snap.Head.OpenCalls) != 0 {
-		t.Fatalf("head at seq %d with %d pending inputs and open calls %v; want 83, 81, none",
+	if snap.Head.HeadSeq != 83 || len(snap.Head.PendingInputs) != 41 || len(snap.Head.OpenCalls) != 0 {
+		t.Fatalf("head at seq %d with %d pending inputs and open calls %v; want 83, 41 (the wake inputs), none",
 			snap.Head.HeadSeq, len(snap.Head.PendingInputs), snap.Head.OpenCalls)
 	}
 	kept, err := event.Decode[event.ToolResult](snap.Tail[len(snap.Tail)-1].Body)
@@ -457,8 +469,11 @@ func TestACreateWithAKeyTheParentHoldsMakesOneChild(t *testing.T) {
 	if err != nil || snap.Head.Spec.Key != "task-call-1" || snap.Head.Spec.Root != parent {
 		t.Fatalf("the child's head: key %q, root %s, %v", snap.Head.Spec.Key, snap.Head.Spec.Root, err)
 	}
-	if _, err := l.Create(ctx, SessionSpec{Key: "orphan", Agent: "a", AgentDigest: "d"}); err == nil {
-		t.Fatal("a key with no parent was taken")
+	rootSpec := SessionSpec{Key: "session-new-1", Agent: "a", AgentDigest: "d"}
+	rootA, errA := l.Create(ctx, rootSpec)
+	rootB, errB := l.Create(ctx, rootSpec)
+	if errA != nil || errB != nil || rootA != rootB {
+		t.Fatalf("two root creates under one key: %s, %v and %s, %v; want one session", rootA, errA, rootB, errB)
 	}
 }
 
@@ -481,11 +496,14 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := l.AppendInput(ctx, sid, input(t, "early", true, "an input no turn took")); err != nil {
+	if _, _, err := l.AppendInput(ctx, sid, input(t, "early", true, "an input no turn took"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
 		event.ToolPlanned{Turn: 1, CallID: "open-call", Name: "bash", Placement: event.PlacementExecutor})); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l.AppendInput(ctx, sid, input(t, "quiet-early", false, "a quiet input, in the window"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -638,7 +656,7 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 	}
 
 	in := input(t, "odd", true, string(odd))
-	seq, _, err := l.AppendInput(ctx, sid, in)
+	seq, _, err := l.AppendInput(ctx, sid, in, AppendOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -724,7 +742,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	}
 
 	first := newSession(t, l)
-	if _, _, err := l.AppendInput(ctx, first, input(t, "d1", false, "hi")); err != nil {
+	if _, _, err := l.AppendInput(ctx, first, input(t, "d1", false, "hi"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	next("the first session's commit", func(id uuid.UUID) bool { return id == first })
@@ -734,7 +752,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		var cut int
 		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 			return tx.QueryRow(ctx, pg.Observe(`select count(pg_terminate_backend(pid)) from pg_stat_activity
-				where datname = current_database() and application_name = $1`, wakeApplication)).Scan(&cut)
+				where datname = current_database() and application_name = $1`, listenApplication)).Scan(&cut)
 		})
 		if err != nil || cut != 1 {
 			t.Fatalf("cut Wake's connection: %d backends, %v; want 1", cut, err)
@@ -744,14 +762,14 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	next("uuid.Nil after the redial", func(id uuid.UUID) bool { return id == uuid.Nil })
 
 	second := newSession(t, l)
-	if _, _, err := l.AppendInput(ctx, second, input(t, "d2", false, "hi")); err != nil {
+	if _, _, err := l.AppendInput(ctx, second, input(t, "d2", false, "hi"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	next("the second session's commit, after the redial", func(id uuid.UUID) bool { return id == second })
 
 	third := newSession(t, l)
 	epoch := acquire(t, l, third, "driver")
-	if _, _, err := l.AppendInput(ctx, third, input(t, "d3", true, "hi")); err != nil {
+	if _, _, err := l.AppendInput(ctx, third, input(t, "d3", true, "hi"), AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	next("the third session's commit", func(id uuid.UUID) bool { return id == third })
@@ -768,6 +786,23 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		}
 		return now
 	}
+	// Another session commits every 300 ms while the lease runs out, so a sweep whose wait each
+	// notification restarted would never run.
+	stop := make(chan struct{})
+	var chatter sync.WaitGroup
+	chatter.Go(func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+			if _, _, err := l.AppendInput(ctx, first, input(t, fmt.Sprint("chatter-", i), false, "x"), AppendOpts{}); err != nil {
+				t.Errorf("chatter: %v", err)
+				return
+			}
+		}
+	})
 	next("the third session again, once its lease ran out", func(id uuid.UUID) bool {
 		if id != third {
 			return false
@@ -777,6 +812,8 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 		}
 		return true
 	})
+	close(stop)
+	chatter.Wait()
 
 	child, err := l.Create(ctx, SessionSpec{Parent: &first, Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1})
 	if err != nil {
@@ -811,5 +848,14 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	if snap.Head.Spec.Root != first || snap.Head.State != StateEnded || !snap.Head.ChildEndPublished || unfinished {
 		t.Fatalf("the published child: root %s (want %s), state %s, published %v, unfinished %v",
 			snap.Head.Spec.Root, first, snap.Head.State, snap.Head.ChildEndPublished, unfinished)
+	}
+	if _, _, err := l.AppendInput(ctx, child, input(t, "late", true, "to an ended child"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, child)).Scan(&unfinished)
+	})
+	if err != nil || unfinished {
+		t.Fatalf("an ended child with a wake input is unfinished %v, %v; want false", unfinished, err)
 	}
 }

@@ -39,7 +39,10 @@ const (
 	KindToolResult        Kind = "tool_result"
 	KindCancelRequested   Kind = "cancel_requested"
 	KindCompactRequested  Kind = "compact_requested"
+	KindCloseRequested    Kind = "close_requested"
+	KindWorkspaceSet      Kind = "workspace_set"
 	KindCancelApplied     Kind = "cancel_applied"
+	KindCompactionFailed  Kind = "compaction_failed"
 	KindTurnEnded         Kind = "turn_ended"
 	KindCheckpoint        Kind = "checkpoint"
 	KindDocRevision       Kind = "doc_revision"
@@ -54,8 +57,9 @@ const (
 func (k Kind) Valid() bool {
 	switch k {
 	case KindInput, KindTurnStarted, KindModelReply, KindToolPlanned, KindToolStarted, KindToolResult,
-		KindCancelRequested, KindCompactRequested, KindCancelApplied, KindTurnEnded, KindCheckpoint,
-		KindDocRevision, KindSessionEnded, KindChildEndPublished, KindOutputChunk:
+		KindCancelRequested, KindCompactRequested, KindCloseRequested, KindWorkspaceSet, KindCancelApplied,
+		KindCompactionFailed, KindTurnEnded, KindCheckpoint, KindDocRevision, KindSessionEnded, KindChildEndPublished,
+		KindOutputChunk:
 		return true
 	}
 	return false

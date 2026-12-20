@@ -19,9 +19,13 @@ import (
 type Log interface {
 	// Create records a new session with no events and no lease, and returns its id.
 	Create(ctx context.Context, s SessionSpec) (uuid.UUID, error)
-	// AppendInput appends an input, a cancel request or a compaction request, unfenced. One whose
-	// delivery id the session already holds appends nothing: it answers dup and the first one's seq.
-	AppendInput(ctx context.Context, sid uuid.UUID, in event.Event) (seq int64, dup bool, err error)
+	// Children are the children of parent that its close reaches: those not started detached, in
+	// the order they were created.
+	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
+	// AppendInput appends a gateway input (an input, or a cancel, compaction, close or workspace
+	// request), unfenced. One whose delivery id the session already holds appends nothing: it
+	// answers dup and the first one's seq, before any check of opts.
+	AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts AppendOpts) (seq int64, dup bool, err error)
 	// AppendResult appends an executor's results and output chunks, unfenced: a result is a fact
 	// about a process that did run. A chunk is stored by (call, n) and answers seq 0; a repeated
 	// chunk and a second result for one call append nothing, the latter answering the first
@@ -47,6 +51,8 @@ type Log interface {
 	Load(ctx context.Context, sid uuid.UUID) (Snapshot, error)
 	// Range reads the events with from <= seq <= to, in order.
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
+	// Chunks reads the exact bytes of call's output chunks from <= n < to, in order.
+	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)
 	// Wake yields each session whose log gained an event, as NOTIFY reports it, and each session
 	// with unfinished work and no live lease, until ctx ends. It redials the listening connection
 	// when it drops, and sweeps for unfinished work after each dial, since a notification sent while
@@ -54,16 +60,36 @@ type Log interface {
 	// once: notifications may have been lost, so a reader that streams sessions reads each again
 	// from the last seq it saw.
 	Wake(ctx context.Context) (<-chan uuid.UUID, error)
-	// Chunks reads the exact bytes of call's output chunks from <= n < to, in order.
-	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)
+	// Follow yields a Notice for every commit that adds events, until ctx ends. Like Wake it
+	// redials, and after each redial it yields one Notice whose Session is uuid.Nil.
+	Follow(ctx context.Context) (<-chan Notice, error)
+	// PutAgentDefinition stores an agent definition's body under its digest ("sha256:<hex>") and
+	// answers the digest; a body stored before keeps its row.
+	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
+	// AgentDefinition reads the definition stored under digest; ErrNoDefinition for none.
+	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
+	// RegisterExecutor records where an executor serves and the bearer token it accepts, which a
+	// driver sends; it replaces an earlier record of its id.
+	RegisterExecutor(ctx context.Context, e Executor) error
+	// ResolveExecutor reads executor id's record; ErrNoExecutor for none.
+	ResolveExecutor(ctx context.Context, id string) (Executor, error)
+}
+
+// AppendOpts are AppendInput's conditions, judged under the session row's lock. IfIdle refuses the
+// input with ErrBusy while a turn is open or a wake input waits for a turn; IfBusy refuses it with
+// ErrIdle otherwise. WakeWhenAllOf makes an input wake the session only when every listed delivery
+// id, its own counting as present, is already in the session; otherwise it is kept quiet.
+type AppendOpts struct {
+	IfIdle        bool
+	IfBusy        bool
+	WakeWhenAllOf []string
 }
 
 // SessionSpec is what a session is created with. Root is the session itself for a root session
 // (uuid.Nil asks Create to use the new id, or the parent's root for a child). Detached children are
-// not cancelled when their parent closes. Key, which needs a Parent, names a child uniquely among
-// its parent's children: Create with a key the parent already holds creates nothing and answers
-// that child, so a driver that sets it to the task call's id makes one child however often it
-// retries.
+// not cancelled when their parent closes. Key names a session uniquely among its parent's children,
+// or among roots: Create with a key already taken there creates nothing and answers that session,
+// so a caller that sets it to a delivery or call id makes one session however often it retries.
 type SessionSpec struct {
 	Parent      *uuid.UUID
 	Root        uuid.UUID
@@ -71,17 +97,18 @@ type SessionSpec struct {
 	Detached    bool
 	Agent       string
 	AgentDigest string
-	Workspace   *WorkspaceRef
+	Workspace   *event.WorkspaceRef
 	Depth       int
 	Tools       []string
 	Env         map[string]string
 }
 
-// WorkspaceRef names the workspace a session's tools run in: the executor beside it and the
-// directory there. A session with no workspace has none.
-type WorkspaceRef struct {
-	Executor string `json:"executor"`
-	Path     string `json:"path"`
+// Executor is an executor's record: where it serves, and the bearer token it accepts. Only the
+// driver's role may read the token.
+type Executor struct {
+	ID    string
+	URL   string
+	Token string
 }
 
 // State is a session's state on its head row.
@@ -93,8 +120,9 @@ const (
 )
 
 // Head is a session's row: its spec, its lease and what its log holds. ExpiresAt is zero when no
-// lease was ever taken. PendingInputs are the inputs no turn has taken, and OpenCalls the planned
-// calls with no result.
+// lease was ever taken. PendingInputs are the wake inputs no turn has taken, OpenCalls the planned
+// calls with no result, CompactPending a compaction request that no checkpoint or
+// compaction_failed has answered, and ClosePending a close request.
 type Head struct {
 	ID                uuid.UUID
 	Spec              SessionSpec
@@ -108,6 +136,8 @@ type Head struct {
 	PendingInputs     []int64
 	OpenCalls         []string
 	ChildEndPublished bool
+	CompactPending    bool
+	ClosePending      bool
 	CreatedAt         time.Time
 }
 
@@ -130,8 +160,19 @@ var (
 	ErrFenced = errors.New("sessionlog: the lease epoch is not the session's live lease")
 	// ErrHeld is an Acquire while another owner's lease is live.
 	ErrHeld = errors.New("sessionlog: another lease on the session is live")
+	// ErrBusy is an AppendInput with IfIdle while a turn is open or a wake input waits for one.
+	ErrBusy = errors.New("sessionlog: the session is busy")
+	// ErrIdle is an AppendInput with IfBusy while no turn is open and no wake input waits for one.
+	ErrIdle = errors.New("sessionlog: the session is idle")
+	// ErrSchemaOld is CheckSchema's answer for a database that has not applied every migration the
+	// binary embeds: run Migrate (legion harness migrate) first.
+	ErrSchemaOld = errors.New("sessionlog: the database's schema is older than this binary's")
 	// ErrNoSession is a call that names a session the log does not hold.
 	ErrNoSession = errors.New("sessionlog: no such session")
+	// ErrNoDefinition is an AgentDefinition of a digest the log does not hold.
+	ErrNoDefinition = errors.New("sessionlog: no such agent definition")
+	// ErrNoExecutor is a ResolveExecutor of an id the log does not hold.
+	ErrNoExecutor = errors.New("sessionlog: no such executor")
 	// ErrResultExists is a tool_started for a call that already has a result.
 	ErrResultExists = errors.New("sessionlog: the call already has a result")
 	// ErrNotPlanned is a start or a result for a call the session never planned.
