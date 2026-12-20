@@ -485,12 +485,12 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 	// reads, not a second read of the task's (scopePullRequestRow): that read answers none for a run
 	// that names no pull request, where the round takes the reviewed one in its place (roundPullsAt).
 	// No record holds whether the task's passed head is on main (the core's PassedHeadOnMain), so its
-	// own merge alone is read, on any plan. A run with no plan rows (noPlanScope) is applied as
-	// before past this check: it holds no task that implements or attests.
+	// own merge alone is read, on any plan. The plan read below is set: settleReview asks this only in
+	// an open round, which a run with no plan rows never has (it stands where derivedStanding puts it).
 	if record.IssueMerged(own) {
 		return false, e.tellOwnWorkOnMain(ctx, tx, s, row, rejected)
 	}
-	if s.plan == nil || s.plan.Implements(task.Task) {
+	if s.plan.Implements(task.Task) {
 		return true, nil
 	}
 	position := task.Place.Position
