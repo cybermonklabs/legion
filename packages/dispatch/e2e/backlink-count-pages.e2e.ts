@@ -611,16 +611,41 @@ test("the load's layout shift is at most 0.1 @corpus @phone", async ({
       expect(signInRes.status()).toBe(302);
       if (pageKind === "new") await withIssuePage(ctx, "alice");
       await ctx.addInitScript(() => {
-        const w = window as LayoutShiftWindow;
+        const w = window as LayoutShiftWindow & { __dispatchClsEntries?: unknown[] };
         w.__dispatchCls = 0;
+        w.__dispatchClsEntries = [];
+        const describe = (node: Node | null | undefined): string => {
+          if (!node) return "null";
+          const text = (node.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+          if (!(node instanceof Element)) return `${node.nodeName} "${text}"`;
+          const classes = [...node.classList].slice(0, 3).join(".");
+          const label = node.getAttribute("aria-label") ?? node.getAttribute("data-testid") ?? "";
+          return `${node.tagName.toLowerCase()}${node.id ? `#${node.id}` : ""}${classes ? `.${classes}` : ""}${label ? `[${label}]` : ""} "${text}"`;
+        };
+        const rect = (r: DOMRectReadOnly | undefined) =>
+          r ? [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)] : null;
         const observer = new PerformanceObserver((list) => {
           for (const entry of list.getEntries()) {
             const shift = entry as PerformanceEntry & {
               hadRecentInput?: boolean;
               value?: number;
+              sources?: readonly {
+                node?: Node | null;
+                previousRect?: DOMRectReadOnly;
+                currentRect?: DOMRectReadOnly;
+              }[];
             };
             if (!shift.hadRecentInput && typeof shift.value === "number") {
               w.__dispatchCls = (w.__dispatchCls ?? 0) + shift.value;
+              w.__dispatchClsEntries?.push({
+                at: Math.round(shift.startTime),
+                sources: (shift.sources ?? []).map((source) => ({
+                  current: rect(source.currentRect),
+                  node: describe(source.node),
+                  previous: rect(source.previousRect),
+                })),
+                value: Number(shift.value.toFixed(5)),
+              });
             }
           }
         });
@@ -632,8 +657,14 @@ test("the load's layout shift is at most 0.1 @corpus @phone", async ({
       await openIssueOnPage(tab, PRIMARY_ISSUE, pageKind);
       await expectLoadSettled(reads);
       const cls = await tab.evaluate(() => (window as LayoutShiftWindow).__dispatchCls ?? 0);
+      const entries = await tab.evaluate(
+        () => (window as Window & { __dispatchClsEntries?: unknown[] }).__dispatchClsEntries ?? []
+      );
       console.log(
         JSON.stringify({ check: "c-page:cls", cls, issue: PRIMARY_ISSUE, page: pageKind, width })
+      );
+      console.log(
+        JSON.stringify({ check: "c-page:cls-entries", entries, page: pageKind, width })
       );
       return cls;
     } finally {
