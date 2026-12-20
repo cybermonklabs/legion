@@ -1,0 +1,12 @@
+# reply-unfenced: a driver saves a model reply without the lease fence, so a driver that lost its
+# lease still writes: refutes FencedWrites.
+--- a/tests/models/agentsession/agentsession.qnt
++++ b/tests/models/agentsession/agentsession.qnt
+@@ -275,7 +275,6 @@
+     val t = running
+     all {
+       dr.phase == "active",
+-      fenceOk(dr.epoch),
+       t > 0,
+       not(cancelled(t)),
+       CALLS.forall(c => (planned(c) and turnOf(c) == t) implies finished(c)),

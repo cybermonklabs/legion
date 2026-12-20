@@ -1,0 +1,13 @@
+# reconcile-during-run: the executor answers a Reconcile between a Run's fenced write and its
+# process start, so the new driver marks the call may-have-run and the tool then starts: refutes
+# NoSecondStart.
+--- a/tests/models/agentsession/agentsession.qnt
++++ b/tests/models/agentsession/agentsession.qnt
+@@ -486,7 +486,6 @@
+   action exReconcile(cmd: Cmd): bool = all {
+     cmd.kind == "reconcile",
+     ex.inbox.contains(cmd),
+-    ex.busyCall == "",
+     val dr = drivers.get(cmd.driver)
+     val missing = cmd.calls.filter(c => ex.records.get(c) == "none")
+     all {

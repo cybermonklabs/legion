@@ -1,0 +1,15 @@
+# mark-may-have-run-with-record: a new driver marks every started call may-have-run without asking
+# the executor, also one whose process runs: refutes MayHaveRunOnlyWithoutRecord.
+--- a/tests/models/agentsession/agentsession.qnt
++++ b/tests/models/agentsession/agentsession.qnt
+@@ -226,8 +226,8 @@
+     val u = unfinishedStarted
+     all {
+       lease' = { epoch: e, live: true },
+-      drivers' = drivers.set(d, { ...IDLE, epoch: e, phase: if (u == Set()) "active" else "reconciling" }),
+-      ex' = if (u == Set()) ex else { ...ex, inbox: ex.inbox.union(Set({ kind: "reconcile", call: "", calls: u, epoch: e, driver: d })) },
++      drivers' = drivers.set(d, { ...IDLE, epoch: e, phase: if (u == Set()) "active" else "reconciled", missing: u }),
++      ex' = ex,
+     },
+     log' = log,
+     gw' = gw,

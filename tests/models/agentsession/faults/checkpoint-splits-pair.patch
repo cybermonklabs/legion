@@ -1,0 +1,13 @@
+# checkpoint-splits-pair: a compaction covers the whole log, also a planned call whose result has
+# not come: refutes CheckpointKeepsPairs.
+--- a/tests/models/agentsession/agentsession.qnt
++++ b/tests/models/agentsession/agentsession.qnt
+@@ -359,7 +359,7 @@
+ 
+   action compact(d: str): bool = all {
+     val dr = drivers.get(d)
+-    val k = boundary
++    val k = log.length()
+     all {
+       dr.phase == "active",
+       fenceOk(dr.epoch),
