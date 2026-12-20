@@ -98,17 +98,21 @@ func (st *settlement) spelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error)
 	return spelling, err
 }
 
-// rendering is tree's markdown and block offsets as renderTreeWithOffsets renders them, from this
-// settlement's spelling of tree (spelling): its rendering, or, where the bound brought it within
-// (pmdoc.DocumentSpelling.Fitted), the rendering with no bound it keeps (Unbound). A tree holding
-// no candidate and a tree that does not spell are rendered.
+// rendering is tree's markdown and block offsets as the settlement versions them, from this
+// settlement's spelling of tree (spelling): its rendering, which reads back as tree wherever it
+// loses nothing, so that a room the fit brings within the bound by writing titles raw again is
+// versioned within the bound, the bytes an upload of the same tree stores where the base's bytes
+// fit (seedInForm). Where the bound brought it within (pmdoc.DocumentSpelling.Fitted) and the
+// spelling holds a loss, which repairSpellings repairs, it is the rendering with no bound the
+// spelling keeps (Unbound). A tree holding no candidate and a tree that does not spell are
+// rendered.
 func (st *settlement) rendering(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
 	spelling, err := st.spelling(tree)
 	if err != nil || !spelling.Rendered {
 		return renderTreeWithOffsets(tree)
 	}
 	markdown, offsets := spelling.Markdown, spelling.Offsets
-	if spelling.Fitted {
+	if spelling.Fitted && len(spelling.Losses) > 0 {
 		markdown, offsets = spelling.Unbound, spelling.UnboundOffsets
 	}
 	countDocumentRender(markdown)

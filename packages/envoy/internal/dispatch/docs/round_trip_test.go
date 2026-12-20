@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -595,6 +597,73 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			settleBrowserWrite(t, service, artifactID)
 			requireStored(t, service, artifactID, markdown, parsed(t, markdown))
 			requireLossLines(t, logs, "seed", "")
+		})
+		// A browser's edit whose titles a reading stepped to their references beside a code span,
+		// though each reads back raw once that code span stands at its own rung, after a title
+		// holding a blank line, which this build writes with a reference and the base writes raw,
+		// four bytes shorter. The render with no bound, which reads back as written too, passes the
+		// bound by three bytes while the base's bytes are within it, so an upload of the same tree,
+		// which like the room holds no seed of a parse, is spelled within the bound (seedInForm):
+		// the fit writes the last stepped title raw again, which loses nothing. The settlement
+		// versions that spelling, the bytes the upload stores.
+		t.Run("a browser's edit the fit brings within by writing a stepped title raw", func(t *testing.T) {
+			t.Parallel()
+			service, artifactID, logs := roundTripService(t)
+			stepped := titled("a\n&#10;b") + "\n" + strings.Repeat("` &\n`` ` [x](https://u.test \"a\nb\")\n\n", 10)
+			// seedless is markdown's tree as a room holds it once written, with no seed of a parse.
+			seedless := func(markdown string) *pmdoc.Node {
+				scratch := crdt.New()
+				writeTreeInto(t, scratch, parsed(t, markdown))
+				fragment := scratch.GetXmlFragment(fragmentName)
+				var tree *pmdoc.Node
+				if err := scratch.TransactE(func(txn *crdt.Transaction) (err error) {
+					tree, err = treeOfTransaction(txn, fragment)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return tree
+			}
+			render := func(tree *pmdoc.Node) int {
+				markdown, _, err := pmdoc.RenderWithBlockOffsets(tree)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(markdown)
+			}
+			filler := pmdoc.MaxDocumentBytes / 2
+			filler += pmdoc.MaxDocumentBytes + 3 - render(seedless(plain(filler)+stepped))
+			tree := seedless(plain(filler) + stepped)
+			if got := render(tree); got != pmdoc.MaxDocumentBytes+3 {
+				t.Fatalf("the render with no bound is %d bytes, want three past the bound", got)
+			}
+			if base, err := pmdoc.BaseBytes(tree); err != nil || len(base) > pmdoc.MaxDocumentBytes {
+				t.Fatalf("the base's bytes are %d, %v: want them within the bound", len(base), err)
+			}
+			spelling, err := pmdoc.Form{}.Within(pmdoc.MaxDocumentBytes).Spell(tree)
+			if err != nil || !spelling.Fitted || !spelling.Fits || len(spelling.Losses) != 0 {
+				t.Fatalf("Spell() within the bound is fitted %v, fits %v, losing %v, %v: want a raw title within it, losing nothing", spelling.Fitted, spelling.Fits, spelling.Losses, err)
+			}
+			seedRoom(t, service, artifactID, "Start.\n", tree)
+			room := liveTree(t, service, artifactID)
+			settleBrowserWrite(t, service, artifactID)
+			stored := latestVersionMarkdown(t, service, artifactID)
+			if len(stored) > pmdoc.MaxDocumentBytes {
+				t.Fatalf("the version stores %d bytes, want the spelling within the bound", len(stored))
+			}
+			if back, err := pmdoc.ParseRendering(stored); err != nil || !back.Equal(room) {
+				t.Fatalf("the version reads back otherwise than the room, %v", err)
+			}
+			if after := liveTree(t, service, artifactID); !after.Equal(room) {
+				t.Fatal("the settlement wrote a repair into the room, want none")
+			}
+			if strings.Contains(logs.String(), "writer=") {
+				t.Fatalf("the settlement logged a loss:\n%s", logs.String())
+			}
+			seeded, _, _, err := seedInForm(room)
+			if err != nil || seeded.markdown != stored {
+				t.Fatalf("an upload of the room's tree stores %d bytes, %v, want the version's %d", len(seeded.markdown), err, len(stored))
+			}
 		})
 		// A parsed node starts at the rung its own bytes are (pmdoc's sourceRungs), so an upload whose
 		// faithful spelling of a node is no rung of its ladder starts that node at its first choice:
