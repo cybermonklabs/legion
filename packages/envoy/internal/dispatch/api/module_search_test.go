@@ -213,3 +213,7 @@ func projectsSearchTourSteps() []tourStep {
 		},
 	}
 }
+
+var _ = AddDelegationComputationRows(map[string]bool{
+	"POST /api/v2/projects/{key}/related-searches": true,
+})
