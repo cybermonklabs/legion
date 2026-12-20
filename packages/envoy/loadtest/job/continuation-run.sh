@@ -726,7 +726,9 @@ run_cost() {
 # on the cost run's seed, rank index build and reset: loadgen continuation-filters into
 # $out/filters, then Dispatch's access log and the PostgreSQL log to the bucket.
 run_filters() {
-  local pg_port dispatch_port pgfile=$work/secrets/pg-url tokenfile=$work/secrets/token limitedfile=$work/secrets/limited rc=0
+  local pg_port dispatch_port pgfile=$work/secrets/pg-url tokenfile=$work/secrets/token limitedfile=$work/secrets/limited rc=0 requests=50
+  # A run named explain-* times no group: it runs CONTINUATION_SQL_AFTER on the database the groups would find.
+  [[ $run != explain-* ]] || requests=0
   fetch_sql_hooks
   setup_stack
   logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
@@ -756,7 +758,7 @@ run_filters() {
   syncer=$!
   logged filters "$lt/stack.sh" loadgen continuation-filters -url "http://127.0.0.1:$dispatch_port" -pg-file "$pgfile" \
     -token-file "$tokenfile" -caller person-0 -corpus "$out/issue-list-corpus.json" -log "$out/dispatch.log" \
-    -out "$out/filters" -node "$node" -project P01 -limited-token-file "$limitedfile" -limited-caller person-2 || rc=$?
+    -out "$out/filters" -node "$node" -project P01 -limited-token-file "$limitedfile" -limited-caller person-2 -requests "$requests" || rc=$?
   stop_syncer
   ((rc != 0)) || run_sql_hook after "$pg_port" dispatch
   gcloud storage rsync --quiet "$out/filters" "$bucket/filters" >/dev/null || fail "could not copy $out/filters to $bucket/filters"
