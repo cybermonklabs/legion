@@ -44,10 +44,21 @@ const (
 
 func seeded(seed uint64) source { return randSource{rand.New(rand.NewPCG(seed, 9156))} }
 
-// run is a start state and the events a driver could feed to Step after it.
+// run is a start state and the events a driver could feed to Step after it. logged, where not nil,
+// says which events stand for a log record (a gateway's compact_requested is one, a full window's
+// ContextFull is not); where nil, isLogEvent decides by the event's type.
 type run struct {
 	start  agentsession.State
 	events []agentsession.Event
+	logged []bool
+}
+
+// isLogged says whether a replay feeds events[i] (doc.go, Acquire).
+func (r run) isLogged(i int) bool {
+	if r.logged != nil {
+		return r.logged[i]
+	}
+	return isLogEvent(r.events[i])
 }
 
 // generate draws a run as a driver and its log would make it: mostly the log events that confirm or
@@ -72,7 +83,7 @@ func draw(g *gen, length int) run {
 	for len(g.events) < length && !g.src.done() && !g.stopped {
 		g.next()
 	}
-	return run{start: g.start, events: g.events}
+	return run{start: g.start, events: g.events, logged: g.logged}
 }
 
 type gen struct {
@@ -85,10 +96,12 @@ type gen struct {
 	calls   int
 	owed    []agentsession.Effect
 	events  []agentsession.Event
+	logged  []bool
 }
 
-// isLogEvent says that e stands for a log record, as a replay feeds it; the others are the driver's
-// own (doc.go, Acquire).
+// isLogEvent says that an event of e's type stands for a log record, as a replay feeds it; the
+// others are the driver's own (doc.go, Acquire). A ContextFull counts as the driver's (a full
+// window); a generated run marks a gateway's compact_requested apart.
 func isLogEvent(e agentsession.Event) bool {
 	switch e.(type) {
 	case agentsession.Opened, agentsession.LeaseLost, agentsession.LimitReached, agentsession.ContextFull,
@@ -118,17 +131,26 @@ func (g *gen) nextSeq() int64 {
 // add feeds e to Step and keeps each effect a later event may answer. In a valid run the driver's
 // own writes (and the executor's tool_started, which Run waits for) are answered at once, in
 // order, as the driver carries a step's effects out before it reads a later event; only a model
-// reply, a tool's result and a compaction wait. The gateway appends on its own, so now and then a
-// gateway input commits just before a driver write, and the driver feeds it first (seq order):
-// that is how a compact_requested comes between a reply and its tool_planned.
+// reply, a tool's result and a compaction wait. The gateway and the executor append on their own,
+// so now and then a gateway input or a tool's result commits just before a driver write, and the
+// driver feeds it first (seq order): that is how a compact_requested comes between a reply and its
+// tool_planned, and a result between a limit and its cancel_applied.
 func (g *gen) add(e agentsession.Event) {
+	g.feed(e, isLogEvent(e))
+}
+
+func (g *gen) feed(e agentsession.Event, logged bool) {
 	g.events = append(g.events, e)
+	g.logged = append(g.logged, logged)
 	next, effects := agentsession.Step(g.s, e)
 	g.s = next
 	for _, effect := range effects {
 		if g.valid && synchronous(effect) {
-			if g.src.intn(6) == 0 {
+			switch g.src.intn(12) {
+			case 0, 1:
 				g.gatewayInput()
+			case 2, 3:
+				g.executorResult()
 			}
 			g.answer(effect)
 			continue
@@ -138,11 +160,11 @@ func (g *gen) add(e agentsession.Event) {
 }
 
 // gatewayInput adds an input the gateway commits: a wake or quiet input, a cancel, a compaction
-// request, or now and then a close.
+// request (a log record, unlike a full window's ContextFull), or now and then a close.
 func (g *gen) gatewayInput() {
 	switch g.src.intn(12) {
 	case 0, 1, 2:
-		g.add(agentsession.ContextFull{Method: g.pick("shake", "soft")})
+		g.feed(agentsession.ContextFull{Method: g.pick("shake", "soft")}, true)
 	case 3:
 		g.add(agentsession.CancelRequested{Seq: g.nextSeq()})
 	case 4:
@@ -150,6 +172,25 @@ func (g *gen) gatewayInput() {
 	default:
 		g.add(agentsession.Input{Seq: g.nextSeq(), Wake: g.src.intn(4) != 0})
 	}
+}
+
+// executorResult commits the result of a running call the driver waits on, as the executor's
+// unfenced AppendResult can at any time.
+func (g *gen) executorResult() {
+	var waiting []int
+	for i, e := range g.owed {
+		switch e.(type) {
+		case agentsession.Attach, agentsession.KillTool:
+			waiting = append(waiting, i)
+		}
+	}
+	if len(waiting) == 0 {
+		return
+	}
+	i := waiting[g.src.intn(len(waiting))]
+	e := g.owed[i]
+	g.owed = slices.Delete(slices.Clone(g.owed), i, i+1)
+	g.answer(e)
 }
 
 // synchronous says that the driver writes the effect's record before it reads a later event.
@@ -217,6 +258,11 @@ func (g *gen) answer(e agentsession.Effect) {
 	case agentsession.StartTurn:
 		g.add(agentsession.TurnStarted{Seq: g.nextSeq(), Turn: e.Turn})
 	case agentsession.CallModel:
+		if g.valid && !(g.s.Phase == agentsession.Running && g.s.Calling && g.s.Turn == e.Turn && g.s.Step == e.Step) {
+			// A stop came first (a limit's cancel_applied): the driver aborts the call and writes no
+			// model_reply for it.
+			return
+		}
 		r := agentsession.Reply{Seq: g.nextSeq(), Turn: e.Turn, Step: e.Step}
 		switch g.src.intn(8) {
 		case 0:

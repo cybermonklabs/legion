@@ -24,8 +24,8 @@ def running : State :=
 
 theorem breaks_limitKillsRunning : ¬ LimitKillsRunning stepLimitNoKill := by
   intro h
-  have := (h running (.limitReached 1) .costLimit ⟨rfl, rfl⟩ (by decide) (Or.inr (by decide))
-    (by decide)).2.1 ⟨"a", .executor, 1, .started, 3, 0, false⟩ (by decide) (by decide)
+  have := (h.1 running (by decide) (Or.inr (by decide)) (by decide)).2.1
+    ⟨"a", .executor, 1, .started, 3, 0, false⟩ (by decide) (by decide)
   revert this
   decide
 

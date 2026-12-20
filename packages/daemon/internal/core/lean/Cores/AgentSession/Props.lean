@@ -92,27 +92,34 @@ def EndsTurnAfterAllResults (st : State → Event → State × List Effect) : Pr
     ∃ who, (st s (.toolResult q id r)).2 = [.endTurn .done s.taken who] ∧
       ∃ c ∈ (st s (.toolResult q id r)).1.calls, c.id = who ∧ c.turn = s.turn ∧ c.endsTurn = true
 
-/-- The driver events that stop a turn with their own code: a cost limit (`cost_limit`) and a
-failed compaction (`context_overflow`). -/
-def StopsWith (s : State) : Event → TurnCode → Prop
-  | .limitReached t, code => t = s.turn ∧ code = .costLimit
-  | .compactFailed, code => code = .contextOverflow
-  | _, _ => False
-
-/-- `limitKillsRunning`: the step of a cost limit or a failed compaction on the starting or running
-turn writes `cancel_applied` with its code, kills each call that may have a process, runs none,
-leaves a standing cancel with that code (so `cancelKillsRunning` keeps every later step from
-running a call, and the turn ends with that code), and ends a running turn with the code at once
-when no call is open. -/
+/-- `limitKillsRunning`, in three parts. A cost limit on the starting or running turn emits the
+stop's records (`cancel_applied` with `cost_limit`, a kill of each call that may have a process),
+runs no call and changes no state, so the stop applies at its `cancel_applied` alike for the holder
+and a replay. A failed compaction stops the turn at its own record: `cancel_applied` with
+`context_overflow`, the kills, no run, a standing cancel with that code, and the turn's end at once
+when no call is open. A `cancel_applied` of the current turn, with or without a standing cancel,
+leaves a standing cancel with its code, runs no call, and ends a running turn with that code at once
+when no call has a process left. -/
 def LimitKillsRunning (st : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event) (code : TurnCode), StopsWith s e code →
-    s.lost = false → (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
-    (∃ ks, .applyCancel s.turn ks code ∈ (st s e).2) ∧
-    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s e).2) ∧
-    (∀ id, .runTool id ∉ (st s e).2) ∧
-    (st s e).1.cancel ≠ .none ∧ (st s e).1.code = code ∧
+  (∀ s : State, s.lost = false → (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
+    (∃ ks, .applyCancel s.turn ks .costLimit ∈ (st s (.limitReached s.turn)).2) ∧
+    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s (.limitReached s.turn)).2) ∧
+    (∀ id, .runTool id ∉ (st s (.limitReached s.turn)).2) ∧
+    (st s (.limitReached s.turn)).1 = s) ∧
+  (∀ s : State, s.lost = false → (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
+    (∃ ks, .applyCancel s.turn ks .contextOverflow ∈ (st s .compactFailed).2) ∧
+    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s .compactFailed).2) ∧
+    (∀ id, .runTool id ∉ (st s .compactFailed).2) ∧
+    (st s .compactFailed).1.cancel ≠ .none ∧ (st s .compactFailed).1.code = .contextOverflow ∧
     (s.phase = .running → (∀ c ∈ s.calls, c.status = .done) →
-      ∃ ins, .endTurn code ins "" ∈ (st s e).2)
+      ∃ ins, .endTurn .contextOverflow ins "" ∈ (st s .compactFailed).2)) ∧
+  (∀ (s : State) (q : Int64) (code : TurnCode), s.lost = false → s.seq < q → s.phase ≠ .idle →
+    s.cancel ≠ .cancelled →
+    (st s (.cancelApplied q s.turn code)).1.cancel = .cancelled ∧
+    (st s (.cancelApplied q s.turn code)).1.code = code ∧
+    (∀ id, .runTool id ∉ (st s (.cancelApplied q s.turn code)).2) ∧
+    (s.phase = .running → (∀ c ∈ s.calls, c.status ≠ .started ∧ c.status ≠ .marking) →
+      ∃ ins, .endTurn code ins "" ∈ (st s (.cancelApplied q s.turn code)).2))
 
 /-- `ackAfterCommit`: the gateway's ack carries only the seq of the entry the input reached. -/
 def AckAfterCommit (adm : Entry → Ack) : Prop :=

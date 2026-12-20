@@ -170,9 +170,13 @@ def closeRequested (s : State) : State × List Effect :=
   else if s.phase == .ending then ({ s with session := .closing }, [])
   else cancelRequested { s with session := .closing }
 
-/-- A limit stops the turn that reached it, with `cost_limit`. -/
+/-- A limit asks to stop the starting or running turn that reached it: it emits the stop's
+records (`applyCancel` with `cost_limit`, and `killTool` for each call that may have a process) and
+changes no state; the stop applies at its `cancel_applied`, as a replay applies it. -/
 def limitReached (s : State) (t : Int64) : State × List Effect :=
-  if t == s.turn then stopTurn s .costLimit else (s, [])
+  if t == s.turn && (s.phase == .starting || s.phase == .running) && s.cancel == .none then
+    (s, Effect.applyCancel s.turn (killList s.calls) .costLimit :: (killList s.calls).map .killTool)
+  else (s, [])
 
 /-- The state a fenced `turn_ended` leaves: idle, with the turn's code, and each call that never
 started closed at the event's seq. -/

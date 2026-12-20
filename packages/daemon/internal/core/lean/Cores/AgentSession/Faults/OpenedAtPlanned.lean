@@ -1,6 +1,6 @@
 import Cores.AgentSession.Props
 
-/-! Planted fault: the gap the Quint model's review found (ImplA1). A call counts as opened at its
+/-! Planted fault: a call counts as opened at its
 `tool_planned`, not at the reply that made it, so a compaction asked for between the two may cover
 the reply and leave the call's result after it, and the next window holds a result without the
 message that asked for it. -/
