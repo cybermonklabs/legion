@@ -1,12 +1,9 @@
 /**
- * Preloaded into every `bun test` of this package (bunfig.toml): the test process starts with no
- * variable that names a secrets broker, Dispatch, Envoy or NATS, or a credential for one. A
- * Legion pod sets them for its own session, and a test that starts a session in-process (the
- * channel server's rows, as `ses_claude`) would trade a Dispatch credential at the pod's real
- * broker under the test's session name, and send the pod's own credentials to its stand-ins.
- * CI's Bazel test environment passes none of them. A test that needs one sets it itself. A test
- * fixture's own input in those families, such as the test Postgres server in
- * DISPATCH_TEST_DATABASE_URL, names a `_TEST_` or `_E2E_` server and stays.
+ * A Legion pod sets broker, Dispatch, Envoy and NATS variables for its own session. An
+ * in-process test session would use those credentials at the pod's real services, so this
+ * package's bunfig.toml preloads their removal. Tests set the values they need themselves.
+ * Names containing `_TEST_` or `_E2E_` stay as fixture inputs, such as
+ * DISPATCH_TEST_DATABASE_URL.
  */
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"

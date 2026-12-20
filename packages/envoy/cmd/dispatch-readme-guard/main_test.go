@@ -389,10 +389,8 @@ func TestFindsREADMEEditFromEnvoyDirectory(t *testing.T) {
 	t.Log("control: an added route and a README edit fail; reverting the edit passes")
 }
 
-// A git hook's commands can inherit GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE, which name the
-// repository git reads whatever directory it runs in or -C names. Here they name the repository
-// that the guard's checkout is cloned from, whose README is the base's, and they are set before
-// that checkout is made: the guard reads the checkout it runs in and refuses its README edit.
+// A git hook can name another repository through these variables; fixture setup and the guard
+// must both honor their working directory instead.
 func TestFindsREADMEEditUnderAnotherRepositorysGitDir(t *testing.T) {
 	f := newGuardFixture(t)
 	f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})

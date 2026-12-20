@@ -434,7 +434,6 @@ var repositoryVariables = []string{
 	"GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_PREFIX", "GIT_CONFIG",
 }
 
-// withoutRepositoryVariables removes repositoryVariables from environ, in place.
 func withoutRepositoryVariables(environ []string) []string {
 	return slices.DeleteFunc(environ, func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")

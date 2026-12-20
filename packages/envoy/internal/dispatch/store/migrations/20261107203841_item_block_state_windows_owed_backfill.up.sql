@@ -5,8 +5,8 @@
 -- on every write of an item's text from then on. That marks nothing already stored: an item
 -- whose windows stopped standing for its blocks before the column existed is marked by no later
 -- write, and the block index's own owed_at does not cover it, so the window arm would pass over
--- it for ever. This marks every such item once, by the predicate the arm read before the marker
--- (refs.ItemsOwedWindows, refs/item_blocks.go): the item's windows no longer stand - no
+-- it for ever. This marks every such item once for refs.ItemsOwedWindows
+-- (refs/item_blocks.go), which reads windows_owed_at: the item's windows no longer stand - no
 -- stamp at the state its blocks are in now (embedding_window_states, 20261104010400), or no
 -- window row at all - and the arm would take it, which is an item the block index has reached
 -- (its state row carries the sum of the text it was indexed from) or an item holding a current

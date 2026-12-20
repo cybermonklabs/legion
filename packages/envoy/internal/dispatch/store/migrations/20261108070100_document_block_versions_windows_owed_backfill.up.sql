@@ -5,9 +5,9 @@
 -- 0122's trigger set it from then on. That marks nothing already stored: a document whose
 -- windows stopped standing for the blocks the index holds before the column existed is marked
 -- by no later write, so the window arm would pass over it for ever. This marks every such
--- document once, by the predicate the arm read before the marker (refs.DocumentsOwedWindows,
--- refs/blocks.go): the document's windows no longer stand - no stamp at the version its
--- blocks are indexed at (embedding_window_states, 20261104010400), or no window row at all -
+-- document once for refs.DocumentsOwedWindows (refs/blocks.go), which reads windows_owed_at: the
+-- document's windows no longer stand - no stamp at the version its blocks are indexed at
+-- (embedding_window_states, 20261104010400), or no window row at all -
 -- and the arm would take it, which is a document the block index has reached (its row carries
 -- the version its blocks are indexed at) or one holding a block.
 --
