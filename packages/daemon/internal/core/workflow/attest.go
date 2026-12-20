@@ -81,8 +81,10 @@ type Told struct {
 const VerdictRead = "read"
 
 // What a running task's step waits for before its start is delivered (record.StepWait), and
-// WaitVerifying, what a passed task waits for while another task verifies: the end of that
-// verifying, since nothing re-attests or returns it until then (aTaskVerifies, waitVerifying).
+// WaitVerifying, what a task the guard holds while another task verifies waits for: the end of that
+// verifying, since nothing re-attests or returns it until then (aTaskVerifies, waitVerifying). A
+// passed task holds it, and a running task that waited for its attestation, which it waits for
+// again once the verifying ends (releaseVerifying).
 const (
 	WaitJoin        = "join"
 	WaitAgent       = "agent"
@@ -189,8 +191,9 @@ func isDone(t Task) bool {
 // aTaskVerifies says whether a task of tasks verifies: the done task that merges, while its issue's
 // close waits. While one does, nothing re-attests or returns an input; the next change does it
 // (LEGION's rule, INFRA-3570). So the settle rejoins no attester (rejoinAttester), its last pass
-// returns no task (returnLacking), and a passed task either would move records the verifying it
-// waits for (waitVerifying).
+// returns no task (returnLacking), and a task either would move records the verifying it waits for
+// (waitVerifying), until a settle that finds no task verifying gives it back its wait
+// (releaseVerifying).
 func aTaskVerifies(tasks []Task) bool {
 	return slices.ContainsFunc(tasks, func(t Task) bool { return t.State == TaskVerifying })
 }
@@ -1149,8 +1152,8 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 // row keeps of the report it held the completion's time and verdict, which this settle's rejoin
 // reads (rejoinedRow). So a decision recorded before the rejoin neither passes nor rejects the new
 // join, and a person's approval waits for a report given on it. While a task verifies
-// (aTaskVerifies) it rejoins nothing: the task stays where it stands, and a passed task records that
-// the verifying holds it (waitVerifying).
+// (aTaskVerifies) it rejoins nothing: the task stays where it stands, and a passed task or one that
+// waits for its attestation records that the verifying holds it (waitVerifying).
 func (st *stepping) rejoinAttester(ti int) {
 	t := st.s.Tasks[ti]
 	place := firstAttesting(t)
@@ -1171,17 +1174,38 @@ func (st *stepping) rejoinAttester(ti int) {
 		From: from, Reason: rejoinReason}})
 }
 
-// waitVerifying sets the task at index ti, where it passed, waiting for the verifying that holds its
-// rejoin or its return (WaitVerifying), so its next move, the end of that verifying, is read from the
-// task. A running task keeps its wait. The rejoin, the return or the finish that the end of the
-// verifying lets run ends the wait.
+// waitVerifying sets the task at index ti, where it passed or runs waiting for its attestation,
+// waiting for the verifying that holds its rejoin or its return (WaitVerifying), so its next move,
+// the end of that verifying, is read from the task. Any other task keeps its wait: an idle running
+// task runs its step, and its next move is that step's. The settle that finds no task verifying
+// ends the wait (releaseVerifying).
 func (st *stepping) waitVerifying(ti int) {
 	t := st.s.Tasks[ti]
-	if t.State != TaskPassed || t.Wait == WaitVerifying {
+	if !(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation) || t.Wait == WaitVerifying {
 		return
 	}
 	t.Wait = WaitVerifying
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+}
+
+// releaseVerifying gives each task that waits for a verifying back the wait the guard held it in,
+// where no task verifies any more: a running task waits for its attestation again, and a passed task
+// for nothing. So the settle that reads it does what the verifying held back: it rejoins or returns
+// the task where it still would (waitVerifying).
+func (st *stepping) releaseVerifying() {
+	if aTaskVerifies(st.s.Tasks) {
+		return
+	}
+	for ti, t := range st.s.Tasks {
+		if t.Wait != WaitVerifying {
+			continue
+		}
+		t.Wait = ""
+		if t.State == TaskRunning {
+			t.Wait = WaitAttestation
+		}
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	}
 }
 
 func firstAttesting(t Task) int64 {

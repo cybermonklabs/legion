@@ -88,7 +88,7 @@ func (state TaskState) StepsPassed() bool { return state == TaskPassed || state 
 // (PlanTask.StepWait): nothing, the join of its task's needs, or its agent, which runs a step of
 // another task of the issue. A step that waits is no running step (Issue.Running): nothing of it
 // has started. A passed task waits for nothing but the verifying of another task
-// (StepWaitVerifying).
+// (StepWaitVerifying), and a running task waits for that verifying in place of its attestation.
 type StepWait string
 
 const (
@@ -103,10 +103,11 @@ const (
 	// StepWaitAttestation releases the step's agent while failed inputs are corrected, or
 	// while the task's last pass waits for the run's final attestation barrier.
 	StepWaitAttestation StepWait = "attestation"
-	// StepWaitVerifying is a passed task whose rejoin the verifying of another task of its plan
-	// holds: nothing re-attests until that verifying ends in a close or a next change, and then the
-	// workflow core's settle rejoins the task, which ends the wait (the core's
-	// workflow.WaitVerifying).
+	// StepWaitVerifying is a passed task, or a running task that waited for its attestation, whose
+	// rejoin or return the verifying of another task of its plan holds: nothing re-attests until
+	// that verifying ends in a close or a next change, and then the workflow core's settle gives the
+	// task its wait back (attestation for a running task, none for a passed one) and rejoins or
+	// returns it where it still would (the core's workflow.WaitVerifying and releaseVerifying).
 	StepWaitVerifying StepWait = "verifying"
 )
 
@@ -278,8 +279,9 @@ type ReturnCounts struct {
 // parent and owner. The task row stores its runtime state, counts, branch and join results.
 // HoldOriginUnknown preserves a legacy hold whose origin was not recorded.
 // The issue alone stores a start held for open children (Issue.ChildrenWait).
-// StepWait and StepWaitSince describe a start waiting for its join or its agent, or a passed task
-// waiting for the verifying of another (StepWaitVerifying).
+// StepWait and StepWaitSince describe a start waiting for its join or its agent, or a passed task,
+// or a running one that waited for its attestation, waiting for the verifying of another
+// (StepWaitVerifying).
 // JoinAttempt fences the result of that join. A move or stop ends the wait, but keeps its attempt.
 // WaitedStart stores the work that the waiting start must send when the join or agent is ready,
 // or the reason and re-admission a task at no act keeps for its first start (KeepStartAtNoAct).

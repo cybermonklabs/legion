@@ -229,16 +229,19 @@ func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
 }
 
 // A completion of a task whose step waits is refused as ATTESTATION_WAITING, and the refusal names
-// the wait: a passed task held while the merging task verifies names that verifying and that task,
-// not its inputs or its gate (the fault it catches); a wait for attestation keeps the gate's words.
+// the wait: a task held while the merging task verifies, passed or running, names that verifying and
+// that task, not its inputs or its gate (the fault it catches); a wait for attestation keeps the
+// gate's words.
 func TestTheAttestationWaitingRefusalNamesTheVerifying(t *testing.T) {
 	t.Parallel()
 	stored := &record.StoredPlan{Tasks: []record.PlanTask{
 		{Task: "x"}, {Task: "t", Needs: []string{"x"}}, {Task: "m", Needs: []string{"t"}, Merges: true}}}
-	held := record.PlanTask{Task: "t", State: record.TaskPassed, StepWait: record.StepWaitVerifying}
-	if got := attestationWaitingMessage(stored, held); !strings.Contains(got, "verifying of task m") ||
-		strings.Contains(got, "inputs or its gate") {
-		t.Errorf("the refusal of t, held while m verifies = %q, want it to name m's verifying", got)
+	for _, state := range []record.TaskState{record.TaskPassed, record.TaskRunning} {
+		held := record.PlanTask{Task: "t", State: state, StepWait: record.StepWaitVerifying}
+		if got := attestationWaitingMessage(stored, held); !strings.Contains(got, "verifying of task m") ||
+			strings.Contains(got, "inputs or its gate") {
+			t.Errorf("the refusal of t, %s and held while m verifies = %q, want it to name m's verifying", state, got)
+		}
 	}
 	waiting := record.PlanTask{Task: "t", State: record.TaskRunning, StepWait: record.StepWaitAttestation}
 	if got := attestationWaitingMessage(stored, waiting); !strings.Contains(got, "inputs or its gate") {
