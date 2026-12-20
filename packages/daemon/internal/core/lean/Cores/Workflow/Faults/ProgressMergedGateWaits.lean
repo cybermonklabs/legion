@@ -199,7 +199,10 @@ def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : 
       continue
     let merged := mergedFailure st.s t row
     let rejected := rowRejects st.s t row && !merged
-    if !implements t && (!joinedCurrent settled.tasks t || mayRejoinAttester st.s t && (rejected || unreported row)) then
+    let left := step.phase == Reviewing && !githubDecides st.s t (attestedInputs st.s t t.«at») && t.pullState != "" &&
+      t.joinedHead != "" && t.pullHead != t.joinedHead
+    if !implements t && (!joinedCurrent settled.tasks t ||
+        mayRejoinAttester st.s t && (rejected || unreported row || left)) then
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && githubDecides st.s t (attestedInputs st.s t t.«at») && !merged &&

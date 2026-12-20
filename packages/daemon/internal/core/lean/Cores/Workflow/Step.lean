@@ -560,6 +560,11 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     -- 2026-12-20 18:41Z).
     let merged := mergedFailure st.s t row
     let rejected := rowRejects st.s t row && !merged
+    -- A review the report decides (GitHub does not decide the step) whose task's own pull request moved past the head
+    -- the review read (`joinedHead`) read none of what that pull request would merge: the task is joined again, so its
+    -- review reads the new head before it passes (`passedReviewHead`).
+    let left := step.phase == Reviewing && !githubDecides st.s t (attestedInputs st.s t t.«at») && t.pullState != "" &&
+      t.joinedHead != "" && t.pullHead != t.joinedHead
     -- A rejected or stale wait rejoins an attester whose own work is on main too, as main's engine does
     -- (`workflow/attestation.go:719` at 6ad3bb3e; LEGION 2026-12-19 02:28:59Z, its 20:16Z rule for this branch): the
     -- rejoin runs its attesting step again and sends none of its merged work back, since it implements nothing. Moved
@@ -567,9 +572,10 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     -- A row that holds only the completion a rejoin kept holds no report on this join: the task is joined again,
     -- whatever a person decided, unless its reviewer's own approval decides it (`unreported`; LEGION's ruling (A),
     -- 2026-12-19 12:50:38Z, (2a)'s recovery widened). A join no longer current always reads the inputs again; the row's
-    -- failure or unreported completion drives the rejoin only where it is no recorded failure of work on main
-    -- (`mayRejoinAttester`, R7).
-    if !implements t && (!joinedCurrent settled.tasks t || mayRejoinAttester st.s t && (rejected || unreported row)) then
+    -- failure, unreported completion or left review drives the rejoin only where it is no recorded failure of work on
+    -- main (`mayRejoinAttester`, R7).
+    if !implements t && (!joinedCurrent settled.tasks t ||
+        mayRejoinAttester st.s t && (rejected || unreported row || left)) then
       st := rejoinAttester st ti
       continue
     -- A wait GitHub does not decide is not held for its review: it moves on, and its gate opens on its own merge. A

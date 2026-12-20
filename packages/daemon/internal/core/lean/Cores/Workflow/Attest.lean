@@ -441,13 +441,14 @@ def githubDecides (s : State) (t : Task) (tasks : List String) : Bool :=
 /-- Go's `passedReviewHead`: the head a review step of `t` passes and ends at, from `row`, its completion, `decided`
 where the decision that settles it counts (an approval at the pass, any decision at the end). Where GitHub decides the
 step (`githubDecides`), the decision's head where it counts, else the report's commit. Where it does not and `t`'s own
-work is not on main (an attester whose inputs are all on main), `t`'s own pull request's head, which its gate waits on,
-so a set-aside approval's head does not leave it stuck. On main, the decision's head only where no report names one,
-else the report's commit, which alone decides it (INFRA-3570 spec v135, "A review round"). -/
+work is not on main (an attester whose inputs are all on main), the head its review read (`joinedHead`), so a
+set-aside approval's head does not leave it stuck and no head that no report read is merged: the settle sends the
+review back where its pull request moved past that head (`rowLeft`). On main, the decision's head only where no report
+names one, else the report's commit, which alone decides it (INFRA-3570 spec v135, "A review round"). -/
 def passedReviewHead (s : State) (t : Task) (row : Row) (decided : Bool) : String :=
   if githubDecides s t (attestedInputs s t t.«at») then
     if decided then row.decision.head else row.commit
-  else if !onMain t && t.pullState != "" then t.pullHead
+  else if !onMain t && t.joinedHead != "" then t.joinedHead
   else if decided && row.commit == "" then row.decision.head
   else row.commit
 

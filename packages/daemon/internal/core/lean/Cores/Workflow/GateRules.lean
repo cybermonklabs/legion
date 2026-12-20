@@ -201,7 +201,10 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
     return .yield st
   let merged := mergedFailure st.s t row
   let rejected := rowRejects st.s t row && !merged
-  if !implements t && (!joinedCurrent settled.tasks t || mayRejoinAttester st.s t && (rejected || unreported row)) then
+  let left := step.phase == Reviewing && !githubDecides st.s t (attestedInputs st.s t t.«at») && t.pullState != "" &&
+    t.joinedHead != "" && t.pullHead != t.joinedHead
+  if !implements t && (!joinedCurrent settled.tasks t ||
+      mayRejoinAttester st.s t && (rejected || unreported row || left)) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && githubDecides st.s t (attestedInputs st.s t t.«at») && !merged &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
@@ -290,6 +293,14 @@ theorem rowRejects_parts {x : State} {t : Task} {row : Row} (h : rowRejects x t 
 Record) and no reviewer's own approval decides it (`unreported`; LEGION's ruling (A), 2026-12-19 12:50:38Z). -/
 def WorkUnreported (s : State) (t : Task) : Prop := unreported (stepRow s t) = true
 
+/-- A review the report decides (`githubDecides` false, read on the settle's stepping `x`) whose task's own pull request
+moved past the head the review read (`joinedHead`): no report read the head that pull request would merge, so the
+settle joins the task again rather than passing it at a head nobody reviewed (INFRA-3570 spec v135, "A review round";
+`passedReviewHead`). -/
+def ReviewLeft (x : State) (t : Task) : Prop :=
+  (stepAt t t.«at»).1.phase = Reviewing ∧ githubDecides x t (attestedInputs x t t.«at») = false ∧ t.pullState ≠ "" ∧
+    t.joinedHead ≠ "" ∧ t.pullHead ≠ t.joinedHead
+
 /-- doc.go lines 733-736: at reviewing only on an approval of its pull request's head, and on a person's approval only
 where its reviewer's row holds a report (`RoundRules.Completed`: a Commit or a Record), as the round reads a person's
 approval (doc.go:824-825), where GitHub decides the step (`githubDecides`, read on the settle's stepping `x`): a wait
@@ -319,21 +330,22 @@ def WaitsSettled (s x : State) (t : Task) : Prop :=
 
 /-- doc.go lines 725-729: such a task that implements nothing, its join no longer current, or its work failed or requested
 changes, or its row holding only the completion a rejoin kept (`WorkUnreported`, LEGION's ruling (A) of 2026-12-19
-12:50:38Z, whatever a person decided), whether or not its own work is on main: main's engine rejoins such a task whose own
-pull request merged (`workflow/attestation.go:719` at 6ad3bb3e), and the rejoin sends none of its merged work back
-(LEGION 2026-12-19 02:28:59Z, its 2026-12-18 20:16Z rule for this branch, which replaced the skip of 2026-12-17 22:52Z
-here too; `MergedNeverBack.lean`). The row's failure or unreported completion drives the rejoin only where the row
+12:50:38Z, whatever a person decided), or its review, which the report decides, left behind by its pull request
+(`ReviewLeft`), whether or not its own work is on main: main's engine rejoins such a task whose own pull request merged
+(`workflow/attestation.go:719` at 6ad3bb3e), and the rejoin sends none of its merged work back (LEGION 2026-12-19
+02:28:59Z, its 2026-12-18 20:16Z rule for this branch, which replaced the skip of 2026-12-17 22:52Z here too;
+`MergedNeverBack.lean`). The row's failure, unreported completion or left review drives the rejoin only where the row
 holds no recorded failure of work on main (`MayRejoin`, R7); a join no longer current always does. -/
 def RejoinsWaiting (s x : State) (t : Task) : Prop :=
   implements t = false ∧ WaitsSettled s x t ∧
-    (joinedCurrent s.tasks t = false ∨ MayRejoin x t ∧ (WorkRejected s x t ∨ WorkUnreported s t))
+    (joinedCurrent s.tasks t = false ∨ MayRejoin x t ∧ (WorkRejected s x t ∨ WorkUnreported s t ∨ ReviewLeft x t))
 
 /-- doc.go lines 737-740: any other such task, at reviewing only on an approval of its pull request's head unless its
 own pull request merged to main or its failure stood as defects of work on main. -/
 def MovesOn (s x : State) (t : Task) : Prop :=
   WaitsSettled s x t ∧
     ¬ (implements t = false ∧
-      (joinedCurrent s.tasks t = false ∨ MayRejoin x t ∧ (WorkRejected s x t ∨ WorkUnreported s t))) ∧
+      (joinedCurrent s.tasks t = false ∨ MayRejoin x t ∧ (WorkRejected s x t ∨ WorkUnreported s t ∨ ReviewLeft x t))) ∧
     ReviewLets s x t
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
@@ -343,6 +355,7 @@ instance (s x : State) (t : Task) : Decidable (MergedRow s x t) := by unfold Mer
 instance (x : State) (t : Task) : Decidable (MayRejoin x t) := by unfold MayRejoin; infer_instance
 instance (s x : State) (t : Task) : Decidable (WorkRejected s x t) := by unfold WorkRejected; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkUnreported s t) := by unfold WorkUnreported; infer_instance
+instance (x : State) (t : Task) : Decidable (ReviewLeft x t) := by unfold ReviewLeft; infer_instance
 instance (s x : State) (t : Task) : Decidable (ReviewLets s x t) := by unfold ReviewLets; infer_instance
 instance (s : State) (t : Task) : Decidable (RejoinsIdle s t) := by unfold RejoinsIdle; infer_instance
 instance (s x : State) (t : Task) : Decidable (WaitsSettled s x t) := by unfold WaitsSettled; infer_instance
