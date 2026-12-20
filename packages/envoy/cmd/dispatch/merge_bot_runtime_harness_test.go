@@ -732,8 +732,7 @@ func (h *mergeBotRuntime) pullTitle(number int) string {
 }
 
 // listingsAt is how many times the GitHub stand-in was asked to list the check runs of one of
-// heads, whatever the query names (a check's name, a filter, a page): the read a results read of a
-// check CI proves makes at each head it lists (githubapp.CommitCheckRuns).
+// heads, whatever the query names (a check's name, a filter, a page).
 func (h *mergeBotRuntime) listingsAt(heads []string) int {
 	listed := 0
 	for _, request := range h.recorder.all() {
