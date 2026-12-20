@@ -382,8 +382,14 @@ func TestEveryReaderReadsARebuiltDocumentFromItsFloor(t *testing.T) {
 	service.holdSupersededDeletes = true
 	versioned := NewPgVersioned(service.store)
 	const superseded = "Superseded paragraph."
-	artifactID := createDocument(t, service.store, superseded+"\n")
-	other := createDocument(t, service.store, "Rebuilt paragraph.\n")
+	artifactID := createDocument(t, service.store, "# First")
+	other := createDocument(t, service.store, "# First")
+	for document, text := range map[string]string{artifactID: superseded + "\n", other: "Rebuilt paragraph.\n"} {
+		seedServiceText(t, service, document, text)
+		if err := service.Evict(ctx, document); err != nil {
+			t.Fatalf("close the room of a seeded document: %v", err)
+		}
+	}
 	loaded, err := versioned.LoadDocument(ctx, other)
 	if err != nil {
 		t.Fatalf("load the document the seed is made of: %v", err)
