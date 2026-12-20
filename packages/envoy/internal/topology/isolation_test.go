@@ -27,6 +27,7 @@ import (
 	"github.com/nats-io/nuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -181,6 +182,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	switch kind {
 	case config.NATSDispatch, config.NATSListener, config.NATSWebhookListener:
 		machine = "isolation-" + string(kind)
+	case config.NATSIntakeReceiver:
+		inbox = bus.IntakeReceiverInbox
 	case config.NATSEdgeListener:
 		machine, scope = "isolation-edge", "PRIV"
 		inbox = natsgrant.EdgeInboxPrefix(machine)

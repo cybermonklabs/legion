@@ -23,7 +23,9 @@ const (
 )
 
 var cutoverChecks = map[string]int64{
+	"ci-ok":               githubActionsAppID,
 	"pr-title":            githubActionsAppID,
+	"private-names":       githubActionsAppID,
 	"merge-bot":           legionAppID,
 	"Legion verification": legionAppID,
 }
@@ -135,6 +137,7 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		}
 	}
 	checkCutoverSet(&out, "ruleset", rulesetChecks)
+	checkRulesetSettings(&out, r.Ruleset)
 	checkBypassActors(&out, r.Ruleset)
 	checkMainRules(&out, r.MainRules)
 	checkMainProtection(&out, r.MainProtection)
@@ -157,21 +160,67 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		return out
 	}
 	out.summary = append(out.summary, fmt.Sprintf("%s at %s (blob %s) triggers: %s", ciWorkflowPath, r.CIWorkflow.Ref, r.CIWorkflow.SHA, strings.Join(triggers, ", ")))
-	if slices.Contains(triggers, "merge_group") {
-		out.fail("%s still has a merge_group trigger, so each merge group runs the full suite", ciWorkflowPath)
+	if !slices.Contains(triggers, "merge_group") {
+		out.fail("%s has no merge_group trigger, which the rollback to GitHub's merge queue needs", ciWorkflowPath)
 	}
 	return out
 }
 
-// checkMainRules holds the rules GitHub applies to main to the cutover's: required checks only
-// from ruleset 12331919, its merge queue, and no workflows rule.
+// checkRulesetSettings holds ruleset 12331919's other rules to the cutover's: no merge_queue rule,
+// since the merge bot merges into main and GitHub's queue does not; a
+// strict_required_status_checks_policy of false; its required_linear_history rule; squash as the
+// one merge method its pull_request rule allows; and an approving review in that rule while
+// Legion verification is not required, since the review goes only when Legion verification becomes
+// required. A setting GitHub always sends but the record lacks is unread, not a pass.
+func checkRulesetSettings(out *result, rules ruleset) {
+	linear, pullRequest, legionVerification := false, false, false
+	var reviews *int
+	for _, rule := range rules.Rules {
+		switch rule.Type {
+		case "merge_queue":
+			out.fail("ruleset %d has a merge_queue rule, so GitHub's merge queue, not the merge bot, merges into main", rules.ID)
+		case "required_status_checks":
+			legionVerification = legionVerification || slices.ContainsFunc(rule.Parameters.RequiredChecks, func(check requiredCheck) bool { return check.Context == "Legion verification" })
+			switch strict := rule.Parameters.StrictPolicy; {
+			case strict == nil:
+				out.unread("ruleset %d records no strict_required_status_checks_policy", rules.ID)
+			case *strict:
+				out.fail("ruleset %d's strict_required_status_checks_policy is true, so GitHub refuses a pull request whose branch is behind main", rules.ID)
+			}
+		case "required_linear_history":
+			linear = true
+		case "pull_request":
+			pullRequest = true
+			reviews = rule.Parameters.RequiredApprovingReviewCount
+			if len(rule.Parameters.AllowedMergeMethods) == 0 {
+				out.unread("ruleset %d's pull_request rule records no allowed_merge_methods", rules.ID)
+			}
+			for _, method := range rule.Parameters.AllowedMergeMethods {
+				if method != "squash" {
+					out.fail("ruleset %d allows merge method %s, not squash alone", rules.ID, method)
+				}
+			}
+		}
+	}
+	if !linear {
+		out.fail("ruleset %d has no required_linear_history rule", rules.ID)
+	}
+	switch {
+	case !pullRequest:
+		out.fail("ruleset %d has no pull_request rule, so it allows every merge method, not squash alone", rules.ID)
+	case reviews == nil:
+		out.unread("ruleset %d's pull_request rule records no required_approving_review_count", rules.ID)
+	case *reviews < 1 && !legionVerification:
+		out.fail("ruleset %d's pull_request rule requires %d approving reviews while Legion verification is not required", rules.ID, *reviews)
+	}
+}
+
 func checkMainRules(out *result, rules *[]branchRule) {
 	if rules == nil {
 		out.unread("the record holds no rules for main")
 		return
 	}
 	var checks []requiredCheck
-	queued := false
 	for _, rule := range *rules {
 		switch rule.Type {
 		case "required_status_checks":
@@ -180,15 +229,12 @@ func checkMainRules(out *result, rules *[]branchRule) {
 			}
 			checks = append(checks, rule.Parameters.RequiredChecks...)
 		case "merge_queue":
-			queued = queued || rule.RulesetID == cutoverRulesetID
+			out.fail("main has a merge_queue rule from ruleset %d, so GitHub's merge queue, not the merge bot, merges into main", rule.RulesetID)
 		case "workflows":
 			out.fail("main has a workflows rule from ruleset %d, which requires workflow runs outside the cutover's required checks", rule.RulesetID)
 		}
 	}
 	checkCutoverSet(out, "main", checks)
-	if !queued {
-		out.fail("main has no merge_queue rule from ruleset %d, so a pull request whose merge-bot check passed can merge onto a main that has moved", cutoverRulesetID)
-	}
 }
 
 // checkMainProtection requires that main's classic branch protection, if any, requires no status
@@ -228,7 +274,7 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck) {
 			out.fail("%s accepts %s from App %d, not App %d", source, check.Context, *check.IntegrationID, app)
 		}
 	}
-	for _, want := range []string{"pr-title", "merge-bot"} {
+	for _, want := range []string{"ci-ok", "pr-title", "private-names", "merge-bot"} {
 		if !slices.ContainsFunc(checks, func(check requiredCheck) bool { return check.Context == want }) {
 			out.fail("%s lacks required check %s", source, want)
 		}

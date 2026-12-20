@@ -53,6 +53,8 @@ type landingGitHub struct {
 	// onMerge runs, holding the stand-in's lock, right after GitHub applies a merge.
 	onMerge   func()
 	failStack bool
+	// workflows is whether each merge and stack merge, in order, asked for the workflows profile.
+	workflows []bool
 	// autoMerge is a pull request with GitHub's auto-merge on: GitHub merges it the moment the
 	// App's merge-bot passes on its head.
 	autoMerge map[int]bool
@@ -67,31 +69,23 @@ type landingGitHub struct {
 	unpaged  map[string]bool
 	listFail bool
 	// prepares holds, for each merge credential the App minted (PrepareMerge), how many calls were
-	// recorded before it; failPrepare answers the mint with an error.
+	// recorded before it, and prepared whether it asked for the workflows profile; failPrepare
+	// answers the mint with an error.
 	prepares    []int
+	prepared    []bool
 	failPrepare bool
-	// app is the App the writes post as, MergeBotApp where it is 0.
-	app int64
 	// texts is the title and summary of the App's last merge-bot check run on each head.
 	texts map[string]string
 }
 
-func (g *landingGitHub) App() int64 {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.app == 0 {
-		return mergebot.MergeBotApp
-	}
-	return g.app
-}
-
-func (g *landingGitHub) PrepareMerge(ctx context.Context, _ string) (context.Context, error) {
+func (g *landingGitHub) PrepareMerge(ctx context.Context, _ string, workflows bool) (context.Context, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.failPrepare {
 		return ctx, errors.New("the Contents: write token was not minted")
 	}
 	g.prepares = append(g.prepares, len(g.calls))
+	g.prepared = append(g.prepared, workflows)
 	return ctx, nil
 }
 
@@ -275,10 +269,11 @@ func (g *landingGitHub) posts() []string {
 	return out
 }
 
-func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, head string) (string, error) {
+func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, head string, workflows bool) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge #%d %s", number, head)
+	g.workflows = append(g.workflows, workflows)
 	p, ok := g.pulls[number]
 	switch {
 	case !ok || p.merged || p.closed:
@@ -304,10 +299,11 @@ func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, hea
 	return sha, nil
 }
 
-func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head string) (string, error) {
+func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head string, workflows bool) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge-async #%d %s", top, head)
+	g.workflows = append(g.workflows, workflows)
 	if g.failStack {
 		g.failStack = false
 		return "", errors.New("merge-async outcome unknown: HTTP 502")
