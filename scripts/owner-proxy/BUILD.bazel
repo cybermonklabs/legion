@@ -10,13 +10,16 @@ _DATA = glob(
     "//scripts/owner-proxy-audit:all_files",
 ]
 
-# Job test-arm64: the owner proxy's graph_items scripts' tests (`bun test scripts/owner-proxy`
+# Job test-arm64: the owner proxy's graph_items scripts' tests (`bun test scripts/owner-proxy/`
 # from the root). They run stand-ins for ctx, Dispatch, GitHub and the judge, and take temporary
 # directories from @legion/test-fixtures, a workspace package, so the target installs.
+# Bun runs each test file whose path contains a filter word, and the copy holds the audit's
+# tests (//scripts/owner-proxy-audit:all_files), which //scripts/owner-proxy-audit:bun_test runs,
+# so the filter ends in a slash.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
-    bun_args = ["scripts/owner-proxy"],
+    bun_args = ["scripts/owner-proxy/"],
     data = _DATA,
     directory = "",
     script = None,

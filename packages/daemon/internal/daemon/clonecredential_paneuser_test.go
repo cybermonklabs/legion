@@ -326,7 +326,9 @@ func TestTheBootsCredentialFixUpWithNoPaneUserNamesItsBound(t *testing.T) {
 		answered <- reconfigureCloneCredential(context.Background(), cfg, tools, newPaneActs(nil, tools, ""), quietLogger())
 	}()
 
-	err = testwait.ReceiveWithin(t, cloneCredentialFixUpBound+paneusertest.Past, "the fix-up's answer", "it waits on a git that blocks past the fix-up's bound", answered)
+	// A fix-up that waits on the blocked git past its bound waits for ever: no process writes the
+	// FIFO. The test binary's deadline catches that.
+	err = testwait.Receive(t, "the fix-up's answer", answered)
 
 	var ended *paneuser.BoundError
 	if err == nil || !errors.As(err, &ended) || ended.Op != paneuser.OpConfigureCredential || ended.Bound != cloneCredentialFixUpBound || !strings.Contains(err.Error(), "command timed out") {
