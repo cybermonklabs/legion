@@ -24,8 +24,15 @@ import (
 // to the step role's canonical claim. A reviewer's ClaimAgent is "reviewer", which does not collide
 // with the cross-role tester's "tester". A reviewer's report needs a GitHub review decision
 // (changes_requested) to return the work it reviewed.
-func TestAgentInputCycleSharedKey(t *testing.T)   { agentInputCycle(t, "k", true) }
-func TestAgentInputCycleSeparateKey(t *testing.T) { agentInputCycle(t, "free", false) }
+func TestAgentInputCycleSharedKey(t *testing.T) {
+	t.Parallel()
+	agentInputCycle(t, "k", true)
+}
+
+func TestAgentInputCycleSeparateKey(t *testing.T) {
+	t.Parallel()
+	agentInputCycle(t, "free", false)
+}
 
 // queuedJoinsOf is each join of task the outbox holds at attempt (no ancestry read), oldest first.
 func queuedJoinsOf(t *testing.T, pool *pgxpool.Pool, key, task string, attempt int) []record.TaskBranch {
@@ -159,6 +166,7 @@ func agentInputCycle(t *testing.T, implementerKey string, shared bool) {
 // on its own input is taken and frees the agent, which then starts the input. The plan is the
 // cycle's with w testing v, which implements on its own key kv, in place of u.
 func TestAgentInputCycleOtherInputKeepsTheTester(t *testing.T) {
+	t.Parallel()
 	pool, engine := attestationPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
