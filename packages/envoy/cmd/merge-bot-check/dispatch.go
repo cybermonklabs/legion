@@ -15,17 +15,23 @@ func (c *apiClient) dispatchGet(ctx context.Context, path, repo, day string, dst
 
 // dispatchRead reads GET /api/v2/<path>?<query> into dst. Its errors name the read by that path.
 func (c *apiClient) dispatchRead(ctx context.Context, path string, query url.Values, dst any) error {
-	return c.dispatchReadAt(ctx, "/api/v2/"+path, path, query, dst)
+	return c.dispatchAnswer(ctx, "/api/v2/"+path, path, query, func(body io.Reader) error {
+		b, err := io.ReadAll(io.LimitReader(body, inputLimit+1))
+		if err != nil || len(b) > inputLimit {
+			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
+			return fmt.Errorf("Dispatch %s: response unreadable", path)
+		}
+		if err := json.Unmarshal(b, dst); err != nil {
+			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
+			return fmt.Errorf("Dispatch %s: invalid JSON", path)
+		}
+		return nil
+	})
 }
 
-// dispatchReadV1 reads GET /api/v1/<path>?<query> into dst, for a member that only the v1 route
-// answers. Its errors name the read v1/<path>.
-func (c *apiClient) dispatchReadV1(ctx context.Context, path string, query url.Values, dst any) error {
-	return c.dispatchReadAt(ctx, "/api/v1/"+path, "v1/"+path, query, dst)
-}
-
-// dispatchReadAt reads GET <route>?<query> into dst, and names the read name in its errors.
-func (c *apiClient) dispatchReadAt(ctx context.Context, route, name string, query url.Values, dst any) error {
+// dispatchAnswer sends GET <route>?<query> and hands the body of a 200 answer to read, which
+// reads as much of it as it needs. Its errors name the read name.
+func (c *apiClient) dispatchAnswer(ctx context.Context, route, name string, query url.Values, read func(io.Reader) error) error {
 	if c.dispatch == "" {
 		return fmt.Errorf("DISPATCH_URL is unset for %s", name)
 	}
@@ -47,14 +53,5 @@ func (c *apiClient) dispatchReadAt(ctx context.Context, route, name string, quer
 		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
 		return fmt.Errorf("Dispatch %s: HTTP %d", name, resp.StatusCode)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
-	if err != nil || len(b) > inputLimit {
-		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-		return fmt.Errorf("Dispatch %s: response unreadable", name)
-	}
-	if err := json.Unmarshal(b, dst); err != nil {
-		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-		return fmt.Errorf("Dispatch %s: invalid JSON", name)
-	}
-	return nil
+	return read(resp.Body)
 }

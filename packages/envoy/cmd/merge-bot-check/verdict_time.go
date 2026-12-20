@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -258,23 +260,76 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 	}
 	r.IssuePulls = map[string]*issuePull{}
 	for _, issue := range r.namedIssues() {
-		// GET /api/v2/issues/{key} carries no pull request (IssueReadV2). The v1 read names the
-		// issue's newest open one, else its newest merged or closed one, and leaves the member out
-		// where it has none, so its answer must be the issue's for that to mean none.
-		var answer struct {
-			Key         string     `json:"key"`
-			PullRequest *issuePull `json:"pull_request"`
-		}
-		if err := c.dispatchReadV1(ctx, "issues/"+url.PathEscape(issue), url.Values{"exclude": {"artifacts"}}, &answer); err != nil {
+		pull, err := c.issuePullOf(ctx, issue)
+		if err != nil {
 			return err
 		}
-		if !strings.EqualFold(answer.Key, issue) {
-			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-			return fmt.Errorf("Dispatch v1/issues/%s: the answer is of issue %q", issue, answer.Key)
-		}
-		r.IssuePulls[issue] = answer.PullRequest
+		r.IssuePulls[issue] = pull
 	}
 	return nil
+}
+
+// issuePullOf is the pull request GET /api/v1/issues/{key} names for issue, nil for none:
+// GET /api/v2/issues/{key} carries none (IssueReadV2). The v1 read answers every part of the
+// issue, its artifacts too, whatever its query asks, so readIssuePull reads only its start.
+func (c *apiClient) issuePullOf(ctx context.Context, issue string) (*issuePull, error) {
+	name := "v1/issues/" + url.PathEscape(issue)
+	var pull *issuePull
+	err := c.dispatchAnswer(ctx, "/api/"+name, name, url.Values{}, func(body io.Reader) error {
+		var err error
+		if pull, err = readIssuePull(json.NewDecoder(io.LimitReader(body, inputLimit)), issue); err != nil {
+			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
+			return fmt.Errorf("Dispatch %s: %w", name, err)
+		}
+		return nil
+	})
+	return pull, err
+}
+
+// readIssuePull reads an issue's v1 answer as far as its pull request. The answer's members come in
+// its type's order (api's issueDetail): the issue's key first, then its progress, then its pull
+// request where it has one, and the long lists after it. So a member after progress that is not
+// pull_request, or the answer's end, means the issue has none. An answer of another issue is an
+// error, since its pull request is not this issue's.
+func readIssuePull(dec *json.Decoder, issue string) (*issuePull, error) {
+	invalid := errors.New("invalid JSON")
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, invalid
+	}
+	var key string
+	var pull *issuePull
+	progress := false
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, invalid
+		}
+		member, _ := tok.(string)
+		if member == "pull_request" {
+			if err := dec.Decode(&pull); err != nil {
+				return nil, invalid
+			}
+			break
+		}
+		if progress {
+			break
+		}
+		target := any(&json.RawMessage{})
+		if member == "key" {
+			target = &key
+		}
+		if err := dec.Decode(target); err != nil {
+			return nil, invalid
+		}
+		progress = member == "progress"
+	}
+	if !progress && pull == nil {
+		return nil, errors.New("the answer holds no progress")
+	}
+	if !strings.EqualFold(key, issue) {
+		return nil, fmt.Errorf("the answer is of issue %q", key)
+	}
+	return pull, nil
 }
 
 // dispatchList is the list under key of a Dispatch answer. An answer without one is an error, so
@@ -373,7 +428,9 @@ func (e dispatchEvent) issues() []string {
 func (r *verdictTimeRecord) namedIssues() []string {
 	var issues []string
 	for _, event := range r.Events {
-		issues = append(issues, event.issues()...)
+		if len(event.journalKinds()) > 0 {
+			issues = append(issues, event.issues()...)
+		}
 	}
 	for _, change := range r.DesignGateChanges {
 		issues = append(issues, change.Issue)

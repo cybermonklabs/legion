@@ -148,7 +148,9 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 			write(map[string]any{"key": strings.TrimPrefix(path, "/api/v2/issues/")})
 		case strings.HasPrefix(path, "/api/v1/issues/"):
 			key := strings.TrimPrefix(path, "/api/v1/issues/")
-			answer := map[string]any{"key": key}
+			// Members encode in key order, as the real answer's do in its type's order: the key, the
+			// progress, the pull request where the issue has one, and a later member.
+			answer := map[string]any{"key": key, "progress": map[string]any{}, "referenced_by_count": 0}
 			if pull := fixture["issue_pulls"].(map[string]any)[key]; pull != nil {
 				answer["pull_request"] = pull
 			}
@@ -392,4 +394,30 @@ func labelEvent(kind string, at time.Time, app int64) issueEvent {
 		ID int64 `json:"id"`
 	}{app}
 	return e
+}
+
+// TestReadIssuePullReadsOnlyAsFarAsThePullRequest holds the issue read to the start of the v1
+// answer: each case's member after the point where the read must stop is no JSON, so a read that
+// went on would fail.
+func TestReadIssuePullReadsOnlyAsFarAsThePullRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, answer, pull, err string
+	}{
+		{"a pull request", `{"key":"ACME-1","progress":{"done":1},"pull_request":{"repo":"acme/widgets","number":7,"state":"open"},"artifacts":[nope`, "acme/widgets#7", ""},
+		{"none, and a later member", `{"key":"ACME-1","progress":{},"comment_count":3,"artifacts":[nope`, "", ""},
+		{"none, and nothing after the progress", `{"key":"ACME-1","progress":{}}`, "", ""},
+		{"another issue's answer", `{"key":"ACME-2","progress":{},"comment_count":3,nope`, "", `the answer is of issue "ACME-2"`},
+		{"no progress", `{"key":"ACME-1","comment_count":3}`, "", "the answer holds no progress"},
+		{"no object", `[`, "", "invalid JSON"},
+	} {
+		pull, err := readIssuePull(json.NewDecoder(strings.NewReader(tc.answer)), "ACME-1")
+		got := ""
+		if pull != nil {
+			got = fmt.Sprintf("%s#%d", pull.Repo, pull.Number)
+		}
+		if got != tc.pull || errorText(err) != tc.err {
+			t.Errorf("%s: pull %q, error %q; want %q, %q", tc.name, got, errorText(err), tc.pull, tc.err)
+		}
+	}
 }
