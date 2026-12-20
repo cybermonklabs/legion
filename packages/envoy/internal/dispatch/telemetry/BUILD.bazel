@@ -20,9 +20,20 @@ go_library(
     ],
 )
 
-# The cases that run the event store, a ClickHouse and a NATS server in containers of their own
-# (telemetrytest): telemetry_containers_test. Every test of the package that starts the store
-# (migratedStore, telemetrytest.Start) is one, so telemetry_test, which loads no image, runs none.
+# Every test that starts the store (migratedStore, telemetrytest.Start) is in CONTAINERS,
+# which telemetry_test skips, and in exactly one list of CONTAINER_PARTS, each list a part of
+# its own below; the fail() under CONTAINER_PARTS refuses the package otherwise. A container case
+# absent from CONTAINERS runs in telemetry_test, which has no image helper, and fails.
+#
+# Each part runs its cases one after another, each on a store of its own, so it takes the sum of
+# their times. Its timeout is long (900 s). As one target the 24 cases reached it on test-arm64:
+# in CI run 50634618434 all passed, 853 s of tests and 907 s in all, and in run 50634891145
+# TestOneRecord was killed at 901 s. There a case took 20 to 44 s,
+# TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits 77 to 87 s and TestOneRecord 171 to 184 s,
+# and the run's own 54 s beyond its tests puts each part below at most about 240 s there. On a dev
+# box at load 1,000 to 1,400 on 288 cores, all parts at once on one Docker took 395 to 748 s.
+# A new container case goes in CONTAINERS and in the numbered part with the fewest cases; once
+# each holds four, it goes in a new numbered part. TestOneRecord stays alone.
 # keep
 CONTAINERS = [
     "TestADispatchRowOfNoProjectCarriesItsOwnerAndParties",
@@ -51,6 +62,58 @@ CONTAINERS = [
     "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
 ]
 
+# The numbered lists are dealt from the cases' measured times, longest first, each to the list
+# with the least time so far; each holds at most four cases.
+# keep
+CONTAINER_PARTS = {
+    "telemetry_containers_one_record_test": [
+        "TestOneRecord",
+    ],
+    "telemetry_containers_1_test": [
+        "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
+        "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
+        "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
+    ],
+    "telemetry_containers_2_test": [
+        "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
+        "TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete",
+        "TestTheMigrationsApplyBeforeTheCIStreamExists",
+        "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
+    ],
+    "telemetry_containers_3_test": [
+        "TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed",
+        "TestGithubUseViewsGiveTheHandCount",
+        "TestLegionReaderCountsNoMalformedGithubRateMessageOfAPrivateProject",
+        "TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown",
+    ],
+    "telemetry_containers_4_test": [
+        "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
+        "TestGithubUseViewsCountACopiedMessageOnce",
+        "TestGithubUseViewsTimeoutBoundary",
+        "TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic",
+    ],
+    "telemetry_containers_5_test": [
+        "TestGithubUseViewsKeepPrivateStopsOutOfIncomplete",
+        "TestGithubUseViewsReadOneHoldOfTwoProcessesAndNoMalformedMessage",
+        "TestTheReaderRolesReadTheStoreUnderTheirLimits",
+        "TestTheRunnerRecordsWhenItAppliedEachVersion",
+    ],
+    "telemetry_containers_6_test": [
+        "TestADispatchRowOfNoProjectCarriesItsOwnerAndParties",
+        "TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone",
+        "TestTheReferencePageListsEveryColumn",
+        "TestTheSchemaLoginHoldsNoSettingsProfileGrant",
+    ],
+}
+
+_PART_CASES = [case for cases in CONTAINER_PARTS.values() for case in cases]
+
+[
+    fail("container test %s must occur exactly once in CONTAINERS and one part" % case)
+    for case in CONTAINERS + _PART_CASES
+    if len([name for name in CONTAINERS if name == case]) != 1 or len([name for name in _PART_CASES if name == case]) != 1
+]
+
 go_test(
     name = "telemetry_test",
     srcs = [
@@ -62,7 +125,7 @@ go_test(
         "store_test.go",
         "telemetry_test.go",
     ],
-    # The container cases are telemetry_containers_test's.
+    # The container cases are the telemetry_containers_*_test parts'.
     args = [
         "-test.skip",
         anchored(CONTAINERS),
@@ -96,36 +159,34 @@ filegroup(
     ],
 )
 
-# The container cases: each starts the ClickHouse copy, the NATS hub's copy and the Redpanda
-# Connect copy (the reader) of .github/ci-images.yaml, loaded from the oci_load its images name
-# under the tags bazel/images/tags.bzl gives them, through telemetrytest's image helper
-# (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER names). Its timeout is long
-# (900 s): on the test-arm64 leg of CI run 50456071127 (job 155685838104) the twelve store tests
-# took 4 min 50 s one after another, 18 to 36 s each, and TestOneRecord, which takes about 2 min
-# more, was killed 4 s in by the moderate size's 300 s.
-# keep
-go_test_part(
-    name = "telemetry_containers_test",
-    timeout = "long",
-    of = "telemetry_test",
-    args = [
-        "-test.run",
-        anchored(CONTAINERS),
-    ],
-    data = [
-        "REFERENCE.md",
-        "//packages/envoy/internal/eventstoreimage",
-    ],
-    env = {
-        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
-        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
-    },
-    images = [
-        "//bazel/images:ci_clickhouse_server",
-        "//bazel/images:ci_nats_2_15_4_alpine",
-        "//bazel/images:ci_redpanda_connect",
-    ],
-    tags = ["requires-docker"],
-)
+# The parts of the container cases, one for each key of CONTAINER_PARTS. Each case starts the
+# ClickHouse copy, the NATS hub's copy and the Redpanda Connect copy (the reader) of
+# .github/ci-images.yaml, loaded from the oci_load its images name under the tags
+# bazel/images/tags.bzl gives them, through telemetrytest's image helper (internal/eventstoreimage,
+# which TELEMETRY_STORE_IMAGE_HELPER names). The part of TestTheReferencePageListsEveryColumn holds
+# the page it reads.
+[
+    go_test_part(
+        name = name,
+        timeout = "long",
+        of = "telemetry_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+        ],
+        data = ["//packages/envoy/internal/eventstoreimage"] + (["REFERENCE.md"] if "TestTheReferencePageListsEveryColumn" in cases else []),
+        env = {
+            "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
+            "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+            "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
+            "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
+        },
+        images = [
+            "//bazel/images:ci_clickhouse_server",
+            "//bazel/images:ci_nats_2_15_4_alpine",
+            "//bazel/images:ci_redpanda_connect",
+        ],
+        tags = ["requires-docker"],
+    )
+    for name, cases in CONTAINER_PARTS.items()
+]
