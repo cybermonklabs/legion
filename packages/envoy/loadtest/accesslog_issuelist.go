@@ -408,6 +408,11 @@ type issueListReport struct {
 	Visibility   []visibilityReading
 	StartSkipped bool
 	PagersKnown  bool
+	// ValuesRead is set on a last span's report (withLastSpan): its value sets are readings, not
+	// judged, since a value set takes a share of its form's requests (one in eight for each added
+	// priority set, about 37 in a ten-times run's last 5 minutes), so its p95 there rests on its
+	// slowest two or three.
+	ValuesRead bool
 }
 
 // issueListReportOf is the report of the lines of the issue list's routes, by the mix's forms where
@@ -639,7 +644,7 @@ const lastSpan = 5 * time.Minute
 // (-to), or the latest line's time where none is given. summary.json counts what the generator
 // offered over the whole window alone, so no row of the span has an offer known (-1), and none is
 // judged on it; every other limit is the whole window's, and a row with no line in the span is
-// unmeasured there.
+// unmeasured there, but for the value sets, which are readings in the span (ValuesRead).
 func (rep *issueListReport) withLastSpan(lines []accessLine, mix *routeMix, end time.Time) error {
 	if end.IsZero() {
 		for _, l := range lines {
@@ -662,6 +667,7 @@ func (rep *issueListReport) withLastSpan(lines []accessLine, mix *routeMix, end 
 	if err := last.keepV2Forms(mix); err != nil {
 		return err
 	}
+	last.ValuesRead = true
 	rep.Last, rep.LastFrom, rep.LastTo = &last, from, end
 	return nil
 }
@@ -861,6 +867,7 @@ func (rep *issueListReport) recovery() (bool, string) {
 // reported and fails only when unmeasured, but in the /api/v2 forms' report (V2Forms), which
 // judges each form on the read limits as a route is; at the head, a form whose answers streamed
 // fails on a 499, since no client of the run closes a request. A row with no line is unmeasured.
+// A value set is judged too, but in a last span's report (ValuesRead), where it is a reading.
 func (rep *issueListReport) judgeRows(head bool) int {
 	failed := 0
 	for _, rows := range [][]issueListRow{rep.Routes, rep.Classes} {
@@ -880,11 +887,11 @@ func (rep *issueListReport) judgeRows(head bool) int {
 	}
 	for i := range rep.Values {
 		rep.Values[i].Failures = nil
-		if rep.V2Forms {
+		if rep.V2Forms && !rep.ValuesRead {
 			rep.Values[i].judge()
 		}
 	}
-	for _, rows := range [][]issueListRow{rep.Routes, rep.Classes, rep.Forms, rep.Values} {
+	for _, rows := range rep.judgedRows() {
 		for i := range rows {
 			if rows[i].Completed == 0 {
 				rows[i].Failures = []string{unmeasured}
@@ -897,9 +904,21 @@ func (rep *issueListReport) judgeRows(head bool) int {
 	return failed
 }
 
-// rows counts the report's rows.
+// judgedRows are the rows judgeRows judges: every row but a last span's value sets (ValuesRead).
+func (rep *issueListReport) judgedRows() [][]issueListRow {
+	if rep.ValuesRead {
+		return [][]issueListRow{rep.Routes, rep.Classes, rep.Forms}
+	}
+	return [][]issueListRow{rep.Routes, rep.Classes, rep.Forms, rep.Values}
+}
+
+// rows counts the rows judgeRows judges.
 func (rep *issueListReport) rows() int {
-	return len(rep.Routes) + len(rep.Classes) + len(rep.Forms) + len(rep.Values)
+	n := 0
+	for _, rows := range rep.judgedRows() {
+		n += len(rows)
+	}
+	return n
 }
 
 // writeShares writes the table of the run's shares of the size classes' requests of
@@ -925,9 +944,9 @@ func (rep *issueListReport) writeShares(md *markdown) {
 // verdict when judged. With pagers, each row's pages, last pages and pager faults (its Pager, "-"
 // where summary.json holds none) come before its verdict. Where last holds the rows of the /api/v2
 // forms' last span (withLastSpan makes them of the same mix, so the same rows in the same order),
-// each row's figures over that span, and their verdict when judged, follow its own on its line, so
-// the two spans stand side by side.
-func writeIssueListRows(md *markdown, title, about string, rows, last []issueListRow, judged, pagers bool) {
+// each row's figures over that span, and their verdict where lastJudged, follow its own on its
+// line, so the two spans stand side by side.
+func writeIssueListRows(md *markdown, title, about string, rows, last []issueListRow, judged, lastJudged, pagers bool) {
 	md.line("\n## %s\n", title)
 	md.line("%s\n", about)
 	head := []string{"row", "offered", "completed", "judged ms p50 / p95 / p99", "first_byte_ms p50 / p95 / p99", "elapsed_ms p50 / p95 / p99", "db_ms p50 / p95 / p99", "to first byte / last byte", "≥ 1 s", "5xx", "4xx", "499"}
@@ -940,7 +959,7 @@ func writeIssueListRows(md *markdown, title, about string, rows, last []issueLis
 	if last != nil {
 		span := fmt.Sprintf("last %g minutes: ", lastSpan.Minutes())
 		head = append(head, span+"completed", span+"judged ms p50 / p95 / p99", span+"db_ms p50 / p95 / p99", span+"5xx", span+"4xx")
-		if judged {
+		if judged && lastJudged {
 			head = append(head, span+"verdict")
 		}
 	}
@@ -962,7 +981,7 @@ func writeIssueListRows(md *markdown, title, about string, rows, last []issueLis
 			s := last[i]
 			spanMs := percentiles{N: s.Completed, P50: s.P50Ms, P95: s.P95Ms, P99: s.P99Ms}
 			cells = append(cells, strconv.Itoa(s.Completed), spanMs.cell(), s.DBMs.cell(), strconv.Itoa(s.Faults), strconv.Itoa(s.Refused))
-			if judged {
+			if judged && lastJudged {
 				cells = append(cells, s.verdict())
 			}
 		}
@@ -996,8 +1015,9 @@ func (rep *issueListReport) writeStreams(md *markdown) {
 // gives the shares and no latency, since it measured another load than production's; otherwise
 // each row is judged (judgeRows, head the run's build), and the error names how many rows failed.
 // The /api/v2 forms' report (V2Forms) has no size class, so it gives no shares and refuses none;
-// with its last span (Last, withLastSpan) each row is judged over that span too, its figures
-// written beside the whole window's, and the error names each span in which rows failed. Beside
+// with its last span (Last, withLastSpan) each row but a value set is judged over that span too,
+// its figures written beside the whole window's, and the error names each span in which rows
+// failed; a value set's figures over the span are a reading (ValuesRead). Beside
 // the read limits it judges, each as a verdict of its own with a PASS or FAIL line, each form's
 // pager where known (judgePagers), and the visibility recovery of issues where readings were given
 // and the start state made its updates (recovery); the error joins every verdict that failed.
@@ -1034,18 +1054,22 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 			lastRoutes, lastForms = rep.Last.Routes, rep.Last.Forms
 			span = fmt.Sprintf(" The columns of the last %g minutes are the row's lines over %s alone, judged on the same read limits but for the share of the offered requests served, which summary.json counts over the whole window alone; a row with no line there fails there as unmeasured.", lastSpan.Minutes(), rep.lastSpanWords())
 		}
-		writeIssueListRows(&md, "The /api/v2 issue list's routes and filters", "Each /api/v2 route of the issue list, and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`."+span, rep.Routes, lastRoutes, judge, false)
+		writeIssueListRows(&md, "The /api/v2 issue list's routes and filters", "Each /api/v2 route of the issue list, and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`."+span, rep.Routes, lastRoutes, judge, true, false)
 		pagers := ""
 		if rep.PagersKnown {
 			pagers = " `pages`, `last pages` and `pager faults` are what the form's answers did to its pager over the whole window (summary.json's cursor of its line): the pages it read on from, the last pages, after each of which it read its answer from its first page again, and its faults; a form whose pager reached no last page in the window fails, and its faults are not judged here, since the 5xx limit judges them."
 		}
-		writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, judged on the read limits as a route is: p95 at most 300 ms and p99 at most 1,000 ms of its judged time, at most one 5xx in 1,000, no 4xx, and at least 95% of what it was offered served."+pagers+span, rep.Forms, lastForms, judge, rep.PagersKnown)
+		writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, judged on the read limits as a route is: p95 at most 300 ms and p99 at most 1,000 ms of its judged time, at most one 5xx in 1,000, no 4xx, and at least 95% of what it was offered served."+pagers+span, rep.Forms, lastForms, judge, true, rep.PagersKnown)
 		var lastValues []issueListRow
 		if rep.Last != nil {
 			lastValues = rep.Last.Values
 		}
 		if len(rep.Values) > 0 {
-			writeIssueListRows(&md, "The value sets", "Each fixed-cycle value has its own count and read-limit verdict; no query values or priority IDs identify these rows."+span, rep.Values, lastValues, judge, rep.PagersKnown)
+			valueSpan := ""
+			if rep.Last != nil {
+				valueSpan = fmt.Sprintf(" A value set is judged over the whole window alone: its columns of the last %g minutes, %s, are a reading with no verdict, since it takes a share of its form's requests and its p95 there rests on its slowest two or three.", lastSpan.Minutes(), rep.lastSpanWords())
+			}
+			writeIssueListRows(&md, "The value sets", "Each fixed-cycle value has its own count and read-limit verdict; no query values or priority IDs identify these rows."+valueSpan, rep.Values, lastValues, judge, false, rep.PagersKnown)
 			md.line("\n### Value paging coverage\n")
 			md.header("value", "pages read", "last page offset read", "first quarter offset p95 ms", "last quarter offset p95 ms")
 			for _, r := range rep.Values {
@@ -1060,10 +1084,10 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 			}
 		}
 	} else {
-		writeIssueListRows(&md, "The issue list's routes and filters", "Each route of the issue list; the list of one priority, `GET /api/v1/issues` whose advances filter names one priority id (a form of the mix by its template, any other line by `advances_form=one`); and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, nil, judge, false)
-		writeIssueListRows(&md, "The size classes", "Each size class of `GET /api/v1/issues` by its lines' `bytes`, judged on the read limits as a route is, each line to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise, so a class of streamed answers is judged to its first byte; its offered count is each form's offered count spread over the classes of that form's lines.", rep.Classes, nil, judge, false)
+		writeIssueListRows(&md, "The issue list's routes and filters", "Each route of the issue list; the list of one priority, `GET /api/v1/issues` whose advances filter names one priority id (a form of the mix by its template, any other line by `advances_form=one`); and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, nil, judge, false, false)
+		writeIssueListRows(&md, "The size classes", "Each size class of `GET /api/v1/issues` by its lines' `bytes`, judged on the read limits as a route is, each line to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise, so a class of streamed answers is judged to its first byte; its offered count is each form's offered count spread over the classes of that form's lines.", rep.Classes, nil, judge, false, false)
 		if len(rep.Forms) > 0 {
-			writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, at the base and at the head alike. A form is reported and fails only when unmeasured or, at the head, on a `499` of a form whose answers streamed.", rep.Forms, nil, judge, false)
+			writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, at the base and at the head alike. A form is reported and fails only when unmeasured or, at the head, on a `499` of a form whose answers streamed.", rep.Forms, nil, judge, false, false)
 		}
 	}
 	rep.writeStreams(&md)
@@ -1080,6 +1104,9 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 		if rep.Last != nil {
 			whole = " over the whole window"
 			both = " over the whole window, and over " + rep.lastSpanWords() + ", judged alone"
+			if len(rep.Values) > 0 {
+				both += ", each value set over the whole window alone"
+			}
 		}
 		var fails []string
 		if failed > 0 {

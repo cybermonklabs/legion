@@ -2083,7 +2083,9 @@ Each value set has an independent pager.
 The added sets use offset strides, including their first and last pages; later passes shift the stride's start.
 The report gives each value set's count, p50, p95 and p99, pages read, last-page offset,
 and p95 for the first and last quarters of offsets.
-Each form and each value set must meet the read limits.
+Each form must meet the read limits over the whole window and over its last 5 minutes.
+Each value set must meet them over the whole window;
+its last 5 minutes are a reading, since a value set takes a share of its form's requests and its p95 there rests on its slowest two or three.
 The issue list's Job's `v2-explain` mode explains each form at its first page and at its last,
 and its `v2-tenfold` mode runs the mix for c-v2-tenfold (The issue list's checks in a Job, below).
 `TestTheV2TenfoldMixNamesEveryFormAtOneASecond` holds the file to those forms, their readers and their pagers,
@@ -4652,7 +4654,7 @@ mode, which the script's header describes in full:
   as its reader: one warm-up read, reported and not judged, then three reads one at a time,
   each with the User-Agent `loadgen-issue-list/<form>~<n>` (`0` the warm-up),
   and the gate judges the median of the three reads' server times;
-  a median within 30 ms of the bound is counted as near it.
+  a median over 235 ms is named apart, since under the ten-times load a read's p95 ran 1.22 to 1.28 times its median at rest.
   A node's time holds the time of every node below it,
   and PostgreSQL runs a CTE's plan where its `CTE Scan` first reads it,
   so a CTE's time is also inside the time of the term that scans it:
@@ -4697,7 +4699,8 @@ mode, which the script's header describes in full:
   over the whole window and over its last 5 minutes alone,
   each form judged on the read limits over both;
   each form's pages, last pages and pager faults over the whole window from `summary.json`,
-  and each cycled value set's counts, pages, last-page offset and offset-quarter p95;
+  and each cycled value set's counts, pages, last-page offset and offset-quarter p95,
+  each value set judged on the read limits over the whole window alone, its last 5 minutes a reading;
   an incomplete original-value pass or an added value set that missed its first or last page fails;
   and the three readings with the autovacuum runs on `issues` between them,
   the visibility recovery judged as a verdict of its own beside the read limits:
