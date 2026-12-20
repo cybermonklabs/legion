@@ -117,16 +117,21 @@ func (st *stepping) returnLacking() {
 // writes the task's passed and joined heads and holds a task that merges at the merge's gate, where
 // it waits for its attestation at the acceptance (the review of cybermonklabs/legion#11047, M1: the
 // core takes the sign-off's move on every plan). A hold refuses every sign-off, and a task that
-// stands anywhere else is left.
+// stands anywhere else is left. On a plan that attests, the attestation settle then runs again for
+// each task the pass moved (settleAttestationOf, on the state the pass left): the pass records the
+// accepted step's head as the task's joined head, which can leave a task that implements nothing
+// with a join that is no longer current, and that task is joined again in the same pass rather than
+// at the next settle (CHECK's route of 2026-12-20 07:20Z; Main's ruling).
 //
 // Obligations (C5): those of the moves it makes: a move opens what the entry of the task's next
 // place opens (the step obligation of the task it owes there, or the start obligation of a busy
 // agent's held start) and withdraws what that entry supersedes; a move past the task's last place
-// opens, closes and withdraws none.
+// opens, closes and withdraws none; and those of the rejoins the attestation settle makes.
 func (st *stepping) settleSignOffs() {
 	if st.s.Lingers || signOffHeld(st.s) {
 		return
 	}
+	var moved []string
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
 		if !SignedOff(st.s, t) {
@@ -139,6 +144,16 @@ func (st *stepping) settleSignOffs() {
 		owed := len(st.effects)
 		st.moveOn(ti, acceptedReport(st.s, t), Notice{}, worked)
 		st.acceptedMove(step.Phase, t, owed)
+		moved = append(moved, t.ID)
+	}
+	if !st.s.Attests || len(moved) == 0 {
+		return
+	}
+	settled := st.s
+	for _, id := range moved {
+		if t, ok := taskOf(settled.Tasks, id); ok {
+			st.settleAttestationOf(settled, t)
+		}
 	}
 }
 
