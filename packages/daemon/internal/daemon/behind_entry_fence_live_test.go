@@ -8,11 +8,11 @@
 // back. Such a move sends the work back at the head that is already there, so the two heads read
 // alike and the heads alone would take a verdict over an entry that exists to have the work done
 // again. The record says which move it was (record.RunEntry.MovedBack, written on the run the
-// transition that raises the entry starts), and the fence reads it. A behind completion from a
-// role that no longer works the phase the issue stands in is neither taken nor refused that way:
-// the fence answers it HANDOFF_NOT_CURRENT_PHASE, in the engine's words (intake.NotCurrentPhase), rather
-// than tell the worker a task is owed to it that the daemon drops unsent, since the issue has left
-// the phase that task was queued for.
+// transition that raises the entry starts), and the fence reads it. A behind completion sent
+// again from a role whose completion at that key was taken is neither taken nor refused that way:
+// it is answered as a retry of the completion taken (HANDOFF_ALREADY_RECORDED, or
+// HANDOFF_RETRY_CHANGED with another report), rather than tell the worker a task is owed to it
+// that the daemon drops unsent, since the issue has left the phase that task was queued for.
 //
 // So every completion the proof drives is of the tester's first entry, reported from a turn that
 // began before any later entry's task reached the tester, and each reading has its control beside
@@ -23,8 +23,8 @@
 // differs, a forward move for step 5 and the registered reviewer's real move back for step 8, and
 // only step 5 is taken. Step 6 is what follows a taken one: step 5's completion moved the issue to
 // reviewing and left the tester's claim serving the entry it was behind on, so the same completion
-// sent again, and one naming a newer record of the phase, each meet the fence in a phase the
-// tester no longer works. scripts/e2e/behind-entry-fence.sh builds this driver with `-tags e2e`
+// sent again, and one with a corrected report, each meet the fence in a phase the tester no
+// longer works. scripts/e2e/behind-entry-fence.sh builds this driver with `-tags e2e`
 // and owns the nats-server and the PostgreSQL it runs against.
 //
 // The forward entry of step 2 is raised on the path the daemon has for it: the tester asks for the
@@ -62,14 +62,14 @@
 // script starts and names in LEGION_E2E_NATS_URL. GitHub is the harness's REST stand-in for the
 // one pull request the proof drives (liveGitHub, in live_issue_proof_test.go), at the head the
 // implementer last pushed. Dispatch is the board the package's whole-daemon live proofs share
-// (liveDispatch, in live_proof_test.go), which holds the handoff record each completion names, and
-// Envoy's listener is that harness's noticeListener. The two Apps' tokens are
-// workflowTokenRecorder's placeholders. No agent runs: every claim is launched by the package's
-// fake runtime, which says it provisions each workspace in the claim's own pod, as the Agent
-// Sandbox runtime does, so the daemon clones nothing from GitHub, and each role the proof acts as
-// is driven over the daemon's own worker stream and HTTP routes. The issue, its pull request, its
-// slot and the implementer's claim are seeded through the store, as every daemon test seeds its
-// fixture; what is driven is the change.
+// (liveDispatch, in live_proof_test.go), which takes the handoff record the daemon writes from
+// each completion's report, and Envoy's listener is that harness's noticeListener. The two Apps'
+// tokens are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by the
+// package's fake runtime, which says it provisions each workspace in the claim's own pod, as the
+// Agent Sandbox runtime does, so the daemon clones nothing from GitHub, and each role the proof
+// acts as is driven over the daemon's own worker stream and HTTP routes. The issue, its pull
+// request, its slot and the implementer's claim are seeded through the store, as every daemon test
+// seeds its fixture; what is driven is the change.
 package daemon
 
 import (
@@ -119,7 +119,7 @@ type behindEntryFenceLive struct {
 	served, entry int64
 	// delivery is the delivery of the served entry's task, the last task the tester's turn took.
 	delivery string
-	// taken is the handoff record the behind completion step 5 took named, which step 6 sends again.
+	// taken is the report of the behind completion step 5 took, which step 6 sends again.
 	taken string
 }
 
@@ -128,7 +128,7 @@ type behindEntryFenceLive struct {
 // tester working its first entry, the tester's own move back and the implementer's push and
 // completion that hand testing out again by a forward move, the behind completion refused at the
 // head the record has left, refused naming no commit, and taken at the head the record holds, that
-// completion sent again and one naming a newer record, each answered as of a phase the tester no
+// completion sent again and one with a corrected report, each answered as of a phase the tester no
 // longer works, the registered reviewer's own move back into testing, and the same completion at
 // the same head refused because a move back raised the entry the phase now stands on.
 func TestABehindCompletionIsDecidedByItsHeadAndTheMoveThatRaisedTheEntryLive(t *testing.T) {
@@ -199,7 +199,7 @@ func (r *behindEntryFenceLive) testerWorksItsEntry() {
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
 	r.imp.startTurn("")
-	if status, failure := r.imp.complete("implemented it", behindFenceFirstHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("implemented it", behindFenceFirstHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.imp.endTurn()
@@ -242,7 +242,7 @@ func (r *behindEntryFenceLive) testingIsEnteredAgain() {
 	r.note("the tester began a turn of its own while the implementer works")
 	r.push(behindFenceFirstHead, behindFenceSecondHead, "fix the fault the tests showed")
 	r.note("drove the implementer's push of %s onto %s and GitHub's synchronize of #%d to it", behindFenceSecondHead, behindFenceFirstHead, r.number)
-	if status, failure := r.imp.complete("fixed the fault the tests showed", behindFenceSecondHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("fixed the fault the tests showed", behindFenceSecondHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's second completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.imp.endTurn()
@@ -289,40 +289,43 @@ func (r *behindEntryFenceLive) behindWithNoHead() {
 // completion at this same head with one thing changed, the move that raised the entry.
 func (r *behindEntryFenceLive) behindAtTheHead() {
 	t := r.t
-	r.taken = r.test.handoff("test")
+	r.taken = r.test.report("test")
 	if status, failure := r.test.complete(behindFenceTakenSummary, behindFenceSecondHead, "pass", r.taken); status != http.StatusOK {
 		t.Fatalf("the behind completion at the head the record holds = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	moved := r.waitFor("the issue in reviewing", func(got api.Issue) bool { return got.Phase == phase.Reviewing })
-	r.note("read back: the completion of entry %d at %s, the head the record holds, naming record %s and reported while the row stands on entry %d, was taken 200: %s is in %s",
-		r.served, behindFenceSecondHead, r.taken, r.entry, r.key, moved.Phase)
+	r.note("read back: the completion of entry %d at %s, the head the record holds, carrying its test report and reported while the row stands on entry %d, was taken 200: %s is in %s",
+		r.served, behindFenceSecondHead, r.entry, r.key, moved.Phase)
 	r.heldOn()
 }
 
-// Step 6. A completion after a taken behind completion is answered as of a phase the tester no
-// longer works. Step 5's completion moved the issue to reviewing, as a taken completion always
-// moves its phase on, and left the tester's claim serving the entry it was behind on, so every
-// completion that claim sends from here meets the entry fence in the reviewer's phase. From the
-// same turn the tester sends step 5's completion again, word for word under a grant of its own,
-// as a retry after a dropped connection sends it, and then one naming a newer record of the
-// phase. The daemon answers each 409 HANDOFF_NOT_CURRENT_PHASE, the code every worker's prompt
-// names for a completion of a phase it no longer works, in the engine's words: never
-// HANDOFF_STALE_ENTRY, and with no words telling the worker a task is owed to it, since the second
-// testing entry's task is queued for testing, which the issue has left, and is dropped rather than
-// sent (supervise's stepStands). Each records nothing — the tester's phases row still holds step
-// 5's completion, and the daemon has processed no completion of the tester's beyond it — and the
-// issue stays in reviewing.
+// Step 6. A completion after a taken behind completion is answered as a retry of the completion
+// taken. Step 5's completion moved the issue to reviewing, as a taken completion always moves its
+// phase on, and left the tester's claim serving the entry it was behind on, so the completion
+// key that claim sends from here (its phase, the entry it serves, the commit) is step 5's. From
+// the same turn the tester sends step 5's completion again, word for word under a grant of its
+// own, as a retry after a dropped connection sends it: 409 HANDOFF_ALREADY_RECORDED, as every
+// retry of a completion taken is (contract 20261218082832). Then one with a corrected report:
+// 409 HANDOFF_RETRY_CHANGED, the same completion sent again changed. Neither is
+// HANDOFF_STALE_ENTRY, and neither tells the worker a task is owed to it, since the second testing
+// entry's task is queued for testing, which the issue has left, and is dropped rather than sent
+// (supervise's stepStands). Each records nothing — the tester's phases row still holds step 5's
+// completion, and the daemon has processed no completion of the tester's beyond it — and the issue
+// stays in reviewing.
 func (r *behindEntryFenceLive) afterATakenBehindCompletion() {
 	t := r.t
 	row, entry := rolePhaseRow(t, r.st.Pool(), r.key, claim.RoleTester), roleEntryRun(t, r.st.Pool(), r.key, claim.RoleTester).Entry.Entry
-	if row.HandoffRecord != r.taken || row.Verdict != "pass" || row.HandoffCommit != behindFenceSecondHead || row.Summary != behindFenceTakenSummary {
-		t.Fatalf("the tester's phases row holds record %q, verdict %q at commit %q (%q), want step 5's completion: record %s, pass at %s (%q)",
-			row.HandoffRecord, row.Verdict, row.HandoffCommit, row.Summary, r.taken, behindFenceSecondHead, behindFenceTakenSummary)
+	if row.HandoffReport != r.taken || row.Verdict != "pass" || row.HandoffCommit != behindFenceSecondHead || row.Summary != behindFenceTakenSummary {
+		t.Fatalf("the tester's phases row holds report %q, verdict %q at commit %q (%q), want step 5's completion: report %q, pass at %s (%q)",
+			row.HandoffReport, row.Verdict, row.HandoffCommit, row.Summary, r.taken, behindFenceSecondHead, behindFenceTakenSummary)
 	}
-	r.note("read back: the tester's phases row holds step 5's completion, record %s, %s at %s, while it stands on entry %d and the claim serves entry %d",
+	r.note("read back: the tester's phases row holds step 5's completion, record %s carrying its report, %s at %s, while it stands on entry %d and the claim serves entry %d",
 		row.HandoffRecord, row.Verdict, row.HandoffCommit, entry, r.served)
-	r.notCurrentPhase(row, entry, "step 5's completion sent again", behindFenceTakenSummary, r.taken)
-	r.notCurrentPhase(row, entry, "a completion naming a newer test record", behindFenceTakenSummary+", record corrected", r.test.handoff("test"))
+	r.answeredAfterTaken(row, entry, "step 5's completion sent again", behindFenceTakenSummary, r.taken,
+		"HANDOFF_ALREADY_RECORDED", "already received; this call changed nothing")
+	corrected := fmt.Sprintf(`{"schemaVersion": 1, "phase": "test", "issue": %q, "summary": "corrected by %s"}`, r.key, r.test.session)
+	r.answeredAfterTaken(row, entry, "a completion with a corrected test report", behindFenceTakenSummary+", report corrected", corrected,
+		"HANDOFF_RETRY_CHANGED", "with another report")
 	r.heldOn()
 }
 
@@ -385,7 +388,7 @@ func (r *behindEntryFenceLive) behindAfterABackwardMove() {
 func (r *behindEntryFenceLive) refused(commit string, says ...string) {
 	t := r.t
 	t.Helper()
-	status, failure := r.test.complete("tested it", commit, "pass", r.test.handoff("test"))
+	status, failure := r.test.complete("tested it", commit, "pass", r.test.report("test"))
 	if status != http.StatusConflict || failure.Code != "HANDOFF_STALE_ENTRY" {
 		t.Fatalf("the behind completion at commit %q = %d %s %s, want 409 HANDOFF_STALE_ENTRY", commit, status, failure.Code, failure.Error)
 	}
@@ -411,36 +414,33 @@ func (r *behindEntryFenceLive) refused(commit string, says ...string) {
 		r.key, after.PhaseEntry)
 }
 
-// notCurrentPhase is the tester's completion at the head the record holds, naming handoffID and
-// reported from its own turn while the issue is in reviewing, answered as of a phase the tester no
-// longer works: 409 HANDOFF_NOT_CURRENT_PHASE in the engine's words, naming no task as owed; the
-// issue still in reviewing; the tester's phases row still holding taken, step 5's completion,
-// field for field, and the tester still on takenEntry, the entry its run stood on then; and as
-// many of the tester's completions processed as before, since an answer before the fact records
-// nothing. The engine's own refusal would be processed: it commits with its event
-// (intake.ApplyFact).
-func (r *behindEntryFenceLive) notCurrentPhase(taken record.PhaseRow, takenEntry int64, what, summary, handoffID string) {
+// answeredAfterTaken is the tester's completion at the head the record holds, carrying report and
+// reported from its own turn while the issue is in reviewing, answered as a retry of step 5's
+// completion: 409 code, its answer holding words, naming no task as owed; the issue still in
+// reviewing; the tester's phases row still holding taken, step 5's completion, field for field,
+// and the tester still on takenEntry, the entry its run stood on then; and as many of the tester's
+// completions processed as before, since such an answer records nothing.
+func (r *behindEntryFenceLive) answeredAfterTaken(taken record.PhaseRow, takenEntry int64, what, summary, report, code, words string) {
 	t := r.t
 	t.Helper()
 	processed := r.testerCompletionsProcessed()
-	status, failure := r.test.complete(summary, behindFenceSecondHead, "pass", handoffID)
-	if status != http.StatusConflict || failure.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-		t.Fatalf("%s, naming record %s = %d %s %s, want 409 HANDOFF_NOT_CURRENT_PHASE: step 5's completion moved %s to reviewing, a phase the tester does not work",
-			what, handoffID, status, failure.Code, failure.Error, r.key)
+	status, failure := r.test.complete(summary, behindFenceSecondHead, "pass", report)
+	if status != http.StatusConflict || failure.Code != code {
+		t.Fatalf("%s = %d %s %s, want 409 %s: step 5's completion at that key was taken and moved %s to reviewing",
+			what, status, failure.Code, failure.Error, code, r.key)
 	}
-	words := fmt.Sprintf("the tester does not run phase reviewing of %s; this completion changed nothing", r.key)
 	if !strings.Contains(failure.Error, words) {
-		t.Fatalf("the answer = %q, want it to say %q, the engine's words for HANDOFF_NOT_CURRENT_PHASE", failure.Error, words)
+		t.Fatalf("the answer = %q, want it to say %q, the words of %s", failure.Error, words, code)
 	}
 	if strings.Contains(failure.Error, "owed to this claim") {
 		t.Fatalf("the answer = %q, want no task named as owed: the testing entry's task was dropped when the issue left testing", failure.Error)
 	}
-	r.note("read back: %s, naming record %s at %s = 409 %s — %s", what, handoffID, behindFenceSecondHead, failure.Code, failure.Error)
+	r.note("read back: %s at %s = 409 %s — %s", what, behindFenceSecondHead, failure.Code, failure.Error)
 	if after := r.issue(r.key); after.Phase != phase.Reviewing {
 		t.Fatalf("%s is in %s after the answer, want reviewing: an answer before the fact moves nothing", r.key, after.Phase)
 	}
 	row, entry := rolePhaseRow(t, r.st.Pool(), r.key, claim.RoleTester), roleEntryRun(t, r.st.Pool(), r.key, claim.RoleTester).Entry.Entry
-	if row.HandoffRecord != taken.HandoffRecord || row.HandoffVersion != taken.HandoffVersion || row.HandoffCommit != taken.HandoffCommit ||
+	if row.HandoffRecord != taken.HandoffRecord || row.HandoffVersion != taken.HandoffVersion || row.HandoffReport != taken.HandoffReport || row.HandoffCommit != taken.HandoffCommit ||
 		row.Verdict != taken.Verdict || row.Summary != taken.Summary || !row.CompletedAt.Equal(taken.CompletedAt) || entry != takenEntry {
 		t.Fatalf("the tester's phases row after the answer = record %s v%d, %q at %q (%q), completed %s, entry %d; want step 5's completion unchanged: record %s v%d, %q at %q (%q), completed %s, entry %d",
 			row.HandoffRecord, row.HandoffVersion, row.Verdict, row.HandoffCommit, row.Summary, row.CompletedAt, entry,
