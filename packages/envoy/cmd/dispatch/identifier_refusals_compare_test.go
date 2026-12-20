@@ -11566,6 +11566,10 @@ type identifierRequestEffectDelta struct {
 	// Window runs from the before snapshot to the after snapshot: every value the request had its
 	// stack write or send falls inside it, on that stack's clock.
 	Window identifierTimeWindow
+	// GapEnd is when the capture's wait after its closing snapshot for the wakes its listener's held
+	// copies owe ended (heldWakeGap), zero where the capture had no such gap: each time a call of the
+	// gap's held-wake log carries falls between the window's start and it.
+	GapEnd time.Time
 	// StreamHead is the notification stream's last sequence at the before snapshot.
 	StreamHead int64
 	// StoredWakes is each wake report the notification stream held at the window's close under the
@@ -12026,7 +12030,19 @@ type identifierEffectCallPair struct {
 
 func (c *identifierEffectContext) windows() (identifierTimeWindow, identifierTimeWindow, bool) {
 	l, r := c.left.Window, c.right.Window
+	if c.call.log == identifierHeldWakeLog {
+		l.End, r.End = identifierGapEnd(l, c.left.GapEnd), identifierGapEnd(r, c.right.GapEnd)
+	}
 	return l, r, !l.Start.IsZero() && !l.End.IsZero() && !r.Start.IsZero() && !r.End.IsZero()
+}
+
+// identifierGapEnd is where the times a capture's held-wake log carries may run to: its gap's end
+// where it had one, else its window's.
+func identifierGapEnd(win identifierTimeWindow, gapEnd time.Time) time.Time {
+	if gapEnd.After(win.End) {
+		return gapEnd
+	}
+	return win.End
 }
 
 // before is the image before the window of the row key of table on one side: the row's own, or
@@ -14246,7 +14262,11 @@ func (c *identifierEffectContext) storedETag(lHeaders, rHeaders map[string]any, 
 func (c *identifierEffectContext) bindCall(at, log string, l, r map[string]any, ids map[string]string, times map[string]identifierTimestampBinding) {
 	if log == "nats" {
 		c.bindEnvelopeDraws(l, r)
+	}
+	if log == "nats" || log == identifierHeldWakeLog {
 		c.bindKeyedWake(l, r)
+	}
+	if log == "nats" {
 		c.bindAnnouncement(at, l, r)
 	}
 	c.bind(at, "", "", l, r, nil, nil, identifierEffectSent, ids, times)
@@ -15182,7 +15202,7 @@ func (c *identifierEffectContext) bindKeyedWake(l, r map[string]any) {
 	}
 	copies := func(calls map[string][]map[string]any, rep report) int {
 		n := 0
-		for _, call := range calls["nats"] {
+		for _, call := range slices.Concat(calls["nats"], calls[identifierHeldWakeLog]) {
 			subject, _ := call["subject"].(string)
 			envelope := identifierPublishEnvelope(call)
 			if bus.IsLegionWakeSubject(subject) && envelope["event_id"] == any(rep.event) && envelope["trace_id"] == any(rep.trace) {
@@ -16988,7 +17008,7 @@ func identifierSameMint(first, mint map[string]any, keys map[string]*rsa.PublicK
 // their indexes, and each side's calls left unpaired, each of which differs: a call past the other
 // side's last call, a wake past W's last call among them, is a call the other side never made.
 func identifierPairCalls(log string, l, r []map[string]any, binder *identifierIDBinder) (pairs [][2]int, lFree, rFree []int) {
-	if log != "nats" && log != "agent-stream" {
+	if log != "nats" && log != identifierHeldWakeLog && log != "agent-stream" {
 		for i := range max(len(l), len(r)) {
 			switch {
 			case i < len(l) && i < len(r):

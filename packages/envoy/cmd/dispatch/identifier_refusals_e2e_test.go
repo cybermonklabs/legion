@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -3639,7 +3640,7 @@ func (s *identifierRoleStack) quiesceFor(t *testing.T, label string, bound time.
 	s.renewFixtureSessions(t)
 	at = phases.since("renewal", at)
 	settled := identifierSettleWaits{}
-	err = s.quiesceResult(context.Background(), label, false, readyLead, settled)
+	err = s.quiesceResult(context.Background(), label, false, readyLead, settled, false)
 	at = phases.since("settle", at)
 	phases.note("settle", settled.String())
 	if err != nil {
@@ -3650,7 +3651,7 @@ func (s *identifierRoleStack) quiesceFor(t *testing.T, label string, bound time.
 	phases.note("reaps", fmt.Sprintf("held=%d", held))
 	if held > 0 {
 		resettled := identifierSettleWaits{}
-		err = s.quiesceResult(context.Background(), label, false, readyLead, resettled)
+		err = s.quiesceResult(context.Background(), label, false, readyLead, resettled, false)
 		phases.since("resettle", at)
 		phases.note("resettle", resettled.String())
 		if err != nil {
@@ -5178,8 +5179,10 @@ func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowS
 // waits, where waits is not nil, how long it held for each kind of work it found busy
 // (identifierSettleWaits), and as compaction_alone how long a document compaction was the only work
 // it held for, the time compactions added to it. A ctx that ends first fails it naming what was
-// still busy.
-func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits) error {
+// still busy. Where leaveHeldCopies holds, the closing settle of a capture, it waits for no copy the
+// listener holds for its session's own consumer (identifierDurableBusy), which the capture waits
+// for after its closing snapshot (heldWakeGap).
+func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits, leaveHeldCopies bool) error {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
 	}
@@ -5362,8 +5365,16 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			if err != nil {
 				return fmt.Errorf("%s quiesce (%s) read listener durable %s: %w", s.Role, label, s.Probes.ListenerDurable, err)
 			}
-			if info.NumPending != 0 || info.NumAckPending != 0 {
-				mark("listener_durable", fmt.Sprintf("listener durable %s(pending=%d ack_pending=%d)", info.Name, info.NumPending, info.NumAckPending))
+			held := 0
+			if leaveHeldCopies && (info.NumPending != 0 || info.NumAckPending != 0) {
+				_, copies, err := r4ListenerCopiesPending(ctx, s.Probes.NATSJetStream, s.Probes.ListenerDurable)
+				if err != nil {
+					return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, err)
+				}
+				held = len(copies)
+			}
+			if identifierDurableBusy(info.NumPending, uint64(info.NumAckPending), held) {
+				mark("listener_durable", fmt.Sprintf("listener durable %s(pending=%d ack_pending=%d held=%d)", info.Name, info.NumPending, info.NumAckPending, held))
 			}
 		}
 		if until, readyAt, readyCount, owed := s.listenerReadyDue(time.Now(), readyLead); owed {
@@ -10680,7 +10691,7 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 		settle: func(label string) error {
 			ctx, cancel := context.WithTimeout(caseCtx, 120*time.Second)
 			defer cancel()
-			if err := s.quiesceResult(ctx, label, true, readyLead, capture.waits); err != nil {
+			if err := s.quiesceResult(ctx, label, true, readyLead, capture.waits, false); err != nil {
 				stage = "before-quiesce"
 				return err
 			}
@@ -10746,12 +10757,16 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 // named (identifierSweepsStartedIn); the held lease keeps every compaction pass out
 // (identifierIdleDuties), and the day's interval every maintenance pass
 // (identifierQuietBackground). It also answers when the after snapshot, which closes the window,
-// began, zero where none was read. It releases the hold the capture took right after that snapshot,
-// or as it gives up before it. The after snapshot reads tables and readTables as the before one did.
+// began, zero where none was read. It releases the hold the capture took once its gap has ended, or
+// as it gives up before. The after snapshot reads tables and readTables as the before one did.
 // Before the wakes settle, the window waits for each agent wake its sends owe to be published and
 // acknowledged (awaitOwedWakes), for no longer than the span's bound leaves, and fails, named,
 // where one is not; the delta then carries the window's wake publishes and the stored copies of
-// each owed wake (identifierRequestEffectDelta.StoredWakes).
+// each owed wake (identifierRequestEffectDelta.StoredWakes). The closing settle waits for no copy
+// the listener holds for its session's own consumer: the capture waits for the wakes such copies
+// owe after its closing snapshot, in its gap (heldWakeGap), fails t naming whatever else the gap
+// holds (identifierWakeGapProblems), and carries the gap's wakes on the delta's held-wake log
+// (identifierHeldWakeLog), which the comparisons read beside the window's own calls.
 func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventoryEffectCapture, caseTables, tables, readTables []string) (*identifierRequestEffectDelta, []string, time.Time) {
 	if c.failure != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
@@ -10760,7 +10775,7 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	ctx, cancel := context.WithTimeout(identifierAgentRelayCaseContext(context.Background(), c.t), 120*time.Second)
 	defer cancel()
 	// Inside the window a wait for the next listener_ready report could only bring it in.
-	if err := s.quiesceResult(ctx, "inventory after request", true, 0, nil); err != nil {
+	if err := s.quiesceResult(ctx, "inventory after request", true, 0, nil, true); err != nil {
 		identifierReleaseSweepHold(c.t, c.hold)
 		return identifierFailedEffects("after-quiesce", err), nil, time.Time{}
 	}
@@ -10783,11 +10798,21 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		wakes, _ = s.Probes.ListenerNATS.WakePublishes(c.wakes.wakes)
 	}
 	after, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true, readTables...)
-	identifierReleaseSweepHold(c.t, c.hold)
 	if err != nil {
+		identifierReleaseSweepHold(c.t, c.hold)
 		return identifierFailedEffects("after-snapshot", err), nil, time.Time{}
 	}
-	closedAt := after.At
+	closedAt, closed := after.At, time.Now()
+	gap, err := s.heldWakeGap(ctx, c.before, after, tables, readTables)
+	gapEnd := time.Now()
+	identifierReleaseSweepHold(c.t, c.hold)
+	if err != nil {
+		c.t.Errorf("%s capture gap: %v", s.Role, err)
+		return identifierFailedEffects("held-wake-gap", err), nil, closedAt
+	}
+	for _, problem := range identifierWakeGapProblems(gap) {
+		c.t.Errorf("%s capture gap: %s", s.Role, problem)
+	}
 	var stored []identifierStoredWake
 	if len(owed) > 0 {
 		if stored, err = s.storedAgentWakes(ctx, slices.Sorted(maps.Keys(owed)), uint64(max(after.Probes["nats_stream_head"], 0))); err != nil {
@@ -10795,7 +10820,7 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 		}
 	}
 	guard := identifierTableGuard(c.before, after)
-	window := identifierTimeWindow{Start: c.before.At, End: time.Now()}
+	window := identifierTimeWindow{Start: c.before.At, End: closed}
 	opened := c.before.At
 	if !c.readyAt.IsZero() {
 		opened = c.readyAt
@@ -10829,6 +10854,9 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	}
 	delta.Endpoints, delta.SignInRefreshes = s.effectEndpoints(), refreshes
 	delta.StoredWakes, delta.WakePublishes = stored, wakes
+	if _, notifications := delta.Calls["nats"]; notifications {
+		delta.Calls[identifierHeldWakeLog], delta.GapEnd = identifierHeldWakeCalls(gap.published), gapEnd
+	}
 	delta.Settings = map[string]string{}
 	for _, name := range identifierWindowSettings {
 		if value, ok := s.dispatchEnv[name]; ok {
@@ -10839,6 +10867,46 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	from := min(c.logFrom, len(out))
 	delta.ReadHolds, delta.PriorReadHolds = identifierReadHoldsOf(out[from:]), identifierReadHoldsOf(out[:from])
 	return delta, guard, closedAt
+}
+
+// heldWakeGap waits, after a capture's closing snapshot after, for the wakes s's listener owes for
+// the copies it holds (awaitHeldWakes), and answers the gap: the stream messages stored since
+// after, the wakes the wait named, the wake keys of the copies the window sent, and, where the wait
+// named a wake or the stream moved, the probes, compared rows and calls the gap moved, read again as
+// after read them. A stack with no notification stream has no gap.
+func (s *identifierRoleStack) heldWakeGap(ctx context.Context, before, after identifierEffectSnapshot, tables, readTables []string) (identifierWakeGap, error) {
+	if s.Probes == nil || s.Probes.NATSJetStream == nil {
+		return identifierWakeGap{}, nil
+	}
+	held, err := s.awaitHeldWakes(ctx, r4WindowSettleBound)
+	if err != nil {
+		return identifierWakeGap{}, err
+	}
+	js := s.Probes.NATSJetStream
+	from := uint64(max(after.Probes["nats_stream_head"], 0))
+	sent, err := identifierStreamMessages(ctx, js, uint64(max(before.Probes["nats_stream_head"], 0)), from)
+	if err != nil {
+		return identifierWakeGap{}, err
+	}
+	info, err := js.StreamInfo(bus.Stream, natsgo.Context(ctx))
+	if err != nil {
+		return identifierWakeGap{}, fmt.Errorf("read the notification stream: %w", err)
+	}
+	gap := identifierWakeGap{named: identifierHeldWakeKeys(held), copies: identifierCopyWakeKeys(sent)}
+	if len(gap.named) == 0 && info.State.LastSeq == from {
+		return gap, nil
+	}
+	end, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true, readTables...)
+	if err != nil {
+		return identifierWakeGap{}, err
+	}
+	moved, err := identifierRequestEffectsDelta(after, end)
+	if err != nil {
+		return identifierWakeGap{}, err
+	}
+	gap.probes, gap.rows, gap.calls = r4ProbeDelta(after.Probes, end.Probes), moved.Tables, moved.Calls
+	gap.published, err = identifierStreamMessages(ctx, js, from, uint64(max(end.Probes["nats_stream_head"], 0)))
+	return gap, err
 }
 
 // listenerReadyReports counts the listener_ready reports s's listener has logged.
@@ -11199,4 +11267,199 @@ func identifierEffectRequest(request *identifierCapturedRequest) *identifierCapt
 		return request
 	}
 	return nil
+}
+
+// TestIdentifierCaptureGapCarriesTheHeldCopyWake holds a capture's gap after its closing snapshot
+// to the comparisons it reaches. The closing settle waits for every message of the listener's
+// durable but the copies it holds for their sessions' own consumers (identifierDurableBusy), whose
+// wakes the gap waits for. A wake inside the window fails W-to-B naming the window's notifications,
+// where the same wake on B's held-wake log, W's empty, passes under WB-29 alone. B's and H's gap
+// wakes pair by identity and compare whole under rule (2b) of the wake reports: an envelope that
+// differs, a missing or extra wake, or a wake of another identity fails. A time a gap's wake
+// carries binds to the span from its window's start to its gap's end, and to no later time; a time
+// in the gap on a window's own notification, row or access line still fails.
+func TestIdentifierCaptureGapCarriesTheHeldCopyWake(t *testing.T) {
+	t.Parallel()
+	const session, trace = "r4p-bc-ok-0", "0123456789abcdef0123456789abcdef"
+	key := "legion.wake.agent." + session + ".dispatch-7"
+	report := map[string]any{"kind": identifierAgentWakeKind, "session": session}
+
+	t.Run("closing-settle-leaves-held-copies", func(t *testing.T) {
+		for _, tc := range []struct {
+			name                string
+			pending, ackPending uint64
+			held                int
+			busy                bool
+		}{
+			{"held copies alone", 0, 2, 2, false},
+			{"an unacknowledged message beside the held copies", 0, 3, 2, true},
+			{"an undelivered message", 1, 0, 0, true},
+			{"held copies outside a closing settle", 0, 2, 0, true},
+		} {
+			if busy := identifierDurableBusy(tc.pending, tc.ackPending, tc.held); busy != tc.busy {
+				t.Errorf("%s: busy=%t, want %t", tc.name, busy, tc.busy)
+			}
+		}
+	})
+
+	t.Run("gap-wake-under-WB-29", func(t *testing.T) {
+		copyNote := func() map[string]any {
+			return wtobFxOutboxNote(1, 7, contracts.AgentTopicPrefix+session, "agent", "{}")
+		}
+		build := func(bWindow, bGap []map[string]any) identifierWToBCase {
+			w := wtobFxDelta(wtobFxLWin, nil, map[string][]map[string]any{"nats": {copyNote()}, identifierHeldWakeLog: {}}, map[string]int64{"nats_stream_head": 1})
+			b := wtobFxDelta(wtobFxRWin, nil, map[string][]map[string]any{"nats": append([]map[string]any{copyNote()}, bWindow...), identifierHeldWakeLog: bGap},
+				map[string]int64{"nats_stream_head": int64(1 + len(bWindow))})
+			return identifierWToBCase{Mode: compareWToB, CaseID: "refusal-build/r15-post-api-v1-broadcasts-session-ids/ordinary", Answer: "answer",
+				W: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, w, nil), B: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, b, nil)}
+		}
+		inWindow := identifierTestWake(key, trace, report)
+		inWindow["stream"], inWindow["sequence"] = wtobFxNotificationStream, json.Number("2")
+		res := wtobFxEffects(compareWToB, build([]map[string]any{inWindow}, []map[string]any{}), wtobWB15Answer, wtobWB29Answer)
+		if res.Equal || !strings.Contains(strings.Join(res.Differences, "; "), "effect:nats") {
+			t.Fatalf("a wake inside the capture's window must fail W-to-B naming it: %v", res.Differences)
+		}
+		t.Logf("must-fail control, the wake inside the window: %v", res.Differences)
+		gap := build(nil, []map[string]any{identifierTestWake(key, trace, report)})
+		wtobFxExpect(t, "the wake in the capture's gap under WB-29", true, wtobFxEffects(compareWToB, gap, wtobWB15Answer, wtobWB29Answer))
+		wtobFxExpect(t, "the wake in the capture's gap with no list entry", false, wtobFxEffects(compareWToB, gap))
+	})
+
+	t.Run("gap-wakes-pair-by-identity-B-to-H", func(t *testing.T) {
+		const other = "r4p-bc-ok-1"
+		otherKey := "legion.wake.agent." + other + ".dispatch-7"
+		otherReport := map[string]any{"kind": identifierAgentWakeKind, "session": other}
+		compare := func(b, h []map[string]any) identifierComparisonResult {
+			delta := func(win identifierTimeWindow, gap []map[string]any) *identifierRequestEffectDelta {
+				return wtobFxDelta(win, nil, map[string][]map[string]any{"nats": {}, identifierHeldWakeLog: gap}, nil)
+			}
+			return wtobFxCompare(compareBToH, wtobFxNeutral(delta(wtobFxLWin, b), nil), wtobFxNeutral(delta(wtobFxRWin, h), nil), identifierWToBRules{}, nil)
+		}
+		const hTrace = "fedcba9876543210fedcba9876543210"
+		bWake, hWake := identifierTestWake(key, trace, report), identifierTestWake(key, hTrace, report)
+		bOther := identifierTestWake(otherKey, "00112233445566778899aabbccddeeff", otherReport)
+		hOther := identifierTestWake(otherKey, "ffeeddccbbaa99887766554433221100", otherReport)
+		if res := compare([]map[string]any{bWake}, []map[string]any{hWake}); !res.Equal {
+			t.Fatalf("B's and H's gap wakes of one identity must compare equal once their draws bind: %v", res.Differences)
+		}
+		if res := compare([]map[string]any{bWake, bOther}, []map[string]any{hOther, hWake}); !res.Equal {
+			t.Fatalf("two wakes of other identities in another order must pair by identity: %v", res.Differences)
+		}
+		kept := maps.Clone(report)
+		kept["kept"] = true
+		for name, h := range map[string][]map[string]any{
+			"an envelope that differs":   {identifierTestWake(key, hTrace, kept)},
+			"a missing wake":             {},
+			"an extra wake":              {hWake, hOther},
+			"a wake of another identity": {identifierTestWake(key, hTrace, map[string]any{"kind": identifierAgentWakeKind, "session": session, "role": "reviewer"})},
+		} {
+			if res := compare([]map[string]any{bWake}, h); res.Equal {
+				t.Errorf("%s: B's gap wake against H's must fail", name)
+			}
+		}
+	})
+
+	t.Run("gap-times-bind-to-the-gap-alone", func(t *testing.T) {
+		timedWake := func(at time.Time) map[string]any {
+			text, err := json.Marshal(map[string]any{"kind": identifierAgentWakeKind, "session": session, "at": at.UnixMilli()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := identifierKeyedEventID(key)
+			env, err := json.Marshal(map[string]any{"event_id": event, "source_event_id": event, "dedupe_key": key, "trace_id": trace, "source": "legion",
+				"issued_at": at.UnixMilli(), "payload": string(text)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return map[string]any{"subject": identifierSharedWakeSubject, "headers": map[string]any{"Nats-Msg-Id": []any{key}}, "data": identifierEffectPayload(env)}
+		}
+		bGapEnd, hGapEnd := wtobFxLWin.End.Add(10*time.Second), wtobFxRWin.End.Add(10*time.Second)
+		compare := func(log string, bAt, hAt time.Time, gaps bool) identifierComparisonResult {
+			delta := func(win identifierTimeWindow, at, gapEnd time.Time) *identifierRequestEffectDelta {
+				call := timedWake(at)
+				calls := map[string][]map[string]any{"nats": {}, identifierHeldWakeLog: {}}
+				probes := map[string]int64{"nats_stream_head": 0}
+				if log == "nats" {
+					call["stream"], call["sequence"] = wtobFxNotificationStream, json.Number("1")
+					probes["nats_stream_head"] = 1
+				}
+				calls[log] = []map[string]any{call}
+				d := wtobFxDelta(win, nil, calls, probes)
+				if gaps {
+					d.GapEnd = gapEnd
+				}
+				return d
+			}
+			return wtobFxCompare(compareBToH, wtobFxNeutral(delta(wtobFxLWin, bAt, bGapEnd), nil), wtobFxNeutral(delta(wtobFxRWin, hAt, hGapEnd), nil), identifierWToBRules{}, nil)
+		}
+		named := func(res identifierComparisonResult, path string) bool {
+			for _, d := range res.Differences {
+				if strings.HasPrefix(d, path) && strings.Contains(d, "outside the capture window") {
+					return true
+				}
+			}
+			return false
+		}
+		inGap := func(win identifierTimeWindow) time.Time { return win.End.Add(7 * time.Second) }
+		if res := compare(identifierHeldWakeLog, inGap(wtobFxLWin), inGap(wtobFxRWin), true); !res.Equal {
+			t.Fatalf("gap wakes whose times fall in their gaps must compare equal: %v", res.Differences)
+		}
+		for name, res := range map[string]identifierComparisonResult{
+			"a held-wake time after its gap's end":                compare(identifierHeldWakeLog, inGap(wtobFxLWin), hGapEnd.Add(3*time.Second), true),
+			"a held-wake time in a gap no end was recorded for":   compare(identifierHeldWakeLog, inGap(wtobFxLWin), inGap(wtobFxRWin), false),
+			"a notification of the window with a time in the gap": compare("nats", inGap(wtobFxLWin), inGap(wtobFxRWin), true),
+		} {
+			if res.Equal {
+				t.Errorf("%s must fail", name)
+				continue
+			}
+			t.Logf("must-fail control, %s: %v", name, res.Differences)
+		}
+		if res := compare(identifierHeldWakeLog, inGap(wtobFxLWin), hGapEnd.Add(3*time.Second), true); !named(res, "effect:held-wake-calls[0]") {
+			t.Errorf("a held-wake time after its gap's end must fail naming the call's time: %v", res.Differences)
+		}
+		if res := compare("nats", inGap(wtobFxLWin), inGap(wtobFxRWin), true); !named(res, "effect:nats-calls[0]") {
+			t.Errorf("a notification of the window with a time in the gap must fail naming the call's time: %v", res.Differences)
+		}
+		if res := compare("nats", wtobFxLWin.Start.Add(time.Second), wtobFxRWin.Start.Add(time.Second), true); !res.Equal {
+			t.Errorf("a notification of the window with a time in the window must compare equal: %v", res.Differences)
+		}
+
+		row := func(win identifierTimeWindow, at time.Time, gaps bool) *identifierRequestEffectDelta {
+			d := wtobFxDelta(win, map[string][]r4TableRow{"messages": {wtobFxRow("id=m-1", "added", nil, map[string]any{"id": "m-1", "created_at": at.UTC().Format(time.RFC3339Nano)})}},
+				map[string][]map[string]any{"nats": {}, identifierHeldWakeLog: {}}, nil)
+			if gaps {
+				d.GapEnd = win.End.Add(10 * time.Second)
+			}
+			return d
+		}
+		rows := func(bAt, hAt time.Time) identifierComparisonResult {
+			return wtobFxCompare(compareBToH, wtobFxNeutral(row(wtobFxLWin, bAt, true), nil), wtobFxNeutral(row(wtobFxRWin, hAt, true), nil), identifierWToBRules{}, nil)
+		}
+		if res := rows(wtobFxLWin.Start.Add(time.Second), wtobFxRWin.Start.Add(time.Second)); !res.Equal {
+			t.Errorf("a row the window wrote with a time in the window must compare equal: %v", res.Differences)
+		}
+		if res := rows(inGap(wtobFxLWin), inGap(wtobFxRWin)); res.Equal || !strings.Contains(strings.Join(res.Differences, "; "), "table:messages") {
+			t.Errorf("a row the window wrote with a time in the gap must fail naming the row: %v", res.Differences)
+		} else {
+			t.Logf("must-fail control, a row with a time in the gap: %v", res.Differences)
+		}
+
+		access := func(bAt, hAt time.Time) identifierComparisonResult {
+			observe := func(win identifierTimeWindow, at time.Time) r4Observation {
+				return r4Observation{Window: win, Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{}, Probes: map[string]int64{},
+					Logs: map[string][]r4LogEntry{"access": {wtobFxLogLine("INFO", identifierAccessLogMessage, "time", at.UTC().Format(time.RFC3339Nano))}}}
+			}
+			return compareR4ObservationsUnrecorded(observe(wtobFxLWin, bAt), observe(wtobFxRWin, hAt), r4ComparisonConfig{Mode: compareBToH,
+				LogTimestampAttrs: map[string]identifierTimestampBinding{"access.time": {SourceColumn: "slog.time"}}})
+		}
+		if res := access(wtobFxLWin.Start.Add(time.Second), wtobFxRWin.Start.Add(time.Second)); !res.Equal {
+			t.Errorf("an access line in the window must compare equal: %v", res.Differences)
+		}
+		if res := access(inGap(wtobFxLWin), inGap(wtobFxRWin)); res.Equal || !strings.Contains(strings.Join(res.Differences, "; "), "log:access[0].time") {
+			t.Errorf("an access line with a time in the gap must fail naming its time: %v", res.Differences)
+		} else {
+			t.Logf("must-fail control, an access line with a time in the gap: %v", res.Differences)
+		}
+	})
 }
