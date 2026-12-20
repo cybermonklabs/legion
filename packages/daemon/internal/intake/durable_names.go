@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -588,7 +589,7 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 		}
 	}
 	consumer, err := js.Consumer(ctx, notificationStream, name)
-	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
 		return nil, fmt.Errorf("%w: %s", consumernames.ErrNotFound, name)
 	}
 	if err != nil {

@@ -47,7 +47,7 @@ No new route or label override admits it there.
 
 ## The listener image
 
-The x86_64 class, `test-x86_64`, holds the tests tagged x86_64 and not browser, among them the release route's release-comparison population and the eight Dispatch Playwright targets that run on the host (tagged leg-prepare:dispatch-host).
+The x86_64 class, `test-x86_64`, holds the tests tagged x86_64 and not browser, among them the release route's release-comparison population and the six Dispatch Playwright targets that take their Chromium and Postgres from the leg (tagged leg-prepare:dispatch-host).
 Its matrix is the legs `targets` says the selection needs (at most 15, at least one).
 Where the selection holds a test that reads the listener image, its last leg, the image leg, holds every such test and builds that image for them in its prepare step, so no other leg, nor any job, waits for the build.
 A leg whose part is empty skips its setup, as on the arm64 legs.
@@ -70,3 +70,18 @@ The worker image target keeps `merge-group-placement`; the real-cluster sandbox 
 It is not a pull-request image build.
 Other image targets use their graph inputs and any separately recorded slow hold rather than inheriting the worker image's placement.
 CI builds and probes without publishing; the release workflows own publication and attestation.
+
+## The intake receiver's image
+
+`//packages/envoy:intake_receiver_image_amd64`, tagged `x86_64`, and `//packages/envoy:intake_receiver_image_arm64`, untagged and so of the arm64 class ([test-arm64](ci-job-test-arm64.md)), each build `packages/envoy/docker/intake-receiver.Dockerfile`, the Dockerfile `release-envoy-listener.yaml` publishes the receiver from, on a runner of its own architecture, so no build runs under emulation.
+Their data declare each Dockerfile input, the command's non-test `go_srcs` among them, so a change to a test file of those packages reaches no image build, and `.github/scripts/check-image-trigger-paths.sh` reads them as image targets.
+Their deps hold the wrapper, `.github/scripts/test-intake-receiver-image.sh`, the checker, `.github/scripts/check-intake-receiver-image.sh`, and `//packages/envoy/cmd/listener:listener`, built through Bazel's cache for the control below and never executed: no build reads those files, so they stay out of the data.
+
+After the normal image passes the checker, the wrapper copies that listener executable into a disposable receiver container, commits it as a local image it never publishes, and requires the same checker to refuse it with exit 65.
+That refusal is the image check's negative control: a checker that stopped reading the image's file list would pass both images.
+A tool failure, a wrong entrypoint, a failed normal check or a refusal with another exit fails the target, and none counts as the control's refusal.
+The wrapper tags its image under a name of its own, and removes only its own containers, images and scratch directory, on success and on failure.
+Each target's outputs, kept in its leg's artifact, hold the normal and control checkers' logs and exits, the control's file list, both image descriptions and the listener's path and SHA-256.
+
+On a runner with Docker, `bazel test --config=ci //packages/envoy:intake_receiver_image_amd64` (or `_arm64` on arm64) runs it.
+It needs Docker, so it does not run in an issue pod.
