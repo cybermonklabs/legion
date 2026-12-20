@@ -394,8 +394,8 @@ A reader reads a record under the rules that hold every other record (`searchRec
 A record the reader may not see is neither listed nor counted in `total`.
 A listed record shows its words, filters, caller and client, but a result or an opened hit names its kind, id, `dispatch://` address, owner and title only where the reader may see it: its node resolves for the reader (`refs.TargetNodes`) and the reader sees its project (`access`).
 Such a result also names `lists`, `{body_place, body_score, title_place, title_score, meaning_place, meaning_score}`, each null as the record holds it, and each null for a record stored before migration `20261217100546_search_records_result_lists`; a result listed by its rank alone names no `lists`.
-A reader who may see a record and one of its items so reads the searcher's exact cosine of that item (`meaning_score`), taken over the windows the searcher could see, some of which may cover a block the reader may not; its rank alone already showed the order.
 Every other, one gone since the search included, is listed by its rank alone.
+A reader who may see a record and one of its items so reads the searcher's exact cosine of that item (`meaning_score`), taken over the windows the searcher could see, some of which may cover a block the reader may not; its rank alone already showed the order.
 The route answers the present alone (`asOfNoHistory`): it takes no `as_of`, and refuses a read-only token that carries a cut `403 AS_OF_TOKEN_NOT_SERVED`.
 
 The dashboard's command bar reports each result a person opens from it through `POST /api/v1/search-records/{id}/opened-hits`, or its `/api/v2` path: the `search_id` of the answer the bar's list shows, and the hit's `kind`, `id` and `rank`, its 1-based place in that answer's `results` plus the answer's `offset`, not its place on screen.
