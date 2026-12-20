@@ -476,11 +476,10 @@ def reportFails (s : State) (t : Task) (inputs : List String) (role verdict : St
 
 /-- Go's `settleAttestations` reading of a rejection from `row`, the completion of `t`'s step at its place, before its
 guard for a failure of work on main (`mergedFailure`): its verdict is a fail where the report decides (`verdictOf`), or
-its row holds a request for changes on GitHub where GitHub decides the step for the inputs it attests
-(`githubDecides`). -/
-def rowRejects (s : State) (t : Task) (row : Row) : Bool :=
-  verdictOf t row.role row.verdict == VerdictFail ||
-    row.decision.state == DecisionChangesRequested && githubDecides s t (attestedInputs s t t.«at»)
+its row holds a request for changes on GitHub and `t`'s own work is not on main, whose report alone decides it. A
+request that fails an input whose work is on main still rejoins, to read the merged head (ff955f0f). -/
+def rowRejects (t : Task) (row : Row) : Bool :=
+  verdictOf t row.role row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested && !onMain t
 
 /-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
 `t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval

@@ -549,10 +549,10 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
       continue
     -- A failure that names only work on main holds no task (`mergedFailure`, R7): the step went on as after a pass, so it
     -- is neither a rejection nor a review the wait is held for. A reviewer's verdict counts only where the report decides
-    -- (`verdictOf`), and a request for changes on GitHub only where GitHub decides the step for the work it would fail
-    -- (`githubDecides`): `rowRejects`.
+    -- (`verdictOf`), and a request for changes on GitHub decides nothing where `t`'s own work is on main, since its report
+    -- alone does; one that fails an input on main still rejoins, to read the merged head (`rowRejects`).
     let merged := mergedFailure st.s t row
-    let rejected := rowRejects st.s t row && !merged
+    let rejected := rowRejects t row && !merged
     -- A rejected or stale wait rejoins an attester whose own work is on main too, as main's engine does
     -- (`workflow/attestation.go:719` at 6ad3bb3e; LEGION 2026-12-19 02:28:59Z, its 20:16Z rule for this branch): the
     -- rejoin runs its attesting step again and sends none of its merged work back, since it implements nothing. Moved
