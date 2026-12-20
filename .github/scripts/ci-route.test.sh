@@ -97,7 +97,9 @@ def legs_needs(counts):
 
 
 def load(text):
-    return yaml.safe_load(text)
+    # libyaml's safe loader where the host's PyYAML has it: the suite parses ci.yaml about 170 times,
+    # and libyaml parses it about ten times as fast as the pure-Python loader, into the same objects.
+    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 
 
 def mutate(*replacements):
