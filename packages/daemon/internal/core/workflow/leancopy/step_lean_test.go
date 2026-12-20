@@ -352,9 +352,9 @@ type seedRun struct {
 }
 
 // seedRuns are the runs a seed draws: the generator's, and the busy retro's, the attestation wait's,
-// the settle's, the hand-off's, the held completion's and the merged gate's, each on a stream of its
-// own, and the tasks of each start given their own pull requests and on-main facts (pullDraws) on a
-// stream of its own too.
+// the settle's, the hand-off's, the held completion's, the merged gate's and the boot's conversion of a
+// merge held for children, each on a stream of its own, and the tasks of each start given their own pull
+// requests and on-main facts (pullDraws) on a stream of its own too.
 func seedRuns(seed uint64) []seedRun {
 	start, events := generateSteps(seed)
 	retroStart, retroEvents := generateBusyRetro(seed)
@@ -363,13 +363,67 @@ func seedRuns(seed uint64) []seedRun {
 	handStart, handEvents := generateAwaitAgent(seed)
 	heldStart, heldEvents := generateHeldCompletion(seed)
 	gateStart, gateEvents := generateMergedGate(seed)
+	convertStart, convertEvents := generateLegacyMerge(seed)
 	runs := []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
 		{"attestation wait", waitStart, waitEvents}, {"settle", settleStart, settleEvents},
 		{"await agent", handStart, handEvents}, {"held completion", heldStart, heldEvents}}
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
 	}
-	return append(runs, seedRun{"merged gate", gateStart, gateEvents})
+	return append(runs, seedRun{"merged gate", gateStart, gateEvents}, seedRun{"legacy merge", convertStart, convertEvents})
+}
+
+// generateLegacyMerge draws, on a stream of its own, task a released running at its merge, still held there
+// for a cause the record does not establish (a row the boot skipped), or standing at its testing step; its own
+// pull request open, merged to main or merged into the issue's base, and a link holding the issue's close; the
+// merger's start already owed at the merge with its run, or a run of the merge open in this generation or an
+// earlier one; each by chance. The events are the boot's conversion of a at its merge or at its testing step, or
+// of a task the plan does not hold, once or twice.
+func generateLegacyMerge(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6546))
+	s := caseAt(3, false)
+	merger := genClaim(workflow.Merger)
+	s.Tasks = slices.Clone(s.Tasks)
+	s.Tasks[0].Line = append(slices.Clone(s.Tasks[0].Line[:3:3]),
+		workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: merger})
+	if r.IntN(5) != 0 {
+		s.Tasks[0].At = 4
+	}
+	if r.IntN(4) == 0 {
+		s.Tasks[0].State, s.Tasks[0].StopCause = workflow.TaskHeld, "unknown"
+	}
+	s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = "o/r", 7
+	switch r.IntN(4) {
+	case 0:
+		s.Tasks[0].PullState = workflow.PullRequestMerged
+	case 1:
+		s.Tasks[0].PullState, s.Tasks[0].PullMergedIntoIssueBase = workflow.PullRequestMerged, true
+	default:
+		s.Tasks[0].PullState = workflow.PullRequestOpen
+	}
+	s.CloseHeld = r.IntN(4) == 0
+	switch r.IntN(4) {
+	case 0:
+		s.Owed = []workflow.Owed{{Effect: 5, Claim: merger, Task: "a", Place: 4, Role: workflow.Merger, Entry: 1}}
+		s.LastEffect = 5
+		s.Runs = append(slices.Clone(s.Runs), caseRun("a", 4, workflow.Merger, 1))
+	case 1:
+		s.OpenRuns = []workflow.OpenRun{{Generation: 2 + int64(r.IntN(2)), Task: "a", Place: 4, Role: workflow.Merger,
+			Claim: merger, Entry: 1}}
+		s.Runs = append(slices.Clone(s.Runs), caseRun("a", 4, workflow.Merger, 1))
+	}
+	task, place := "a", int64(4)
+	if r.IntN(6) == 0 {
+		place = 3
+	}
+	if r.IntN(8) == 0 {
+		task = "gone"
+	}
+	events := []workflow.Event{workflow.NewConvertLegacyMerge(200, task, place)}
+	if r.IntN(2) == 0 {
+		events = append(events, workflow.NewConvertLegacyMerge(201, task, place))
+	}
+	return s, events
 }
 
 // generateMergedGate draws, on a stream of its own, the one merge of Faults/MergeTakenOffMain.lean
@@ -2971,6 +3025,19 @@ func stepCases() []stepCase {
 	otherBase.PullRequest.MergedIntoIssueBase = true
 	otherBase.Tasks = slices.Clone(merged.Tasks)
 	otherBase.Tasks[0].PullMergedIntoIssueBase = true
+	// The boot's conversion of a merge held for its children: a released running at its merge, its own pull
+	// request open (convertOpen) or merged to main (convertMerged), or still held for an unknown cause (the row
+	// the boot skipped, convertSkipped).
+	convertMerged := merged
+	convertMerged.Tasks = slices.Clone(merged.Tasks)
+	convertMerged.Tasks[0].At = 4
+	convertOpen := convertMerged
+	convertOpen.Tasks = slices.Clone(convertMerged.Tasks)
+	convertOpen.Tasks[0].PullState = workflow.PullRequestOpen
+	convertOpen.PullRequest.State = workflow.PullRequestOpen
+	convertSkipped := convertOpen
+	convertSkipped.Tasks = slices.Clone(convertOpen.Tasks)
+	convertSkipped.Tasks[0].State, convertSkipped.Tasks[0].StopCause = workflow.TaskHeld, "unknown"
 	// INFRA-6532, the copy's FlagOutlivesHead: a at its implementer, its passed head on main by another
 	// route (PassedHeadOnMain), passes at h2; at h1 the pass records a new passed head.
 	passedAgain := func(head string) workflow.State {
@@ -3007,6 +3074,37 @@ func stepCases() []stepCase {
 				wantKinds(t, "other issue base", effects[0], workflow.EffectNotice, workflow.EffectEndStep)
 				if states[0].Tasks[0].State != workflow.TaskRunning || states[0].Tasks[0].At != 4 {
 					t.Fatalf("other issue base state: %+v", states[0].Tasks[0])
+				}
+			},
+		},
+		{
+			name: "convert_legacy_merge_owes_merger_once", start: convertOpen,
+			events: []workflow.Event{workflow.NewConvertLegacyMerge(200, "a", 4), workflow.NewConvertLegacyMerge(201, "a", 4)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the conversion", effects[0], workflow.EffectOweTask, workflow.EffectOpen)
+				if o := effects[0][0].Owe; o.Task != "a" || o.Place != 4 || o.Role != workflow.Merger || o.FromAgentWait {
+					t.Fatalf("the conversion owes %+v, want the merger's start of a at 4", o)
+				}
+				wantKinds(t, "the conversion again", effects[1])
+			},
+		},
+		{
+			name: "convert_legacy_merge_takes_merge_made", start: convertMerged,
+			events: []workflow.Event{workflow.NewConvertLegacyMerge(200, "a", 4)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the conversion of a merged merge", effects[0], workflow.EffectTakeMerge)
+				if states[0].Tasks[0].State != workflow.TaskVerifying || states[0].Tasks[0].At != 4 {
+					t.Fatalf("the conversion of a merged merge leaves %+v, want a verifying at 4", states[0].Tasks[0])
+				}
+			},
+		},
+		{
+			name: "convert_legacy_merge_skipped_row_kept", start: convertSkipped,
+			events: []workflow.Event{workflow.NewConvertLegacyMerge(200, "a", 4)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the conversion of a skipped row", effects[0])
+				if states[0].Tasks[0].State != workflow.TaskHeld || states[0].Tasks[0].StopCause != "unknown" {
+					t.Fatalf("the conversion of a skipped row leaves %+v, want it held for an unknown cause", states[0].Tasks[0])
 				}
 			},
 		},

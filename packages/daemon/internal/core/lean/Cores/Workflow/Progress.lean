@@ -343,8 +343,9 @@ def Contract (s : State) : Prop :=
 decision of 2026-12-18 15:01Z, `Task.stopCause`): the owner's stop (`StopOwner`, `workflow/plan_stop.go:291`), kept
 until INFRA-3570 p-agents (B) turns a stopped issue into backlog, and the stop of a lost role or model
 (`StopLostRole`, `EngineWrite.stopTask`), kept until p-agents (A); and, by LEGION's ruling of 2026-12-19, for a stop
-whose cause the record does not name, which the loader never guesses from the stop's reason text and whose move is one
-notice to the controller. The seven obsolete holds are gone from the copy (LEGION's decision of 2026-12-17 22:45Z);
+whose cause the record does not name (`StopUnknown`), which the loader never guesses from the stop's reason text and
+whose move is one notice to the controller. The seven obsolete holds are gone from the copy (LEGION's decision of
+2026-12-17 22:45Z);
 each is planted as a fault against guarantee 5 (`Faults/Hold*.lean`, `NoObsoleteHold.lean`). A held task has no next
 move `NextMove` names yet (`ProgressHolds.stopped_no_move`; `held_cx`, control `held_control`), and no state that meets
 `Ledger []` holds one (`ledger_unheld`); no engine write a constructor models makes one but the lost role's stop of a
@@ -385,6 +386,13 @@ def Carried (s : State) (t : Task) : Prop :=
       t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
     (Idle t → IdleCarried s t) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
+
+instance heldStartExists (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
+  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
+    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
+
+instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
+instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
 
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
 and place): the engine hands it later in the same fact. A passed task stands at its line's end whether or not its
@@ -432,6 +440,8 @@ def StartMatches (s : State) (start : Owe) : Prop :=
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
+instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
+
 /-- Row 3's wait (INFRA-3570's design row 3; LEGION 2026-12-19 04:37Z keeps it on #10082): the engine refuses the start
 of a step whose role or model the deployment no longer defines (`workflow/core_doors.go:36-37, 252-253`
 `refuseLostStart`, the controller told once, `:62-72`); the owe stands, its task at its place, and no run of its task,
@@ -445,6 +455,14 @@ def RefusedStart (s : State) (o : Owed) : Prop :=
 
 instance (s : State) (o : Owed) : Decidable (RefusedStart s o) := by unfold RefusedStart; infer_instance
 
+/-- Where the boot's conversion (`convertLegacyMerge`) does not apply to its task and place, each task standing there
+carries what it must. -/
+def ConvertCarried (s : State) (e : Event) : Prop :=
+  convertsLegacyMerge s e.starting = false →
+    ∀ t ∈ s.tasks, t.id = e.starting.task → t.«at» = e.starting.place → Carried s t
+
+instance (s : State) (e : Event) : Decidable (ConvertCarried s e) := by unfold ConvertCarried; infer_instance
+
 /-- The contract on each event a fact applies, read in the state it is applied to. A hand-off is its step's start
 (`corerun/workflowcore/events.go:180-199`); since LEGION's rule of 2026-12-18 08:34Z its free branch ends the task's wait
 (`HandOffEndsWait`), so no exclusion of a stale hand-off remains here. The run of an owed task is open from the
@@ -454,7 +472,11 @@ each task owed to it open, and a report of a role finds the run of each task owe
 (`RefusedStart`): a report of the lost role from another task of the issue, or from an agent that outlived the
 deployment's change, reaches the core while that owe has no run (traced at 0d2156a2: `api/handoff_position.go:290-338`
 needs no open run). The completion route takes a tester's report, and a plan role's, only with the verdict pass or
-fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
+fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). The boot's conversion of a task
+left held for its children at its merge (`EventConvertLegacyMerge`) names a task and place where the conversion
+applies (`convertsLegacyMerge`, right after the engine's `releaseLegacyMerge` of that row in the boot's transaction),
+or where every task standing there carries what it must (a later boot's repeat of it, on the tasks the load read): the
+fact owes no start to a task the conversion leaves as it was (`ConvertCarried`). -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
@@ -465,7 +487,11 @@ def EventOK (s : State) (e : Event) : Prop :=
     e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
   (e.kind = EventPullRequest → e.pullRequest.own = true →
     e.pullRequest.pullRequest.state = s.pullRequest.state ∧
-      e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase)
+      e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+  (e.kind = EventConvertLegacyMerge → ConvertCarried s e)
+
+set_option synthInstance.maxSize 256 in
+instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 
 /-- The contract on a list of acts, from the state `s` with the starts `P` still owed, the proof's form: each act meets
 `guard` in the state it is applied to; each event meets `EventOK` and mints ids above 0; each write is one of

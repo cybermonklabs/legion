@@ -41,21 +41,13 @@ namespace Stalls
 
 /-! ## Deciding the statement's parts -/
 
-instance heldStartExists (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
-  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
-    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
-
 instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
 instance (s : State) : Decidable (Rows.Contract s) := by unfold Rows.Contract; infer_instance
 instance (s : State) : Decidable (OneMerge s) := by unfold OneMerge; infer_instance
 instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_instance
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
-instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
-instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
-instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
 instance (P : List (String × Int64)) (s : State) : Decidable (Ledger P s) := by unfold Ledger; infer_instance
 instance (s : State) : Decidable (Occupants s) := by unfold Occupants; infer_instance
 instance (s : State) : Decidable (NoHolds s) := by unfold NoHolds; infer_instance

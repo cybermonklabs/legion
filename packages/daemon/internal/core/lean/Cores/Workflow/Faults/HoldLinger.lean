@@ -8,7 +8,8 @@ open Workflow Workflow.NoObsoleteHold Workflow.Faults.HoldsToday Workflow.Faults
 
 def plant : State → Event → State × List Effect := stepToday { lingers := true }
 def s0 : State :=
-  { (default : State) with issue := "LEG-1", tree := "LEG-1", generation := 1, owner := "LEG-1/architect",
+  { (default : State) with
+    issue := "LEG-1", tree := "LEG-1", generation := 1, owner := "LEG-1/architect",
     tasks := [w0], lastEffect := 5, agentWaiters := [held] }
 
 theorem s0_contract : HoldContract s0 := by

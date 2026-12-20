@@ -914,7 +914,7 @@ PR-9's configuration (`Writes.ReadmitStalls`), a write of #10082's engine review
 state), and a write no constructor models (`unlisted`, admitting any state). -/
 theorem writeKeeps : WriteKeeps := by
   intro s s' P Q R hI hW hC' hN' hO'
-  obtain ⟨hC, -, hL, -⟩ := hI
+  obtain ⟨hC, hNo, hL, -⟩ := hI
   refine ⟨hC', hN', ?_, hO'⟩
   have hN : (s.tasks.map (·.id)).Nodup := hC.1.1
   have hnil : ∀ {Q : List (String × Int64)} (x : String × Int64),
@@ -944,6 +944,7 @@ theorem writeKeeps : WriteKeeps := by
   | clearHandoff id rows linked _ =>
     exact Writes.ledger_keeps (Writes.Keeps.same rfl rfl rfl rfl rfl rfl rfl rfl) hnil hL
   | stopTask i hi _ => exact absurd hN' (Writes.not_noHolds_of_mem (Writes.mem_withTask hi) rfl)
+  | releaseLegacyMerge i hi hheld _ _ _ => exact absurd hheld (hNo _ (Writes.getD_mem hi))
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)

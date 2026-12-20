@@ -179,8 +179,9 @@ theorem returnMoved_kept (p : Stepping) (id : String) (why : FailedInput) (hid :
   have hltq : (taskIndex p.s.tasks id).1 < q.s.tasks.length := by rw [hq.2.2.2]; exact hlt
   obtain ⟨-, -, -, hE⟩ := enters (B := q) hidB hti hltq true default "" default
   obtain ⟨ha, he, hr, X, hX, hXe⟩ := entry_kept hE
-  have hE' : PassKept p.s (enter { q with s.tasks := q.s.tasks.set (taskIndex p.s.tasks id).1
-      (returnedInput p.s id) } (returnedInput p.s id) true default "" default).s := by
+  have hE' : PassKept p.s
+      (enter { q with s.tasks := q.s.tasks.set (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+        (returnedInput p.s id) true default "" default).s := by
     refine ⟨ha.trans hq.1, he.trans hq.2.1, ?_, ?_⟩
     · rw [← hq.2.2.1]; exact hr
     · rw [hX, hq.2.2.2]
@@ -625,7 +626,9 @@ info: 'Workflow.NoObsoleteHold.SettleLeave.putRun_grows' depends on axioms: [pro
 info: 'Workflow.NoObsoleteHold.SettleLeave.returnMoved_kept' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms returnMoved_kept
-/-- info: 'Workflow.NoObsoleteHold.SettleLeave.rejoin_kept' depends on axioms: [propext, Quot.sound] -/
+/--
+info: 'Workflow.NoObsoleteHold.SettleLeave.rejoin_kept' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms rejoin_kept
 /--
 info: 'Workflow.NoObsoleteHold.SettleLeave.lackingStep_kept' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -674,10 +677,12 @@ info: 'Workflow.NoObsoleteHold.SettleLeave.joinedCurrent_of_eq' depends on axiom
 /-- info: 'Workflow.NoObsoleteHold.SettleLeave.cah_erase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms cah_erase
 /--
-info: 'Workflow.NoObsoleteHold.SettleLeave.neededHeads_erase' depends on axioms: [propext, Quot.sound]
+info: 'Workflow.NoObsoleteHold.SettleLeave.neededHeads_erase' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms neededHeads_erase
-/-- info: 'Workflow.NoObsoleteHold.SettleLeave.joinReady_of_readInputs' depends on axioms: [propext] -/
+/--
+info: 'Workflow.NoObsoleteHold.SettleLeave.joinReady_of_readInputs' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms joinReady_of_readInputs
 /--
 info: 'Workflow.NoObsoleteHold.SettleLeave.readInputs_moved' depends on axioms: [propext, Classical.choice, Quot.sound]

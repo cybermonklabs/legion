@@ -682,6 +682,15 @@ theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))
 
+/-- The boot's conversion of a task held for its children at its merge opens no run: it changes nothing, or it is the
+live entry of that task (`Rf.enter`). -/
+theorem convertLegacyMerge_runsKept (s : State) (t : Core.Time) (p : StartPlace) :
+    RunsKept s (convertLegacyMerge s t p) := by
+  unfold convertLegacyMerge
+  split
+  · exact runsKept_of (Rf.enter (rf_init s t))
+  · exact runsKept_same s
+
 /-- The core's step opens no run: every event leaves a sublist of the input's open runs, at the input's generation.
 The one write of `OpenRuns` is the run end's, which drops the runs it finds over. -/
 theorem step_runs_sublist (s : State) (e : Event) :
@@ -711,6 +720,9 @@ theorem step_runs_sublist (s : State) (e : Event) :
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_runsKept s e.«at» s.generation (some e.point)
   rw [if_neg h8]
+  by_cases h9 : (e.kind == EventConvertLegacyMerge) = true
+  · rw [if_pos h9]; exact convertLegacyMerge_runsKept s e.«at» e.starting
+  rw [if_neg h9]
   exact runsKept_same s
 
 /-- At most one open run per task, place and role after every event of `stepFn`, from every state that meets it. -/
