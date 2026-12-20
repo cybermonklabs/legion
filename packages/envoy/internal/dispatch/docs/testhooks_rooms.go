@@ -20,8 +20,7 @@ import (
 // and steer what one process's rooms do: which rooms it holds, how often a room failed, compacted
 // waiting for the document lock or was closed by the service, what another process's
 // notifications carried to its rooms, when the settlement resumption armed a document's
-// settlement, a room's persistence held back, an agent's open write parked at a named point, and
-// a pass of the schema-admission re-check run now.
+// settlement, a room's persistence held back, and an agent's open write parked at a named point.
 // A service built without Deps.TestHooks holds none of this: s.hooks is nil, every seam below is a
 // nil check, and every exported hook answers ErrTestHooksOff.
 
@@ -293,20 +292,6 @@ func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration)
 	defer h.mu.Unlock()
 	h.holds[artifactID] = time.Now().Add(duration)
 	return nil
-}
-
-// RecheckSchemaAdmission runs one pass of RunSchemaAdmission now, on the caller's goroutine, and
-// answers how many writable document sockets it closed (recheckSchemaAdmissions). It is the pass
-// the ticker makes every live window of the registry, which reports nowhere: without it a test
-// that needs a pass to have run waits a whole window and cannot tell that the pass ended. A pass
-// the ticker runs meanwhile closes no socket this one closed (schemaAdmissions.revokeUnless). A
-// socket this pass closed is still closing when it returns: its close frame and its provider's
-// reconnect follow.
-func (s *Service) RecheckSchemaAdmission(ctx context.Context) (int, error) {
-	if s.hooks == nil {
-		return 0, ErrTestHooksOff
-	}
-	return s.recheckSchemaAdmissions(ctx)
 }
 
 // ArmLiveWritePause makes the next live write of artifactID to reach point park there until
