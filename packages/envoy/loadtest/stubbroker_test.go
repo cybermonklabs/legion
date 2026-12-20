@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	brokerwire "github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 )
 
@@ -256,11 +258,37 @@ func TestStubBrokerServesEveryRouteDispatchCalls(t *testing.T) {
 // apiBrokerReach reads the server's api package: for each function and method of it, the methods
 // of the broker client (clientMethods) it calls or takes as a value, directly or through the api
 // functions and the methods of *server it calls. A method is the broker client's where its
-// receiver is s.deps.AgentSecrets, a parameter of type *cipher.Client, or a variable assigned
-// from either or from requireAgentSecrets.
+// receiver is s.deps.AgentSecrets, a parameter of type *cipher.Client, or a variable assigned from
+// either or from the result of type *cipher.Client of an api function or a method of *server
+// (s.readingBrokerCaller's second, say).
 func apiBrokerReach(t *testing.T, clientMethods map[string]map[string]bool) func(handler string) map[string]bool {
 	t.Helper()
 	pkg := readGoPackage(t, apiPackageDir)
+	clientAt := map[string]int{}
+	for _, file := range pkg.files {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Type.Results == nil || fn.Recv != nil && serverReceiver(fn) == "" {
+				continue
+			}
+			place := 0
+			for _, field := range fn.Type.Results.List {
+				if star, ok := field.Type.(*ast.StarExpr); ok && types(star.X) == "cipher.Client" {
+					clientAt[fn.Name.Name] = place
+				}
+				place += max(len(field.Names), 1)
+			}
+		}
+	}
+	callee := func(call *ast.CallExpr) string {
+		switch f := call.Fun.(type) {
+		case *ast.Ident:
+			return f.Name
+		case *ast.SelectorExpr:
+			return f.Sel.Name
+		}
+		return ""
+	}
 	direct, calls := map[string]map[string]bool{}, map[string][]string{}
 	for _, file := range pkg.files {
 		for _, decl := range file.Decls {
@@ -286,9 +314,6 @@ func apiBrokerReach(t *testing.T, clientMethods map[string]map[string]bool) func
 					return clients[e.Name]
 				case *ast.SelectorExpr:
 					return e.Sel.Name == "AgentSecrets"
-				case *ast.CallExpr:
-					sel, ok := e.Fun.(*ast.SelectorExpr)
-					return ok && sel.Sel.Name == "requireAgentSecrets"
 				}
 				return false
 			}
@@ -297,8 +322,19 @@ func apiBrokerReach(t *testing.T, clientMethods map[string]map[string]bool) func
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.AssignStmt:
-					if len(n.Rhs) == 1 && isClient(n.Rhs[0]) {
-						if id, ok := n.Lhs[0].(*ast.Ident); ok {
+					if len(n.Rhs) != 1 {
+						break
+					}
+					place := -1
+					if isClient(n.Rhs[0]) {
+						place = 0
+					} else if call, ok := n.Rhs[0].(*ast.CallExpr); ok {
+						if at, ok := clientAt[callee(call)]; ok {
+							place = at
+						}
+					}
+					if place >= 0 && place < len(n.Lhs) {
+						if id, ok := n.Lhs[place].(*ast.Ident); ok {
 							clients[id.Name] = true
 						}
 					}
@@ -393,25 +429,30 @@ func TestDispatchsBrokerClientTakesTheStandInsAnswers(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := cipher.New(server.URL, tokenFile)
 	ctx := context.Background()
-	for name, list := range map[string]func() (json.RawMessage, error){
-		"Pending":       func() (json.RawMessage, error) { return client.Pending(ctx, "ada") },
-		"Grants":        func() (json.RawMessage, error) { return client.Grants(ctx, "ada") },
-		"MachineLogins": func() (json.RawMessage, error) { return client.MachineLogins(ctx, "ada") },
-		"SignIns":       func() (json.RawMessage, error) { return client.SignIns(ctx, "ada") },
+	for name, list := range map[string]struct {
+		call func() (json.RawMessage, error)
+		want any
+	}{
+		"Pending": {func() (json.RawMessage, error) { return client.Pending(ctx, "ada") },
+			brokerwire.PendingResponse{Pending: []brokerwire.PendingEntry{}}},
+		"Grants": {func() (json.RawMessage, error) { return client.Grants(ctx, "ada") },
+			brokerwire.ApproverGrantsResponse{Grants: []brokerwire.ApproverGrantResp{}}},
+		"MachineLogins": {func() (json.RawMessage, error) { return client.MachineLogins(ctx, "ada") },
+			brokerwire.LauncherCredentialsResponse{Credentials: []brokerwire.LauncherCredentialResp{}}},
+		"SignIns": {func() (json.RawMessage, error) { return client.SignIns(ctx, "ada") },
+			brokerwire.PersonSignInsResponse{SignIns: []brokerwire.PersonSignInResp{}}},
 	} {
-		body, err := list()
+		body, err := list.call()
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
-		var lists map[string][]json.RawMessage
-		if err := json.Unmarshal(body, &lists); err != nil || len(lists) != 1 {
-			t.Errorf("%s answered %s, want one empty list", name, body)
+		want, err := json.Marshal(list.want)
+		if err != nil {
+			t.Fatal(err)
 		}
-		for key, items := range lists {
-			if items == nil || len(items) != 0 {
-				t.Errorf("%s answered %s: %s, want an empty list", name, key, body)
-			}
+		if !bytes.Equal(bytes.TrimSpace(body), want) {
+			t.Errorf("%s answered %s; want the broker's empty answer as its wire type encodes it, %s", name, body, want)
 		}
 	}
 	for name, decide := range map[string]struct {

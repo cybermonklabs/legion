@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -245,7 +245,7 @@ var mixDaemonWrites = map[string]bool{
 // legionDaemonSessionOf is the session of the Legion daemon of the project of issue key.
 func legionDaemonSessionOf(key string) string {
 	project, _, _ := strings.Cut(key, "-")
-	return ciphertoken.LegionDaemonSessionPrefix + project
+	return oauthwire.LegionDaemonSessionPrefix + project
 }
 
 // mixUploads are the writes the replay sends as the upload route's multipart form (mixUpload), each

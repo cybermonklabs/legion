@@ -7,7 +7,7 @@ package main
 // broker of production's, so without the stand-in those routes answer at once with the feature off.
 //
 // Dispatch's own clients are the contract: internal/dispatch/cipher's Client, whose routes and
-// bodies the stand-in serves in the broker's own wire types (internal/cipher/wire), and
+// bodies the stand-in serves as the broker's own wire types (internal/cipher/wire) encode them, and
 // internal/ciphertoken's introspection (IntrospectPath, oauthwire.Introspection).
 // TestStubBrokerServesEveryRouteDispatchCalls reads those routes from Dispatch's code and fails by
 // name on one this stand-in does not serve. Every call must carry, as its bearer, the token the
@@ -37,7 +37,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	brokerwire "github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // The broker routes the stand-in serves, as http.ServeMux patterns: each one Dispatch's broker
@@ -64,21 +63,13 @@ const (
 
 // stubBrokerRoutes is each route the stand-in serves and what it answers there.
 var stubBrokerRoutes = map[string]func(s *stubBroker, r *http.Request) (int, any){
-	stubBrokerPending: func(*stubBroker, *http.Request) (int, any) {
-		return http.StatusOK, brokerwire.PendingResponse{Pending: []brokerwire.PendingEntry{}}
-	},
-	stubBrokerGrants: func(*stubBroker, *http.Request) (int, any) {
-		return http.StatusOK, brokerwire.ApproverGrantsResponse{Grants: []brokerwire.ApproverGrantResp{}}
-	},
-	stubBrokerLaunchers: func(*stubBroker, *http.Request) (int, any) {
-		return http.StatusOK, brokerwire.LauncherCredentialsResponse{Credentials: []brokerwire.LauncherCredentialResp{}}
-	},
-	stubBrokerSignIns: func(*stubBroker, *http.Request) (int, any) {
-		return http.StatusOK, brokerwire.PersonSignInsResponse{SignIns: []brokerwire.PersonSignInResp{}}
-	},
-	stubBrokerApprove: stubBrokerNoRecord,
-	stubBrokerDeny:    stubBrokerNoRecord,
-	stubBrokerDismiss: stubBrokerNoRecord,
+	stubBrokerPending:   stubBrokerEmpty("pending"),
+	stubBrokerGrants:    stubBrokerEmpty("grants"),
+	stubBrokerLaunchers: stubBrokerEmpty("credentials"),
+	stubBrokerSignIns:   stubBrokerEmpty("signins"),
+	stubBrokerApprove:   stubBrokerNoRecord,
+	stubBrokerDeny:      stubBrokerNoRecord,
+	stubBrokerDismiss:   stubBrokerNoRecord,
 	stubBrokerMachineLookup: func(*stubBroker, *http.Request) (int, any) {
 		return http.StatusNotFound, stubBrokerRefusal{Code: "NO_SUCH_CODE", Error: "the stand-in holds no machine login"}
 	},
@@ -128,6 +119,16 @@ type stubBrokerRefusal struct {
 
 func stubBrokerNoRecord(*stubBroker, *http.Request) (int, any) {
 	return http.StatusNotFound, stubBrokerRefusal{Code: "NOT_FOUND", Error: "the stand-in holds no credential request, grant, machine login or sign-in"}
+}
+
+// stubBrokerEmpty answers a list route with its one key, named as the broker's wire types name it,
+// holding an empty list. The load test may not import those types (dispatch-modules'
+// dispatch-cipher-published-only), so TestDispatchsBrokerClientTakesTheStandInsAnswers holds each
+// answer to their encoding.
+func stubBrokerEmpty(key string) func(*stubBroker, *http.Request) (int, any) {
+	return func(*stubBroker, *http.Request) (int, any) {
+		return http.StatusOK, map[string][]struct{}{key: {}}
+	}
 }
 
 // stubBroker answers the broker's routes: token is the bearer every call but the metadata's must
