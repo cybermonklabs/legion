@@ -8,7 +8,7 @@
 # ghcr.io/cybermonklabs/legion/ci. Between the two it runs go-env.sh (the export-go-env input),
 # and last home-rc.sh, which writes ~/.bazelrc.
 #
-# Usage (the action's install step): WITH_BAZEL_DIFF=true|false EXPORT_GO_ENV=true|false bash install.sh
+# Usage (the action's install step): WITH_BAZEL_DIFF=true|false EXPORT_GO_ENV=true|false REPO_CONTENTS=true|name|false bash install.sh
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/ci-tools.sh

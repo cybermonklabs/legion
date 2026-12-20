@@ -46,6 +46,8 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          # The legs' data build links its Go repositories from the fill's repo contents cache.
+          repo-contents: 'true'
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - &publish_install
         name: Publish the declared Bun checkout install
