@@ -1625,7 +1625,7 @@ func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nat
 	if err := c.ensureStream(ctx, js, defaultsAnUnsetCap, at); err != nil {
 		return err
 	}
-	c.holdRetentionLogged(ctx, conn, js, at)
+	_ = at // diagnostic: no retention step
 	return nil
 }
 
