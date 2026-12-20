@@ -2,8 +2,9 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # The boundary inventory's tests, which run the host go in the checkout (testcheckout): go list of
 # the daemon module and type checks of its packages through testtypes, which read the workspace and
-# module files (//:go_work), the daemon module's tree and the Envoy packages it imports (Envoy's
-# go_tree: their non-test Go files and the files they embed). They run in
+# module files (//:go_work), the daemon module's tree and what go list reads of the Envoy packages it
+# imports (Envoy's go_list_files, test files and go.mod files among them, and go_tree, the files they
+# embed). They run in
 # fault_boundary_inventory_test, whose data holds those; fault_test skips them, so a change to the
 # daemon or Envoy outside this package's data reaches that part alone.
 BOUNDARY_INVENTORY = [
@@ -109,6 +110,7 @@ go_test_part(
     data = glob(["testdata/**"]) + [
         "//:go_work",
         "//packages/daemon:tree",
+        "//packages/envoy:go_list_files",
         "//packages/envoy:go_tree",
     ],
 )

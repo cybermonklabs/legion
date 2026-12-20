@@ -197,9 +197,9 @@ bun_script_test(
 # Job test-arm64: `go vet -tags e2e ./...`, the host go's vet with its analyzers, in the checkout:
 # no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
 # job. The host go reads this module, the Envoy packages it imports through go.work, the workspace
-# files and the module cache, so its data are this module's tree, Envoy's go_tree (the non-test Go
-# files of every Envoy package and the files they embed, all the go command compiles of Envoy for
-# this module) and the workspace files.
+# files and the module cache, so its data are this module's tree, Envoy's go_list_files (every file
+# go list reads to load an Envoy package, test files and go.mod files among them) and go_tree (the
+# files Envoy's packages embed), and the workspace files.
 # keep
 step_test(
     name = "go_vet_e2e",
@@ -214,6 +214,7 @@ step_test(
     data = [
         ":tree",
         "//:go_work",
+        "//packages/envoy:go_list_files",
         "//packages/envoy:go_tree",
     ],
     deadline = 1800,
@@ -227,11 +228,15 @@ step_test(
 # Job test-arm64: the module's darwin vet, its e2e-tagged live proofs included (bazel/go/defs.bzl,
 # go_vet_darwin). exclusive: its go vet compiles the module's packages for darwin several at once,
 # the daemon package's 913 files (5.1 GB alone) among them, so it runs alone, as
-# //packages/envoy/infra:go_vet_darwin does. Of Envoy it reads go_tree, as go_vet_e2e does.
+# //packages/envoy/infra:go_vet_darwin does. Of Envoy it reads go_list_files and go_tree, as
+# go_vet_e2e does.
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
-    data = ["//packages/envoy:go_tree"],
+    data = [
+        "//packages/envoy:go_list_files",
+        "//packages/envoy:go_tree",
+    ],
     deadline = 1800,
     tags = ["exclusive"],
 )

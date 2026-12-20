@@ -205,9 +205,10 @@ go_library(
 # The census of the codes the plan routes answer (plan_route_codes_test.go): it type-checks this
 # package, the workflow and intake from their source with the host go in the checkout
 # (testcheckout), whose go list reads the source of every package they import: the daemon module's,
-# Envoy's (its go_tree, the non-test Go files of its packages and the files they embed) and the
-# workspace and module files (//:go_work). It runs in api_census_test, whose data is those; api_test
-# skips it, so a change outside this package's data reaches that part alone.
+# Envoy's (go_list_files, every file go list reads to load an Envoy package, test files and go.mod
+# files among them, and go_tree, the files those packages embed) and the workspace and module files
+# (//:go_work). It runs in api_census_test, whose data is those; api_test skips it, so a change
+# outside this package's data reaches that part alone.
 PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
 # The walk of every comparison of a contract number in the daemon's code
@@ -598,6 +599,7 @@ go_test_part(
     data = [
         "//:go_work",
         "//packages/daemon:tree",
+        "//packages/envoy:go_list_files",
         "//packages/envoy:go_tree",
     ],
     deadline = 900,
