@@ -40,8 +40,9 @@ body: |-
   session's rows do, with their bytes read again from the subagent's own rollout. A subagent's
   own `create_thread` or `fork_thread` task is now one of the session's subagents under that call,
   counted in the pinned bar while it runs and drawn as a card with its own page, where the
-  subagent's page drew it as a plain call. A call a person's stop cut, whose whole output is
-  Codex's own words for it (`aborted by user after …`), reads incomplete, where it read completed.
+  subagent's page drew it as a plain call. A call a person's stop cut, whose whole output is one
+  of Codex's own forms for it (`aborted by user after …`, an `exec_command`'s wall time then
+  `aborted by user`, or `aborted before dispatch`), reads incomplete, where it read completed.
   A subagent's page reads a call whose record has come as that record says, as its card does.
 time: 2026-12-18T23:35:00Z
 custom:
