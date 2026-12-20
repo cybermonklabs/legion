@@ -23,9 +23,6 @@ rig_binaries(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# Job test-arm64: the guard of rig_binaries over fixture collectors, as analysis tests that build
-# nothing: it takes a Go test binary, and refuses a part with tools and a part with services,
-# naming the wrapper each holds (rig_binaries_test.bzl).
 rig_binaries_guard_test(name = "rig_binaries_guard_test")
 
 # Job test-x86_64: the worker image's image target. It runs the build that the step "Build and

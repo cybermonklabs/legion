@@ -25,12 +25,7 @@ def _taken_test_impl(ctx):
 _taken_test = analysistest.make(_taken_test_impl)
 
 def rig_binaries_guard_test(name):
-    """The test_suite name: the guard takes a Go test binary and refuses each part it wraps.
-
-    Each refused part has the rig's own shape (deadline = 0) but for one wrapper, which the
-    refusal must name. Every fixture is manual, and a collector holds each Go test fixture, so no
-    route of CI runs one (.github/scripts/ci-targets/targets.py).
-    """
+    """Keep wrappers out: the rig passes Go-test flags directly to each executable."""
     binary = name + "_binary"
 
     # The guard reads only the executable's runfiles, and no test runs this binary, so any small

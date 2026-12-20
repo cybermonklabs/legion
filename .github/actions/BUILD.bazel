@@ -43,11 +43,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Job test-arm64: the gofmt check of every Go file under .github/actions, such as setup-bazel's
-# test files, which their scripts run outside every module: gofmt -l walks .github/actions in the
-# runfiles of :tree, which holds every action package's all_files (bazel/tree-aggregates.sh keeps
-# the list whole), so a Go file added to any action is checked (.github/scripts/gofmt-check.sh).
-# //:go_work holds go.work's Go version, which is the gofmt's on PATH.
 harness_test(
     name = "gofmt",
     src = "//.github/scripts:gofmt-check.sh",
