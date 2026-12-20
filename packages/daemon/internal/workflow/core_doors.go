@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -469,9 +470,12 @@ func (e *Engine) ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // the standing of the work there, with the start's pull request and the fact's re-admission; the
 // issue is written where its tasks put it, the pod's backstops cancelled and the merge forward
 // dropped as awaitChildren does (holdChildrenWait). from is the phase the move left and movedBack
-// whether it went back. The core tells the awaiting-children notice itself, so this tells none.
+// whether it went back. cause is what the held start was for as the core names it (its heldCause:
+// a move back's own notice reason first, as the engine's heldCause read the notice the move
+// replaced); "" names it as the engine's own move would have. The core tells the awaiting-children
+// notice itself, so this tells none.
 func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, start, from phase.Phase, handoff record.PhaseRow,
-	movedBack bool,
+	movedBack bool, cause string,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -497,7 +501,7 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 	}
 	return e.holdChildrenWait(ctx, tx, s, from, childrenHold{Start: start, Task: task(s.issue, at, handoff, ""), TaskPull: pull.snapshot(),
-		Cause: heldCause(trigger, from, handoff.Role, record.Notice{}, ""), Open: open, Summary: handoff.Summary, Verdict: handoff.Verdict,
+		Cause: cmp.Or(cause, heldCause(trigger, from, handoff.Role, record.Notice{}, "")), Open: open, Summary: handoff.Summary, Verdict: handoff.Verdict,
 		Readmission: readmissionIn(ctx, issue.Key)}, false)
 }
 

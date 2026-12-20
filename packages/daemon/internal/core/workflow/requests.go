@@ -413,6 +413,7 @@ const (
 	restartResend
 	restartEnter
 	restartStopped
+	restartAwaitChildren
 )
 
 // restart is what a retry or a lost worker decides: a refusal, which changes nothing; nothing; the
@@ -467,6 +468,10 @@ func restartOut(s State, at core.Time, r restart) (State, []Effect) {
 			Role: r.owe.Role, Phase: r.owe.Phase, Why: restartsStoppedWords(s.Issue, r.owe, r.limit)}})
 	case restartEnter:
 		st.enterFresh(taskAtIndex(s.Tasks, r.ti), false, Handoff{}, r.reason, Notice{}, r.fresh)
+	case restartAwaitChildren:
+		t := taskAtIndex(s.Tasks, r.ti)
+		step := t.Line[t.At-1]
+		st.awaitChildren(r.ti, t, false, Handoff{}, Notice{Phase: step.Phase, Role: step.Role, Why: r.reason})
 	}
 	return st.s, st.effects
 }
@@ -543,6 +548,11 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 	run, ran := entryRun(s.Runs, t.ID, t.At, r.Role)
 	if !runsFreeAt(s.Tasks, t.ID, t.At) {
 		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, stoodAt(t)))
+	}
+	// An open child that holds the step's phase holds the retried start for the children, as the
+	// engine's retry of the phase did (childrenHoldingSamePhaseStart), its reason the retry's.
+	if (&stepping{s: s}).childrenHold(t, step.Phase) {
+		return restart{kind: restartAwaitChildren, ti: ti, reason: r.Reason}
 	}
 	if !ran || run.Entry == 0 {
 		return restart{kind: restartEnter, ti: ti, fresh: r.Fresh, reason: r.Reason}

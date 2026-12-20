@@ -124,10 +124,14 @@ func childCycleSentences(open []OpenChild) string {
 	return sentences.String()
 }
 
-// heldCause is what the start a wait holds was for: the review that moved the task, or else the
-// completion of the step it left.
-func heldCause(from Phase, ended string, movedBack bool) string {
+// heldCause is what the start a wait holds was for: the reason of the notice the move would have
+// told of the step it ended (replaced: a move back's "moved back to … by the …: …"), as main's
+// engine read it first (awaiting_children.go heldCause, replaced.Reason); else the review that
+// moved the task, or else the completion of the step it left.
+func heldCause(from Phase, ended string, movedBack bool, replaced string) string {
 	switch {
+	case replaced != "":
+		return replaced
 	case from == Reviewing && movedBack:
 		return "a review asked for changes"
 	case from == Reviewing:
