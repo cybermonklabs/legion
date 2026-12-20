@@ -181,6 +181,24 @@ ci_tools_archive(
     row = "jj-aarch64",
 )
 
+# The watchman the worker image ships as jj's filesystem monitor: the row's digest is of the binary
+# itself, the member of the release zip, so the repository holds that one file.
+ci_tools_archive(
+    name = "watchman_linux_amd64",
+    build_file_content = 'exports_files(["watchman"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "watchman",
+    row = "watchman",
+)
+
+ci_tools_archive(
+    name = "watchman_linux_arm64",
+    build_file_content = 'exports_files(["watchman"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "watchman",
+    row = "watchman-aarch64",
+)
+
 ci_tools_archive(
     name = "changie_linux_amd64",
     build_file_content = 'exports_files(["changie"])',
