@@ -39,8 +39,7 @@ import (
 // boot that fails after its record leaves its boot event queued, and the next boot's event takes
 // the sequence after it. Where two or more boots in a row fail after their record, each costs
 // Dispatch one more whole read, logged with the reason boot (ReadReasonBoot), when a whole read the
-// succeeding run serves lands between their boot messages; boots that failed later in their start
-// cost the same before their boot event moved into the record.
+// succeeding run serves lands between their boot messages.
 func (w *workflowRuntime) queueStateBoot(ctx context.Context, tx pgx.Tx, run string, settings api.Settings, schemaVersion int64,
 	moved []record.GatesMoved) error {
 	encoded, err := json.Marshal(settings)
