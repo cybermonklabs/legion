@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A role keep whose send the stream refused as still in process under an earlier publish keeps
+  saying that the earlier publish may be stored after the connection is lost and comes back, so a
+  later refusal of the same keep is never read as a keep that stored nothing.
+time: 2026-12-20T18:30:00Z
+custom:
+  Issue: withdrawal-index-readers
