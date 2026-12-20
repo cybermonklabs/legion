@@ -839,8 +839,8 @@ databases; against an exported stack it kills that stack's second broker, which 
 outlives. Each probe is `natsprobe` (`cmd/natsprobe`), which tries any one subject by
 hand too: as a session it trades the stack's pod token for a broker token. With
 `AGENT_SECRETS_MACHINE_IDENTITY=kubernetes` and `AGENT_SECRETS_KEY_DIR` set, it proves
-`key.pem` in that directory and stops before the trade when that file cannot be read, as
-when it is missing; otherwise it proves a fresh key. A `dev-stack.sh` banner exports
+`key.pem` in that directory and stops before the trade when that file cannot be read or is
+not a PKCS#8 P-256 key; otherwise it proves a fresh key. A `dev-stack.sh` banner exports
 `AGENT_SECRETS_KEY_DIR` for a directory with no `key.pem`, so in that shell run the probe as
 `callout-check.sh` does, under `env -i` with only the variables a trade reads, or unset
 `AGENT_SECRETS_KEY_DIR` first. As a service it presents `--service-token-file`, and

@@ -11,7 +11,7 @@
 // AGENT_SECRETS_MACHINE_IDENTITY and its variables, AGENT_SECRETS_SESSION, AGENT_SECRETS_PROJECTS;
 // internal/cipherclient). With AGENT_SECRETS_MACHINE_IDENTITY=kubernetes and AGENT_SECRETS_KEY_DIR
 // set, it proves key.pem in that directory and stops before the trade when that file cannot be
-// read, as when it is missing (cipherclient.MachineKey); otherwise it proves a fresh key. A
+// read or is not a PKCS#8 P-256 key (cipherclient.MachineKey); otherwise it proves a fresh key. A
 // dev-stack.sh banner shell exports AGENT_SECRETS_KEY_DIR for a directory with no key.pem, so a
 // hand run there unsets it or runs under env -i with only the variables a trade reads, as
 // scripts/callout-check.sh does. It presents the token with natscred.Session. With a service flag
