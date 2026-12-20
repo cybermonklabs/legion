@@ -22,8 +22,8 @@ import (
 // a transaction it rolls back: the same plan then scans pull_requests, so the check can see a scan.
 //
 // The fault it catches is a read of the stacked merges that scans pull_requests at each merge into
-// a branch that is not another issue's, as before the index, or a query whose state is a parameter
-// the partial index's predicate cannot be proved from.
+// a branch that is not another issue's, or a query whose state is a parameter the partial index's
+// predicate cannot be proved from.
 func TestTheStackedMergesOfABaseAreOneIndexedRead(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
