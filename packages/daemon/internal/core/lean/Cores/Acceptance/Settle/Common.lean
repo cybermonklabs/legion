@@ -31,7 +31,7 @@ theorem settleMovesFor_copy : SettleMovesFor settleAttestations := fun st hN => 
 def SettlePassesFor (f : State → Core.Time → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
     ∃ A A' B C D : Stepping,
-      AttestationsSettled { s, effects := [], «at» := t } A ∧ SignOffsSettled A A' ∧ RunsEnded none A' B ∧
+      AttestationsSettled { s, effects := [], «at» := t } A ∧ SignOffsRested A A' ∧ RunsEnded none A' B ∧
         HeldReleased B C ∧ JoinedAgain C D ∧ f s t = ((returnLacking D).s, (returnLacking D).effects)
 
 /-- Control: the registered theorem's proof term proves `SettlePassesFor` of the copy's `settle`. -/
@@ -55,12 +55,12 @@ theorem settleWith_passes (p : Stepping → Stepping)
   have hNA : ((p { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup := by
     rw [hA.2.2.2.2.1]
     exact hN
-  have hS := signOffs_settled (p { s, effects := [], «at» := t }) hNA
+  have hS := signOffsRested_copy (p { s, effects := [], «at» := t }) hNA
   have hR := runsEnded_endOverRuns (settleSignOffsToRest (p { s, effects := [], «at» := t })) none
   have hNB : ((endOverRuns (settleSignOffsToRest (p { s, effects := [], «at» := t })) none).s.tasks.map (·.id)).Nodup := by
     rw [hR]
     show ((settleSignOffsToRest (p { s, effects := [], «at» := t })).s.tasks.map (·.id)).Nodup
-    rw [(signOffs_frame _ hNA).1]
+    rw [SignOffRestEnds.rest_ids _ hNA]
     exact hNA
   exact ⟨_, _, _, _, _, hA, hS, hR, heldReleased_releaseHeldRetro _ hNB, joinedAgain_joinCarried _, rfl⟩
 

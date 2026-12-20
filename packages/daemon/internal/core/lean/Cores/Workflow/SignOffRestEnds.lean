@@ -22,6 +22,13 @@ module proves that bound is never reached, at every stepping whose tasks' ids ar
   no acceptance at its place; the finish makes passed tasks done; no write touches another task but to make a passed
   task done.
 - So past the measure more rounds change nothing (`rounds_stable`), and the bound is past the measure (`rested`).
+
+The premise, distinct task ids, is the workflow State's input contract (`C5Frames.DistinctTasks`: `plan.FromBlocks`
+refuses one id on two task blocks, `packages/daemon/internal/plan/blocks.go`, and `plan_tasks` is keyed by
+`(issue, generation, task)`; the ledger's WF-1/PG-C1), which every step keeps (`DoneKept.step_nodup`). At a `Settle`
+the rest loop runs on the attestation settle's output, which keeps the input's ids (`SettleFrame.settled_settle`); at
+the sign-off event on the input with the acceptance's row written, which writes no task. `SettlePasses.settle_passes`
+and `SignOffEvent.signOff_applied` take it as `hN`.
 -/
 
 namespace Workflow.SignOffRestEnds
@@ -449,6 +456,35 @@ theorem measure_pass (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) :
       simp only [↓reduceIte]
       exact Nat.le_trans (measure_move_signed hlt hNb hs) hb)
 
+/-- A pass that moved no task left the stepping as it was. -/
+theorem settleSignOffs_unmoved (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (h : (settleSignOffs x).2 = false) : (settleSignOffs x).1 = x :=
+  settleSignOffs_of_pair (fun r => r.2 = false → r.1 = x) x hN (fun _ => rfl)
+    (fun _ _ _ _ _ _ _ hc => absurd hc (by simp)) h
+
+/-- A pass that moved a task changed the stepping: it lowered the measure. -/
+theorem settleSignOffs_moved (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (h : (settleSignOffs x).2 = true) : (settleSignOffs x).1 ≠ x := by
+  intro he
+  have hp := measure_pass x hN
+  rw [h, he] at hp
+  simp only [↓reduceIte] at hp
+  omega
+
+/-- The pass run to rest keeps every task's id. -/
+theorem rest_ids (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) :
+    (settleSignOffsToRest x).s.tasks.map (·.id) = x.s.tasks.map (·.id) :=
+  SignOffRest.settleSignOffsToRest_induct (fun y => y.s.tasks.map (·.id) = x.s.tasks.map (·.id))
+    (fun y hy => (SignOffRest.signOffLoop_ids y (by rw [hy]; exact hN)).trans hy)
+    (fun _ y hy _ _ => ((settled_settle _ (by rw [hy]; exact hN)).2.2.1).trans hy) x rfl
+
+/-- Where no task stands signed off, the pass run to rest changes nothing. -/
+theorem rest_none (x : Stepping)
+    (hn : ∀ k, k < x.s.tasks.length → signedOff x.s (x.s.tasks.getD k default) = false) :
+    settleSignOffsToRest x = x := by
+  unfold settleSignOffsToRest
+  simp only [signOffRounds, SignOffRest.settleSignOffs_none x hn, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+
 /-! ## The rounds end -/
 
 /-- **Past the measure, more rounds change nothing**: each round that goes on lowers the measure. -/
@@ -501,5 +537,7 @@ theorem rested (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (k : Nat) :
 #guard_msgs in #print axioms rounds_stable
 /-- info: 'Workflow.SignOffRestEnds.rested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rested
+/-- info: 'Workflow.SignOffRestEnds.rest_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rest_none
 
 end Workflow.SignOffRestEnds

@@ -172,43 +172,12 @@ def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : 
                                body := row.report } ended worked)
   return st
 
-/-- `settleAttestationOf` (`Step.lean`) over the gate `gate`. -/
-def settleAttestationOfGate (gate : Stepping → Nat → Bool × Stepping) (settled : State) (t : Task) (st : Stepping) :
-    Stepping := Id.run do
-  let (ti, _) := taskIndex st.s.tasks t.id
-  let (_, ready) := joinInputs settled.tasks t
-  if !implements t && ready &&
-      (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-      !joinedCurrent settled.tasks t && t.«at» != 0 then
-    return rejoinAttester st ti
-  let (step, ok) := stepAt t t.«at»
-  if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
-    return st
-  let row := rowAt st.s.rows t.id t.«at» step.role
-  if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
-    return st
-  let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
-    return rejoinAttester st ti
-  if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
-        (!row.decision.person || row.commit != "" || row.record != "")) then
-    return st
-  let (word, writer) := handoffOf step.phase
-  let word := if writer != row.role then "" else word
-  let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
-  let (ended, worked) := moveEnding st.s t step.phase row entry
-  return acceptedMove step.phase t st.effects.length
-    (moveOnGate gate st ti { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary,
-                             body := row.report } ended worked)
-
-/-- `signOffWalk` (`Step.lean`) over the gate `gate`: one loop giving the stepping and the ids it moved. -/
-def signOffWalkGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping × List String := Id.run do
+/-- `settleSignOffs` (`Step.lean`) over the gate `gate`: the pass, and whether it moved a task. -/
+def settleSignOffsGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping × Bool := Id.run do
   if st.s.lingers || signOffHeld st.s then
-    return (st, [])
+    return (st, false)
   let mut st := st
-  let mut moved : List String := []
+  let mut moved := false
   for ti in [0:st.s.tasks.length] do
     let t := st.s.tasks.getD ti default
     if !signedOff st.s t then
@@ -218,32 +187,20 @@ def signOffWalkGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (_, worked) := endingOf st.s t Accepting row entry
     st := acceptedMove step.phase t st.effects.length (moveOnGate gate st ti (acceptedReport st.s t) default worked)
-    moved := moved ++ [t.id]
+    moved := true
   return (st, moved)
 
-/-- `signOffLoop` (`Step.lean`) over the gate `gate`. -/
-def signOffLoopGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping :=
-  (signOffWalkGate gate st).1
+/-- `signOffRounds` (`Step.lean`) over the gate `gate`. -/
+def signOffRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    match settleSignOffsGate gate st with
+    | (out, moved) =>
+      if moved && out.s.attests then signOffRoundsGate gate fuel (settleAttestationsGate gate out) else out
 
-/-- `signOffMoved` (`Step.lean`) over the gate `gate`. -/
-def signOffMovedGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : List String :=
-  (signOffWalkGate gate st).2
-
-/-- `resettleMoved` (`Step.lean`) over the gate `gate`. -/
-def resettleMovedGate (gate : Stepping → Nat → Bool × Stepping) (settled : State) (moved : List String)
-    (st : Stepping) : Stepping := Id.run do
-  let mut st := st
-  for id in moved do
-    let (t, ok) := taskOf settled.tasks id
-    if ok then
-      st := settleAttestationOfGate gate settled t st
-  return st
-
-/-- `settleSignOffs` (`Step.lean`) over the gate `gate`. -/
-def settleSignOffsGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping :=
-  let out := signOffLoopGate gate st
-  let moved := signOffMovedGate gate st
-  if !out.s.attests || moved.isEmpty then out else resettleMovedGate gate out.s moved out
+/-- `settleSignOffsToRest` (`Step.lean`) over the gate `gate`. -/
+def settleSignOffsToRestGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping :=
+  signOffRoundsGate gate ((st.s.tasks.map (·.line.length)).sum + 1) st
 
 /-- `applyOnMain` (`Step.lean:543-548`) over the gate `gate`. -/
 def applyOnMainGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) («at» : Core.Time) (ti : Nat)
@@ -462,7 +419,7 @@ where
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := returnLacking (joinCarried (releaseHeldRetro
-    (endOverRuns (settleSignOffsGate gate (settleAttestationsGate gate st)) none)))
+    (endOverRuns (settleSignOffsToRestGate gate (settleAttestationsGate gate st)) none)))
   (st.s, st.effects)
 
 /-- `signOff` (`Step.lean`) over the gate `gate`. -/
@@ -472,7 +429,7 @@ def signOffGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ 
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
-    let st := settleSignOffsGate gate
+    let st := settleSignOffsToRestGate gate
       { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
     (st.s, st.effects)
 
@@ -510,40 +467,27 @@ theorem settleAttestationsGate_copy : settleAttestationsGate mergeAttested = set
   unfold settleAttestationsGate settleAttestations
   rw [moveOnGate_copy]
 
-theorem settleAttestationOfGate_copy : settleAttestationOfGate mergeAttested = settleAttestationOf := by
-  funext settled t st
-  unfold settleAttestationOfGate settleAttestationOf
-  rw [moveOnGate_copy]
-
-theorem signOffWalkGate_copy : signOffWalkGate mergeAttested = signOffWalk := by
-  funext st
-  unfold signOffWalkGate signOffWalk
-  rw [moveOnGate_copy]
-
-theorem signOffLoopGate_copy : signOffLoopGate mergeAttested = signOffLoop := by
-  funext st
-  unfold signOffLoopGate signOffLoop
-  rw [signOffWalkGate_copy]
-
-theorem signOffMovedGate_copy : signOffMovedGate mergeAttested = signOffMoved := by
-  funext st
-  unfold signOffMovedGate signOffMoved
-  rw [signOffWalkGate_copy]
-
-theorem resettleMovedGate_copy : resettleMovedGate mergeAttested = resettleMoved := by
-  funext settled moved st
-  unfold resettleMovedGate resettleMoved
-  rw [settleAttestationOfGate_copy]
-
 theorem settleSignOffsGate_copy : settleSignOffsGate mergeAttested = settleSignOffs := by
   funext st
   unfold settleSignOffsGate settleSignOffs
-  rw [signOffLoopGate_copy, signOffMovedGate_copy, resettleMovedGate_copy]
+  rw [moveOnGate_copy]
+
+theorem signOffRoundsGate_copy : ∀ n, signOffRoundsGate mergeAttested n = signOffRounds n
+  | 0 => by funext st; rfl
+  | n + 1 => by
+    funext st
+    simp only [signOffRoundsGate, signOffRounds, settleSignOffsGate_copy, settleAttestationsGate_copy,
+      signOffRoundsGate_copy n]
+
+theorem settleSignOffsToRestGate_copy : settleSignOffsToRestGate mergeAttested = settleSignOffsToRest := by
+  funext st
+  unfold settleSignOffsToRestGate settleSignOffsToRest
+  rw [signOffRoundsGate_copy]
 
 theorem signOffGate_copy : signOffGate mergeAttested = signOff := by
   funext s at_ task
   unfold signOffGate signOff
-  rw [settleSignOffsGate_copy]
+  rw [settleSignOffsToRestGate_copy]
 
 theorem applyOnMainGate_copy : applyOnMainGate mergeAttested = applyOnMain := by
   funext st at_ ti carried ended worked head
@@ -568,7 +512,7 @@ theorem reportGate_copy : reportGate mergeAttested = report := by
 theorem stepGate_copy : stepGate mergeAttested = step := by
   funext s e
   unfold stepGate step settleGate settle
-  rw [reportGate_copy, pullRequestEventGate_copy, settleAttestationsGate_copy, settleSignOffsGate_copy,
+  rw [reportGate_copy, pullRequestEventGate_copy, settleAttestationsGate_copy, settleSignOffsToRestGate_copy,
     signOffGate_copy]
 
 /-- The planted step: the copy's step with the merge's gate `mergeAttested` replaced by `todayGate`. -/

@@ -29,14 +29,14 @@ retro run; the fault writes none. -/
 theorem refutes :
     ¬ ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
       ∃ A A' B C D : Stepping,
-        AttestationsSettled { s, effects := [], «at» := t } A ∧ SignOffRules.SignOffsSettled A A' ∧
+        AttestationsSettled { s, effects := [], «at» := t } A ∧ SettlePasses.SignOffsRested A A' ∧
           RunsEnded none A' B ∧ HeldReleased B C ∧ JoinedAgain C D ∧ settle s t = (D.s, D.effects) := by
   intro h
   obtain ⟨A, A', B, C, D, hA, hA', hB, hC, hD, hS⟩ := h settleState 300 (by decide)
   have hA0 := hA.2.1 (Or.inl rfl)
   subst hA0
   have hA'0 : A' = { s := settleState, effects := [], «at» := 300 } :=
-    SignOffRules.signOffs_none hA' (by decide +kernel)
+    signOffsRested_none hA' (by decide +kernel)
   subst hA'0
   have hE : (runEnds settleState [] none).1.any (fun e => e.kind == EffectEndStep) = true := by decide +kernel
   have hF : (settle settleState 300).2.any (fun e => e.kind == EffectEndStep) = false := by decide +kernel

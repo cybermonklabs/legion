@@ -78,10 +78,10 @@ theorem movedStep_names {st : Stepping} {k : Nat} {X Y : Stepping} (h : MovedSte
   simp only [hph, beq_self_eq_true, ↓reduceIte]
   exact markAccepted_names _ _ _ _
 
-/-- The copy's sign-off pass names the accepted place, at every stepping whose task ids are distinct: along the pass's
-loop (`signOffLoop`, the pass before its re-settle), each task signed off when the loop reaches it is moved by a move
-whose starts name the step the owner accepted. The re-settle's own moves are the attestation settle's, named by
-`movedStep_names` (INFRA-6532 S4). -/
+/-- The copy's sign-off pass names the accepted place, at every stepping whose task ids are distinct: along the pass
+(`signOffLoop`), each task signed off when the pass reaches it is moved by a move whose starts name the step the owner
+accepted. The moves of the attestation settle that runs between the rounds of the pass run to rest are the attestation
+settle's, named by `movedStep_names` (INFRA-6532 S4). -/
 theorem copy_signOffs_name (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (hl : st.s.lingers = false)
     (hh : ¬ AcceptanceHeld st.s) :
     ∃ X : Nat → Stepping, X 0 = st ∧ X st.s.tasks.length = signOffLoop st ∧

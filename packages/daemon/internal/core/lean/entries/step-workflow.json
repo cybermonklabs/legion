@@ -141,7 +141,8 @@
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "Cores.Workflow.Witnesses.ReachMergeMissing",
       "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
-      "Cores.Workflow.Faults.SignOffNoResettle"
+      "Cores.Workflow.SignOffRestEnds",
+      "Cores.Workflow.SignOffRest"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -427,6 +428,46 @@
       "name": "Workflow.settle_passes",
       "module": "Cores.Workflow.SettlePasses",
       "test": "TestLean_settle_passes"
+    },
+    {
+      "name": "Workflow.attestationsSettled_copy",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_attestationsSettled_copy"
+    },
+    {
+      "name": "Workflow.signOffsRested_copy",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_signOffsRested_copy"
+    },
+    {
+      "name": "Workflow.signOffsRested_none",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_signOffsRested_none"
+    },
+    {
+      "name": "Workflow.SignOffRestEnds.measure_pass",
+      "module": "Cores.Workflow.SignOffRestEnds",
+      "test": "TestLean_SignOffRestEnds_measure_pass"
+    },
+    {
+      "name": "Workflow.SignOffRestEnds.measure_settle",
+      "module": "Cores.Workflow.SignOffRestEnds",
+      "test": "TestLean_SignOffRestEnds_measure_settle"
+    },
+    {
+      "name": "Workflow.SignOffRestEnds.rounds_stable",
+      "module": "Cores.Workflow.SignOffRestEnds",
+      "test": "TestLean_SignOffRestEnds_rounds_stable"
+    },
+    {
+      "name": "Workflow.SignOffRestEnds.rested",
+      "module": "Cores.Workflow.SignOffRestEnds",
+      "test": "TestLean_SignOffRestEnds_rested"
+    },
+    {
+      "name": "Workflow.SignOffRestEnds.rest_none",
+      "module": "Cores.Workflow.SignOffRestEnds",
+      "test": "TestLean_SignOffRestEnds_rest_none"
     },
     {
       "name": "Workflow.settle_passes_coverage",
@@ -2607,6 +2648,11 @@
       "name": "Workflow.SettleDetermined.settled_determines",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_settled_determines"
+    },
+    {
+      "name": "Workflow.SettleDetermined.signOffsRested_unique",
+      "module": "Cores.Workflow.SettleDetermined",
+      "test": "TestLean_SettleDetermined_signOffsRested_unique"
     },
     {
       "name": "Workflow.SettleDetermined.settled_is_the_copy",
@@ -5769,29 +5815,14 @@
       "test": "TestLean_SignOffCases_attesting_moves_silently"
     },
     {
-      "name": "Workflow.Ok.settleSignOffs",
+      "name": "Workflow.Ok.settleSignOffsToRest",
       "module": "Cores.Workflow.C5",
-      "test": "TestLean_Ok_settleSignOffs"
+      "test": "TestLean_Ok_settleSignOffsToRest"
     },
     {
-      "name": "Workflow.AddsOwes.settleSignOffs",
+      "name": "Workflow.AddsOwes.settleSignOffsToRest",
       "module": "Cores.Workflow.C5Settle",
-      "test": "TestLean_AddsOwes_settleSignOffs"
-    },
-    {
-      "name": "Workflow.Faults.SignOffNoResettle.differs",
-      "module": "Cores.Workflow.Faults.SignOffNoResettle",
-      "test": "TestLean_Faults_SignOffNoResettle_differs"
-    },
-    {
-      "name": "Workflow.Faults.SignOffNoResettle.refutes",
-      "module": "Cores.Workflow.Faults.SignOffNoResettle",
-      "test": "TestLean_Faults_SignOffNoResettle_refutes"
-    },
-    {
-      "name": "Workflow.Faults.SignOffNoResettle.copy_meets",
-      "module": "Cores.Workflow.Faults.SignOffNoResettle",
-      "test": "TestLean_Faults_SignOffNoResettle_copy_meets"
+      "test": "TestLean_AddsOwes_settleSignOffsToRest"
     },
     {
       "name": "Workflow.Faults.SignOffIgnored.differs",
@@ -6999,9 +7030,9 @@
       "test": "TestLean_Faults_ProgressUnreadWaits_control"
     },
     {
-      "name": "Workflow.ProgressReport.settle_keeps_of",
-      "module": "Cores.Workflow.ProgressAttestPass",
-      "test": "TestLean_ProgressReport_settle_keeps_of"
+      "name": "Workflow.SignOffRest.settleAttestations_of",
+      "module": "Cores.Workflow.SignOffRest",
+      "test": "TestLean_SignOffRest_settleAttestations_of"
     },
     {
       "name": "Workflow.ProgressReport.settle_preserves",
@@ -8244,14 +8275,14 @@
       "test": "TestLean_ProgressSettle_eventKeeps_settle_of"
     },
     {
-      "name": "Workflow.ProgressSignOff.settleSignOffs_of",
+      "name": "Workflow.ProgressSignOff.signOffLoop_of",
       "module": "Cores.Workflow.ProgressSignOff",
-      "test": "TestLean_ProgressSignOff_settleSignOffs_of"
+      "test": "TestLean_ProgressSignOff_signOffLoop_of"
     },
     {
-      "name": "Workflow.ProgressSignOff.settleSignOffs_keeps",
+      "name": "Workflow.ProgressSignOff.settleSignOffsToRest_keeps",
       "module": "Cores.Workflow.ProgressSignOff",
-      "test": "TestLean_ProgressSignOff_settleSignOffs_keeps"
+      "test": "TestLean_ProgressSignOff_settleSignOffsToRest_keeps"
     },
     {
       "name": "Workflow.ProgressSignOff.signOff_cases",
@@ -8534,14 +8565,24 @@
       "test": "TestLean_Witnesses_SignOffSettleUnfixed_signed_after_attestations"
     },
     {
-      "name": "Workflow.Witnesses.SignOffSettleUnfixed.readings_differ",
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.readings_agree",
       "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
-      "test": "TestLean_Witnesses_SignOffSettleUnfixed_readings_differ"
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_readings_agree"
     },
     {
-      "name": "Workflow.Witnesses.SignOffSettleUnfixed.signOff_records",
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.differs",
       "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
-      "test": "TestLean_Witnesses_SignOffSettleUnfixed_signOff_records"
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_differs"
+    },
+    {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.refutes",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_refutes"
+    },
+    {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.copy_meets",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_copy_meets"
     },
     {
       "name": "Workflow.Witnesses.SignOffSettleUnfixed.control",
@@ -8662,14 +8703,14 @@
       "refutes": "TestStepAgreesWithLean"
     },
     {
-      "id": "sign-off-no-resettle",
+      "id": "sign-off-targeted-resettle",
       "kind": "lean",
-      "module": "Cores.Workflow.Faults.SignOffNoResettle",
-      "refutes": "Workflow.SignOffRules.signOffsFor_copy",
-      "witness": "Workflow.Faults.SignOffNoResettle.refutes",
-      "test": "TestLean_Faults_SignOffNoResettle_refutes",
-      "valid": "Workflow.Faults.SignOffNoResettle.copy_meets",
-      "valid_test": "TestLean_Faults_SignOffNoResettle_copy_meets"
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "refutes": "Workflow.signOffsRested_copy",
+      "witness": "Workflow.Witnesses.SignOffSettleUnfixed.refutes",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_refutes",
+      "valid": "Workflow.Witnesses.SignOffSettleUnfixed.copy_meets",
+      "valid_test": "TestLean_Witnesses_SignOffSettleUnfixed_copy_meets"
     },
     {
       "id": "open-on-resend-open-once",

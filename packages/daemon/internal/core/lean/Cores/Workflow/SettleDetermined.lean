@@ -1307,4 +1307,51 @@ info: 'Workflow.SettleDetermined.solo_shape_rejects' depends on axioms: [propext
 -/
 #guard_msgs in #print axioms solo_shape_rejects
 
+/-- `SignOffsRested`, the second pass of `settle_passes`, fixes its output: two runs of its rounds from one input agree
+round by round (`SignOffRules.signOffs_unique`, `settled_determines`), so they end at one round. -/
+theorem signOffsRested_unique {st A B : Stepping} (hA : SignOffsRested st A) (hB : SignOffsRested st B) : A = B := by
+  obtain ⟨n, X, Y, hX0, hYn, hset, hgo, hend⟩ := hA
+  obtain ⟨n', X', Y', hX0', hYn', hset', hgo', hend'⟩ := hB
+  have key : ∀ k, k ≤ n → k ≤ n' → X k = X' k ∧ Y k = Y' k := by
+    intro k
+    induction k with
+    | zero =>
+      intro h1 h2
+      have hx : X 0 = X' 0 := hX0.trans hX0'.symm
+      refine ⟨hx, ?_⟩
+      have h := hset' 0 h2
+      rw [← hx] at h
+      exact SignOffRules.signOffs_unique (hset 0 h1) h
+    | succ k ih =>
+      intro h1 h2
+      obtain ⟨hx, hy⟩ := ih (by omega) (by omega)
+      have hx' : X (k + 1) = X' (k + 1) := by
+        have h := (hgo' k (by omega)).2.2
+        rw [← hy] at h
+        exact settled_determines (hgo k (by omega)).2.2 h
+      refine ⟨hx', ?_⟩
+      have h := hset' (k + 1) h2
+      rw [← hx'] at h
+      exact SignOffRules.signOffs_unique (hset (k + 1) h1) h
+  have hnn : n = n' := by
+    rcases Nat.lt_trichotomy n n' with hl | he | hl
+    · obtain ⟨hx, hy⟩ := key n (Nat.le_refl _) (Nat.le_of_lt hl)
+      obtain ⟨hne, hatt, -⟩ := hgo' n hl
+      rcases hend with h | h
+      · exact absurd (hy.symm.trans (h.trans hx)) hne
+      · rw [hy, hatt] at h; exact absurd h (by decide)
+    · exact he
+    · obtain ⟨hx, hy⟩ := key n' (Nat.le_of_lt hl) (Nat.le_refl _)
+      obtain ⟨hne, hatt, -⟩ := hgo n' hl
+      rcases hend' with h | h
+      · exact absurd (hy.trans (h.trans hx.symm)) hne
+      · rw [← hy, hatt] at h; exact absurd h (by decide)
+  subst hnn
+  rw [← hYn, ← hYn', (key n (Nat.le_refl _) (Nat.le_refl _)).2]
+
+/--
+info: 'Workflow.SettleDetermined.signOffsRested_unique' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms signOffsRested_unique
+
 end Workflow.SettleDetermined

@@ -45,7 +45,7 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
     have := congrArg Task.state hA0
     rw [ha] at this
     simpa using this
-  have hAA : A' = A := SignOffRules.signOffs_none hA' fun k hk hs => by
+  have hAA : A' = A := signOffsRested_none hA' fun k hk hs => by
     rw [hlen] at hk
     have hk0 : k = 0 := by omega
     subst hk0

@@ -209,7 +209,39 @@ func TestLean_SettleRules_runOver_iff(t *testing.T) {
 }
 
 var settlePasses = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettlePasses",
-	"Workflow.settle_passes", "Workflow.settle_passes_coverage")
+	"Workflow.settle_passes", "Workflow.settle_passes_coverage", "Workflow.attestationsSettled_copy",
+	"Workflow.signOffsRested_copy", "Workflow.signOffsRested_none")
+
+func TestLean_attestationsSettled_copy(t *testing.T) {
+	settlePasses.Check(t, "Workflow.attestationsSettled_copy")
+}
+func TestLean_signOffsRested_copy(t *testing.T) {
+	settlePasses.Check(t, "Workflow.signOffsRested_copy")
+}
+func TestLean_signOffsRested_none(t *testing.T) {
+	settlePasses.Check(t, "Workflow.signOffsRested_none")
+}
+
+// The sign-off pass run to rest ends within the copy's bound (INFRA-6532 S4).
+var signOffRestEnds = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffRestEnds",
+	"Workflow.SignOffRestEnds.measure_pass", "Workflow.SignOffRestEnds.measure_settle",
+	"Workflow.SignOffRestEnds.rounds_stable", "Workflow.SignOffRestEnds.rested", "Workflow.SignOffRestEnds.rest_none")
+
+func TestLean_SignOffRestEnds_measure_pass(t *testing.T) {
+	signOffRestEnds.Check(t, "Workflow.SignOffRestEnds.measure_pass")
+}
+func TestLean_SignOffRestEnds_measure_settle(t *testing.T) {
+	signOffRestEnds.Check(t, "Workflow.SignOffRestEnds.measure_settle")
+}
+func TestLean_SignOffRestEnds_rounds_stable(t *testing.T) {
+	signOffRestEnds.Check(t, "Workflow.SignOffRestEnds.rounds_stable")
+}
+func TestLean_SignOffRestEnds_rested(t *testing.T) {
+	signOffRestEnds.Check(t, "Workflow.SignOffRestEnds.rested")
+}
+func TestLean_SignOffRestEnds_rest_none(t *testing.T) {
+	signOffRestEnds.Check(t, "Workflow.SignOffRestEnds.rest_none")
+}
 
 func TestLean_settle_passes(t *testing.T) { settlePasses.Check(t, "Workflow.settle_passes") }
 func TestLean_settle_passes_coverage(t *testing.T) {

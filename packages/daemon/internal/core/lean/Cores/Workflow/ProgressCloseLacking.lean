@@ -133,8 +133,8 @@ theorem joinCarried_ids (st : Stepping) : (joinCarried st).s.tasks.map (·.id) =
     exact hids2.trans hb
 
 /-- The stepping the settle's first two passes leave: the settle of the attestations (`settleAttestations`, on #10082's
-copy one pass, the finish then each task read once against the tasks the finish left), then the owner's sign-offs
-(`settleSignOffs`). Where one more pass of the settle of the attestations would change its tasks, that is the SHARED
+copy one pass, the finish then each task read once against the tasks the finish left), then the owner's sign-offs run
+to rest (`settleSignOffsToRest`). Where one more pass of the settle of the attestations would change its tasks, that is the SHARED
 stall `SettleUnfixed` (row "Settle fixpoint"); `fix_rule` reads the stepping where it would not. -/
 def settleFix (s : State) («at» : Core.Time) : Stepping :=
   settleSignOffsToRest (settleAttestations { s, effects := [], «at» := «at» })
@@ -146,18 +146,19 @@ theorem ok_settleAttestationsFix (s : State) («at» : Core.Time) :
   have h0 : Ok s (NewSettle «at») s.applied { s, effects := [], «at» := «at» } :=
     ok_initAt «at» (by rw [he]; decide)
   exact Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
-    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))))⟩) (Or.inr he)
+    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))))⟩) (Or.inr (Or.inl he))
 
 /-- The settle's first two passes meet the contract of the event (`Ok`): the input's lines on each task, among them;
 and, where the input's ids are distinct, they keep them. -/
 theorem ok_settleFix (s : State) («at» : Core.Time) :
     Ok s (NewSettle «at») s.applied (settleFix s «at») ∧
       (C5Frames.DistinctTasks s → (settleFix s «at»).s.tasks.map (·.id) = s.tasks.map (·.id)) :=
-  Ok.settleSignOffs (ok_settleAttestationsFix s «at») (Or.inl rfl)
-    (fun hd => (SettleFrame.settled_settle { s, effects := [], «at» := «at» } hd).2.2.1)
-    (fun hk => by
-      rw [show (NewSettle «at»).kind = EventSettle from rfl] at hk
-      exact absurd hk (by decide))
+  have he : (NewSettle «at»).kind = EventSettle := rfl
+  have hW0 : WaitsEntered s (NewSettle «at») { s, effects := [], «at» := «at» } := fun ha hl i hi hr hw =>
+    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, _, WaitsFrame.getD_mem hi, rfl, hr, hw, rfl⟩⟩))))
+  have h := Ok.settleSignOffsToRest (ok_settleAttestationsFix s «at») (Or.inl rfl) fun hd =>
+    ⟨(SettleFrame.settled_settle { s, effects := [], «at» := «at» } hd).2.2.1, hW0.settleAttestations hd⟩
+  ⟨h.1, fun hd => (h.2 hd).1⟩
 
 /-- The state the settle's last pass reads keeps the input's ids, a line of an input task on each task, the plan's
 attests and the tree's lingers. -/
@@ -569,9 +570,10 @@ theorem settleFix_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.
 /-- Where the plan does not attest, or the settle of the attestations leaves no task signed off, the sign-off pass adds
 no case to the SHARED stall `SettleUnfixed`: on a plan that does not attest the settle of the attestations changes
 nothing, before the pass or after it (`SettleFrame.settle_idle`); with no task signed off the pass changes nothing
-(`SignOffRules.signOffs_none`). On a plan that attests, where a task stands signed off, the stall reads the stepping
-after that task's sign-off move, and there the two readings can differ (`Witnesses/SignOffSettleUnfixed.lean`,
-`readings_differ`). -/
+(`SignOffRestEnds.rest_none`). On a plan that attests, where a task stands signed off, the stall reads the stepping
+the sign-offs run to rest leave, after the attestation settle that follows each pass that moved a task; at the state
+where the old pass, which settled again only the tasks it moved, left a task unsettled, the settle is fixed after the
+sign-off (`Witnesses/SignOffSettleUnfixed.lean`, `readings_agree`). -/
 theorem settleUnfixed_settleFix (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup)
     (h : s.attests = false ∨ ∀ k < (settleAttestations { s, effects := [], «at» := «at» }).s.tasks.length,
       ¬ SignOffRules.SignedOff (settleAttestations { s, effects := [], «at» := «at» }).s
@@ -589,7 +591,11 @@ theorem settleUnfixed_settleFix (s : State) («at» : Core.Time) (hN : (s.tasks.
   · have hNA : ((settleAttestations { s, effects := [], «at» := «at» }).s.tasks.map (·.id)).Nodup := by
       rw [(SettleFrame.settled_settle { s, effects := [], «at» := «at» } hN).2.2.1]; exact hN
     unfold settleFix
-    rw [SignOffRules.signOffs_none (SignOffRules.signOffs_settled _ hNA) hn]
+    rw [SignOffRestEnds.rest_none _ fun k hk => by
+      cases hs : signedOff (settleAttestations { s, effects := [], «at» := «at» }).s
+          ((settleAttestations { s, effects := [], «at» := «at» }).s.tasks.getD k default)
+      · rfl
+      · exact absurd ((SignOffRules.signedOff_iff _ _).mp hs) (hn k hk)]
 
 theorem int64_succ_ne (x : Int64) : x + 1 ≠ x := by
   intro h
