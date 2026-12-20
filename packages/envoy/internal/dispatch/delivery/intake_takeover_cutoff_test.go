@@ -23,8 +23,8 @@ import (
 // connection go unanswered, two minutes apart at the server's default, so the durable still reads
 // push-bound to the holder when the standby takes it over at the hold's lapse. nats-server refuses
 // to move a deliver subject that still has interest, so the take-over creates the durable again at
-// its floor (takeOver, takeOverStart). The holder's hold clock is a fake. The cut runs inside the
-// answer of its first renewal, and the row waits for the renewal loop to confirm that answer.
+// the sequence after its floor (takeOver, takeOverStart). The holder's hold clock is a fake. The cut
+// runs inside its first renewal's answer; the row waits for the renewal loop to confirm that answer.
 //
 // The bound is read on the standby's hold clock (heldDurable.holdClock), a fake only the row moves
 // (holdTries), and not on the wall clock. held_durable.go states the bound only while Postgres
