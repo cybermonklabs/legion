@@ -1205,7 +1205,7 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 			}
 			return openat(dfd, name, flags, mode)
 		}
-		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped)
+		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped, fstat)
 		if err != nil {
 			t.Fatalf("openSharedAtWith existing regular file: %v", err)
 		}
@@ -1241,7 +1241,7 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 			calls = append(calls, call{flags: flags, err: err})
 			return fd, err
 		}
-		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped)
+		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped, fstat)
 		if err != nil {
 			t.Fatalf("openSharedAtWith missing file: %v", err)
 		}
@@ -1287,7 +1287,7 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 			calls = append(calls, call{flags: flags, err: err})
 			return fd, err
 		}
-		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped)
+		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped, fstat)
 		if err != nil {
 			t.Fatalf("openSharedAtWith raced create: %v", err)
 		}
@@ -1317,31 +1317,39 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 	t.Run("an existing file its maker sets to 0666 just after the open is taken", func(t *testing.T) {
 		dir, dirFD := openTestDir(t)
 		path := filepath.Join(dir, "slot-0")
-		set := make(chan error, 1)
+		var modes []uint32
 		wrapped := func(dfd int, name string, flags int, mode uint32) (int, error) {
 			if flags&unix.O_CREAT == 0 {
 				// Another binary made the file and has not yet set its mode: it does so only once
-				// this open has returned.
+				// this open has returned and the take has read the mode the file was made with.
 				if err := os.WriteFile(path, nil, 0o644); err != nil {
 					return -1, err
 				}
 				if err := os.Chmod(path, 0o644); err != nil {
 					return -1, err
 				}
-				go func() {
-					time.Sleep(50 * time.Millisecond)
-					set <- os.Chmod(path, 0o666)
-				}()
 			}
 			return openat(dfd, name, flags, mode)
 		}
-		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped)
+		// The maker sets the mode just after the first fstat of the opened file has read it, so the
+		// take refuses the file unless it reads the mode again.
+		stated := func(fd int, stat *unix.Stat_t) error {
+			err := fstat(fd, stat)
+			modes = append(modes, uint32(stat.Mode)&0o7777)
+			if len(modes) == 1 {
+				if err := os.Chmod(path, 0o666); err != nil {
+					t.Fatalf("set the maker's mode: %v", err)
+				}
+			}
+			return err
+		}
+		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped, stated)
 		if err != nil {
-			t.Fatalf("openSharedAtWith refused a file its maker set to 0666 50 ms after the open: %v", err)
+			t.Fatalf("openSharedAtWith refused a file its maker set to 0666 just after the open's first fstat: %v", err)
 		}
 		file.Close()
-		if err := <-set; err != nil {
-			t.Fatal(err)
+		if len(modes) < 2 || modes[0] != 0o644 || modes[len(modes)-1] != 0o666 {
+			t.Errorf("fstat of the opened file read modes %04o, want 0644 first and 0666 last", modes)
 		}
 	})
 
@@ -1370,7 +1378,7 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 	}
 	t.Run("a plain open refused while another account's maker sets the mode is tried again", func(t *testing.T) {
 		path, dirFD, wrapped, plain := planted(t, 3)
-		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped)
+		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped, fstat)
 		if err != nil {
 			t.Fatalf("openSharedAtWith gave up after %d refused plain opens: %v", *plain, err)
 		}
@@ -1383,7 +1391,7 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 		t.Parallel()
 		path, dirFD, wrapped, _ := planted(t, math.MaxInt)
 		started := time.Now()
-		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped)
+		file, err := openSharedAtWith(dirFD, "slot-0", path, wrapped, fstat)
 		if err == nil {
 			file.Close()
 			t.Fatal("openSharedAtWith opened a file every plain open of which was refused")
@@ -1407,7 +1415,7 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 		if err := os.Chmod(path, 0o644); err != nil { // 0644 whatever this process's umask
 			t.Fatal(err)
 		}
-		file, err := openSharedAtWith(dirFD, "slot-0", path, openat)
+		file, err := openSharedAtWith(dirFD, "slot-0", path, openat, fstat)
 		if err == nil {
 			file.Close()
 			t.Fatalf("openSharedAtWith opened an existing file of 0644")
@@ -1446,7 +1454,7 @@ func TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces(t *testing.T
 			calls++
 			return openat(dfd, name, flags, mode)
 		}
-		file, err := openSharedAtWith(dirFD, "slot-0", link, wrapped)
+		file, err := openSharedAtWith(dirFD, "slot-0", link, wrapped, fstat)
 		if file != nil {
 			_ = file.Close()
 		}
