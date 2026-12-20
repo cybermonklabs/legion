@@ -1272,7 +1272,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	appWait := (time.Duration(dispatchAppAwaitSeconds(s.graceSeconds)) * time.Second).String()
 	appTimeouts := pulumi.Timeouts(&pulumi.CustomTimeouts{Create: appWait, Update: appWait})
 	if len(s.roles) == 0 {
-		env := s.connectionBudgets[s.hostname].appendEnv(appEnv)
+		env := s.connectionBudgets[s.hostname].appendEnv(append(appEnv, valueEnv("DISPATCH_ROLES", "all")))
 		pod := appPod(s.appResources.appCPU, s.appResources.appMemory, env)
 		if _, err := deployment(s.hostname, s.replicas, dispatchDefaultMaxSurge, false, s.disruption.appPDBMinAvailable, appChecksums, pod, true, waitForAppGrants, appTimeouts); err != nil {
 			return dispatchAccountUIDs{}, err
