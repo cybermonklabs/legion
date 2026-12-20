@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -313,7 +314,7 @@ func (r *anchorRig) settle(t *testing.T) {
 func (r *anchorRig) peer(t *testing.T) *syncedPeer {
 	t.Helper()
 	peer := connectBrowserPeer(t, r.documents, r.spec)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	return peer
 }
 

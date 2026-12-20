@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // versionTreeNode is a node of a version's markdown_tree, read with encoding/json as any client
@@ -394,7 +395,7 @@ func TestAVersionWritingOneIDOnTwoBlocksGivesTheSecondADerivedID(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "RPT", "A repeated block id",
 		"Intro.\n\n:::callout{#region kind=\"note\" title=\"\"}\nEast.\n:::\n")
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		second, err := pmdoc.Parse(":::callout{#region kind=\"note\" title=\"\"}\nWest.\n:::\n")
 		if err != nil {

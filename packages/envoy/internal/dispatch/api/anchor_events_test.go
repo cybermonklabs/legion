@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // anchorEventSpec is the document every row of the inventory anchors in: the comment and the ask
@@ -566,7 +567,7 @@ func TestEveryWriterOfAnAnchoredStateEventCarriesTheAnchorTheWriteLeft(t *testin
 		issue := createFormIssue(t, tree.handler, tree.root, "A request the reopen leaves resolved", fault.document(fault.clean))
 		request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)).Ask.ID
 		peer := connectBrowserPeer(t, documents, issue.PrimaryArtifactID)
-		t.Cleanup(peer.close)
+		testcleanup.Add(t, peer.close)
 		closeIssueThroughPatch(t, tree.handler, tree.database, issue.Key)
 		// The document breaks the form while the issue is closed, as version 2, which the reopen
 		// judges the withdrawn request against.
