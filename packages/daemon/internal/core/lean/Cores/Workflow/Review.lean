@@ -329,12 +329,19 @@ def rejoinedRow (row : Row) : Row :=
                          decision := if unreported row && row.decision.state == DecisionApproved then row.decision
                                      else default }
 
+/-- Go's `awaitsReport`: `row`, a reviewer's row, holds a person's decision and no report at all: no completion, no
+Commit and no Record. A person's approval on it waits for a report, as the round reads a person's approval: the work of
+the step does not stand (`WorkUnstood`), and the reviewer has not yet reported on it. -/
+def awaitsReport (row : Row) : Bool :=
+  row.role == Reviewer && row.completed == 0 && row.commit == "" && row.record == "" && row.decision.person
+
 /-- Go's `keepHeldApproval`: `rows` after the review of `held`'s task is entered again (`reenterReview`), `held` being
-that task's row before the entry. Where `rejoinedRow` would keep `held`'s decision (a person's approval on an
-`unreported` row, which waits for its reviewer's report), the row of `held`'s key holds it again, so it decides the report
-the review entered again gives (LEGION 2026-12-19 20:00:31Z). Every other row and decision is as the entry left it. -/
+that task's row before the entry. Where `held` holds a person's approval that waits for its reviewer's report, on an
+`unreported` row (the completion a rejoin kept, as `rejoinedRow` keeps it) or on a row with no report at all
+(`awaitsReport`), the row of `held`'s key holds it again, so it decides the report the review entered again gives.
+Every other row and decision is as the entry left it. -/
 def keepHeldApproval (held : Row) (rows : List Row) : List Row :=
-  if unreported held && held.decision.state == DecisionApproved then
+  if (unreported held || awaitsReport held) && held.decision.state == DecisionApproved then
     rows.map fun row => if row.task == held.task && row.place == held.place && row.role == held.role
       then { row with decision := held.decision } else row
   else rows

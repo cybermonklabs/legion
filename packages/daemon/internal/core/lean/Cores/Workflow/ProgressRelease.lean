@@ -19,9 +19,8 @@ it, and what it leaves of the task:
   outside `Inv`, where an occupant held for its children breaks the release.
 - M3 `report_releases`: the worker's report of the open run, where rule 17 takes it (`Taken`), is what the core's step
   answers (`report_afterTaken`, `report_taken`), its answer meets R9 read from doc.go
-  (`valid_report_advances_rule_settle`), and the row rule 17 writes for it is completed at the report's time
-  (`ratedRow`: #10082 writes the time as it is; main's `max(at, 1)` is the SHARED row "Review handler: ..., completion
-  time max(t, 1)"), so not at 0 where that time is not 0.
+  (`valid_report_advances_rule_settle`), and the row rule 17 writes for it is completed at the report's time but at
+  least 1 (`ratedRow`, `max(at, 1)`), so never at 0: a report at any time stands its work.
 - M4 `read_releases`: the read's answer the engine's guard takes (`EngineWrite.readAnswer`, `ReadAnswerOK`), written
   over the task's joined inputs with the digest of the inputs it compared (`answeredTask`, main's E1), that covers the
   task's own head makes the read stand for the inputs the task needs now (`readStands`) and ends the read's case;
@@ -116,34 +115,34 @@ theorem owed_releases (s : State) (o : Owed) (t : Task) («at» : Core.Time) (ht
 theorem step_report (s : State) («at» : Core.Time) (r : Report) : step s (NewReport «at» r) = report s «at» r := by
   simp [step, NewReport, EventReport]
 
-/-- The row rule 17 writes for a report is completed at the report's time (`ratedRow`; #10082 writes the time as it
-is, where main writes `max(at, 1)`), so not at 0 where that time is not 0, at the report's role. -/
+/-- The row rule 17 writes for a report is completed at the report's time but at least 1 (`ratedRow`), so never at 0,
+at the report's role. -/
 theorem completedRow_completed (s : State) («at» : Core.Time) (r : Report) :
-    (completedRow s «at» r).completed = «at» ∧ («at» ≠ 0 → (completedRow s «at» r).completed ≠ 0) ∧
+    (completedRow s «at» r).completed = max «at» 1 ∧ (completedRow s «at» r).completed ≠ 0 ∧
       (completedRow s «at» r).role = r.role := by
   have hrole : (Case.row s r).role = r.role := by
     unfold Case.row
     split
     · exact (rowAt_key _ _ _ _).2.2
     · exact (rowAt_key _ _ _ _).2.2
-  have hc : (completedRow s «at» r).completed = «at» := by
-    unfold completedRow ratedRow
-    split <;> split <;> rfl
-  refine ⟨hc, fun h0 => by rw [hc]; exact h0, ?_⟩
+  have hc : (completedRow s «at» r).completed = max «at» 1 := by
+    unfold completedRow
+    split <;> exact ratedRow_completed s «at» r
+  refine ⟨hc, by rw [hc]; exact max_one_ne_zero «at», ?_⟩
   unfold completedRow ratedRow
   split <;> split <;> exact hrole
 
 /-- **M3**: the worker's report of the open run, where rule 17 takes it (`Taken`), is the core's answer from rule 17 on
 (`report_afterTaken`: `afterTaken` starts from `takenSt`, which writes `completedRow` into the rows and closes the run's
 owe as advanced), some stepping rule 17 reaches (`report_taken`), and meets R9 read from doc.go, the settle read
-through `settle_moves` (`valid_report_advances_rule_settle`); the row it writes is completed at the report's time, so
-not at 0 where that time is not 0. -/
+through `settle_moves` (`valid_report_advances_rule_settle`); the row it writes is completed at the report's time but
+at least 1, so never at 0. -/
 theorem report_releases (s : State) (t : Task) («at» : Core.Time) (r : Report) (_hown : ReportOwed s t)
     (hT : Taken s r) :
     step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r) ∧
       Finishes s «at» r (step s (NewReport «at» r)) ∧
       ValidReportAdvancesRuleSettleOn (step s (NewReport «at» r)) s «at» r ∧
-      (completedRow s «at» r).completed = «at» ∧ («at» ≠ 0 → (completedRow s «at» r).completed ≠ 0) ∧
+      (completedRow s «at» r).completed = max «at» 1 ∧ (completedRow s «at» r).completed ≠ 0 ∧
       (completedRow s «at» r).role = r.role := by
   rw [step_report]
   exact ⟨report_afterTaken hT, report_taken hT, by
