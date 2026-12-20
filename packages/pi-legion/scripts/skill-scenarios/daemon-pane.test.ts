@@ -310,9 +310,20 @@ test.skipIf(skip)(
 );
 
 // A part of the daemon module's own role prompts, as the composition holds it: each part's text in
-// order, so every part but the last ends with its own newline, which this drops.
+// order, so every part but the last ends with its own newline, which this drops. A line marked
+// ` <!-- review_on_github: <review> -->` is kept without its marker for approve, the review of the
+// rig's project, and left out for any other (prompts.go forReview).
+const REVIEW_MARKER = / <!-- review_on_github: (approve|comment) -->$/;
 const promptPart = (name: string) =>
-  readFileSync(path.join(DAEMON_MODULE, "internal", "prompts", name), "utf8").trimEnd();
+  readFileSync(path.join(DAEMON_MODULE, "internal", "prompts", name), "utf8")
+    .split("\n")
+    .flatMap((line) => {
+      const marked = REVIEW_MARKER.exec(line);
+      if (!marked) return [line];
+      return marked[1] === "approve" ? [line.slice(0, marked.index)] : [];
+    })
+    .join("\n")
+    .trimEnd();
 
 // The sentence an owner of a deployment that lists no model is told after the roles of its
 // deployment (daemon.ModelsFragment), as a pattern.
