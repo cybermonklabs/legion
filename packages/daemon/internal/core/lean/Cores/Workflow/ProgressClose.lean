@@ -362,8 +362,8 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
         · by_cases hmg : s.pullRequest.state = PullRequestMerged
           · exact merged hp hmg
           · by_cases hcl : s.pullRequest.state = PullRequestClosed
-            · exact NextMove.notice _ (NoticeOwed.pullRequestClosed hi hp hcl)
-                (hR _ _ (NoticeOwed.pullRequestClosed hi hp hcl))
+            · exact NextMove.notice _ (NoticeOwed.pullRequestClosed hi (Or.inl hp) hcl)
+                (hR _ _ (NoticeOwed.pullRequestClosed hi (Or.inl hp) hcl))
             · exact absurd ⟨hi, hTk, hp, ho, hmg, hcl⟩ (hC.mergeAtClosedPull t ht)
   · exact NextMove.notice _ (NoticeOwed.acceptance hi ha) (hR _ _ (NoticeOwed.acceptance hi ha))
   · exact merged hm hpm

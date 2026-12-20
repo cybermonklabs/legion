@@ -3628,6 +3628,47 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// Rule 16b (LEGION 2026-12-18 08:34Z, item (8); the owner's ruling of 2026-12-20 14:20:07Z keeps it, and plan
+			// task t-head-required adds it to Go): on a plan that attests, p implements nothing and runs its one step, the
+			// planner's, with no pull request of its own, so that step's pass records p's passed head; its planner
+			// completes with no commit. The completion is refused 400 HANDOFF_HEAD_REQUIRED, its key unspent, p still
+			// running at place 1 (the copy's Faults/HeadsUnrecorded.lean, `controls` on `before ""`). Go agrees once
+			// t-head-required lands.
+			name:   "headless_planner_pass_refused",
+			start:  headlessPlanner(true),
+			events: []workflow.Event{workflow.NewReport(200, headlessPlannerReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				p := states[0].Tasks[1]
+				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Status != 400 ||
+					effects[0][0].Refuse.Code != "HANDOFF_HEAD_REQUIRED" || len(states[0].Applied) != 0 ||
+					p.State != workflow.TaskRunning || p.At != 1 {
+					t.Errorf("the planner's completion with no commit answered %+v, leaving applied %+v and p %q at %d; want "+
+						"one refusal 400 HANDOFF_HEAD_REQUIRED, its key unspent, p running at 1",
+						effects[0], states[0].Applied, p.State, p.At)
+				}
+			},
+		},
+		{
+			// The control of headless_planner_pass_refused: p's planner step comes before an implementation step of p,
+			// so its pass records no head (it is neither p's last implementation step nor the last step of its line).
+			// The same completion with no commit is taken, its key spent.
+			name:   "headless_planner_no_head_recorded_taken",
+			start:  headlessPlanner(false),
+			events: []workflow.Event{workflow.NewReport(200, headlessPlannerReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				for _, f := range effects[0] {
+					if f.Kind == workflow.EffectRefuse {
+						t.Errorf("the planner's completion with no commit before p's implementation was refused %+v; "+
+							"want it taken", f.Refuse)
+					}
+				}
+				if len(states[0].Applied) != 1 {
+					t.Errorf("the planner's completion with no commit before p's implementation left applied %+v; want its "+
+						"key spent", states[0].Applied)
+				}
+			},
+		},
 	}
 }
 
@@ -3697,6 +3738,36 @@ func lateJoinStopped() workflow.State {
 func lateJoinReport() workflow.Report {
 	return workflow.Report{Key: "planner-late", Claim: "p", Role: workflow.Planner, Task: "x", Generation: 3, Serving: 3,
 		Entry: 1, Write: workflow.WriteWritten, Record: "rec-plan", Version: 1, Session: "s-p", Body: "plan"}
+}
+
+// headlessPlanner is the copy's Faults/HeadsUnrecorded.lean `before ""`: on a plan that attests, u implements and is
+// done at u1; p needs u, joined at u1, has no pull request of its own, and runs its first step, the planner's; the
+// planner's run of p's step is entry 1. With plannerOnly the planner's step is p's whole line, so p implements nothing
+// and that step's pass records p's passed head; without it an implementation step of p follows, whose pass records it.
+func headlessPlanner(plannerOnly bool) workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "LEG-8/impl", Implements: true}
+	planner := workflow.LineStep{Phase: workflow.Planning, Role: workflow.Planner, Claim: "LEG-8/planner"}
+	line := []workflow.LineStep{planner}
+	if !plannerOnly {
+		line = append(line, workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer,
+			Claim: "LEG-8/impl-p", Implements: true})
+	}
+	return workflow.State{Issue: "LEG-8", Tree: "LEG-8", Generation: 2, Owner: "LEG-8/architect", Attests: true,
+		Tasks: []workflow.Task{
+			{ID: "u", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskDone, PassedHead: "u1", JoinedHead: "u1",
+				JoinedInputs: []workflow.Input{{Key: "head:u", Head: "u1"}}},
+			{ID: "p", Line: line, At: 1, State: workflow.TaskRunning, Needs: []string{"u"},
+				JoinedHead: "u1", JoinedInputs: []workflow.Input{{Key: "u", Head: "u1"}}, JoinAttempt: 1}},
+		Runs: []workflow.Run{{Task: "p", Place: 1, Role: workflow.Planner, Claim: "LEG-8/planner", Entry: 1, Given: true}},
+	}
+}
+
+// headlessPlannerReport is the copy's Faults/HeadsUnrecorded.lean `planReport ""`: p's planner completes its run of
+// entry 1 with its plan report, naming no commit.
+func headlessPlannerReport() workflow.Report {
+	return workflow.Report{Key: "p-plan:", Claim: "LEG-8/planner", Role: workflow.Planner, Task: "p", Generation: 2,
+		Serving: 2, Entry: 1, Summary: "planned", Body: `{"plan":"done"}`, Write: workflow.WriteWritten, Record: "rec-p",
+		Version: 1, Session: "s-planner"}
 }
 
 // mergeAtNoPull is the copy's MergeAtClosedPull state (ProgressProof's mergeOwed): m stands at its merge, the only step

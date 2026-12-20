@@ -173,6 +173,12 @@ theorem stuck (reaches : Notice → Prop) :
   | read ha _ => exact hA ha
   | join _ hj => exact absurd hj (by decide +kernel)
   | waitsOn ha _ _ => exact hA ha
+  | waitsOnInput _ _ ha hp hsa hci =>
+    first
+      | exact absurd ha (by decide +kernel)
+      | exact absurd hsa (by decide +kernel)
+      | exact absurd hci (by decide +kernel)
+      | exact absurd hp (by decide +kernel)
   | notice _ hn _ =>
     cases hn
     all_goals first

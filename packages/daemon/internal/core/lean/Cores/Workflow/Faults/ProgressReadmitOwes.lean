@@ -283,12 +283,19 @@ theorem stuck (reaches : Notice → Prop) :
   | read ha _ => exact hA ha
   | join _ hj => exact absurd hj (by decide +kernel)
   | waitsOn ha _ _ => exact hA ha
+  | waitsOnInput _ _ ha hp hsa hci =>
+    first
+      | exact absurd ha (by decide +kernel)
+      | exact absurd hsa (by decide +kernel)
+      | exact absurd hci (by decide +kernel)
+      | exact absurd hp (by decide +kernel)
   | notice _ hn _ =>
     cases hn
     all_goals first
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Accepting›) (by decide)
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Implementing›) (by decide)
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Merging›) (by decide)
+      | exact absurd ‹planted.pullRequest.state = PullRequestClosed› (by decide +kernel)
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Reviewing›) (by decide)
   | mergeQueued hm => exact absurd (hph.symm.trans hm.2.1) (by decide)
   | needsWait hu _ _ _ _ => exact absurd hu.2.2 (by decide +kernel)

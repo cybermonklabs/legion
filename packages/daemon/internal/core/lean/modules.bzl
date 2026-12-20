@@ -566,6 +566,7 @@ MODULES = {
         "Cores.Workflow.Faults.ReadDigestStale",
         "Cores.Workflow.Faults.RefusalReceipt",
         "Cores.Workflow.Faults.ReleaseKeepsOwed",
+        "Cores.Workflow.Faults.ReportRefusedM3",
         "Cores.Workflow.Faults.RerunGuard",
         "Cores.Workflow.Faults.RerunLater",
         "Cores.Workflow.Faults.RerunWithdrawsOwe",
@@ -635,12 +636,14 @@ MODULES = {
         "Cores.Workflow.OnMainRerun",
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.OwnPullChange",
+        "Cores.Workflow.ProgressReportOpen",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.PullHeadRules",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
+        "Cores.Workflow.ReportSameRun",
         "Cores.Workflow.RerunDone",
         "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.RevokeRules",
@@ -648,6 +651,7 @@ MODULES = {
         "Cores.Workflow.Rows.OpenSpec",
         "Cores.Workflow.Rows.ReturnRule",
         "Cores.Workflow.Rows.ReturnWhole",
+        "Cores.Workflow.RunsCurrentFindings",
         "Cores.Workflow.SettleDetermined",
         "Cores.Workflow.SettleFixpoint",
         "Cores.Workflow.SettlePasses",
@@ -684,6 +688,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.NoFailedInputs",
         "Cores.Workflow.Witnesses.OwnHeadRead",
         "Cores.Workflow.Witnesses.PullHead",
+        "Cores.Workflow.Witnesses.ReportRefusals",
         "Cores.Workflow.Witnesses.RerunOnce",
         "Cores.Workflow.Witnesses.RerunUnmerged",
         "Cores.Workflow.Witnesses.Restated",
@@ -1108,6 +1113,10 @@ MODULES = {
     "Cores.Workflow.Faults.ReleaseKeepsOwed": [
         "Cores.Workflow.C5Settle",
     ],
+    "Cores.Workflow.Faults.ReportRefusedM3": [
+        "Cores.Workflow.Progress",
+        "Cores.Workflow.Witnesses.ReportRefusals",
+    ],
     "Cores.Workflow.Faults.RerunGuard": [
         "Cores.Workflow.Faults.FinishedAttesterUncovered",
     ],
@@ -1124,6 +1133,7 @@ MODULES = {
         "Cores.Workflow.C5",
     ],
     "Cores.Workflow.Faults.RetroAtNoAct": [
+        "Cores.Workflow.ProgressReportOpen",
         "Cores.Workflow.RetroStart",
     ],
     "Cores.Workflow.Faults.RetroBesideMerge": [
@@ -1382,6 +1392,7 @@ MODULES = {
         "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Progress": [
+        "Cores.Workflow.ProofsBase",
         "Cores.Workflow.Rows.Inputs",
         "Cores.Workflow.RunsCurrent",
     ],
@@ -1396,6 +1407,7 @@ MODULES = {
     "Cores.Workflow.ProgressClose": [
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.Progress",
+        "Cores.Workflow.ProgressReportOpen",
         "Cores.Workflow.Rows.InputsOf",
     ],
     "Cores.Workflow.ProgressCloseActs": [
@@ -1413,6 +1425,7 @@ MODULES = {
     "Cores.Workflow.ProgressCloseCx": [
         "Cores.Workflow.ProgressClose",
         "Cores.Workflow.ProgressKept",
+        "Cores.Workflow.ProgressReportOpen",
         "Cores.Workflow.ProgressWhole",
     ],
     "Cores.Workflow.ProgressCloseCx2": [
@@ -1616,6 +1629,12 @@ MODULES = {
     "Cores.Workflow.ProgressReportFrame": [
         "Cores.Workflow.C5Reach",
     ],
+    "Cores.Workflow.ProgressReportOpen": [
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.Progress",
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.RunsCurrent",
+    ],
     "Cores.Workflow.ProgressReportRound": [
         "Cores.Workflow.ProgressEntryMoves",
     ],
@@ -1739,6 +1758,12 @@ MODULES = {
     "Cores.Workflow.ReportRuleSettle": [
         "Cores.Workflow.Proofs",
         "Cores.Workflow.SettleFixpoint",
+    ],
+    "Cores.Workflow.ReportSameRun": [
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.CaseRules",
+        "Cores.Workflow.Progress",
+        "Cores.Workflow.Rows.InputsOf",
     ],
     "Cores.Workflow.RerunDone": [
         "Cores.Workflow.SettleKeeps",
@@ -1982,6 +2007,11 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.ReachMergeMissing": [
         "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProgressReportOpen",
+    ],
+    "Cores.Workflow.Witnesses.ReportRefusals": [
+        "Cores.Workflow.ReportSameRun",
+        "Cores.Workflow.RunsCurrent",
     ],
     "Cores.Workflow.Witnesses.RerunOnce": [
         "Cores.Workflow.Faults.StaleEvidenceStalls",

@@ -115,8 +115,8 @@ theorem closeOK_nil {s : State} {tm : Core.Time} (h1 : IdsPositive (step s (NewS
 
 /-- No task of `s` has a next move where no task of `s` waits for nothing, for its agent or for a join, or has its
 read due: every case but M6 needs one of these of its own task (`needsWait` and `startReady` need it unstarted, so
-idle), and M6 needs a next move of another task of `s`. By induction on `NextMove`, so a cycle of waits (M6) has no
-next move. -/
+idle; `waitsOnInput` needs it idle), and M6 needs a next move of another task of `s`. By induction on `NextMove`, so a
+cycle of waits (M6) has no next move. -/
 theorem no_move_all {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
       ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x)) :
@@ -129,18 +129,20 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | read ha hr => exact fun hm => (h _ hm).2.2.2 ⟨ha, hr⟩
   | join hs hw => exact fun hm => (h _ hm).2.2.1 ⟨hs, hw⟩
   | waitsOn _ hw _ ih => exact fun _ => ih hw.mem
+  | waitsOnInput hi => exact fun hm => (h _ hm).1 hi
   | notice _ hn _ => exact fun hm => by cases hn <;> exact (h _ hm).1 ‹Idle _›
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
   | startReady hu => exact fun hm => (h _ hm).1 hu.idle
 
-/-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, and the
-issue's own pull request is neither open, nor merged, nor closed: M7's notices need another phase or a merged or closed
-pull request, M8 an open one, and M6 for an unstarted task and M9 need it at place 0, where no step, so no merge,
-stands. -/
+/-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, its merge
+step attests nothing, and the issue's own pull request is neither open, nor merged, nor closed: M7's notices need
+another phase or a merged or closed pull request, M8 an open one, M6 for an idle attester (`waitsOnInput`) a step that
+attests, and M6 for an unstarted task and M9 need it at place 0, where no step, so no merge, stands. -/
 theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Idle t) (hO : ¬ StartOwed s t)
     (hR : ¬ ReportOwed s t) (hM : phaseAt t = Merging) (hOp : s.pullRequest.state ≠ PullRequestOpen)
-    (hMg : s.pullRequest.state ≠ PullRequestMerged) (hCl : s.pullRequest.state ≠ PullRequestClosed) :
+    (hMg : s.pullRequest.state ≠ PullRequestMerged) (hCl : s.pullRequest.state ≠ PullRequestClosed)
+    (hA : (stepAt t t.«at»).1.attests = false) :
     ¬ NextMove reaches s t := by
   have hs : t.state = TaskRunning := hI.1
   have hw : t.wait = "" := hI.2
@@ -160,6 +162,7 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     rcases ha with ha | ha
     · exact hnp ha
     · exact hna ha.2
+  | waitsOnInput _ _ _ _ ha => rw [hA] at ha; exact absurd ha (by decide +kernel)
   | notice _ hn _ =>
     cases hn with
     | acceptance _ hp => exact absurd (hM.symm.trans hp) (by decide +kernel)
@@ -275,7 +278,7 @@ theorem cx_mergeAtClosedPull :
     by kept_dec, by decide +kernel, ?_⟩
   exact not_progressing_of (t := mergeTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel))
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-- **The merger's report while the issue holds no pull request is refused** (merger-no-pull-refused, merged into
 `infra-6532/progress-b` at f790b3b4). From `mergeOwed`, which keeps the invariant and where task `m`'s merger report is
@@ -338,7 +341,7 @@ theorem fact_mergeAtClosedPull :
     by inv_dec (fun _ => 0), by decide +kernel, ?_⟩
   exact not_progressing_of (t := mergeTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel))
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-! ## A pull request that moved after the pass: the copy returns the task -/
 

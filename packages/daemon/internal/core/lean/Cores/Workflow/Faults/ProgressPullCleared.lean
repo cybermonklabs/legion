@@ -147,7 +147,7 @@ theorem gitHub_stuck : ¬ Progressing (fun _ => True) gitHubPlanted :=
   Close.Cx.not_progressing_of (t := gitHubPlanted.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
     (Close.Cx.idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel))
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 theorem gitHub_stated : Close.StatedExcluded gitHubPlanted :=
   ⟨not_finishedAttesterUncovered (by decide +kernel), by decide +kernel, by decide +kernel, by decide +kernel,
@@ -227,7 +227,7 @@ theorem clear_stuck : ¬ Progressing (fun _ => True) clearPlanted :=
   Close.Cx.not_progressing_of (t := clearPlanted.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
     (Close.Cx.idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel))
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 theorem clear_stated : Close.StatedExcluded clearPlanted :=
   ⟨not_finishedAttesterUncovered (by decide +kernel), by decide +kernel, by decide +kernel, by decide +kernel,
@@ -289,7 +289,7 @@ theorem restart_stuck : ¬ Progressing (fun _ => True) restartPlanted :=
   Close.Cx.not_progressing_of (t := restartPlanted.tasks.getD 0 default) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
     (Close.Cx.idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel))
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 theorem restart_stated : Close.StatedExcluded restartPlanted :=
   ⟨not_finishedAttesterUncovered (by decide +kernel), by decide +kernel, by decide +kernel, by decide +kernel,

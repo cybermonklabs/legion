@@ -104,15 +104,20 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
     rcases ha with ha | ha
     · exact hp ha
     · exact hr ha.1
+  | waitsOnInput hi => exact hr hi.1
   | notice _ hn _ => cases hn <;> exact hr ‹Idle t›.1
   | mergeQueued hm => exact hr hm.1.1
   | needsWait hu _ _ _ _ => exact hr hu.1
   | startReady hu _ => exact hr hu.1
 
 /-- A running task that waits for nothing has no next move where it has started (its place is not 0), nothing is owed
-to it, no run of its step is open, and it stands at neither an acceptance nor a merge. -/
+to it, no run of its step is open, it stands at neither an acceptance nor a merge, the issue's pull request is not its
+own and closed (M7's close notice, LEGION 2026-12-20 13:02:12Z (1)), and its step attests nothing (M6 for an idle
+attester, `waitsOnInput`, LEGION 13:02:12Z (3)). -/
 theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Idle t) (h0 : t.«at» ≠ 0)
-    (hO : ¬ StartOwed s t) (hR : ¬ OpenRunAt s t) (hAcc : phaseAt t ≠ Accepting) (hM : phaseAt t ≠ Merging) :
+    (hO : ¬ StartOwed s t) (hR : ¬ OpenRunAt s t) (hAcc : phaseAt t ≠ Accepting) (hM : phaseAt t ≠ Merging)
+    (hC : ¬ (s.pullRequest.state = PullRequestClosed ∧ s.pullRequest.task = t.id))
+    (hA : (stepAt t t.«at»).1.attests = false) :
     ¬ NextMove reaches s t := by
   have hw : t.wait = "" := hI.2
   have hs : t.state = TaskRunning := hI.1
@@ -132,6 +137,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
     rcases ha with ha | ha
     · rw [hs] at ha; exact absurd ha (by decide)
     · rw [hw] at ha; exact absurd ha.2 (by decide)
+  | waitsOnInput _ _ _ _ ha => rw [hA] at ha; exact absurd ha (by decide)
   | notice _ hn _ =>
     cases hn with
     | acceptance _ hp => exact hAcc hp
@@ -140,7 +146,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
       exact hR ⟨r, hr, h1, h2, h3⟩
     | mergedIntoIssueBase _ hp _ _ => exact hM hp
     | closeHeld _ hp _ _ _ => exact hM hp
-    | pullRequestClosed _ hp _ => exact hM hp
+    | pullRequestClosed _ hp hc => exact hp.elim hM (fun ht => hC ⟨hc, ht⟩)
     | reviewRound _ _ hr =>
       obtain ⟨r, hr, h1, h2, h3, _⟩ := hr
       exact hR ⟨r, hr, h1, h2, h3⟩
@@ -169,6 +175,7 @@ theorem waiting_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs :
     rcases ha with ha | ha
     · exact hnp ha
     · exact hna ha.2
+  | waitsOnInput hi => exact hne hi.2
   | notice _ hn _ => cases hn <;> exact hne ‹Idle t›.2
   | mergeQueued hm => exact hne hm.1.2
   | needsWait hu _ _ _ _ => exact hne hu.2.1
@@ -192,6 +199,7 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | read ha _ => exact hna ha
   | join _ hj => exact absurd (hw.symm.trans hj) (by decide)
   | waitsOn ha _ _ => exact hna ha
+  | waitsOnInput hi => exact hni hi
   | needsWait hu' _ _ _ _ => exact hu hu'
   | notice _ hn _ => cases hn <;> exact hni ‹Idle t›
   | mergeQueued hm => exact hni hm.1
@@ -294,7 +302,7 @@ theorem lingers_cx :
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
       (idle_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-        (by decide +kernel) (by decide +kernel))
+        (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-! ## (2) A retro held for children (R29, R13, R5, R37) -/
 

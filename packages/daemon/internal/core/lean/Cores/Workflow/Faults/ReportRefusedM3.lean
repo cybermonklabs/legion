@@ -10,9 +10,12 @@ it, M3 read `Idle t → ¬ Unstarted t → ReportOwed s t → NextMove reaches s
 merger whose every completion gets 409 MERGE_NO_PULL_REQUEST counted as having a move, and guarantee 1 held vacuously
 there.
 
-- `NextMoveBefore`: c2acaa0c's `NextMove`, word for word but for its name, kept to state the comparison.
-- `nextMove_before`, `progressing_before`: every next move is one of the M3 before it, so the guarantee now states
-  more (`Progressing` implies `ProgressingBefore`).
+- `NextMoveBefore`: today's `NextMove` with the M3 before it (on `ReportOwed`), every other case today's. The two
+  widenings LEGION ruled on 2026-12-20 at 13:02:12Z, M7's close notice in every phase for the task's own pull request
+  ((1), `NoticeOwed.pullRequestClosed`) and M6 for an idle attester whose inputs are not ready ((3),
+  `NextMove.waitsOnInput`), are in both, so the comparison isolates M3.
+- `nextMove_before`, `progressing_before`: every next move is one of the M3 before it, so M3's binding makes the
+  guarantee state more (`Progressing` implies `ProgressingBefore`).
 - `strict`, `strict_control`: kernel facts over `Witnesses/ReportRefusals.lean`'s `NothingToMerge.mergeOwed` (the
   `ProgressCloseCx.mergeOwed` fixture), where the old M3 counts the merger's refused report and the new one does not,
   and `NothingToMerge.mergeOwedOpen`, where both count it.
@@ -22,7 +25,7 @@ namespace Workflow.Faults.ReportRefusedM3
 
 open Workflow Workflow.Progress
 
-/-- c2acaa0c's `NextMove` (M1-M9), its M3 on `ReportOwed`. -/
+/-- Today's `NextMove` (M1-M9) with its M3 on `ReportOwed`, as at c2acaa0c. -/
 inductive NextMoveBefore (reaches : Notice → Prop) (s : State) : Task → Prop
   | owed {t : Task} : Idle t → StartOwed s t → NextMoveBefore reaches s t
   | held {t : Task} (i : Nat) : t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → Blocked s i →
@@ -36,6 +39,10 @@ inductive NextMoveBefore (reaches : Notice → Prop) (s : State) : Task → Prop
   | join {t : Task} : t.state = TaskRunning → t.wait = WaitJoin → NextMoveBefore reaches s t
   | waitsOn {t u : Task} : Attesting t → Progress.WaitsFor s t u → NextMoveBefore reaches s u →
       NextMoveBefore reaches s t
+  | waitsOnInput {t u : Task} : Idle t → ¬ Unstarted t → s.attests = true → isStepPlace t t.«at» = true →
+      (stepAt t t.«at»).1.attests = true → (completionInputs s t t.«at»).2 = false →
+      u ∈ s.tasks → u.id ∈ joinIds s.tasks t → u.id ≠ t.id → (stepsPassed u = false ∨ u.passedHead = "") →
+      Finished u = false → NextMoveBefore reaches s u → NextMoveBefore reaches s t
   | needsWait {t u : Task} : Unstarted t → u ∈ s.tasks → u.id ∈ t.needs → ¬ NeedDone s u →
       NextMoveBefore reaches s u → NextMoveBefore reaches s t
   | notice {t : Task} (n : Notice) : NoticeOwed s t n → reaches n → NextMoveBefore reaches s t
@@ -43,7 +50,7 @@ inductive NextMoveBefore (reaches : Notice → Prop) (s : State) : Task → Prop
   | startReady {t : Task} : Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMoveBefore reaches s t
 
-/-- c2acaa0c's guarantee. -/
+/-- The guarantee with the M3 before it. -/
 def ProgressingBefore (reaches : Notice → Prop) (s : State) : Prop :=
   s.outOfWorkflow = false → ∀ t, OpenTask s t → NextMoveBefore reaches s t
 
@@ -58,12 +65,14 @@ theorem nextMove_before {reaches : Notice → Prop} {s : State} {t : Task} (h : 
   | read ha hr => exact .read ha hr
   | join h1 h2 => exact .join h1 h2
   | waitsOn ha hw _ ih => exact .waitsOn ha hw ih
+  | waitsOnInput hi hu ha hp hsa hci hm hid hne hbad hf _ ih =>
+    exact .waitsOnInput hi hu ha hp hsa hci hm hid hne hbad hf ih
   | needsWait hu hm hn hd _ ih => exact .needsWait hu hm hn hd ih
   | notice n hn hr => exact .notice n hn hr
   | mergeQueued h => exact .mergeQueued h
   | startReady hu hn => exact .startReady hu hn
 
-/-- **The guarantee states more than before**: `Progressing` implies c2acaa0c's. -/
+/-- **The guarantee states more than with the M3 before it**: `Progressing` implies `ProgressingBefore`. -/
 theorem progressing_before {reaches : Notice → Prop} {s : State} (h : Progressing reaches s) :
     ProgressingBefore reaches s :=
   fun hw t ht => nextMove_before (h hw t ht)
