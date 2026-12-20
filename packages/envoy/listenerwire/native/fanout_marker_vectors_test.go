@@ -280,11 +280,12 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 
 // The largest legal context_unknown marker, built with the real builder: the longest session
 // mailbox subject, a fence partition and sequence at 20 digits, a re-store nonce, the longest
-// mailbox stream identity, and Envoy-Gap-Context and Envoy-Gap-Loss at their 64 characters. Its
-// header block keeps the copy header bound of the smallest context cap, so with any body up to the
-// least source limit it fits ENVOY_MAILBOXES' max_msg_size as MailboxMaxMsgSize states it;
-// republished, and in a catch-up frame that carries both of its headers, it keeps those frames'
-// bounds too.
+// mailbox stream identity, and Envoy-Gap-Context and Envoy-Gap-Loss at their 64 characters, stored
+// with the Envoy-Mailbox-Predecessor line at its longest that fan-out writes beside the builder's
+// lines. Its header block keeps the copy header bound of the smallest context cap, so with any
+// body up to the least source limit it fits ENVOY_MAILBOXES' max_msg_size as MailboxMaxMsgSize
+// states it; republished, and in a catch-up frame that carries both of its headers, it keeps those
+// frames' bounds too.
 func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 	t.Parallel()
 	mailbox, err := native.SessionMailboxSubject(strings.Repeat("s", native.NativeSessionIDMaxBytes), strings.Repeat("f", 64))
@@ -309,12 +310,17 @@ func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 	if got := pairsOf(headers); !slices.Equal(got[len(got)-3:], want) {
 		t.Fatalf("the marker ends with %q, want %q", got[len(got)-3:], want)
 	}
+	predecessor, err := native.FormatMailboxPredecessor(native.MailboxPredecessor{Seq: math.MaxUint64 - 1, UnixMs: native.MailboxPredecessorTimeMaxMs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := append(slices.Clone(headers), native.HeaderField{Name: native.HeaderMailboxPredecessor, Value: predecessor})
 	const sourceLimit int64 = native.NotificationsSourceLimitMinBytes
 	limit, err := native.MailboxMaxMsgSize(sourceLimit, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	size := encodedSize(t, headers)
+	size := encodedSize(t, stored)
 	if bound, err := native.CopyHeaderMaxBytes(1); err != nil || size > bound || int64(size)+sourceLimit > limit {
 		t.Fatalf("the largest context_unknown marker's header block is %d bytes, past the copy header bound %d (%v) or, with a body of the source limit %d, past max_msg_size %d", size, bound, err, sourceLimit, limit)
 	}
@@ -325,7 +331,7 @@ func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	republished := append(slices.Clone(headers),
+	republished := append(slices.Clone(stored),
 		native.HeaderField{Name: native.HeaderNatsStream, Value: native.MailboxStream},
 		native.HeaderField{Name: native.HeaderNatsSubject, Value: mailbox},
 		native.HeaderField{Name: native.HeaderNatsSequence, Value: native.FormatSequence(sequence)},
@@ -344,7 +350,7 @@ func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 	}
 	service, err := native.BuildServiceFrame(native.ServiceFrame{
 		Kind:         native.FrameKindCatchup,
-		Stored:       native.StoredCopy{Subject: mailbox, Sequence: sequence, StoredAt: storedAt, Headers: headers.Map()},
+		Stored:       native.StoredCopy{Subject: mailbox, Sequence: sequence, StoredAt: storedAt, Headers: stored.Map()},
 		ReadStreamID: strings.Repeat("s", native.StreamIDMaxBytes),
 		RequestID:    strings.Repeat("b", 32),
 		LastSequence: sequence - 1,
