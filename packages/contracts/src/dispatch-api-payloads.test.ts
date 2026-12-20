@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -22,8 +22,18 @@ import {
 
 const SOURCE = import.meta.dir;
 
+const MODULES = readdirSync(SOURCE).filter(
+  (entry) =>
+    entry.startsWith("dispatch-api") &&
+    entry.endsWith(".ts") &&
+    !entry.endsWith(".test.ts") &&
+    !entry.endsWith(".generated.ts")
+);
+
 const collapsed = (entry: string): string =>
   readFileSync(path.join(SOURCE, entry), "utf8").replace(/\s+/g, " ");
+
+const SOURCES = MODULES.map(collapsed).join("\n");
 
 const UNION_OPENS = "export type DispatchEvent =";
 const UNION_CLOSES = 'export type EventType = DispatchEvent["type"];';
@@ -40,6 +50,26 @@ function dispatchEventUnion(): string {
   }
   return events.slice(opens, closes);
 }
+
+describe("every event payload is z.output of its own schema", () => {
+  const name = "AccessGroupChangedEventPayload";
+  test(name, () => {
+    const declarations = SOURCES.match(
+      new RegExp(String.raw`export (?:type|interface) ${name}\b`, "g")
+    );
+    expect(declarations, `${name} is declared once`).toHaveLength(1);
+    const derivation = String.raw`export type ${name} = z\.output< ?typeof (Written)?${name}Schema ?>;`;
+    const derived = SOURCES.match(new RegExp(derivation));
+    expect(derived, `${name} is z.output of ${name}Schema or of Written${name}Schema`).not.toBe(
+      null
+    );
+    if (derived?.[1] !== undefined) {
+      expect(SOURCES, `${name}Schema is the bus reading of Written${name}Schema`).toMatch(
+        new RegExp(`export const ${name}Schema[ =]`)
+      );
+    }
+  });
+});
 
 /** The bytes Go writes for a `check.state_changed` event: Go's
  *  `TestCheckStateChangedEventPayloadGolden` (packages/envoy/internal/dispatch/model) writes them
