@@ -455,12 +455,12 @@ type Options struct {
 	// default is refused rather than written. Required: configure refuses nil as it refuses a nil
 	// GitHubBundles.
 	ControllerCredential runtime.ControllerCredential
-	// GitHubDirs are the directories the gh bundle of a pod created now for repo would hold
-	// (appauth.GitHubDirs), sorted: one per GitHub owner the daemon serves, lowercased and with
-	// every configured rename alias, and one more under the owner of repo for each other
-	// repository that owner serves, less every directory the mints of roles' own Apps found
-	// GitHub refuses a lease for, which no bundle of those Apps holds and so no pod of them
-	// projects (appauth.LeftOut). A
+	// GitHubDirs are the directories a gh bundle built now would hold for repo alone
+	// (appauth.GitHubDirs), sorted: the directory repo routes to and any configured rename
+	// alias, or, for the controller's zero repo, one per owner of the project's live
+	// repositories, less every directory the mints of roles' own Apps found GitHub refuses a
+	// lease for, which no bundle of those Apps holds and so no pod of them projects
+	// (appauth.LeftOut). A
 	// running pod's projection is fixed at the directories of its
 	// creation (manifest's volumes), so an owner directory this answers that the pod's volume
 	// does not name is a pod whose gh lacks it (movedGhDirs); the `<owner>/<repo>` directories
