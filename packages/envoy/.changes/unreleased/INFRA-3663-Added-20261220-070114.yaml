@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The airlock proxy reads the caller its credential's user names (`agent-secrets+<session>+<machine>+<invocation>`,
+  as `cipheraddr.AirlockProxyUserFor` writes it) and each call's line `airlock proxy: a call to a bound host`
+  names `session`, `machine` and `invocation` where the user names them; a refusal line names that session
+  in place of the enrollment's. A call to the GitHub API host also names its `route` (the REST path with
+  each owner, repository, number, commit and file path made a placeholder, such as
+  `/repos/{owner}/{repo}/actions/runs/{id}/jobs`, or `graphql <operation> <field>`), and every call names
+  GitHub's `ratelimit_resource`, `ratelimit_remaining` and `ratelimit_used` from the answer's
+  `x-ratelimit-*` headers. The user still decides nothing: any user, or none, is carried as before.
+time: 2026-12-20T07:01:14Z
+custom:
+  Issue: INFRA-3663
