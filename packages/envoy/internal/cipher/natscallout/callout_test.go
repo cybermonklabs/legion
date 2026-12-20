@@ -27,13 +27,13 @@ import (
 
 // startService runs the auth service against the server at url with keys' seeds, deps and decide,
 // stopped when the test ends, and returns once its subscription has reached the server.
-func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide decideFunc) *Service {
+func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) *Service {
 	t.Helper()
 	return startServiceWith(t, serviceSettings(t, url, keys), deps, decide)
 }
 
 // startServiceWith is startService with settings of the test's own.
-func startServiceWith(t *testing.T, settings Settings, deps Deps, decide decideFunc) *Service {
+func startServiceWith(t *testing.T, settings Settings, deps Deps, decide DecideFunc) *Service {
 	t.Helper()
 	service, err := start(t.Context(), settings, deps, decide)
 	require.NoError(t, err)
@@ -55,7 +55,7 @@ func (s Settings) withReplica(options ...replicaOption) Settings {
 	return s
 }
 
-func startTuned(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide decideFunc, options ...replicaOption) *Service {
+func startTuned(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc, options ...replicaOption) *Service {
 	t.Helper()
 	return startServiceWith(t, serviceSettings(t, url, keys).withReplica(options...), deps, decide)
 }

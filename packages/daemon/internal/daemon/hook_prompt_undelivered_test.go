@@ -120,6 +120,7 @@ func restartedHookRunner(t *testing.T, pool *store.Pool, publisher outboxNotices
 		dispatchProject: "LEGION", pool: pool, records: record.NewStore(), supervisor: sup, trees: outboxTreeStore(t, pool),
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher, dispatch: posted,
 		now: time.Now, log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	return runner, sup
 }

@@ -98,7 +98,8 @@ func TestConnectionClass(t *testing.T) {
 // configured with, never by its URL: the client authenticates with a URL's userinfo, a user name
 // alone as a token and user:password as a password, and a URL's host can be a piece of a
 // credential a comma split. A URL that names no port matches on its host, a blank entry is no
-// server, and a server the list does not hold is one the cluster advertised.
+// server, and a server the list does not hold is one the cluster advertised. A blank connected URL,
+// which the client reports whenever the connection is not connected, names no server at all.
 func TestServerPosition(t *testing.T) {
 	// The URL with a user and password is built here, so no source line holds one.
 	withUserinfo := "tls://user-marker-0:" + "pw-marker-1@nats.example.test:4223"
@@ -109,7 +110,7 @@ func TestServerPosition(t *testing.T) {
 		{"nats://NATS.example.test:4223", "3 of 4"},
 		{"nats://127.0.0.1:4224", "4 of 4"},
 		{"nats://10.0.0.7:4222", "one the cluster advertised, beside the 4 configured"},
-		{"", "one the cluster advertised, beside the 4 configured"},
+		{"", "unknown: the client no longer reports it"},
 	} {
 		if got := ServerPosition(urls, tc.connected); got != tc.want {
 			t.Errorf("ServerPosition(%q) = %q, want %q", tc.connected, got, tc.want)

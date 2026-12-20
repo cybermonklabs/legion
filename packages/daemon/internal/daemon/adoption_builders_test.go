@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -98,7 +99,7 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 	t.Cleanup(st.Close)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: adoptionProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, adoptionProject, quietLogger())
 	answers := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine, admission}, log: quietLogger()}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -118,6 +119,7 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 			acts: outboxActs{provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
 			}},
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		},
 	}
 }
@@ -215,6 +217,13 @@ func (r *adoptionRig) worker(token claim.Token) *fake.Conn {
 func (r *adoptionRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
 	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
+}
+
+// complete is a phase worker's completion as the completion route applies it (applyCompletion),
+// keyed by its id, which the workflow takes.
+func (r *adoptionRig) complete(id string, fact intake.HandoffComplete) {
+	r.t.Helper()
+	applyCompletion(r.t, r.pool, id, fact, r.engine, r.admission)
 }
 
 // run runs every start row the outbox holds past the last one the rig ran, oldest first, as the
@@ -543,7 +552,7 @@ func aPhaseStartWaitsOutATurn(r *adoptionRig) {
 
 	// The planner is in the turn it completes planning from.
 	r.handle(issue.Key, claim.RolePlanner, supervise.StreamTurnStart{Claim: planner})
-	r.apply("plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner,
+	r.complete("plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner, Claim: planner,
 		Summary: "planned", HandoffRecord: "plan-1", HandoffVersion: 1})
 	start := theOneStartRow(r.t, r.pool, issue.Key)
 	if start.role != claim.RoleImplementer || start.stands != phase.Implementing || start.task == "" {
