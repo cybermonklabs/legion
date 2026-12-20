@@ -17,7 +17,10 @@ then it moves its task where its task runs at a step and the report is of its cu
 settles the attestations (`ProgressAttestPass`). #10082's report has no `HANDOFF_HEAD_REQUIRED` refusal, writes its
 completion at the event's time, and moves an implementation where its pull request `appliesImplementation`; the
 refusals of a completion on a settled pull request and of a current failure of merged inputs are among the later
-refusals (`RefusedLater`), so the proof reads them through `C5Reach.report_takenAt` and `report_later`.
+refusals (`RefusedLater`), so the proof reads them through `C5Reach.report_takenAt` and `report_later`. Since S3 a move
+is also the return out of the merge's reruns (`keeps_rerunReturn`) and the pass of a rerun (`rerunPassed`), the round
+settles once its obligation is cleared (`keeps_clearRound`) and ends with its wait on GitHub (`keeps_waitOnGitHub`); the
+pass of a rerun is the one move `reportKeeps` takes as a hypothesis (`hPass`, see `parts`).
 -/
 
 namespace Workflow.ProgressReport
@@ -129,7 +132,9 @@ theorem int64_le_max_left {a b c : Int64} (h : a ≤ b) : a ≤ max b c := by
 /-! ## What a report asks of the functions it calls -/
 
 /-- The lemmas a report reads of the functions it calls that move its task (`ProgressEntry`), each as it reads it:
-the facts it has of the task it moves; and the settle of the attestations (`ProgressAttestPass`). -/
+the facts it has of the task it moves; and the settle of the attestations (`ProgressAttestPass`). Since S3 the round
+settles once its obligation is cleared (`clearRound`), and the pass of a stale step that runs again at the merge
+(`rerunPassed`, where the report is a rerun's: its task stands at its merge) is a move. -/
 structure Parts : Prop where
   moveOn : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
     ProgressEntry.Keeps P st → ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
@@ -141,13 +146,18 @@ structure Parts : Prop where
     (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
     (0 < rt → (stepAt (st.s.tasks.getD ti default) rt).2 = true) →
     ProgressEntry.Keeps P (returnWork st ti rt c reason n w)
-  settleRound : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (row : Row) (before : Round)
+  settleRound : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (row : Row) (by_ : String)
     (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord), ProgressEntry.Keeps P st →
     ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
     (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
-    ProgressEntry.Keeps P (settleRound st ti row before at' c n w)
+    ProgressEntry.Keeps P (settleRound st ti row by_ at' c n w)
   settle : ∀ (P : List (String × Int64)) (st : Stepping), ProgressEntry.Keeps P st →
     ProgressEntry.Keeps P (settleAttestations st)
+  rerunPassed : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord),
+    ProgressEntry.Keeps P st → ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
+    (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+    standing (st.s.tasks.getD ti default) = Merging →
+    ProgressEntry.Keeps P (rerunPassed st ti place w)
 
 /-- A report behind its role's entry keeps the invariant: a refusal, after an owe of a run of the record again. -/
 theorem invAt_behind {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
@@ -260,9 +270,21 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
         obtain ⟨m1, m2, m3, m4⟩ := moved_task hc hM hq
         exact parts.returnWork P _ _ _ c reason n w hk m1 m2 m3
           (fun hr => stepAt_before m3 hr (by rw [m4]; exact returnTo_lt hc hC hr)))
-      (fun _ hM _ row before at' c n w hq hk => by
+      (fun _ hM _ row by_ at' c n w hq hk => by
         obtain ⟨m1, m2, m3, -⟩ := moved_task hc hM hq
-        exact parts.settleRound P _ _ row before at' c n w hk m1 m2 m3)
+        obtain ⟨c1, c2, c3, -⟩ := fr_moves (fr_clearRound _ (Case.index s r)) m1 m2 m3
+        exact parts.settleRound P _ _ row by_ at' c n w (keeps_clearRound hk _) c1 c2 c3)
+      (fun _ hM _ place w hq hr hk => by
+        obtain ⟨m1, m2, m3, -⟩ := moved_task hc hM hq
+        refine parts.rerunPassed P _ _ place w hk m1 m2 m3 ?_
+        rw [C5Reach.standing_of_places hq.kept.1]
+        simp only [Case.rerun, Bool.and_eq_true] at hr
+        exact beq_iff_eq.mp hr.1.1.1.1.1)
+      (fun hC hM _ c reason n w hq hk => by
+        obtain ⟨m1, m2, m3, m4⟩ := moved_task hc hM hq
+        exact keeps_rerunReturn hk m1 ⟨m2, m3⟩
+          (fun hr => stepAt_before m3 hr (by rw [m4]; exact returnTo_lt hc hC hr)) c reason n w)
+      (fun _ _ _ hk => keeps_waitOnGitHub hk _)
       (parts.settle P) hc
     rw [hout] at hp ⊢
     exact ProgressEntry.Keeps.invAt hK hp
@@ -292,16 +314,33 @@ theorem reportKeeps_of (parts : Parts) : EventKeeps step EventReport := by
 #guard_msgs in #print axioms reportKeeps_of
 
 /-- The lemmas a report reads of the functions it calls (`ProgressEntryMoves`, `ProgressReportRound`,
-`ProgressAttestPass`). -/
-theorem parts : Parts :=
+`ProgressAttestPass`), given what the pass of a rerun keeps (`hPass`, `settleRound_keeps`'s hypothesis). `hPass` is
+pending the copy's mirror of S3's Go 1d26d7c0 (the last rerun's pass takes a merge already made): until it, the last
+rerun's pass of a task whose own pull request a person merged to main leaves that task idle at its merge with no rerun
+owed, which `Carried` refuses. -/
+theorem parts
+    (hPass : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st →
+      ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      standing (st.s.tasks.getD ti default) = Merging →
+      ∀ place w, ProgressEntry.Keeps P (rerunPassed st ti place w)) : Parts :=
   ⟨fun _ _ _ c n w h hi hr hok => ProgressEntry.moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w,
    fun _ _ _ _ c reason n w h hi hr hok hto =>
      ProgressEntry.returnWork_keeps h hi ⟨hr, hok⟩ hto (fun _ hx _ => hx) c reason n w,
-   fun _ _ _ row before at' c n w h hi hr hok => settleRound_keeps h hi hr hok row before at' c n w,
-   fun _ st h => settleAttestations_keeps st h⟩
+   fun _ _ _ row by_ at' c n w h hi hr hok => settleRound_keeps hPass h hi hr hok row by_ at' c n w,
+   fun _ st h => settleAttestations_keeps st h,
+   fun _ _ _ place w h hi hr hok hm => hPass h hi hr hok hm place w⟩
 
-/-- **A report keeps the invariant within a fact** (INFRA-6532): `EventKeeps step EventReport`. -/
-theorem reportKeeps : EventKeeps step EventReport := reportKeeps_of parts
+/-- **A report keeps the invariant within a fact** (INFRA-6532): `EventKeeps step EventReport`, given what the pass of
+a rerun keeps (`hPass`, pending the copy's mirror of S3's Go 1d26d7c0: the last rerun's pass takes a merge already
+made; see `parts`). -/
+theorem reportKeeps
+    (hPass : ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st →
+      ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
+      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      standing (st.s.tasks.getD ti default) = Merging →
+      ∀ place w, ProgressEntry.Keeps P (rerunPassed st ti place w)) :
+    EventKeeps step EventReport := reportKeeps_of (parts hPass)
 
 /-- info: 'Workflow.ProgressReport.reportKeeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms reportKeeps
