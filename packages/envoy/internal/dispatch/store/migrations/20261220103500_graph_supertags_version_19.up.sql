@@ -1,4 +1,4 @@
--- 20261216095308_graph_supertags_version_19.up.sql
+-- 20261220103500_graph_supertags_version_19.up.sql
 --
 -- The block schema moves from version 18 to 19. `pmdoc/schema/blocks.json` declares version 19,
 -- the version of the release that writes the five elements the earlier releases read and staged:
