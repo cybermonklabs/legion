@@ -151,16 +151,18 @@ type specs struct {
 	// Nil for a daemon with no workflow, whose launches work no repository and are told of no
 	// correction.
 	repository func(ctx context.Context, issue string) (launchRepository, error)
-	// appOwners is the owner accounts the role's own GitHub App is installed on AND the role's gh
-	// bundle holds a directory for, lowercased and sorted: the reach a worker's addressing names
-	// beside its own issue's repository, and the controller's after its design gate steps
-	// (RepositoriesClause). The two conditions are one rule, GitHubDirs': an installed owner the
-	// last bundle left out — not installed, suspended, granted none, permissions refused, or a
+	// appOwners is the owner accounts the role's own GitHub App is installed on that a repository
+	// of the project's live issue records is of, less each a mint of the pod's Apps left out,
+	// lowercased and sorted (appauth.AddressingDirs over repositories.liveRepositories): the reach
+	// a worker's addressing names beside its own issue's repository, and the controller's after
+	// its design gate steps (RepositoriesClause). It is not the role's own directory set, which
+	// names its claim's repositories (plan.appOwners says how the two differ). An installed owner
+	// the last bundle left out — not installed, suspended, granted none, permissions refused, or a
 	// login that is no directory name — holds no token this role could use, so naming it would
 	// promise a reach the role does not have. Under runtime: kubernetes the Apps read are the
-	// POD's (sandbox.PodAppRoles): an issue pod projects only the directories both Apps' bundles
-	// hold, so an owner one App alone reaches is in no container of that pod and `legion gh`
-	// refuses it there, while a tmux pane holds the role's own bundle and reads that App alone.
+	// POD's (sandbox.PodAppRoles), as the drift check reads the pod: an owner one App alone
+	// reaches is not named there, though each role of the pod projects its own bundle, while a
+	// tmux pane holds the role's own bundle and reads that App alone.
 	// The daemon answers it from what GitHub last answered of that App's installations
 	// (appauth.Installed, plan.appOwners): the boot's proof of the App's key first, then the last
 	// gh bundle of it, which costs no read of its own on a launch. It is asked for the App the
