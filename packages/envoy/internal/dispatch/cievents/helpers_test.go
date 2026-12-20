@@ -164,7 +164,7 @@ func readAnswer(run testRun, body json.RawMessage, boundary uint64, readAt time.
 	}
 }
 
-// storedRun is every column of a ci_check_runs row.
+// storedRun is every column of a ci_check_runs row; a stub's null state reads empty.
 type storedRun struct {
 	CheckRunID, RepositoryID            int64
 	Repo, HeadSHA, Name                 string
@@ -187,16 +187,14 @@ type storedRun struct {
 	ReadBoundaryAt                      *time.Time
 	StreamSeq, StreamEpoch              int64
 	Delivery                            string
+	Stub                                bool
+	ListedAttempt                       *int16
 }
 
 // stored is run id's row, and whether the record holds one.
 func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select check_run_id, repository_id, repo, head_sha, name, app_id, app_slug,
-		check_suite_id, status, conclusion, started_at, completed_at, html_url, output_title, output_summary,
-		unresolved, unresolved_at, body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at,
-		last_message_at, read_at, read_status, read_phase, read_boundary, read_boundary_epoch, read_boundary_at,
-		stream_seq, stream_epoch, delivery from ci_check_runs where check_run_id = $1`, id)
+	rows, err := pool.Query(t.Context(), `select `+runSelect+` from ci_check_runs where check_run_id = $1`, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +210,8 @@ func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 		&r.CheckSuiteID, &r.Status, &r.Conclusion, &r.StartedAt, &r.CompletedAt, &r.HTMLURL, &r.OutputTitle,
 		&r.OutputSummary, &r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt,
 		&r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase,
-		&r.ReadBoundary, &r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery); err != nil {
+		&r.ReadBoundary, &r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery,
+		&r.Stub, &r.ListedAttempt); err != nil {
 		t.Fatal(err)
 	}
 	return r, true

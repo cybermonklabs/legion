@@ -18,11 +18,32 @@ import (
 
 // Publisher reads named objects from GitHub with the App client GitHub, each kind by its reader in
 // Readers, and publishes the answers on the CI lane through Bus. It is the one Dispatch file that
-// reaches the hub for a repair (the bus exclusion of .golangci-boundaries.yml names it).
+// reaches the hub for a repair (the bus exclusion of .golangci-boundaries.yml names it). Now is the
+// clock a read's time is taken from; nil is the system's.
 type Publisher struct {
 	GitHub  *githubapp.Client
 	Bus     *bus.Client
 	Readers map[string]Reader
+	Now     func() time.Time
+}
+
+// now is the read time of a read begun at this moment, in UTC.
+func (p *Publisher) now() time.Time {
+	if p.Now != nil {
+		return p.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// Pending is how many messages Dispatch's CI durable (bus.DispatchCIDurable) holds that it has not
+// delivered yet, its num_pending, and whether the hub holds the durable: what the repair's cutoff
+// reads before a pass (plan D7).
+func (p *Publisher) Pending(ctx context.Context) (pending uint64, exists bool, err error) {
+	state, err := p.Bus.CIConsumerInfo(ctx, bus.DispatchCIDurable)
+	if err != nil {
+		return 0, false, fmt.Errorf("lanerepair: read %s: %w", bus.DispatchCIDurable, err)
+	}
+	return state.NumPending, state.Exists, nil
 }
 
 // publishWaits are the waits before each publish of PublishRead after its first: the answers not
@@ -51,7 +72,7 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 	if err != nil {
 		return Read{}, fmt.Errorf("lanerepair: read the boundary of %s %d of %s: %w", o.Kind, o.ID, o.Repo, err)
 	}
-	r := Read{Object: o, Boundary: stream.LastSeq, BoundaryEpoch: stream.Epoch, ReadAt: time.Now().UTC()}
+	r := Read{Object: o, Boundary: stream.LastSeq, BoundaryEpoch: stream.Epoch, ReadAt: p.now()}
 	if mintErr != nil {
 		status, answered := mintStatus(mintErr)
 		if !answered {

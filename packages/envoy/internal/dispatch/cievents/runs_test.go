@@ -602,28 +602,22 @@ func TestA404ReadMarksTheRunGoneUntilADeliveryOrA200Answer(t *testing.T) {
 	}
 }
 
-// The build registers the check_run handler (effect ci_check_run, version 1) and the workflow_job
-// acknowledgement (effect ci_job_ack), whose apply writes nothing: it takes no transaction at all.
+// The build registers the check_run handler (effect ci_check_run, version 2) and the workflow_job
+// handler (effect ci_workflow_job, version 1), each the only handler of its kind in this package.
 func TestTheBuildRegistersTheCheckRunAndWorkflowJobHandlers(t *testing.T) {
 	t.Parallel()
-	for _, want := range []Handler{CheckRunHandler(), WorkflowJobAckHandler()} {
+	for _, want := range []Handler{CheckRunHandler(), WorkflowJobHandler()} {
 		handlers := Default().Handlers(want.Kind)
-		found := false
-		for _, h := range handlers {
-			found = found || h.Effect == want.Effect && h.Version == want.Version
-		}
-		if !found {
-			t.Errorf("the build's registry holds no %s handler of effect %s, version %d: %+v", want.Kind, want.Effect, want.Version, handlers)
+		if len(handlers) != 1 || handlers[0].Effect != want.Effect || handlers[0].Version != want.Version {
+			t.Errorf("the build's registry holds %+v for %s, want the one handler of effect %s, version %d",
+				handlers, want.Kind, want.Effect, want.Version)
 		}
 	}
-	if h := CheckRunHandler(); h.Kind != contracts.GithubCheckRun || h.Effect != "ci_check_run" || h.Version != 1 {
-		t.Errorf("the check_run handler is kind %q, effect %q, version %d: want check_run, ci_check_run, 1", h.Kind, h.Effect, h.Version)
+	if h := CheckRunHandler(); h.Kind != contracts.GithubCheckRun || h.Effect != "ci_check_run" || h.Version != 2 {
+		t.Errorf("the check_run handler is kind %q, effect %q, version %d: want check_run, ci_check_run, 2", h.Kind, h.Effect, h.Version)
 	}
-	ack := WorkflowJobAckHandler()
-	if ack.Kind != contracts.GithubWorkflowJob || ack.Effect != "ci_job_ack" {
-		t.Errorf("the workflow_job handler is kind %q, effect %q: want workflow_job, ci_job_ack", ack.Kind, ack.Effect)
-	}
-	if applied, err := ack.Apply(t.Context(), nil, Message{Kind: contracts.GithubWorkflowJob}); err != nil || applied != (Applied{}) {
-		t.Errorf("the workflow_job acknowledgement applies %+v, %v: want nothing, no error", applied, err)
+	if h := WorkflowJobHandler(); h.Kind != contracts.GithubWorkflowJob || h.Effect != "ci_workflow_job" || h.Version != 1 {
+		t.Errorf("the workflow_job handler is kind %q, effect %q, version %d: want workflow_job, ci_workflow_job, 1",
+			h.Kind, h.Effect, h.Version)
 	}
 }

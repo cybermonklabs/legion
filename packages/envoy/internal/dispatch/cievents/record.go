@@ -2,9 +2,9 @@ package cievents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -76,9 +76,9 @@ func (h Head) holds(name string, suiteID int64) bool {
 // spelling whose repository id a row of repo's spelling names (ci_check_runs_repository_head), so
 // a renamed repository's rows stay one head. The id is read in the first index's order, so the
 // first row of the spelling that names one answers it.
-const headRows = `select ` + runColumns + ` from ci_check_runs where lower(repo) = lower($1) and head_sha = $2
+const headRows = `select ` + runSelect + ` from ci_check_runs where lower(repo) = lower($1) and head_sha = $2
 	union all
-	select ` + runColumns + ` from ci_check_runs where head_sha = $2 and lower(repo) <> lower($1) and repository_id = (
+	select ` + runSelect + ` from ci_check_runs where head_sha = $2 and lower(repo) <> lower($1) and repository_id = (
 		select repository_id from ci_check_runs where lower(repo) = lower($1) and repository_id <> 0
 		order by lower(repo), head_sha limit 1)
 	order by check_run_id`
@@ -86,7 +86,8 @@ const headRows = `select ` + runColumns + ` from ci_check_runs where lower(repo)
 // Read is the CI record of repo (owner/name) at the commit sha. Missing names each run the
 // record holds unresolved, stored from a marker with no read since (body omitted), or gone: a run
 // of known name touches its own name; a gone run touches every name of its suite; a run the record
-// knows no name or suite of touches every name.
+// knows no name or suite of touches every name. A stub row is no run of the head: a gone stub
+// touches the names of the suite its workflow job names, and every name where none does.
 func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
 	rows, err := q.Query(ctx, headRows, repo, sha)
 	if err != nil {
@@ -104,6 +105,12 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	var gone []runRow
 	for i := range held {
 		r := &held[i]
+		if r.Stub {
+			if r.Gone {
+				gone = append(gone, *r)
+			}
+			continue
+		}
 		head.Known = true
 		if !positionAfter(newestEpoch, newestSeq, r.StreamEpoch, r.StreamSeq) {
 			newestEpoch, newestSeq = r.StreamEpoch, r.StreamSeq
@@ -127,6 +134,14 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 		}
 	}
 	for _, r := range gone {
+		if r.Stub {
+			gap, err := stubGoneGap(ctx, q, r.ID)
+			if err != nil {
+				return Head{}, fmt.Errorf("cievents: read the record of %s@%s: %w", repo, sha, err)
+			}
+			head.Missing = append(head.Missing, gap)
+			continue
+		}
 		head.Missing = append(head.Missing, head.goneGaps(r)...)
 	}
 	head.Generation = uint64(newestSeq)
@@ -152,24 +167,42 @@ func (h Head) goneGaps(r runRow) []Gap {
 	return gaps
 }
 
-// RecordParkedRead records a repair answer the intake parked as a read of the object it names, so it
-// counts as a read for the repair's wait (plan D6, D7): the object's read_at (the answer's read
-// time, or publishedAt where it names none), read_status 0 and read_phase, where this build holds
-// the kind's table (check_run alone in this build) and the record holds the object. A newer read
-// already recorded stays. It writes nothing for a replay, which reads nothing, for a kind whose table
-// this build lacks, or for an object the record does not hold (a stub row records such a read from
-// W2-E4 on).
-func RecordParkedRead(ctx context.Context, tx pgx.Tx, r *contracts.CIRepair, publishedAt time.Time) error {
+// stubGoneGap is the gap of a gone stub of run id: its suite is the one the workflow run of its
+// workflow job (job id = check-run id) names, so the gap touches that suite's names and every name
+// the head does not hold; with no such job it touches every name.
+func stubGoneGap(ctx context.Context, q store.Queryer, id int64) (Gap, error) {
+	var suite int64
+	err := q.QueryRow(ctx, `select w.check_suite_id from ci_workflow_jobs j
+		join ci_workflow_runs w on w.run_id = j.run_id and w.run_attempt = j.run_attempt and not w.stub
+		where j.job_id = $1`, id).Scan(&suite)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Gap{}, fmt.Errorf("read the suite of gone check run %d: %w", id, err)
+	}
+	return Gap{SuiteID: suite, Reason: GapGone}, nil
+}
+
+// RecordParkedRead records a repair answer the intake parked, msg, as a read of the object it
+// names, so it counts as a read for the repair's wait (plan D6, D7): the object's read_at (the
+// answer's read time, or the message's publish time where it names none), read_status 0 and
+// read_phase, on its row, or on a stub where the record lacks it, whose position and claim are the
+// message's. A newer read already recorded stays. It writes nothing for a replay, which reads
+// nothing, or for a kind whose table this build lacks (check_run alone).
+func RecordParkedRead(ctx context.Context, tx pgx.Tx, msg Message) error {
+	r := msg.Repair
 	if r == nil || !r.IsRead() || r.Kind != contracts.GithubCheckRun || r.ObjectID <= 0 {
 		return nil
 	}
 	readAt := r.ReadAt
 	if readAt.IsZero() {
-		readAt = publishedAt
+		readAt = msg.PublishedAt
 	}
-	if _, err := tx.Exec(ctx, `update ci_check_runs set read_at = $2, read_status = 0, read_phase = $3
-		where check_run_id = $1 and (read_at is null or read_at <= $2)`,
-		r.ObjectID, readAt, nullText(clean(r.Phase))); err != nil {
+	if _, err := tx.Exec(ctx, `insert into ci_check_runs (check_run_id, repo, head_sha, stub, first_stored_at,
+			last_message_at, read_at, read_status, read_phase, stream_seq, stream_epoch, delivery)
+		values ($1, $2, $3, true, $4, $4, $5, 0, $6, $7, $8, $9)
+		on conflict (check_run_id) do update set read_at = excluded.read_at, read_status = 0, read_phase = excluded.read_phase
+		where ci_check_runs.read_at is null or ci_check_runs.read_at <= excluded.read_at`,
+		r.ObjectID, clean(r.Repo), clean(r.HeadSHA), msg.PublishedAt, readAt, nullText(clean(r.Phase)),
+		int64(msg.StreamSeq), msg.StreamEpoch, clean(msg.ID)); err != nil {
 		return fmt.Errorf("cievents: record the parked read of check run %d: %w", r.ObjectID, err)
 	}
 	return nil

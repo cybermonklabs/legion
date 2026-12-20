@@ -5,14 +5,20 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func (state *startupState) startDelivery() (waitIntakes func()) {
@@ -44,6 +50,17 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	}
 	if boot.DeliveryReconcileInterval > 0 {
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
+	}
+	// Each pass reads the CI objects a later event proves owed, before the settings gate, with a
+	// GitHub client of its own (ciRepairStep); it needs NATS, since its answers go onto the CI lane
+	// for the intake to apply.
+	repair, err := ciRepairStep(natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, ciRepairWaits(boot), state.met)
+	if err != nil {
+		slog.Error("dispatch: open the CI repair step", "error", err)
+		os.Exit(1)
+	}
+	if repair != nil {
+		reconcile.WithCIRepair(repair)
 	}
 	// Timer that stays.
 	go reconcile.Run(ctx, deliveryReconcileLeases)
@@ -159,4 +176,28 @@ func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Cl
 func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {
 	cancel()
 	waitIntakes()
+}
+
+// ciRepairUserAgent marks every request of the CI repair's GitHub client, token mints included, so a
+// stand-in for GitHub tells its reads apart from every other caller's.
+const ciRepairUserAgent = "envoy-dispatch-ci-repair"
+
+// ciRepairStep is the delivery reconcile's CI repair step (cievents.RepairStep), nil with no NATS
+// client or no App key. Its GitHub client is its own, built as the CI reconcile's is: it obeys and
+// records the rate limits every process shares (github_rate_limits) and counts its calls on the
+// process's one counter, counted, under caller kind ci_repair (cievents.RepairCaller), and it marks
+// each request with ciRepairUserAgent. It publishes its answers through natsClient and keeps its
+// gauge and the repair answers counter on registry.
+func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
+	counted *githubrate.Counter, waits cievents.Waits, registry *metrics.Registry) (*cievents.RepairStep, error) {
+	if natsClient == nil {
+		return nil, nil
+	}
+	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool)),
+		githubapp.WithRateCounter(counted), githubapp.WithUserAgent(ciRepairUserAgent))
+	if err != nil || github == nil {
+		return nil, err
+	}
+	publisher := &lanerepair.Publisher{GitHub: github, Bus: natsClient, Readers: cievents.Readers()}
+	return cievents.NewRepairStep(database.Pool, publisher, waits, slog.Default(), registry), nil
 }

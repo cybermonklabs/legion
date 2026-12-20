@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -60,6 +61,7 @@ type Reconcile struct {
 	// (reconcileDeployAttribution).
 	branches *Branches
 	prCloses PullRequestCloses
+	ciRepair *cievents.RepairStep
 	atStart  bool
 	interval time.Duration
 	// gitHubReads is what RecordGitHubReads set: each leased pass's attempt at reading GitHub
@@ -247,6 +249,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
+	r.runCIRepair(caller)
 	// Before record exists, the head refresh and close cannot add their failures to last_error.
 	// If GetSettings fails, there is no readable delivery_settings row. If the deploy_repo split
 	// or permission check fails, r.fail records the failure that ended the pass. In either case,
