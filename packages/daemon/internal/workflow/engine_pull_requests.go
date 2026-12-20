@@ -237,8 +237,8 @@ func (e *Engine) LeftBehind(issue *record.Issue, pr *record.PullRequest) bool {
 // pair, with its issue, where its issue is a record of this daemon's and left the row behind
 // (LeftBehind). The row is nil for no row, for a row its issue holds, for a row of an issue the
 // store does not answer, another project's, which that project's daemon writes, and for a row of
-// an issue whose record names no GitHub repository yet, which a fact applies to once the boot names
-// it. The row is read whole (record.Store.PullRequestByNumber), so a write of it keeps what it
+// an issue whose record names no GitHub repository yet, which a fact applies to once the record
+// names one. The row is read whole (record.Store.PullRequestByNumber), so a write of it keeps what it
 // remembers of its settled heads.
 func (e *Engine) leftRow(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, *record.Issue, error) {
 	pr, err := ghrepo.Under(e.cfg.RepositoryRenames, repo, func(name string) (*record.PullRequest, error) {

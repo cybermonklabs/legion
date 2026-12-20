@@ -15,9 +15,11 @@ body: |-
     back to a repository it worked on before, under either name of a configured rename, or the
     issue links the pull request, each close or merge written to the row alone stands open again
     and is read at once, so the end applies in full, and each that stayed open is read too; an end
-    applied in full before the issue moved is not applied again. No completion, owed read, review
-    or other reading of the issue's work counts such a pull request. This release adds a
-    migration: the column `pull_requests.ended_while_left`, default false.
+    applied in full before the issue moved is not applied again. A clear of the issue's generation
+    keeps a row whose end was written alone, so a later return still applies that end in full. The
+    workflow engine's readings of a task's pull request, the workflow core, and the API's
+    completion, owed read and review do not count such a pull request as the issue's. This release
+    adds a migration: the column `pull_requests.ended_while_left`, default false.
 time: 2026-12-20T03:57:58Z
 custom:
     Issue: INFRA-3663

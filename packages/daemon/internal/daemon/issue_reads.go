@@ -767,7 +767,7 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, er
 			"pullRequests", passedOver)
 	}
 	if unnamed > 0 {
-		w.log.Info("the start reads no open pull request whose issue's record names no GitHub repository yet; it reads them once the boot names it",
+		w.log.Info("the start reads no open pull request whose issue's record names no GitHub repository yet; the first start after the record names one reads them",
 			"pullRequests", unnamed)
 	}
 	reads := make([]startRead, 0, len(open)+len(waiting)+len(unrecorded))
