@@ -20,8 +20,10 @@ import {
   ENVOY_CONTEXT_PART_ANSWER_MAX_BYTES,
   ENVOY_CONTEXT_PART_KINDS,
   ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES,
+  ENVOY_CONTEXT_READ_FENCE_KEY_TOKEN,
   ENVOY_CONTEXT_REFUSAL_MAX_BYTES,
   ENVOY_CONTEXT_REFUSALS,
+  ENVOY_CONTEXT_SLOT_KEY_TOKEN,
   ENVOY_CONTEXT_STAGED_KEY_TOKEN,
   ENVOY_CONTEXT_SYNC_KEY,
   ENVOY_CONTEXT_SYNC_KEY_SUBJECT,
@@ -299,11 +301,13 @@ ${constBlock("// The words of a role receipt answer (receipt.go).", [
   ...words("ReceiptRefusal", ROLE_RECEIPT_REFUSALS),
 ])}
 ${constBlock(
-  "// The keys of a context's records in envoy_context_records, the domain tags of a context's ckey,\n// of the topic digest and of a binding's history, and the version every form of the context\n// operation carries (context_records.go).",
+  "// The keys of a context's records in envoy_context_records and of a session's slot and read\n// fence there, the domain tags of a context's ckey, of the topic digest and of a binding's\n// history, and the version every form of the context operation carries (context_records.go).",
   [
     ["ContextHeadKeyToken", ENVOY_CONTEXT_HEAD_KEY_TOKEN],
     ["ContextSyncKey", ENVOY_CONTEXT_SYNC_KEY],
     ["ContextSyncKeySubject", ENVOY_CONTEXT_SYNC_KEY_SUBJECT],
+    ["ContextSlotKeyToken", ENVOY_CONTEXT_SLOT_KEY_TOKEN],
+    ["ContextReadFenceKeyToken", ENVOY_CONTEXT_READ_FENCE_KEY_TOKEN],
     ["ContextTopicKeyToken", ENVOY_CONTEXT_TOPIC_KEY_TOKEN],
     ["ContextAuthorityKeyToken", ENVOY_CONTEXT_AUTHORITY_KEY_TOKEN],
     ["ContextStagedKeyToken", ENVOY_CONTEXT_STAGED_KEY_TOKEN],

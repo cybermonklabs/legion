@@ -16,11 +16,12 @@ import {
 } from "./envoy-native-text";
 
 /**
- * The keys of a session context's records in the `envoy_context_records` bucket, the topic digest
- * that names a topic's text, the history digest a challenge's binding names, and the codecs of the
- * session's context operation: the commit answer, the challenge answer with its binding, and the
- * part request, the manifest, the part answer and the refusal answer of a change in parts, with the
- * record key of a challenge's report (`gapChallengeRecordKey`).
+ * The keys of a session context's records in the `envoy_context_records` bucket, and of the
+ * session's slot and read fence there, the topic digest that names a topic's text, the history
+ * digest a challenge's binding names, and the codecs of the session's context operation: the
+ * commit answer, the challenge answer with its binding, and the part request, the manifest, the
+ * part answer and the refusal answer of a change in parts, with the record key of a challenge's
+ * report (`gapChallengeRecordKey`).
  * The values these keys hold, and their maxima, are the catch-up service's contracts, and none is
  * read here: the part request carries a topic's text and a staged authority part as opaque bytes,
  * and the manifest names topics by digest and authority parts by count. The head subject, the sync
@@ -54,8 +55,10 @@ import {
  *  byte of a part request. */
 export const ENVOY_CONTEXT_CHANGE_VERSION = 1;
 
-/** The first token of a context's head key, `h.<sid>.<ctx>`, and of the sync key, `h.sync`. Every
- *  other key starts with a ckey, 64 hexadecimal characters, so none is either. */
+/** The first token of a context's head key, `h.<sid>.<ctx>`, and of the sync key, `h.sync`. A
+ *  session's slot and read-fence keys start with a token of their own, and every other key with a
+ *  ckey, 64 hexadecimal characters, so none is either, and the head source's filters (`h.*.*` and
+ *  `h.sync`) take no other key. */
 export const ENVOY_CONTEXT_HEAD_KEY_TOKEN = "h" as const;
 /** The sync key, which a reader writes to learn that the source has stored every head written
  *  before it. */
@@ -64,6 +67,12 @@ export const ENVOY_CONTEXT_SYNC_KEY =
 /** The subject of the sync key in the `envoy_context_records` bucket. */
 export const ENVOY_CONTEXT_SYNC_KEY_SUBJECT =
   `$KV.${ENVOY_CONTEXT_RECORDS_BUCKET}.${ENVOY_CONTEXT_SYNC_KEY}` as const;
+/** The first token of a session's slot key, `s.<sid>`, which holds its slot record, and of its
+ *  read-fence key, `r.<sid>`, which catch-up's stored read writes after it reads its page and
+ *  before it answers. Each names the session id in full and is shorter than the session's head
+ *  key, so neither changes the native session-id bound. */
+export const ENVOY_CONTEXT_SLOT_KEY_TOKEN = "s" as const;
+export const ENVOY_CONTEXT_READ_FENCE_KEY_TOKEN = "r" as const;
 /** The token after a context's ckey that names what its key holds: one topic's text
  *  (`<ckey>.topic.<topic>`), one part of the context's authority (`<ckey>.authority.<n>`) or one
  *  staged part of a change's authority (`<ckey>.staged.<change>.<n>`). */
@@ -305,6 +314,16 @@ export function envoyContextHeadKey(sid: string, ctx: string): string {
   return `${ENVOY_CONTEXT_HEAD_KEY_TOKEN}.${sessionId(sid)}.${contextId(ctx)}`;
 }
 
+/** A session's slot key, `s.<sid>`. */
+export function envoyContextSlotKey(sid: string): string {
+  return `${ENVOY_CONTEXT_SLOT_KEY_TOKEN}.${sessionId(sid)}`;
+}
+
+/** A session's read-fence key, `r.<sid>`. */
+export function envoyContextReadFenceKey(sid: string): string {
+  return `${ENVOY_CONTEXT_READ_FENCE_KEY_TOKEN}.${sessionId(sid)}`;
+}
+
 /** The key of one topic's text, `<ckey>.topic.<topic>`, where `topic` is the topic's digest
  *  (`envoyTopicDigest`): 135 bytes, and 161 as a subject, whatever the session id's length. */
 export function envoyContextTopicKey(sid: string, ctx: string, topic: string): string {
@@ -339,6 +358,18 @@ function keySubject(key: string): string {
  *  `native.ContextHeadKeySubject`. */
 export function contextHeadKeySubject(sid: string, ctx: string): string {
   return keySubject(envoyContextHeadKey(sid, ctx));
+}
+
+/** The subject of a session's slot key, `$KV.envoy_context_records.s.<sid>`. The Go twin is
+ *  `native.ContextSlotKeySubject`. */
+export function contextSlotKeySubject(sid: string): string {
+  return keySubject(envoyContextSlotKey(sid));
+}
+
+/** The subject of a session's read-fence key, `$KV.envoy_context_records.r.<sid>`. The Go twin is
+ *  `native.ContextReadFenceKeySubject`. */
+export function contextReadFenceKeySubject(sid: string): string {
+  return keySubject(envoyContextReadFenceKey(sid));
 }
 
 /** The subject of a topic text's key (`envoyContextTopicKey`), 161 bytes. */

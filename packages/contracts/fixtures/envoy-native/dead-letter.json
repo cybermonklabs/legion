@@ -213,6 +213,31 @@
       },
       "json": "{\"form\":\"role\",\"identity\":{\"mailbox_subject\":\"notifications.envoy.mailbox.role.INFRA.architect\",\"mailbox_seq\":41},\"recipient\":{\"project\":\"INFRA\",\"role\":\"architect\"},\"holder\":\"ses_h\",\"holder_generation\":1,\"holder_epoch\":1765492620123456,\"mailbox_stream_id\":\"mbx-restored\",\"reason\":{\"kind\":\"agent_input_refused\",\"case\":\"role_mailbox\"},\"sender_routing\":{\"session_id\":\"ses_a\",\"subject\":\"notifications.agent.INFRA.ses_a\"}}",
       "identity": "{\"mailbox_stream_id\":\"mbx-restored\",\"mailbox_subject\":\"notifications.envoy.mailbox.role.INFRA.architect\",\"mailbox_seq\":41}"
+    },
+    {
+      "name": "session whose refusal reason holds <, > and &",
+      "record": {
+        "form": "session",
+        "identity": {
+          "context": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+          "mailbox_subject": "notifications.envoy.mailbox.session.ses_b.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+          "mailbox_seq": 42
+        },
+        "recipient": {
+          "session_id": "ses_b",
+          "context": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+        },
+        "mailbox_stream_id": "mbx-1",
+        "reason": {
+          "kind": "refused <by> policy & rule"
+        },
+        "sender_routing": {
+          "session_id": "ses_a",
+          "subject": "notifications.agent.INFRA.ses_a"
+        }
+      },
+      "json": "{\"form\":\"session\",\"identity\":{\"context\":\"c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_b.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":42},\"recipient\":{\"session_id\":\"ses_b\",\"context\":\"c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\"},\"mailbox_stream_id\":\"mbx-1\",\"reason\":{\"kind\":\"refused <by> policy & rule\"},\"sender_routing\":{\"session_id\":\"ses_a\",\"subject\":\"notifications.agent.INFRA.ses_a\"}}",
+      "identity": "{\"context\":\"c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_b.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":42}"
     }
   ],
   "invalid": [

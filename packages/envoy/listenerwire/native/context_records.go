@@ -10,10 +10,12 @@ import (
 	"time"
 )
 
-// The keys of a session context's records in the envoy_context_records bucket, the topic digest
-// that names a topic's text, the history digest a challenge's binding names, and the codecs of the
-// session's context operation: the commit answer, the challenge answer with its binding, and the
-// part request, the manifest, the part answer and the refusal answer of a change in parts.
+// The keys of a session context's records in the envoy_context_records bucket, and of the session's
+// slot and read fence there, the topic digest that names a topic's text, the history digest a
+// challenge's binding names, and the codecs of the session's context operation: the commit answer,
+// the challenge answer with its binding, and the part request, the manifest, the part answer and
+// the refusal answer of a change in parts. The slot key and the read-fence key each start with a
+// token of their own, so the head source's filters, h.*.* and h.sync, take neither.
 // They are the twins of packages/contracts' src/envoy-native-context-records.ts, and
 // fixtures/envoy-native/context-records.json holds both languages to the same keys and bytes. The
 // values these keys hold, and their maxima, are the catch-up service's contracts, and none is read
@@ -67,6 +69,24 @@ func ContextCkey(sid, ctx string) (string, error) {
 // full, since the source's subject transform copies its tokens to the head subject.
 func ContextHeadKey(sid, ctx string) (string, error) {
 	return underContext(ContextHeadKeyToken+".", sid, ctx)
+}
+
+// ContextSlotKey is a session's slot key, s.<sid>.
+func ContextSlotKey(sid string) (string, error) {
+	return underSession(ContextSlotKeyToken, sid)
+}
+
+// ContextReadFenceKey is a session's read-fence key, r.<sid>.
+func ContextReadFenceKey(sid string) (string, error) {
+	return underSession(ContextReadFenceKeyToken, sid)
+}
+
+// underSession is a key of one session in envoy_context_records: its token and the session id.
+func underSession(token, sid string) (string, error) {
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return token + "." + sid, nil
 }
 
 // ContextTopicKey is the key of one topic's text, <ckey>.topic.<topic>, where topic is the topic's
@@ -126,6 +146,19 @@ func ContextStagedKey(sid, ctx, change string, part uint64) (string, error) {
 // since both prefixes are 28 bytes.
 func ContextHeadKeySubject(sid, ctx string) (string, error) {
 	key, err := ContextHeadKey(sid, ctx)
+	return keySubject(ContextRecordsBucket, key, err)
+}
+
+// ContextSlotKeySubject is the subject of a session's slot key, $KV.envoy_context_records.s.<sid>.
+func ContextSlotKeySubject(sid string) (string, error) {
+	key, err := ContextSlotKey(sid)
+	return keySubject(ContextRecordsBucket, key, err)
+}
+
+// ContextReadFenceKeySubject is the subject of a session's read-fence key,
+// $KV.envoy_context_records.r.<sid>.
+func ContextReadFenceKeySubject(sid string) (string, error) {
+	key, err := ContextReadFenceKey(sid)
 	return keySubject(ContextRecordsBucket, key, err)
 }
 

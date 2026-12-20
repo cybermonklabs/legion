@@ -62,6 +62,11 @@
       "status": "malformed"
     },
     {
+      "name": "invalid format \"2\"",
+      "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":\"2\"}",
+      "status": "malformed"
+    },
+    {
       "name": "invalid format null",
       "body": "{\"event_id\":\"event\",\"source\":\"agent\",\"source_event_id\":\"source\",\"topic\":\"notifications.agent.INFRA.ses_b\",\"dedupe_key\":\"dedupe\",\"issued_at\":1,\"payload_summary\":\"message\",\"trace_id\":\"trace\",\"sender\":{\"session_id\":\"ses_a\"},\"format\":null}",
       "status": "malformed"

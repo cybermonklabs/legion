@@ -17,6 +17,7 @@ import {
   daemonReadSubject,
   daemonReplyPrefix,
   deadLetterSubject,
+  ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
@@ -135,6 +136,7 @@ const builders: Record<string, (args: Args) => string> = {
   daemonReplyPrefix: (a) => daemonReplyPrefix(text(a, 0)),
   agentSubject: (a) => agentSubject(text(a, 0), text(a, 1)),
   authorityPassSubject: () => ENVOY_AUTHORITY_PASS_SUBJECT,
+  authorityIndexSubject: () => ENVOY_AUTHORITY_INDEX_SUBJECT,
   agentInputCutSubject: () => AGENT_INPUT_CUT_SUBJECT,
   catchupVisibilitySubject: () => ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   presenceKeySubject: (a) => presenceKeySubject(text(a, 0), text(a, 1)),
@@ -292,18 +294,38 @@ test("the role dead-letter vectors hold a subject of SUBJECT_MAX_BYTES and refus
   expect(longer.length).toBe(1);
 });
 
+// The one shared vector of builder `fn` is `want`, the subject constant is it, and the subject is
+// a native family of its own whose subjectProject row answers no project.
+function literalFamilyVectors(fn: string, want: string, constant: string): void {
+  const rows = subjects.builders.filter((row) => row.fn === fn);
+  expect(rows.map((row) => row.want)).toEqual([want]);
+  expect(constant).toBe(want);
+  expect(subjects.families).toContain(want);
+  expect(subjectProjectFamilies()).toContain(want);
+  expect(subjectProject(want)).toEqual(NO_PROJECT_READ);
+}
+
 // The catch-up visibility subject is one literal subject with no token after it, a family of its
 // own that subjectProject names as it is and reads as no project.
 describe("TestCatchupVisibilitySubjectVectors", () => {
   test("the builder's subject is its vector's, and its own row answers no project", () => {
-    const rows = subjects.builders.filter((row) => row.fn === "catchupVisibilitySubject");
-    expect(rows.map((row) => row.want)).toEqual(["notifications.envoy.catchup.visibility"]);
-    for (const { want } of rows) {
-      expect<string>(ENVOY_CATCHUP_VISIBILITY_SUBJECT).toBe(want);
-      expect(subjects.families).toContain(want);
-      expect(subjectProjectFamilies()).toContain(want);
-      expect(subjectProject(want)).toEqual(NO_PROJECT_READ);
-    }
+    literalFamilyVectors(
+      "catchupVisibilitySubject",
+      "notifications.envoy.catchup.visibility",
+      ENVOY_CATCHUP_VISIBILITY_SUBJECT
+    );
+  });
+});
+
+// The authority index subject is one literal subject with no token after it, a family of its own
+// that subjectProject names as it is and reads as no project, as the pass subject is.
+describe("TestAuthorityIndexSubjectVectors", () => {
+  test("the builder's subject is its vector's, and its own row answers no project", () => {
+    literalFamilyVectors(
+      "authorityIndexSubject",
+      "notifications.envoy.authority.index",
+      ENVOY_AUTHORITY_INDEX_SUBJECT
+    );
   });
 });
 

@@ -141,6 +141,7 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"daemonReplyPrefix":              oneText(native.DaemonReplyPrefix),
 	"agentSubject":                   twoTexts(func(project, sid string) (string, error) { return contracts.AgentSubject(project, sid), nil }),
 	"authorityPassSubject":           func([]any) (string, error) { return native.AuthorityPassSubject, nil },
+	"authorityIndexSubject":          func([]any) (string, error) { return native.AuthorityIndexSubject, nil },
 	"agentInputCutSubject":           func([]any) (string, error) { return native.AgentInputCutSubject, nil },
 	"catchupVisibilitySubject":       func([]any) (string, error) { return native.CatchupVisibilitySubject, nil },
 }
@@ -408,18 +409,31 @@ func TestRoleDeadLetterSubjectsAreDisjointFromSessionSubjects(t *testing.T) {
 // own that contracts.SubjectProject names as it is and reads as no project.
 func TestCatchupVisibilitySubjectVectors(t *testing.T) {
 	t.Parallel()
+	literalFamilyVectors(t, "catchupVisibilitySubject", "notifications.envoy.catchup.visibility", native.CatchupVisibilitySubject)
+}
+
+// The authority index subject is one literal subject with no token after it, a family of its own
+// that contracts.SubjectProject names as it is and reads as no project, as the pass subject is.
+func TestAuthorityIndexSubjectVectors(t *testing.T) {
+	t.Parallel()
+	literalFamilyVectors(t, "authorityIndexSubject", "notifications.envoy.authority.index", native.AuthorityIndexSubject)
+}
+
+// literalFamilyVectors holds the one shared vector of builder fn to want, the subject constant to
+// it, and the subject to a native family of its own with a SubjectProject row answering no project.
+func literalFamilyVectors(t *testing.T, fn, want, constant string) {
+	t.Helper()
 	var vectors struct {
 		Families []string        `json:"families"`
 		Builders []builderVector `json:"builders"`
 	}
 	readVectors(t, "subjects", &vectors)
-	rows := buildersOf(vectors.Builders, "catchupVisibilitySubject")
-	if len(rows) != 1 || rows[0].Want != "notifications.envoy.catchup.visibility" {
-		t.Fatalf("the shared catch-up visibility vectors are %+v, want one of notifications.envoy.catchup.visibility", rows)
+	rows := buildersOf(vectors.Builders, fn)
+	if len(rows) != 1 || rows[0].Want != want {
+		t.Fatalf("the shared %s vectors are %+v, want one of %s", fn, rows, want)
 	}
-	want := rows[0].Want
-	if got, err := subjectBuilders[rows[0].Fn](rows[0].Args); err != nil || got != want || native.CatchupVisibilitySubject != want {
-		t.Errorf("the catch-up visibility subject = %q, %v; want %q", got, err, want)
+	if got, err := subjectBuilders[fn](rows[0].Args); err != nil || got != want || constant != want {
+		t.Errorf("%s = %q, %v, and its constant %q; want %q", fn, got, err, constant, want)
 	}
 	if !slices.Contains(vectors.Families, want) || !slices.Contains(native.Families(), want) {
 		t.Errorf("%q is not among the shared families %q and Families() %q", want, vectors.Families, native.Families())

@@ -47,6 +47,15 @@ type contextKeyVector struct {
 	Staged          []contextPartKey `json:"staged"`
 }
 
+type sessionKeyVector struct {
+	Name                string `json:"name"`
+	SID                 string `json:"sid"`
+	SlotKey             string `json:"slot_key"`
+	SlotKeySubject      string `json:"slot_key_subject"`
+	ReadFenceKey        string `json:"read_fence_key"`
+	ReadFenceKeySubject string `json:"read_fence_key_subject"`
+}
+
 type contextPartRequestVector struct {
 	Name   string `json:"name"`
 	Body   string `json:"body"`
@@ -69,6 +78,12 @@ type contextRecordVectors struct {
 		SID  string `json:"sid"`
 		Ctx  string `json:"ctx"`
 	} `json:"key_refused"`
+	HeadSourceFilters []string           `json:"head_source_filters"`
+	SessionKeys       []sessionKeyVector `json:"session_keys"`
+	SessionKeyRefused []struct {
+		Name string `json:"name"`
+		SID  string `json:"sid"`
+	} `json:"session_key_refused"`
 	TopicRefused []struct {
 		Name  string `json:"name"`
 		Topic string `json:"topic"`
@@ -377,6 +392,99 @@ func TestContextRecordKeyVectors(t *testing.T) {
 		if project, repo, ok := contracts.SubjectProject(subject); project != contracts.NoProject || repo != "" || !ok {
 			t.Errorf("SubjectProject(%q) = %q, %q, %t; want no project", subject, project, repo, ok)
 		}
+	}
+}
+
+// filterTakes reports whether the NATS filter pattern, whose * stands for one token and > for one
+// or more, takes subject.
+func filterTakes(pattern, subject string) bool {
+	want, got := strings.Split(pattern, "."), strings.Split(subject, ".")
+	for i, token := range want {
+		if token == ">" {
+			return len(got) > i
+		}
+		if i >= len(got) || (token != "*" && token != got[i]) {
+			return false
+		}
+	}
+	return len(want) == len(got)
+}
+
+// A session's slot key s.<sid> and read-fence key r.<sid> are their vectors at a one-byte, a
+// 254-byte and a bound-length session id. Neither is taken by a filter of the head source, which
+// takes every head key and the sync key, so the source of the bucket into ENVOY_NOTIFICATIONS
+// stores neither; each is shorter than the session's head key, so neither moves the native
+// session-id bound; and each builder refuses a session id a byte past the bound.
+func TestContextSlotAndFenceKeyVectors(t *testing.T) {
+	t.Parallel()
+	vectors := readContextRecordVectors(t)
+	atLeast(t, "session keys", len(vectors.SessionKeys), 4)
+	atLeast(t, "session key refusals", len(vectors.SessionKeyRefused), 3)
+	headSourceTakes := func(subject string) bool {
+		return slices.ContainsFunc(vectors.HeadSourceFilters, func(filter string) bool { return filterTakes(filter, subject) })
+	}
+	heads := []string{native.ContextSyncKeySubject}
+	for _, row := range vectors.Keys {
+		heads = append(heads, row.HeadKeySubject)
+	}
+	for _, subject := range heads {
+		if !headSourceTakes(subject) {
+			t.Errorf("no head source filter of %q takes %q", vectors.HeadSourceFilters, subject)
+		}
+	}
+	var sessionBytes []int
+	for _, row := range vectors.SessionKeys {
+		got := sessionKeyVector{Name: row.Name, SID: row.SID}
+		var errs []error
+		collect := func(value string, err error) string {
+			errs = append(errs, err)
+			return value
+		}
+		got.SlotKey = collect(native.ContextSlotKey(row.SID))
+		got.SlotKeySubject = collect(native.ContextSlotKeySubject(row.SID))
+		got.ReadFenceKey = collect(native.ContextReadFenceKey(row.SID))
+		got.ReadFenceKeySubject = collect(native.ContextReadFenceKeySubject(row.SID))
+		headKey := collect(native.ContextHeadKey(row.SID, contextOfVectors))
+		for _, err := range errs {
+			if err != nil {
+				t.Errorf("%s: %v", row.Name, err)
+			}
+		}
+		if got != row {
+			t.Errorf("%s: the keys are\n%+v,\nwant\n%+v", row.Name, got, row)
+		}
+		for _, subject := range []string{row.SlotKeySubject, row.ReadFenceKeySubject} {
+			if headSourceTakes(subject) {
+				t.Errorf("%s: a head source filter of %q takes %q", row.Name, vectors.HeadSourceFilters, subject)
+			}
+		}
+		if len(row.SlotKey) >= len(headKey) || len(row.ReadFenceKey) >= len(headKey) {
+			t.Errorf("%s: the slot key is %d bytes and the read-fence key %d; want each shorter than the head key's %d", row.Name, len(row.SlotKey), len(row.ReadFenceKey), len(headKey))
+		}
+		sessionBytes = append(sessionBytes, len(row.SID))
+	}
+	for _, want := range []int{1, 254, native.NativeSessionIDMaxBytes} {
+		if !slices.Contains(sessionBytes, want) {
+			t.Errorf("the session key vectors hold no session id of %d bytes", want)
+		}
+	}
+
+	pastTheBound := false
+	for _, row := range vectors.SessionKeyRefused {
+		pastTheBound = pastTheBound || len(row.SID) == native.NativeSessionIDMaxBytes+1
+		for name, build := range map[string]func(string) (string, error){
+			"ContextSlotKey":             native.ContextSlotKey,
+			"ContextSlotKeySubject":      native.ContextSlotKeySubject,
+			"ContextReadFenceKey":        native.ContextReadFenceKey,
+			"ContextReadFenceKeySubject": native.ContextReadFenceKeySubject,
+		} {
+			if got, err := build(row.SID); err == nil {
+				t.Errorf("%s: %s = %q, want a refusal", row.Name, name, got)
+			}
+		}
+	}
+	if !pastTheBound {
+		t.Errorf("the session key refusals hold no session id a byte past NativeSessionIDMaxBytes")
 	}
 }
 

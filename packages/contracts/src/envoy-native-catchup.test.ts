@@ -369,6 +369,35 @@ describe("TestInheritedReadVectors", () => {
     expect(built.covered).toEqual(chain.slice(0, -1));
     expect(built.next).toBe(last.session);
   });
+  test("a page whose covered entries fit the budget only without its next leaves its last covered entry to the next page", () => {
+    const sourceLimit = 87197;
+    const requestId = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    const budget = storedReadPageBudgetBytes(sourceLimit);
+    const size = (covered: PredecessorSeq[], next: string | null) =>
+      Buffer.byteLength(encodeInheritedReadAnswer({ request: requestId, covered, next }));
+    const entry = (i: number, length: number): PredecessorSeq => {
+      const prefix = `ses_${i}_`;
+      return { session: prefix + "x".repeat(length - prefix.length), last_seq: 1n };
+    };
+    const covered: PredecessorSeq[] = [];
+    while (
+      size([...covered, entry(covered.length, ENVOY_NATIVE_SESSION_ID_MAX_BYTES)], null) <= budget
+    ) {
+      covered.push(entry(covered.length, ENVOY_NATIVE_SESSION_ID_MAX_BYTES));
+    }
+    const last = entry(
+      covered.length,
+      16 + budget - size([...covered, entry(covered.length, 16)], null)
+    );
+    covered.push(last);
+    const next = entry(covered.length, ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
+    expect(size(covered, null)).toBe(budget);
+    expect(size(covered, next.session)).toBeGreaterThan(budget);
+    const built = buildInheritedReadAnswer(requestId, [...covered, next], sourceLimit);
+    expect(Buffer.byteLength(encodeInheritedReadAnswer(built))).toBeLessThanOrEqual(budget);
+    expect(built.covered).toEqual(covered.slice(0, -1));
+    expect(built.next).toBe(last.session);
+  });
 });
 
 describe("TestInheritedReadFrameAcceptanceVectors", () => {

@@ -184,13 +184,15 @@ const (
 	ReceiptRefusalOtherPair   = "other_pair"
 )
 
-// The keys of a context's records in envoy_context_records, the domain tags of a context's ckey,
-// of the topic digest and of a binding's history, and the version every form of the context
-// operation carries (context_records.go).
+// The keys of a context's records in envoy_context_records and of a session's slot and read
+// fence there, the domain tags of a context's ckey, of the topic digest and of a binding's
+// history, and the version every form of the context operation carries (context_records.go).
 const (
 	ContextHeadKeyToken      = "h"
 	ContextSyncKey           = "h.sync"
 	ContextSyncKeySubject    = "$KV.envoy_context_records.h.sync"
+	ContextSlotKeyToken      = "s"
+	ContextReadFenceKeyToken = "r"
 	ContextTopicKeyToken     = "topic"
 	ContextAuthorityKeyToken = "authority"
 	ContextStagedKeyToken    = "staged"

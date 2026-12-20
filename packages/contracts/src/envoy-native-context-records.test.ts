@@ -5,6 +5,8 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import {
   contextAuthorityKeySubject,
   contextHeadKeySubject,
+  contextReadFenceKeySubject,
+  contextSlotKeySubject,
   contextStagedKeySubject,
   contextTopicKeySubject,
   decodeEnvoyContextBinding,
@@ -43,6 +45,8 @@ import {
   envoyContextCkey,
   envoyContextHeadKey,
   envoyContextHistory,
+  envoyContextReadFenceKey,
+  envoyContextSlotKey,
   envoyContextStagedKey,
   envoyContextTopicKey,
   envoyTopicDigest,
@@ -103,6 +107,15 @@ interface KeyRow {
   staged: PartKey[];
 }
 
+interface SessionKeyRow {
+  name: string;
+  sid: string;
+  slot_key: string;
+  slot_key_subject: string;
+  read_fence_key: string;
+  read_fence_key_subject: string;
+}
+
 interface Valid {
   name: string;
   value: string;
@@ -127,6 +140,9 @@ const records = vectors<{
   sync_key_subject: string;
   keys: KeyRow[];
   key_refused: { name: string; sid: string; ctx: string }[];
+  head_source_filters: string[];
+  session_keys: SessionKeyRow[];
+  session_key_refused: { name: string; sid: string }[];
   topic_refused: { name: string; topic: string }[];
   part_refused: { name: string; part: number }[];
   change_refused: { name: string; change: string }[];
@@ -193,6 +209,8 @@ test("the shared context-record vectors hold every section", () => {
   expect({
     keys: records.keys.length >= 6,
     key_refused: records.key_refused.length >= 5,
+    session_keys: records.session_keys.length >= 4,
+    session_key_refused: records.session_key_refused.length >= 3,
     topic_refused: records.topic_refused.length >= 3,
     part_refused: records.part_refused.length >= 3,
     change_refused: records.change_refused.length >= 3,
@@ -222,6 +240,8 @@ test("the shared context-record vectors hold every section", () => {
   }).toEqual({
     keys: true,
     key_refused: true,
+    session_keys: true,
+    session_key_refused: true,
     topic_refused: true,
     part_refused: true,
     change_refused: true,
@@ -358,6 +378,80 @@ test("each context-record key builder refuses each refused argument", () => {
     expect(() => envoyContextStagedKey("ses_a", CTX, change, 0), name).toThrow();
     expect(() => contextStagedKeySubject("ses_a", CTX, change, 0), name).toThrow();
   }
+});
+
+/** Whether the NATS filter `pattern`, whose `*` stands for one token and `>` for one or more,
+ *  takes `subject`. */
+function filterTakes(pattern: string, subject: string): boolean {
+  const want = pattern.split(".");
+  const got = subject.split(".");
+  for (const [i, token] of want.entries()) {
+    if (token === ">") return got.length > i;
+    if (i >= got.length || (token !== "*" && token !== got[i])) return false;
+  }
+  return want.length === got.length;
+}
+
+// A session's slot key s.<sid> and read-fence key r.<sid> are their vectors at a one-byte, a
+// 254-byte and a bound-length session id. Neither is taken by a filter of the head source, which
+// takes every head key and the sync key, so the source of the bucket into ENVOY_NOTIFICATIONS
+// stores neither; each is shorter than the session's head key, so neither moves the native
+// session-id bound; and each builder refuses a session id a byte past the bound.
+describe("TestContextSlotAndFenceKeyVectors", () => {
+  const headSourceTakes = (subject: string) =>
+    records.head_source_filters.some((filter) => filterTakes(filter, subject));
+
+  test("each key is its vector, outside the head source's filters and shorter than the head key", () => {
+    expect(
+      [...records.keys.map((row) => row.head_key_subject), ENVOY_CONTEXT_SYNC_KEY_SUBJECT].every(
+        headSourceTakes
+      )
+    ).toBe(true);
+    for (const row of records.session_keys) {
+      const built: SessionKeyRow = {
+        name: row.name,
+        sid: row.sid,
+        slot_key: envoyContextSlotKey(row.sid),
+        slot_key_subject: contextSlotKeySubject(row.sid),
+        read_fence_key: envoyContextReadFenceKey(row.sid),
+        read_fence_key_subject: contextReadFenceKeySubject(row.sid),
+      };
+      expect(built).toEqual(row);
+      const headKey = envoyContextHeadKey(row.sid, CTX);
+      expect({
+        name: row.name,
+        slotTaken: headSourceTakes(row.slot_key_subject),
+        fenceTaken: headSourceTakes(row.read_fence_key_subject),
+        slotShorter: utf8Bytes(row.slot_key) < utf8Bytes(headKey),
+        fenceShorter: utf8Bytes(row.read_fence_key) < utf8Bytes(headKey),
+      }).toEqual({
+        name: row.name,
+        slotTaken: false,
+        fenceTaken: false,
+        slotShorter: true,
+        fenceShorter: true,
+      });
+    }
+    expect(records.session_keys.map(({ sid }) => utf8Bytes(sid))).toEqual(
+      expect.arrayContaining([1, 254, ENVOY_NATIVE_SESSION_ID_MAX_BYTES])
+    );
+  });
+
+  test("each builder refuses each refused session id, one a byte past the bound among them", () => {
+    for (const { name, sid } of records.session_key_refused) {
+      for (const build of [
+        envoyContextSlotKey,
+        envoyContextReadFenceKey,
+        contextSlotKeySubject,
+        contextReadFenceKeySubject,
+      ]) {
+        expect(() => build(sid), name).toThrow();
+      }
+    }
+    expect(records.session_key_refused.map(({ sid }) => utf8Bytes(sid))).toContain(
+      ENVOY_NATIVE_SESSION_ID_MAX_BYTES + 1
+    );
+  });
 });
 
 // The topic digest of an empty topic, a multi-byte topic and a topic of SUBJECT_MAX_BYTES bytes,

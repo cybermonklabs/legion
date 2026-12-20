@@ -1,6 +1,7 @@
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools";
 import {
   AGENT_INPUT_CUT_SUBJECT,
+  ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_AUTHORITY_RECORD_PREFIX,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
@@ -174,6 +175,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: `${ENVOY_CONTEXT_PREFIX}>`, read: none },
   { family: `${ENVOY_AUTHORITY_RECORD_PREFIX}>`, read: none },
   { family: ENVOY_AUTHORITY_PASS_SUBJECT, read: none },
+  { family: ENVOY_AUTHORITY_INDEX_SUBJECT, read: none },
   { family: `${ENVOY_COPY_FENCE_PREFIX}>`, read: none },
   { family: `${ENVOY_DEAD_LETTER_PREFIX}>`, read: none },
   { family: AGENT_INPUT_CUT_SUBJECT, read: none },

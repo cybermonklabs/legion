@@ -350,6 +350,51 @@ func TestInheritedReadVectors(t *testing.T) {
 	}
 	t.Run("a chain whose whole answer is one byte past the budget leaves its last entry to the next page",
 		inheritedReadPageOneBytePastTheBudget)
+	t.Run("a page whose covered entries fit the budget only without its next leaves its last covered entry to the next page",
+		inheritedReadPageCountsItsNext)
+}
+
+// inheritedReadPageCountsItsNext holds the page to the budget with its next counted: covered entries
+// that fit the budget exactly with no next leave their last entry to the next page, since naming the
+// entry after them as next carries that answer past the budget.
+func inheritedReadPageCountsItsNext(t *testing.T) {
+	const sourceLimit = 87197
+	const request = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	budget, err := native.StoredReadPageBudgetBytes(sourceLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := func(covered []native.PredecessorSeq, next string) int64 {
+		raw, err := native.EncodeInheritedReadAnswer(native.InheritedReadAnswer{Request: request, Covered: covered, Next: next})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int64(len(raw))
+	}
+	entry := func(i, length int) native.PredecessorSeq {
+		prefix := "ses_" + strconv.Itoa(i) + "_"
+		return native.PredecessorSeq{Session: prefix + strings.Repeat("x", length-len(prefix)), LastSeq: 1}
+	}
+	var covered []native.PredecessorSeq
+	for size(append(slices.Clip(covered), entry(len(covered), native.NativeSessionIDMaxBytes)), "") <= budget {
+		covered = append(covered, entry(len(covered), native.NativeSessionIDMaxBytes))
+	}
+	last := entry(len(covered), 16)
+	last = entry(len(covered), 16+int(budget-size(append(slices.Clip(covered), last), "")))
+	covered = append(covered, last)
+	next := entry(len(covered), native.NativeSessionIDMaxBytes)
+	if size(covered, "") != budget || size(covered, next.Session) <= budget {
+		t.Fatalf("covered answer is %d bytes without next and %d with it, want %d and more", size(covered, ""), size(covered, next.Session), budget)
+	}
+	chain := append(slices.Clip(covered), next)
+	built, err := native.BuildInheritedReadAnswer(request, chain, sourceLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := native.EncodeInheritedReadAnswer(built); err != nil || int64(len(raw)) > budget ||
+		len(built.Covered) != len(covered)-1 || built.Next != last.Session {
+		t.Fatalf("page covers %d of %d predecessors in %d bytes (%v), want %d within %d bytes", len(built.Covered), len(chain), len(raw), err, len(covered)-1, budget)
+	}
 }
 
 // TestInheritedReadFrameAcceptanceVectors isolates mailbox coverage from the request id and kind.
