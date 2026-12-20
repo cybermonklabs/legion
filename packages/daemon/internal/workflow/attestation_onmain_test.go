@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -215,91 +215,83 @@ func TestARejectionOfATaskWhoseOwnWorkIsOnMainReturnsNothingOnAPlanThatDoesNotAt
 	}
 }
 
-// The same request for changes, on a plan that does not attest, where the reviewer's run names no
-// pull request (its start read none, record.RunStart.PullRequestRead with no row): the task's own
-// read (scopePullRequestRow) answers none, and the round takes the reviewed pull request, the
-// task's own and not linked, in its place (roundPullsAt). The refusal reads that one pull request,
-// the round's own, in settleReview's guard and in rejectedAttestation alike, so with it merged the
-// issue stays in reviewing, no move back is counted, and the reviewer is told once. With it open,
-// the control, the work goes back to implementing and nothing is told.
+// The default task, on a plan that does not attest, in reviewing; a maintainer requests changes on
+// its pull request #42, its own and not linked. Where the task's run at its place names no pull
+// request (step_starts pr_repo and pr_number null, as a start that read none leaves it), the
+// task's own read (scopePullRequestRow) answers none, and the round takes #42 as its own
+// (roundPullsAt). settleReview's guard and rejectedAttestation read that one pull request, so with
+// #42 merged the issue stays in reviewing, no implementer pass is counted, and the reviewer is told
+// once that the failure is main's. The controls: the run naming #42, merged, which ends the same;
+// and the run naming none with #42 open, where the work goes back to implementing and nothing is
+// told.
 //
-// The fault it catches is the check reading a second row that the guard does not: the run's,
-// which names none, so the merged task is sent back.
-func TestARejectionReadsTheRoundsOwnPullRequestWhereTheReviewersRunNamesNone(t *testing.T) {
+// The fault it catches is a check that reads a second row the guard does not: the run's, which
+// names none, so the merged work goes back (the deep reviewer's probe, Job daemon-go-h5pcm).
+func TestARequestForChangesOnMergedWorkWhoseRunNamesNoPullRequestReturnsNothing(t *testing.T) {
 	t.Parallel()
-	for _, merged := range []bool{true, false} {
-		name := "its own pull request merged"
-		if !merged {
-			name = "its own pull request open"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		runNamesNone, merged bool
+	}{
+		{name: "the run names no pull request, #42 merged", runNamesNone: true, merged: true},
+		{name: "the run names #42, merged (control)", merged: true},
+		{name: "the run names no pull request, #42 open (control)", runNamesNone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := workBackEngine()
-			seedWorkBackIssue(t, pool, headOne)
-			if merged {
-				seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion",
-					Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"},
+				phase.Reviewing)
+			state := record.PullRequestOpen
+			if tc.merged {
+				state = record.PullRequestMerged
 			}
-			standsIn(t, pool, phase.Reviewing, "needs_review")
-			place := tasksOf(t, pool, engine, "LEGION-208")[defaultTask].Place
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				ctx, records := t.Context(), record.NewStore()
-				step := record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: place.Position}
-				if latest, ran, err := records.LatestRun(ctx, tx, "LEGION-208", step); err != nil {
-					return err
-				} else if ran && latest.Mark == record.RunOpen {
-					if _, _, err := records.EndRun(ctx, tx, latest.Ref, ""); err != nil {
-						return err
-					}
-				}
-				task := storedTaskID(t, tx, records, "LEGION-208", 1, defaultTask)
-				_, err := records.StartRun(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: place.Position},
-					record.RunStart{Claim: reviewClaim, StartedAt: stepClock, Entry: record.RunEntry{Entry: 1}, PullRequestRead: true,
-						Record: func(ref record.StepRef) record.StepRecord {
-							return record.StepRecord{ID: StepID("LEGION-208", 1, step, ref.Starts()), Task: defaultTask, Step: place.Position,
-								Kind: record.PlaceStep, Agent: string(reviewClaim), Generation: 1, StartedAt: &stepClock}
-						}})
-				return err
-			})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, HandoffCommit: "review-1"})
-			pr := recordedPR(t, pool, "LEGION-208")
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				s, ok, err := engine.issueOfPullRequest(ctx, tx, pr)
-				if err != nil || !ok {
-					return fmt.Errorf("premise: the scope of the pull request: ok %v, %v", ok, err)
-				}
-				own, err := engine.scopePullRequestRow(ctx, tx, s)
-				if err != nil {
-					return err
-				}
-				if own != nil {
-					return fmt.Errorf("premise: the task's own read answers %s#%d, want none: the reviewer's run names no pull request", own.Repo, own.Number)
-				}
-				pulls, err := engine.roundPullsAt(ctx, tx, s, &pr)
-				if err == nil && (pulls.own == nil || pulls.own.Number != 42 || pulls.own.Linked) {
-					err = fmt.Errorf("premise: the round's own pull request = %+v, want sjawhar/legion#42, the task's own and not linked", pulls.own)
-				}
-				return err
-			})
-			reviewAppRequestsChanges(t, pool, engine, "1", headOne)
+			seedPR(t, pool, record.PullRequest{State: state, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
+				Base: "main", HeadSHA: headOne, MergeSHA: "merge", Failing: []string{}, Cancelled: []string{}, CheckRuns: []record.AttemptRun{},
+				Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			task := tasksOf(t, pool, engine, "LEGION-208")["default"]
+			var runs int
+			if err := pool.QueryRow(t.Context(), `select count(*) from step_starts
+				where issue = 'LEGION-208' and generation = 1 and task = 'default' and kind = $1 and place = $2`,
+				string(task.Place.Kind), task.Place.Position).Scan(&runs); err != nil {
+				t.Fatal(err)
+			}
+			if runs == 0 {
+				t.Fatalf("UNKNOWN: the task's place %+v has no run, so the case cannot make the run name no pull request", task.Place)
+			}
+			repo, number := any("sjawhar/legion"), any(42)
+			if tc.runNamesNone {
+				repo, number = nil, nil
+			}
+			if _, err := pool.Exec(t.Context(), `update step_starts set pr_repo = $3, pr_number = $4
+				where issue = 'LEGION-208' and generation = 1 and task = 'default' and kind = $1 and place = $2`,
+				string(task.Place.Kind), task.Place.Position, repo, number); err != nil {
+				t.Fatal(err)
+			}
+			applyFacts(t, pool, engine)("rejection", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested",
+				CommitID: headOne, HeadSHA: headOne, Author: "maintainer", AuthorCanWrite: true, Body: "The widget fails."})
 			var told []string
 			for _, message := range attestationMessages(t, pool, "LEGION-208") {
 				if strings.Contains(message.Body, "the failure is main's") {
 					told = append(told, message.Body)
 				}
 			}
-			got, moves := issuePhase(t, pool), backwardMoves(t, pool)
-			if !merged {
-				if got != phase.Implementing || moves["reviewing-implementing"] != 1 || len(told) != 0 {
-					t.Fatalf("its own pull request open, after the request for changes the issue is in %s, moves back %v, told %q; "+
-						"want it in implementing, one reviewing-implementing move, nothing told", got, moves, told)
+			got, pass := issuePhase(t, pool), implementerPass(t, pool)
+			if !tc.merged {
+				if got != phase.Implementing || pass != 1 || len(told) != 0 {
+					t.Fatalf("with #42 open, after the request for changes the issue is in %s with %d implementer passes, told %q; "+
+						"want implementing, one pass, nothing told", got, pass, told)
 				}
 				return
 			}
-			if got != phase.Reviewing || len(moves) != 0 || len(told) != 1 || !strings.Contains(told[0], "Nothing was sent back") {
-				t.Fatalf("its own pull request merged, after the request for changes the issue is in %s, moves back %v, told %q; "+
-					"want it in reviewing, no move back, the reviewer told once that the failure is main's", got, moves, told)
+			if got != phase.Reviewing || pass != 0 || len(told) != 1 || !strings.Contains(told[0], "Nothing was sent back") {
+				t.Fatalf("after the request for changes on merged #42 the issue is in %s with %d implementer passes, told %q; "+
+					"want reviewing, none, the reviewer told once that the failure is main's (Work on main)", got, pass, told)
 			}
 		})
 	}
