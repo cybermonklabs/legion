@@ -295,13 +295,16 @@ func (h *harness) keyFree() {
 
 // databaseClockPast waits until the database's clock, the one a pass judges its deadline, window
 // and failing age on (Pass reads clock_timestamp()), stands more than d past since, a time the
-// record holds: what names the span the test lowered.
+// record holds: what names the span the test lowered. A failed read of the clock fails the test at
+// once, rather than waiting to the wait's end and reporting a zero time.
 func (h *harness) databaseClockPast(what string, since time.Time, d time.Duration) {
 	h.t.Helper()
 	testwait.Until(h.t, "the database's clock to pass "+what, func() (time.Time, bool) {
 		var now time.Time
-		err := h.db.Pool.QueryRow(h.ctx, `select clock_timestamp()`).Scan(&now)
-		return now, err == nil && now.Sub(since) > d
+		if err := h.db.Pool.QueryRow(h.ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+			h.t.Fatalf("read the database's clock waiting for %s: %v", what, err)
+		}
+		return now, now.Sub(since) > d
 	})
 }
 

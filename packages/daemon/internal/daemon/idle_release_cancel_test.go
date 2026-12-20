@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // releaseRecordRefused is the real release store whose record of a stopped claim on the release's
@@ -473,7 +474,7 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour}, quietLogger())
+		Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	// The cancel names the roles it queued a resume for, which is the one place that set is
 	// read after the fact: a resume the lane has already run leaves no row behind.
 	logs := &syncBuffer{}

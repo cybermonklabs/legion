@@ -49,6 +49,7 @@ go_test(
         "concurrent_index_scan_test.go",
         "context_cut_test.go",
         "deadlock_test.go",
+        "earlier_texts_test.go",
         "edits_test.go",
         "giveway_test.go",
         "identity_test.go",
