@@ -41,7 +41,7 @@ bun_test(
     ),
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
-    git_index = "objects",
+    git_index = True,
     script = "test:main",
     tools = ["jj"],
 )

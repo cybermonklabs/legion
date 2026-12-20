@@ -30,7 +30,7 @@ bun_test(
         "//packages/envoy/cmd/dispatch:reads_proof_editor",
         "//patches:tree",
     ],
-    git_index = "objects",
+    git_index = True,
     tools = [
         "node",
         "tar",
