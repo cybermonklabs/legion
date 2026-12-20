@@ -1,12 +1,12 @@
 -- 20261220075031_delivery_marked_in.up.sql — the process whose agent set a task's read mark.
 --
 -- A pending task's read mark (delivered_at) outlives the process whose agent acknowledged the
--- prompt: a relaunch keeps it, since that agent may have read the task. The working copy a taken
--- prompt holds against another role's adoption does not outlive that process (supervise's
--- ClaimView.TakenCopy). marked_in is the incarnation of the process that set the mark (supervise's
--- Delivery.MarkedIn), so a daemon built from the row holds the copy only where the row records
--- that process. '' is a row with no mark, and every row an earlier release wrote: its mark holds
--- no copy, as that release held none.
+-- prompt: a relaunch keeps it, since that agent may have read the task. The prompt that agent took
+-- does not outlive that process: it keeps the claim's lease on the working copy open only while that
+-- process runs (supervise's CopyLease). marked_in is the incarnation of the process that set the mark
+-- (supervise's Delivery.MarkedIn), so a daemon built from the row counts the prompt open and places
+-- the agent in the task's copy only where the row records that process. '' is a row with no mark,
+-- and every row an earlier release wrote: its mark places the agent as that release did.
 --
 -- An older daemon does not read the column, and one that writes a later task over the row leaves
 -- the column as it stands. A leftover names the process the row records only where that process

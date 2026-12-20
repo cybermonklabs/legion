@@ -571,7 +571,7 @@ func TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID(t *testing.T) {
 
 // A delivery's row keeps the process whose agent set its read mark (supervise.Delivery.MarkedIn)
 // beside the mark, and a cleared mark clears it: a daemon built from the row holds the task's
-// working copy for the mark only where the row records that process (supervise.ClaimView.TakenCopy).
+// working copy for the mark only where the row records that process (supervise.CopyLease).
 func TestADeliveryKeepsTheProcessThatSetItsReadMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

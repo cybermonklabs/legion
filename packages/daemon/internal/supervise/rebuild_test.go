@@ -1062,8 +1062,9 @@ func TestAReplacementProcessHoldsNoCopyForThePromptTheProcessBeforeItTook(t *tes
 // A daemon start reads where the claim's agent works off the read mark of the task the row holds
 // (Machine.agentCopy, build), but only a mark that the process the row records set says so. A
 // relaunch keeps the task's mark and forgets the copy (letGo): the process it starts took no prompt
-// of the task, so its machine knows no copy it works in, and a turn of its holds every copy of the
-// issue (MayWorkIn). A daemon start over that row must know no more than the machine that wrote it.
+// of the task, so its machine knows no copy it works in (MayWorkIn), and a turn of a process a
+// daemon start found running holds every copy of the issue the record names for it (CopyLease,
+// placement). A daemon start over that row must know no more than the machine that wrote it.
 // Here the replacement's resend fails at its adoption of the working copy and writes no prompt.
 func TestADaemonStartPlacesAReplacementInNoCopyForTheMarkTheProcessBeforeItSet(t *testing.T) {
 	t.Parallel()

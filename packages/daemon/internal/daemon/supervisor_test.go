@@ -1049,7 +1049,7 @@ func TestASendInFlightHoldsOnlyTheCopiesItsAgentMayBeInThroughItsAcknowledgement
 
 // A prompt the agent has acknowledged and whose turn has not started still holds its task's working
 // copy: the agent is about to start that turn there, and an adoption of the copy meanwhile can move
-// its author or start a new change under the turn (supervise.ClaimView.TakenCopy). No wake of the
+// its author or start a new change under the turn (supervise.CopyLease). No wake of the
 // issue may let a third claim adopt it. Here the planner's prompt of task b's copy is acknowledged
 // and its turn has not started, while the implementer's acknowledgement places a turn that began
 // before it (supervise.Deps.HoldReleased) and that turn then ends (wakeIssue): two wakes, the
@@ -1121,7 +1121,7 @@ func TestAnAcknowledgedPromptHoldsItsCopyThroughAnotherClaimsWakeUntilItsTurn(t 
 }
 
 // A prompt holds its task's working copy only while its process can still start that prompt's
-// turn (supervise.ClaimView.TakenCopy). Once the runtime reports the process gone, no turn of it
+// turn (supervise.CopyLease). Once the runtime reports the process gone, no turn of it
 // can start, so the copy is free, also while the claim stays over its dead process because its
 // relaunch is refused. Here the implementer's process dies between its prompt's acknowledgement
 // and its turn's start: the tester's task of that copy is held before, and the decision that finds
