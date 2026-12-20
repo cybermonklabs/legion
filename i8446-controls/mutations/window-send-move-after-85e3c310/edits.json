@@ -1,0 +1,17 @@
+[
+  {
+    "Start": 15060,
+    "End": 15092,
+    "Text": ""
+  },
+  {
+    "Start": 15150,
+    "End": 15196,
+    "Text": ""
+  },
+  {
+    "Start": 15196,
+    "End": 15225,
+    "Text": "\tmutationResult0, mutationResult1 := w.sendJetStream(msg)\n\tsizeErr := w.checkPayload(msg)\n\tif sizeErr != nil {\n\t\treturn nil, sizeErr\n\t}\n\treturn mutationResult0, mutationResult1\n"
+  }
+]
