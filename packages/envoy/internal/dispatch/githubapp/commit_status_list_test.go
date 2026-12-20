@@ -82,16 +82,20 @@ func (f *statusListFake) asked() []int {
 }
 
 // A list read for a held context stops at the page that holds it, and one read for several stops
-// once the last of them is seen; before runs once before each page.
+// once the last of them is seen; before runs once before each page. The read reached the list's end
+// only where the page it stopped at is the last: an early stop may miss a creator whose newest
+// status is on a later page. Mutant: end taken as every wanted context seen (the stops at pages 1
+// and 2 read as the list's end; fails).
 func TestCommitStatusListStopsOnceEveryWantedContextIsSeen(t *testing.T) {
 	for _, c := range []struct {
 		name      string
 		want      map[string]bool
 		wantPages []int
+		end       bool
 	}{
-		{"a context on page 3 alone", map[string]bool{"ci/late": true}, []int{1, 2, 3}},
-		{"a context on page 1", map[string]bool{"ci/early": true}, []int{1}},
-		{"contexts on pages 1 and 2", map[string]bool{"ci/early": true, "ci/middle": true}, []int{1, 2}},
+		{"a context on page 3 alone", map[string]bool{"ci/late": true}, []int{1, 2, 3}, true},
+		{"a context on page 1", map[string]bool{"ci/early": true}, []int{1}, false},
+		{"contexts on pages 1 and 2", map[string]bool{"ci/early": true, "ci/middle": true}, []int{1, 2}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fake := &statusListFake{total: 250, contexts: func(n int) string {
@@ -107,9 +111,9 @@ func TestCommitStatusListStopsOnceEveryWantedContextIsSeen(t *testing.T) {
 			}}
 			client := fake.serve(t)
 			befores := 0
-			statuses, complete, err := client.CommitStatusList(context.Background(), "ghs_list", "acme", "widgets", "abc", c.want, 10, func() { befores++ })
-			if err != nil || !complete {
-				t.Fatalf("CommitStatusList = complete %v, %v; want complete", complete, err)
+			statuses, end, err := client.CommitStatusList(context.Background(), "ghs_list", "acme", "widgets", "abc", c.want, 10, func() { befores++ })
+			if err != nil || end != c.end {
+				t.Fatalf("CommitStatusList = end %v, %v; want end %v", end, err, c.end)
 			}
 			if got := fake.asked(); fmt.Sprint(got) != fmt.Sprint(c.wantPages) {
 				t.Errorf("pages asked for %v, want %v", got, c.wantPages)
@@ -125,13 +129,13 @@ func TestCommitStatusListStopsOnceEveryWantedContextIsSeen(t *testing.T) {
 }
 
 // With no context wanted the list is read to its end: the read does not take an empty want as
-// every wanted context seen. A list longer than maxPages pages stops at maxPages, not complete.
+// every wanted context seen. A list longer than maxPages pages stops at maxPages, not at its end.
 func TestCommitStatusListWithNoWantReadsToTheEndWithinMaxPages(t *testing.T) {
 	t.Run("three pages", func(t *testing.T) {
 		fake := &statusListFake{total: 250, contexts: func(n int) string { return "ci/c" + strconv.Itoa(n) }}
-		statuses, complete, err := fake.serve(t).CommitStatusList(context.Background(), "ghs_list", "acme", "widgets", "abc", nil, 10, nil)
-		if err != nil || !complete {
-			t.Fatalf("CommitStatusList = complete %v, %v; want complete", complete, err)
+		statuses, end, err := fake.serve(t).CommitStatusList(context.Background(), "ghs_list", "acme", "widgets", "abc", nil, 10, nil)
+		if err != nil || !end {
+			t.Fatalf("CommitStatusList = end %v, %v; want the list's end", end, err)
 		}
 		if got := fake.asked(); fmt.Sprint(got) != "[1 2 3]" {
 			t.Errorf("pages asked for %v, want [1 2 3]", got)
@@ -145,9 +149,9 @@ func TestCommitStatusListWithNoWantReadsToTheEndWithinMaxPages(t *testing.T) {
 	})
 	t.Run("twelve pages", func(t *testing.T) {
 		fake := &statusListFake{total: 1150, contexts: func(n int) string { return "ci/c" + strconv.Itoa(n) }}
-		statuses, complete, err := fake.serve(t).CommitStatusList(context.Background(), "ghs_list", "acme", "widgets", "abc", map[string]bool{}, 10, nil)
-		if err != nil || complete {
-			t.Fatalf("CommitStatusList = complete %v, %v; want not complete and no error", complete, err)
+		statuses, end, err := fake.serve(t).CommitStatusList(context.Background(), "ghs_list", "acme", "widgets", "abc", map[string]bool{}, 10, nil)
+		if err != nil || end {
+			t.Fatalf("CommitStatusList = end %v, %v; want not the end and no error", end, err)
 		}
 		if got := fake.asked(); len(got) != 10 {
 			t.Errorf("pages asked for %v, want the first 10", got)
@@ -161,9 +165,9 @@ func TestCommitStatusListWithNoWantReadsToTheEndWithinMaxPages(t *testing.T) {
 // A page GitHub fails ends the read with its error and the statuses of the pages before it.
 func TestCommitStatusListKeepsThePagesReadBeforeAFailure(t *testing.T) {
 	fake := &statusListFake{total: 250, failing: map[int]bool{3: true}, contexts: func(n int) string { return "ci/c" + strconv.Itoa(n) }}
-	statuses, complete, err := fake.serve(t).CommitStatusList(context.Background(), "ghs_list", "acme", "widgets", "abc", map[string]bool{"ci/c240": true}, 10, nil)
-	if err == nil || complete {
-		t.Fatalf("CommitStatusList = complete %v, %v; want the third page's error", complete, err)
+	statuses, end, err := fake.serve(t).CommitStatusList(context.Background(), "ghs_list", "acme", "widgets", "abc", map[string]bool{"ci/c240": true}, 10, nil)
+	if err == nil || end {
+		t.Fatalf("CommitStatusList = end %v, %v; want the third page's error", end, err)
 	}
 	if len(statuses) != 200 {
 		t.Errorf("statuses %d, want the 200 of the two pages read", len(statuses))

@@ -310,21 +310,24 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	if err != nil {
 		return fail("read the contexts the record holds", err)
 	}
-	statuses, complete, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages, func() { _ = ready() })
+	statuses, end, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages, func() { _ = ready() })
 	// The list is newest first: the first status of a context by a creator is that creator's newest
-	// (a null creator is one creator, unknown).
+	// (a null creator is one creator, unknown). Each creator's newest is published only from a list
+	// read to its end: a read that stopped once it saw the held contexts, or at its page cap, may not
+	// have reached a creator whose newest status is on a later page, so it publishes each context's
+	// newest status alone.
 	seen, published := map[string]bool{}, map[[2]string]bool{}
 	for i := range statuses {
 		held := statuses[i].GetContext()
 		seen[held] = true
-		creator := [2]string{held, ""}
-		if statuses[i].Creator != nil {
-			creator[1] = strconv.FormatInt(statuses[i].Creator.GetID(), 10)
+		key := [2]string{held, ""}
+		if end && statuses[i].Creator != nil {
+			key[1] = strconv.FormatInt(statuses[i].Creator.GetID(), 10)
 		}
-		if published[creator] {
+		if published[key] {
 			continue
 		}
-		published[creator] = true
+		published[key] = true
 		encoded, err := json.Marshal(statuses[i])
 		if err != nil {
 			return fail("encode the status of "+held, err)
@@ -335,13 +338,17 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		if err := decoder.Decode(&status); err != nil {
 			return fail("encode the status of "+held, err)
 		}
-		// One status an answer, its list read to the end for it (contracts.StatusListAnswerBody).
-		body := contracts.StatusListAnswerBody([]map[string]any{status}, true)
+		// One status an answer, with whether its list was read to the end (contracts.StatusListAnswerBody).
+		body := contracts.StatusListAnswerBody([]map[string]any{status}, end)
 		if err := publish(lanerepair.Object{Kind: contracts.GithubStatusKind, Repo: h.repo, HeadSHA: h.sha, Name: held}, body); err != nil {
 			return fail("publish the status of "+held, err)
 		}
 	}
-	if !complete {
+	everySeen := len(want) > 0
+	for held := range want {
+		everySeen = everySeen && seen[held]
+	}
+	if !end && !everySeen {
 		for held := range want {
 			if !seen[held] {
 				r.unreached++

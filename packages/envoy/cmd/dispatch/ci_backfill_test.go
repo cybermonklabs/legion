@@ -301,6 +301,78 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	}
 }
 
+// The backfill publishes each creator's newest status of a context only from a status list read to
+// its end. A held context seen on page 1 of a 2-page list stops the read there: it publishes
+// ci/a's newest status alone (creator 77's), and creator 5's per-creator row stays as the record
+// held it, though page 1 lists a newer status by 5, since a third creator's newest may be on page 2
+// (and is: creator 9's). A list read to its end publishes each creator's newest: 77's, 5's and 9's.
+// Mutant: an early stop publishes per-creator rows (5's row moves to success; fails).
+func TestAnEarlyStoppedStatusListPublishesEachContextsNewestStatusOnly(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.github.installation("acme", 7, 15000)
+	stopped, whole := backfillSHA(31), backfillSHA(32)
+	list := func() []map[string]any {
+		statuses := []map[string]any{
+			fakeStatus(900, "ci/a", "success", 10, "legion-bot[bot]", 77),
+			fakeStatus(899, "ci/a", "success", 11, "other-ci[bot]", 5),
+		}
+		for n := range 98 {
+			statuses = append(statuses, fakeStatus(int64(800-n), "ci/other", "success", 20+n, "legion-bot[bot]", 77))
+		}
+		return append(statuses, fakeStatus(100, "ci/a", "success", 200, "third-ci[bot]", 9))
+	}
+	for i, sha := range []string{stopped, whole} {
+		rig.openPR(31+i, sha)
+		rig.storeStatus(sha, "ci/a", "failure", "other-ci[bot]", 5)
+		rig.exec(`insert into ci_commit_status_by_creator (repo, repository_id, head_sha, context, creator_id, creator_login, status_id,
+			state, created_at, first_stored_at, last_message_at, stream_seq, stream_epoch)
+			values ($1, 1, $2, 'ci/a', 5, 'other-ci[bot]', 1, 'failure', '2026-12-18T00:00:00Z', now(), now(), 1, 1)`, backfillRepo, sha)
+	}
+	// The other head holds no context, so its list is read to its end; an unresolved run makes it
+	// not whole.
+	rig.exec(`delete from ci_commit_statuses where head_sha = $1`, whole)
+	rig.storeRun(whole, 320, 32, "build", true)
+	rig.github.head(stopped, &fakeHead{statuses: list()})
+	rig.github.head(whole, &fakeHead{statuses: list()})
+	rig.recordGap()
+	rig.startIntake()
+	code, out := rig.run("--steady-hour", "acme=5400")
+	if code != 0 {
+		t.Fatalf("the backfill exited %d:\n%s", code, out)
+	}
+	creatorState := func(sha string, creator int64) string {
+		var state string
+		if err := rig.db.Pool.QueryRow(context.Background(), `select state from ci_commit_status_by_creator
+			where head_sha = $1 and context = 'ci/a' and creator_id = $2`, sha, creator).Scan(&state); err != nil {
+			return "none"
+		}
+		return state
+	}
+	if pages := statusPagesRead(rig.github.seen(), stopped); pages != 1 {
+		t.Errorf("the head holding ci/a had %d pages of its status list read, want 1, stopping where ci/a was seen", pages)
+	}
+	if got := rig.heldStatus(stopped, "ci/a"); got.state != "success" {
+		t.Errorf("after the early stop ci/a is held as %+v, want its newest status, success", got)
+	}
+	if got, nine := creatorState(stopped, 5), creatorState(stopped, 9); got != "failure" || nine != "none" {
+		t.Errorf("after the early stop creator 5's row is %s and creator 9's %s, want 5's as held (failure) and none for 9", got, nine)
+	}
+	if five, nine := creatorState(whole, 5), creatorState(whole, 9); five != "success" || nine != "success" {
+		t.Errorf("after a list read to its end creator 5's row is %s and creator 9's %s, want both success", five, nine)
+	}
+}
+
+// statusPagesRead counts the requests for sha's status list.
+func statusPagesRead(requests []backfillRequest, sha string) int {
+	pages := 0
+	for _, request := range headRequests(requests, sha) {
+		if strings.HasSuffix(request.path, "/statuses") {
+			pages++
+		}
+	}
+	return pages
+}
+
 // statusContexts names status n of a 250-status list ci/c<n>, but for status 240, ci/deep.
 func statusContexts(total int, name func(n int) string) []map[string]any {
 	statuses := make([]map[string]any, total)

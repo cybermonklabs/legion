@@ -55,5 +55,5 @@ ci-backfill: started <RFC 3339>, last call <RFC 3339>, <n> heads read, <s> heads
 `<c>` leaves out `GET /rate_limit`, which GitHub does not count.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
 The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
-Of each context the run publishes the newest status of each creator, as the list names them, a null creator being one, unknown.
+Of each context the run publishes the newest status of each creator, as the list names them, a null creator being one, unknown, only where it read the list to its end: where it stopped once it had seen every held context, or at 10 pages, it publishes each context's newest status alone, since another creator's newest may be on a page it did not read.
 An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.

@@ -417,10 +417,12 @@ var errStatusListCapped = errors.New("githubapp: the status list reached its pag
 // next-page links: where want names contexts, until every one of them has been seen; where it
 // names none, to the end; at most maxPages pages either way. Unlike CommitStatuses, whose
 // combined status carries no creator, this list names who set each status. before, where it is not
-// nil, runs before each page's request. complete is whether the read reached the list's end or saw
-// every wanted context. A page GitHub refuses, or one that does not decode, ends the read with its
-// error, beside the statuses the pages before it held.
-func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha string, want map[string]bool, maxPages int, before func()) (statuses []github.RepoStatus, complete bool, err error) {
+// nil, runs before each page's request. end is whether the read reached the list's last page: only
+// then does the read hold each creator's newest status of each context, since a read that stopped
+// once it saw every wanted context, or at maxPages, may not have reached a creator whose newest
+// status is on a later page. A page GitHub refuses, or one that does not decode, ends the read with
+// its error, beside the statuses the pages before it held.
+func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha string, want map[string]bool, maxPages int, before func()) (statuses []github.RepoStatus, end bool, err error) {
 	if c == nil {
 		return nil, false, ErrNoAppKey
 	}
@@ -436,18 +438,16 @@ func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha s
 			return nil, false, err
 		}
 		statuses = append(statuses, page...)
+		end = response.NextPage == 0
 		for i := range page {
 			delete(unseen, page[i].GetContext())
 		}
 		return response, len(want) > 0 && len(unseen) == 0, nil
 	})
-	if errors.Is(err, errStatusListCapped) {
-		return statuses, false, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errStatusListCapped) {
 		return statuses, false, err
 	}
-	return statuses, true, nil
+	return statuses, end && err == nil, nil
 }
 
 // decodeStatusList decodes one page of a commit's status list, a JSON array of statuses.
