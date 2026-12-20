@@ -1095,8 +1095,10 @@ state shows it too:
 legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, holdReason, heldFrom, architect, workers}'
 ```
 
-`phase` is `held`, `heldFrom` names the phase the hold took the issue out of, and the failed
-claim's `state` is `failed` with its `failure` beside it. A phase worker held for its failure is
+A failed phase worker's issue stays in its phase, and the failed claim's `state` is `failed` with
+its `failure` beside it until the workflow starts it again; a run whose restarts stopped is told
+to its architect (`worker-restarts-stopped`, above). `phase` is `held` only for a hold an earlier
+release made of a failure: `heldFrom` names the phase the hold took the issue out of, that hold is
 its architect's to retry or escalate, and `holdReason: "escalated"` means it went to the
 controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its task, or a step
 failed with no earlier step of the type implementation to take its work back, which stops the

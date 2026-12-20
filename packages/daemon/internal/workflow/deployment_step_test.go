@@ -482,14 +482,12 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 		name     string
 		words    []string
 		held     bool
-		two      []record.TaskPlace
 		returnTo record.TaskPlace
 		refused  string
 	}{
-		{name: "two earlier steps", words: twoEarlier, two: []record.TaskPlace{stepPlace(2), stepPlace(3)},
-			refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)", "the architect")},
+		{name: "two earlier steps", words: twoEarlier, refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)", "the architect")},
 		{name: "three earlier steps, the two nearest named", words: []string{"implementer", "checker", "critic", "linter", "acceptance:owner"},
-			two: []record.TaskPlace{stepPlace(3), stepPlace(4)}, refused: fmt.Sprintf(refusal, "3 (critic)", "4 (linter)", "the architect")},
+			refused: fmt.Sprintf(refusal, "3 (critic)", "4 (linter)", "the architect")},
 		{name: "a held issue", words: twoEarlier, held: true, refused: noRow},
 		{name: "one earlier step", words: []string{"implementer", "checker", "acceptance:owner"}, returnTo: stepPlace(2)},
 	} {
@@ -502,11 +500,7 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 				holdFrom(t, pool, root.Key, phase.Accepting)
 			}
 
-			issue, w := issueAndWalkOf(t, pool, engine, root.Key)
-			place, found, two := w.backwardPlace(issue.Phase, phase.Step)
-			if want := tc.returnTo != (record.TaskPlace{}); place != tc.returnTo || found != want || !slices.Equal(two, tc.two) {
-				t.Fatalf("backwardPlace(%s, step) = %+v, %t, %+v; want %+v, %t, %+v", issue.Phase, place, found, two, tc.returnTo, want, tc.two)
-			}
+			issue := issueOf(t, pool, engine, root.Key)
 
 			result := applyFacts(t, pool, engine)("move-back", rootsMoveBack(t, pool, engine, root.Key, phase.Step, reason))
 			if tc.refused == "" {

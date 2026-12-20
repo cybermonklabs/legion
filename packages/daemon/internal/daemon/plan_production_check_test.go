@@ -761,6 +761,7 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	if takenWork == nil || takenWork.Phase != phase.Testing {
 		t.Fatalf("the tester did not take its testing-phase task: %+v", takenWork)
 	}
+	launchesBefore := len(r.launchesOfRole(claim.RoleTester))
 	r.rt.ScriptProbeOf(tester.token, fake.ProbeResult{Kind: runtime.Gone})
 	tester.closeConn()
 	tester.waitState(supervise.StateFailed)
@@ -774,9 +775,11 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 		t.Fatalf("same-role phase failure was charged to the retired assessment: before %+v, after %+v", before, after)
 	}
 	// The core owes the testing step's entry again (worker_lost), so the claim is started again for
-	// that step before any look: wait for that start, so the wake below is measured against it.
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the testing step's owed entry to start the failed tester again", func() bool {
-		return r.d.claim(tester.token).Generation > failed
+	// that step before any look: wait for that start and its launch, so the wake below is measured
+	// against both. The start raises the claim's generation before it calls the runtime
+	// (supervise's writeTry), so the generation alone can be read before the launch is counted.
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the testing step's owed entry to start and launch the failed tester again", func() bool {
+		return r.d.claim(tester.token).Generation > failed && len(r.launchesOfRole(claim.RoleTester)) > launchesBefore
 	})
 	// A death takes the confirmed task back under a fresh delivery ID before failing the claim
 	// (supervise.takeBackInterrupted), and the step's start finds the claim holding it (not delivered

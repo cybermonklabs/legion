@@ -124,7 +124,7 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 			// back into the wait for that act, as a task stopped there does (retryPhase, waitAtNoAct),
 			// and admitted, where its issue then stands, has no status of its own to write over the
 			// todo. A hold whose origin is unknown ends so too, and recovers none.
-			if _, err := e.retryPhase(ctx, tx, s, releaseReason, false, ""); err != nil {
+			if _, err := e.retryPhase(ctx, tx, s, releaseReason); err != nil {
 				return err
 			}
 		case !planHold(s):
@@ -135,7 +135,7 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 			if status := PhaseStatus(s.standsAt()); status != "" {
 				s.issue.Status = status
 			}
-			if ended, err = e.retryPhase(ctx, tx, s, releaseReason, false, ""); err != nil {
+			if ended, err = e.retryPhase(ctx, tx, s, releaseReason); err != nil {
 				return err
 			}
 			retried++
@@ -275,7 +275,7 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why s
 func (e *Engine) retryHold(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, fact intake.RetryOrEscalate) error {
 	// The architect's own words where it named any, which the restarted role's task and the log
 	// line for the release both carry; a decision that names none keeps the daemon's.
-	_, err := e.retryPhaseAs(ctx, tx, s, role, cmp.Or(fact.Reason, "retry held phase"), false, "")
+	_, err := e.retryPhaseAs(ctx, tx, s, role, cmp.Or(fact.Reason, "retry held phase"))
 	return err
 }
 
@@ -378,23 +378,19 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // reads (releaseHeldRoot): the phase it works, where nothing moved, awaiting_children where a
 // child holds the start, and otherwise the phase the move took the issue to, read back from the
 // record because the move's own row chose that target (transition).
-//
-// only is the one role whose step a retry of a join starts again, the operator's retry of that
-// role's worker (restartPhase), and "" for a retry that starts each step of the join whose report
-// the join has not taken; a task at no join starts the role of its one step whatever only names.
-func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason string, freshSession bool, only claim.Role) (phase.Phase, error) {
+func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason string) (phase.Phase, error) {
 	// The role of the step that works the task at the phase it stands at (heldStepRole), read
 	// before any hold is cleared.
 	role, err := heldStepRole(ctx, e.store, tx, s)
 	if err != nil {
 		return "", err
 	}
-	return e.retryPhaseAs(ctx, tx, s, role, reason, freshSession, only)
+	return e.retryPhaseAs(ctx, tx, s, role, reason)
 }
 
 // retryPhaseAs is retryPhase that starts role, the role of the step that works s's task at the
 // phase it stands at (TaskScope.standsAt), which its caller read before any hold was cleared
-// (heldStepRole), and at a join each step of it only names, or each one, as retryPhase says.
+// (heldStepRole), and at a join each step of it whose report the join has not taken.
 //
 // A task held at no act, whose first act never went out, has no step to start again: its release
 // takes it back into the wait for that act that a task never held stands in (waitAtNoAct, as a
@@ -403,7 +399,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 // stands at admitted, which has no Dispatch status of its own. That holds for a hold from admitted
 // and for a hold whose origin is unknown (record.PlanTask.HoldOriginUnknown) alike: the release
 // ends the hold and recovers no origin, and it reads none from the issue's copy.
-func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, reason string, freshSession bool, only claim.Role) (phase.Phase, error) {
+func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, reason string) (phase.Phase, error) {
 	held := s.at() == phase.Held
 	from := s.standsAt()
 	if held && s.walk.Stored && !s.walk.Place.Started() {
@@ -505,15 +501,11 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 			stuck = ": " + r.reason
 		}
 	}
-	// Retry each unreported step, or only the joined role the operator names.
-	// Only the reviewer's task includes the reason its round is stuck.
+	// Retry each unreported step. Only the reviewer's task includes the reason its round is stuck.
 	for _, step := range s.stepsToStart() {
 		stepRole := role
 		if s.walk.joins() {
 			stepRole = step.walk.endingRole(step.walk.placePhase())
-		}
-		if only != "" && s.walk.joins() && stepRole != only {
-			continue
 		}
 		why := reason
 		if stepRole == claim.RoleReviewer {
@@ -521,7 +513,7 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 		}
 		if err := e.restart(ctx, tx, step, stepRole, readPull(pr), func(at Standing) string {
 			return task(step.issue, at, record.PhaseRow{}, why)
-		}, freshSession); err != nil {
+		}, false); err != nil {
 			return "", err
 		}
 	}
