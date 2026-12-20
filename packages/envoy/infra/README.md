@@ -5282,13 +5282,12 @@ flag and this section.
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
-The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks`, and `ENVOY_CI_EVENTS` with
-ClickHouse's pull durable `clickhouse-ci`.
-The revisions stream uses interest retention, file storage, three replicas and discard new.
-It has no age limit: its byte limit is a capacity budget, not an expiry.
-Its durable must exist before publication starts, because interest retention keeps no revision
-when no consumer wants it.
+The table contains the bucket `envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks`, and
+`ENVOY_CI_EVENTS` with ClickHouse's pull durable `clickhouse-ci`.
+`apply` and `check` read only the stores the table declares.
+A stream the hub holds that the table does not declare, such as the `ENVOY_CI_REVISIONS` an
+earlier release declared, stays as it is: neither command reports, changes or deletes it, so its
+operator deletes it when it is no longer needed.
 
 `ENVOY_CI_EVENTS` is the CI lane's stream: it captures `notifications.ci.>`, where the webhook
 listener stores each GitHub `workflow_job` delivery on `notifications.ci.<owner>.<repo>.workflow_job`
@@ -5319,8 +5318,8 @@ envoy-infra topology check --servers nats://hub.internal.example:4222 \
 envoy-infra topology list --json
 ```
 
-`list --json` prints the table as one JSON object without connecting: `version`, `inputsDigest`,
-`fileStore`, the bytes each hub member's JetStream file store needs for the byte limits of the
+`list --json` prints the table as one JSON object without connecting: `fileStore`, the bytes each
+hub member's JetStream file store needs for the byte limits of the
 stores that have one, with a tenth more for Raft logs and snapshots (`internal/topology.FileStore`;
 an unbounded bucket adds nothing), and `stores`, each with its `name`, `kind`, `owner`,
 `maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`.
@@ -5348,19 +5347,6 @@ An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 It prints each refusal on its own line and exits 1.
 
-`apply` and `check` read `ENVOY_CONSUMER_NAMES` once.
-Unset or `fixed` selects fixed names: `apply` creates each declared durable when absent.
-With `fresh`, Dispatch creates its durable `dispatch-ci-revisions` under a fresh name and records
-that selection, and the topology command does not create it.
-`check` still compares an existing fixed-name durable.
-When Dispatch's durable is absent, `check` prints one line saying it is owed to its fresh-mode
-creator, Dispatch, without counting it as a difference.
-Publication must wait for Dispatch's durable in this mode.
-ClickHouse's durable `clickhouse-ci` keeps its declared name in either mode: `apply` creates it when
-absent, and `check` counts its absence as a difference.
-Any other setting value is a usage error.
-A value containing an nkey seed is refused without printing the value.
-
 `--admit-wait <duration>` defaults to `0`.
 On an authorization refusal, the command logs the refusal and its time.
 With a positive wait, it retries every 10 seconds until admission or the wait expires.
@@ -5368,8 +5354,7 @@ At the bound it exits with the last refusal.
 Any other connection error ends the command immediately, and cancellation ends an admission wait.
 Exit `0` means apply succeeded or check found no difference.
 Exit `1` means drift, a refused change, a failed request or failed admission.
-Exit `2` means a usage error, including both credential flags, neither credential flag or an
-invalid consumer-name mode.
+Exit `2` means a usage error, including both credential flags or neither credential flag.
 
 ## The listener's sender limit
 
@@ -6976,9 +6961,8 @@ either entry, as an entry of an unknown kind.
 
 `natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
 checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
-below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and `ENVOY_CI_EVENTS` with its durable
-`clickhouse-ci`. Its lists are built from that
+below): the bucket `envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and
+`ENVOY_CI_EVENTS` with its durable `clickhouse-ci`. Its lists are built from that
 table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It
 publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
@@ -6992,14 +6976,13 @@ wildcard over a stream or a consumer and nothing of `ENVOY_NOTIFICATIONS`, and i
 no acknowledgement, no delete of a stream or a consumer, no stored-message get and no direct get.
 What its names do not hold back: a stream create or update carries a configuration of the caller's
 choosing, whose source or republish can read any stream of the account (`released`, above), and a
-consumer create carries one too, so while `dispatch-ci-revisions` or `clickhouse-ci` is absent a
-holder can create it as a push consumer that delivers each revision or CI-lane message to a subject
-of its choosing. NATS checks no
+consumer create carries one too, so while `clickhouse-ci` is absent a holder can create it as a
+push consumer that delivers each CI-lane message to a subject of its choosing. NATS checks no
 request's body, so only the provisioning Job's service account holds the kind, and its token
 reaches no serving process; on a hub with no auth callout the same reach is a static user's
 long-lived seed, whose permissions are a copy of `natsgrant.Topology()`. As every grant that holds
 a JetStream API request, it can have the server publish a JetStream answer on a reply subject of
-its choosing (`released`, above). The table holds every project's revisions, so the grant cannot
+its choosing (`released`, above). The table holds every project's CI events, so the grant cannot
 be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
 one with a machine id or with `-` at its start, naming the entry. A broker older than this release
 refuses to start on a `topology` entry, as an entry of an unknown kind.

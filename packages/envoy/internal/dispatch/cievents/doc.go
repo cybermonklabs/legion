@@ -24,6 +24,9 @@
 //     intake's cutoff it reads the one object from GitHub and publishes the answer on the CI lane
 //     (internal/dispatch/lanerepair), where the intake applies it. It writes no table.
 //     repair_readers.go holds the reader of each object kind (Readers).
+//   - window.go is the merge window's view of a head's record (WindowView, WindowChecks): each
+//     required check judged as GitHub's required check judges it, every other name by the
+//     selection (cichecks.Select), and a name a gap touches unread.
 //
 // Every row keeps the facts the repair reads its due times from (first_stored_at, the delivery and
 // message times, the newest read's time, status and phase), and the stream position of the message

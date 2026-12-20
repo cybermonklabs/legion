@@ -42,11 +42,25 @@ func everyFieldStatus(context string, id int64, state cievidence.StatusState) ci
 	}
 }
 
+// throughJSON is value read back from its JSON text, the contract's form of it.
+func throughJSON[T any](t *testing.T, value T) T {
+	t.Helper()
+	text, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded T
+	if err := json.Unmarshal(text, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	return decoded
+}
+
 // TestTheEvidenceCheckCarriesEveryFieldResultsCIReads reads the fields of ciRun, the check run
 // Dispatch's results read derives a result from (internal/dispatch/api/results_ci.go), and holds
 // the contract's check run to a field for each of them and for each field the contract adds (App
-// id, start time, check-suite id, workflow run event, unresolved state), each kept through a
-// revision. A field results_ci.go adds to ciRun fails the test until the contract names where it
+// id, start time, check-suite id, workflow run event, unresolved state), each kept through its
+// JSON text. A field results_ci.go adds to ciRun fails the test until the contract names where it
 // is kept.
 func TestTheEvidenceCheckCarriesEveryFieldResultsCIReads(t *testing.T) {
 	ciRunFields := map[string]string{
@@ -76,16 +90,14 @@ func TestTheEvidenceCheckCarriesEveryFieldResultsCIReads(t *testing.T) {
 		}
 	}
 
-	run := everyFieldRun(9101)
-	revision := revisionOf(run)
-	decoded := roundTrip(t, revision).Record.CheckRuns[0]
+	decoded := throughJSON(t, everyFieldRun(9101))
 	for _, path := range append(slices.Sorted(maps.Values(ciRunFields)), addedFields...) {
 		value, ok := fieldAt(reflect.ValueOf(decoded), path)
 		switch {
 		case !ok:
 			t.Errorf("the contract's check run has no field %s", path)
 		case value.IsZero():
-			t.Errorf("the check run's %s is lost through a revision: %+v", path, decoded)
+			t.Errorf("the check run's %s is lost through its JSON text: %+v", path, decoded)
 		}
 	}
 }
@@ -133,8 +145,8 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 			}
 			run := everyFieldRun(9102)
 			run.Output = got
-			if decoded := roundTrip(t, revisionOf(run)).Record.CheckRuns[0].Output; decoded != got {
-				t.Fatalf("the output read back from a revision is %d and %d characters, want %d and %d",
+			if decoded := throughJSON(t, run).Output; decoded != got {
+				t.Fatalf("the output read back from its JSON text is %d and %d characters, want %d and %d",
 					utf8.RuneCountInString(decoded.Title), utf8.RuneCountInString(decoded.Summary),
 					utf8.RuneCountInString(got.Title), utf8.RuneCountInString(got.Summary))
 			}
@@ -146,8 +158,8 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 }
 
 // TestEachCommitStatusKeepsItsStateCreatedAtAndCreator holds a commit status of each state GitHub
-// gives, pending among them, to every field the contract names for it, each kept through a
-// revision under the names a reader reads.
+// gives, pending among them, to every field the contract names for it, each kept through its JSON
+// text under the names a reader reads.
 func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
 	statusMembers := map[string]string{
 		"Context": "context", "State": "state", "CreatedAt": "created_at", "TargetURL": "target_url",
@@ -160,23 +172,16 @@ func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
 	for _, state := range []cievidence.StatusState{cievidence.StatePending, cievidence.StateSuccess, cievidence.StateFailure, cievidence.StateError} {
 		t.Run(string(state), func(t *testing.T) {
 			status := everyFieldStatus("ci/"+string(state), 7001, state)
-			revision := revisionOf(everyFieldRun(9103))
-			revision.Record.Statuses = []cievidence.Status{status}
-			text, err := cievidence.EncodeRevision(revision)
+			text, err := json.Marshal(status)
 			if err != nil {
 				t.Fatal(err)
 			}
-			decoded := decode(t, revision, text).Record.Statuses[0]
+			decoded := throughJSON(t, status)
 			if decoded != status {
 				t.Fatalf("the status read back is %+v, want %+v", decoded, status)
 			}
-			var members struct {
-				Record struct {
-					Statuses []map[string]json.RawMessage `json:"statuses"`
-				} `json:"record"`
-			}
-			plain := inflate(t, text)
-			if err := json.Unmarshal(plain, &members); err != nil {
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(text, &members); err != nil {
 				t.Fatal(err)
 			}
 			for field, member := range statusMembers {
@@ -184,8 +189,8 @@ func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
 				if !ok || value.IsZero() {
 					t.Errorf("the status has no %s, or loses it: %+v", field, decoded)
 				}
-				if _, ok := members.Record.Statuses[0][member]; !ok {
-					t.Errorf("the revision's text names the status's %s by no member %q: %s", field, member, plain)
+				if _, ok := members[member]; !ok {
+					t.Errorf("the status's JSON text names its %s by no member %q: %s", field, member, text)
 				}
 			}
 		})

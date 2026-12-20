@@ -1,8 +1,6 @@
 package topology_test
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"math/big"
 	"os"
@@ -19,23 +17,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// revisionsMaxBytes is R2's byte limit at the fixture's readings: ⌈3,600 × 10 × r × s ÷ 0.7⌉,
-// rounded up to 48,424 MiB.
-const revisionsMaxBytes = 50_776_244_224
-
-// inputsOfNone is the value of envoy.topology.inputs for an apply that takes no inputs: "sha256:"
-// and the lowercase hex SHA-256 of the bytes `{}`.
-func inputsOfNone() string {
-	sum := sha256.Sum256([]byte("{}"))
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
-
-// revisionsRow is the table's row of ENVOY_CI_REVISIONS.
-func revisionsRow(t *testing.T) topology.Store {
-	t.Helper()
-	return rowNamed(t, topology.CIRevisionsStream)
-}
-
 // rowNamed is the table's row whose stream is name.
 func rowNamed(t *testing.T, name string) topology.Store {
 	t.Helper()
@@ -48,12 +29,10 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// The table holds exactly five stores and two durables in declaration order, with the declared
-// settings, each row naming its owner and the source of its settings; the revisions subjects
-// lie outside the notification stream's, and the CI events stream's subjects are the CI lane's,
-// which the notification stream does not capture. Dispatch's durable is named by the hub's
-// consumer-name mode, and ClickHouse's under its declared name in every mode.
-func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
+// The table holds exactly four stores and one durable in declaration order, with the declared
+// settings, each row naming its owner and the source of its settings; the CI events stream's
+// subjects are the CI lane's, which the notification stream does not capture.
+func TestTheTableDeclaresExactlyTheFourStoresAndOneDurable(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
 	var names, consumers []string
@@ -72,41 +51,22 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "ENVOY_CI_EVENTS"}; !slices.Equal(names, want) {
+	if want := []string{"KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "ENVOY_CI_EVENTS"}; !slices.Equal(names, want) {
 		t.Fatalf("Declared() names %v, want exactly %v", names, want)
 	}
-	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions", "ENVOY_CI_EVENTS/clickhouse-ci"}; !slices.Equal(consumers, want) {
+	if want := []string{"ENVOY_CI_EVENTS/clickhouse-ci"}; !slices.Equal(consumers, want) {
 		t.Fatalf("Declared() declares the consumers %v, want exactly %v", consumers, want)
 	}
 
-	revisions, listener, measure, tasks, ciEvents := stores[0].Stream, stores[1].Bucket, stores[2].Stream, stores[3].Bucket, stores[4].Stream
-	durable := stores[0].Consumers[0].Config
-	if len(stores[4].Consumers) != 1 {
-		t.Fatalf("ENVOY_CI_EVENTS declares %d consumers, want one, %s", len(stores[4].Consumers), topology.ClickHouseCIDurable)
+	listener, measure, tasks, ciEvents := stores[0].Bucket, stores[1].Stream, stores[2].Bucket, stores[3].Stream
+	if len(stores[3].Consumers) != 1 {
+		t.Fatalf("ENVOY_CI_EVENTS declares %d consumers, want one, %s", len(stores[3].Consumers), topology.ClickHouseCIDurable)
 	}
-	clickhouse := stores[4].Consumers[0].Config
+	clickhouse := stores[3].Consumers[0].Config
 	for _, row := range []struct {
 		field     string
 		got, want any
 	}{
-		{"ENVOY_CI_REVISIONS subjects", revisions.Subjects, []string{"envoy.ci.revisions.>"}},
-		{"ENVOY_CI_REVISIONS retention", revisions.Retention, nats.InterestPolicy},
-		{"ENVOY_CI_REVISIONS storage", revisions.Storage, nats.FileStorage},
-		{"ENVOY_CI_REVISIONS replicas", revisions.Replicas, 3},
-		{"ENVOY_CI_REVISIONS discard", revisions.Discard, nats.DiscardNew},
-		{"ENVOY_CI_REVISIONS age", revisions.MaxAge, time.Duration(0)},
-		{"ENVOY_CI_REVISIONS duplicate window", revisions.Duplicates, 2 * time.Minute},
-		{"ENVOY_CI_REVISIONS byte limit", revisions.MaxBytes, int64(revisionsMaxBytes)},
-		{"ENVOY_CI_REVISIONS metadata", revisions.Metadata, map[string]string{"envoy.topology.version": "1", "envoy.topology.inputs": inputsOfNone()}},
-		{"dispatch-ci-revisions durable", durable.Durable, "dispatch-ci-revisions"},
-		{"dispatch-ci-revisions deliver subject (a pull consumer)", durable.DeliverSubject, ""},
-		{"dispatch-ci-revisions ack policy", durable.AckPolicy, nats.AckExplicitPolicy},
-		{"dispatch-ci-revisions filter subject", durable.FilterSubject, "envoy.ci.revisions.>"},
-		{"dispatch-ci-revisions ack wait", durable.AckWait, 2 * time.Minute},
-		{"dispatch-ci-revisions redelivery limit (none)", durable.MaxDeliver <= 0, true},
-		{"dispatch-ci-revisions replicas", durable.Replicas, 3},
-		{"dispatch-ci-revisions memory storage", durable.MemoryStorage, false},
-		{"dispatch-ci-revisions named by the consumer-name mode", stores[0].Consumers[0].FreshlyNamed, true},
 		{"envoy_listener bucket", listener.Bucket, "envoy_listener"},
 		{"envoy_listener history", listener.History, uint8(1)},
 		{"envoy_listener age", listener.TTL, 20 * time.Minute},
@@ -143,19 +103,12 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
 		{"clickhouse-ci filter subject", clickhouse.FilterSubject, "notifications.ci.>"},
 		{"clickhouse-ci replicas (none of its own, so its stream's)", clickhouse.Replicas, 0},
 		{"clickhouse-ci memory storage", clickhouse.MemoryStorage, false},
-		{"clickhouse-ci named by the consumer-name mode", stores[4].Consumers[0].FreshlyNamed, false},
 	} {
 		if !reflect.DeepEqual(row.got, row.want) {
 			t.Errorf("%s = %v, want %v", row.field, row.got, row.want)
 		}
 	}
 
-	notifications := bus.NotificationTopicPrefix + ">"
-	for _, subject := range append(slices.Clone(revisions.Subjects), durable.FilterSubject) {
-		if bus.SubjectsOverlap(subject, notifications) {
-			t.Errorf("revisions subject %s overlaps %s, the notification stream's", subject, notifications)
-		}
-	}
 	if bus.StreamCaptures("notifications.ci.example-org.example-repo.workflow_job") {
 		t.Errorf("the notification stream captures a CI-lane subject, which ENVOY_CI_EVENTS alone should")
 	}
@@ -170,12 +123,6 @@ type measuredReading struct {
 	EvaluatedAtUnix int64  `json:"evaluatedAtUnix"`
 	EvaluatedAt     string `json:"evaluatedAt"`
 	Value           string `json:"value"`
-}
-
-// measuredReadings are the readings of topology/testdata/revisions-measured.json by name.
-func measuredReadings(t *testing.T) map[string]measuredReading {
-	t.Helper()
-	return readingsOf(t, "testdata/revisions-measured.json", "revision.size", "revision.rate", "revision.meanRate", "revision.meanSize")
 }
 
 // readingsOf are the readings of the fixture at path by name, which must hold each of names.
@@ -239,22 +186,6 @@ func limitOf(budget, multiplier int64, loads ...load) int64 {
 	return whole.Int64() << 20
 }
 
-// The revisions stream's byte limit is R2's, computed from the fixture's size and rate with every
-// digit; one sized at half the fixture's rate is another value, so the comparison tells them apart.
-func TestTheRevisionsLimitHoldsTenTimesTheMeasuredRate(t *testing.T) {
-	t.Parallel()
-	readings := measuredReadings(t)
-	revision := loadOf(t, readings, "revision")
-	declared := revisionsRow(t).Stream.MaxBytes
-	if want := limitOf(3600, 10, revision); declared != want {
-		t.Fatalf("ENVOY_CI_REVISIONS declares a byte limit of %d bytes, want ⌈3,600 × 10 × %s × %s ÷ 0.7⌉ rounded up to a MiB, %d bytes (%d MiB)", declared, readings["revision.rate"].Value, readings["revision.size"].Value, want, want>>20)
-	}
-	halfRate := load{rate: new(big.Rat).Quo(revision.rate, big.NewRat(2, 1)), size: revision.size}
-	if half := limitOf(3600, 10, halfRate); half == declared {
-		t.Fatalf("a limit sized at half the fixture's rate is %d bytes, the declared one too: the comparison cannot tell them apart", half)
-	}
-}
-
 // evaluatedAt is the time the fixture's reading was evaluated at, or fails t where its two
 // spellings of that time disagree.
 func evaluatedAt(t *testing.T, reading measuredReading) time.Time {
@@ -295,27 +226,6 @@ func statesTheFixture(t *testing.T, readings map[string]measuredReading, limit *
 	}
 	if limit.Source == "" {
 		t.Error("the row names no source of its multiplier, budget and fill")
-	}
-}
-
-// The revisions row states the size, the rate, ten times and the 1-hour budget its limit takes:
-// the size and the rate are the fixture's, each with its source, query and evaluation time, and
-// the multiplier, budget and fill are R2's, with their source.
-func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
-	t.Parallel()
-	readings := measuredReadings(t)
-	limit := revisionsRow(t).Limit
-	if limit == nil {
-		t.Fatal("ENVOY_CI_REVISIONS states no input of its byte limit")
-	}
-	statesTheFixture(t, readings, limit, "revision")
-	for _, name := range []string{"revision.meanRate", "revision.meanSize"} {
-		if readings[name].TakenByLimit {
-			t.Errorf("the fixture marks its %s reading as one the limit takes; the limit takes the size and the rate alone", name)
-		}
-	}
-	if limit.Multiplier != 10 || limit.Budget != time.Hour || limit.Fill != 0.7 {
-		t.Errorf("the row states %d times the rate for %s filling %v of the limit, want R2's 10 times for 1h0m0s filling 0.7", limit.Multiplier, limit.Budget, limit.Fill)
 	}
 }
 

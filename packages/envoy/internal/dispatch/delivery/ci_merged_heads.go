@@ -28,6 +28,14 @@ const (
 
 var errMergedHeadCINotKept = errors.New("the CI runs of a merged pull request's final head were not kept")
 
+// CIRecords is the read of the listener's CI record bucket (cistore.ClientReader in the server, a
+// fake in a test) that the intake keeps a merged head's runs from (keepMergedHeadCI) and the check
+// states settler reads (api.Deps.CIRecords). Head answers false where the bucket holds no record of
+// the head, and an error for a read that failed.
+type CIRecords interface {
+	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
+}
+
 func newMergedHeadRecords(natsClient *bus.Client) CIRecords {
 	if natsClient == nil {
 		return nil
