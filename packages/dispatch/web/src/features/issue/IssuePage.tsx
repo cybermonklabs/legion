@@ -152,7 +152,7 @@ function usableControl(selector: string): HTMLElement | null {
   const node =
     document.querySelector(HEADER)?.querySelector<HTMLElement>(selector) ??
     document.querySelector(ISSUE_SIDEBAR_SELECTOR)?.querySelector<HTMLElement>(selector);
-  if (node == null || node.closest("[hidden]") !== null) {
+  if (node == null) {
     return null;
   }
   const refused =

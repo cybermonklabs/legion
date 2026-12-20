@@ -174,7 +174,7 @@ export function IssueHeader({
     }
     if (refusalKey === refusalSeen.current) return;
     refusalSeen.current = refusalKey;
-    onRevealSidebar?.();
+    // CONTROL: keep the fold closed on refusal.
     const [label] = refusalKey.split("\n");
     requestAnimationFrame(() => {
       sidebar?.querySelector(sidebarRowSelector(label ?? ""))?.scrollIntoView({ block: "nearest" });

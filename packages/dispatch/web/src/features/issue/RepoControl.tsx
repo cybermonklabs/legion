@@ -180,9 +180,11 @@ function repositoryOrigin(
   resolvedRepo: string | null,
   parentKey: string | undefined
 ): string {
-  return (defaultRepo !== undefined && resolvedRepo === defaultRepo) || parentKey === undefined
-    ? SHARED_CONTROL_LABELS.repository_inherited
-    : `${SHARED_CONTROL_LABELS.repository_from} ${parentKey}`;
+  // CONTROL: say the project gives it, whatever lies above.
+  void defaultRepo;
+  void resolvedRepo;
+  void parentKey;
+  return SHARED_CONTROL_LABELS.repository_inherited;
 }
 
 /**
