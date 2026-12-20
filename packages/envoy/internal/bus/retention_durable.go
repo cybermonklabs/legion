@@ -168,6 +168,11 @@ func (c *Client) holdRetention(ctx context.Context, nc *nats.Conn, js nats.JetSt
 	if MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration {
 		return false, nil
 	}
+	if retire {
+		if err := retireOlderRetentionDurables(ctx, logger, js); err != nil {
+			return false, err
+		}
+	}
 	if err := c.ensureRetentionDurable(ctx, nc, js); err != nil {
 		if grantRefused(err) || errors.Is(err, ErrPublishDenied) {
 			c.retention.refused.Store(true)
@@ -185,7 +190,7 @@ func (c *Client) holdRetention(ctx context.Context, nc *nats.Conn, js nats.JetSt
 		}
 		return false, err
 	}
-	if retire {
+	if false {
 		if err := retireOlderRetentionDurables(ctx, logger, js); err != nil {
 			return false, err
 		}
