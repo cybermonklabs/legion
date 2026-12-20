@@ -50,8 +50,15 @@ export type SessionContext = {
   readonly cwd: string;
   /** Whether the host has a terminal UI (`ctx.hasUI`): false for RPC and print modes. */
   readonly hasUI: boolean;
-  /** Oh My Pi's agent identity: the top-level session's runner is `main`, a `task` subagent's `sub`. */
-  readonly agent?: { readonly kind: "main" | "sub" };
+  /** Oh My Pi's agent identity (`ExtensionAgentIdentity`): the top-level session's runner is
+   *  `main`, a `task` subagent's `sub`, with its registry id and its spawner's (`parentId`). */
+  readonly agent?: {
+    readonly kind: "main" | "sub";
+    readonly id?: string;
+    readonly parentId?: string;
+  };
+  /** The host's `ctx.getAsyncJobSnapshot()`: the session's own async jobs. */
+  readonly getAsyncJobSnapshot?: HostSessionContext["getAsyncJobSnapshot"];
   readonly sessionManager: {
     readonly getSessionId: () => string;
     readonly getSessionName?: () => string | undefined;
@@ -117,6 +124,12 @@ export type TestPi = {
   ) => void;
   readonly sendUserMessage: (content: string, options?: unknown) => void;
   readonly appendEntry: PiApi["appendEntry"];
+  /** The session's event bus (`pi.events`, Oh My Pi's `EventBus`), on which the host sends a
+   *  subagent's lifecycle frames (`task:subagent:lifecycle`). */
+  readonly events: {
+    readonly on: (channel: string, handler: (data: unknown) => void) => () => void;
+    readonly emit: (channel: string, data: unknown) => void;
+  };
 };
 
 /** A message the extension sent through `pi.sendMessage`, as the host records it. */
@@ -155,6 +168,7 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
   // User turns the extension started, in the order it sent them.
   const userMessages: { readonly content: string; readonly options: unknown }[] = [];
   const entries: BranchEntry[] = [];
+  const listeners = new Map<string, Set<(data: unknown) => void>>();
   const pi: TestPi = {
     zod: options.zod ?? z,
     registerTool: (tool) => tools.push(tool),
@@ -176,6 +190,17 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
     },
     appendEntry: (customType, data) => {
       entries.push({ type: "custom", customType, data });
+    },
+    events: {
+      on: (channel, handler) => {
+        const handlers = listeners.get(channel) ?? new Set();
+        handlers.add(handler);
+        listeners.set(channel, handlers);
+        return () => handlers.delete(handler);
+      },
+      emit: (channel, data) => {
+        for (const handler of listeners.get(channel) ?? []) handler(data);
+      },
     },
   };
   return {

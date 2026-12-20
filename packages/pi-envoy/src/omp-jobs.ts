@@ -6,7 +6,12 @@ import {
   type AgentStreamToolStatus,
   agentStreamSubagentEnded,
 } from "@legion/contracts";
-import type { AgentWork, AgentWorkEnd, AgentWorkResult } from "@legion/pi-shared/agent-work";
+import type {
+  AgentWork,
+  AgentWorkEnd,
+  AgentWorkOwned,
+  AgentWorkResult,
+} from "@legion/pi-shared/agent-work";
 import { fields, text } from "./omp-tool-kinds";
 
 /** The journal entry Oh My Pi appends when its process ends (`session_exit`). */
@@ -48,11 +53,6 @@ export function isTime(value: unknown): value is number {
 
 export function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-/** The run time a record gives a child: Oh My Pi writes 0 for one that has not run yet. */
-function runTime(value: unknown): number | undefined {
-  return isCount(value) && value > 0 ? value : undefined;
 }
 
 /** When the journal wrote the entry `raw`, by its own stamp. */
@@ -105,8 +105,8 @@ export type WorkRecord =
       readonly jobs: readonly OmpJob[];
       /** When the host listed them. */
       readonly at: number;
-      /** When the host's process started. */
-      readonly processStart: number;
+      /** Which work is the serving process's own (`AgentWork.takeUp`). */
+      readonly owned: AgentWorkOwned;
     }
   | { readonly kind: "opened"; readonly at: number }
   | CallWork;
@@ -147,12 +147,12 @@ export interface ChildTimes {
   /** When its call started, else when the first record of it was written: a record that says it
    *  runs dates its run from here, so such a record is older news than any end. */
   readonly since: number | undefined;
-  /** The last run time a record of it gave. */
-  durationMs?: number;
-  /** Whether a record ran it again after it had ended, as a wake turn of a subagent Oh My Pi kept
-   *  alive does: only the end of the run its `task` call began is the end of the work it owns. */
-  revived?: boolean;
 }
+
+/** How far this process's own events give a child's runs (`ChildKeeper.live`): `open` while one
+ *  runs, or its own binding took its session and started none yet, `settled` once the last one
+ *  ended. */
+export type LiveRunState = "open" | "settled";
 
 /** How the session keeps the children its records and its children's own files name. */
 export interface ChildKeeper<T extends ChildTimes> {
@@ -165,26 +165,41 @@ export interface ChildKeeper<T extends ChildTimes> {
     child: T,
     record: { readonly progress?: Record<string, unknown>; readonly outcome?: string }
   ) => void;
+  /** How far this process's own events give the runs of the child `id`, undefined where none
+   *  does: then its records give its state. */
+  readonly live?: (id: string) => LiveRunState | undefined;
+}
+
+/** Whether a record may give the child `id` a state, an end where `ending`: one whose runs this
+ *  process's events give takes from a record only an end its events do not have yet, as a worker
+ *  thread's end frame the release dropped (`thread/runtime-remote.ts:191-196`). */
+function recordGives<T extends ChildTimes>(
+  keeper: ChildKeeper<T>,
+  id: string,
+  ending: boolean
+): boolean {
+  const live = keeper.live?.(id);
+  return live === undefined || (live === "open" && ending);
 }
 
 /**
  * Gives `work` the lifecycle events `record` says of the work a session's calls start, keeping
  * each child as `keeper` does. The session's own records and a child's file are both mapped here,
  * a child's file under its `scope` (`AgentWork.child`): the ids of the children whose files hold
- * it, root first, its own child last.
+ * it, root first, its own child last. A child whose runs this process's own events give takes no
+ * start from a record, and an end only where its events have none (`recordGives`).
  * - the end of a process ends all the work it ran (`processGone`): the session's, or with a
  *   `scope` that of the child whose own file records it;
- * - the end of the run a child's `task` call began, as any record of it gives it, also ends all
- *   the work the child's own records start (`processGone` with the child's scope): Oh My Pi
- *   cancels and reaps every job a subagent owns as that run ends, a `task` child it starts in
- *   the background among them, and a later run of a subagent it keeps alive reaps none
+ * - a record of the end of the run a child's `task` call began also ends all the work the
+ *   child's own records start (`processGone` with the child's scope): Oh My Pi cancels and reaps
+ *   every job a subagent owns as that run ends, and a later run of a subagent it keeps alive,
+ *   which a record that runs it again after its end shows (`AgentWork.ranAgain`), reaps none
  *   (`task/executor.ts:5417`, `:5456` and `:5461` at 18.18.6-sami.20261216-034156, the release
  *   `.omp-pin` names);
  * - a job snapshot ends the job it names, and gives the child a `task` job runs, which its
- *   `agentId` names, its state, run time, end and outcome;
- * - the jobs the host lists when it takes the session up give each of them its state, and end
- *   the session's own work the list leaves out that ran before the host's process started
- *   (`AgentWork.reconcile`);
+ *   `agentId` names, its state, end and outcome, each dated by the record;
+ * - the jobs the host lists when it takes the session up give each of them its state, and the
+ *   take-up ends the work no event of the serving process saw start (`AgentWork.takeUp`);
  * - a child's own file's first record, written at `at`, is that child's start: a child still
  *   pending runs from then, since once the parent's `task` call has returned no record of the
  *   parent's says when a background child began, and a child with any later state keeps it;
@@ -215,7 +230,11 @@ export function noteWork<T extends ChildTimes>(
   }
   if (record.kind === "opened") {
     const child = scope?.at(-1);
-    if (child !== undefined && work.state(child)?.state === "pending") {
+    if (
+      child !== undefined &&
+      work.state(child)?.state === "pending" &&
+      recordGives(keeper, child, false)
+    ) {
       work.running(child, record.at);
     }
     return false;
@@ -249,8 +268,7 @@ function noteTask<T extends ChildTimes>(
   const details = fields(record.details);
   if (details === undefined) return;
   const { at, toolCallId } = record;
-  const took = details.totalDurationMs;
-  const since = record.startedAt ?? (at !== undefined && isCount(took) ? at - took : at);
+  const since = record.startedAt ?? at;
   const child = (id: string, first: Record<string, unknown>, state?: AgentStreamSubagentState) =>
     work.child(id, toolCallId, () => keeper.make(id, first, since), {
       at: since,
@@ -268,14 +286,14 @@ function noteTask<T extends ChildTimes>(
         : undefined;
     const kept = child(id, progress, state);
     if (state === undefined) continue;
-    const durationMs = runTime(progress.durationMs);
-    if (agentStreamSubagentEnded(state)) {
-      noteEnd(work, id, state, { at, durationMs, child: true });
-    } else if (state === "running" && kept !== undefined) {
+    const ending = agentStreamSubagentEnded(state);
+    if (ending && recordGives(keeper, id, true)) {
+      noteEnd(work, id, state, { at, child: true });
+    } else if (state === "running" && kept !== undefined && recordGives(keeper, id, false)) {
       work.running(id, kept.since);
     }
-    if (kept === undefined || work.state(id)?.state !== state) continue;
-    if (durationMs !== undefined) kept.durationMs = durationMs;
+    const shown = work.state(id)?.state;
+    if (kept === undefined || (shown !== state && keeper.live?.(id) === undefined)) continue;
     keeper.heard?.(id, kept, { progress });
   }
   for (const item of Array.isArray(details.results) ? details.results : []) {
@@ -288,10 +306,9 @@ function noteTask<T extends ChildTimes>(
     const failed = result.aborted === true || result.exitCode !== 0 || error !== undefined;
     const end = failed ? "failed" : "completed";
     const kept = child(id, result, end);
-    if (
-      noteEnd(work, id, end, { at, child: true, durationMs: runTime(result.durationMs) }) &&
-      kept !== undefined
-    ) {
+    const live = keeper.live?.(id) !== undefined;
+    const ended = recordGives(keeper, id, true) && noteEnd(work, id, end, { at, child: true });
+    if ((ended || live) && kept !== undefined) {
       keeper.heard?.(id, kept, {
         outcome: failed ? (error ?? text(result.output)) : text(result.output),
       });
@@ -300,10 +317,10 @@ function noteTask<T extends ChildTimes>(
 }
 
 /** The jobs a `wait` result or an `async-result` message written at `at` reports (Oh My Pi's job
- *  snapshots): each task job's state, run time, end and outcome, for the child it runs, and each
- *  other job's end. A task job runs its child from `at` less the run time it gives, so a job a
- *  later run of a child Oh My Pi kept alive registers (`attachIrcWakeTurnMonitor`,
- *  `task/executor.ts:3553-3581`) runs that child again after its end. */
+ *  snapshots): each task job's state, end and outcome, for the child it runs, and each other
+ *  job's end. A snapshot that a child runs after its end, as a job a later run of a child Oh My
+ *  Pi kept alive registers (`attachIrcWakeTurnMonitor`, `task/executor.ts:3553-3581`), starts
+ *  that run at the record's time. */
 function noteSnapshots<T extends ChildTimes>(
   work: AgentWork<T>,
   jobs: unknown,
@@ -323,22 +340,23 @@ function noteSnapshots<T extends ChildTimes>(
     const id = text(job.agentId) ?? text(job.agentUrlId) ?? text(job.jobId) ?? text(job.id) ?? "";
     const child = work.facts(id);
     if (state === "running") {
-      if (child === undefined) continue;
+      if (child === undefined || !recordGives(keeper, id, false)) continue;
       const ran = work.state(id)?.state;
-      const took = runTime(job.durationMs);
-      work.running(id, at !== undefined && took !== undefined ? at - took : child.since);
+      // A record of an ended process runs nothing again (`AgentWork.running`).
+      work.running(id, ran !== undefined && agentStreamSubagentEnded(ran) ? at : child.since);
       if (work.state(id)?.state !== "running") continue;
-      if (ran !== undefined && agentStreamSubagentEnded(ran)) child.revived = true;
       keeper.heard?.(id, child, {});
       continue;
     }
-    const ended = noteEnd(work, id, state, {
-      at,
-      child: true,
-      durationMs: runTime(job.durationMs),
-      settledAt: isTime(job.settledAtMs) ? job.settledAtMs : undefined,
-    });
-    if (!ended || child === undefined) continue;
+    const live = keeper.live?.(id) !== undefined;
+    const ended =
+      recordGives(keeper, id, true) &&
+      noteEnd(work, id, state, {
+        at,
+        child: true,
+        settledAt: isTime(job.settledAtMs) ? job.settledAtMs : undefined,
+      });
+    if ((!ended && !live) || child === undefined) continue;
     keeper.heard?.(id, child, {
       outcome:
         state === "completed"
@@ -353,17 +371,17 @@ function noteSnapshots<T extends ChildTimes>(
  *  piece of work with no end they list takes the state they list it in, an end its
  *  `async-result` message has not recorded yet included, dated by the list where the job has no
  *  end time yet, as one cancelled whose run has not settled (`async/job-manager.ts:700`, `:884`
- *  and `:589`); and the session's own work they leave out that ran before the host's process
- *  started ends with all the work below it (`AgentWork.reconcile`). */
+ *  and `:589`); and the work they leave out that no event of the serving process saw start ends
+ *  with all the work below it (`AgentWork.takeUp`). */
 function noteListed<T extends ChildTimes>(
   work: AgentWork<T>,
   record: Extract<WorkRecord, { readonly kind: "listed" }>,
   keeper: ChildKeeper<T>
 ): void {
-  const { at, jobs, processStart } = record;
+  const { at, jobs, owned } = record;
   for (const id of work.open()) {
     const job = jobs.find((each) => each.agentId === id || each.id === id);
-    if (job === undefined) continue;
+    if (job === undefined || keeper.live?.(id) !== undefined) continue;
     const state = jobStateIn(job.status);
     const child = work.facts(id);
     if (state === "running") {
@@ -376,47 +394,34 @@ function noteListed<T extends ChildTimes>(
     }
     if (child !== undefined && work.state(id)?.state === state) keeper.heard?.(id, child, {});
   }
-  work.reconcile(
+  work.takeUp(
     jobs.flatMap((job) => (job.agentId === undefined ? [job.id] : [job.agentId, job.id])),
-    processStart
+    at,
+    owned
   );
 }
 
 /**
  * The child or job `id` ended as `end`, as a record written at `at` says: at `settledAt` where the
- * record says when it settled, else its run time (`durationMs`, else the last a record of it gave)
- * after its start, else at `at`. A child still pending ran first, from `settledAt - durationMs`
- * where the record gives both, else from its `since`. Where this ends a `child` that no record ran
- * again after an end, it ends the work the child's own records start too, at the same time
- * (`noteWork`). Whether it has that end now, so the rest of the record is no older news.
+ * record says when it settled, else at `at`. A child still pending ran first, from its `since`.
+ * Where this ends a `child` in the run its `task` call began, it ends the work the child's own
+ * records start too, at the same time (`noteWork`). Whether it has that end now, so the rest of
+ * the record is no older news.
  */
 function noteEnd<T extends ChildTimes>(
   work: AgentWork<T>,
   id: string,
   end: AgentWorkEnd,
-  record: {
-    readonly at?: number;
-    readonly settledAt?: number;
-    readonly durationMs?: number;
-    readonly child: boolean;
-  }
+  record: { readonly at?: number; readonly settledAt?: number; readonly child: boolean }
 ): boolean {
   const known = work.state(id);
   if (known === undefined) return false;
-  const child = work.facts(id);
-  const { at, settledAt } = record;
-  const durationMs = record.durationMs ?? child?.durationMs;
-  const startedAt =
-    known.startedAt ??
-    (settledAt !== undefined && durationMs !== undefined ? settledAt - durationMs : child?.since);
+  const startedAt = known.startedAt ?? work.facts(id)?.since;
   if (known.state === "pending" && startedAt !== undefined) work.running(id, startedAt);
-  const endedAt =
-    settledAt ??
-    (startedAt !== undefined && durationMs !== undefined ? startedAt + durationMs : at);
+  const endedAt = record.settledAt ?? record.at;
   const ended = work.ended(id, { at: endedAt, state: end });
   if (work.state(id)?.state !== end) return false;
-  if (ended && record.child && child?.revived !== true) work.processGone(endedAt, id);
-  if (child !== undefined && record.durationMs !== undefined) child.durationMs = record.durationMs;
+  if (ended && record.child && !work.ranAgain(id)) work.processGone(endedAt, id);
   return true;
 }
 

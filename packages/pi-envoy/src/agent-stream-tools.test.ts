@@ -12,7 +12,7 @@ import {
   readAgentStreamImagePiece,
 } from "@legion/contracts";
 import { AgentStreamPublisher, agentStreamKey } from "@legion/pi-shared/agent-stream";
-import { AgentWork } from "@legion/pi-shared/agent-work";
+import { AgentWork, type AgentWorkOwned } from "@legion/pi-shared/agent-work";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { OmpAgentStreamTools, type OmpCursorSource, watchChildFile } from "./agent-stream-tools";
@@ -36,9 +36,6 @@ const GRANDCHILD = "BadCaterpillar.UpsetTahr";
 
 const scratch = temporaryDirectories("omp-child-calls");
 
-/** When the Oh My Pi process the tests take sessions up in started: after every recorded fixture,
- *  so a take-up reads the fixtures' records as a process that has ended. */
-const PROCESS_START = Date.parse("2026-12-20T00:00:00.000Z");
 const activeTools: OmpAgentStreamTools[] = [];
 afterEach(() => {
   for (const tools of activeTools.splice(0)) tools.stop();
@@ -92,16 +89,18 @@ function startOf(branch: readonly Entry[], toolCallId: string): number {
 
 /** A publisher and the records it describes calls by and answers cursors from, as the extension
  *  pairs them, over `branch`; `changed` stands for the extension's publish of the state frames,
- *  and `processStart` for when the Oh My Pi process taking the session up started. */
+ *  and `owned` for the work the process taking the session up saw start, by default none of the
+ *  recorded fixtures' work. No event of the process reports a subagent's run here. */
 function session(
   branch: readonly unknown[],
   sessionFile = SESSION_FILE,
   changed: () => void = () => undefined,
-  processStart = PROCESS_START
+  owned: AgentWorkOwned = () => false
 ) {
   const watched = new Set<string>();
   const tools: OmpAgentStreamTools = new OmpAgentStreamTools({
     changed,
+    live: { forgotten: () => undefined, owned, progress: () => [], runs: () => undefined },
     mint: (body) => publisher.mintCursor(body),
     sessionFile: () => sessionFile,
     watch: (file, fileChanged) => {
@@ -112,7 +111,6 @@ function session(
         stop();
       };
     },
-    processStart,
   });
   const source = (sessionID: string): OmpCursorSource => ({
     branch: () => branch,
@@ -329,9 +327,14 @@ describe("Oh My Pi's tool calls in the live view", () => {
 
     const [date, hostname, ...rest] = tools.subagents();
     expect(rest).toEqual([]);
+    // Each end is the time its own record gives: the async-result's own stamp, and the wait
+    // result's settle time; no run time dates a start or an end.
+    const delivered = Date.parse(
+      branch.find((each) => each.customType === "async-result")?.timestamp ?? ""
+    );
     expect(date).toMatchObject({
       agent: "task",
-      endedAt: started + 4396,
+      endedAt: delivered,
       id: "ChronicPerch",
       startedAt: started,
       state: "completed",
@@ -342,7 +345,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       agent: "task",
       endedAt: 1797583627115,
       id: "DefiniteSparrow",
-      startedAt: 1797583627115 - 4711,
+      startedAt: started,
       state: "completed",
       title: "Print the hostname using bash",
       toolCallId: TASK,
@@ -1091,7 +1094,8 @@ describe("Oh My Pi's tool calls in the live view", () => {
       readonly exit?: boolean;
       /** Whether the session's records hold the child's end. */
       readonly ended?: boolean;
-      readonly processStart?: number;
+      /** Whether the process taking the session up saw the child start. */
+      readonly owned?: boolean;
     },
     "incomplete" | "in_progress",
   ])[] = [
@@ -1109,7 +1113,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       "a take-up in the child's own process whose list has it cancelled, with no end time yet",
       {
         jobs: [{ agentId: "BadCaterpillar", id: "BadCaterpillar", status: "cancelled" }],
-        processStart: 0,
+        owned: true,
       },
       "incomplete",
     ],
@@ -1131,7 +1135,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
         branch,
         sessionFile,
         () => undefined,
-        boundary.processStart
+        boundary.owned === true ? () => true : undefined
       );
       tools.restore(branch, 0, boundary.jobs);
       if (boundary.exit === true) {
@@ -1310,7 +1314,12 @@ describe("Oh My Pi's tool calls in the live view", () => {
       journal(assistantCall("b1", "bash", "Building", 1_000)),
       startEntry("b1", "bash", 1_000),
     ];
-    const { tools } = session(branch, "", () => undefined, 500);
+    const { tools } = session(
+      branch,
+      "",
+      () => undefined,
+      () => true
+    );
     tools.restore(branch, 0, []);
     const status = () => {
       const result = toolResult("b1", "bash", 70_000, {
@@ -1340,7 +1349,12 @@ describe("Oh My Pi's tool calls in the live view", () => {
       journal(assistantCall("t1", "task", "Delegating", 1_000)),
       startEntry("t1", "task", 1_000),
     ];
-    const { tools } = session(branch, "", () => undefined, 500);
+    const { tools } = session(
+      branch,
+      "",
+      () => undefined,
+      () => true
+    );
     tools.restore(branch, 0, []);
     tools.updated(
       "t1",
@@ -1372,7 +1386,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     });
   });
 
-  test("a child whose end is dated before its own file's first record keeps that end when the file is read", async () => {
+  test("a child whose end is dated before its own file's first record keeps that end, the record's own time, when the file is read", async () => {
     const { fileOf, publisher, run, tools } = delegating(["C"]);
     mkdirSync(path.join(path.dirname(fileOf("C")), "C"), { recursive: true });
     const header = { id: "h", timestamp: new Date(1_500).toISOString(), type: "session" };
@@ -1381,10 +1395,10 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const settled = {
       customType: "async-result",
       details: {
-        jobs: [{ agentId: "G", durationMs: 200, id: "G", status: "completed", type: "task" }],
+        jobs: [{ agentId: "G", durationMs: 50, id: "G", status: "completed", type: "task" }],
       },
       id: "a1",
-      timestamp: new Date(3_100).toISOString(),
+      timestamp: new Date(1_400).toISOString(),
       type: "custom_message",
     };
     writeFileSync(fileOf("C"), fileLines([...started, settled]));

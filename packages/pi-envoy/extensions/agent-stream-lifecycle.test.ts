@@ -1,0 +1,1807 @@
+// The event table of Oh My Pi's subagent lifecycle as the live view records it. Each row drives
+// the extension with the hooks, the bus frames, the session files and the job snapshots the
+// pinned release (`.omp-pin`, 18.18.6-sami.20261216-034156) sends, in its order: the top-level
+// session's binding and each subagent's own binding of the same module, as the release binds the
+// extension's factory once for each session it runs (`sdk.ts:2350-2380`), and the lifecycle
+// frames the release sends on the session's bus (`task:subagent:lifecycle`,
+// `task/executor.ts:3233-3244` and `:3615-3626`).
+import { describe, expect, spyOn, test } from "bun:test";
+import { appendFileSync, mkdirSync } from "node:fs";
+import path from "node:path";
+import {
+  AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_TOOL_LIMITS,
+  type AgentStreamFrame,
+  type AgentStreamHistoryPage,
+  type AgentStreamSubagent,
+  type AgentStreamSubagentState,
+  agentStreamControlSubject,
+  agentStreamFramesSubject,
+  agentStreamSubagentEnded,
+} from "@legion/contracts";
+import type { AsyncJob, AsyncJobSnapshot } from "@legion/pi-shared/pi-types";
+import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
+import * as agentStreamTools from "../src/agent-stream-tools";
+import type { EnvoyModule } from "../test/envoy-module";
+import {
+  createPi,
+  type PiFixture,
+  sessionContext,
+  settle,
+  topLevelSession,
+  useExtensionHarness,
+} from "../test/extension-harness";
+import { natsState, responseWithRegistration } from "../test/listener-stand-in";
+import type { SessionContext } from "../test/stand-in-host";
+
+useExtensionHarness();
+
+/** The bus channel the release sends a subagent's lifecycle frames on (`TASK_SUBAGENT_LIFECYCLE_CHANNEL`,
+ *  `packages/tui/src/overlays/session-observer-registry.ts:7`). */
+const LIFECYCLE = "task:subagent:lifecycle";
+
+const scratch = temporaryDirectories("omp-lifecycle");
+const decoder = new TextDecoder();
+
+type Fields = Record<string, unknown>;
+type Entry = { readonly id: string; readonly [field: string]: unknown };
+
+/** What a row reads of the module-level record of facts, where the extension exports it: the
+ *  sessions and the subagents it holds facts of. */
+type LiveRecordProbe = {
+  readonly ompLiveRecordForTests?: () => {
+    readonly sessions: readonly string[];
+    readonly agents: readonly string[];
+  };
+};
+
+/** A session file's records as Oh My Pi appends them: each one's parent the one before it, the
+ *  file's header written with its first record. */
+class Journal {
+  readonly entries: Entry[] = [];
+  #count = 0;
+
+  constructor(
+    readonly prefix: string,
+    readonly file: string,
+    readonly session: string
+  ) {}
+
+  add(fields: Fields, at = Date.now()): Entry {
+    this.#count += 1;
+    const timestamp = new Date(at).toISOString();
+    const entry: Entry = {
+      ...fields,
+      id: `${this.prefix}${this.#count}`,
+      parentId: this.entries.at(-1)?.id ?? null,
+      timestamp,
+    };
+    if (this.entries.length === 0) {
+      mkdirSync(path.dirname(this.file), { recursive: true });
+      appendFileSync(
+        this.file,
+        `${JSON.stringify({ id: this.session, timestamp, type: "session" })}\n`
+      );
+    }
+    appendFileSync(this.file, `${JSON.stringify(entry)}\n`);
+    this.entries.push(entry);
+    return entry;
+  }
+}
+
+function snapshot(jobs: { running: AsyncJob[]; recent: AsyncJob[] }): AsyncJobSnapshot {
+  return {
+    delivery: { delivering: false, pendingJobIds: [], queued: 0 },
+    recent: jobs.recent,
+    running: jobs.running,
+  };
+}
+
+/** A `task` job as the host's snapshot lists it (`async-job-views.ts:14-28`). */
+function taskJob(id: string, owner: string, status: AsyncJob["status"] = "running"): AsyncJob {
+  return {
+    agentId: id,
+    id,
+    label: id,
+    ownerId: owner,
+    startTime: Date.now(),
+    status,
+    type: "task",
+  };
+}
+
+function bashJob(id: string, owner: string, status: AsyncJob["status"] = "running"): AsyncJob {
+  return { id, label: "sleep 900", ownerId: owner, startTime: Date.now(), status, type: "bash" };
+}
+
+/** A job of an `async-result` message, as `async-job-delivery.ts:173-184` writes it: a run time
+ *  counted from the job's registration, and no time it settled. */
+function deliveredTask(id: string, status: string, durationMs: number): Fields {
+  return { agentId: id, durationMs, jobId: id, label: id, status, type: "task" };
+}
+
+/** One binding of the extension: the top-level session's or a subagent's, with the session
+ *  file its records go to. */
+class Binding {
+  constructor(
+    readonly handlers: ReadonlyMap<string, (event: unknown, context: SessionContext) => unknown>,
+    readonly context: () => SessionContext,
+    readonly journal: () => Journal
+  ) {}
+
+  /** The time of this binding's newest message: the publisher keys a message by its role and time
+   *  (`agentStreamKey`), and a host stamps each of one session's messages apart. */
+  #stamped = 0;
+
+  hook(name: string, event: unknown = {}): Promise<unknown> {
+    return Promise.resolve(this.handlers.get(name)?.(event, this.context()));
+  }
+
+  async message(message: Fields, at = Date.now()): Promise<void> {
+    this.#stamped = Math.max(at, this.#stamped + 1);
+    const stamped = { ...message, timestamp: this.#stamped };
+    await this.hook("message_start", { message: stamped });
+    this.journal().add({ message: stamped, type: "message" }, this.#stamped);
+    await this.hook("message_end", { message: stamped });
+  }
+
+  /** The release's `async-result` message (`async-job-delivery.ts:191-200`). */
+  async jobsEnded(jobs: readonly Fields[], at = Date.now()): Promise<Entry> {
+    const details = {
+      jobs,
+      meta: { source: { type: "report", value: "background job delivery" } },
+    };
+    const content = "Background jobs ended.";
+    const message = { content, customType: "async-result", details, display: true, role: "custom" };
+    await this.hook("message_start", { message: { ...message, timestamp: at } });
+    const entry = this.journal().add(
+      { content, customType: "async-result", details, display: true, type: "custom_message" },
+      at
+    );
+    await this.hook("message_end", { message: { ...message, timestamp: at } });
+    return entry;
+  }
+
+  async call(toolCallId: string, toolName: string, args: Fields = {}): Promise<void> {
+    const intent = `Running ${toolName}`;
+    await this.message({
+      content: [{ arguments: args, id: toolCallId, intent, name: toolName, type: "toolCall" }],
+      role: "assistant",
+      stopReason: "toolUse",
+    });
+    const at = Date.now();
+    await this.hook("tool_execution_start", { args, intent, toolCallId, toolName });
+    this.journal().add(
+      {
+        customType: "tool_execution_start",
+        data: { intent, startedAt: new Date(at).toISOString(), toolCallId, toolName },
+        type: "custom",
+      },
+      at
+    );
+  }
+
+  update(toolCallId: string, toolName: string, details: Fields): Promise<unknown> {
+    return this.hook("tool_execution_update", {
+      args: {},
+      partialResult: { content: [], details },
+      toolCallId,
+      toolName,
+    });
+  }
+
+  async result(toolCallId: string, toolName: string, details: Fields = {}): Promise<void> {
+    const content = [{ text: "", type: "text" }];
+    await this.hook("tool_execution_end", {
+      isError: false,
+      result: { content, details },
+      toolCallId,
+      toolName,
+    });
+    await this.message({
+      content,
+      details,
+      isError: false,
+      role: "toolResult",
+      toolCallId,
+      toolName,
+    });
+  }
+
+  /** A `bash` call whose command the release moved to the background as the job `job`. */
+  async background(toolCallId: string, job: string): Promise<void> {
+    await this.call(toolCallId, "bash", { command: "sleep 900" });
+    await this.result(toolCallId, "bash", {
+      async: { jobId: job, state: "running", type: "bash" },
+    });
+  }
+
+  /** A `task` call that started each of `ids` in the background, as its result records it. */
+  async delegate(toolCallId: string, ids: readonly string[]): Promise<void> {
+    const progress = ids.map((id, index) => ({
+      assignment: `Task ${id}`,
+      id,
+      index,
+      status: "pending",
+    }));
+    await this.call(toolCallId, "task", { tasks: ids });
+    await this.update(toolCallId, "task", { progress });
+    await this.result(toolCallId, "task", {
+      async: { jobId: ids[0], state: "running", type: "task" },
+      progress,
+      results: [],
+      totalDurationMs: 1,
+    });
+  }
+}
+
+/** A subagent's own binding of the extension in this module: its session, its own file beside
+ *  its parent's, and its own jobs. */
+class Child extends Binding {
+  readonly jobs = { recent: [] as AsyncJob[], running: [] as AsyncJob[] };
+
+  constructor(
+    readonly id: string,
+    readonly fixture: PiFixture,
+    readonly ownContext: SessionContext,
+    readonly file: Journal
+  ) {
+    super(
+      fixture.handlers,
+      () => ownContext,
+      () => file
+    );
+  }
+
+  /** A run the release starts: `before_agent_start` with its reason (`types.ts:1274-1290`), then
+   *  `agent_start`. */
+  async run(reason: "prompt" | "wake" | "revive"): Promise<void> {
+    await this.hook("before_agent_start", {
+      prompt: reason === "prompt" ? `Task ${this.id}` : "",
+      reason,
+      systemPrompt: [],
+    });
+    if (reason === "revive") return;
+    await this.hook("agent_start");
+    if (reason === "prompt") await this.message({ content: `Task ${this.id}`, role: "user" });
+  }
+
+  /** The run's settle (`agent-session.ts:8828-8834`): a pause while background work runs when
+   *  `willContinue` and `awaitingAsyncWork` say so, else its end. */
+  end(
+    options: {
+      readonly stopReason?: string;
+      readonly willContinue?: boolean;
+      readonly awaitingAsyncWork?: boolean;
+    } = {}
+  ): Promise<unknown> {
+    const { stopReason = "stop", ...settle } = options;
+    return this.hook("agent_end", {
+      messages: [{ content: [{ text: "Done.", type: "text" }], role: "assistant", stopReason }],
+      ...settle,
+    });
+  }
+
+  override async background(toolCallId: string, job: string): Promise<void> {
+    this.jobs.running.push(bashJob(job, this.id));
+    await super.background(toolCallId, job);
+  }
+
+  override async delegate(toolCallId: string, ids: readonly string[]): Promise<void> {
+    for (const id of ids) this.jobs.running.push(taskJob(id, this.id));
+    await super.delegate(toolCallId, ids);
+  }
+}
+
+interface Host {
+  readonly module: EnvoyModule & LiveRecordProbe;
+  readonly main: Binding;
+  readonly fixture: PiFixture;
+  readonly context: SessionContext;
+  readonly jobs: { running: AsyncJob[]; recent: AsyncJob[] };
+  readonly intervals: (() => void)[];
+  current: string;
+  live: string;
+  journalOf(session: string): Journal;
+  fileOf(session: string): string;
+}
+
+/** One Oh My Pi process serving the top-level session `first`, its binding's context reading the
+ *  session the host is on; `lazy`, a fresh terminal whose id the host mints after
+ *  `session_start`. */
+async function omp(
+  row: string,
+  first: string,
+  options: { readonly lazy?: boolean; readonly fetch?: typeof globalThis.fetch } = {}
+): Promise<Host> {
+  globalThis.fetch =
+    options.fetch ?? (async (input, init) => responseWithRegistration(input, init, []));
+  // A fresh module per row: its module-level state, and its NATS fixture, are this row's alone.
+  const entry = `./envoy.ts?lifecycle-${row}`;
+  const module = (await import(entry)) as EnvoyModule & LiveRecordProbe;
+  const root = scratch();
+  const journals = new Map<string, Journal>();
+  const fileOf = (session: string) => path.join(root, `${session}.jsonl`);
+  const journalOf = (session: string) => {
+    let journal = journals.get(session);
+    if (journal === undefined) {
+      journal = new Journal(`${session}-`, fileOf(session), session);
+      journals.set(session, journal);
+    }
+    return journal;
+  };
+  const jobs = { recent: [] as AsyncJob[], running: [] as AsyncJob[] };
+  const intervals: (() => void)[] = [];
+  const fixture = createPi();
+  const host = { current: first, live: options.lazy === true ? "" : first } as Host;
+  const read = () => journalOf(host.current).entries;
+  const context: SessionContext = {
+    ...sessionContext(first),
+    agent: { id: "Main", kind: "main" },
+    getAsyncJobSnapshot: () => snapshot(jobs),
+    sessionManager: {
+      ...topLevelSession,
+      getBranch: read,
+      getEntries: read,
+      getEntry: (id: string) => read().find((each) => each.id === id),
+      getLeafId: () => read().at(-1)?.id ?? null,
+      getSessionFile: () => fileOf(host.current),
+      getSessionId: () => host.live,
+    },
+    setInterval: (callback) => {
+      intervals.push(callback);
+    },
+  };
+  testAgentRoster().push({ id: "Main", kind: "main", session: context, sessionFile: null });
+  await module.default(fixture.pi);
+  return Object.assign(host, {
+    context,
+    fileOf,
+    fixture,
+    intervals,
+    journalOf,
+    jobs,
+    main: new Binding(
+      fixture.handlers,
+      () => context,
+      () => journalOf(host.current)
+    ),
+    module,
+  });
+}
+
+/** Binds the extension for the subagent `id` of the session the host is on, or of `parent`, as
+ *  the release does as it builds that subagent's session; `same` is the binding a cold revive
+ *  builds again for a parked subagent, on the same file. */
+async function bind(
+  host: Host,
+  id: string,
+  options: { readonly parent?: Child; readonly same?: Child } = {}
+): Promise<Child> {
+  const fixture = createPi();
+  await host.module.default(fixture.pi);
+  const parentFile = options.parent?.file.file ?? host.fileOf(host.current);
+  const file =
+    options.same?.file ??
+    new Journal(
+      `${id}-`,
+      path.join(parentFile.slice(0, -".jsonl".length), `${id}.jsonl`),
+      `${id}-session`
+    );
+  const read = () => file.entries;
+  const child: Child = new Child(
+    id,
+    fixture,
+    {
+      ...sessionContext(`${id}-session`),
+      agent: { id, kind: "sub", parentId: options.parent?.id ?? "Main" },
+      getAsyncJobSnapshot: () => snapshot(child.jobs),
+      sessionManager: {
+        ...topLevelSession,
+        getBranch: read,
+        getEntries: read,
+        getSessionFile: () => file.file,
+        getSessionId: () => `${id}-session`,
+      },
+    },
+    file
+  );
+  if (options.same !== undefined) child.jobs.running.push(...options.same.jobs.running);
+  testAgentRoster().push({ id, kind: "sub", session: child.ownContext, sessionFile: file.file });
+  await child.hook("session_start");
+  return child;
+}
+
+/** The release's lifecycle frame of the subagent `id` on the session's bus
+ *  (`SubagentLifecyclePayload`, `session-observer-registry.ts:23-40`). */
+function lifecycle(host: Host, id: string, status: string, parentToolCallId: string): void {
+  host.fixture.pi.events.emit(LIFECYCLE, {
+    agent: "task",
+    agentSource: "bundled",
+    description: `Task ${id}`,
+    detached: true,
+    id,
+    index: 0,
+    parentToolCallId,
+    sessionFile: path.join(host.fileOf(host.current).slice(0, -".jsonl".length), `${id}.jsonl`),
+    status,
+  });
+}
+
+/** The session's own `task` call `toolCallId` starting each of `ids` in the background, with
+ *  the start frame of each (`executor.ts:3615-3626`) unless `frames` is false. */
+async function spawn(
+  host: Host,
+  toolCallId: string,
+  ids: readonly string[],
+  frames = true
+): Promise<void> {
+  const progress = ids.map((id, index) => ({
+    assignment: `Task ${id}`,
+    id,
+    index,
+    status: "pending",
+  }));
+  await host.main.call(toolCallId, "task", { tasks: ids });
+  await host.main.update(toolCallId, "task", { progress });
+  if (frames) for (const id of ids) lifecycle(host, id, "started", toolCallId);
+  for (const id of ids) host.jobs.running.push(taskJob(id, "Main"));
+  await host.main.result(toolCallId, "task", {
+    async: { jobId: ids[0], state: "running", type: "task" },
+    progress,
+    results: [],
+    totalDurationMs: 1,
+  });
+}
+
+function published(session: string): AgentStreamFrame[] {
+  return natsState.published
+    .filter(({ subject }) => subject === agentStreamFramesSubject(session))
+    .map(({ data }) => JSON.parse(decoder.decode(data)) as AgentStreamFrame);
+}
+
+let inboxes = 0;
+
+async function answerOn(inbox: string): Promise<unknown> {
+  return until(`the answer on ${inbox}`, () => {
+    const answer = natsState.published.find(({ subject }) => subject === inbox);
+    return answer === undefined ? undefined : JSON.parse(decoder.decode(answer.data));
+  });
+}
+
+/** Arms the session the host is on for a viewer that reads the subagents frame, and answers a
+ *  fresh replay of it. */
+async function replay(host: Host): Promise<readonly AgentStreamFrame[]> {
+  const control = natsState.controls.get(agentStreamControlSubject(host.current));
+  if (control === undefined) throw new Error(`no control subscription for ${host.current}`);
+  const inbox = `inbox-lifecycle-${++inboxes}`;
+  control.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
+  control.push(
+    JSON.stringify({ frames: ["plan", "subagents"], type: "replay", v: AGENT_STREAM_PROTOCOL }),
+    inbox
+  );
+  return ((await answerOn(inbox)) as { readonly frames: readonly AgentStreamFrame[] }).frames;
+}
+
+interface View {
+  readonly frames: readonly AgentStreamFrame[];
+  readonly subagents: readonly AgentStreamSubagent[];
+  readonly runningOmitted: number;
+}
+
+function viewOf(frames: readonly AgentStreamFrame[]): View {
+  const frame = frames.findLast((each) => each.kind === "subagents");
+  return frame?.kind === "subagents"
+    ? { frames, runningOmitted: frame.runningOmitted ?? 0, subagents: frame.subagents }
+    : { frames, runningOmitted: 0, subagents: [] };
+}
+
+/** What a fresh replay of the session the host is on shows, once the events so far settled. */
+async function view(host: Host): Promise<View> {
+  await settle();
+  return viewOf(await replay(host));
+}
+
+/** What the frames the session already published show. */
+function liveView(host: Host): View {
+  return viewOf(published(host.current));
+}
+
+function card(at: View, id: string): AgentStreamSubagent | undefined {
+  return at.subagents.find((child) => child.id === id);
+}
+
+function stateOf(at: View, id: string): AgentStreamSubagentState | "absent" {
+  return card(at, id)?.state ?? "absent";
+}
+
+/** The children the bar counts running: those listed with no end, and those left out running. */
+function bar(at: View): string[] {
+  const listed = at.subagents
+    .filter((child) => !agentStreamSubagentEnded(child.state))
+    .map(({ id }) => id);
+  return at.runningOmitted > 0 ? [...listed, `+${at.runningOmitted}`] : listed;
+}
+
+/** The status the newest frame that holds the call `toolCallId` gives it: its result's, else
+ *  its call's. */
+function statusOf(at: View, toolCallId: string): string | undefined {
+  const result = at.frames.findLast(
+    (frame) => frame.kind === "tool-result" && frame.result.toolCallId === toolCallId
+  );
+  if (result?.kind === "tool-result") return result.result.status;
+  return at.frames
+    .flatMap((frame) => (frame.kind === "message" ? frame.message.parts : []))
+    .flatMap((part) =>
+      part.type === "tool-call" && part.toolCallId === toolCallId ? [part.status] : []
+    )
+    .at(-1);
+}
+
+/** The statuses the card of `id` gives its last calls, oldest first. */
+function cardCalls(at: View, id: string): (string | undefined)[] | undefined {
+  return card(at, id)?.recentCalls?.map(({ status }) => status);
+}
+
+/** The status the page of `id`'s own rows gives its call `toolCallId`. */
+async function pageStatus(host: Host, at: View, id: string, toolCallId: string) {
+  const cursor = card(at, id)?.transcript;
+  if (cursor === undefined) return "no page";
+  const inbox = `inbox-lifecycle-${++inboxes}`;
+  natsState.controls
+    .get(agentStreamControlSubject(host.current))
+    ?.push(JSON.stringify({ before: cursor, type: "history", v: AGENT_STREAM_PROTOCOL }), inbox);
+  const page = (await answerOn(inbox)) as AgentStreamHistoryPage;
+  return statusOf(viewOf(page.frames), toolCallId) ?? "absent";
+}
+
+/** Whether `time` lies in `[from, to]`. */
+function within(time: number | undefined, from: number, to = Number.POSITIVE_INFINITY): boolean {
+  return time !== undefined && time >= from && time <= to;
+}
+
+async function stop(host: Host): Promise<void> {
+  await host.main.hook("session_shutdown");
+}
+
+describe("Oh My Pi's subagent lifecycle, recorded live", () => {
+  test("a child its owner wakes after its end runs again from the wake's start, and ends at the wake's end, whatever run time the wake job's async-result gives", async () => {
+    const host = await omp("wake-after-end", "ses_lc_wake");
+    const seen: unknown[] = [];
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      const spawned = Date.now();
+      await spawn(host, "T", ["C"]);
+      const child = await bind(host, "C");
+      await child.run("prompt");
+      await child.call("k1", "bash", { command: "date" });
+      await child.result("k1", "bash");
+      await child.end();
+      lifecycle(host, "C", "completed", "T");
+      await host.main.jobsEnded([deliveredTask("C", "completed", Date.now() - spawned)]);
+      const first = await view(host);
+      seen.push(["first run ended", stateOf(first, "C"), statusOf(first, "T"), bar(first)]);
+
+      // The owner's message wakes the kept-alive child: the release runs a wake turn
+      // (`attachIrcWakeTurnMonitor`, `task/executor.ts:3508-3536`), sends its start frame
+      // (`:3615-3626`) and, since the owner woke it (`:3546`), registers a job for that turn
+      // (`:3553-3581`), which is what the owner's `wait` reads and what its async-result reports.
+      await host.main.call("w1", "write", { content: "Count again", path: "agent://C" });
+      await host.main.result("w1", "write");
+      const woken = Date.now();
+      await child.run("wake");
+      lifecycle(host, "C", "started", "T");
+      const waking = await view(host);
+      seen.push([
+        "wake runs",
+        stateOf(waking, "C"),
+        within(card(waking, "C")?.startedAt, woken),
+        statusOf(waking, "T"),
+        bar(waking),
+      ]);
+      // The owner waits on the wake job: its snapshot counts the run time from the job's
+      // registration and gives no settle time while it runs (`async/job-control.ts:222-231`).
+      await host.main.call("w2", "wait");
+      await host.main.result("w2", "wait", {
+        jobs: [
+          { durationMs: Date.now() - woken, id: "C", label: "C", status: "running", type: "task" },
+        ],
+        op: "wait",
+      });
+      await child.call("k2", "bash", { command: "date" });
+      await child.result("k2", "bash");
+      const ending = Date.now();
+      await child.end();
+      lifecycle(host, "C", "completed", "T");
+      // The wake turn's run time is its own (`executor.ts:3715`), and the job's end comes with a
+      // run time and no settle time (`session/async-job-delivery.ts:173-184`).
+      await host.main.jobsEnded([deliveredTask("C", "completed", Date.now() - woken)]);
+      const ended = await view(host);
+      seen.push([
+        "wake ended",
+        stateOf(ended, "C"),
+        within(card(ended, "C")?.endedAt, ending),
+        statusOf(ended, "T"),
+        bar(ended),
+      ]);
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([
+      ["first run ended", "completed", "completed", []],
+      ["wake runs", "running", true, "in_progress", ["C"]],
+      ["wake ended", "completed", true, "completed", []],
+    ]);
+  });
+
+  test("after a kill, a take-up ends the work a wake turn of an ended child started, which no session_exit ended", async () => {
+    const host = await omp("wake-work-taken-up", "ses_lc_wake_work");
+    const seen: unknown[] = [];
+    try {
+      // The killed process's records, ten minutes old: the session's, the child's own and its
+      // wake turn's child's, none ended by a session_exit.
+      let at = Date.now() - 600_000;
+      const next = () => {
+        at += 1_000;
+        return at;
+      };
+      const session = host.journalOf(host.current);
+      const message = (journal: Journal, body: Fields) =>
+        journal.add({ message: { ...body, timestamp: next() }, type: "message" }, at);
+      const call = (journal: Journal, toolCallId: string, toolName: string) => {
+        message(journal, {
+          content: [
+            { arguments: {}, id: toolCallId, intent: toolName, name: toolName, type: "toolCall" },
+          ],
+          role: "assistant",
+        });
+        journal.add(
+          {
+            customType: "tool_execution_start",
+            data: { startedAt: new Date(next()).toISOString(), toolCallId, toolName },
+            type: "custom",
+          },
+          at
+        );
+      };
+      const result = (journal: Journal, toolCallId: string, toolName: string, details: Fields) =>
+        message(journal, {
+          content: [],
+          details,
+          isError: false,
+          role: "toolResult",
+          toolCallId,
+          toolName,
+        });
+      const ended = (journal: Journal, jobs: readonly Fields[]) =>
+        journal.add(
+          { content: "", customType: "async-result", details: { jobs }, type: "custom_message" },
+          next()
+        );
+      const child = new Journal(
+        "C-",
+        path.join(host.fileOf(host.current).slice(0, -6), "C.jsonl"),
+        "C-session"
+      );
+      const grandchild = new Journal(
+        "G2-",
+        path.join(child.file.slice(0, -6), "G2.jsonl"),
+        "G2-session"
+      );
+
+      message(session, { content: "Delegate it", role: "user" });
+      call(session, "T", "task");
+      result(session, "T", "task", {
+        async: { jobId: "C", state: "running", type: "task" },
+        progress: [{ assignment: "Count", id: "C", status: "pending" }],
+        results: [],
+      });
+      message(child, { content: "Count", role: "user" });
+      call(child, "k1", "bash");
+      result(child, "k1", "bash", {});
+      ended(session, [deliveredTask("C", "completed", 3_000)]);
+      call(session, "w1", "write");
+      result(session, "w1", "write", {});
+      // The wake turn: the child starts its own child in the background, and ends; the release
+      // reaps nothing at a wake turn's end (`executor.ts:5417` reaps only at the end of the run
+      // its `task` call began).
+      message(child, { content: "Count again", role: "user" });
+      call(child, "n2", "task");
+      result(child, "n2", "task", {
+        async: { jobId: "G2", state: "running", type: "task" },
+        progress: [{ assignment: "Sleep", id: "G2", status: "pending" }],
+        results: [],
+      });
+      message(grandchild, { content: "Sleep", role: "user" });
+      call(grandchild, "g1", "bash");
+      ended(session, [deliveredTask("C", "completed", 2_000)]);
+
+      await host.main.hook("session_start");
+      await replay(host);
+      const taken = await until("the grandchild read from the child's file", async () => {
+        const read = await view(host);
+        return card(read, "G2") === undefined ? undefined : read;
+      });
+      seen.push(
+        stateOf(taken, "C"),
+        stateOf(taken, "G2"),
+        cardCalls(taken, "C"),
+        statusOf(taken, "T")
+      );
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["completed", "incomplete", ["completed", "incomplete"], "completed"]);
+  });
+
+  /** S1 runs a background job and a child with its own job; `/resume` moves the host to S2, which
+   *  cancels S1's own jobs first (`agent-session.ts:20250` -> `:5296-5309`, before
+   *  `session_switch` at `:20255-20259`), and the child's cancelled job aborts its run
+   *  (`executor.ts:1583-1594`), whose end comes with the host on S2; S2 runs a child of its own;
+   *  the host comes back to S1 after the list's retention, with S1's jobs no longer listed.
+   *  `watched`: a viewer watches S1 throughout, so S1's ring and facts are kept while S2 is
+   *  served; else S1's ring, and its facts with it, go when the host leaves it. */
+  async function awayAndBack(row: string, watched: boolean) {
+    const host = await omp(row, "ses_lc_s1");
+    await host.main.hook("session_start");
+    if (watched) await replay(host);
+    await host.main.background("b1", "bg_1");
+    host.jobs.running.push(bashJob("bg_1", "Main"));
+    await spawn(host, "t1", ["C1"]);
+    const first = await bind(host, "C1");
+    await first.run("prompt");
+    await first.background("k1", "bg_c1");
+    if (watched) {
+      await until(
+        "the first child's file read",
+        async () => cardCalls(await view(host), "C1")?.length === 1
+      );
+    }
+
+    host.jobs.recent = host.jobs.running.map((job) => ({
+      ...job,
+      endTime: Date.now(),
+      status: "cancelled",
+    }));
+    host.jobs.running = [];
+    await host.main.hook("session_before_switch", {
+      reason: "resume",
+      targetSessionFile: host.fileOf("ses_lc_s2"),
+    });
+    host.current = "ses_lc_s2";
+    host.live = "ses_lc_s2";
+    await host.main.hook("session_switch", {
+      previousSessionFile: host.fileOf("ses_lc_s1"),
+      reason: "resume",
+    });
+    await first.end({ stopReason: "aborted" });
+    lifecycle(host, "C1", "aborted", "t1");
+    await replay(host);
+    // The child's run starts by its start frame, which the task call's spawn sends.
+    const secondStarted = Date.now();
+    await spawn(host, "t2", ["C2"]);
+    const second = await bind(host, "C2");
+    await second.run("prompt");
+    await second.call("k2", "bash", { command: "date" });
+    const away = await view(host);
+
+    host.jobs.recent = [];
+    host.jobs.running = [];
+    await host.main.hook("session_before_switch", {
+      reason: "resume",
+      targetSessionFile: host.fileOf("ses_lc_s1"),
+    });
+    host.current = "ses_lc_s1";
+    host.live = "ses_lc_s1";
+    await host.main.hook("session_switch", {
+      previousSessionFile: host.fileOf("ses_lc_s2"),
+      reason: "resume",
+    });
+    const back = await until("S1's child read again", async () => {
+      const read = await view(host);
+      return card(read, "C1") === undefined ? undefined : read;
+    });
+    // What a viewer who watched S1 all along holds: every frame S1's subject carried.
+    const live = liveView(host);
+    return { away, back, host, live, secondStarted };
+  }
+
+  // The switch's cancel cut the child's run, which neither completed nor failed on its own, so it
+  // and its call end incomplete; so does the background job, which writes no result.
+  test("back on a session after `/resume` away past the list's retention, the work the switch cancelled has ended incomplete by what this process saw: its background job, a child's run and that child's own job, live and in a fresh replay", async () => {
+    const { back, host, live } = await awayAndBack("away-and-back", true);
+    try {
+      const shown = (at: View) => [
+        statusOf(at, "b1"),
+        stateOf(at, "C1"),
+        cardCalls(at, "C1"),
+        statusOf(at, "t1"),
+        bar(at),
+      ];
+      expect({ live: shown(live), replay: shown(back) }).toEqual({
+        live: ["incomplete", "incomplete", ["incomplete"], "incomplete", []],
+        replay: ["incomplete", "incomplete", ["incomplete"], "incomplete", []],
+      });
+    } finally {
+      await stop(host);
+    }
+  });
+
+  // Back on S1, its child ends as work this process saw start, incomplete where the switch cut
+  // it; where S1's ring and facts went while S2 was served, the take-up gives the same end.
+  test.each([
+    ["a viewer kept S1's facts", true],
+    ["S1's facts went with its ring", false],
+  ] as const)(
+    "two sessions in one process never mix: S1's child, whose end comes with the host on S2, lands in S1's work, and S2's child in S2's, where %s",
+    async (_name, watched) => {
+      const { away, back, host, secondStarted } = await awayAndBack(
+        `two-sessions-${watched}`,
+        watched
+      );
+      try {
+        expect({
+          away: [
+            away.subagents.map(({ id }) => id),
+            stateOf(away, "C2"),
+            within(card(away, "C2")?.startedAt, secondStarted),
+          ],
+          back: [back.subagents.map(({ id }) => id), stateOf(back, "C1"), statusOf(back, "t1")],
+        }).toEqual({
+          away: [["C2"], "running", true],
+          back: [["C1"], "incomplete", "incomplete"],
+        });
+      } finally {
+        await stop(host);
+      }
+    }
+  );
+
+  test("a switch to a session another process ran after this process started, and crashed in, ends that session's work", async () => {
+    const host = await omp("crashed-elsewhere", "ses_lc_here");
+    const seen: unknown[] = [];
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      // The other process wrote these after this process started, and wrote no session_exit.
+      let at = Math.max(performance.timeOrigin, Date.now() - 2_000);
+      const next = () => {
+        at += 10;
+        return at;
+      };
+      const other = host.journalOf("ses_lc_there");
+      const child = new Journal(
+        "C9-",
+        path.join(host.fileOf("ses_lc_there").slice(0, -6), "C9.jsonl"),
+        "C9-session"
+      );
+      const message = (journal: Journal, body: Fields) =>
+        journal.add({ message: { ...body, timestamp: next() }, type: "message" }, at);
+      const call = (journal: Journal, toolCallId: string, toolName: string, details: Fields) => {
+        message(journal, {
+          content: [
+            { arguments: {}, id: toolCallId, intent: toolName, name: toolName, type: "toolCall" },
+          ],
+          role: "assistant",
+        });
+        journal.add(
+          {
+            customType: "tool_execution_start",
+            data: { startedAt: new Date(next()).toISOString(), toolCallId, toolName },
+            type: "custom",
+          },
+          at
+        );
+        message(journal, {
+          content: [],
+          details,
+          isError: false,
+          role: "toolResult",
+          toolCallId,
+          toolName,
+        });
+      };
+      message(other, { content: "Build it", role: "user" });
+      call(other, "b9", "bash", { async: { jobId: "bg_9", state: "running", type: "bash" } });
+      call(other, "t9", "task", {
+        async: { jobId: "C9", state: "running", type: "task" },
+        progress: [{ assignment: "Sleep", id: "C9", status: "pending" }],
+        results: [],
+      });
+      message(child, { content: "Sleep", role: "user" });
+      call(child, "k9", "bash", { async: { jobId: "bg_k9", state: "running", type: "bash" } });
+
+      await host.main.hook("session_before_switch", {
+        reason: "resume",
+        targetSessionFile: host.fileOf("ses_lc_there"),
+      });
+      host.current = "ses_lc_there";
+      host.live = "ses_lc_there";
+      await host.main.hook("session_switch", {
+        previousSessionFile: host.fileOf("ses_lc_here"),
+        reason: "resume",
+      });
+      const there = await until("the child's file read", async () => {
+        const read = await view(host);
+        return cardCalls(read, "C9")?.length === 1 ? read : undefined;
+      });
+      seen.push(statusOf(there, "b9"), stateOf(there, "C9"), cardCalls(there, "C9"), bar(there));
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["incomplete", "incomplete", ["incomplete"], []]);
+  });
+
+  test("a child's run its task call began ends at its agent_end, and with it its own background child and its own job, which leave the bar, the child's file no longer watched", async () => {
+    const realWatch = agentStreamTools.watchChildFile;
+    const watched = new Set<string>();
+    const watch = spyOn(agentStreamTools, "watchChildFile").mockImplementation((file, changed) => {
+      const unwatch = realWatch(file, changed);
+      watched.add(file);
+      return () => {
+        watched.delete(file);
+        unwatch();
+      };
+    });
+    const host = await omp("child-run-end", "ses_lc_reap");
+    let seen: unknown;
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await spawn(host, "T", ["C"]);
+      const child = await bind(host, "C");
+      await child.run("prompt");
+      await child.delegate("n1", ["G"]);
+      const grandchild = await bind(host, "G", { parent: child });
+      await grandchild.run("prompt");
+      await child.background("b1", "bg_c");
+      await until("the grandchild running and both calls of the child's card read", async () => {
+        const read = await view(host);
+        return stateOf(read, "G") === "running" && cardCalls(read, "C")?.length === 2;
+      });
+      await child.end();
+      const ended = await view(host);
+      seen = [
+        stateOf(ended, "C"),
+        stateOf(ended, "G"),
+        cardCalls(ended, "C"),
+        bar(ended),
+        watched.has(grandchild.file.file),
+      ];
+    } finally {
+      await stop(host);
+      watch.mockRestore();
+    }
+    expect(seen).toEqual(["completed", "incomplete", ["incomplete", "incomplete"], [], false]);
+  });
+
+  test("a take-up at a fresh terminal's id heal, while a turn runs, leaves running a bash call the release backgrounds after it, and an inline child and its call", async () => {
+    const host = await omp("heal", "ses_lc_heal", { lazy: true });
+    let seen: unknown;
+    try {
+      await host.main.hook("session_start");
+      // The host mints the id after `session_start`; the turn starts before the heartbeat heals.
+      host.live = "ses_lc_heal";
+      await host.main.hook("agent_start");
+      await host.main.call("b1", "bash", { command: "sleep 120" });
+      await host.main.call("t1", "task", { tasks: ["K"] });
+      const inline = await bind(host, "K");
+      await inline.run("prompt");
+      host.intervals[0]?.();
+      await until("the healed session's control subject", () =>
+        natsState.controls.has(agentStreamControlSubject("ses_lc_heal"))
+      );
+      await host.main.result("b1", "bash", {
+        async: { jobId: "bg_1", state: "running", type: "bash" },
+      });
+      await host.main.update("t1", "task", {
+        progress: [{ assignment: "Task K", id: "K", status: "running" }],
+      });
+      const healed = await view(host);
+      seen = [statusOf(healed, "b1"), statusOf(healed, "t1"), stateOf(healed, "K")];
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["in_progress", "in_progress", "running"]);
+  });
+
+  test("a background grandchild its parent's records name only as pending reads running from its own agent_start", async () => {
+    const host = await omp("pending-grandchild", "ses_lc_nest");
+    let seen: unknown;
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await spawn(host, "T", ["C"]);
+      const child = await bind(host, "C");
+      await child.run("prompt");
+      await child.delegate("n1", ["G"]);
+      await until(
+        "the child's file read",
+        async () => cardCalls(await view(host), "C")?.length === 1
+      );
+      const grandchild = await bind(host, "G", { parent: child });
+      const started = Date.now();
+      // Its run starts before its own file holds a record.
+      await grandchild.hook("before_agent_start", {
+        prompt: "Task G",
+        reason: "prompt",
+        systemPrompt: [],
+      });
+      await grandchild.hook("agent_start");
+      const running = await view(host);
+      seen = [stateOf(running, "G"), within(card(running, "G")?.startedAt, started), bar(running)];
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["running", true, ["C", "G"]]);
+  });
+
+  test("an ended child revived by a message runs again: the bar counts it, its card runs, a subagents frame goes out, its new calls show on its page as it runs, and it ends with the new end, live and in a fresh replay", async () => {
+    const host = await omp("revived", "ses_lc_revive");
+    const seen: unknown[] = [];
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      const spawned = Date.now();
+      await spawn(host, "T", ["C"]);
+      const parked = await bind(host, "C");
+      await parked.run("prompt");
+      await parked.call("k1", "bash", { command: "date" });
+      await parked.result("k1", "bash");
+      await parked.end();
+      lifecycle(host, "C", "completed", "T");
+      await host.main.jobsEnded([deliveredTask("C", "completed", Date.now() - spawned)]);
+      await parked.hook("session_shutdown");
+
+      // A message to the parked child revives it: the release builds its session again, binds
+      // the extension anew and replays `before_agent_start` with reason "revive"
+      // (`subagent-session-options.ts:519-531`, `executor.ts:4284-4286`), then runs the wake turn
+      // the message starts (`attachIrcWakeTurnMonitor`), whose start frame goes out.
+      await host.main.call("w1", "write", { content: "Sleep 40", path: "agent://C" });
+      await host.main.result("w1", "write");
+      const revived = await bind(host, "C", { same: parked });
+      await revived.run("revive");
+      const before = published(host.current).length;
+      const started = Date.now();
+      await revived.run("wake");
+      lifecycle(host, "C", "started", "T");
+      await revived.message({ content: "Sleep 40", role: "user" });
+      await revived.call("k2", "bash", { command: "sleep 40" });
+      await settle();
+      const sent = viewOf(published(host.current).slice(before));
+      const running = await view(host);
+      seen.push([
+        "revived",
+        stateOf(sent, "C"),
+        bar(running),
+        stateOf(running, "C"),
+        within(card(running, "C")?.startedAt, started),
+        await pageStatus(host, running, "C", "k2"),
+      ]);
+
+      await revived.result("k2", "bash");
+      const ending = Date.now();
+      await revived.end();
+      lifecycle(host, "C", "completed", "T");
+      await host.main.jobsEnded([deliveredTask("C", "completed", Date.now() - started)]);
+      await settle();
+      const live = liveView(host);
+      const replayed = await view(host);
+      for (const [name, at] of [
+        ["live", live],
+        ["replay", replayed],
+      ] as const) {
+        seen.push([name, stateOf(at, "C"), within(card(at, "C")?.endedAt, ending), bar(at)]);
+      }
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([
+      ["revived", "running", ["C"], "running", true, "in_progress"],
+      ["live", "completed", true, []],
+      ["replay", "completed", true, []],
+    ]);
+  });
+
+  test("a child woken while its own child runs ends once, at the end of the run its task call began, its first stop a pause", async () => {
+    const host = await omp("paused", "ses_lc_pause");
+    const seen: unknown[] = [];
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await spawn(host, "T", ["C"]);
+      const childStarted = Date.now();
+      const child = await bind(host, "C");
+      await child.run("prompt");
+      await child.delegate("n1", ["G"]);
+      const grandchildStarted = Date.now();
+      const grandchild = await bind(host, "G", { parent: child });
+      await grandchild.run("prompt");
+      await grandchild.call("g1", "bash", { command: "sleep 150" });
+      // The child's first stop waits on its background child (`agent-session.ts:8811-8817`).
+      await child.end({ awaitingAsyncWork: true, willContinue: true });
+      const paused = await until("the grandchild running", async () => {
+        const read = await view(host);
+        return stateOf(read, "G") === "running" ? read : undefined;
+      });
+      seen.push(["paused", stateOf(paused, "C"), stateOf(paused, "G"), bar(paused)]);
+
+      await grandchild.result("g1", "bash");
+      await grandchild.end();
+      await child.jobsEnded([deliveredTask("G", "completed", Date.now() - grandchildStarted)]);
+      // The background result wakes the child within the same run.
+      await child.run("wake");
+      const afterGrandchild = await until("the grandchild's end read", async () => {
+        const read = await view(host);
+        return stateOf(read, "G") === "completed" ? read : undefined;
+      });
+      seen.push(["grandchild ended", stateOf(afterGrandchild, "C"), bar(afterGrandchild)]);
+      const ending = Date.now();
+      await child.end();
+      lifecycle(host, "C", "completed", "T");
+      // One result for the whole run, its run time counted from the child's start.
+      await host.main.jobsEnded([deliveredTask("C", "completed", Date.now() - childStarted)]);
+      const ended = await view(host);
+      seen.push([
+        "ended",
+        stateOf(ended, "C"),
+        within(card(ended, "C")?.endedAt, ending),
+        statusOf(ended, "T"),
+        bar(ended),
+      ]);
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([
+      ["paused", "running", "running", ["C", "G"]],
+      ["grandchild ended", "running", ["C"]],
+      ["ended", "completed", true, "completed", []],
+    ]);
+  });
+
+  /** A child the release runs in a worker thread: no hook of it reaches this module
+   *  (`thread/services/integrations.ts:17-21`, `:291-339`), only its lifecycle frames on the
+   *  session's bus and its own session file, which the worker writes. */
+  function workerFile(host: Host, id: string): Journal {
+    return new Journal(
+      `${id}-`,
+      path.join(host.fileOf(host.current).slice(0, -6), `${id}.jsonl`),
+      `${id}-session`
+    );
+  }
+
+  /** `journal`'s own call, its start recorded and, with `details`, its result. */
+  function recordCall(journal: Journal, toolCallId: string, toolName: string, details?: Fields) {
+    journal.add({
+      message: {
+        content: [
+          { arguments: {}, id: toolCallId, intent: toolName, name: toolName, type: "toolCall" },
+        ],
+        role: "assistant",
+        timestamp: Date.now(),
+      },
+      type: "message",
+    });
+    journal.add({
+      customType: "tool_execution_start",
+      data: { startedAt: new Date().toISOString(), toolCallId, toolName },
+      type: "custom",
+    });
+    if (details === undefined) return;
+    journal.add({
+      message: {
+        content: [],
+        details,
+        isError: false,
+        role: "toolResult",
+        timestamp: Date.now(),
+        toolCallId,
+        toolName,
+      },
+      type: "message",
+    });
+  }
+
+  test("a worker-thread child starts and ends by its lifecycle frames, its own calls show on its page as it runs, its child runs from its file, and at its end the release's reaping rule ends that child", async () => {
+    const host = await omp("worker-child", "ses_lc_worker");
+    const seen: unknown[] = [];
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await spawn(host, "T", ["W"], false);
+      const worker = workerFile(host, "W");
+      // The worker made the child's session, its file's first record, a moment before the frame.
+      worker.add(
+        {
+          message: { content: "Task W", role: "user", timestamp: Date.now() - 1_000 },
+          type: "message",
+        },
+        Date.now() - 1_000
+      );
+      const started = Date.now();
+      lifecycle(host, "W", "started", "T");
+      recordCall(worker, "k1", "bash");
+      recordCall(worker, "n1", "task", {
+        async: { jobId: "W.G", state: "running", type: "task" },
+        progress: [{ assignment: "Sleep", id: "W.G", status: "pending" }],
+        results: [],
+      });
+      const grandchild = new Journal(
+        "WG-",
+        path.join(worker.file.slice(0, -6), "W.G.jsonl"),
+        "W.G-session"
+      );
+      grandchild.add({
+        message: { content: "Sleep", role: "user", timestamp: Date.now() },
+        type: "message",
+      });
+      recordCall(grandchild, "g1", "bash");
+      const running = await until("the worker child's own child running", async () => {
+        const read = await view(host);
+        return stateOf(read, "W.G") === "running" ? read : undefined;
+      });
+      seen.push([
+        "running",
+        stateOf(running, "W"),
+        within(card(running, "W")?.startedAt, started),
+        await pageStatus(host, running, "W", "k1"),
+        bar(running),
+      ]);
+
+      const ending = Date.now();
+      lifecycle(host, "W", "completed", "T");
+      const ended = await view(host);
+      seen.push([
+        "ended",
+        stateOf(ended, "W"),
+        within(card(ended, "W")?.endedAt, ending),
+        stateOf(ended, "W.G"),
+        bar(ended),
+      ]);
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([
+      ["running", "running", true, "in_progress", ["W", "W.G"]],
+      ["ended", "completed", true, "incomplete", []],
+    ]);
+  });
+
+  test("the ninth run in flight, the first the release places in a worker, shows as the other eight do: running from its start, its calls on its page, ended at its end", async () => {
+    const host = await omp("ninth-run", "ses_lc_ninth");
+    const seen: unknown[] = [];
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      const ids = ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"];
+      await spawn(host, "T", [...ids, "W9"], false);
+      const starts = new Map<string, number>();
+      const children: Child[] = [];
+      for (const id of ids) {
+        const child = await bind(host, id);
+        starts.set(id, Date.now());
+        lifecycle(host, id, "started", "T");
+        await child.run("prompt");
+        await child.call(`k-${id}`, "bash", { command: "sleep 60" });
+        children.push(child);
+      }
+      // The release's pool places the ninth run in flight in a worker (`subagent-worker.ts:54-75`).
+      const worker = workerFile(host, "W9");
+      worker.add(
+        {
+          message: { content: "Task W9", role: "user", timestamp: Date.now() - 1_000 },
+          type: "message",
+        },
+        Date.now() - 1_000
+      );
+      starts.set("W9", Date.now());
+      lifecycle(host, "W9", "started", "T");
+      recordCall(worker, "k-W9", "bash");
+      const shape = (at: View, id: string) => [
+        stateOf(at, id),
+        within(card(at, id)?.startedAt, starts.get(id) ?? Number.POSITIVE_INFINITY),
+        cardCalls(at, id),
+      ];
+      const running = await until("every child's own call read", async () => {
+        const read = await view(host);
+        return [...ids, "W9"].every((id) => cardCalls(read, id)?.length === 1) ? read : undefined;
+      });
+      seen.push([
+        "running W9",
+        ...shape(running, "W9"),
+        await pageStatus(host, running, "W9", "k-W9"),
+      ]);
+      seen.push([
+        "running C1",
+        ...shape(running, "C1"),
+        await pageStatus(host, running, "C1", "k-C1"),
+      ]);
+
+      const ends = new Map<string, number>();
+      for (const child of children) {
+        await child.result(`k-${child.id}`, "bash");
+        ends.set(child.id, Date.now());
+        await child.end();
+        lifecycle(host, child.id, "completed", "T");
+      }
+      worker.add({
+        message: {
+          content: [],
+          details: {},
+          isError: false,
+          role: "toolResult",
+          timestamp: Date.now(),
+          toolCallId: "k-W9",
+          toolName: "bash",
+        },
+        type: "message",
+      });
+      ends.set("W9", Date.now());
+      lifecycle(host, "W9", "completed", "T");
+      const ended = await view(host);
+      const endShape = (id: string) => [
+        stateOf(ended, id),
+        within(card(ended, id)?.endedAt, ends.get(id) ?? 0),
+      ];
+      seen.push(
+        ["ended W9", ...endShape("W9")],
+        ["ended C1", ...endShape("C1")],
+        ["bar", bar(ended)]
+      );
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([
+      ["running W9", "running", true, ["in_progress"], "in_progress"],
+      ["running C1", "running", true, ["in_progress"], "in_progress"],
+      ["ended W9", "completed", true],
+      ["ended C1", "completed", true],
+      ["bar", []],
+    ]);
+  });
+
+  // A worker drops a frame it cannot copy across the thread boundary (`runtime-remote.ts:191-196`),
+  // and a listener added while the presence push is in flight misses the frames sent meanwhile
+  // (`:153-155`). The view then reads the files: the child starts at its own file's first record,
+  // and a dropped end frame leaves its end to the parent's record of the job's end, at that
+  // record's time, the reaping rule ending the child's own work there. No run time dates either.
+  test.each([
+    ["its start frame dropped", { started: false, completed: true }],
+    ["both its frames dropped", { started: false, completed: false }],
+  ] as const)(
+    "a worker child with %s starts at its own file's first record and ends at the frame or the parent's record of its end",
+    async (_name, delivered) => {
+      const host = await omp(`dropped-${delivered.completed}`, "ses_lc_dropped");
+      let seen: unknown;
+      let expected: unknown;
+      try {
+        await host.main.hook("session_start");
+        await replay(host);
+        await spawn(host, "T", ["W"], false);
+        const worker = workerFile(host, "W");
+        const opened = worker.add({
+          message: { content: "Task W", role: "user", timestamp: Date.now() },
+          type: "message",
+        });
+        if (delivered.started) lifecycle(host, "W", "started", "T");
+        recordCall(worker, "n1", "task", {
+          async: { jobId: "W.G", state: "running", type: "task" },
+          progress: [{ assignment: "Sleep", id: "W.G", status: "pending" }],
+          results: [],
+        });
+        const grandchild = new Journal(
+          "WG-",
+          path.join(worker.file.slice(0, -6), "W.G.jsonl"),
+          "W.G-session"
+        );
+        grandchild.add({
+          message: { content: "Sleep", role: "user", timestamp: Date.now() },
+          type: "message",
+        });
+        await until(
+          "the worker child's own child running",
+          async () => stateOf(await view(host), "W.G") === "running"
+        );
+        const ending = Date.now();
+        if (delivered.completed) lifecycle(host, "W", "completed", "T");
+        // The job ran from its registration, before the child's first record: its run time
+        // counted from the child's start would end it later than the record.
+        const record = await host.main.jobsEnded([
+          deliveredTask(
+            "W",
+            "completed",
+            Date.now() - Date.parse(String(opened.timestamp)) + 5_000
+          ),
+        ]);
+        const ended = await view(host);
+        seen = [
+          card(ended, "W")?.startedAt,
+          delivered.completed
+            ? within(card(ended, "W")?.endedAt, ending, Date.parse(String(record.timestamp)))
+            : card(ended, "W")?.endedAt,
+          stateOf(ended, "W"),
+          stateOf(ended, "W.G"),
+        ];
+        expected = [
+          Date.parse(String(opened.timestamp)),
+          delivered.completed ? true : Date.parse(String(record.timestamp)),
+          "completed",
+          "incomplete",
+        ];
+      } finally {
+        await stop(host);
+      }
+      expect(seen).toEqual(expected);
+    }
+  );
+
+  test("a ring pruned and made again before the first pass of a serving takes the session up and leaves that serving's live work running", async () => {
+    const gate = Promise.withResolvers<void>();
+    const open = () => gate.resolve();
+    const host = await omp("pruned", "ses_lc_pruned");
+    let seen: unknown;
+    try {
+      // The first pass waits on its connection, before it opens the control subject.
+      natsState.heldConnect = gate.promise;
+      const starting = host.main.hook("session_start");
+      await settle();
+      const beforePass = natsState.controls.has(agentStreamControlSubject("ses_lc_pruned"));
+      await host.main.hook("agent_start");
+      await host.main.call("b1", "bash", { command: "sleep 120" });
+      await host.main.call("t1", "task", { tasks: ["K"] });
+      const inline = await bind(host, "K");
+      await inline.run("prompt");
+      await host.main.update("t1", "task", {
+        progress: [{ assignment: "Task K", id: "K", status: "running" }],
+      });
+      // A message the host records under another session prunes this session's ring, which no
+      // viewer watches; this session's next message makes it again and takes the session up.
+      const other: SessionContext = {
+        ...host.context,
+        sessionManager: { ...host.context.sessionManager, getSessionId: () => "ses_lc_other" },
+      };
+      await host.fixture.handlers.get("message_start")?.(
+        {
+          message: {
+            content: [{ text: "Elsewhere", type: "text" }],
+            role: "assistant",
+            timestamp: Date.now(),
+          },
+        },
+        other
+      );
+      await host.main.message({ content: [{ text: "Waiting", type: "text" }], role: "assistant" });
+      // The release backgrounds the bash call after the take-up; the child sends no progress
+      // between the take-up and the viewer's replay.
+      await host.main.result("b1", "bash", {
+        async: { jobId: "bg_1", state: "running", type: "bash" },
+      });
+      open();
+      await starting;
+      const after = await view(host);
+      seen = [beforePass, statusOf(after, "b1"), statusOf(after, "t1"), stateOf(after, "K")];
+    } finally {
+      open();
+      await stop(host);
+    }
+    expect(seen).toEqual([false, "in_progress", "in_progress", "running"]);
+  });
+
+  test("a child whose agent_start this process saw keeps the start and end its events gave, whatever its file and its parent's records say", async () => {
+    const host = await omp("one-source", "ses_lc_source");
+    let seen: unknown;
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await spawn(host, "T", ["C"], false);
+      const child = await bind(host, "C");
+      // The child's file opens a moment before its run starts.
+      await child.message({ content: "Task C", role: "user" }, Date.now() - 1_000);
+      const started = Date.now();
+      await child.hook("before_agent_start", {
+        prompt: "Task C",
+        reason: "prompt",
+        systemPrompt: [],
+      });
+      await child.hook("agent_start");
+      await child.call("k1", "bash", { command: "date" });
+      await child.result("k1", "bash");
+      const ending = Date.now();
+      await child.end();
+      const ended = Date.now();
+      // The job settles after the run's `agent_end` (`finalizeRunResult`, `task/executor.ts:3065`),
+      // so a `wait` in between still lists it running.
+      await host.main.call("w1", "wait");
+      await host.main.result("w1", "wait", {
+        jobs: [{ durationMs: 5, id: "C", label: "C", status: "running", type: "task" }],
+        op: "wait",
+      });
+      // The parent's record of the job's end, its run time counted from the job's registration.
+      await host.main.jobsEnded([deliveredTask("C", "completed", 1)]);
+      const after = await view(host);
+      seen = [
+        within(card(after, "C")?.startedAt, started, ending),
+        within(card(after, "C")?.endedAt, ending, ended),
+        stateOf(after, "C"),
+      ];
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([true, true, "completed"]);
+  });
+
+  // While S2 is served, no viewer holding S1, S1's ring goes and its facts with it: back on S1
+  // the facts of its earlier serving are gone, and a child's end that came meanwhile adds none.
+  test("the module-level record of facts holds only the served session's: through S1, S2, S3 and back to S1, with subagents in each, a child forgotten past the limit, and nothing after the session's stop", async () => {
+    const host = await omp("bounded", "ses_lc_churn_1");
+    const seen: unknown[] = [];
+    const record = () => host.module.ompLiveRecordForTests?.() ?? "no module-level record of facts";
+    const serve = async (session: string, reason: "new" | "resume", child: string) => {
+      await host.main.hook("session_before_switch", { reason });
+      host.current = session;
+      host.live = session;
+      await host.main.hook("session_switch", { previousSessionFile: undefined, reason });
+      await spawn(host, `t-${child}`, [child]);
+      const bound = await bind(host, child);
+      await bound.run("prompt");
+      return bound;
+    };
+    try {
+      await host.main.hook("session_start");
+      await spawn(host, "t-A1", ["A1"]);
+      const first = await bind(host, "A1");
+      await first.run("prompt");
+      seen.push(["S1", record()]);
+      await serve("ses_lc_churn_2", "new", "A2");
+      // S1's cancelled child ends with the host on S2.
+      await first.end({ stopReason: "aborted" });
+      seen.push(["S2", record()]);
+      await serve("ses_lc_churn_3", "new", "A3");
+      seen.push(["S3", record()]);
+      await serve("ses_lc_churn_1", "resume", "B1");
+      seen.push(["back on S1", record()]);
+      const limit = AGENT_STREAM_TOOL_LIMITS.subagents;
+      const many = Array.from({ length: limit + 3 }, (_, index) => `M${index}`);
+      await spawn(host, "TM", many);
+      for (const id of many) {
+        const child = await bind(host, id);
+        await child.run("prompt");
+        await child.end();
+        lifecycle(host, id, "completed", "TM");
+      }
+      const full = host.module.ompLiveRecordForTests?.();
+      seen.push([
+        "past the limit",
+        full === undefined ? "no module-level record of facts" : full.sessions,
+        full !== undefined && full.agents.length <= limit,
+      ]);
+      await stop(host);
+      seen.push(["stopped", record()]);
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([
+      ["S1", { agents: ["A1"], sessions: ["ses_lc_churn_1"] }],
+      ["S2", { agents: ["A2"], sessions: ["ses_lc_churn_2"] }],
+      ["S3", { agents: ["A3"], sessions: ["ses_lc_churn_3"] }],
+      ["back on S1", { agents: ["B1"], sessions: ["ses_lc_churn_1"] }],
+      ["past the limit", ["ses_lc_churn_1"], true],
+      ["stopped", { agents: [], sessions: [] }],
+    ]);
+  });
+
+  test("one rule at every depth: a child, its child and that child's child each run from their own agent_start and end at their own agent_end, and a grandchild's end reaps its own background child", async () => {
+    const host = await omp("depth-three", "ses_lc_depth");
+    const seen: unknown[] = [];
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      // The child's run starts by its start frame, which the task call's spawn sends.
+      const starts = new Map<string, number>([["C", Date.now()]]);
+      await spawn(host, "T", ["C"]);
+      const run = async (child: Child) => {
+        if (!starts.has(child.id)) starts.set(child.id, Date.now());
+        await child.run("prompt");
+      };
+      const child = await bind(host, "C");
+      await run(child);
+      await child.delegate("n1", ["G"]);
+      const grandchild = await bind(host, "G", { parent: child });
+      await run(grandchild);
+      await grandchild.delegate("m1", ["H", "H2"]);
+      const great = await bind(host, "H", { parent: grandchild });
+      await run(great);
+      await great.call("h1", "bash", { command: "date" });
+      const other = await bind(host, "H2", { parent: grandchild });
+      await run(other);
+      await other.background("h2", "bg_h2");
+      const started = (at: View) =>
+        ["C", "G", "H", "H2"].map((id) => [
+          id,
+          stateOf(at, id),
+          within(card(at, id)?.startedAt, starts.get(id) ?? Number.POSITIVE_INFINITY),
+        ]);
+      const running = await until("each level's file read", async () => {
+        const read = await view(host);
+        return cardCalls(read, "G")?.length === 1 && cardCalls(read, "H")?.length === 1
+          ? read
+          : undefined;
+      });
+      seen.push(["running", started(running), bar(running)]);
+
+      const ends = new Map<string, number>();
+      const end = async (each: Child) => {
+        ends.set(each.id, Date.now());
+        await each.end();
+      };
+      await great.result("h1", "bash");
+      await end(great);
+      await grandchild.call("g1", "bash", { command: "date" });
+      await grandchild.result("g1", "bash");
+      await end(grandchild);
+      const ended = (at: View, id: string) => [
+        id,
+        stateOf(at, id),
+        within(card(at, id)?.endedAt, ends.get(id) ?? Number.POSITIVE_INFINITY),
+      ];
+      const afterGrandchild = await view(host);
+      seen.push([
+        "grandchild ended",
+        ended(afterGrandchild, "H"),
+        ended(afterGrandchild, "G"),
+        stateOf(afterGrandchild, "H2"),
+        bar(afterGrandchild),
+      ]);
+      await end(child);
+      const afterChild = await view(host);
+      seen.push([
+        "child ended",
+        ended(afterChild, "C"),
+        statusOf(afterChild, "T"),
+        bar(afterChild),
+      ]);
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([
+      [
+        "running",
+        [
+          ["C", "running", true],
+          ["G", "running", true],
+          ["H", "running", true],
+          ["H2", "running", true],
+        ],
+        ["C", "G", "H", "H2"],
+      ],
+      ["grandchild ended", ["H", "completed", true], ["G", "completed", true], "incomplete", ["C"]],
+      ["child ended", ["C", "completed", true], "completed", []],
+    ]);
+  });
+
+  test("a foreground task call's child runs on after the parent's turn is aborted, until its own agent_end", async () => {
+    const host = await omp("foreground-abort", "ses_lc_abort");
+    const seen: unknown[] = [];
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await host.main.hook("agent_start");
+      await host.main.call("T", "task", { tasks: ["K"] });
+      await host.main.update("T", "task", {
+        progress: [{ assignment: "Task K", id: "K", status: "running" }],
+      });
+      const child = await bind(host, "K");
+      await child.run("prompt");
+      await child.call("k1", "bash", { command: "sleep 30" });
+      // A person aborts the parent's turn; the release lets the child go on.
+      await host.main.hook("agent_end", {
+        messages: [{ content: [], role: "assistant", stopReason: "aborted" }],
+      });
+      const aborted = await view(host);
+      seen.push(["parent aborted", stateOf(aborted, "K"), bar(aborted)]);
+      await child.result("k1", "bash");
+      await child.call("k2", "bash", { command: "date" });
+      await child.result("k2", "bash");
+      const ending = Date.now();
+      await child.end();
+      const ended = await view(host);
+      seen.push([
+        "child ended",
+        stateOf(ended, "K"),
+        within(card(ended, "K")?.endedAt, ending),
+        bar(ended),
+      ]);
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([
+      ["parent aborted", "running", ["K"]],
+      ["child ended", "completed", true, []],
+    ]);
+  });
+
+  test("a subagent's own binding records its facts and publishes nothing of its own: no stream, ring, registration or card", async () => {
+    const registered: string[] = [];
+    const host = await omp("sub-binding", "ses_lc_sub", {
+      fetch: async (input, init) => {
+        const body =
+          typeof init?.body === "string" ? (JSON.parse(init.body) as { session_id?: string }) : {};
+        if (body.session_id !== undefined) registered.push(body.session_id);
+        return responseWithRegistration(input, init, []);
+      },
+    });
+    let seen: unknown;
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await spawn(host, "T", ["C"], false);
+      const child = await bind(host, "C");
+      const started = Date.now();
+      await child.run("prompt");
+      await child.call("k1", "bash", { command: "date" });
+      await child.result("k1", "bash");
+      const running = await view(host);
+      await child.end();
+      await child.hook("session_shutdown");
+      seen = [
+        stateOf(running, "C"),
+        within(card(running, "C")?.startedAt, started),
+        natsState.controls.has(agentStreamControlSubject("C-session")),
+        published("C-session").length,
+        registered.includes("C-session"),
+        running.subagents.map(({ id }) => id),
+      ];
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["running", true, false, 0, false, ["C"]]);
+  });
+
+  test("a lifecycle frame that is unknown or partial changes nothing, and a whole one starts its child", async () => {
+    const host = await omp("partial-frames", "ses_lc_frames");
+    const seen: unknown[] = [];
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await spawn(host, "T", ["W"], false);
+      const at = (label: string, read: View) => [
+        label,
+        read.subagents.map(({ id, state }) => [id, state]),
+      ];
+      seen.push(at("named", await view(host)));
+      // The release's frame carries no time of its own (`SubagentLifecyclePayload`); these lack
+      // the rest.
+      for (const [label, payload] of [
+        ["no frame", null],
+        ["a string", "started"],
+        ["no id", { parentToolCallId: "T", status: "started" }],
+        ["an id that is no string", { id: 7, parentToolCallId: "T", status: "started" }],
+        ["an unknown phase", { id: "W", parentToolCallId: "T", status: "begun" }],
+        ["no phase", { id: "W", parentToolCallId: "T" }],
+        ["a child the session never named", { id: "X", parentToolCallId: "T", status: "started" }],
+      ] as const) {
+        host.fixture.pi.events.emit(LIFECYCLE, payload);
+        seen.push(at(label, await view(host)));
+      }
+      lifecycle(host, "W", "started", "T");
+      seen.push(at("whole", await view(host)));
+    } finally {
+      await stop(host);
+    }
+    const pending = [["W", "pending"]];
+    expect(seen).toEqual([
+      ["named", pending],
+      ["no frame", pending],
+      ["a string", pending],
+      ["no id", pending],
+      ["an id that is no string", pending],
+      ["an unknown phase", pending],
+      ["no phase", pending],
+      ["a child the session never named", pending],
+      ["whole", [["W", "running"]]],
+    ]);
+  });
+});

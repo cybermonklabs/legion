@@ -901,20 +901,22 @@ describe("the state of a session's work, from its lifecycle events", () => {
     expect(work.callStatus("F")).toBe("in_progress");
   });
 
-  test("a take-up list ends the session's missing work that ran before the process started, and the work below it, and leaves this process's work and a present child's descendants", () => {
+  test("a take-up ends the missing work the serving process never saw start, and the work below it read then or later, and leaves the work it saw start and a listed child's descendants", () => {
     const work = new AgentWork<Facts>();
     work.child("kept", "K", () => ({ title: "kept" }), { at: 1 });
     work.child("lost", "L", () => ({ title: "lost" }), { at: 2 });
     work.child("known", "A", () => ({ title: "known" }), { at: 3, scope: ["lost"] });
     work.child("safe", "S", () => ({ title: "safe" }), { at: 4, scope: ["kept"] });
-    work.reconcile(["kept"], 20);
+    work.child("seen", "V", () => ({ title: "seen" }), { at: 6 });
+    work.takeUp(["kept"], 20, (_ids, rootCall) => rootCall === "V");
     work.child("late", "N", () => ({ title: "late" }), { at: 3, scope: ["lost"] });
     work.running("late", 10);
-    expect(["K", "L", "N", "A", "S"].map((id) => work.callStatus(id))).toEqual([
+    expect(["K", "L", "N", "A", "S", "V"].map((id) => work.callStatus(id))).toEqual([
       "in_progress",
       "incomplete",
       "incomplete",
       "incomplete",
+      "in_progress",
       "in_progress",
     ]);
     work.child("earlier", "E", () => ({ title: "earlier" }), { at: 5 });
@@ -927,19 +929,33 @@ describe("the state of a session's work, from its lifecycle events", () => {
     expect(work.callStatus("N")).toBe("in_progress");
   });
 
-  test("a take-up judges pending work by the record that named it, and leaves work no record dates", () => {
+  test("a take-up leaves pending and undated work under a call the serving process saw start, whatever its date, and ends the rest", () => {
     const work = new AgentWork<Facts>();
     work.child("old", "O", () => ({ title: "old" }), { at: 5, state: "pending" });
-    work.child("new", "N", () => ({ title: "new" }), { at: 25, state: "pending" });
+    work.child("new", "N", () => ({ title: "new" }), { at: 1, state: "pending" });
     work.child("blank", "B", () => ({ title: "blank" }), { state: "pending" });
     work.jobStarted("job", "J");
-    work.reconcile([], 20);
+    work.takeUp([], 20, (_ids, rootCall) => rootCall !== "O");
     expect(["O", "N", "B", "J"].map((call) => work.callStatus(call))).toEqual([
       "incomplete",
       "in_progress",
       "in_progress",
       "in_progress",
     ]);
+  });
+
+  test("a run an event starts again after its end has the event's start, and no end of a process before keeps it ended", () => {
+    const work = new AgentWork<Facts>();
+    work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
+    work.ended("kid", { at: 5, state: "completed" });
+    work.processGone(6);
+    work.restarted("kid", 8);
+    expect([work.state("kid"), work.callStatus("K")]).toEqual([
+      { startedAt: 8, state: "running" },
+      "in_progress",
+    ]);
+    work.ended("kid", { at: 9, state: "completed" });
+    expect(work.result("K", { status: "completed" })).toEqual({ endedAt: 9, status: "completed" });
   });
 
   test("a child's recorded completion is no process end for its background child", () => {

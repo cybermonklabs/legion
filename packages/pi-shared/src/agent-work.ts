@@ -70,6 +70,11 @@ export interface AgentWorkChild<T> extends AgentWorkState {
   readonly facts: T;
 }
 
+/** Whether work is the process serving the session's own, which it saw start: `ids` are the
+ *  children whose own records started it, root first, with its own id for a child, and
+ *  `rootCall` the session's call it hangs under (`AgentWork.takeUp`). */
+export type AgentWorkOwned = (ids: readonly string[], rootCall: string | undefined) => boolean;
+
 export interface AgentWorkOptions<T> {
   /** The most children kept, which a `subagents` frame lists. */
   readonly limit?: number;
@@ -112,6 +117,9 @@ interface Work {
   /** Whether a record of it says how it ended (`ended`, or a child's end where it says how its
    *  jobs went), not the process's end or a failed child's, which say nothing of how it went. */
   recorded: boolean;
+  /** Whether a run of it started after an end (`restarted`): a later run, not the one its call
+   *  began. */
+  again?: boolean;
 }
 
 /** The work one call started. */
@@ -191,9 +199,9 @@ function movedKey(toolCallId: string, id: string): string {
  * Work a subagent's own records start belongs to that subagent's scope: the ids of the children
  * whose own records hold those records, root first, that subagent last; the session's own work
  * has none. So one module holds every child of a session at any depth, in one order and with one
- * count of those left out, while the end of a subagent's process (`processGone`), a take-up list
- * that leaves it out (`reconcile`) and a move of its records to another branch (`clear`) reach the
- * work of its scope and no other.
+ * count of those left out, while the end of a subagent's process (`processGone`), a take-up that
+ * finds it no work of the process serving the session (`takeUp`) and a move of its records to
+ * another branch (`clear`) reach the work of its scope and no other.
  */
 export class AgentWork<T> {
   readonly #kept = new Map<string, { readonly work: Work; readonly facts: T }>();
@@ -219,11 +227,18 @@ export class AgentWork<T> {
   #runningOmitted = 0;
   /** When the newest dated end of the session's process was (`processGone`). */
   #goneAt: number | undefined;
-  /** When the process of each child ended (`processGone` with a scope, `reconcile`), by the
+  /** When the process of each child ended (`processGone` with a scope, `takeUp`), by the
    *  child, the newest `REMEMBERED` and every one a readable file lies under (`#readable`). */
   readonly #scopeGone = new Map<string, number>();
-  /** The host's take-up list of the session's own work, and when it was taken (`reconcile`). */
-  #listing: { readonly present: ReadonlySet<string>; readonly at: number } | undefined;
+  /** The host's take-up of the session: the work it lists, when it took the session up, and which
+   *  work is the serving process's own (`takeUp`). */
+  #takenUp:
+    | {
+        readonly present: ReadonlySet<string>;
+        readonly at: number;
+        readonly owned: AgentWorkOwned;
+      }
+    | undefined;
   /** Of `omitted`, how many children each subagent's own records started, by the subagent, with
    *  its scope (`#countOmitted`). */
   readonly #scopeOmitted = new Map<string, { readonly path: readonly string[]; count: number }>();
@@ -312,6 +327,7 @@ export class AgentWork<T> {
     }
     work.stateAt = at ?? work.stateAt;
     if (work.state === "running") return false;
+    if (agentStreamSubagentEnded(work.state)) work.again = true;
     work.startedAt ??= at;
     work.endedAt = undefined;
     work.message = undefined;
@@ -482,26 +498,19 @@ export class AgentWork<T> {
   }
 
   /**
-   * The host took the session up listing the work it runs for the session (`present`), and `at`
-   * is when its process started. A child or job of the session's own records with no end that
-   * the list leaves out and whose records date it at or before `at` (its start, else for a child
-   * still pending the record that named it) ran in a process that has ended, so it ends
-   * `incomplete` with no record of how, and so does all the work its child's own file and those
-   * below it record, read now or later (`processGone` with that child's scope). Work this process
-   * started, or that no record dates, the list leaves alone: work a process starts can be missing
-   * from its list, as a call whose job does not exist yet or a child that is no job. The list
-   * holds only the session's own work: work a child's file records is that child's, so the list
-   * ends none of it but through its child.
+   * The host took the session up at `at`, listing the work it runs for the session (`present`).
+   * Each child or job with no end that the list leaves out and that is no work of the process
+   * serving the session (`owned`, asked of its scope and own id and of the session's call its
+   * work hangs under) ran in a process that has ended, so it ends `incomplete` with no record of
+   * how, and so does all the work its child's own file and those below it record. Work of that
+   * kind a later read of a file adds ends at once, by a record of it dated at or before `at`;
+   * nothing that process saw start is ended by the take-up, whatever its list leaves out.
    */
-  reconcile(present: readonly string[], at: number): void {
-    const listing = { at, present: new Set(present) };
-    this.#listing = listing;
+  takeUp(present: readonly string[], at: number, owned: AgentWorkOwned): void {
+    const takenUp = { at, owned, present: new Set(present) };
+    this.#takenUp = takenUp;
     const gone = this.#known().filter(
-      (work) =>
-        work.scope.length === 0 &&
-        !agentStreamSubagentEnded(work.state) &&
-        !listing.present.has(work.id) &&
-        (work.startedAt ?? work.namedAt ?? Number.POSITIVE_INFINITY) <= at
+      (work) => !agentStreamSubagentEnded(work.state) && !this.#keptBy(work, takenUp)
     );
     const ids = new Set(gone.map((work) => work.id));
     const children = new Set(gone.filter((work) => work.child).map((work) => work.id));
@@ -511,6 +520,26 @@ export class AgentWork<T> {
       [...children]
     );
     this.#report();
+  }
+
+  /**
+   * The child `id` starts a run at `at`, as an event of the process running it says, a later run
+   * after its end included: its start is `at`, its end and its end's message are gone, and no end
+   * of a process before keeps it ended. Whether it was known.
+   */
+  restarted(id: string, at: number): boolean {
+    const work = this.#work(id);
+    if (work === undefined) return false;
+    if (agentStreamSubagentEnded(work.state)) work.again = true;
+    work.startedAt = at;
+    work.endedAt = undefined;
+    work.message = undefined;
+    work.goneAt = undefined;
+    work.stateAt = at;
+    if (work.state === "running") this.#revision += 1;
+    else this.#become(work, "running");
+    this.#report();
+    return true;
   }
 
   /**
@@ -534,7 +563,7 @@ export class AgentWork<T> {
     this.#runningOmitted = 0;
     this.#goneAt = undefined;
     this.#scopeGone.clear();
-    this.#listing = undefined;
+    this.#takenUp = undefined;
     this.#scopeOmitted.clear();
     return held;
   }
@@ -595,6 +624,12 @@ export class AgentWork<T> {
   /** The facts kept of the child `id`; undefined for one the module does not keep. */
   facts(id: string): T | undefined {
     return this.#kept.get(id)?.facts;
+  }
+
+  /** Whether the child `id` runs, or last ran, a run that started after an end (`restarted`), a
+   *  later run rather than the one its call began. */
+  ranAgain(id: string): boolean {
+    return this.#work(id)?.again === true;
   }
 
   /** The children kept, in the order the module first heard of each, with their facts and states,
@@ -846,11 +881,35 @@ export class AgentWork<T> {
       const boundary = this.#scopeGone.get(scope);
       if (boundary !== undefined) gone = Math.max(gone ?? boundary, boundary);
     }
-    const listing = this.#listing;
-    if (work.scope.length === 0 && listing !== undefined && !listing.present.has(work.id)) {
-      gone = Math.max(gone ?? listing.at, listing.at);
+    const takenUp = this.#takenUp;
+    if (takenUp !== undefined && !this.#keptBy(work, takenUp)) {
+      gone = Math.max(gone ?? takenUp.at, takenUp.at);
     }
     return gone;
+  }
+
+  /** Whether the take-up leaves `work`: the host lists it or a child whose own records started it,
+   *  or it is the serving process's own (`#served`). */
+  #keptBy(
+    work: Work,
+    takenUp: { readonly present: ReadonlySet<string>; readonly owned: AgentWorkOwned }
+  ): boolean {
+    return (
+      takenUp.present.has(work.id) ||
+      work.scope.some((id) => takenUp.present.has(id)) ||
+      this.#served(work, takenUp.owned)
+    );
+  }
+
+  /** Whether `work` is work of the process serving the session (`owned`): asked of its scope and,
+   *  for a child, its own id, and of the session's call its work hangs under, its own for the
+   *  session's work, else that of its scope's root. */
+  #served(work: Work, owned: AgentWorkOwned): boolean {
+    const root = work.scope[0];
+    return owned(
+      work.child ? [...work.scope, work.id] : work.scope,
+      root === undefined ? work.toolCallId : this.#work(root)?.toolCallId
+    );
   }
 
   /** Keeps when the process of the child `scope` ended. Past the bound, lets go of the oldest end

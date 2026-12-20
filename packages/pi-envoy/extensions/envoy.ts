@@ -305,6 +305,7 @@ import {
   REPLAY_STATE_ENTRY,
   replaySnapshot,
 } from "../src/missed-messages";
+import { OmpLiveRuns, TASK_SUBAGENT_LIFECYCLE } from "../src/omp-live-runs";
 import { opensAsk } from "../src/opens-ask";
 import {
   createRegistrationState,
@@ -527,6 +528,24 @@ const sessionRoleLoggedStore = globalThis as unknown as GlobalSessionRoleLogged;
 // rows, as it clears the NATS stand-in above. Production callers never call this.
 export function resetSessionRoleLoggedForTests(): void {
   delete sessionRoleLoggedStore[SESSION_ROLE_LOGGED];
+}
+
+// The facts this process's events give of the sessions it serves and of their subagents' runs,
+// shared by every binding of this module: the release binds the factory below once for each
+// session it runs, a subagent's included (`OmpLiveRuns`).
+const liveRuns = new OmpLiveRuns();
+
+/** The registry id the release gives a top-level session's agent (`sdk.ts:4115-4121`), where the
+ *  context names none. */
+const MAIN_AGENT = "Main";
+
+/** The sessions and subagents the module-level record of facts holds, for a suite's row on its
+ *  bound. Production callers never call this. */
+export function ompLiveRecordForTests(): {
+  readonly sessions: readonly string[];
+  readonly agents: readonly string[];
+} {
+  return liveRuns.record();
 }
 
 const NATS_RETRY_INTERVAL_MS = 15_000;
@@ -1369,6 +1388,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const previousSessionID = sessionID;
     sessionDirectory = context.cwd;
     sessionID = context.sessionManager.getSessionId();
+    // A heal of the id and a pass that finds the host moved serve on: only a `session_start` or a
+    // `session_switch` begins a serving of the session (`liveRuns.begin`).
+    liveRuns.serving(sessionID, liveMainOf(context) ?? MAIN_AGENT);
     if (previousSessionID !== sessionID) {
       const previous = agentStreams.get(previousSessionID);
       if (previous !== undefined) agentStreamTools.get(previous)?.stop();
@@ -4282,7 +4304,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const agentStreamUserOrigins = new WeakMap<AgentStreamPublisher, UserTurnOrigins>();
   const agentStreamDispatchFirst = new WeakSet<AgentStreamPublisher>();
   const agentStreamTools = new WeakMap<AgentStreamPublisher, OmpAgentStreamTools>();
-  /** Forgets the ring of every session but the `kept` ones, and those a viewer still watches. */
+  /** This binding's agent once its `session_start` came: the session's own, which the release
+   *  names `Main` where the context names none, or a subagent's. */
+  let liveAgent: { readonly id: string; readonly sub: boolean } | undefined;
+  /** The sessions this binding began serving, whose facts its stop lets go of. */
+  const servedSessions = new Set<string>();
+  let stopLiveFacts: (() => void) | undefined;
+  // A subagent's lifecycle frames come on its parent's bus: the session's for its own subagents,
+  // a subagent's own for those it spawns.
+  const stopLifecycle = pi.events?.on(TASK_SUBAGENT_LIFECYCLE, (data) => {
+    if (liveAgent !== undefined) liveRuns.frame(liveAgent.id, data, Date.now());
+  });
+  /** Forgets the ring of every session but the `kept` ones, and those a viewer still watches, and
+   *  the facts of each of those sessions the host no longer serves. */
   const pruneAgentStreams = (...kept: string[]): void => {
     for (const [session, ring] of agentStreams) {
       if (kept.includes(session) || ring.watched) continue;
@@ -4290,6 +4324,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       agentStreams.delete(session);
       // The ring it was filled into is gone, so the session is filled again when it is taken up.
       restoredAgentStreams.delete(session);
+      if (session !== hostSessionID()) liveRuns.drop(session);
     }
   };
   const agentStreamOf = (session: string): AgentStreamPublisher => {
@@ -4301,10 +4336,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sessionOpen(session) ? activeSessionContext?.sessionManager : undefined;
       const tools: OmpAgentStreamTools = new OmpAgentStreamTools({
         changed: () => publishAgentStreamTools(session),
+        live: {
+          forgotten: (id) => liveRuns.forget(session, id),
+          owned: (ids, rootCall) => liveRuns.owned(session, ids, rootCall),
+          progress: () => liveRuns.progress(session),
+          runs: (id) => liveRuns.runs(session, id),
+        },
         mint: (body) => created.mintCursor(body),
         sessionFile: () => served()?.getSessionFile(),
         watch: watchChildFile,
-        processStart: performance.timeOrigin,
       });
       const source = (answerSession: string): OmpCursorSource => ({
         branch: () => served()?.getBranch?.(),
@@ -4583,7 +4623,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       dispatchIdOf,
       whole
     );
-    endAgentStreamTurns(ring, session, agentStreamTurn?.session !== session);
+    endAgentStreamTurns(
+      ring,
+      session,
+      agentStreamTurn?.session !== session && !liveRuns.turnRuns(session)
+    );
     if (replace) ring.publishReplacement(subject);
     publishAgentStreamTools(session);
   };
@@ -5661,13 +5705,50 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const tools = agentStreamTools.get(ring);
     return tools === undefined ? undefined : { ring, session: host, tools };
   };
+  // What the tool hooks tell the module-level record (`liveRuns`): a subagent's own binding that
+  // its file grows, the session's binding each call it starts and each `task` call's progress,
+  // which its journal keeps no entry of, whatever this binding's `sessionID` says yet, so a fresh
+  // terminal's facts count from its first turn.
+  const liveMainOf = (context: SessionContext): string | undefined =>
+    context.agent?.kind === "sub" ? undefined : (context.agent?.id ?? MAIN_AGENT);
+  /** The host began serving the session `context` names, by its `session_start` or a
+   *  `session_switch`: what an earlier serving of it saw starts no work of this one. */
+  const beginServing = (context: SessionContext): void => {
+    const session = context.sessionManager.getSessionId();
+    liveRuns.begin(session, liveMainOf(context) ?? MAIN_AGENT);
+    if (session !== "") servedSessions.add(session);
+  };
+  /** The host left `session` with `/new` or `/resume`, which cancels every job the session owns
+   *  first (`OmpAgentStreamTools.cancelled`). */
+  const cancelSessionWork = (session: string): void => {
+    const ring = agentStreams.get(session);
+    const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
+    if (tools === undefined) return;
+    tools.cancelled(Date.now());
+    publishAgentStreamTools(session);
+  };
   pi.on("tool_execution_start", async (event, context) => {
+    const main = liveMainOf(context);
+    if (main === undefined) {
+      if (context.agent?.id !== undefined) liveRuns.touched(context.agent.id);
+    } else {
+      liveRuns.called(eventSessionID(context), main, event.toolCallId);
+    }
     const found = agentStreamToolsFor(context);
     if (found === undefined) return;
     found.tools.started(event.toolCallId, event.intent, Date.now());
     found.ring.redrawCall(agentStreamFramesSubject(found.session), event.toolCallId);
   });
   pi.on("tool_execution_update", async (event, context) => {
+    const main = liveMainOf(context);
+    if (main !== undefined && event.toolName === "task") {
+      liveRuns.progressed(eventSessionID(context), main, {
+        at: Date.now(),
+        partialResult: event.partialResult,
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+      });
+    }
     const found = agentStreamToolsFor(context);
     if (
       found?.tools.updated(event.toolCallId, event.toolName, event.partialResult, Date.now()) ===
@@ -5677,6 +5758,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   });
   pi.on("tool_execution_end", async (event, context) => {
+    const main = liveMainOf(context);
+    if (main === undefined) {
+      if (context.agent?.id !== undefined) liveRuns.touched(context.agent.id);
+    } else {
+      liveRuns.returned(eventSessionID(context), event.toolCallId);
+    }
     const found = agentStreamToolsFor(context);
     if (found === undefined) return;
     const toolName = typeof event.toolName === "string" ? event.toolName : "";
@@ -7362,7 +7449,26 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   pi.on("session_start", async (_event, context) => {
-    if (await isSubagent(context)) return;
+    if (await isSubagent(context)) {
+      // A subagent's own binding records its runs for the session's binding and publishes
+      // nothing of its own.
+      const agent = context.agent;
+      if (agent?.kind === "sub" && agent.id !== undefined) {
+        liveAgent = { id: agent.id, sub: true };
+        liveRuns.bound({
+          id: agent.id,
+          ...(agent.parentId !== undefined && { parentId: agent.parentId }),
+        });
+      }
+      return;
+    }
+    liveAgent = { id: liveMainOf(context) ?? MAIN_AGENT, sub: false };
+    stopLiveFacts ??= liveRuns.subscribe((session, agent) => {
+      const ring = agentStreams.get(session);
+      const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
+      if (tools?.liveChanged(agent) === true) publishAgentStreamTools(session);
+    });
+    beginServing(context);
     // The host's exit stops this session as its `session_shutdown` does (`stopSession`): in RPC
     // mode a SIGTERM emits no `session_shutdown`. Once per instance, and never for a subagent's,
     // which registers nothing. `exitOnly` keeps a cleanup pass the process lives on from it.
@@ -7452,6 +7558,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // Close the old relay now, even if the registration pass waits behind another pass.
     if (relay !== undefined && relay.sessionID !== host) closeRelay();
     if (sessionID !== host) {
+      if (reason === "new" || reason === "resume") cancelSessionWork(sessionID);
+      if (reason !== undefined) beginServing(context);
       restoreLocalSessionState(context);
     } else {
       activeSessionContext = context;
@@ -7584,6 +7692,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const shutDownSession = async (context: SessionContext): Promise<void> => {
     cancelStopAtExit?.();
+    stopLifecycle?.();
+    stopLiveFacts?.();
+    stopLiveFacts = undefined;
+    for (const session of servedSessions) liveRuns.drop(session);
+    servedSessions.clear();
     cancelStopAtExit = undefined;
     unsubscribeRuntime?.();
     unsubscribeRuntime = undefined;
@@ -7940,6 +8053,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // (`#prepareTriggeredTurn` in `agent-session.ts`), so the guard below returns at once for it
   // and only the shared path arms that card.
   pi.on("before_agent_start", async (event, context) => {
+    if (context.agent?.kind === "sub" && context.agent.id !== undefined) {
+      liveRuns.preparing(context.agent.id, event.reason);
+    }
     if (event.prompt.trim() === "") return undefined;
     await armAskAwarenessForPersonInput(context);
     return undefined;
@@ -7952,6 +8068,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // switch went ahead (`runUnderAnnouncement`).
   pi.on("agent_start", async (_event, context) => {
     const session = eventSessionID(context);
+    const main = liveMainOf(context);
+    if (main !== undefined) liveRuns.turn(session, main, true);
+    else if (context.agent?.id !== undefined) {
+      const { id, parentId } = context.agent;
+      liveRuns.started({ id, ...(parentId !== undefined && { parentId }) }, Date.now());
+    }
     if (
       !shuttingDown &&
       sessionID !== "" &&
@@ -8048,10 +8170,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // next-turn context instead of a turn of its own, consumed when the user next prompts.
   pi.on("agent_end", async (event, context) => {
     const id = eventSessionID(context);
-    if (
-      agentStreamTurn?.session === id &&
-      (event.willContinue !== true || event.awaitingAsyncWork === true)
-    ) {
+    const main = liveMainOf(context);
+    const settledTurn = event.willContinue !== true || event.awaitingAsyncWork === true;
+    if (main !== undefined) {
+      if (settledTurn) liveRuns.turn(id, main, false);
+    } else if (context.agent?.id !== undefined) {
+      liveRuns.settled(context.agent.id, Date.now(), {
+        stopReason: event.messages?.findLast((message) => message.role === "assistant")?.stopReason,
+        willContinue: event.willContinue,
+      });
+    }
+    if (agentStreamTurn?.session === id && settledTurn) {
       settleAgentStreamTurn();
     }
     cardWake.agentEnd(context);

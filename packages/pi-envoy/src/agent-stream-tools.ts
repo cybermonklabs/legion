@@ -19,7 +19,12 @@ import {
   type AgentStreamToolResultFields,
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream";
-import { AgentWork, type AgentWorkResult, cardCallStatus } from "@legion/pi-shared/agent-work";
+import {
+  AgentWork,
+  type AgentWorkOwned,
+  type AgentWorkResult,
+  cardCallStatus,
+} from "@legion/pi-shared/agent-work";
 import {
   type BranchCall,
   type ChildKeeper,
@@ -28,10 +33,12 @@ import {
   isCount,
   isTime,
   jobRecord,
+  type LiveRunState,
   noteWork,
   type OmpJob,
   TOOL_EXECUTION_START,
 } from "./omp-jobs";
+import type { OmpLiveProgress, OmpLiveRun } from "./omp-live-runs";
 import { childSessionFile, SessionFileCalls, sessionBranch } from "./omp-session-file";
 import {
   callView,
@@ -181,6 +188,24 @@ interface Child extends ChildTimes {
   file?: SessionFileCalls<Child>;
   reading?: boolean;
   readAgain?: boolean;
+  /** How many of the runs this process's events gave it the work holds, and whether the last of
+   *  those had its end then (`#applyLive`). */
+  applied?: { readonly runs: number; readonly ended: boolean };
+}
+
+/** What this process's own events say of the session (`OmpLiveRuns`, for one session). */
+export interface OmpLiveSource {
+  /** The runs of the child `id`, oldest first: empty for one whose own binding took its session
+   *  but started none, undefined for one no event of this process reported. */
+  readonly runs: (id: string) => readonly OmpLiveRun[] | undefined;
+  /** Whether work under the session's call `rootCall`, and under the children `ids`, is work the
+   *  serving process saw start. */
+  readonly owned: AgentWorkOwned;
+  /** The newest progress of each of the session's `task` calls the serving process saw, which
+   *  its journal keeps no entry of. */
+  readonly progress: () => Iterable<OmpLiveProgress>;
+  /** The session's work forgot the child `id` past its limit. */
+  readonly forgotten: (id: string) => void;
 }
 
 /** What a session's adapter needs of its host to mint and answer cursors. */
@@ -195,9 +220,8 @@ export interface OmpAgentStreamHost {
   /** Watches the file at `path`, made or not yet, calling `changed` when it changes, until the
    *  function it returns is called: `watchChildFile` in the extension. */
   readonly watch: (path: string, changed: () => void) => () => void;
-  /** When the Oh My Pi process the plugin runs in started (`performance.timeOrigin`): a take-up's
-   *  list judges only work that ran before it. */
-  readonly processStart: number;
+  /** What this process's own events say of the session's subagents and calls. */
+  readonly live: OmpLiveSource;
 }
 
 /** What answering a cursor reads, at the moment a viewer asks. */
@@ -239,10 +263,12 @@ interface UnreadStarts {
  * (`takeRedraws`), and the answers to the cursors and images those carry (`answer`, `image`).
  * Everything is read from Oh My Pi's own structured records: the calls' arguments and `intent`,
  * the live `tool_execution_*` events, the journal's `tool_execution_start` entries, each result's
- * `details`, the `async-result` messages and `wait` results, and each child's session file. Of
- * the work a call starts, each subagent and background job, the records give only the lifecycle
- * events (`noteWork`, which maps a child's own file the same way), and `AgentWork` alone derives
- * its state: each child's, and the status of each call that started any.
+ * `details`, the `async-result` messages and `wait` results, and each child's session file, and
+ * from what this process's own events say of each subagent's runs (`OmpAgentStreamHost.live`).
+ * Of the work a call starts, each subagent and background job, these give only the lifecycle
+ * events (`noteWork`, which maps a child's own file the same way, and `#applyLive`), and
+ * `AgentWork` alone derives its state: each child's, and the status of each call that started
+ * any.
  */
 export class OmpAgentStreamTools {
   readonly #host: OmpAgentStreamHost;
@@ -255,7 +281,10 @@ export class OmpAgentStreamTools {
     callsMoved: (toolCallIds) => {
       for (const toolCallId of toolCallIds) this.#moved.add(toolCallId);
     },
-    forget: (_id, child) => this.#unwatch(child),
+    forget: (id, child) => {
+      this.#unwatch(child);
+      this.#host.live.forgotten(id);
+    },
   });
   /** Keeps a card of each of the session's own children (`#keeper`). */
   readonly #sessionKeeper = this.#keeper(() => this.#host.sessionFile(), []);
@@ -299,10 +328,11 @@ export class OmpAgentStreamTools {
    * result's details only in its store, so a subagent or a job recorded only there is not read.
    * The host's `jobs` (its running and recently ended jobs, the session's own) end each piece of
    * work they list as ended, an end its `async-result` message has not recorded yet included, and
-   * each of the session's own they no longer list ends `incomplete` with all the work below it,
-   * read now or from a child's file later. Every child file read before is let go of, its watch
-   * stopped. The events a restore maps move no call to draw again: the publisher draws a restored
-   * session from these records.
+   * the take-up ends each piece no event of the serving process saw start, with all the work below
+   * it, read now or from a child's file later (`AgentWork.takeUp`); the live progress of the
+   * session's `task` calls that its journal keeps none of names their children first. Every child
+   * file read before is let go of, its watch stopped. The events a restore maps move no call to
+   * draw again: the publisher draws a restored session from these records.
    */
   restore(branch: readonly unknown[], liveStart: number, jobs?: readonly OmpJob[]): void {
     this.stop();
@@ -329,13 +359,28 @@ export class OmpAgentStreamTools {
     for (let index = liveStart; index < branch.length; index += 1) {
       this.#noteRecord(branch[index]);
     }
-    if (jobs !== undefined) {
+    for (const { at, partialResult, toolCallId, toolName } of this.#host.live.progress()) {
       noteWork(
         this.#work,
-        { at: Date.now(), jobs, kind: "listed", processStart: this.#host.processStart },
+        {
+          at,
+          details: fields(partialResult)?.details,
+          kind: "call",
+          startedAt: this.#calls.get(toolCallId)?.startedAt,
+          toolCallId,
+          toolName,
+        },
         this.#sessionKeeper
       );
     }
+    if (jobs !== undefined) {
+      noteWork(
+        this.#work,
+        { at: Date.now(), jobs, kind: "listed", owned: this.#host.live.owned },
+        this.#sessionKeeper
+      );
+    }
+    this.#applyLive();
     this.#stopped = false;
     this.#syncWatches();
     this.#moved.clear();
@@ -347,6 +392,7 @@ export class OmpAgentStreamTools {
     this.#noteRecord(raw);
     const snapshot = planSnapshot(raw);
     if (snapshot !== undefined) this.#plan = snapshot;
+    this.#applyLive();
     this.#stopped = false;
     this.#syncWatches();
   }
@@ -389,6 +435,7 @@ export class OmpAgentStreamTools {
       },
       this.#sessionKeeper
     );
+    this.#applyLive();
     if (this.#work.revision !== revision) this.#syncWatches();
     return changed;
   }
@@ -408,7 +455,35 @@ export class OmpAgentStreamTools {
       const plan = todoPlan(details);
       if (plan !== undefined) this.#plan = { plan, toolCallId };
     }
+    this.#applyLive();
     this.#stopped = false;
+    this.#syncWatches();
+  }
+
+  /**
+   * This process's events gave a fact of the run of the child `id` (`OmpLiveRuns`): its start or
+   * end goes into the work, and a call it ran has the child's own file read again, as a growth of
+   * that file would. Whether the work changed.
+   */
+  liveChanged(id: string): boolean {
+    const revision = this.#work.revision;
+    this.#applyLive();
+    const child = this.#work.facts(id);
+    if (child !== undefined) this.#readCalls(id, child, true);
+    if (this.#work.revision === revision) return false;
+    this.#syncWatches();
+    return true;
+  }
+
+  /**
+   * The host left the session for another with `/new` or `/resume`, which first cancels every job
+   * the session owns (`#cancelOwnAsyncJobs`, `session/agent-session.ts:5296-5309`, at `:17910` and
+   * `:20250`), and each subagent run such a job holds aborts with it (`task/executor.ts:1583-1594`),
+   * the work it started reaped: all the work the session ran ends at `at`, no cancelled job writing
+   * a result.
+   */
+  cancelled(at: number): void {
+    this.#work.processGone(at);
     this.#syncWatches();
   }
 
@@ -510,6 +585,7 @@ export class OmpAgentStreamTools {
       calls: new Map(calls.map((call) => [call.toolCallId, call])),
       child,
     };
+    this.#applyLive();
     this.#syncWatches();
     const state = this.#work.state(child)?.state;
     try {
@@ -599,7 +675,48 @@ export class OmpAgentStreamTools {
           ),
         };
       },
+      live: (id) => this.#liveState(id),
     };
+  }
+
+  /** How far this process's events give the runs of the child `id` (`ChildKeeper.live`): a run
+   *  that started in an earlier serving of the session and never ended gives none, its process
+   *  having let it go. */
+  #liveState(id: string): LiveRunState | undefined {
+    const runs = this.#host.live.runs(id);
+    if (runs === undefined) return undefined;
+    const last = runs.at(-1);
+    if (last === undefined) return "open";
+    if (last.end !== undefined) return "settled";
+    return last.current ? "open" : undefined;
+  }
+
+  /**
+   * Gives the work each start and end of a kept child's runs that this process's events gave and
+   * the work does not hold yet: a run's start, but for one that started in an earlier serving of
+   * the session and never ended, and its end, at which the run its `task` call began also ends
+   * all the work the child's own records started, as the release reaps it then
+   * (`task/executor.ts:5417`, `:5456` and `:5461`), and a later run ends none.
+   */
+  #applyLive(): void {
+    for (const { id, facts: child } of this.#work.children()) {
+      const runs = this.#host.live.runs(id);
+      if (runs === undefined || runs.length === 0) continue;
+      const applied = child.applied ?? { ended: false, runs: 0 };
+      for (let index = Math.max(applied.runs - 1, 0); index < runs.length; index += 1) {
+        const run = runs[index];
+        if (run === undefined) continue;
+        const fresh = index >= applied.runs;
+        if (fresh && run.start !== undefined && (run.current || run.end !== undefined)) {
+          this.#work.restarted(id, run.start);
+        }
+        if (run.end !== undefined && (fresh || !applied.ended)) {
+          this.#work.ended(id, { at: run.end, state: run.state ?? "completed" });
+          if (run.first) this.#work.processGone(run.end, id);
+        }
+      }
+      child.applied = { ended: runs.at(-1)?.end !== undefined, runs: runs.length };
+    }
   }
 
   #call(toolCallId: string): CallRecord {
@@ -803,6 +920,7 @@ export class OmpAgentStreamTools {
       } finally {
         child.reading = false;
         if (changed && current()) {
+          this.#applyLive();
           this.#syncWatches();
           this.#host.changed();
         } else if (child.readAgain && this.#watchers.has(child)) {

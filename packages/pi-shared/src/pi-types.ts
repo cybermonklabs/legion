@@ -46,9 +46,14 @@ export interface SessionContext {
   readonly hasUI: boolean;
   readonly taskDepth?: number;
   /** Which runner the event belongs to: the top-level session's is `main`, a `task` subagent's
-   * `sub`. `id` is the host's agent registry id for that runner (`ExtensionAgentIdentity`,
-   * `extensibility/extensions/types.ts:641-658` at the pinned tag). */
-  readonly agent?: { readonly kind: "main" | "sub"; readonly id?: string };
+   * `sub`. `id` is the host's agent registry id for that runner, and `parentId` the registry id
+   * of the agent that spawned it, absent for a top-level session (`ExtensionAgentIdentity`,
+   * `extensibility/extensions/types.ts:635-658` at `v18.18.6-sami.20261216-034156`). */
+  readonly agent?: {
+    readonly kind: "main" | "sub";
+    readonly id?: string;
+    readonly parentId?: string;
+  };
   readonly sessionManager: {
     readonly getSessionId: () => string;
     /**
@@ -303,6 +308,10 @@ export interface SessionSwitchEvent {
 
 export interface BeforeAgentStartEvent {
   readonly prompt: string;
+  /** Why the run starts: a prompt, a parked subagent revived, or a run a message or a background
+   *  result starts (`extensibility/extensions/types.ts:1273-1290` at
+   *  `v18.18.6-sami.20261216-034156`). Absent on a host without it. */
+  readonly reason?: "prompt" | "revive" | "wake";
 }
 
 export interface ExtensionMessage {
@@ -804,6 +813,15 @@ export interface HostSlashCommand {
 export interface PiApi {
   readonly zod: PiZod;
   readonly agents?: ExtensionAgentsApi;
+  /**
+   * The session's event bus (`ExtensionAPI.events`, `extensibility/extensions/types.ts:2437` at
+   * `v18.18.6-sami.20261216-034156`): `on` adds a listener of a channel, such as the lifecycle
+   * frames of the session's subagents (`task:subagent:lifecycle`), and answers what removes it
+   * (`utils/event-bus.ts:33-51`). Absent on a host without one.
+   */
+  readonly events?: {
+    readonly on: (channel: string, handler: (data: unknown) => void) => () => void;
+  };
   /**
    * Sends one custom message into the session. Oh My Pi returns a promise that resolves once the
    * message is delivered and, for a turn this call starts, once that turn ends, and rejects when
