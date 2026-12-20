@@ -32,8 +32,17 @@ const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
 // endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase): the end of the notice of that merge
-// (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase).
+// (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase). A merge into
+// a join branch ends with joinMergeWords instead.
 const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
+
+// joinMergeWords is what a merge into a join branch, the issue's own, a task's or another issue's,
+// means for the issue's end: its change is on no base of the issue, so the merge ends nothing, and
+// only a later merge of the task's branch onto the default branch takes the change there. It ends
+// the notice of that merge (otherIssueBaseReason), a carried root's task in merging
+// (writeCarriedPhase) and the retro beside such a merge (retroStackedMergeTask), in place of the
+// words that end a root or a child.
+const joinMergeWords = "This change is on no base of the issue, so do not end the issue for this merge: the change reaches the default branch only by a later merge of the task's branch onto it."
 
 // childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the
 // children-first notice (ChildrenFirstNotice) say of ending a child: a child of another project is
