@@ -588,6 +588,7 @@ func TestAClaimWhoseRequestEndsDuringItsCleanupSucceedsAndLogsNoFailure(t *testi
 	reg, kv := coldRegistry(t, conn)
 	reg.log = logger
 	putInterest(t, kv, Interest{SessionID: oldSession, MachineID: "example-host", Topics: []string{roleTopic, "notifications.slack.>"}}, reg.now)
+	registerBeforeClaim(t, reg, newSession, "example-host")
 	if _, err := reg.roleKV.Put(role, []byte(oldSession)); err != nil {
 		t.Fatalf("seed role claim: %v", err)
 	}

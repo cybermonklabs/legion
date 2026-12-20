@@ -64,26 +64,27 @@ func requireLostAtTheReconnect(t *testing.T, relay *testnats.UnansweredRelay, co
 	}
 }
 
-// A deregistration's delete of a session's interest record (Registry.Remove with no topics, whose
-// delete is deleteInterest) whose leader read reached the socket and died with it fails with
-// bus.ErrRequestLostWithConnection at the drop, rather than waiting out its bound for an
-// answer nothing will send: nats.go fails no request its connection drops. The read is
-// bus.KeyValue.DeleteAtRead's, a stream message get, `$JS.API.STREAM.MSG.GET.KV_<interest
-// bucket>`, on the registry's handle, which is opened on the connection of the client that
-// dialled through the relay; the relay drops that request, and the cut comes once it is out.
-// Remove reads the record by a direct get and releases the session's role claim before that
-// delete, so the claim found free after the cut says the request lost was the delete's, and not
-// the record's read, which a relay armed on the direct get would lose. The deregistration waits
-// until the test's give-up, so only the connection's loss ends it (requireLostAtTheReconnect);
-// the deregistration made again on the connection that came back reads the record and deletes it.
-// Control: without bus.BoundedOn, the read waits for an answer nothing sends and the row fails.
-func TestAnInterestDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
+// A deregistration's write of a session's row with no topics (Registry.Remove with no topics, whose
+// write is removeInterestTopics's conditional put, putInterestAt) whose request reached the socket
+// and died with it fails with bus.ErrRequestLostWithConnection at the drop, rather than waiting out
+// its bound for an answer nothing will send: nats.go fails no request its connection drops. The
+// request is the publish of the row to the key's subject, `$KV.<interest bucket>.<session id>`, on
+// the registry's handle, which is opened on the connection of the client that dialled through the
+// relay; the relay drops that request, and the cut comes once it is out. Remove reads the record by
+// a direct get and releases the session's role claim before that write, so the claim found free
+// after the cut says the request lost was the write's, and not the record's read. The
+// deregistration waits until the test's give-up, so only the connection's loss ends it
+// (requireLostAtTheReconnect); the deregistration made again on the connection that came back
+// reads the record and empties it. Control: without bus.BoundedOn, the write waits for an answer
+// nothing sends and the row fails.
+func TestAnInterestDeregistrationLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	t.Parallel()
 	const (
-		holder = "ses_interest_delete_leader_lost"
+		holder = "ses_interest_deregistration_lost"
 		role   = "reviewer"
 	)
-	relay, conn, registry := relayedRegistry(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.InterestBucket)
+	relay, conn, registry := relayedRegistry(t, "$KV."+bus.InterestBucket+"."+holder)
+	registerBeforeClaim(t, registry, holder, "test-machine")
 	if _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("%s claims %s: %v", holder, role, err)
 	}
@@ -92,17 +93,17 @@ func TestAnInterestDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *tes
 		return err
 	}
 
-	requireLostAtTheReconnect(t, relay, conn, "the delete of "+holder+"'s interest record", deregister)
+	requireLostAtTheReconnect(t, relay, conn, "the write of "+holder+"'s row with no topics", deregister)
 
 	again := testwait.Context(t)
 	if claim, err := registry.RoleClaim(again, role); err != nil || claim.Revision != 0 {
-		t.Fatalf("%s's claim after the deregistration whose delete was lost = %+v, %v; want it released, so the request lost was the record's delete", role, claim, err)
+		t.Fatalf("%s's claim after the deregistration whose write was lost = %+v, %v; want it released, so the request lost was the row's write", role, claim, err)
 	}
 	if err := deregister(again); err != nil {
 		t.Fatalf("the deregistration of %s again after the reconnect: %v", holder, err)
 	}
-	if record, _, err := registry.RefreshAt(again, holder); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("%s's interest record after the deregistration made again = %+v, %v; want %v", holder, record, err, natsgo.ErrKeyNotFound)
+	if record, _, err := registry.RefreshAt(again, holder); err != nil || record.SessionID != holder || len(record.Topics) != 0 {
+		t.Fatalf("%s's interest record after the deregistration made again = %+v, %v; want its row with no topics", holder, record, err)
 	}
 }
 

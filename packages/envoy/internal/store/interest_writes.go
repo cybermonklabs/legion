@@ -16,41 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// deleteInterest deletes sessionID's interest at the revision the bucket stream's leader reports
-// (bus.KeyValue.DeleteAtRead, whose read is never a copy's), each bucket call waiting no longer
-// than ctx (bus.BoundedOn), and then the chunks of the record it deleted when that record is the
-// row the cache holds, joined, for the session. Which record the delete took is the leader's
-// answer, never the cache's: the cache's row only proves that the chunks of that generation are
-// this session's, so a cache behind the bucket, holding another generation, deletes none of them.
-// A manifest the delete read but no read of this listener joined into the session's row names
-// chunks never proved to be this record's, so they are left to the reaper's collection, which
-// takes only chunks no row names. A delete ctx abandoned may still land after this answer, and that
-// is safe: it deletes only the revision it read, so a write that landed since is kept, and its
-// chunks are left to the reaper's collection. A record the read found absent is left alone, delete
-// and all, so a registration that stored the session's row between that read and this delete keeps
-// it; the cache is brought in line with the bucket either way (reconcileDeleted).
-func (r *Registry) deleteInterest(ctx context.Context, sessionID string) error {
-	// The fence read before the delete is the bucket's this handle reaches only when the read under
-	// way began in its epoch (kvwatch.Copy.FenceFor).
-	r.mu.RLock()
-	kv, epoch := r.watcher.Handle()
-	revision := r.cache.FenceFor(epoch, sessionID)
-	held, _ := r.cache.Get(sessionID)
-	r.mu.RUnlock()
-	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.DeleteAtRead(ctx, sessionID) })
-	if !answered {
-		return fmt.Errorf("delete %s's interest record: %w", sessionID, err)
-	}
-	if err != nil {
-		return err
-	}
-	if layout, err := kvchunk.ReadLayout(read.Value); err == nil && layout.Chunked() && layout.Generation == held.layout.Generation {
-		r.deleteChunks(ctx, kv, sessionID, held.layout, nil)
-	}
-	r.reconcileDeleted(ctx, kv, epoch, sessionID, max(revision, read.Revision), read.Kind != bus.LeaderAbsent)
-	return nil
-}
-
 // rowOf is whether a value is a row of sessionID (boundInterest), the test a read fenced on a
 // revision takes (bus.KeyValue.ReadStored, readRow's bucket read): a value it refuses is read again
 // from the stream's leader, whose revision is the one the value is stored at. A manifest this build
@@ -66,18 +31,20 @@ func rowOf(sessionID string) func(value []byte) bool {
 // deleteInterestAt deletes sessionID's interest record only while its latest revision is
 // revision, and reports whether the bucket took the delete: a bucket that refused it holds a row
 // stored since, which is no error here (JetStream's wrong last sequence, bus.IsCASConflict), and
-// that row stands. layout is the layout of the record read at revision, a row of this session (the
-// cache's rows and a bucket read's both decode through decodeRecord, which gives a layout only to a
-// record boundInterest binds to its key), whose chunks a delete the bucket took deletes after
-// it (deleteChunks): the delete landing at revision is what proves that record was the one the
-// bucket held. Each bucket call waits no longer than ctx (bus.BoundedOn), and the delete is sent
-// under it (bus.KeyValue.DeleteWithin), so no part of it is sent once ctx has ended, while the lag
-// of a deadline's timer stays under 100 ms. A delete ctx abandoned once sent may still land after
-// this answer, and that is safe: it deletes the one revision it names, so a write that landed
-// since is kept, and the chunks of the record it deleted are left to the reaper's collection.
-// sent counts each delete it sends, the row's inside its bus.BoundedOn call once the handle's own
-// preflight takes the key (kvchunk.SentDelete) and each chunk's: the reaper's delete passes its
-// Deleted counter, and every other caller nil.
+// that row stands. Its callers are the reaper's delete of a gone session's row (reapInterest) and
+// a deregistration's delete of a record this build cannot decode (removeInterestTopics). layout is
+// the layout of the record read at revision, a row of this session (the cache's rows and a bucket
+// read's both decode through decodeRecord, which gives a layout only to a record boundInterest
+// binds to its key), whose chunks a delete the bucket took deletes after it (deleteChunks): the
+// delete landing at revision is what proves that record was the one the bucket held. Each bucket
+// call waits no longer than ctx (bus.BoundedOn), and the delete is sent under it
+// (bus.KeyValue.DeleteWithin), so no part of it is sent once ctx has ended, while the lag of a
+// deadline's timer stays under 100 ms. A delete ctx abandoned once sent may still land after this
+// answer, and that is safe: it deletes the one revision it names, so a write that landed since is
+// kept, and the chunks of the record it deleted are left to the reaper's collection. sent counts
+// each delete it sends, the row's inside its bus.BoundedOn call once the handle's own preflight
+// takes the key (kvchunk.SentDelete) and each chunk's: the reaper's delete passes its Deleted
+// counter, and every other caller nil.
 //
 // A revision of 0 fences nothing - nats.go sends no expected-last-sequence header for it, so the
 // bucket would take the delete over whatever it holds - and names no row a caller read, since a
@@ -103,40 +70,30 @@ func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revis
 		return false, err
 	}
 	r.deleteChunks(ctx, kv, sessionID, layout, sent)
-	r.reconcileDeleted(ctx, kv, epoch, sessionID, revision, true)
+	r.reconcileDeleted(ctx, kv, epoch, sessionID, revision)
 	return true, nil
 }
 
 // reconcileDeleted brings sessionID's cache entry in line with the bucket after a delete through
-// kv, a handle of epoch, that answered past revision, and that deleted the record when deleted:
-// it applies the key's newest entry, which is the delete marker unless a write has landed since,
-// or, when that entry cannot be read within ctx, evicts the entry behind a fence just past
-// revision. A newest entry at a revision the cache's fence already holds is no news - a delete
-// that read nothing and so deleted nothing - and the cache is left as it is, its row and that row's
-// chunks named. A delete that deleted nothing leaves the cache as it is when the entry cannot be
-// read either: nothing it did changed the bucket, and evicting the row would leave the chunks of a
-// record that still stands to the collection. A manifest another listener stored since is evicted
-// behind that fence rather than applied: the copy joins a manifest only from the chunks its watcher
-// delivered, which may not have reached it yet, and the watcher delivers that manifest after its
-// chunks, past the fence.
+// kv, a handle of epoch, that deleted the record at revision: it applies the key's newest entry,
+// which is the delete marker unless a write has landed since, or, when that entry cannot be read
+// within ctx, evicts the entry behind a fence just past revision. A newest entry at a revision the
+// cache's fence already holds is no news, and the cache is left as it is. A manifest another
+// listener stored since is evicted behind that fence rather than applied: the copy joins a
+// manifest only from the chunks its watcher delivered, which may not have reached it yet, and the
+// watcher delivers that manifest after its chunks, past the fence.
 //
 // The newest entry is one stream message get from the bucket stream's leader
 // (bus.KeyValue.NewestFromLeader), which answers a marker as a marker at the sequence it is stored
-// at. It was a read of the key's whole history through a watch, which created a consumer on the
-// bucket's stream for every delete and deleted it again, to use the history's last entry alone:
-// two requests and a consumer where one request answers, and a consumer that closes while
-// another reader lists the stream's consumers is one that list can name twice (internal/bus's
-// consumer list, INFRA-7852).
-func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, revision uint64, deleted bool) {
+// at, with no consumer created on the bucket's stream: a consumer that closes while another reader
+// lists the stream's consumers is one that list can name twice (internal/bus's consumer list).
+func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, revision uint64) {
 	// A read that does not answer falls back to the fence below: the delete itself answered.
 	// bus.RequestTimeout on the registry's timer clock bounds the read for a caller that answers
 	// no request and so passes a context that never ends.
 	newestCtx, cancel := clock.WithShownTimeout(r.timerClock(), ctx, bus.RequestTimeout)
 	newest, err := kv.NewestFromLeader(newestCtx, sessionID)
 	cancel()
-	if err != nil && !deleted {
-		return
-	}
 	r.mu.Lock()
 	var latest kvwatch.Entry
 	if err == nil {
@@ -171,15 +128,17 @@ func (r *Registry) Upsert(item Interest, topics []string) (Interest, error) {
 }
 
 // UpsertWithin merges topics into item.SessionID's interest record (mergeForUpsert) and writes it,
-// stamped with the registry's clock, each bucket call waiting no longer than ctx (bus.BoundedOn): an
-// HTTP route passes its request's own context. It returns the record as it now stands. A record
-// this build cannot decode (ErrMalformedInterest) is replaced by item and topics alone, and the
-// registry logs that at WARN naming the session.
+// stamped with the registry's clock, each bucket call waiting no longer than ctx (bus.BoundedOn). It
+// returns the record as it now stands. A session with no record gets one, and a record this build
+// cannot decode (ErrMalformedInterest) is replaced by item and topics alone, which the registry logs
+// at WARN naming the session. No production writer creates or replaces a row this way: a
+// registration plans its row (PlanInterest, UpsertPlanned), and a role claim merges only into a
+// row the bucket holds (mergeStoredRow).
 //
 // The row it merges into is the one the bucket holds, read with its revision and layout (getLatest)
 // and never from the cache, and the write is one compare-and-swap at that revision
-// (putInterestAt), as an unsubscribe's is (removeInterestTopics). A role claim - the one
-// production caller, through SetRoleWithPrevious - built from a cached row a write on another
+// (putInterestAt), as an unsubscribe's is (removeInterestTopics). A role claim (mergeStoredRow,
+// through SetRoleWithPrevious) built from a cached row a write on another
 // listener has not reached would otherwise store that row back: every topic an unsubscribe
 // removed comes back into the record, and every topic a registration was answered 200 for since
 // is dropped from it, with nothing to put it there again. A refused write is another writer
@@ -206,6 +165,25 @@ func (r *Registry) Upsert(item Interest, topics []string) (Interest, error) {
 // the same topics elsewhere, the listener's registration route filtering a session consumer,
 // plans once and writes that plan instead (PlanInterest, UpsertPlanned).
 func (r *Registry) UpsertWithin(ctx context.Context, item Interest, topics []string) (Interest, error) {
+	return r.mergeRow(ctx, item, topics, true)
+}
+
+// mergeStoredRow is UpsertWithin for a writer that is not the session's registration, a role
+// claim's merge of its lane topic (SetRoleWithPrevious, restoreClaimTopic): it merges only into a
+// row of the session the bucket holds and this build can decode. A session whose key holds no row,
+// and one whose row this build cannot decode, get nothing written, logged at WARN naming the session
+// and which of the two it is, because only the session's registration writes that row: a row of the
+// role topic alone stored here would read as the session's row to cmd/listener's rebuild of the
+// session's consumer filter, which holds the filter over a missing or undecodable row and would
+// narrow it to that topic instead. A first read that finds no row is made again from the stream's
+// leader before it is believed, as removeInterestTopics does. Such a session is answered with no
+// topics, under item's session and machine.
+func (r *Registry) mergeStoredRow(ctx context.Context, item Interest, topics []string) (Interest, error) {
+	return r.mergeRow(ctx, item, topics, false)
+}
+
+// mergeRow is UpsertWithin, and mergeStoredRow where creates is false.
+func (r *Registry) mergeRow(ctx context.Context, item Interest, topics []string, creates bool) (Interest, error) {
 	for attempt := range interestWriteAttempts {
 		// A retry follows a write the bucket refused at the revision the last read reported, so it
 		// reads the row from the stream's leader (readLeader): a record the server wrote, which a
@@ -216,6 +194,24 @@ func (r *Registry) UpsertWithin(ctx context.Context, item Interest, topics []str
 			read = readLeader
 		}
 		cur, revision, getErr := r.getLatest(ctx, item.SessionID, read)
+		if !creates {
+			absent := errors.Is(getErr, nats.ErrKeyNotFound)
+			if absent && read != readLeader {
+				continue
+			}
+			if absent || errors.Is(getErr, ErrMalformedInterest) {
+				row := "absent"
+				if !absent {
+					row = "undecodable"
+				}
+				r.logger().Warn("registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row",
+					slog.String("session_id", item.SessionID),
+					slog.String("row", row),
+					slog.Any("topics", topics),
+				)
+				return Interest{SessionID: item.SessionID, MachineID: item.MachineID, Topics: []string{}}, nil
+			}
+		}
 		roles, err := r.controllerLaneRoles(ctx, item.SessionID, cur.Topics, item.Topics, topics)
 		if err != nil {
 			return Interest{}, err
@@ -643,15 +639,16 @@ func (h LaneHolders) Keeps(sessionID, topic string) bool {
 }
 
 // Remove releases the role claims of sessionID that release authorises (RoleReleaseAuthority)
-// and removes topics from its interest record, or deletes the record when topics is empty, each
-// bucket call waiting no longer than ctx (bus.BoundedOn): an HTTP route passes its request's own
-// context. A write or delete ctx abandoned may still land after this answer;
-// releaseReadRoleClaim, deleteInterest and removeInterestTopics each say why that is safe. A
-// record this build cannot decode (ErrMalformedInterest) is deleted all the same; removing some
-// topics leaves it as it is (removeInterestTopics). Removing some topics writes the row the
-// bucket holds, under that row's revision, so it drops no topic another writer stored; a caller
-// whose every attempt at that write the bucket refused sees ErrInterestTopicsNotRemoved with
-// nothing stored, and the role claims this call released stay released.
+// and removes topics from its interest record, every topic when topics is empty, each bucket call
+// waiting no longer than ctx (bus.BoundedOn): an HTTP route passes its request's own context. A
+// write or delete ctx abandoned may still land after this answer; releaseReadRoleClaim and
+// removeInterestTopics each say why that is safe. A removal that takes the record's last topic
+// leaves the session's row with no topics (removeInterestTopics). A record this build cannot
+// decode (ErrMalformedInterest) is deleted by a removal of every topic; removing some topics
+// leaves it as it is. Removing topics writes the row the bucket holds, under that row's revision,
+// so it drops no topic another writer stored; a caller whose every attempt at that write the
+// bucket refused sees ErrInterestTopicsNotRemoved with nothing stored, and the role claims this
+// call released stay released.
 //
 // How the release is authorised is the caller's to state and is never inferred from the topics.
 // The one thing release decides is which claims are freed, and a release that authorises none
@@ -676,24 +673,22 @@ func (h LaneHolders) Keeps(sessionID, topic string) bool {
 // removed exactly as before - one that is not a role lane's, a wildcard, a role no record
 // claims, a role another session holds, and a role whose claim this release did free. A caller
 // whose every named topic was kept writes nothing at all, since an empty list is how
-// removeInterestTopics is told to delete the whole record.
+// removeInterestTopics is told to remove every topic.
 //
 // Remove answers each topic the caller named that the record no longer holds, one it never held
 // included, with the other forms of them the record held, and that list is what POST
 // /v1/interests/unsubscribe reports as removed. It is not the list the caller named because the
 // two part company over a kept lane topic: the caller named it, the record still holds it, and an
 // answer echoing the request would report a removal that did not happen. A deregistration answers
-// no list at all - it deletes the whole record, so there is no list of named topics to report, and
-// its route writes the empty list for it.
+// no list at all - it removes every topic, so there is no list of named topics to report, and its
+// route writes the empty list for it.
 //
-// A removal of named topics from a session the bucket holds no record for removes nothing and is
-// no error, as a deregistration of such a session is not. It answers no list, because no topic
-// left a record. This is the retry envoy-client makes of an unsubscribe that the route answered
-// 503 after its write (cmd/listener's unsubscribe route, when the consumer's filter update meets
-// a NATS reconnect). When the first attempt took the record's last topic, it deleted the record
-// (removeInterestTopics), and the retry finds none. An error there would report a failure for a
-// removal that did happen. The retry still releases the role claims its topics name, since that
-// release runs before the record is read.
+// A removal from a session the bucket holds no record for removes nothing, stores nothing and is
+// no error, a deregistration as much as a removal of named topics. A removal of named topics
+// answers no list then, because no topic left a record. No removal of this build leaves a record
+// absent, so such a session is one whose row was never stored, or one the interest reaper or a
+// listener of an earlier build deleted. Its removal still releases the role claims its topics
+// name, since that release runs before the record is read.
 //
 // An empty topics is the whole of the session's interests, so a deregistration releases every
 // role either of two sources names, each once and each as its own claim record says
@@ -720,9 +715,10 @@ func (h LaneHolders) Keeps(sessionID, topic string) bool {
 // administrator's force frees them all; neither leaves a mark, since a mark is for the hand-back
 // that could free nothing, whether the claim it marks names a process or none.
 //
-// A session id under the chunk keys' prefix (kvchunk.Prefix) names no session, and a delete of it
-// would delete a chunk a stored manifest names, so its removal is refused (kvchunk.ReservedKey, a
-// bus.ErrRefused the routes answer 400) before anything is read or released.
+// A session id under the chunk keys' prefix (kvchunk.Prefix) names no session, and a removal from
+// it would write over or delete a chunk a stored manifest names, so it is refused
+// (kvchunk.ReservedKey, a bus.ErrRefused the routes answer 400) before anything is read or
+// released.
 func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, error) {
 	if kvchunk.IsChunkKey(sessionID) {
 		return nil, kvchunk.ReservedKey(sessionID)
@@ -735,7 +731,10 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		if err := r.releaseAllRoleClaims(ctx, sessionID, record.Topics, release); err != nil {
 			return nil, err
 		}
-		return nil, r.removeInterestTopics(ctx, sessionID, topics)
+		if err := r.removeInterestTopics(ctx, sessionID, topics); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+			return nil, err
+		}
+		return nil, nil
 	}
 	release.handsBack = release.ClientInstanceID == "" && !release.Force
 	kept, err := r.releaseRoleClaims(ctx, sessionID, topics, release)
@@ -828,49 +827,59 @@ var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under 
 // stays where the writer that won it left it.
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
-// removeInterestTopics removes topics from sessionID's interest record, deleting it when none is
-// left or topics is empty, each bucket call waiting no longer than ctx.
+// removeInterestTopics removes topics from sessionID's interest record, every topic when topics is
+// empty, each bucket call waiting no longer than ctx. A removal that takes the record's last topic
+// stores the session's row with no topics rather than deleting it, so no removal leaves the row of
+// a session that stands absent, and a reader that finds it absent can take that for a row lost
+// (cmd/listener's rebuild of a session consumer's filter holds on it). Only the interest reaper
+// deletes a row this build can decode, once its session is gone (Reap).
 //
 // The row it stores is built from the newest row the bucket holds and written under that row's
 // revision (putInterestAt), as a registration's is (UpsertPlanned). An unsubscribe that built
 // its row from a cache a write on another listener has not reached would otherwise store that
 // stale row's topics, dropping from the record a topic the other listener's registration was
 // answered 200 for, and no later write puts it back. The first attempt reads the cache, the row
-// the bucket holds in every pass but the raced one; a refused write reads the bucket itself and
-// builds the row again (readRow), up to interestWriteAttempts times, past which the
-// caller sees ErrInterestTopicsNotRemoved and nothing is stored. The delete of a record the
-// removal empties is fenced on that same revision (deleteInterestAt) for the same reason, and a
-// delete the bucket did not take - a row written since, or a cache hit that named no revision -
-// is another attempt too. Either one deletes the chunks of the record it replaced or deleted
-// once the bucket took it, so a removal that shrinks a chunked record to one message leaves no
-// chunk behind.
+// the bucket holds in every pass but the raced one; a refused write reads the stream's leader
+// itself and builds the row again (readRow), up to interestWriteAttempts times, past which the
+// caller sees ErrInterestTopicsNotRemoved and nothing is stored. A write the bucket took deletes
+// the chunks of the record it replaced, so a removal that shrinks a chunked record to one message
+// leaves no chunk behind. A first read that finds no record is made again from the stream's leader
+// before it is believed: a direct get can reach a copy of the bucket that has not applied the
+// write that stored the row a moment ago, and believing it would leave a deregistered session
+// following every topic it had.
 //
 // A write ctx abandoned may still land after this answer, and that is safe for the reason a
 // registration's conditional write is: it stores over the one revision it read, so it cannot
 // undo a write that landed after it. A record this build cannot decode routes none of its topics
-// here, so there is nothing to remove from it: it is left for the session's next subscribe to
-// replace or a delete to remove, and the registry logs that at WARN naming the session. A session
-// the bucket holds no record for answers nats.ErrKeyNotFound, at the first read or at a read after
-// another writer deleted the record. Remove reads that answer as nothing removed.
+// here, so there is nothing to remove from it: a removal of some topics leaves it for the
+// session's next subscribe to replace, and the registry logs that at WARN naming the session, and
+// a removal of every topic deletes it, fenced on the revision it was read at (deleteInterestAt),
+// so an operator's deregistration still clears it; a delete the bucket did not take is another
+// attempt. A session the bucket holds no record for answers nats.ErrKeyNotFound and stores
+// nothing. Remove reads that answer as nothing removed.
 func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string) error {
-	// Empty topics = unsubscribe from everything (delete the entry).
-	if len(topics) == 0 {
-		return r.deleteInterest(ctx, sessionID)
-	}
 	for attempt := range interestWriteAttempts {
 		from := readCache
 		if attempt > 0 {
 			from = readLeader
 		}
 		read, revision, err := r.readRow(ctx, sessionID, from)
-		if errors.Is(err, ErrMalformedInterest) {
+		switch {
+		case errors.Is(err, nats.ErrKeyNotFound) && from != readLeader:
+			continue
+		case errors.Is(err, ErrMalformedInterest) && len(topics) == 0:
+			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, nil)
+			if err != nil || deleted {
+				return err
+			}
+			continue
+		case errors.Is(err, ErrMalformedInterest):
 			r.logger().Warn("registry left an interest record it cannot decode unchanged",
 				slog.String("session_id", sessionID),
 				slog.Any("topics", topics),
 			)
 			return nil
-		}
-		if err != nil {
+		case err != nil:
 			return err
 		}
 		item := Remove(read.Interest, topics)
@@ -879,14 +888,7 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 			return err
 		}
 		item.Topics = dropPrivateStreamTopics(sessionID, roles, item.Topics)
-		if len(item.Topics) == 0 {
-			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, nil)
-			if err != nil || deleted {
-				return err
-			}
-			continue
-		}
-		// A partial unsubscribe does not extend the life of a stopped row.
+		// A removal does not extend the life of a stopped row.
 		if !item.Stopped {
 			item.UpdatedAt = r.now().UnixMilli()
 		}
@@ -901,9 +903,7 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		if !written.Stored {
 			continue
 		}
-		r.mu.Lock()
-		r.cache.Put(r.watcher, epoch, sessionID, storedRow{Interest: item, layout: written.Layout}, written.Revision)
-		r.mu.Unlock()
+		r.recordInterest(storedRow{Interest: item, layout: written.Layout}, written.Revision, epoch, nil)
 		return nil
 	}
 	return fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",

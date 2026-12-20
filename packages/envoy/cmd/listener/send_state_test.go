@@ -1008,9 +1008,7 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 
 	const pastHorizon = "ses_wake_past_horizon"
 	storeSessionHeartbeat(t, rig.harness.client, pastHorizon, rig.harness.sessionClock.Now().Add(-(session.GoneHorizon + time.Minute)))
-	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"}); err != nil {
-		t.Fatalf("record %s: %v", pastHorizon, err)
-	}
+	recordKnown(t, rig.known, session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"})
 	horizonRecord := rig.record(t, pastHorizon)
 	gone := rig.send(t, pastHorizon, nil)
 	gone.requireAnswer(t, "a send to an entry past the gone horizon with a record", sessionStateStopped, session.Gone)

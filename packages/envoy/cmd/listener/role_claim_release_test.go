@@ -2,15 +2,12 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
-
-	nats "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -111,14 +108,6 @@ func (r *roleClaimReleaseRig) assertTopics(t *testing.T, want ...string) {
 	}
 }
 
-// assertNoRecord fails unless the session's interest record is gone from the bucket.
-func (r *roleClaimReleaseRig) assertNoRecord(t *testing.T) {
-	t.Helper()
-	if _, err := r.registry.Get(testwait.Context(t), r.session); !errors.Is(err, nats.ErrKeyNotFound) {
-		t.Fatalf("read %s's interest record after its removal: %v, want it gone", r.session, err)
-	}
-}
-
 // assertRemoved fails unless the answer's removed list is exactly want. It reads the raw body
 // before decoding it, because slices.Equal holds the nil slice a null decodes into equal to an
 // empty one, and null is what the route must never write.
@@ -206,7 +195,7 @@ func TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole(t *testing.T) {
 					t.Fatalf("status = %d, body %s; want 200", recorder.Code, recorder.Body.String())
 				}
 				rig.assertHolder(t, "ses_release_other_all")
-				rig.assertNoRecord(t)
+				rig.assertTopics(t)
 			})
 		})
 	}
@@ -227,8 +216,7 @@ func TestUnsubscribeAnswersTheTopicsItRemoved(t *testing.T) {
 		topics      []string
 		wantRemoved []string
 		wantHolder  string
-		// wantTopics is the record the release leaves; an empty one is a record gone from the
-		// bucket.
+		// wantTopics is the record the release leaves; an empty one is a record with no topics.
 		wantTopics []string
 	}{
 		"a release that frees the claim it names": {
@@ -268,10 +256,6 @@ func TestUnsubscribeAnswersTheTopicsItRemoved(t *testing.T) {
 			}
 			rig.assertRemoved(t, recorder, tc.wantRemoved...)
 			rig.assertHolder(t, tc.wantHolder)
-			if len(tc.wantTopics) == 0 {
-				rig.assertNoRecord(t)
-				return
-			}
 			rig.assertTopics(t, tc.wantTopics...)
 		})
 	}
@@ -279,8 +263,8 @@ func TestUnsubscribeAnswersTheTopicsItRemoved(t *testing.T) {
 
 // The administrator's removal frees the role whoever holds it: it names no process and forces
 // the release (store.RoleReleaseAuthority.Force), which is what clears the roles of a client
-// that has gone away. It frees a claim naming a process and one naming none alike, and the
-// session's interest record goes with it.
+// that has gone away. It frees a claim naming a process and one naming none alike, and leaves the
+// session's interest record with no topics.
 func TestTheAdministratorsDeleteFreesTheRoleClaimWhoeverHoldsIt(t *testing.T) {
 	t.Parallel()
 	const role = "legion-controller"
@@ -301,7 +285,7 @@ func TestTheAdministratorsDeleteFreesTheRoleClaimWhoeverHoldsIt(t *testing.T) {
 				t.Fatalf("status = %d, body %s; want 204", recorder.Code, recorder.Body.String())
 			}
 			rig.assertHolder(t, "")
-			rig.assertNoRecord(t)
+			rig.assertTopics(t)
 		})
 	}
 }

@@ -38,12 +38,12 @@ func consumersCreated(t *testing.T, conn *natsgo.Conn, stream string) (read func
 	}
 }
 
-// A delete of a session's interest record reads the key's newest entry back with one stream
-// message get from the stream's leader (reconcileDeleted, bus.KeyValue.NewestFromLeader): it
-// creates no consumer on the interest bucket's stream, where it read the key's whole history
-// through a watch, one consumer created and deleted again for every delete. The cache ends without
-// the row, as before. Control: the same count sees the one consumer a history read creates, read
-// in the same way right after, so a count of none is not an instrument that sees nothing.
+// A fenced delete of a session's interest record (deleteInterestAt, the reaper's) reads the key's
+// newest entry back with one stream message get from the stream's leader (reconcileDeleted,
+// bus.KeyValue.NewestFromLeader): it creates no consumer on the interest bucket's stream, where a
+// read of the key's whole history through a watch creates and deletes one for every delete. The
+// cache ends without the row. Control: the same count sees the one consumer a history read creates,
+// read in the same way right after, so a count of none is not an instrument that sees nothing.
 func TestADeleteOfAnInterestRecordCreatesNoConsumer(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -53,9 +53,13 @@ func TestADeleteOfAnInterestRecordCreatesNoConsumer(t *testing.T) {
 	if _, err := reg.Upsert(Interest{SessionID: session, MachineID: machine}, []string{topic}); err != nil {
 		t.Fatalf("store the record: %v", err)
 	}
+	read, revision, err := reg.readRow(testwait.Context(t), session, readBucket)
+	if err != nil {
+		t.Fatalf("read the record: %v", err)
+	}
 	created := consumersCreated(t, conn, "KV_"+bus.InterestBucket)
-	if _, err := reg.Remove(testwait.Context(t), session, nil, RoleReleaseAuthority{Force: true}); err != nil {
-		t.Fatalf("remove the record: %v", err)
+	if deleted, err := reg.deleteInterestAt(testwait.Context(t), session, revision, read.layout, nil); err != nil || !deleted {
+		t.Fatalf("delete the record at revision %d = %t, %v; want it deleted", revision, deleted, err)
 	}
 	if got := created(); got != 0 {
 		t.Errorf("the delete created %d consumers on the interest bucket's stream, want none", got)

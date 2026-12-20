@@ -2711,9 +2711,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * every state this can subtract in — it is followed before the first
    * registration, and `adoptHandoff` follows the new subject before assigning it.
    * That redundancy is deliberate, because it is not what the reasoning costs if
-   * it is ever wrong again: an empty topic set makes the listener delete the whole
-   * entry (`removeInterestTopics` calls `deleteInterest`), where a followed topic
-   * slipping through loses one topic.
+   * it is ever wrong again: an empty topic set makes the listener remove every
+   * topic of the entry and store it with none (`removeInterestTopics`), where a
+   * followed topic slipping through loses one topic.
    *
    * A 404 completes the read: it is the genuinely-new-session case, and the
    * topic set is already complete. Any other failure leaves `interestsRead` false

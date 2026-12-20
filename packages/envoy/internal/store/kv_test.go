@@ -647,13 +647,12 @@ func TestWatch_PropagatesDelete(t *testing.T) {
 	// Verify pre-loaded (async via watch)
 	waitForMatches(t, reg, "the watch to load ses_del, stored before Open", "m1", "notifications.test", 1)
 
-	// Delete via KV Delete operation (empty topics = delete all)
-	if _, err := reg.Remove(context.Background(), "ses_del", nil, releasedByItsProcess); err != nil {
-		t.Fatalf("Remove failed: %v", err)
+	if err := kv.Delete("ses_del"); err != nil {
+		t.Fatalf("Delete failed: %v", err)
 	}
 
 	// Wait until the cache reflects the delete
-	waitForMatches(t, reg, "the watcher to deliver ses_del's removal", "m1", "notifications.test", 0)
+	waitForMatches(t, reg, "the watcher to deliver ses_del's delete", "m1", "notifications.test", 0)
 }
 
 func TestWatch_PropagatesPurge(t *testing.T) {
@@ -1015,8 +1014,8 @@ func storeUndecodableInterest(t *testing.T, reg *Registry, kv natsgo.KeyValue, s
 }
 
 // Removing every topic of a session whose interest record this build cannot decode deletes the
-// record and releases the session's role claims, as it does for a record that decodes: failing on
-// the read would leave nothing that can clear the record.
+// record and releases the session's role claims: failing on the read would leave nothing that can
+// clear the record, and the record names no machine an emptied row could keep.
 func TestRemoveAllDeletesAnUndecodableInterestRecordAndReleasesItsRoles(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -1111,8 +1110,8 @@ func TestUpsertReplacesAnUndecodableInterestRecord(t *testing.T) {
 }
 
 // A role claim goes through over an interest record this build cannot decode, the claimant's or
-// the role's previous holder's: the claimant's record is replaced by one naming the role, and the
-// previous holder's is left as it is.
+// the role's previous holder's, and leaves both as they are: only the claimant's registration
+// replaces its record (mergeStoredRow).
 func TestSetRoleClaimsOverUndecodableInterestRecords(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -1132,19 +1131,14 @@ func TestSetRoleClaimsOverUndecodableInterestRecords(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetRole over undecodable records: %v", err)
 	}
-	if got := strings.Join(item.Topics, " "); got != "notifications.role.reviewer" {
-		t.Fatalf("SetRole returned topics %q, want the role topic", got)
+	if item.SessionID != claimant || item.Topics == nil || len(item.Topics) != 0 {
+		t.Fatalf("SetRole answered %+v, want %s with an empty topic list", item, claimant)
 	}
 	if holder, err := reg.RoleHolder("reviewer"); err != nil || holder != claimant {
 		t.Fatalf("reviewer's holder after SetRole = %q, %v; want %s", holder, err, claimant)
 	}
-	entry, err := kv.Get(claimant)
-	if err != nil {
-		t.Fatalf("read %s's record after SetRole: %v", claimant, err)
-	}
-	var stored Interest
-	if err := json.Unmarshal(entry.Value(), &stored); err != nil || strings.Join(stored.Topics, " ") != "notifications.role.reviewer" {
-		t.Fatalf("%s's record after SetRole = %q, %v; want it to decode with the role topic", claimant, entry.Value(), err)
+	if entry, err := kv.Get(claimant); err != nil || string(entry.Value()) != undecodableInterestRecord {
+		t.Fatalf("%s's record after SetRole = %v, %v; want it unchanged", claimant, entry, err)
 	}
 	if entry, err := kv.Get(previous); err != nil || string(entry.Value()) != undecodableInterestRecord {
 		t.Fatalf("%s's record after SetRole = %v, %v; want it unchanged", previous, entry, err)
@@ -1683,6 +1677,7 @@ func TestSetRole_ClaimNewRole(t *testing.T) {
 
 	reg, _ := coldRegistry(t, conn)
 
+	registerBeforeClaim(t, reg, "ses_role_a", "m1")
 	got, err := reg.SetRole("ses_role_a", "m1", "legion-controller", false)
 	if err != nil {
 		t.Fatalf("SetRole failed: %v", err)
@@ -1757,6 +1752,7 @@ func TestSetRole_TransferRole(t *testing.T) {
 		t.Fatalf("failed to seed role bucket: %v", err)
 	}
 
+	registerBeforeClaim(t, reg, "ses_new", "m2")
 	got, err := reg.SetRole("ses_new", "m2", "legion-controller", false)
 	if err != nil {
 		t.Fatalf("SetRole failed: %v", err)
@@ -1862,6 +1858,7 @@ func TestSetRole_OldHolderMissing(t *testing.T) {
 		t.Fatalf("failed to seed role bucket: %v", err)
 	}
 
+	registerBeforeClaim(t, reg, "ses_fresh", "m1")
 	got, err := reg.SetRole("ses_fresh", "m1", "legion-controller", false)
 	if err != nil {
 		t.Fatalf("SetRole failed: %v", err)
@@ -1935,6 +1932,7 @@ func TestReapKeepsRoleClaimsForSessionRecovery(t *testing.T) {
 		sessionID = "ses_reap_role"
 		role      = "legion-controller"
 	)
+	registerBeforeClaim(t, reg, sessionID, "example-host")
 	if _, err := reg.SetRole(sessionID, "example-host", role, false); err != nil {
 		t.Fatalf("SetRole: %v", err)
 	}
@@ -2540,7 +2538,7 @@ func TestRemoveWritesThroughCache(t *testing.T) {
 	}
 }
 
-func TestRemoveAllClearsCache(t *testing.T) {
+func TestRemoveAllLeavesARowWithNoTopicsThatRoutesNothing(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -2557,9 +2555,7 @@ func TestRemoveAllClearsCache(t *testing.T) {
 		t.Fatalf("unsubscribe all failed: %v", err)
 	}
 
-	if _, err := reg.Get(context.Background(), sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("Get after unsubscribe all error = %v, want ErrKeyNotFound", err)
-	}
+	assertInterestTopicsForSession(t, reg, sessionID)
 	if got := reg.Match("example-host", "notifications.a"); len(got) != 0 {
 		t.Fatalf("unsubscribed session must not route, got %v", got)
 	}
@@ -2629,9 +2625,10 @@ func TestSetRoleRollsBackWhenInterestUpsertFails(t *testing.T) {
 		t.Fatalf("seed role claim: %v", err)
 	}
 
-	// The claimant has no row, so the write that merges its role topic in is the conditional
-	// write at the revision its read answered, 0 for a key that holds no entry (UpsertWithin,
-	// putInterestAt): an Update the bucket refuses over any entry.
+	// The claimant's registration is the first write through the handle below, and its claim
+	// merges its role topic into that row with the conditional write at the row's revision
+	// (mergeStoredRow, putInterestAt), which the handle fails.
+	registerBeforeClaim(t, reg, newSession, "example-host")
 	useKV(t, reg, &failingKeyValue{
 		KeyValue:     kv,
 		failUpdateAt: 1,
@@ -2643,12 +2640,13 @@ func TestSetRoleRollsBackWhenInterestUpsertFails(t *testing.T) {
 
 	assertRoleHolder(t, reg, role, oldSession)
 	assertInterestTopicsForSession(t, reg, oldSession, roleTopic, "notifications.slack.>")
-	assertInterestMissing(t, reg, newSession)
+	assertInterestTopicsForSession(t, reg, newSession)
 }
 
 // A hard claim writes with the revision of the record it read (store.Registry.SetRoleWithPrevious)
 // and retries only a conflict, so a genuine failure of that write is still a failure: the claim is
-// refused, the old holder keeps the role, and the claimant's role topic is rolled back.
+// refused, the old holder keeps the role, and the claimant, which never registered, is left with
+// no interest record.
 func TestSetRoleLeavesInterestWhenRoleWriteFails(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -2686,7 +2684,8 @@ func TestSetRoleLeavesInterestWhenRoleWriteFails(t *testing.T) {
 
 // A soft claim of an unheld role writes its claim conditionally, at revision 0 where the role's
 // key holds no entry (an Update the bucket refuses over any entry), so a genuine failure of that
-// write is still a failure: nothing holds the role and the claimant's role topic is rolled back.
+// write is still a failure: nothing holds the role, and the claimant, which never registered, is
+// left with no interest record.
 func TestSetRoleRollsBackWhenTheRoleWriteOverNoClaimFails(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -2737,12 +2736,11 @@ func TestSetRoleSucceedsWhenOldHolderCleanupFails(t *testing.T) {
 	}
 
 	// The cleanup of the old holder's role topic is a compare-and-swap on the row the bucket
-	// holds (removeInterestTopics), the second update this handle sees: the claimant has no row
-	// of its own, so the write before it is the update at revision 0 that stores one
-	// (UpsertWithin, putInterestAt).
+	// holds (removeInterestTopics), the first update this handle sees: the claimant has no row of
+	// its own, so its claim merges its role topic into none (mergeStoredRow).
 	useKV(t, reg, &failingKeyValue{
 		KeyValue:     kv,
-		failUpdateAt: 2,
+		failUpdateAt: 1,
 		err:          errors.New("injected old-holder cleanup failure"),
 	})
 	if _, err := reg.SetRole(newSession, "example-host", role, false); err != nil {
@@ -2750,7 +2748,7 @@ func TestSetRoleSucceedsWhenOldHolderCleanupFails(t *testing.T) {
 	}
 
 	assertRoleHolder(t, reg, role, newSession)
-	assertInterestTopicsForSession(t, reg, newSession, roleTopic)
+	assertInterestMissing(t, reg, newSession)
 	assertInterestTopicsForSession(t, reg, oldSession, roleTopic, "notifications.slack.>")
 	logtest.AwaitLogged(t, logs, "the WARN line for the old holder's failed cleanup",
 		"level=WARN", "role=legion-controller", "old_session_id=ses_old", "new_session_id=ses_new")
@@ -2918,6 +2916,7 @@ func TestSetRoleSoftTreatsSameProcessCASConflictAsConcurrentSuccess(t *testing.T
 		roleTopic = "notifications.role.legion-controller"
 	)
 	claim := RoleClaimRequest{SessionID: sessionID, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role, Soft: true}
+	registerBeforeClaim(t, reg, sessionID, "example-host")
 	racingKV := &racingWriteOverNoEntry{KeyValue: reg.roleKV.Legacy()}
 	reg.roleKV = withTwin(racingKV, reg.roleKV)
 
@@ -2958,6 +2957,9 @@ func TestSetRoleConcurrentHardClaimsOfOneRoleAllLand(t *testing.T) {
 		claimants  = 24
 		idTemplate = "ses_claimant_%02d"
 	)
+	for i := range claimants {
+		registerBeforeClaim(t, reg, fmt.Sprintf(idTemplate, i), "example-host")
+	}
 	errs := make([]error, claimants)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -3008,6 +3010,8 @@ func TestSetRoleSoft_TakesUnheldAndSupersedableRolesAndRefusesItsOwnHolderUnless
 	const role = "sre"
 
 	// Unheld: a soft claim takes it.
+	registerBeforeClaim(t, reg, "ses_first", "m1")
+	registerBeforeClaim(t, reg, "ses_resumed", "m1")
 	if _, err := reg.SetRole("ses_first", "m1", role, true); err != nil {
 		t.Fatalf("soft claim of unheld role: %v", err)
 	}
@@ -3280,8 +3284,8 @@ func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 		KeyValue: kv,
 		err:      errors.New("injected history failure"),
 	})
-	if err := reg.removeInterestTopics(context.Background(), sessionID, nil); err != nil {
-		t.Fatalf("remove all: %v", err)
+	if deleted, err := reg.deleteInterestAt(context.Background(), sessionID, entry.Revision(), kvchunk.Layout{}, nil); err != nil || !deleted {
+		t.Fatalf("delete the interest at revision %d = %t, %v; want it deleted", entry.Revision(), deleted, err)
 	}
 
 	// This is the same cache mutation performed by a WatchAll update that was

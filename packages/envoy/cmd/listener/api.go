@@ -3321,6 +3321,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: handoverErr.Error(), Code: listenerwire.CodeHandoverUnrecorded})
 				return
 			}
+			// envoy-client's RoleSetWireSchema parses topics as a list and refuses null, which a
+			// claimant with no interest row of its own would otherwise be answered.
+			if item.Topics == nil {
+				item.Topics = []string{}
+			}
 			answer := roleSetResponse{Interest: item}
 			if roleWarning != "" {
 				answer.Warnings = []string{roleWarning}
@@ -3858,8 +3863,9 @@ func (d *listenerDeps) registerSession(
 	// It writes the filter alone and creates no consumer, where the repair of an answered
 	// registration creates one: this registration was answered nothing, so it promises no
 	// consumer, and a session whose consumer a delete took away has one again at its next
-	// registration. A session the bucket holds no row for is left filtering on its own agent
-	// subject alone, which is every topic such a row would name.
+	// registration. A session the bucket holds no row for keeps the filter this registration set
+	// (holdForMissingRow), held and logged where the session is not gone: a removal that empties
+	// a row stores it, so such a row is one the bucket lost.
 	//
 	// The session's lock, the call budget and the listener that holds no session consumers at
 	// all are sessionDelivery.storedFilterWrite's, as they are every caller of it; nothing here
@@ -3884,7 +3890,7 @@ func (d *listenerDeps) registerSession(
 		// The registration fails with its own answer already, so whatever end this settle meets,
 		// a reconnect or a filter it leaves standing, is logged where it is met and changes
 		// nothing here.
-		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, body.SessionID, filterAfterUnansweredRegistration)
+		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, d.sessions, body.SessionID, filterAfterUnansweredRegistration)
 	}()
 	// replanned is set once a pass is made again after a lost connection, so every plan after it
 	// reads the row from the bucket.
@@ -4734,10 +4740,10 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// did not answer (refollow); the topics are out of the record already.
 		// envoy-client's retry removes them again and sets the filter; a caller whose
 		// retry finds them gone (Dispatch's unsubscribeSession) leaves the filter to the
-		// session's next registration. A first attempt that took the record's last topic
-		// deleted the record, and the retry finds none: the store answers that as nothing
-		// removed and no error (store.Registry.Remove), so the retry answers 200 once its own
-		// filter update is answered; one that goes unanswered again is the same 503.
+		// session's next registration. A first attempt that took the record's last topic left
+		// the record with no topics, so the retry removes nothing more from it and answers 200
+		// once its own filter update is answered; one that goes unanswered again is the same
+		// 503.
 		recordFollowedTopics(ctx, d, body.SessionID, logger)
 		if err := d.consumers.refollow(ctx, d, body.SessionID); err != nil {
 			writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
@@ -4749,7 +4755,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// record kept: a release that may not free the claim leaves the lane topic standing
 		// (store.Registry.Remove), the interest half of a claim that still stands, and echoing
 		// the request would tell the client a topic was removed while the record still holds it.
-		// A deregistration, which names no topic and deletes the whole record, a release whose
+		// A deregistration, which names no topic and removes every one, a release whose
 		// every named topic was kept, and a removal from a session the bucket holds no record
 		// for all answer the empty list, and the store's nil is written as that empty list
 		// rather than as null.

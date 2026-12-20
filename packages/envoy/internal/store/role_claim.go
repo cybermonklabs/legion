@@ -167,8 +167,9 @@ func (r *Registry) SetRole(sessionID, machineID, role string, soft bool, superse
 // beat it was released again before that read, so no holder is left to name. A claim that names an
 // IfClaimRevision is one try too, hard or soft, since that revision is the precondition described
 // below. Either way the claim that lands makes req.SessionID the holder it asked to be; the
-// interest write is UpsertWithin's. req.BeforeTry runs before each try, on the record that try
-// read.
+// interest write is mergeStoredRow's, which merges the role's lane topic only into a row of the
+// claimant the bucket holds and this build can decode, and writes nothing otherwise, the claim
+// still landing. req.BeforeTry runs before each try, on the record that try read.
 //
 // The claim alone says who holds the role (RolesHeldBy, and role delivery), so the two cleanups
 // that follow are best-effort tidying of interest topics, within ctx like the rest: the rollback of
@@ -218,7 +219,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		return Interest{}, &ErrRoleHeld{Role: req.Role, Holder: oldSessionID}
 	}
 
-	item, err := r.UpsertWithin(tries, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic})
+	item, err := r.mergeStoredRow(tries, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic})
 	if err != nil {
 		return Interest{}, err
 	}
@@ -377,7 +378,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	// fails is logged and changes nothing the claim answers, since the claim record, which every
 	// role route reads, stands.
 	ensureCtx, cancelEnsure := r.claimCleanupContext(ctx)
-	if ensured, ensureErr := r.UpsertWithin(ensureCtx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}); ensureErr == nil {
+	if ensured, ensureErr := r.mergeStoredRow(ensureCtx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}); ensureErr == nil {
 		item = ensured
 	} else {
 		r.logger().Warn("registry role claim could not confirm its role topic on the claimant's interest record",
@@ -432,8 +433,9 @@ const claimCleanupWindow = time.Second
 // test moves it. A ctx with no deadline is used as it is. Under it a claim that meets no conflict
 // makes five NATS round trips on a role no claim has held, for a claimant whose interest record
 // exists: the claim read and its delete-marker read (roleClaimToWrite), the interest record's read
-// and write (UpsertWithin) and the claim write. A claimant with no interest record costs a sixth,
-// the delete-marker read its interest record's read makes on a miss (getLatest). On a role another
+// and write (mergeStoredRow) and the claim write. A claimant with no interest record writes none
+// and makes three reads of it instead: the direct get, the delete-marker read that get makes on a
+// miss (getLatest), and the read of the stream's leader that confirms the miss. On a role another
 // session's claim holds, the claim read finds that claim and the claim's marker read is not made;
 // the claim route's BeforeTry writes that holder's takeover record in its place.
 func (r *Registry) claimTriesContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -480,8 +482,9 @@ func (r *Registry) rollBackClaimTopic(ctx context.Context, req RoleClaimRequest,
 // rollBackUnlessHeld is the one rollback rule of a claim that wrote nothing: it reads the role's
 // claim within cleanup and, unless that claim names the claimant's session - whose interest record
 // then keeps the topic of the role it holds - takes the role's lane topic back off that record and
-// merges it back if a claim of the session landed meanwhile (restoreClaimTopic). It answers the
-// claim it read, the read's error, and the removal's.
+// merges it back if a claim of the session landed meanwhile (restoreClaimTopic). A claimant with no
+// record has no topic to take back. It answers the claim it read, the read's error, and the
+// removal's.
 func (r *Registry) rollBackUnlessHeld(cleanup context.Context, req RoleClaimRequest, roleTopic string) (RoleClaim, error, error) {
 	var current RoleClaim
 	var holderErr error
@@ -493,7 +496,7 @@ func (r *Registry) rollBackUnlessHeld(cleanup context.Context, req RoleClaimRequ
 	if holderErr == nil && current.HolderSessionID == req.SessionID {
 		return current, nil, nil
 	}
-	if err := r.removeInterestTopics(cleanup, req.SessionID, []string{roleTopic}); err != nil {
+	if err := r.removeInterestTopics(cleanup, req.SessionID, []string{roleTopic}); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 		return current, holderErr, err
 	}
 	r.restoreClaimTopic(cleanup, req, roleTopic)
@@ -512,7 +515,7 @@ func (r *Registry) restoreClaimTopic(ctx context.Context, req RoleClaimRequest, 
 	if err != nil || current.HolderSessionID != req.SessionID {
 		return
 	}
-	if _, err := r.UpsertWithin(ctx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}); err != nil {
+	if _, err := r.mergeStoredRow(ctx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}); err != nil {
 		r.logger().Warn("registry role claim rollback could not restore the role topic another process of its session holds",
 			slog.String("role", req.Role),
 			slog.String("session_id", req.SessionID),

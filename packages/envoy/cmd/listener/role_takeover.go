@@ -382,7 +382,7 @@ func narrowFormerHolder(ctx context.Context, d *listenerDeps, logger *logging.Lo
 		narrowCtx, cancel = context.WithDeadline(narrowCtx, deadline)
 		defer cancel()
 	}
-	if err := d.consumers.storedFilterWrite(narrowCtx, d.registry, former, filterAfterTakeover); err != nil {
+	if err := d.consumers.storedFilterWrite(narrowCtx, d.registry, d.sessions, former, filterAfterTakeover); err != nil {
 		logger.Warn("listener role takeover left the former holder's consumer filter unnarrowed; the role's notice lane may reach that session until its next registration or relay restart",
 			slog.String("role", role),
 			slog.String("lane", lane),
@@ -613,10 +613,16 @@ type takeoverPassResult struct {
 // Second, it copies nothing, and sets the record back the same way without moving its hour, while
 // the two sessions' last registrations do not name one principal, the rule the claim route wrote
 // the record under: a session that registered as another principal since is handed nothing more.
-// Both rules are one gate (handoverFence), judged at the start and again as the last step before
-// each copy, after the beforeCopy seam, each read from the leader the registration lands on, so a
-// registration that lands while the pass runs, through this listener or another one, ends it
-// before its next copy; such a pass sets the record back as the start does (setBack).
+// So it does while the known-session bucket holds no record of the replaced session (passPending),
+// since no record then shows which principal that session registered as; such a pass tells the
+// successor that the handover is pending, in one notice for each pair, and, where that session's
+// subject holds a message the pass would copy, logs handoverPendingLine at ERROR and counts it
+// (handoverPending), until a record of the replaced session comes back: one naming the
+// successor's principal lets the next pass copy, and one naming another refuses it. Both rules are
+// one gate (handoverFence), judged at the start and again as the last step before each copy, after
+// the beforeCopy seam, each read from the leader the registration lands on, so a registration that
+// lands while the pass runs, through this listener or another one, ends it before its next copy;
+// such a pass sets the record back as the start does (setBack).
 //
 // Third, it copies more of the replaced session's subject (takenFrame): a role message of any role
 // goes to that role's kept lane, for the role's next live holder, a drain of each such lane
@@ -668,7 +674,8 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	// found where to start is set back to finding it again, and one that never moved keeps its
 	// state. It is written when that changed it, or once its last write is takeoverRecordRefresh
 	// old, with the time a waiting pass found the holder or the live session (HolderSeenAt); a
-	// handover pass logs what it copied before it stopped, and a refusal it writes.
+	// handover pass logs what it copied before it stopped, and a refusal it writes; and a pending
+	// one tells the successor and pages (handoverPending), whose failure is the pass's error.
 	setBack := func(verdict passVerdict, copied, handed int) (takeoverPassResult, error) {
 		writes := true
 		switch {
@@ -681,8 +688,11 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		if handover && (copied+handed > 0 || (writes && verdict == passRefused)) {
 			why := "the replaced session is live, so what it has not read stays its own"
-			if verdict == passRefused {
+			switch verdict {
+			case passRefused:
 				why = "the replaced session and the session that replaced it do not last register as one principal, so nothing more of the replaced session's is copied"
+			case passPending:
+				why = "the replaced session has no known-session record, so nothing more of the replaced session's is copied until a record shows both sessions register as one principal"
 			}
 			cfg.logger.Info("listener handover pass copied nothing more: "+why,
 				slog.String("role", record.Role),
@@ -692,14 +702,18 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				slog.Int("handed_over", handed),
 				slog.Bool("finished", record.Finished))
 		}
+		var pending error
+		if verdict == passPending {
+			pending = handoverPending(ctx, cfg, record, successor, started)
+		}
 		if !writes {
-			result.done = true
-			return result, nil
+			result.done = pending == nil
+			return result, pending
 		}
 		if verdict == passWaits {
 			record.HolderSeenAt = started.UnixMilli()
 		}
-		return written(record, true, nil)
+		return written(record, true, pending)
 	}
 	agent := contracts.LegacyAgentSubject(record.Previous)
 	bounded := lifeOver && !handover
@@ -867,6 +881,11 @@ const (
 	// one the pass's first judge read. The record copies nothing while that holds, and its hour
 	// does not move.
 	passRefused
+	// passPending: the known-session bucket holds no record of a handover's replaced session, so
+	// no record shows the two sessions register as one principal. The record copies nothing while
+	// that holds, as for passRefused, and its hour does not move; the pass tells the successor,
+	// and pages where the replaced session holds a message the pass would copy (handoverPending).
+	passPending
 )
 
 // takeoverStart is where a record's first pass reads the previous holder's subject from: the

@@ -51,6 +51,8 @@ func TestAFailedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanwhil
 			t.Parallel()
 			reg, _, _, _ := clockedColdRegistry(t)
 			const role, a, b = "rollback-race", "ses_rollback_race_a", "ses_rollback_race_b"
+			registerBeforeClaim(t, reg, a, "machine")
+			registerBeforeClaim(t, reg, b, "machine")
 			if _, err := reg.SetRole(a, "machine", role, false); err != nil {
 				t.Fatal(err)
 			}
@@ -101,6 +103,8 @@ func TestAContendedClaimsRollbackKeepsTheTopicOfASameSessionClaimThatLandedMeanw
 	t.Parallel()
 	reg, _, _, _ := clockedColdRegistry(t)
 	const role, a, b = "rollback-race-contended", "ses_rollback_race_a", "ses_rollback_race_b"
+	registerBeforeClaim(t, reg, a, "machine")
+	registerBeforeClaim(t, reg, b, "machine")
 	if _, err := reg.SetRole(a, "machine", role, false); err != nil {
 		t.Fatal(err)
 	}

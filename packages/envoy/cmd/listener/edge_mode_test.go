@@ -786,9 +786,7 @@ func TestAnEdgeRegistryReadNamesNothingOfAGoneOrStoppedSessionOfAnotherProject(t
 	}
 	requireUnknownSession(t, rig.call(t, http.MethodGet, token, "/v1/registry/"+gone, ""), "GET /v1/registry/"+gone)
 
-	if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: stopped, Title: "elsewhere", LastSeen: time.Now().UnixMilli()}); err != nil {
-		t.Fatalf("record %s as a known session: %v", stopped, err)
-	}
+	recordKnown(t, known, session.KnownSession{SessionID: stopped, Title: "elsewhere"})
 	if _, ok := known.Get(stopped); !ok {
 		t.Fatalf("UNKNOWN: the known-session store does not answer %s, so no answer could name it stopped", stopped)
 	}

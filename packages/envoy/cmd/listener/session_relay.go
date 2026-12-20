@@ -2042,7 +2042,12 @@ func relayRestartCallBudget() time.Duration {
 // storedFilter is the filter of sessionID's consumer for its stored interest topics, with the KV
 // revision of the interest row it was built from, read within ctx under the session's lock, which
 // the caller holds; or the error of the read or of the judgement that failed, which it logs unless
-// its connection was lost (storedFilterFailed).
+// its connection was lost (storedFilterFailed). A row missing while the session is not gone is
+// errInterestRowHeld (holdForMissingRow, which logs it): the restart sends no consumer call and
+// starts no pull, and retries on its backoff and at the session's next registration, which writes
+// the row (relayRetry). A row missing for a gone session is errInterestRowSessionGone, on which
+// the restart sends nothing either and the relay waits for the session's next registration
+// (relayEnded).
 //
 // The row is read from the bucket and not from the watched cache (storedTopics): a registration
 // on another listener may have added a topic this listener's watch has not delivered
@@ -2059,8 +2064,11 @@ func relayRestartCallBudget() time.Duration {
 // (bus.ErrRequestLostWithConnection).
 func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, error) {
 	topics, revision, err := storedTopics(ctx, m.registry, sessionID)
+	if errors.Is(err, errInterestRowMissing) {
+		topics, revision, err = m.delivery.holdForMissingRow(ctx, m.registry, m.sessions, sessionID, filterAfterRestart)
+	}
 	if err != nil {
-		if !errors.Is(err, bus.ErrRequestLostWithConnection) {
+		if !errors.Is(err, bus.ErrRequestLostWithConnection) && !errors.Is(err, errInterestRowHeld) && !errors.Is(err, errInterestRowSessionGone) {
 			m.logger.Warn("session relay could not read the session's interests; retrying", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		}
 		return nil, 0, err
@@ -2080,10 +2088,14 @@ func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]s
 
 // storedFilterFailed is the outcome of a restart whose read of the session's interests failed with
 // err (storedFilter), once it has released the session's lock: relayReconnected when the read's
-// connection was lost, and relayRetry, which storedFilter has logged, otherwise.
+// connection was lost, relayEnded for a gone session whose row is missing, and relayRetry, which
+// storedFilter or holdForMissingRow has logged, otherwise.
 func (m *sessionRelays) storedFilterFailed(run *relayRun, err error) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
-	if errors.Is(err, bus.ErrRequestLostWithConnection) {
+	switch {
+	case errors.Is(err, bus.ErrRequestLostWithConnection):
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "read the session's interests", err, true)
+	case errors.Is(err, errInterestRowSessionGone):
+		return bus.SessionConsumerStart{}, nil, relayEnded
 	}
 	return bus.SessionConsumerStart{}, nil, relayRetry
 }
@@ -2129,7 +2141,7 @@ func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrot
 			return wrote, filterWriteLanded
 		}
 		// Each failure is logged where it is met; a relay restart has no client to answer.
-		revision, outcome, err := m.delivery.storedFilterStep(ctx, m.registry, sessionID, filterAfterRestart)
+		revision, outcome, err := m.delivery.storedFilterStep(ctx, m.registry, m.sessions, sessionID, filterAfterRestart)
 		lost = cmp.Or(lost, lostConnection(err))
 		return revision, outcome
 	})

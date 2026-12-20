@@ -182,10 +182,9 @@ func dualRecordTargets(t *testing.T, ctx context.Context, conn *natsgo.Conn) {
 		return opened, opened
 	})
 	for _, sessionID := range []string{dualProjectSession, dualUnknownSession} {
-		if err := known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Title: "a stopped session"}); err != nil {
-			t.Fatalf("record %s as a known session: %v", sessionID, err)
-		}
-		// RecordWithin answers nil for a write it skipped too, so the record is read back from the
+		recordKnown(t, known, session.KnownSession{SessionID: sessionID, Title: "a stopped session"})
+		// A registration's write answers nil for a write it skipped too
+		// (session.KnownSessions.RecordRegistrationWithin), so the record is read back from the
 		// store's copy of the bucket.
 		testwait.Until(t, "the known-session store to hold the record of "+sessionID, func() (bool, bool) {
 			_, recorded := known.Get(sessionID)

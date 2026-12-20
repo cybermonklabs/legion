@@ -58,9 +58,9 @@ func TestAReleaseKeepsTheLaneTopicOfAClaimItDidNotFree(t *testing.T) {
 
 			if tc.frees {
 				assertRoleHolder(t, reg, role, "")
-				// Both topics the request named are gone, which leaves no record at all,
-				// and both are what the release answers it removed.
-				assertInterestMissing(t, reg, holder)
+				// Both topics the request named are gone, which leaves the record with no
+				// topics, and both are what the release answers it removed.
+				assertInterestTopicsForSession(t, reg, holder)
 				assertRemovedTopics(t, removed, roleTopic, releaseKeptTopic)
 				return
 			}
@@ -74,8 +74,8 @@ func TestAReleaseKeepsTheLaneTopicOfAClaimItDidNotFree(t *testing.T) {
 }
 
 // A release whose every named topic is kept makes no interest write at all, rather than one with
-// an empty list: an empty list is how removeInterestTopics is told to delete the whole record,
-// which would cost the session every topic it has over a release that took nothing.
+// an empty list: an empty list is how removeInterestTopics is told to remove every topic, which
+// would cost the session every topic it has over a release that took nothing.
 func TestAReleaseThatKeepsEveryTopicItNamedLeavesTheRecordWhole(t *testing.T) {
 	t.Parallel()
 	const (

@@ -88,19 +88,15 @@ var (
 //
 // Every write the walk makes is held by the listener's copy before the case reads a route, with no
 // wait on its watcher: a row is written to the bucket and read back through
-// store.Registry.RefreshAt, which caches the row it reads; a row is removed through
-// store.Registry.Remove and a registration written or deleted through the session registry, each
-// of which brings the copy up to the bucket before it returns. The cases are drawn from PCG(8474,
-// 12), a fixed seed. The test fails when fewer than 10,000 cases ran, and when no case drew its ids
-// at the bound. Control: an interests route that matches with no regard to a subject's project
-// token finds a counterexample.
+// store.Registry.RefreshAt, which caches the row it reads; a row's topics are removed through
+// store.Registry.Remove, which leaves the row with none, and a registration written or deleted
+// through the session registry, each of which brings the copy up to the bucket before it returns.
+// The cases are drawn from PCG(8474, 12), a fixed seed. The test fails when fewer than 10,000
+// cases ran, and when no case drew its ids at the bound. Control: an interests route that matches
+// with no regard to a subject's project token finds a counterexample.
 //
 // A case costs its walk's writes and four route reads: neither interests answer is decoded where it
-// matches, each sessions answer is read as its rows and no further, and a removal reads the key
-// back with one request (store.Registry.reconcileDeleted) rather than through a consumer. Before
-// that, under -race on a loaded dev box, 10,000 cases took 214 s: 94 s of writes (53 s of them
-// removals, 9.3 ms each), 84 s reading and decoding the two whole lists, 22 s the two filtered
-// answers and 8 s the scan (INFRA-7852).
+// matches, and each sessions answer is read as its rows and no further.
 func TestTheFilteredRoutesEqualTheListenersSubjectMatchOverTenThousandCases(t *testing.T) {
 	t.Parallel()
 	d, sessionClock := stalledSessionsRig(t)
@@ -398,17 +394,23 @@ func (w *filteredQueryWalk) put(item listenerwire.Interest) {
 	w.rows[item.SessionID] = item
 }
 
-// remove deletes sessionID's interest row as the administrator's DELETE /v1/interests/<session_id>
-// does (store.Registry.Remove, forced).
+// remove takes every topic off sessionID's interest row as the administrator's DELETE
+// /v1/interests/<session_id> does (store.Registry.Remove, forced), which leaves the row with no
+// topics and the rest of it as it was, and holds the row the store reads back, stamped by the
+// store's clock.
 func (w *filteredQueryWalk) remove(sessionID string) {
 	w.t.Helper()
 	if _, err := w.d.registry.Remove(testwait.Context(w.t), sessionID, nil, store.RoleReleaseAuthority{Force: true}); err != nil {
-		w.t.Fatalf("remove %s's interest row: %v", sessionID, err)
+		w.t.Fatalf("remove %s's interests: %v", sessionID, err)
 	}
-	if _, cached := w.d.registry.Cached(sessionID); cached {
-		w.t.Fatalf("the store still holds %s's interest row after its removal", sessionID)
+	read, _, err := w.d.registry.RefreshAt(testwait.Context(w.t), sessionID)
+	emptied := read.Wire()
+	want := w.rows[sessionID]
+	want.Topics, want.UpdatedAt = []string{}, emptied.UpdatedAt
+	if err != nil || !reflect.DeepEqual(emptied, want) {
+		w.t.Fatalf("the store reads %s's interest row back as %+v (%v) after its removal, want %+v", sessionID, emptied, err, want)
 	}
-	delete(w.rows, sessionID)
+	w.rows[sessionID] = emptied
 }
 
 // register writes sessionID's registration, stamped by the session registry's clock, and records
@@ -507,9 +509,9 @@ func (w *filteredQueryWalk) subject(crowded bool) string {
 	if crowded && w.rng.IntN(2) == 0 {
 		return "notifications.team.squad-" + strconv.Itoa(1+w.rng.IntN(2))
 	}
-	if len(w.rows) > 0 && w.rng.IntN(5) < 3 {
-		held := slices.Sorted(maps.Keys(w.rows))
-		row := w.rows[held[w.rng.IntN(len(held))]]
+	followed := slices.DeleteFunc(slices.Sorted(maps.Keys(w.rows)), func(sessionID string) bool { return len(w.rows[sessionID].Topics) == 0 })
+	if len(followed) > 0 && w.rng.IntN(5) < 3 {
+		row := w.rows[followed[w.rng.IntN(len(followed))]]
 		return w.form(w.literal(w.pick(row.Topics)))
 	}
 	project := w.pick(filteredQueryProjects)

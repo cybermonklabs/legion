@@ -198,7 +198,7 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		}
 		ctx := testwait.Context(t)
 		before := rig.harness.logs.Len()
-		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesB, "left-out test"); outcome != filterWriteLanded {
+		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, rig.deps.sessions, sesB, "left-out test"); outcome != filterWriteLanded {
 			t.Errorf("storedFilterStep for %s answered %v, want a write that landed", sesB, outcome)
 		}
 		logged(t, rig.harness.logs.String()[before:], sesB, "stored_row", leftOut...)
@@ -219,10 +219,7 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		if _, err := registry.Upsert(store.Interest{SessionID: sesC, MachineID: "other-machine"}, earlier); err != nil {
 			t.Fatalf("store %s's row as an earlier build stored it: %v", sesC, err)
 		}
-		ctx := testwait.Context(t)
-		if err := rig.known.RecordWithin(ctx, session.KnownSession{SessionID: sesC, Title: "an earlier build's session", Topics: earlier}); err != nil {
-			t.Fatalf("store %s's known-session record as an earlier build stored it: %v", sesC, err)
-		}
+		recordKnown(t, rig.known, session.KnownSession{SessionID: sesC, Title: "an earlier build's session", Topics: earlier})
 		testwait.Until(t, fmt.Sprintf("the caches to hold %s's earlier row and record with its left-out topics", sesC), func() (string, bool) {
 			row, cached := registry.CachedInterest(sesC)
 			record, known := rig.known.Get(sesC)

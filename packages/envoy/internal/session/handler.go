@@ -47,10 +47,11 @@ const (
 // A row that names another listener makes the message that listener's, whatever the record says:
 // the row names the listener the session registered through most recently (store's
 // mergeForUpsert), and that listener reads this message from its own durable too. A row that
-// names this listener, or no row, leaves the decision to the record. A stopped row names no
-// listener, so it leaves the decision to the record too.
+// names this listener, or no row, leaves the decision to the record. A stopped row, and a row an
+// emptying removal left with no topics, name no listener (store.Interest.Owner), so they leave the
+// decision to the record too.
 func HandleAgentMessage(machineID string, interest *store.Interest, readErr error) AgentOutcome {
-	if interest != nil && interest.MachineID != "" && interest.MachineID != machineID {
+	if interest != nil && interest.Owner() != "" && interest.Owner() != machineID {
 		return AgentOwnedElsewhere
 	}
 	switch {

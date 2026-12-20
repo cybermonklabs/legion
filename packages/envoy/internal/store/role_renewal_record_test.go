@@ -654,7 +654,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 					if stored := storedRoleClaim(t, rig.reg, role); !reflect.DeepEqual(stored, claimed) {
 						t.Fatalf("the claim is now %+v, want it as the store held it, %+v: the store gives the role to %q", stored, claimed, storeHolder)
 					}
-					assertNoInterestRecord(t, rig, holder)
+					assertInterestRecordEmptied(t, rig, holder)
 				})
 			}
 		})
@@ -688,7 +688,7 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 					if stored := storedRoleClaim(t, rig.reg, role); stored.Revision != 0 {
 						t.Fatalf("the claim is now %+v, want it released: the store gave the session the role", stored)
 					}
-					assertNoInterestRecord(t, rig, holder)
+					assertInterestRecordEmptied(t, rig, holder)
 				})
 			}
 		})
@@ -817,7 +817,7 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 
 	// A deregistration whose claim read fails frees nothing and fails, leaving the claim and the
 	// interest record for the caller's retry; with the read working it releases the claim and
-	// deletes the record.
+	// empties the record.
 	t.Run("release", func(t *testing.T) {
 		t.Parallel()
 		const (
@@ -840,7 +840,7 @@ func TestTheActHoldsOnAFailedRead(t *testing.T) {
 					if err != nil || stored.Revision != 0 {
 						t.Fatalf("with the claim read working the deregistration answered %v and left the claim %+v, want no error and the claim released", err, stored)
 					}
-					assertNoInterestRecord(t, rig, holder)
+					assertInterestRecordEmptied(t, rig, holder)
 					return
 				}
 				if !errors.Is(err, errClaimReadFailed) {

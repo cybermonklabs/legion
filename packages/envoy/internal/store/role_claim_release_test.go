@@ -19,12 +19,29 @@ var releasedByItsProcess = RoleReleaseAuthority{ClientInstanceID: roleClaimInsta
 
 // claimRoleAs gives sessionID role through the process instance names, as a client's own claim
 // does (SetRoleWithPrevious carries the claimant's client instance), so the stored claim says
-// which process holds the role and a release can be weighed against it.
+// which process holds the role and a release can be weighed against it. A claimant the bucket
+// holds no row of is registered first (registerBeforeClaim), as a client registers before it
+// claims.
 func claimRoleAs(t *testing.T, reg *Registry, sessionID, machineID, role, instance string) {
 	t.Helper()
+	registerBeforeClaim(t, reg, sessionID, machineID)
 	claim := RoleClaimRequest{SessionID: sessionID, MachineID: machineID, ClientInstanceID: instance, Role: role}
 	if _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
 		t.Fatalf("claim %s for %s as %q: %v", role, sessionID, instance, err)
+	}
+}
+
+// registerBeforeClaim stores sessionID's row with no topics where the bucket holds none, as the
+// session's registration does: a claim merges its role's lane topic only into a row the session's
+// registration stored (mergeStoredRow). A row the bucket holds, an undecodable one among them, is
+// left as it is.
+func registerBeforeClaim(t *testing.T, reg *Registry, sessionID, machineID string) {
+	t.Helper()
+	if _, _, err := reg.RefreshAt(context.Background(), sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		return
+	}
+	if _, err := reg.Upsert(Interest{SessionID: sessionID, MachineID: machineID}, nil); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
 	}
 }
 
@@ -57,7 +74,7 @@ const releaseKeptTopic = "notifications.team.release"
 // The interest half follows the claim in one way: the role's lane topic stays in the record
 // wherever the release freed no claim, because that topic is the interest half of a claim that
 // still stands and one record serves every process under one session id; the topic goes only
-// when the claim does. An empty topics is the session's own deregistration and deletes the
+// when the claim does. An empty topics is the session's own deregistration and empties the
 // record whatever the claim did.
 func TestAReleaseFreesARoleClaimOnlyForTheProcessTheClaimNames(t *testing.T) {
 	t.Parallel()
@@ -101,7 +118,7 @@ func TestAReleaseFreesARoleClaimOnlyForTheProcessTheClaimNames(t *testing.T) {
 					wantHolder = ""
 				}
 				assertRoleHolder(t, reg, role, wantHolder)
-				assertInterestMissing(t, reg, holder)
+				assertInterestTopicsForSession(t, reg, holder)
 			})
 		})
 	}
@@ -127,7 +144,7 @@ func TestAReleaseFreesNoClaimOfAnotherSession(t *testing.T) {
 	}
 
 	assertRoleHolder(t, reg, role, holder)
-	assertInterestMissing(t, reg, leaving)
+	assertInterestTopicsForSession(t, reg, leaving)
 	assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, contracts.RoleTopicPrefix+role)
 }
 
@@ -136,7 +153,7 @@ func TestAReleaseFreesNoClaimOfAnotherSession(t *testing.T) {
 // deregistration of its session frees it but the administrator's force
 // (RoleReleaseAuthority.frees): a release naming a process and one naming none read exactly like
 // a second process of that session, and leave the claim exactly as it stands. The
-// deregistration deletes the session's interest record either way.
+// deregistration empties the session's interest record either way.
 func TestAClaimThatNamesNoProcessIsFreedByNoReleaseButTheForce(t *testing.T) {
 	t.Parallel()
 	const (
@@ -168,7 +185,7 @@ func TestAClaimThatNamesNoProcessIsFreedByNoReleaseButTheForce(t *testing.T) {
 			} else if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, seeded) {
 				t.Fatalf("the claim after the release is %+v, want it exactly as it stood, %+v: an absent process matches nothing in a release", stood, seeded)
 			}
-			assertInterestMissing(t, reg, holder)
+			assertInterestTopicsForSession(t, reg, holder)
 		})
 	}
 }

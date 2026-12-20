@@ -194,9 +194,9 @@ func TestSubjectIndexFollowsTheInterestBucket(t *testing.T) {
 	if got := r.Match("m1", topic); len(got) != 1 {
 		t.Fatalf("a registry's own write matched %v at once, want the session", got)
 	}
-	if err := other.deleteInterest(t.Context(), "ses_idx"); err != nil {
-		t.Fatalf("delete the interest: %v", err)
+	if _, err := other.Remove(t.Context(), "ses_idx", nil, releasedByItsProcess); err != nil {
+		t.Fatalf("deregister the session: %v", err)
 	}
-	waitForMatches(t, r, "the watcher to deliver the other registry's delete of ses_idx", "m1", topic, 0)
-	waitForMatches(t, r, "the watcher to deliver the other registry's delete of ses_idx", "m1", "notifications.agent.ses_idx", 0)
+	waitForMatches(t, r, "the watcher to deliver the other registry's deregistration of ses_idx", "m1", topic, 0)
+	waitForMatches(t, r, "the watcher to deliver the other registry's deregistration of ses_idx", "m1", "notifications.agent.ses_idx", 0)
 }

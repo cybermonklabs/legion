@@ -865,7 +865,7 @@ func (r *Registry) setOwnRoleHolder(role, holder string, revision, epoch uint64)
 
 // forgetRoleHolder records that the claim of role at revision was deleted through a handle of
 // epoch. A delete does not return its marker's revision, so the view is fenced one past the
-// revision deleted, as deleteInterest fences the interest cache: a claim written since is later
+// revision deleted, as reconcileDeleted fences the interest cache: a claim written since is later
 // still, and applies.
 func (r *Registry) forgetRoleHolder(role string, revision, epoch uint64) {
 	if r.roleWatcher == nil {

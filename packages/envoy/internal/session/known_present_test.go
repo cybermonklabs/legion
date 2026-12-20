@@ -47,7 +47,7 @@ func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	if _, ok := known.Get("ses_before_present"); ok {
 		t.Fatal("the write made before the store opened its bucket is in the bucket, want nothing written")
 	}
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_after_present"}); err != nil {
+	if err := register(t, known, KnownSession{SessionID: "ses_after_present"}); err != nil {
 		t.Fatalf("a record after the store opened its bucket: %v", err)
 	}
 	if _, ok := known.Get("ses_after_present"); !ok {
@@ -99,7 +99,7 @@ func TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord(t *testing.T) {
 	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { _, ok := known.cached("ses_written_elsewhere"); return ok }) {
 		t.Fatal("the store's copy did not take a record written to the bucket created again")
 	}
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_own_write"}); err != nil {
+	if err := register(t, known, KnownSession{SessionID: "ses_own_write"}); err != nil {
 		t.Fatalf("the store's own write to the bucket created again: %v", err)
 	}
 }

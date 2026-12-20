@@ -757,18 +757,17 @@ func TestACorrectivePassThatFindsTheRecordAskingForNoConsumerReportsNothingLeftB
 // A fence whose read of the bucket after a write answers no row for the session plans no pass
 // from that answer: the filter that write left stands, and the live session goes on receiving
 // the topics it names (rowMovedUnder). A pass planned from no row sets the consumer's filter to
-// the session's agent subject alone, and the bucket answers no row for two reasons this
-// listener cannot tell apart, which cost differently. The row was deleted, as this case builds
-// it: the filter standing names topics the session's plugin drops the frames of, and the delete
-// of the session's record takes the consumer with it anyway (refollow, deleteConsumer). Or a
-// copy behind the bucket's leader has not got the key yet, which takes a deployment of more
-// than one replica (bus.KeyValue.Get): emptying the filter there drops every topic a live
-// session follows until its next heartbeat, 90 s away.
+// the session's agent subject alone, and the bucket answers no row for two reasons this listener
+// cannot tell apart, which cost differently. The bucket lost the row, as this case builds it: the
+// filter standing names what the session followed when the write read its row, as a rebuild that
+// reads the row missing keeps it (holdForMissingRow). Or a copy behind the bucket's leader has not
+// got the key yet, which takes a deployment of more than one replica (bus.KeyValue.Get): emptying
+// the filter there drops every topic a live session follows until its next heartbeat, 90 s away.
 //
-// The hook below deletes the row between the refollow's read and its consumer call, as DELETE
-// /v1/interests/<session_id> deletes it before anything deletes the consumer. The session's
-// record and consumer stand throughout, which is the shape the lagging copy's answer has too,
-// and is why the loop ends on an answer below the revision it wrote rather than passing again.
+// The hook below deletes the row's key past the registry between the refollow's read and its
+// consumer call, since every removal stores an emptied row rather than deleting it. The session's
+// record and consumer stand throughout, which is the shape the lagging copy's answer has too, and
+// is why the loop ends on an answer below the revision it wrote rather than passing again.
 func TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -781,9 +780,7 @@ func TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer(t *t
 	var once sync.Once
 	rig.deps.consumers.afterStoredRowRead = func() {
 		once.Do(func() {
-			// The delete DELETE /v1/interests/<session_id> makes of the whole row
-			// (store.RoleReleaseAuthority.Force), landing under the refollow's write.
-			if _, err := rig.harness.registry.Remove(context.Background(), sessionID, nil, store.RoleReleaseAuthority{Force: true}); err != nil {
+			if err := interestBucket(t, rig).Delete(sessionID); err != nil {
 				t.Errorf("delete %s's interest row under the refollow's write: %v", sessionID, err)
 			}
 		})

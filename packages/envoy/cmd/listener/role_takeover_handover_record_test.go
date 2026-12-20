@@ -113,9 +113,9 @@ func TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord(t *testing.T) {
 // no key the known-session bucket reads at all, whose read the handover's rule would answer 503 on
 // every try while the claim stands, a loop with no end. So the claim route answers 400 naming the
 // field before it writes anything: the role stays unclaimed. Each case fails where such a claim is
-// judged by the rule (503, or 200 with a refusal) or lands; the control is the same claim naming a
-// session id a consumer can be named for, which no session registered, so it lands and is answered
-// the rule's refusal as its warning.
+// judged by the rule (503, or 200 with a warning) or lands; the control is the same claim naming a
+// session id a consumer can be named for, which no session registered, so it lands, is judged by
+// the rule as pending - the bucket holds no record of that id - and writes its handover record.
 func TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400(t *testing.T) {
 	t.Parallel()
 	rig := newCopiesRig(t)
@@ -146,8 +146,13 @@ func TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400(t *testing.T) {
 				}
 				return
 			}
-			if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "no message of "+row.replaced+" is handed over") {
-				t.Errorf("a claim naming %q answered %d %s; want 200 with the rule's refusal as its warning", row.replaced, recorder.Code, recorder.Body.String())
+			var landed roleSetResponse
+			if err := json.Unmarshal(recorder.Body.Bytes(), &landed); recorder.Code != http.StatusOK || err != nil ||
+				!slices.ContainsFunc(landed.Warnings, func(warning string) bool { return strings.Contains(warning, row.replaced) }) {
+				t.Errorf("a claim naming %q answered %d %s; want 200 with the rule's warning naming it", row.replaced, recorder.Code, recorder.Body.String())
+			}
+			if n := rig.handoverRecords(t, handoverRole, row.replaced, handoverNew); n != 1 {
+				t.Errorf("role %s holds %d handover records from %s to %s; want exactly one, pending", handoverRole, n, row.replaced, handoverNew)
 			}
 			if err != nil || claim.HolderSessionID != handoverNew {
 				t.Errorf("role %s's claim names %q (%v); want %s", handoverRole, claim.HolderSessionID, err, handoverNew)

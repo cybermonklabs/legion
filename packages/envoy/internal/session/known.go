@@ -941,6 +941,14 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 // leader read that did not answer writes nothing and is the error: the principal this listener's
 // copy names can be one a later registration replaced, and no write may put it back.
 //
+// RecordWithin creates no record: where the bucket's leader holds no record of the session - its
+// stream holds no message for the key, or a delete or purge marker, or a put the server wrote - it
+// writes nothing and answers nil, whatever this listener's copy holds. Only a registration knows the
+// principal a record names (RecordRegistrationWithin). A record this write created would name none
+// recorded, and cmd/listener's handover gate refuses a handover from a session whose record says
+// so (recordedPrincipal), while it holds a handover from a session with no record pending until a
+// registration records one.
+//
 // A record whose encoding is past one NATS message is written in chunks and a manifest naming
 // them (kvchunk.Write), and the chunks of the record it replaces, as this listener's copy holds
 // it, are deleted once it lands; the store's sweep collects what a write that stopped part way
@@ -964,7 +972,8 @@ func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession) e
 // last_seen. admission is a registration's (RecordRegistrationWithin), whose write is fenced on
 // it and records the record's principal; every other write passes nil, a write that keeps the
 // stored principal: the principal the bucket holds, whatever principal the record carries
-// (RecordWithin, TouchWithin), so no write but a registration's ever writes a principal.
+// (RecordWithin, TouchWithin), so no write but a registration's ever writes a principal, or
+// creates a record.
 //
 // A write that keeps the stored principal skips an unchanged record on this listener's copy
 // alone, since it changes no principal. A registration's skip is confirmed by its admission,
@@ -980,13 +989,14 @@ func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession) e
 // beat writes nothing and is ErrPrincipalUnrecorded and ErrRecordWrittenSince
 // (RecordRegistrationWithin). A write that keeps the stored principal reads the record from the
 // bucket's leader, writes the principal the leader holds over that very revision, and reads the
-// leader again after a write another one beat, up to knownKeepAttempts times.
+// leader again after a write another one beat, up to knownKeepAttempts times. Where the leader
+// holds no record of the session, it writes nothing (RecordWithin says why).
 //
 // It returns nil after a successful write or a skipped write, when there is no watcher or the
 // record names no session, and when a write that keeps the stored principal finds that the bucket
-// was deleted. A registration's write that finds the bucket deleted returns
-// ErrKnownSessionsUnavailable; other failures return their error. A nil result does not promise
-// that a record was written.
+// was deleted or that its leader holds no record of the session. A registration's write that finds
+// the bucket deleted returns ErrKnownSessionsUnavailable; other failures return their error. A nil
+// result does not promise that a record was written.
 // RecordRegistrationWithin says what a registration's failure is read as, and cmd/listener's
 // answerRegistration how the registration route answers it. A subscription change (RecordWithin)
 // and a clean stop (TouchWithin) each answer whatever the write did, and the error is for the call
@@ -1050,14 +1060,14 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 			}
 			return fmt.Errorf("session: keep the principal of the known-session record of %s: %w", record.SessionID, err)
 		}
+		if stored.Kind != bus.LeaderPut {
+			return nil
+		}
 		record.Principal, record.PrincipalRecorded = leaderPrincipal(stored)
 		if buf, err = store.EncodeKeeping(record, unknown); err != nil {
 			return err
 		}
 		head := func(ctx context.Context, value []byte) (uint64, error) {
-			if stored.Kind == bus.LeaderAbsent {
-				return kv.CreateWithin(ctx, record.SessionID, value)
-			}
 			return kv.UpdateWithin(ctx, record.SessionID, value, stored.Revision)
 		}
 		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), head, nil)
@@ -1141,8 +1151,10 @@ func knownBucketGone(ctx context.Context, kv bus.KeyValue) bool {
 
 // TouchWithin moves sessionID's record to now, keeping its content, which is what a clean stop
 // writes: the session stopped, and a publish must still count it as a recipient of the topics it
-// followed. Its principal is the one the bucket holds, as RecordWithin keeps it. A session the
-// store holds no record of writes nothing, since a stop carries no topics of its own to record.
+// followed. Its principal is the one the bucket holds, as RecordWithin keeps it. A session this
+// listener's copy holds no record of writes nothing, since a stop carries no topics of its own to
+// record, and so does one whose record the bucket's leader no longer holds, whatever the copy
+// holds: as RecordWithin, a clean stop creates no record, which is a registration's alone to create.
 //
 // The write is made whatever the refresh-age throttle would say. A live session rewrites its
 // record at least once per KnownSessionRefreshAge, so at a clean stop the stored record is almost

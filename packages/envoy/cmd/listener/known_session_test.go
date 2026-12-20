@@ -76,6 +76,23 @@ func knownMatchedIDs(known *session.KnownSessions, topic string) []string {
 	return ids
 }
 
+// recordKnown writes record as the registration route writes a session's known-session record:
+// admitted as the record's principal first, then written at the admission's revision
+// (session.KnownSessions.AdmitRegistration, RecordRegistrationWithin). A row that needs the store
+// to know a session its own registration did not record writes the record so, since only a
+// registration creates one: an interest change or a clean stop of a session the bucket holds no
+// record of writes nothing (session.KnownSessions.RecordWithin).
+func recordKnown(t *testing.T, known *session.KnownSessions, record session.KnownSession) {
+	t.Helper()
+	admission, err := known.AdmitRegistration(testwait.Context(t), record.SessionID, record.Principal)
+	if err != nil {
+		t.Fatalf("admit %s's registration as %q: %v", record.SessionID, record.Principal, err)
+	}
+	if err := known.RecordRegistrationWithin(testwait.Context(t), admission, record); err != nil {
+		t.Fatalf("record %s's registration: %v", record.SessionID, err)
+	}
+}
+
 // A registration writes the session's record with the topics the registration stored, which are
 // the filter of the consumer it gave the session: every topic a registration stores is one a
 // stream subject captures, a team topic among them, so the record counts exactly the sessions a

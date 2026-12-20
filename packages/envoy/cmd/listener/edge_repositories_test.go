@@ -1632,15 +1632,20 @@ func TestAnEdgePruneLogsTheEndOfARunWhenTheSessionMovesToAnotherListener(t *test
 	requireRemovalRunEnd(t, rig, sessionID, "the session's interests are another listener's")
 }
 
-// A run of failed removals ends, logged, when the session's interest record is gone, as after its
-// deregistration. Control: with that end's line removed (the ended call for a session the list no
-// longer names), the pass logs no end line and the row fails.
+// A run of failed removals ends, logged, when the session's interest record is gone, as after the
+// interest reaper deletes the record of a session that is gone. Control: with that end's line
+// removed (the ended call for a session the list no longer names), the pass logs no end line and
+// the row fails.
 func TestAnEdgePruneLogsTheEndOfARunWhenTheSessionsRecordIsGone(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_edge_prune_gone"
 	rig := startFailedRemovalRun(t, sessionID)
-	if _, err := rig.deps.registry.Remove(t.Context(), sessionID, nil, store.RoleReleaseAuthority{Force: true}); err != nil {
-		t.Fatalf("deregister %s: %v", sessionID, err)
+	interests, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatalf("open the interest bucket: %v", err)
+	}
+	if err := interests.Delete(sessionID); err != nil {
+		t.Fatalf("delete %s's interest record: %v", sessionID, err)
 	}
 	testwait.Eventually(t, "the listener's copy of the interests to lose the session", func() bool {
 		items, err := rig.deps.registry.List()

@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 // interestCopyBehindKV is the interest bucket as a direct get of a replicated bucket can answer it:
@@ -27,15 +29,16 @@ func (kv interestCopyBehindKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.older, nil
 }
 
-// A session's interest deleted right after it was written is deleted even where the copy of the
-// interest bucket a direct get reaches is behind: the delete (deleteInterest) reads the record
-// from the bucket stream's leader. A copy that has not applied the subscribe answers that the
-// record is absent, and the delete deleted nothing; a copy one write behind answers the row
-// before the last subscribe, and the delete fenced on that row's revision was refused. Either
-// way the session's interest stood, and messages went on to a stopped session, until the
-// interest reaper. Control: with a current copy the same delete removes the record, so a row
-// fails only for the copy behind.
-func TestAnInterestDeleteRemovesTheRecordACopyBehindAnswers(t *testing.T) {
+// A deregistration right after a subscribe empties the session's row even where the copy of the
+// interest bucket a direct get reaches is behind and the registry's cache holds no row: a read
+// that finds no row is made again from the bucket stream's leader before it is believed, and a
+// write fenced on the revision of a row the bucket has replaced is refused and built again over
+// the leader's row (removeInterestTopics). A copy that has not applied the subscribe answers that
+// the record is absent, and a copy one write behind answers the row before the last subscribe;
+// believing either would leave the session following its topics, and messages going on to a
+// stopped session, until the interest reaper. Control: with a current copy the same deregistration
+// empties the row, so a row fails only for the copy behind.
+func TestADeregistrationEmptiesTheRowACopyBehindAnswers(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_interest_copy_behind"
 	for _, tc := range []struct {
@@ -50,8 +53,7 @@ func TestAnInterestDeleteRemovesTheRecordACopyBehindAnswers(t *testing.T) {
 			t.Parallel()
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			r := openRegistry(t, conn)
-			bucket := r.watcher.KV().Legacy()
+			r, bucket := coldRegistry(t, conn)
 			putInterest(t, bucket, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{"notifications.agent." + sessionID}}, r.now)
 			first, err := bucket.Get(sessionID)
 			if err != nil {
@@ -63,19 +65,19 @@ func TestAnInterestDeleteRemovesTheRecordACopyBehindAnswers(t *testing.T) {
 				t.Fatalf("read %s's latest row = %v (%v), want a revision past the first row's %d", sessionID, latest, err, first.Revision())
 			}
 			answered := tc.answer(first, latest)
-			useKV(t, r, interestCopyBehindKV{KeyValue: bucket, key: sessionID, older: answered})
+			// The watcher is never started, so the cache stays cold and every read of the row is
+			// the bucket's.
+			r.watcher = kvwatch.New("interest registry", withTwin(interestCopyBehindKV{KeyValue: bucket, key: sessionID, older: answered}, r.watcher.KV()), interestCache{r})
 			read, err := r.watcher.KV().Get(sessionID)
 			switch {
 			case answered == nil && !errors.Is(err, natsgo.ErrKeyNotFound),
 				answered != nil && (err != nil || read.Revision() != answered.Revision()):
 				t.Fatalf("a direct get of %s through the copy = %v (%v), want %v: the copy is not as the row needs it", sessionID, read, err, answered)
 			}
-			if err := r.deleteInterest(t.Context(), sessionID); err != nil {
-				t.Fatalf("delete %s's interest: %v", sessionID, err)
+			if _, err := r.Remove(t.Context(), sessionID, nil, RoleReleaseAuthority{Force: true}); err != nil {
+				t.Fatalf("deregister %s: %v", sessionID, err)
 			}
-			if _, err := bucket.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
-				t.Fatalf("the bucket holds %s's interest after its delete (read: %v), want no record: the record the copy behind answered was kept", sessionID, err)
-			}
+			requireRowWithNoTopics(t, bucket, sessionID, "m1", "the deregistration")
 		})
 	}
 }

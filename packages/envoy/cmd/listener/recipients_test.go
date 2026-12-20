@@ -79,10 +79,10 @@ func (rig *recipientRig) unsubscribe(t *testing.T, sessionID string, topics []st
 	rig.post(t, "/v1/interests/unsubscribe", unsubscribeBody(t, sessionID, topics...))
 }
 
-// removeInterest deletes sessionID's interest row through store.Registry.Remove, as a
-// deregistration does.
+// removeInterest takes every topic off sessionID's interest row through store.Registry.Remove, as
+// a deregistration does, which leaves the row with no topics.
 //
-// The delete is a case's setup, so it runs until the test binary's deadline (testwait.Context)
+// The removal is a case's setup, so it runs until the test binary's deadline (testwait.Context)
 // and not on a clock of its own: for a record past the NATS max payload it removes every chunk,
 // and beside 48 busy processes on four CPUs a fixed 5 s ran out, failing
 // TestAStoppedSessionPastTheMaxPayloadIsStillSentToAndCounted before it reached what it asks.
@@ -90,19 +90,20 @@ func (rig *recipientRig) removeInterest(t *testing.T, sessionID string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	if _, err := rig.harness.registry.Remove(ctx, sessionID, nil, store.RoleReleaseAuthority{}); err != nil {
-		t.Fatalf("remove %s's interest row: %v", sessionID, err)
+		t.Fatalf("remove %s's interests: %v", sessionID, err)
 	}
-	if _, cached := rig.harness.registry.CachedInterest(sessionID); cached {
-		t.Fatalf("%s still has an interest row after removal", sessionID)
+	if interest, cached := rig.harness.registry.CachedInterest(sessionID); !cached || len(interest.Topics) != 0 {
+		t.Fatalf("%s's interest row after the removal is %+v (held: %t), want it with no topics", sessionID, interest, cached)
 	}
 }
 
 // TestAStoppedSessionsSubscriptionsEndOnlyByUnsubscribeOrDeregistration stops two sessions
 // that follow the same topics. Deleting a session entry again must leave its stopped row.
-// Unsubscribing must leave the remaining topics stopped and delete the row when none are left.
-// Deleting the other interest row must remove all its topics at once. The routes and the session
-// delivery's consumer calls arm their bounds on a clock nothing moves (holdRouteBounds), as the
-// other rigs of this file do, so each request is answered by the bus and the code under test.
+// Unsubscribing must leave the remaining topics stopped, and the stopped row with no topics once
+// none are left. Deleting the other interest row must remove all its topics at once. The routes
+// and the session delivery's consumer calls arm their bounds on a clock nothing moves
+// (holdRouteBounds), as the other rigs of this file do, so each request is answered by the bus and
+// the code under test.
 func TestAStoppedSessionsSubscriptionsEndOnlyByUnsubscribeOrDeregistration(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -135,19 +136,13 @@ func TestAStoppedSessionsSubscriptionsEndOnlyByUnsubscribeOrDeregistration(t *te
 			t.Fatalf("GET /v1/interests/%s: %d %s; want a stopped row keeping %v", id, response.Code, response.Body, topics)
 		}
 	}
-	requireGone := func(id string) {
-		t.Helper()
-		if response := get(id); response.Code != http.StatusNotFound {
-			t.Fatalf("GET /v1/interests/%s: %d %s; want no row", id, response.Code, response.Body)
-		}
-	}
 	requireKept(unsub, a, b)
 	rig.deregister(t, unsub, "")
 	requireKept(unsub, a, b)
 	rig.post(t, "/v1/interests/unsubscribe", unsubscribeBody(t, unsub, b))
 	requireKept(unsub, a)
 	rig.post(t, "/v1/interests/unsubscribe", unsubscribeBody(t, unsub, a))
-	requireGone(unsub)
+	requireKept(unsub)
 
 	requireKept(deregister, a, b)
 	response := httptest.NewRecorder()
@@ -155,7 +150,7 @@ func TestAStoppedSessionsSubscriptionsEndOnlyByUnsubscribeOrDeregistration(t *te
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /v1/interests/%s: %d %s", deregister, response.Code, response.Body)
 	}
-	requireGone(deregister)
+	requireKept(deregister)
 }
 
 // publish sends one message on topic from recipientSender and fails on any answer but 200.
@@ -321,8 +316,8 @@ func TestAPublishCountsEverySessionTheTopicIsForOtherThanItsSender(t *testing.T)
 	// horizon, so it is counted and not running.
 	rig.storeSessionEntryOf(t, "ses_unresponsive", topic, rig.harness.sessionClock.Now().Add(-(session.LiveWindow + time.Minute)), session.Unresponsive)
 
-	// A session that stopped cleanly more than 20 minutes ago: its entry is gone. Remove its
-	// interest row, leaving its record alone to say it follows the topic.
+	// A session that stopped cleanly more than 20 minutes ago: its entry is gone. Take every topic
+	// off its interest row, leaving its record alone to say it follows the topic.
 	rig.register(t, "ses_stopped", []string{topic})
 	rig.clock.Advance(21 * time.Minute)
 	rig.stop(t, "ses_stopped")

@@ -2,10 +2,7 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
-
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -18,7 +15,8 @@ import (
 // deregistration failed for as long as the record stood. The write made after the refusal reads
 // the key from the stream's leader, reads a record the server wrote as no row of the session's
 // (bus.WrittenByServer), and replaces it at the sequence it is stored at with the session's own
-// row, the PUB topic not merged in; the deregistration deletes it at that sequence.
+// row, the PUB topic not merged in; a deregistration over it answers, and leaves the session's row
+// with no topics.
 func TestAWriteOverARepublishedRecordReplacesItAtItsTrueSequence(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -76,8 +74,6 @@ func TestAWriteOverARepublishedRecordReplacesItAtItsTrueSequence(t *testing.T) {
 		if _, err := reg.Remove(ctx, victim, nil, releasedByItsProcess); err != nil {
 			t.Fatalf("deregister %s over the record republished at %d: %v", victim, stored, err)
 		}
-		if _, err := kv.Get(victim); !errors.Is(err, natsgo.ErrKeyNotFound) {
-			t.Fatalf("Get(%s) after the deregistration = %v, want %v", victim, err, natsgo.ErrKeyNotFound)
-		}
+		requireRowWithNoTopics(t, kv, victim, "edge-a", "the deregistration")
 	})
 }

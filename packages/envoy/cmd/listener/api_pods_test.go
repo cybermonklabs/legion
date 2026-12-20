@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -53,6 +55,16 @@ func TestSendAndRoleSetThroughAPodWhoseCacheHasNotSeenTheRegistrationAnswer200(t
 		}
 		if holder, err := claimant.registry.RoleHolder("unseen"); err != nil || holder != "ses_unseen" {
 			t.Fatalf("unseen's holder after the role set = %q, %v; want ses_unseen", holder, err)
+		}
+		// The session registered no interest row, so the claim writes none and answers its row's
+		// topics as an empty list, which envoy-client's RoleSetWireSchema parses where it refuses
+		// null.
+		t.Logf("the role set of a session with no interest row answered %s", strings.TrimSpace(recorder.Body.String()))
+		if !strings.Contains(recorder.Body.String(), `"topics":[]`) {
+			t.Errorf("the role set answered %s, want topics as an empty list", recorder.Body.String())
+		}
+		if row, _, err := claimant.registry.RefreshAt(testwait.Context(t), "ses_unseen"); !errors.Is(err, nats.ErrKeyNotFound) {
+			t.Errorf("ses_unseen's interest row after the role set = %+v, %v; want none", row, err)
 		}
 	})
 }
@@ -472,15 +484,16 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 		busOutage(t, post(roleSetHandler(d, "test-machine", logger), "/v1/roles/set", claim), session.ErrWriteConflict)
 	})
 	t.Run("roles-set/ErrInterestTopicsNotMerged", func(t *testing.T) {
+		// The claim merges its role's lane topic only into a row the claimant registered.
 		d := registered(t)
+		subscribed(t, d, "notifications.team.example")
 		raceInterestWrites(t, d.registry, 0)
 		busOutage(t, post(roleSetHandler(d, "test-machine", logger), "/v1/roles/set", claim), store.ErrInterestTopicsNotMerged)
 	})
 	t.Run("roles-set/ErrInterestTopicsNotRemoved", func(t *testing.T) {
 		// A claim naming if_claim_revision makes one try, so the claim another session lands first
 		// leaves it unwritten, and its rollback removes the role's lane topic from the claimant's
-		// row. The merge that wrote the topic in is spared, and the row keeps another topic, so the
-		// rollback writes the row rather than deleting it.
+		// row. The merge that wrote the topic in is spared.
 		d := registered(t)
 		subscribed(t, d, "notifications.team.example")
 		raceInterestWrites(t, d.registry, 1)

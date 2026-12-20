@@ -163,6 +163,14 @@ var listenerSignals = []struct {
 		alarm: "bucket-missing", metric: "BucketsMissing",
 		filters: []string{"bucket-missing-filter"},
 	},
+	{
+		alarm: "interest-row-held", metric: "InterestRowsHeld",
+		filters: []string{"interest-row-held-filter"},
+	},
+	{
+		alarm: "handover-pending", metric: "HandoversPending",
+		filters: []string{"handover-pending-filter"},
+	},
 }
 
 // readPolicy is the execution-role policy that reads one secret, as the reference's json.dumps
@@ -339,7 +347,7 @@ func TestWebhookListenerTagsEachChildWithItsService(t *testing.T) {
 			tagged++
 		}
 	}
-	require.Equal(t, 11, tagged, "the log group, Cloud Map service, task definition, service and seven alarms")
+	require.Equal(t, 13, tagged, "the log group, Cloud Map service, task definition, service and nine alarms")
 }
 
 // The task definition comes after the policies its execution role reads the secrets with, and the
@@ -434,7 +442,7 @@ func TestWebhookListenerAlarmsNameItsLogGroup(t *testing.T) {
 			require.Equal(t, "/ecs/example-hooks", c.Inputs["logGroupName"].StringValue(), "%s's log group", name)
 		}
 	}
-	require.Equal(t, 7, alarms)
+	require.Equal(t, 9, alarms)
 }
 
 // regexTerm is a regular expression term of a CloudWatch Logs filter pattern: text between two `%`.

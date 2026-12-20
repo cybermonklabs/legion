@@ -89,6 +89,20 @@ func (r *Registry) RefreshAt(ctx context.Context, sessionID string) (Interest, u
 	return r.getWithRevision(ctx, sessionID, readBucket)
 }
 
+// RefreshAtLeader is RefreshAt read from the bucket stream's leader (bus.KeyValue.ReadFromLeader)
+// rather than whichever copy a direct get reaches: for a caller that acts on a missing row, which a
+// copy one write behind the leader can answer for a row the leader holds (cmd/listener's
+// holdForMissingRow). A session the stream holds no row for answers nats.ErrKeyNotFound, a delete
+// or purge marker included, and a row this build cannot decode answers ErrMalformedInterest, each
+// with the revision RefreshAt would fence a write of it on.
+func (r *Registry) RefreshAtLeader(ctx context.Context, sessionID string) (Interest, uint64, error) {
+	interest, revision, err := r.getWithRevision(ctx, sessionID, readLeader)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return interest, 0, err
+	}
+	return interest, revision, err
+}
+
 // interestRead is where readRow and getLatest read a session's row from.
 type interestRead uint8
 

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -215,7 +216,7 @@ func fenceFilterWrite(ctx context.Context, logger *logging.Logger, registry *sto
 		}
 		stands, landed = wrote, true
 		var err error
-		if _, newest, err = storedTopics(ctx, registry, sessionID); err != nil {
+		if _, newest, err = storedTopics(ctx, registry, sessionID); err != nil && !errors.Is(err, errInterestRowMissing) {
 			logger.Warn("session consumer filter written and left unjudged: the interest row could not be read again; the session's next heartbeat sets it",
 				slog.String("session_id", sessionID), slog.Uint64("wrote_revision", stands), slog.String("error", err.Error()))
 			return fmt.Errorf("%w: %w", errFilterUnjudged, err)
@@ -252,20 +253,21 @@ var (
 // row older than the one just written and writes that older row's filter, which is the loss this
 // fence exists to prevent, with the next pass's lagging read free to do it again.
 //
-// A newest of 0 ends it as well, where the bucket holds no row for the session: a delete of the
-// row, or that same lagging copy answering for a key it has not got yet. The two costs of
-// reading it wrong are not comparable. A filter left naming the topics of a row since deleted
-// delivers frames the session follows none of, which its plugin drops (refollow), and the delete
-// of a session's record takes its consumer with it anyway (deleteConsumer); a filter emptied to
-// the agent subject under a live session whose row a lagging copy has not got drops every topic
-// it follows until its next heartbeat.
+// A newest of 0 ends it as well, where the bucket holds no row for the session: a row the bucket
+// lost under the write, since a removal that empties a row stores it with no topics
+// (holdForMissingRow), or that same lagging copy answering for a key it has not got yet. The two
+// costs of reading it wrong are not comparable. A filter left naming the topics of a row since
+// lost delivers what the session followed when the write read it, and the delete of a session's
+// record takes its consumer with it anyway (deleteConsumer); a filter emptied to the agent
+// subject under a live session whose row a lagging copy has not got drops every topic it follows
+// until its next heartbeat.
 //
 // Of the two answers below wrote, only the 0 is one a test of this build can produce, and
 // TestAFenceWhoseBucketAnswersNoRowLeavesTheFilterItWroteOnALiveConsumer produces it by deleting
-// the row under a write, with the session's record and consumer left standing: against newest !=
-// wrote that case empties a live session's consumer to its agent subject. A copy answering a
-// revision between 1 and wrote takes a bucket of more than one replica and a read the queue
-// group hands to a copy that is behind, which nothing here chooses (bus.KeyValue.Get, which
+// the row's key under a write, with the session's record and consumer left standing: against
+// newest != wrote that case empties a live session's consumer to its agent subject. A copy
+// answering a revision between 1 and wrote takes a bucket of more than one replica and a read the
+// queue group hands to a copy that is behind, which nothing here chooses (bus.KeyValue.Get, which
 // records that no test of this build reads a lagging copy); a reader who wants to watch that
 // half fail needs a cluster (internal/testnats.StartCluster) with ENVOY_NATS_REPLICAS above 1
 // and a way to pin the read to a lagging member, or a bucket handle that answers the row at a
@@ -273,12 +275,13 @@ var (
 func rowMovedUnder(newest, wrote uint64) bool { return newest > wrote }
 
 // storedTopics is the topics of sessionID's interest row as the bucket holds it now, with the KV
-// revision it was read at: none where the session has no row (nats.ErrKeyNotFound), and none
-// where the row is one this build cannot decode (store.ErrMalformedInterest), whose topics
-// nothing routes. Both carry the revision all the same - a row this build cannot decode is
-// fenced on its own revision, and a session with no row answers 0 - so a write built from either
-// is fenced on what the bucket answered. Every other failure is the caller's to answer for, and
-// carries no revision.
+// revision it was read at. A row it can read no topics from is errInterestRowMissing: a session
+// the bucket holds no row for (nats.ErrKeyNotFound) answers errInterestRowAbsent at revision 0, and
+// a row this build cannot decode (store.ErrMalformedInterest) answers errInterestRowUndecodable at
+// its own revision while undecodableRowHolds, and no topics at that revision otherwise. A rebuild
+// of the session consumer's filter judges that answer (holdForMissingRow), and the fence's read
+// after a write takes the revision it carries (fenceFilterWrite). Every other failure is the
+// caller's to answer for, and carries no revision.
 //
 // The row is read from the bucket and never from the cache (store.Registry.RefreshAt): a caller
 // writing the session consumer's filter from what it reads must hold a registration this
@@ -286,10 +289,14 @@ func rowMovedUnder(newest, wrote uint64) bool { return newest > wrote }
 // on, which the fence reads this way too to see whether the row has moved (fenceFilterWrite).
 func storedTopics(ctx context.Context, registry *store.Registry, sessionID string) ([]string, uint64, error) {
 	row, revision, err := registry.RefreshAt(ctx, sessionID)
-	if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, store.ErrMalformedInterest) {
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
+		return nil, revision, errInterestRowAbsent
+	case errors.Is(err, store.ErrMalformedInterest) && undecodableRowHolds:
+		return nil, revision, errInterestRowUndecodable
+	case errors.Is(err, store.ErrMalformedInterest):
 		return nil, revision, nil
-	}
-	if err != nil {
+	case err != nil:
 		return nil, 0, err
 	}
 	return row.Topics, revision, nil
@@ -311,7 +318,8 @@ const (
 
 // storedFilterWrite holds the filter of sessionID's consumer to the topics the bucket's newest
 // row holds, every pass of it fenced on the revision that row was read at (fenceFilterWrite,
-// storedFilterStep). after names what the write follows, for the log.
+// storedFilterStep). after names what the write follows, for the log. sessions is the session
+// registry a pass that finds the row missing reads the session's record from (holdForMissingRow).
 //
 // It owns the three things its callers would otherwise each repeat (refollow, registerSession,
 // narrowFormerHolder): the listener that holds no session-consumer connection, which only a test
@@ -345,7 +353,7 @@ const (
 // unanswered failure (refollow), and a caller that must say what the filter left standing costs it
 // logs that itself (narrowFormerHolder).
 // Its budget uses the delivery's clock and covers both the lock wait and the fence's passes.
-func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string) error {
+func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string) error {
 	if m == nil || m.consumers == nil {
 		return errNoSessionConsumers
 	}
@@ -377,7 +385,7 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 		end := fenceFilterWrite(locked, m.logger, registry, sessionID, after, func() (uint64, filterWriteOutcome) {
 			var revision uint64
 			var outcome filterWriteOutcome
-			revision, outcome, last = m.storedFilterStep(locked, registry, sessionID, after)
+			revision, outcome, last = m.storedFilterStep(locked, registry, sessions, sessionID, after)
 			lost = cmp.Or(lost, lostConnection(last))
 			return revision, outcome
 		})
@@ -410,21 +418,31 @@ var errNoSessionConsumers = errors.New("this listener holds no session-consumer 
 // and ends the fence, there being no consumer for a filter of any row to stand on
 // (filterWriteSettled). after names what the write follows, for the log.
 //
-// A row it could not read, or whose topics it could not judge (storedRowFilter), is a pass that
-// planned nothing, and a call the server refused one that sent nothing: each leaves what the pass
-// before it left and ends the fence (filterWriteNotMade). A call whose answer did not come back may
-// have set this row's filter, so it is the fence's to judge like one that answered
-// (filterWriteLanded, consumerCallAnswered). The read's, the judgement's or the call's failure,
-// which it logs, is its third answer, nil for a pass that met none (storedFilterWrite). A request
-// that sent nothing because its connection was down (bus.RequestUnsent) is no failure it logs: the
-// pass made nothing, and its caller makes the fence again once the connection is back
-// (storedFilterWrite's relockAfterReconnect, and the relay's restart after settleFilter).
+// A row it found missing holds the pass (holdForMissingRow, which logs it) where the session is
+// not gone: it sends nothing and ends the fence (filterWriteNotMade), so the filter the consumer
+// has stands. Where the session is gone it sends nothing either and ends the fence with nothing
+// left to judge (filterWriteSettled). A row it could not read, or whose topics it could not judge
+// (storedRowFilter), is a pass that planned nothing, and a call the server refused one that sent
+// nothing: each leaves what the pass before it left and ends the fence (filterWriteNotMade). A
+// call whose answer did not come back may have set this row's filter, so it is the fence's to
+// judge like one that answered (filterWriteLanded, consumerCallAnswered). The read's, the
+// judgement's or the call's failure, which it logs, is its third answer, nil for a pass that met
+// none (storedFilterWrite). A request that sent nothing because its connection was down
+// (bus.RequestUnsent) is no failure it logs: the pass made nothing, and its caller makes the fence
+// again once the connection is back (storedFilterWrite's relockAfterReconnect, and the relay's
+// restart after settleFilter).
 //
 // It takes no lock and bounds nothing: the caller holds the session's lock over every pass of
 // the fence and bounds ctx (storedFilterWrite, and sessionRelays.settleFilter under a restart).
-func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessionID, after string) (uint64, filterWriteOutcome, error) {
+func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, after string) (uint64, filterWriteOutcome, error) {
 	topics, revision, err := storedTopics(ctx, registry, sessionID)
-	if bus.RequestUnsent(err) {
+	if errors.Is(err, errInterestRowMissing) {
+		topics, revision, err = m.holdForMissingRow(ctx, registry, sessions, sessionID, after)
+	}
+	switch {
+	case errors.Is(err, errInterestRowSessionGone):
+		return 0, filterWriteSettled, nil
+	case bus.RequestUnsent(err) || errors.Is(err, errInterestRowHeld):
 		return 0, filterWriteNotMade, err
 	}
 	if err != nil {

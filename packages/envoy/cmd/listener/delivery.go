@@ -171,6 +171,10 @@ type listenerDeliveryHandlerConfig struct {
 	// roleKeptUndecodable counts the kept copies a walk ended because no read can decode them
 	// (envoy_role_kept_undecodable_total, judgeKeptRoleCopy).
 	roleKeptUndecodable *metrics.Counter
+	// handoversPending counts the handover passes that copied nothing because the replaced
+	// session's known-session record is absent while its subject holds messages past its floor
+	// (envoy_listener_handovers_pending_total), each logged at ERROR (handoverPendingLine).
+	handoversPending *metrics.Counter
 	// roleKeptSweepWalked counts the kept copies the kept-role sweep's walks read
 	// (envoy_role_kept_sweep_walked_total, walkKeptCopies), one stream read each. Each walk reads
 	// from where the last completed pass left off through the newest kept copy at walk start.

@@ -476,7 +476,8 @@ func TestARoleReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T)
 // when its connection is cut under it, rather than waiting out its bound. The
 // listener's leader reads run so, among them: the delete of a
 // session's entry and its conditional delete (session.SessionRegistry.Delete and DeleteIf), the
-// delete of a session's interest row (store's deleteInterest), each read of a session's record
+// leader read of a session's interest row a deregistration writes over (store's
+// removeInterestTopics), each read of a session's record
 // through session.SessionRegistry.RefreshFromLeader (before its consumer is deleted, in the
 // interest and role claim reapers' test of a session the cache does not hold, in a soft claim's
 // reads of the holder it would take the role from, in the claim route's read of its claimant,

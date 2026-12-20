@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -260,6 +261,12 @@ type sessionDelivery struct {
 	// deadline here (budgetsUntilTheDeadline), so the bound does not count the test's work; a test
 	// build of the listener's binary sets it from storeRequestWaitBuild.
 	registrationCallBudget time.Duration
+	// interestRowHeld counts the rebuilds of a session consumer's filter held because the
+	// session's interest row was missing while the session was not gone
+	// (envoy_listener_interest_row_held_total, holdForMissingRow), by writer and cause, and
+	// rowsHeld is the sessions held now, which the minute's re-check empties (recheckHeldRows).
+	interestRowHeld *metrics.Counter
+	rowsHeld        interestRowsHeld
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
 	// filter update, an unsubscribe's filter update, the relay's restart at the ack floor, which
 	// deletes the consumer and creates it again when a message awaits an ack, and the one delete
@@ -578,7 +585,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		if m.beforeRepairPlan != nil {
 			m.beforeRepairPlan()
 		}
-		want, found, err := m.registeredTarget(ctx, d, sessionID, ackFloor)
+		want, found, err := m.registeredTarget(ctx, d, sessionID, ackFloor, after)
 		lost = cmp.Or(lost, err)
 		// Only registeredTargetBuilt goes on to the write below; each of the three findings
 		// that build no target leaves the fence something different (registeredFinding).
@@ -663,7 +670,8 @@ const (
 	// registeredRecordGone is a bucket that holds no record of the session
 	// (session.SessionRegistry.Refresh answering nats.ErrKeyNotFound): a clean stop or a reaper
 	// pass deleted it, and that delete takes the session's consumer too. Nothing of this
-	// session is left to repair, and nothing will repair it.
+	// session is left to repair, and nothing will repair it. A gone session whose interest row
+	// is missing (holdForMissingRow) is answered so too.
 	registeredRecordGone
 	// registeredNoConsumerDelivery is a record that records no consumer delivery
 	// (session.DeliveryConsumer): a record an earlier build left, which nothing delivers to and
@@ -671,9 +679,10 @@ const (
 	// registration this listener can give no consumer is refused by name and the handler then
 	// writes nothing (register, consumerFor).
 	registeredNoConsumerDelivery
-	// registeredReadFailed is a read of the record or of the interest row that did not answer.
-	// What the bucket holds is unknown, so the caller plans nothing and leaves the consumer as
-	// it is.
+	// registeredReadFailed is a read of the record or of the interest row that did not answer,
+	// or an interest row missing while the session is not gone (holdForMissingRow). What the
+	// bucket asks of the consumer is unknown, so the caller plans nothing and leaves the consumer
+	// as it is.
 	registeredReadFailed
 )
 
@@ -728,8 +737,11 @@ const (
 // caller that makes the repair again on the new connection (repairRegistered), and nil otherwise.
 // The line names the session, which is what an operator reading a pause in its delivery has to go
 // on. A record the bucket does not hold and one that records no consumer delivery are the bucket's
-// answers and no failure, so neither is logged here.
-func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64) (registeredConsumer, registeredFinding, error) {
+// answers and no failure, so neither is logged here. An interest row missing while the session is
+// not gone holds the repair as registeredReadFailed, logged by holdForMissingRow as a repair
+// after after: a target built from it would filter the consumer on the agent subject alone, or
+// create it so.
+func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, after string) (registeredConsumer, registeredFinding, error) {
 	entry, err := d.sessions.Refresh(ctx, sessionID)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
@@ -742,6 +754,15 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 		return registeredConsumer{}, registeredNoConsumerDelivery, nil
 	}
 	topics, revision, err := storedTopics(ctx, d.registry, sessionID)
+	if errors.Is(err, errInterestRowMissing) {
+		topics, revision, err = m.holdForMissingRow(ctx, d.registry, d.sessions, sessionID, repairWriter(after))
+	}
+	switch {
+	case errors.Is(err, errInterestRowSessionGone):
+		return registeredConsumer{}, registeredRecordGone, nil
+	case errors.Is(err, errInterestRowHeld):
+		return registeredConsumer{}, registeredReadFailed, nil
+	}
 	if err != nil {
 		m.logger.Warn("listener could not read the topics of a session whose consumer it is repairing",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
@@ -1366,7 +1387,7 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 	if err != nil || entry.Delivery != session.DeliveryConsumer {
 		return nil
 	}
-	if err := m.storedFilterWrite(ctx, d.registry, sessionID, filterAfterUnsubscribe); unanswered(err) {
+	if err := m.storedFilterWrite(ctx, d.registry, d.sessions, sessionID, filterAfterUnsubscribe); unanswered(err) {
 		return fmt.Errorf("set the filter of %s's session consumer: %w", sessionID, err)
 	}
 	return nil
@@ -1384,8 +1405,11 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 // is kept as the registration wrote it, since this write carries none
 // (session.KnownSessions.RecordWithin). A session the registry holds no entry for writes nothing:
 // it is stopped or gone, and a stop keeps the record it had (deleteSessionHandler). A listener
-// whose known-session bucket is not open writes nothing either. A failed write is this WARN and
-// nothing else: the route answers whatever the write did.
+// whose known-session bucket is not open writes nothing either. A row storedTopics finds missing
+// (errInterestRowMissing) is a read that failed: the record keeps the topics it names, as the
+// consumer keeps its filter (holdForMissingRow), since a removal that empties a row stores it with
+// no topics. A failed write is this WARN and nothing else: the route answers whatever the write
+// did.
 func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, logger *logging.Logger) {
 	entry, err := d.sessions.Get(sessionID)
 	if err != nil {
