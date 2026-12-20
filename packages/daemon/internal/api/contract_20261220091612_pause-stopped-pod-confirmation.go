@@ -1,6 +1,6 @@
 package api
 
-// 20261211012043 pause-stopped-pod-confirmation: both routes that record a person's confirmation
+// 20261220091612 pause-stopped-pod-confirmation: both routes that record a person's confirmation
 // that the workspace of an issue pod no path can read may go (`POST
 // /legion/v1/issues/pod-release-confirmation`, the controller's, and `POST
 // /legion/v1/operator/issues/pod-release-confirmation`, the operator's) record valid consent and
@@ -15,7 +15,7 @@ package api
 // Owed-only stops do not warn, and every act keeps its own safety fences, including for stops
 // recorded after confirmation. There is no automatic later enforcement. An older client may
 // ignore the header and still parse the unchanged 200 response; no JSON field is added.
-const pauseStoppedPodConfirmationContract = 20261211012043
+const pauseStoppedPodConfirmationContract = 20261220091612
 
 func init() {
 	registerEntry(contractEntry{id: pauseStoppedPodConfirmationContract, slug: "pause-stopped-pod-confirmation"})
