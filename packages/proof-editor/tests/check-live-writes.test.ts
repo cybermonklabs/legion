@@ -68,7 +68,10 @@ test("an entry with the site's key and count passes the fixture", () => {
 test("an entry whose count is not the number of sites the rule finds is refused", () => {
   const { output, status } = check(registry([{ ...SITE, sites: 2 }]));
   expect({ output, status }).toMatchObject({ status: 1 });
-  expect(lineNaming(output, "live-document.ts#applyToLiveDocument"), output).toBeDefined();
+  const line = lineNaming(output, "live-document.ts#applyToLiveDocument");
+  expect(line, output).toBeDefined();
+  // The count the entry registers, then the count found, then the one site found.
+  expect(line).toMatch(/\b2\b.*\b1\b.*live-document\.ts:5:/u);
 });
 
 test("an entry that names no site is refused", () => {

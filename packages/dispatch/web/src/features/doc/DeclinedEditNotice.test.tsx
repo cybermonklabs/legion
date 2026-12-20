@@ -102,38 +102,33 @@ test("a reason shown stays when another editor is destroyed or edited", () => {
   expect(notice().textContent).toBe(declinedEditWords(DELETION));
 });
 
-test("each type's sentence names the block", () => {
-  expect(declinedEditWords({ kind: "deletion", node: "requirement" })).toBe(
-    "This requirement has a list or other content that this version of Dispatch can show but not create. A deletion here could not be undone. To delete it, use the API or replace the document's Markdown."
-  );
-  expect(declinedEditWords({ kind: "move", node: "requirement" })).toBe(
-    "This section holds a requirement with a list or other content that this version of Dispatch can show but not create, so this version cannot move the section. To move it, use the API or replace the document's Markdown."
-  );
+test("each kind's sentence names the block's type in words, Undo and Redo name their action, and no two kinds say the same", () => {
+  const kinds = ["deletion", "move", "undo", "redo"] as const;
   for (const [node, words] of [
+    ["requirement", "requirement"],
     ["check", "check"],
     ["plan_task", "plan task"],
     ["reading", "reading"],
   ] as const) {
-    expect(declinedEditWords({ kind: "deletion", node })).toStartWith(`This ${words} has a list`);
-    expect(declinedEditWords({ kind: "move", node })).toStartWith(
-      `This section holds a ${words} with a list`
-    );
+    const sentences = kinds.map((kind) => declinedEditWords({ kind, node }));
+    for (const sentence of sentences) {
+      expect(sentence).toContain(`${words} `);
+    }
+    expect(new Set(sentences).size).toBe(kinds.length);
   }
+  expect(declinedEditWords({ kind: "undo", node: "check" })).toContain("Undo");
+  expect(declinedEditWords({ kind: "redo", node: "check" })).toContain("Redo");
 });
 
 test("a declined Undo or Redo shows a notice naming the action and the block's type, in the same status element", () => {
   render(<DeclinedEditNotice />);
   const element = notice();
   const document = view();
-  for (const [kind, action] of [
-    ["undo", "Undo"],
-    ["redo", "Redo"],
-  ] as const) {
+  for (const kind of ["undo", "redo"] as const) {
     document.onEditDeclined({ kind, node: "plan_task" });
     expect(notice()).toBe(element);
     expect(element.getAttribute("role")).toBe("status");
-    expect(element.textContent).toContain(action);
-    expect(element.textContent).toContain("plan task");
+    expect(element.textContent).toBe(declinedEditWords({ kind, node: "plan_task" }));
   }
   document.onLocalEdit();
   expect(element.textContent).toBe("");
@@ -146,7 +141,7 @@ test("a backstop's trip shows that the page's edits were not sent, in the same s
   document.onBackstopTripped();
   expect(notice()).toBe(element);
   expect(element.getAttribute("role")).toBe("status");
-  expect(element.textContent).not.toBe("");
+  expect(element.textContent).toBe(declinedEditWords({ kind: "unsent" }));
   document.onLocalEdit();
   expect(element.textContent).toBe("");
 });

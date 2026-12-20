@@ -77,14 +77,32 @@ export function frontLiveView(page: Page): Locator {
  * moves: without the switch it quantises `usedJSHeapSize` so heavily that reads either side of
  * a hundred megabytes of transcript come back identical (measured: a constant 131,000,000, where
  * the same page with the switch read 13.5 MB before any view and 213.6 MB with eight open). A
- * row whose claim is the heap asks for it itself:
+ * row whose claim is the heap asks for it itself, at the file's top level:
  * `test.use({ launchOptions: chromiumLaunch({ args: ["--enable-precise-memory-info"] }) })`.
+ * Playwright refuses that `test.use` inside a `test.describe` and then loads nothing of the file,
+ * so a row there reads `liveHeapBytes`, which needs no switch.
  */
 export function heapBytes(page: Page): Promise<number | null> {
   return page.evaluate(() => {
     const reported = (performance as Performance & { memory?: { usedJSHeapSize: number } }).memory;
     return reported?.usedJSHeapSize ?? null;
   });
+}
+
+/**
+ * The bytes the page's JavaScript heap holds once its garbage is collected, by Chromium's own
+ * count over CDP (`HeapProfiler.collectGarbage`, then `Runtime.getHeapUsage`), so one read is the
+ * heap the page keeps rather than what no collection has reached yet. It needs no launch switch.
+ */
+export async function liveHeapBytes(page: Page): Promise<number> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("HeapProfiler.collectGarbage");
+    const { usedSize } = await cdp.send("Runtime.getHeapUsage");
+    return usedSize;
+  } finally {
+    await cdp.detach();
+  }
 }
 
 /** What a live view's coming back cost, in the page's own milliseconds, and where that time

@@ -10,6 +10,7 @@
  *  process's room and store read at its own port, and a schema change the store announces to both */
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { declinedEditWords } from "../web/src/features/doc/DeclinedEditNotice";
 import { baseUrl, createIssue, createProject, editArtifact } from "./api";
 import {
   builtSchemaVersion,
@@ -35,6 +36,7 @@ import {
   placeCaret,
 } from "./editor";
 import type { DispatchProcess } from "./harness-processes";
+import { liveHeapBytes } from "./live-views";
 import { restoreProcesses, startProcess } from "./process-control";
 import { processRequest, readTree, type TreeNode, treeText, yjsStateOn } from "./process-hooks";
 import type { ProxiedSocket } from "./round-robin-proxy";
@@ -507,7 +509,7 @@ test("a seeded widened block survives the reader editor", async ({ browser }) =>
       await page.keyboard.press("ControlOrMeta+a");
       await page.keyboard.press("Delete");
       const notice = page.getByTestId("declined-edit");
-      await expect(notice).toHaveText(/^This requirement has a list or other content/);
+      await expect(notice).toHaveText(declinedEditWords({ kind: "deletion", node: "requirement" }));
       await expect(notice).toBeInViewport();
       await expect(block).toBeInViewport();
       expect(await editorBlock(page, WIDENED_ID), "the deletion leaves the editor's block").toBe(
@@ -652,8 +654,9 @@ test("an Undo of the requirement the page inserted keeps the list another proces
       ).toBe(held);
       expect(transport.closes(), "the declined Undo closed no document socket").toEqual([]);
       const notice = page.getByTestId("declined-edit");
-      await expect(notice, "the notice names Undo").toHaveText(/\bUndo\b/i);
-      await expect(notice, "the notice names the requirement").toContainText("requirement");
+      await expect(notice, "the notice names Undo and the requirement").toHaveText(
+        declinedEditWords({ kind: "undo", node: "requirement" })
+      );
 
       // The page's frames reach a process in the order it wrote them, so once a later edit is
       // stored, a deletion the Undo sent would be stored too.
@@ -691,20 +694,6 @@ test("an Undo of the requirement the page inserted keeps the list another proces
   }
 });
 
-/** The bytes the page's JavaScript heap holds, by Chromium's own count. `performance.memory`
- *  (`heapBytes`, e2e/live-views.ts) reads a quantised constant unless Chromium was launched with
- *  `--enable-precise-memory-info`, which only a file's own launch options set; CDP's count needs
- *  no switch. */
-async function heapUsed(page: Page): Promise<number> {
-  const cdp = await page.context().newCDPSession(page);
-  try {
-    const { usedSize } = await cdp.send("Runtime.getHeapUsage");
-    return usedSize;
-  } finally {
-    await cdp.detach();
-  }
-}
-
 // SLOW(>=2s): two processes and a seeded schema change
 test("a page holding the largest corpus file records its heap", async ({ browser }, testInfo) => {
   test.setTimeout(240_000);
@@ -720,10 +709,24 @@ test("a page holding the largest corpus file records its heap", async ({ browser
   });
   await answerAndAddReadings(issue.key, issue.primary_artifact_id, seed.readings);
   await shipContentCapability();
-  const first = markdown.split("\n").find((line) => line !== "" && !line.startsWith(":::"));
-  const { context, page } = await openOn(browser, "b", issue.key, first ?? "");
+  const prose = markdown
+    .split("\n")
+    .filter((line) => line.trim() !== "" && !line.startsWith(":::") && !line.startsWith("```"));
+  const first = prose[0] ?? "";
+  // The last line's words as the editor shows them, past any quote and list markers.
+  const last = (prose.at(-1) ?? "").replace(/^(>\s*)*([-*+]\s+|\d+\.\s+)?/u, "");
+  const { context, page } = await openOn(browser, "b", issue.key, first);
   try {
-    const heap = await heapUsed(page);
+    // Every write of the file was answered before the page opened, so one read of the store is
+    // what it holds while the page loads.
+    const [stored] = await heldOn(issue.primary_artifact_id);
+    const widened = widenedIn(stored?.tree ?? []);
+    expect(widened, "the file holds a block with a list").not.toEqual([]);
+    await expect(documentEditor(page), "the editor holds the file's last line").toContainText(last);
+    await expect
+      .poll(() => widenedInEditor(page), { message: "the editor holds every block with a list" })
+      .toEqual(widened);
+    const heap = await liveHeapBytes(page);
     testInfo.annotations.push({
       description: JSON.stringify({ file: name, heapBytes: heap }),
       type: "heap of a page holding the largest corpus file",
