@@ -2,16 +2,22 @@
 import {
   answerAsk,
   createIssue,
-  createComment,
   getAsk,
   patchIssue,
   requestApproval,
   withOpenedAsk,
 } from "./api";
 import { keptRewrite, rewriteRule, seedProject, seedSurface } from "./ask-card";
+import { registerCardHeadDetailRealTests } from "./ask-card-head-fixes-detail";
+import { registerCardHeadLayoutReal } from "./ask-card-head-fixes-layout";
 import {
+  auditCardHead,
+  DOCUMENT_HEAD_SURFACES,
+  expectHeadKind,
+  expectHeadOrder,
   HEAD_WIDTHS,
   openCardHead,
+  seedCardHeads,
   STUB_HEAD_SURFACES,
 } from "./ask-card-head-surfaces";
 import { setModelRules } from "./fake-model-helpers";
@@ -21,6 +27,8 @@ import { expect, type Locator, type Page, test } from "./test";
 const widths = [1440, 1024, 390] as const;
 const agent = { actor: { id: "e2e-head-controls", kind: "session" as const }, as: "agent" as const };
 test.use({ screenshot: "off" });
+registerCardHeadLayoutReal();
+registerCardHeadDetailRealTests();
 
 async function inboxCard(page: Page, id: string, rowId = id): Promise<Locator> {
   await page.goto("/?assignee=everyone");
@@ -46,7 +54,6 @@ test("priority shows and is pressable on every card @phone", async ({ page }) =>
   const decision = await seedSurface("decision block", { title: "Priority on a decision" });
   const answered = await seedSurface("decision block", { title: "Priority on an answered decision" });
   await answerAsk(answered.askId, { expected_edited_at: null, selected: ["Run it first"] }, { login: "alice" });
-  await createComment(answered.issueKey, { ask_id: answered.askId, body: "The decision is ready." }, agent);
   await patchIssue(answered.issueKey, { priority: 0, status: "done" });
   const thread = await seedSurface("reply thread", { title: "Priority on a thread" });
   const approvalIssue = await createIssue({ assignee: "alice", project: "DEMO", spec: "# Approval\n\nThe review is ready.\n", title: "Priority on an approval" });
@@ -59,12 +66,23 @@ test("priority shows and is pressable on every card @phone", async ({ page }) =>
     await page.setViewportSize({ width, height: 900 });
     for (const item of [
       { id: question.askId, key: question.issueKey, kind: "question", where: "inbox" },
-      { id: decision.askId, key: decision.issueKey, kind: "decision", where: "inbox" },
+      { id: decision.askId, key: decision.issueKey, kind: "decision", where: "block" },
       { id: approval.ask.id, key: approvalIssue.key, kind: "approval", where: "inbox" },
-      { id: answered.askId, key: answered.issueKey, kind: "answered decision on a done P0 issue", where: "reply" },
+      { id: answered.askId, key: answered.issueKey, kind: "answered decision on a done P0 issue", where: "thread" },
       { id: thread.askId, key: thread.issueKey, kind: "reply thread", where: "reply" },
     ] as const) {
-      const frame = await inboxCard(page, item.id, item.where === "reply" ? `reply:${item.id}` : item.id);
+      let frame: Locator;
+      if (item.where === "inbox" || item.where === "reply") {
+        frame = await inboxCard(page, item.id, item.where === "reply" ? `reply:${item.id}` : item.id);
+      } else {
+        const path = item.where === "block" ? "spec" : `threads/${item.id}?issue_page=new`;
+        await page.goto(`/issues/${item.key}/${path}`);
+        frame = page.locator(`[data-ask-card="${item.id}"]`).filter({ visible: true }).first();
+        await expect(frame, `${item.kind} at ${width}: card`).toBeVisible();
+        if (item.where === "block") {
+          frame = page.locator('[data-proof-block-type="ask"]').filter({ has: frame }).first();
+        }
+      }
       const priority = frame.locator("[data-ask-head-priority] button").first();
       await expect(priority, `${item.kind} at ${width}: priority`).toBeVisible();
       await expect(priority, `${item.kind} at ${width}: priority is available`).not.toHaveAttribute("aria-disabled", "true");
@@ -78,7 +96,7 @@ test("priority shows and is pressable on every card @phone", async ({ page }) =>
 });
 
 // SLOW(>=2s): each case exercises a failed and a successful rewrite and a refused answer.
-for (const surface of STUB_HEAD_SURFACES) {
+for (const surface of [...STUB_HEAD_SURFACES, ...DOCUMENT_HEAD_SURFACES]) {
   for (const width of HEAD_WIDTHS) {
     test(`card states keep the question and first control in place on ${surface} at ${width} @phone`, async ({ page }) => {
       test.setTimeout(120_000);
@@ -135,3 +153,27 @@ for (const surface of STUB_HEAD_SURFACES) {
   }
 }
 
+// SLOW(>=2s): the editor's live socket is needed by the two document hosts.
+test("document card heads keep their order and kind at each width @phone", async ({ page }) => {
+  test.setTimeout(300_000);
+  const scene = await seedCardHeads();
+  for (const width of HEAD_WIDTHS) {
+    for (const surface of DOCUMENT_HEAD_SURFACES) {
+      const frame = await openCardHead(page, scene, surface, width);
+      await expectHeadOrder(frame, scene, surface, width);
+      await expectHeadKind(frame, surface, width);
+    }
+  }
+});
+
+// SLOW(>=2s): the editor's live socket is needed by the two document hosts.
+test("document card heads pass the design audits @phone", async ({ page }) => {
+  test.setTimeout(300_000);
+  const scene = await seedCardHeads();
+  for (const width of HEAD_WIDTHS) {
+    for (const surface of DOCUMENT_HEAD_SURFACES) {
+      const frame = await openCardHead(page, scene, surface, width);
+      await auditCardHead(page, frame, surface, width);
+    }
+  }
+});

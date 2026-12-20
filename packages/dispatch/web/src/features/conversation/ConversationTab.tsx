@@ -18,9 +18,9 @@ import {
 
 import { api, issueStateRequest } from "../../api/client";
 import { anyPendingMutation } from "../../api/pending-writes";
-import { whoAmIQuery } from "../../api/queries";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { UserState } from "../../api/types";
+import type { IssueDetails, UserState } from "../../api/types";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -41,10 +41,12 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { placeInView, whatScrolls } from "../doc/readers-place";
+import type { AskCardHead } from "../inbox/AskCard";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
@@ -107,6 +109,19 @@ const FILTERS: readonly { readonly label: string; readonly value: ConversationFi
   { label: "Closed", value: "closed" },
 ];
 
+/** Select only facts an ask head uses, so other issue updates do not redraw the turns. */
+function issueHeadFacts(issue: IssueDetails): Pick<AskCardHead, "issue" | "priority"> {
+  return {
+    issue: { key: issue.key, status: issue.status, title: issue.title },
+    priority: {
+      priority: issue.priority,
+      priority_from: issue.priority_from,
+      resolved_priority: issue.resolved_priority,
+      urgentMark: "square",
+    },
+  };
+}
+
 /**
  * The issue's Conversation. Its groups, in this order (the layout rule of
  * `packages/dispatch/web/src/AGENTS.md`):
@@ -157,6 +172,7 @@ export const ConversationTab = memo(function ConversationTab({
   // Comments whose card's own reply the store holds, out or refused.
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
+  const issueHead = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH, select: issueHeadFacts });
   // The four reads the list is built from, each the issue's whole set once it has answered: a
   // conversation is listed however old it is, which no window of the event log could promise.
   // The asks are a read of this tab's own: this tab draws each ask's thread and asks the list
@@ -657,6 +673,7 @@ export const ConversationTab = memo(function ConversationTab({
         comment !== undefined && commentActions.actionFailure?.id === comment.root.id
           ? commentActions.actionFailure
           : undefined,
+      askHead: item.kind === "ask" ? issueHead.data : undefined,
       asksUpdatedAt: item.kind === "ask" ? asks.dataUpdatedAt : 0,
       current,
       currentReplyId: current ? focus?.replyId : undefined,
