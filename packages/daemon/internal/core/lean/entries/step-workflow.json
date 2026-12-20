@@ -8437,6 +8437,11 @@
       "name": "Workflow.Witnesses.WorkOnMainVerdict.control_naming_failed_beside_approval_refused",
       "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
       "test": "TestLean_Witnesses_WorkOnMainVerdict_control_naming_failed_beside_approval_refused"
+    },
+    {
+      "name": "Workflow.Faults.ReviewerVerdictRead.needRejection_names",
+      "module": "Cores.Workflow.Faults.ReviewerVerdictRead",
+      "test": "TestLean_Faults_ReviewerVerdictRead_needRejection_names"
     }
   ],
   "faults": [
@@ -8903,14 +8908,14 @@
       "valid_test": "TestLean_Faults_StartPointClosesOther_unchanged"
     },
     {
-      "id": "attest-names-only",
+      "id": "reviewer-verdict-read",
       "kind": "lean",
-      "module": "Cores.Workflow.Faults.AttestNamesOnly",
+      "module": "Cores.Workflow.Faults.ReviewerVerdictRead",
       "refutes": "Workflow.AttestRules.attestationOf_code",
-      "witness": "Workflow.Faults.AttestNamesOnly.refutes",
-      "test": "TestLean_Faults_AttestNamesOnly_refutes",
-      "valid": "Workflow.Faults.AttestNamesOnly.controls",
-      "valid_test": "TestLean_Faults_AttestNamesOnly_controls"
+      "witness": "Workflow.Faults.ReviewerVerdictRead.refutes",
+      "test": "TestLean_Faults_ReviewerVerdictRead_refutes",
+      "valid": "Workflow.Faults.ReviewerVerdictRead.controls",
+      "valid_test": "TestLean_Faults_ReviewerVerdictRead_controls"
     },
     {
       "id": "round-stuck-opened",

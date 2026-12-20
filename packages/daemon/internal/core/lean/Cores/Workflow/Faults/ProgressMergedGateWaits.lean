@@ -68,7 +68,7 @@ def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppi
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
+    if step.phase == Reviewing && row.decision.state == DecisionApproved && (!onMain t || row.commit == "") then
       head := row.decision.head
     if head == "" && t.pullState != "" then
       head := t.pullHead
@@ -197,7 +197,8 @@ def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : 
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let merged := mergedFailure st.s t row
-    let rejected := (row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested) && !merged
+    let rejected := (verdictOf t row.role row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested) &&
+      !merged
     if !implements t && (!joinedCurrent settled.tasks t || mayRejoinAttester st.s t && (rejected || unreported row)) then
       st := rejoinAttester st ti
       continue
@@ -428,6 +429,7 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
     st := if merged then goesOnFailedGate gate st' ti carried ended worked
       else if onMain t && (namedFailed st'.s t row).length > 0 then
         returnWorkGate gate st' ti 0 carried "" ended worked
+      else if onMain t then moveOnGate gate (tellRequestOnMain st' t row «at») ti carried ended worked
       else settleRoundGate gate st' ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with

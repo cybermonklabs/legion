@@ -480,7 +480,6 @@ MODULES = {
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.EntryZeroRuns",
-        "Cores.Workflow.Faults.AttestNamesOnly",
         "Cores.Workflow.Faults.AttestWaitKeepsOwed",
         "Cores.Workflow.Faults.AttesterUnreadWaits",
         "Cores.Workflow.Faults.AttestingApprovalRefused",
@@ -562,6 +561,7 @@ MODULES = {
         "Cores.Workflow.Faults.ReviewReturnRefused2",
         "Cores.Workflow.Faults.ReviewReturnSol",
         "Cores.Workflow.Faults.ReviewReturnWholeSol",
+        "Cores.Workflow.Faults.ReviewerVerdictRead",
         "Cores.Workflow.Faults.RevokeLoop",
         "Cores.Workflow.Faults.RevokeOnMain",
         "Cores.Workflow.Faults.RevokeWaitKeepsOwed",
@@ -735,9 +735,6 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ApprovalAfterRejoin": [
         "Cores.Workflow.RejoinRound",
-    ],
-    "Cores.Workflow.Faults.AttestNamesOnly": [
-        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.AttestWaitKeepsOwed": [
         "Cores.Workflow.StartAgentRelease",
@@ -1054,6 +1051,9 @@ MODULES = {
     "Cores.Workflow.Faults.ReviewReturnWholeSol": [
         "Cores.Workflow.Faults.ReviewReturnSol",
         "Cores.Workflow.Rows.ReturnWhole",
+    ],
+    "Cores.Workflow.Faults.ReviewerVerdictRead": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.RevokeLoop": [
         "Cores.Workflow.Witnesses.RevokeInputs",

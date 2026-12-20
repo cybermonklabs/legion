@@ -364,6 +364,7 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
     let (merged, st') := recordMergedDefects st t row r
     st := if merged then goesOnFailed st' ti carried ended worked
       else if onMain t && (namedFailed st'.s t row).length > 0 then returnWork st' ti 0 carried "" ended worked
+      else if onMain t then moveOn (tellRequestOnMain st' t row «at») ti carried ended worked
       else settleRound st' ti row (reviewRound s t (Case.row s r) «at») «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
@@ -1155,7 +1156,8 @@ def mergedOf (s : State) (t : Core.Time) (r : Report) : Bool :=
 
 /-- The defects `recordDefect` emits from the state `x` for the tasks `ids` that step `T.at` of `T` failed: one each,
 holding the report's role, commit, summary and record, the source run of the finding (entry 0 and `noRun` where the
-step has no run), the report's key `key` where every named task is on main (`allOnMain`), and that fact. -/
+step has no run), the report's key `key` where every named task is on main (`allOnMain`), that fact, and the key of
+the failure of that task's work on main (`failureKey` of the task `x` holds of the id). -/
 def defectEffects (x : State) (T : Task) (row : Row) (r : Report) (key : String) (allOnMain : Bool)
     (ids : List String) : List Effect :=
   ids.map fun id =>
@@ -1167,7 +1169,7 @@ def defectEffects (x : State) (T : Task) (row : Row) (r : Report) (key : String)
           !(entryRun x.runs T.id T.«at» r.role).2,
         sourceTask := T.id, sourcePlace := T.«at», sourceEntry := (entryRun x.runs T.id T.«at» r.role).1.entry,
         sourceAttempt := T.joinAttempt, reportKey := key, allOnMain,
-        noRun := !(entryRun x.runs T.id T.«at» r.role).2 } }
+        noRun := !(entryRun x.runs T.id T.«at» r.role).2, failureKey := failureKey x (taskOf x.tasks id).1 } }
 
 /-- The defects `recordMergedDefects` records from `st`: one of each named task on main. -/
 def defectsAt (st : Stepping) (T : Task) (row : Row) (r : Report) : List Effect :=
@@ -1181,6 +1183,35 @@ def defectsOf (s : State) (t : Core.Time) (r : Report) : List Effect :=
   if (Case.stands s r == Reviewing) = true then defectsAt (takenSt s t r) (Case.task s r) (completedRow s t r) r
   else if ((Case.stands s r == Testing || Case.stands s r == StepPhase) && r.verdict == VerdictFail) = true then
     defectsAt (stepTaken s t r) (Case.task s r) (completedRow s t r) r
+  else []
+
+/-- The told record `tellFailStands` writes for the fail of `r` in `T`'s step (`tellOnce`'s key, on `T`'s own pull
+request at the head of the fail). -/
+def failTold (x : State) (T : Task) (r : Report) : Told :=
+  { kind := ToldFailureOnMain,
+    key := s!"{x.issue}:{x.generation}:{T.id}:{(entryRun x.runs T.id T.«at» r.role).1.entry}:{T.joinAttempt}:{ownPullName T.id}:{r.commit}" }
+
+/-- The tell `tellFailStands` emits from the state `x` for the fail of `r` in `T`'s step, failing `failed`: the role
+message to the report's claim that its fail stands, where its told record (`failTold`) is new, the claim is some and
+the issue's key is an issue key; none elsewhere. -/
+def failTellOf (x : State) (T : Task) (r : Report) (failed : List String) : List Effect :=
+  if x.told.contains (failTold x T r) = false ∧ r.claim ≠ "" ∧ isIssueKey x.issue = true then
+    [{ (default : Effect) with
+      kind := EffectRoleMessage
+      message := { «to» := r.claim, role := r.role, body := failStandsOnMainWords T.id r.commit failed } }]
+  else []
+
+/-- The tell `recordMergedDefects` emits after its defects from `st`: where every named task is on main, the tell that
+the fail stands (`failTellOf`); none elsewhere. -/
+def failTellsAt (st : Stepping) (T : Task) (row : Row) (r : Report) : List Effect :=
+  if onMainFailure st.s (namedFailed st.s T row) = true then failTellOf st.s T r (namedFailed st.s T row) else []
+
+/-- The tells a report emits after its defects, in the branch that reads its failure, from the stepping that branch
+starts at (`failTellsAt`); none elsewhere. -/
+def failTellsOf (s : State) (t : Core.Time) (r : Report) : List Effect :=
+  if (Case.stands s r == Reviewing) = true then failTellsAt (takenSt s t r) (Case.task s r) (completedRow s t r) r
+  else if ((Case.stands s r == Testing || Case.stands s r == StepPhase) && r.verdict == VerdictFail) = true then
+    failTellsAt (stepTaken s t r) (Case.task s r) (completedRow s t r) r
   else []
 
 /-- A report that reads no failure records no defect. -/
@@ -1869,6 +1900,9 @@ theorem afterTaken_reviewing (hc : Case.current s r = true)
         goesOnFailed (reviewBase s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r)
       else if ownReturns s t r = true then
         returnWork (reviewBase s t r) (Case.index s r) 0 (carried s t r) "" (ended s t r) (worked s t r)
+      else if onMain (Case.task s r) = true then
+        moveOn (tellRequestOnMain (reviewBase s t r) (Case.task s r) (completedRow s t r) t) (Case.index s r)
+          (carried s t r) (ended s t r) (worked s t r)
       else
         settleRound (reviewBase s t r) (Case.index s r) (completedRow s t r)
           (reviewRound s (Case.task s r) (Case.row s r) t) t (carried s t r) (ended s t r) (worked s t r))) := by
@@ -1929,6 +1963,23 @@ theorem taskIndex_found_proof {l : List Task} {id : String} (h : (taskIndex l id
     simp only [hf]
     refine ⟨hj, ?_⟩
     simpa [List.getD_eq_getElem?_getD, hj] using hp
+
+/-- A task `taskOf` returns that stands on main is the task asked for: the default task it returns otherwise is not on
+main. -/
+theorem taskOf_id_of_onMain {l : List Task} {a : String} (h : onMain (taskOf l a).1 = true) :
+    (taskOf l a).1.id = a := by
+  unfold taskOf at h ⊢
+  rcases hti : taskIndex l a with ⟨i, ok⟩
+  rw [hti] at h
+  cases ok
+  · dsimp only at h
+    simp only [Bool.false_eq_true, ↓reduceIte] at h
+    exact absurd h (by decide)
+  · have := (taskIndex_found_proof (l := l) (id := a) (by rw [hti])).2
+    rw [hti] at this
+    dsimp only
+    simp only [↓reduceIte]
+    exact this
 
 theorem taskIndex_map {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (id : String) :
     taskIndex l id = taskIndex l' id := by
@@ -2786,23 +2837,35 @@ theorem emitAll_append (st : Stepping) (a b : List Effect) : emitAll st (a ++ b)
   unfold emitAll
   rw [List.foldl_append]
 
-/-- The defects `recordMergedDefects` records are emitted one after another. -/
-theorem defectFold_emitAll (T : Task) (row : Row) (r : Report) (k : String) (b : Bool) :
-    ∀ (ids : List String) (st : Stepping),
-    ids.foldl (fun st id => recordDefect st T id r.role r.commit row.summary row.record k b) st =
+/-- The defects `recordMergedDefects` records are emitted one after another, each of the task the list `tasks` of the
+stepping the fold starts at holds of its id, which is that task's id: a named task on main
+(`taskOf_id_of_onMain`). -/
+theorem defectFold_emitAll (T : Task) (row : Row) (r : Report) (k : String) (b : Bool) (tasks : List Task) :
+    ∀ (ids : List String) (st : Stepping), st.s.tasks = tasks → (∀ id ∈ ids, (taskOf tasks id).1.id = id) →
+    ids.foldl (fun st id => recordDefect st T (taskOf tasks id).1 r.role r.commit row.summary row.record k b) st =
       emitAll st (defectEffects st.s T row r k b ids)
-  | [], _ => rfl
-  | id :: ids, st => by
-    rw [List.foldl_cons, defectFold_emitAll T row r k b ids]
+  | [], _, _, _ => rfl
+  | id :: ids, st, h, hid => by
+    rw [List.foldl_cons, defectFold_emitAll T row r k b tasks ids _ (by rw [← h]; rfl)
+      (fun i hi => hid i (List.mem_cons_of_mem _ hi))]
+    have h1 := hid id List.mem_cons_self
+    subst h
+    unfold recordDefect
+    rw [h1]
     rfl
+
+/-- Each named task on main the fold of `recordMergedDefects` records is found by its id. -/
+theorem namedOnMain_id (x : State) (T : Task) (row : Row) :
+    ∀ id ∈ (namedFailed x T row).filter (fun id => onMain (taskOf x.tasks id).1), (taskOf x.tasks id).1.id = id :=
+  fun _ hid => taskOf_id_of_onMain (List.mem_filter.1 hid).2
 
 /-- Where the failure names some task not on main, `recordMergedDefects` emits the defects of the named tasks on main
 and changes nothing else. -/
 theorem recordMergedDefects_emitAll {st : Stepping} {T : Task} {row : Row} {r : Report}
     (h : onMainFailure st.s (namedFailed st.s T row) = false) :
     recordMergedDefects st T row r = (false, emitAll st (defectsAt st T row r)) := by
-  have hf := defectFold_emitAll T row r "" false
-    ((namedFailed st.s T row).filter fun id => onMain (taskOf st.s.tasks id).1) st
+  have hf := defectFold_emitAll T row r "" false st.s.tasks
+    ((namedFailed st.s T row).filter fun id => onMain (taskOf st.s.tasks id).1) st rfl (namedOnMain_id _ _ _)
   unfold recordMergedDefects defectsAt
   simp only [h, Bool.false_eq_true, ↓reduceIte, hf]
 
@@ -2820,7 +2883,7 @@ theorem recordMergedDefects_open {st : Stepping} {T : Task} {row : Row} {r : Rep
 
 /-- On a plan that does not attest, a failure names at most the step's own task. -/
 theorem namedFailed_off {x : State} (ha : x.attests = false) (T : Task) (row : Row) :
-    namedFailed x T row = if rowSendsBack T row then [T.id] else [] := by
+    namedFailed x T row = if rowSendsBack x T row then [T.id] else [] := by
   unfold namedFailed
   simp [attestedInputs_off ha]
 
@@ -2830,7 +2893,7 @@ theorem recordMergedDefects_off {st : Stepping} {T : Task} {row : Row} {r : Repo
   apply recordMergedDefects_none
   have h1 : onMainFailure st.s (namedFailed st.s T row) = false := hm
   rw [namedFailed_off ha] at h1 ⊢
-  by_cases hsb : rowSendsBack T row = true
+  by_cases hsb : rowSendsBack st.s T row = true
   · simp only [hsb, ↓reduceIte] at h1 ⊢
     intro id hid
     simp only [List.mem_singleton] at hid
@@ -2948,10 +3011,12 @@ theorem testFailSt_off_main (hv : Valid s r) (ha : s.attests = false) (hT : onMa
     (hs : Case.stands s r = Testing ∨ Case.stands s r = StepPhase) (hf : r.verdict = VerdictFail) :
     (testFailSt s t r).1 = true := by
   have hS : (stepTaken s t r).s.attests = false := by rw [stepTaken_off ha hv.2]; exact ha
-  have hsb : rowSendsBack (Case.task s r) (completedRow s t r) = true := by
-    unfold rowSendsBack
+  have hsb : rowSendsBack (stepTaken s t r).s (Case.task s r) (completedRow s t r) = true := by
+    have hT' := hT
+    simp only [Case.task] at hT'
+    unfold rowSendsBack verdictOf
     rw [completedRow_verdict, hf]
-    rcases hs with h | h <;> simp [Case.stands] at h <;> simp [h]
+    rcases hs with h | h <;> simp [Case.stands] at h <;> simp [h, hT']
   show onMainFailure (stepTaken s t r).s (namedFailed (stepTaken s t r).s (Case.task s r) (completedRow s t r)) = true
   rw [namedFailed_off hS, hsb]
   have ht : (stepTaken s t r).s.tasks = s.tasks := by rw [stepTaken_off ha hv.2]; rfl
@@ -3252,16 +3317,47 @@ theorem reviewFrom_same : Same (reviewFrom s t r).effects ((takenSt s t r).effec
   unfold Same
   rw [reviewFrom_effects, List.map_append, List.map_append, stamped_unId]
 
-/-- `recordMergedDefects` emits the defects of the named tasks on main and nothing else; the mark it may set on the row
-emits nothing. -/
+/-- `tellFailStands` writes only told records, and emits the tell that the fail stands where it is new
+(`failTellOf`). -/
+theorem tellFailStands_effects (x : Stepping) (T : Task) (r : Report) (failed : List String) :
+    (tellFailStands x T r.role r.commit r.claim failed).effects.map unId =
+      x.effects.map unId ++ (failTellOf x.s T r failed).map unId := by
+  unfold tellFailStands tellOnce failTellOf failTold
+  generalize entryRun x.s.runs T.id T.«at» r.role = p
+  obtain ⟨e, ok⟩ := p
+  dsimp only [Id.run, pure, bind]
+  split
+  · rename_i hc
+    rw [if_neg (fun h => absurd (hc.symm.trans h.1) (by decide)), List.map_nil, List.append_nil]
+  · rename_i hc
+    split
+    · rename_i hk
+      have hk' : r.claim ≠ "" ∧ isIssueKey x.s.issue = true := by
+        simpa only [Bool.and_eq_true, bne_iff_ne, ne_eq] using hk
+      rw [if_pos ⟨Bool.eq_false_iff.mpr hc, hk'.1, hk'.2⟩]
+      simp only [emit_eq, List.map_append, List.map_cons, List.map_nil]
+      rfl
+    · rename_i hk
+      rw [if_neg (fun h => hk (by simp [bne_iff_ne, h.2.1, h.2.2])), List.map_nil, List.append_nil]
+
+/-- `recordMergedDefects` emits the defects of the named tasks on main, then, where every named task is on main, the
+tell that the fail stands (`failTellsAt`); the mark it may set on the row emits nothing. -/
 theorem recordMergedDefects_same (st : Stepping) (T : Task) (row : Row) (r : Report) :
-    Same (recordMergedDefects st T row r).2.effects (st.effects ++ defectsAt st T row r) := by
+    Same (recordMergedDefects st T row r).2.effects
+      (st.effects ++ defectsAt st T row r ++ failTellsAt st T row r) := by
   have hf := defectFold_emitAll T row r (if onMainFailure st.s (namedFailed st.s T row) = true then r.key else "")
-    (onMainFailure st.s (namedFailed st.s T row))
-    ((namedFailed st.s T row).filter fun id => onMain (taskOf st.s.tasks id).1) st
-  unfold recordMergedDefects defectsAt Same
+    (onMainFailure st.s (namedFailed st.s T row)) st.s.tasks
+    ((namedFailed st.s T row).filter fun id => onMain (taskOf st.s.tasks id).1) st rfl (namedOnMain_id _ _ _)
+  unfold recordMergedDefects defectsAt failTellsAt Same
   simp only [hf]
-  split <;> simp only [emitAll_effects, List.map_append, stamped_unId]
+  by_cases hm : onMainFailure st.s (namedFailed st.s T row) = true
+  · simp only [hm, ↓reduceIte]
+    try split
+    rw [tellFailStands_effects]
+    simp only [emitAll_effects, List.map_append, stamped_unId, emitAll_s_eq]
+    rfl
+  · simp only [hm, Bool.false_eq_true, ↓reduceIte, emitAll_effects, List.map_append, stamped_unId, List.map_nil,
+      List.append_nil]
 
 /-- rate_retro and read_merge_state are `rated` and `readMerge` emitted. -/
 theorem tail_emitAll (st : Stepping) :
@@ -6759,6 +6855,7 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | merger _ _ ih => exact Al.mergerCompleted ih
   | plain f _ _ ih => exact al_emit ih
   | rows _ _ ih => exact ih
+  | told _ _ ih => exact ih
   | moveOn _ _ _ _ _ ih => exact Al.moveOn ih
   | returnWork _ _ _ _ _ _ _ ih => exact Al.returnWork ih
   | settleRound _ _ _ _ _ _ _ _ ih => exact Al.settleRound ih
@@ -8974,12 +9071,12 @@ a review's from rule 17's taken step (`reviewSt`), a test's or step's from the s
 def failureSt (s : State) (t : Core.Time) (r : Report) : Bool × Stepping :=
   if (Case.stands s r == Reviewing) = true then reviewSt s t r else testFailSt s t r
 
-/-- R7: a failure every task of which is on main stands. After the closes come its defects, and the step's task goes on
-as after a pass: the pass's move (`moveOn`) from the stepping that recorded them, the run ending failed; then the
-attestations settle. -/
+/-- R7: a failure every task of which is on main stands. After the closes come its defects and the tell to the step's
+agent that its fail stands (`failTellsOf`, spec v135 "Work on main"), and the step's task goes on as after a pass: the
+pass's move (`moveOn`) from the stepping that recorded them, the run ending failed; then the attestations settle. -/
 def MergedGoesOnWith (S : Stepping → State × List Effect → Prop) (s : State) (t : Core.Time) (r : Report)
     (out : State × List Effect) : Prop :=
-  Same (failureSt s t r).2.effects (closes s r ++ defectsOf s t r) ∧
+  Same (failureSt s t r).2.effects (closes s r ++ defectsOf s t r ++ failTellsOf s t r) ∧
   ∃ pre : Stepping, S pre out ∧
     pre = readStep s t r (rateStep s t r (moveOn (failureSt s t r).2 (Case.index s r) (carried s t r) (ended s t r)
       { worked s t r with result := ResultFailed }))
@@ -9004,9 +9101,26 @@ abbrev OwnMainOutcome := OwnMainOutcomeWith Settles
 section
 variable {s : State} {t : Core.Time} {r : Report}
 
-/-- The stepping a read failure continues from emits after the closes the defects it records. -/
+/-- A failure that does not go on tells nothing that its fail stands. -/
+theorem failTellsOf_open (hm : mergedOf s t r = false) : failTellsOf s t r = [] := by
+  unfold failTellsOf failTellsAt
+  by_cases hR : (Case.stands s r == Reviewing) = true
+  · have h1 : onMainFailure (takenSt s t r).s
+        (namedFailed (takenSt s t r).s (Case.task s r) (completedRow s t r)) = false := by
+      have : (reviewSt s t r).1 = false := by simpa [mergedOf, hR] using hm
+      exact this
+    simp only [hR, h1, Bool.false_eq_true, ↓reduceIte]
+  · have hR' : (Case.stands s r == Reviewing) = false := by simpa using hR
+    have h1 : onMainFailure (stepTaken s t r).s
+        (namedFailed (stepTaken s t r).s (Case.task s r) (completedRow s t r)) = false := by
+      have : (testFailSt s t r).1 = false := by simpa [mergedOf, hR'] using hm
+      exact this
+    simp only [hR', h1, Bool.false_eq_true, ↓reduceIte, ite_self]
+
+/-- The stepping a read failure continues from emits after the closes the defects it records, then the tell that its
+fail stands where every named task is on main. -/
 theorem failureSt_same (hv : Valid s r) (hR : ReadsFailure s r) :
-    Same (failureSt s t r).2.effects (closes s r ++ defectsOf s t r) := by
+    Same (failureSt s t r).2.effects (closes s r ++ defectsOf s t r ++ failTellsOf s t r) := by
   have hc : Case.current s r = true := hv.2
   rcases hR with ⟨hT, hf⟩ | hV
   · have hnR : (Case.stands s r == Reviewing) = false := by rcases hT with h | h <;> rw [h] <;> decide
@@ -9015,23 +9129,33 @@ theorem failureSt_same (hv : Valid s r) (hR : ReadsFailure s r) :
     have hf' : (r.verdict == VerdictFail) = true := by rw [hf]; rfl
     have hd : defectsOf s t r = defectsAt (stepTaken s t r) (Case.task s r) (completedRow s t r) r := by
       simp only [defectsOf, hnR, ht, hf', Bool.and_self, Bool.false_eq_true, ↓reduceIte]
+    have htl : failTellsOf s t r = failTellsAt (stepTaken s t r) (Case.task s r) (completedRow s t r) r := by
+      simp only [failTellsOf, hnR, ht, hf', Bool.and_self, Bool.false_eq_true, ↓reduceIte]
     have he : (stepTaken s t r).effects = closes s r := by
       cases ha : s.attests
       · rw [stepTaken_off ha hc]; rfl
       · exact (stepTaken_attests (t := t) hc ha).2.2.2.2.1
     simp only [failureSt, hnR, Bool.false_eq_true, ↓reduceIte]
-    rw [hd, ← he]
+    rw [hd, htl, ← he]
     exact recordMergedDefects_same _ _ _ _
   · have hRb : (Case.stands s r == Reviewing) = true := by rw [hV]; decide
     have hd : defectsOf s t r = defectsAt (takenSt s t r) (Case.task s r) (completedRow s t r) r := by
       simp only [defectsOf, hRb, ↓reduceIte]
+    have htl : failTellsOf s t r = failTellsAt (takenSt s t r) (Case.task s r) (completedRow s t r) r := by
+      simp only [failTellsOf, hRb, ↓reduceIte]
     have he : (takenSt s t r).effects = closes s r := by
       cases ha : s.attests
       · rw [takenSt_off ha (by rw [hV]; decide)]; rfl
       · exact (takenSt_frame (t := t) hc ha).2.2.2.2.1
     simp only [failureSt, hRb, ↓reduceIte]
-    rw [hd, ← he]
+    rw [hd, htl, ← he]
     exact recordMergedDefects_same _ _ _ _
+
+/-- The stepping a read failure that does not go on continues from emits after the closes the defects it records. -/
+theorem failureSt_same_open (hv : Valid s r) (hR : ReadsFailure s r) (hm : mergedOf s t r = false) :
+    Same (failureSt s t r).2.effects (closes s r ++ defectsOf s t r) := by
+  have h := failureSt_same (t := t) hv hR
+  rwa [failTellsOf_open hm, List.append_nil] at h
 
 /-- R7 on either kind of plan: a failure every task of which is on main stands, records its defects and the task goes
 on as after a pass; a late review's outcome is clause 1b's. -/
@@ -9086,7 +9210,7 @@ theorem clause_ownMain (hv : Valid s r) (ho : OwnMainFailed s t r) :
     rcases hcase with ⟨hT, hf⟩ | ⟨hV, -⟩
     · exact Or.inl ⟨hT, hf⟩
     · exact Or.inr hV
-  refine ⟨failureSt_same hv hR, afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, ?_⟩
+  refine ⟨failureSt_same_open hv hR hmg, afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, ?_⟩
   rcases hcase with ⟨hT, hf⟩ | ⟨hV, hown⟩
   · have hnr : Case.stands s r ≠ Reviewing := by rcases hT with h | h <;> rw [h] <;> decide
     have hnR : (Case.stands s r == Reviewing) = false := by rcases hT with h | h <;> rw [h] <;> decide

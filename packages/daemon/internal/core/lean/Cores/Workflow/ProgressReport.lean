@@ -44,6 +44,10 @@ theorem keeps_rows {st : Stepping} (h : ProgressEntry.Keeps P st) (rows : List R
     ProgressEntry.Keeps P { st with s.rows := rows } :=
   h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
 
+theorem keeps_told {st : Stepping} (h : ProgressEntry.Keeps P st) (told : List Told) :
+    ProgressEntry.Keeps P { st with s.told := told } :=
+  h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
+
 theorem keeps_mergerOwed {st : Stepping} (h : ProgressEntry.Keeps P st) (b : Bool) :
     ProgressEntry.Keeps P { st with s.mergerOwed := b } :=
   h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
@@ -210,7 +214,8 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
     ProgressEntry.Keeps P st := by
   refine Pre.keeps_of (ProgressEntry.Keeps P) (fun row => ?_) (fun _ ti kept hk => keeps_keepAttestations hk ti r kept)
     (fun _ entry hk => keeps_mergerCompleted (keeps_mergerOwed hk false) r entry) (fun _ f hk => keeps_emit hk f)
-    (fun _ rows hk => keeps_rows hk rows) (fun _ ti e c row hk => keeps_tellLateReview hk ti e c row)
+    (fun _ rows hk => keeps_rows hk rows) (fun _ told hk => keeps_told hk told)
+    (fun _ ti e c row hk => keeps_tellLateReview hk ti e c row)
     (fun _ T c pr hk => keeps_tellPullRequestAtAnotherHead hk T c pr) hp
   have h0 : ProgressEntry.Keeps P ({ s, effects := [], «at» := t } : Stepping) := ProgressEntry.Keeps.start h
   unfold takenWith

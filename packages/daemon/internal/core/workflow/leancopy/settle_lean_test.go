@@ -452,14 +452,18 @@ func TestLean_attestationRefused_copy(t *testing.T) {
 	proofsBaseAttest.Check(t, "Workflow.attestationRefused_copy")
 }
 
-var attestNamesOnly = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestNamesOnly",
-	"Workflow.Faults.AttestNamesOnly.refutes", "Workflow.Faults.AttestNamesOnly.controls")
+var reviewerVerdictRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReviewerVerdictRead",
+	"Workflow.Faults.ReviewerVerdictRead.refutes", "Workflow.Faults.ReviewerVerdictRead.controls",
+	"Workflow.Faults.ReviewerVerdictRead.needRejection_names")
 
-func TestLean_Faults_AttestNamesOnly_refutes(t *testing.T) {
-	attestNamesOnly.Check(t, "Workflow.Faults.AttestNamesOnly.refutes")
+func TestLean_Faults_ReviewerVerdictRead_refutes(t *testing.T) {
+	reviewerVerdictRead.Check(t, "Workflow.Faults.ReviewerVerdictRead.refutes")
 }
-func TestLean_Faults_AttestNamesOnly_controls(t *testing.T) {
-	attestNamesOnly.Check(t, "Workflow.Faults.AttestNamesOnly.controls")
+func TestLean_Faults_ReviewerVerdictRead_controls(t *testing.T) {
+	reviewerVerdictRead.Check(t, "Workflow.Faults.ReviewerVerdictRead.controls")
+}
+func TestLean_Faults_ReviewerVerdictRead_needRejection_names(t *testing.T) {
+	reviewerVerdictRead.Check(t, "Workflow.Faults.ReviewerVerdictRead.needRejection_names")
 }
 
 var roundStuckOpened = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundStuckOpened",
