@@ -1,6 +1,6 @@
 # Legion's event store in ClickHouse
 
-Dispatch's server applies the store's migrations (`schema/`) at boot when `DISPATCH_CLICKHOUSE_URL` is set.
+Each Dispatch server process whose roles include `worker` applies the store's migrations (`schema/`) at boot when `DISPATCH_CLICKHOUSE_URL` is set.
 The reader, Redpanda Connect, reads the bus and inserts each message into `events.bus_in`, whose materialized view writes it into `events.bus`.
 A view on `events.bus` fills each typed table as rows arrive.
 
