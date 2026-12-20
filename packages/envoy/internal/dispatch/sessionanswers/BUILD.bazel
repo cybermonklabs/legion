@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "sessionanswers",
     srcs = [
+        "changes.go",
         "commands.go",
         "latency.go",
         "pause.go",
@@ -25,6 +26,7 @@ go_test(
     srcs = [
         "answers_by_destination_test.go",
         "answers_fixture_test.go",
+        "changes_test.go",
         "latency_test.go",
         "main_query_test.go",
         "parallel_rule_test.go",

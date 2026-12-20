@@ -1925,6 +1925,7 @@ go_test(
         "server_background_test.go",
         "server_processes_test.go",
         "server_test.go",
+        "session_answers_cursor_test.go",
         "session_answers_latency_test.go",
         "session_answers_test.go",
         "settings_delivery_test.go",

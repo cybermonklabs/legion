@@ -153,7 +153,7 @@ func currentQuery(commandOutcomes bool) string {
 	return `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources(presentAnswerEvents, commandOutcomes) + itemRows + itemOrder
+	), ` + itemSources(presentAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows + itemOrder
 }
 
 // cutPublicationQuery reads whether the items at the cut $3 are unknown: whether an event of the
@@ -192,7 +192,7 @@ func queryAtCut(commandOutcomes bool) string {
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents, commandOutcomes) + itemRows + itemOrder
+	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows + itemOrder
 }
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
@@ -209,21 +209,22 @@ var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$
 		where e.type = 'ask.answered'`
 
 // itemSources lists the items of each source of query and cutQuery, answerEvents being the from
-// item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents).
+// item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents), and each
+// delivery arm narrowed by filter (sourceFilter).
 // Only readers that can mark commands include failed receipts.
-func itemSources(answerEvents string, commandOutcomes bool) string {
+func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter) string {
 	failedReceipts := `select null::text as id where false`
 	if commandOutcomes {
 		failedReceipts = `select distinct e.payload->>'message_id' as id
 		from events e
 		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
 		  and e.created_at >= $2 - interval '1 hour'
-		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'`
+		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'` + filter.failedReceipts
 	}
 	return `mentioned as (
 		select cd.comment_id::text as id
 		from comment_deliveries cd
-		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= $2 - interval '1 hour'
+		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= $2 - interval '1 hour'` + filter.mentions + `
 	), answer_ids as (
 		select distinct id from reached_by_destination where type = 'ask.answered'
 	), answer_events as materialized (
@@ -255,10 +256,19 @@ func itemSources(answerEvents string, commandOutcomes bool) string {
 		select md.message_id::text
 		from message_deliveries md
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
-		  and md.created_at >= $2 - interval '1 hour'
+		  and md.created_at >= $2 - interval '1 hour'` + filter.deliveries + `
 	), failed_receipt_ids as (
 		` + failedReceipts + `
 	)`
+}
+
+// sourceFilter narrows the delivery arms of itemSources, each to a condition appended to its where
+// clause: mentions to the mention arm's comment_deliveries cd, deliveries to the message arm's
+// message_deliveries md, and failedReceipts to the failed receipts' events e. The zero value
+// narrows nothing, which every statement of List takes, so their texts stay what they were; an
+// after read narrows each to the items it touched (touchedFilter).
+type sourceFilter struct {
+	mentions, deliveries, failedReceipts string
 }
 
 // The accept route already checks the thread root. For an unaccepted reply, look up its ancestors

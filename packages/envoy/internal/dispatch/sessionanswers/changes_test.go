@@ -1,0 +1,330 @@
+package sessionanswers
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// The tests of an after read (Changes) hold it to the full read (List): each item an after read
+// names as changed is the item a full read of the session renders for it at the same moment, and
+// an item it names as removed is one the session reached that a full read no longer renders. Each
+// test reads the answers fixture's reader from a cursor taken once the fixture is written, writes
+// what it holds to, and reads again from that cursor.
+
+// settlement is the actor of what a document's settlement writes on its own (docs.SettlementActor).
+var settlement = model.Actor{Kind: "system", ID: "document-settlement"}
+
+// afterReadFixture is the answers fixture with every event settled as the outbox settles it: the
+// fixture writes an event with no owner (a direct message's) with no published_at, which the
+// outbox sets once it has published it, and an after read takes an event whose publication is not
+// settled for one whose destinations may still grow (PositionAt).
+func afterReadFixture(t *testing.T) *answersFixture {
+	t.Helper()
+	f := newAnswersFixture(t)
+	f.exec(`update events set published_at = created_at where published_at is null`)
+	f.send()
+	return f
+}
+
+// newest is the id of the newest event the fixture's database holds: the horizon of a read, since
+// nothing else writes the database while a test runs.
+func (f *answersFixture) newest(t *testing.T) int64 {
+	t.Helper()
+	var newest int64
+	if err := f.database.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&newest); err != nil {
+		t.Fatalf("read the newest event id: %v", err)
+	}
+	return newest
+}
+
+// position is the reader's position at the newest event, as a full read leaves it.
+func (f *answersFixture) position(t *testing.T) Position {
+	t.Helper()
+	position, err := PositionAt(context.Background(), f.database.Pool, f.newest(t))
+	if err != nil {
+		t.Fatalf("read the position at the newest event: %v", err)
+	}
+	return position
+}
+
+// changesSince is session's after read from after up to the newest event, over the week an after
+// read renders.
+func (f *answersFixture) changesSince(t *testing.T, session string, after Position) Change {
+	t.Helper()
+	change, err := Changes(context.Background(), f.database.Pool, session, after, f.newest(t), time.Now().Add(-7*24*time.Hour), false)
+	if err != nil {
+		t.Fatalf("read %s's answers after %+v: %v", session, after, err)
+	}
+	return change
+}
+
+// rendered is each item of session's full read over the week an after read renders, by kind and
+// id: what an after read must name an item it touched as.
+func (f *answersFixture) rendered(t *testing.T, session string) map[model.SessionAnswerRef]model.SessionAnswer {
+	t.Helper()
+	items, err := List(context.Background(), f.database.Pool, session, time.Now().Add(-7*24*time.Hour), false)
+	if err != nil {
+		t.Fatalf("list %s's answers: %v", session, err)
+	}
+	byRef := make(map[model.SessionAnswerRef]model.SessionAnswer, len(items))
+	for _, item := range items {
+		byRef[model.SessionAnswerRef{Kind: item.Kind, ID: item.ID}] = item
+	}
+	return byRef
+}
+
+// requireChanged fails unless changed holds exactly the items wanted, each as session's full read
+// renders it now.
+func (f *answersFixture) requireChanged(t *testing.T, session string, changed []model.SessionAnswer, wanted ...model.SessionAnswerRef) {
+	t.Helper()
+	full := f.rendered(t, session)
+	got := make([]model.SessionAnswerRef, 0, len(changed))
+	for _, item := range changed {
+		ref := model.SessionAnswerRef{Kind: item.Kind, ID: item.ID}
+		got = append(got, ref)
+		if listed, ok := full[ref]; !ok || !reflect.DeepEqual(listed, item) {
+			t.Errorf("the after read names %s %s as %+v, want it as the full read renders it, %+v (listed %t)", ref.Kind, ref.ID, item, listed, ok)
+		}
+	}
+	slices.SortFunc(got, compareRefs)
+	slices.SortFunc(wanted, compareRefs)
+	if !slices.Equal(got, wanted) {
+		t.Errorf("the after read names %v changed, want %v", got, wanted)
+	}
+}
+
+func compareRefs(a, b model.SessionAnswerRef) int {
+	if a.Kind != b.Kind {
+		if a.Kind < b.Kind {
+			return -1
+		}
+		return 1
+	}
+	switch {
+	case a.ID < b.ID:
+		return -1
+	case a.ID > b.ID:
+		return 1
+	}
+	return 0
+}
+
+// askNamed is the fixture's ask whose question is question.
+func (f *answersFixture) askNamed(t *testing.T, question string) *fixtureAsk {
+	t.Helper()
+	ask := &fixtureAsk{}
+	var issueKey string
+	if err := f.database.Pool.QueryRow(context.Background(), `
+		select id::text, issue_key, author, question, created_at from asks where question = $1
+	`, question).Scan(&ask.ID, &issueKey, &ask.Author, &ask.Question, &ask.CreatedAt); err != nil {
+		t.Fatalf("read the ask %q: %v", question, err)
+	}
+	ask.IssueKey, ask.owner, ask.State = &issueKey, issueOwner(issueKey), "answered"
+	return ask
+}
+
+// retract writes a retraction of ask's answer as a document's settlement left one before it
+// retracted only an open ask: the row resolved with no answer, as the asks table holds a resolved
+// row (asks_answer_state_check), and an ask.resolved event in settlement's name delivered to
+// topics, the ask's followers as the follower route reaches them.
+func (f *answersFixture) retract(ask *fixtureAsk, at time.Time, topics ...string) {
+	ask.State, ask.Answer = "resolved", nil
+	ask.Resolution = &model.AskResolution{Kind: "retracted", Reason: "removed from the document in version 3", Actor: settlement, At: at}
+	f.exec(`update asks set state = 'resolved', answer = null, resolution = $2 where id = $1`, ask.ID, f.encode(ask.Resolution))
+	f.event(ask.owner, "ask.resolved", settlement, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
+}
+
+// An answer an after read touched that the full read no longer renders is named removed, and only
+// it: the reader's own answered ask, whose retraction reached it by the follower route, and the
+// answer of the asker's ask on the issue the reader claims, whose retraction reached the asker
+// alone, since only a person's event takes the claimant route. The reader reached that answer by
+// the claimant route all the same, so its list holds it until the retraction, and the after read
+// names it removed whatever topics the retraction itself reached.
+func TestAnAfterReadNamesARetractedAnswerRemoved(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	pool := f.askNamed(t, "How large is the pool?")
+	before := f.rendered(t, answersReader)
+	for _, ask := range []*fixtureAsk{f.items.answered, pool} {
+		if _, listed := before[model.SessionAnswerRef{Kind: model.SessionAnswerKindAnswer, ID: ask.ID}]; !listed {
+			t.Fatalf("the reader's list does not hold the answer of %q before its retraction", ask.Question)
+		}
+	}
+	cursor := f.position(t)
+	at := time.Now()
+	f.retract(f.items.answered, at, agentTopic(answersReader))
+	f.retract(pool, at, agentTopic(answersAsker))
+	f.send()
+
+	change := f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, change.Changed)
+	want := []model.SessionAnswerRef{
+		{Kind: model.SessionAnswerKindAnswer, ID: f.items.answered.ID},
+		{Kind: model.SessionAnswerKindAnswer, ID: pool.ID},
+	}
+	slices.SortFunc(want, compareRefs)
+	if !slices.Equal(change.Removed, want) {
+		t.Fatalf("the after read names %v removed, want the two retracted answers %v", change.Removed, want)
+	}
+}
+
+// An edit of a comment the reader's list held before the cursor is touched by the comment.edited
+// event, whatever topics it reached: the comment on the issue routed to the reader, whose edit
+// reached the reader's topic, and the comment a mention delivered to the reader, whose edit
+// reached the role's topic alone. The after read names both at their new words.
+func TestAnAfterReadCarriesAnEditOfACommentOlderThanTheCursor(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	cursor := f.position(t)
+	at := time.Now()
+	f.editComment(f.items.onIssue, "The queue needs two indexes.", at, agentTopic(answersReader))
+	f.editComment(f.items.mention, "@session-reader, look at the pool and the queue.", at, roleTopic)
+	f.send()
+
+	change := f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, change.Changed,
+		model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: f.items.onIssue.ID},
+		model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: f.items.mention.ID},
+	)
+	if len(change.Removed) != 0 {
+		t.Fatalf("the after read names %v removed, want none", change.Removed)
+	}
+	for _, item := range change.Changed {
+		if item.EditedAt == nil {
+			t.Errorf("%s %s carries no edited_at", item.Kind, item.ID)
+		}
+	}
+}
+
+// An after read from the newest position, with nothing written since, names nothing and answers
+// the same position.
+func TestAnAfterReadWithNothingNewReadsNoItem(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	cursor := f.position(t)
+	if cursor.ID == 0 || cursor.CreatedAt.IsZero() || !cursor.Unsettled.IsZero() {
+		t.Fatalf("the fixture's position is %+v, want its newest event and no unsettled publication", cursor)
+	}
+	change := f.changesSince(t, answersReader, cursor)
+	if len(change.Changed) != 0 || len(change.Removed) != 0 {
+		t.Fatalf("an after read with nothing new names %v changed and %v removed, want nothing", change.Changed, change.Removed)
+	}
+	if change.Next != cursor {
+		t.Fatalf("an after read with nothing new answers position %+v, want the cursor's %+v", change.Next, cursor)
+	}
+}
+
+// What a person writes for another session after the cursor - an answer, a comment and an edit
+// of it, each delivered to another session's topic - is in no list of the reader's, and the
+// reader's after read names none of it, though its events are in the range it reads.
+func TestAChangeForAnotherSessionIsNotTouched(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	cursor := f.position(t)
+	at := time.Now()
+	noise := model.Actor{Kind: "session", ID: noiseSession(3)}
+	topics := []string{roleTopic, agentTopic(noise.ID)}
+	f.answer(f.ask(issueOwner("AN-3"), noise, "Which shard is next?", at.Add(-time.Minute)), bob, "Shard 9.", at, topics...)
+	comment := f.comment(fixtureComment{issue: "AN-3", author: bob, body: "Shard 9 is full.", at: at})
+	f.commentCreated(comment, topics...)
+	f.editComment(comment, "Shard 9 is almost full.", at.Add(time.Second), topics...)
+	f.send()
+
+	change := f.changesSince(t, answersReader, cursor)
+	if len(change.Changed) != 0 || len(change.Removed) != 0 {
+		t.Fatalf("the reader's after read names %v changed and %v removed, want nothing of another session's", change.Changed, change.Removed)
+	}
+	other := f.changesSince(t, noise.ID, cursor)
+	if len(other.Changed) != 2 {
+		t.Fatalf("the other session's after read names %d changed, want its answer and its comment", len(other.Changed))
+	}
+}
+
+// A person's event the outbox has not settled when a read takes its position may reach the
+// reader's topic after it: its destinations grow until the outbox settles it. The position keeps
+// the time of the oldest such event (Position.Unsettled), and the next after read reads the
+// reader's events from that time again, so a comment whose publication reached the reader after
+// the cursor, below the cursor's event, is named changed.
+func TestAnAfterReadCarriesACommentPublishedAfterTheCursor(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: time.Now()})
+	f.commentCreated(comment)
+	f.exec(`
+		update events set published_at = null, published_destinations = '{}'
+		where type = 'comment.created' and payload->>'id' = $1
+	`, comment.ID)
+	f.send()
+	cursor := f.position(t)
+	if cursor.Unsettled.IsZero() {
+		t.Fatalf("the position %+v names no unsettled publication, want the comment's", cursor)
+	}
+	if listed := f.rendered(t, answersReader); len(listed) == 0 {
+		t.Fatal("the reader's list is empty")
+	} else if _, ok := listed[model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}]; ok {
+		t.Fatal("the reader's list holds the comment before its publication reached the reader")
+	}
+	f.exec(`
+		update events set published_at = now(), published_destinations = array[$2, $3]
+		where type = 'comment.created' and payload->>'id' = $1
+	`, comment.ID, comment.owner.topicStem+"comment.created", agentTopic(answersReader))
+	f.send()
+
+	change := f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
+	if !change.Next.Unsettled.IsZero() {
+		t.Fatalf("the next position %+v names an unsettled publication, want none once the outbox settled the comment", change.Next)
+	}
+}
+
+// A mention delivered after the cursor brings into the reader's list a comment whose own event is
+// below the cursor: its comment.delivery receipt, appended where the delivery is settled, names
+// the comment and the session it reached in its payload, whoever settled it.
+func TestAnAfterReadCarriesAMentionDeliveredAfterTheCursor(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	comment := f.comment(fixtureComment{issue: "AN-2", author: alice, body: "@session-reader, the pool is resized.", at: time.Now()})
+	f.commentCreated(comment, roleTopic)
+	f.send()
+	cursor := f.position(t)
+	at := time.Now()
+	f.commentDelivery(comment, answersReader, "sent", at)
+	reader := answersReader
+	f.event(comment.owner, "comment.delivery", alice, model.CommentDeliveryEventPayload{
+		CommentID: comment.ID, Target: "session:" + answersReader, Attempt: 1, Delivery: "steer", SessionID: &reader, State: "sent",
+	}, at)
+	f.send()
+
+	change := f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
+	if len(change.Changed) == 1 && change.Changed[0].Relation != model.SessionAnswerRelationMentionedYou {
+		t.Fatalf("the mentioned comment's relation is %q, want %q", change.Changed[0].Relation, model.SessionAnswerRelationMentionedYou)
+	}
+}
+
+// A cursor round-trips: the cursor a position writes parses back to that position, with and
+// without an unsettled publication, and a text no position writes is refused.
+func TestACursorParsesBackToItsPosition(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 20, 3, 4, 5, 678901000, time.UTC)
+	for _, position := range []Position{
+		{},
+		{ID: 41, CreatedAt: at},
+		{ID: 41, CreatedAt: at, Unsettled: at.Add(-time.Minute)},
+	} {
+		parsed, err := ParseCursor(position.Cursor())
+		if err != nil || parsed != position {
+			t.Errorf("cursor %q parses to %+v (%v), want %+v", position.Cursor(), parsed, err, position)
+		}
+	}
+	for _, malformed := range []string{"", "41", "41.", ".5", "41.x", "-1.5", "01.5", "41.5.", "41.5.6.7", "41.5.0", " 41.5"} {
+		if parsed, err := ParseCursor(malformed); err == nil {
+			t.Errorf("cursor %q parses to %+v, want it refused", malformed, parsed)
+		}
+	}
+}
