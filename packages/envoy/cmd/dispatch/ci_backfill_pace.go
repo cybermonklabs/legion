@@ -189,7 +189,7 @@ func (inst *backfillInstallation) due(now time.Time) time.Time {
 	if !inst.last.IsZero() && inst.last.Add(time.Second).After(at) {
 		at = inst.last.Add(time.Second)
 	}
-	if inst.answeredLimit > 0 && inst.remaining*100 <= inst.answeredLimit*backfillPausedAt && inst.reset.After(at) {
+	if false && inst.answeredLimit > 0 && inst.remaining*100 <= inst.answeredLimit*backfillPausedAt && inst.reset.After(at) {
 		at = inst.reset
 	}
 	if inst.allowance > 0 && len(inst.calls) >= inst.allowance {
