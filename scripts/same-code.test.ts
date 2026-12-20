@@ -157,6 +157,7 @@ test("a TSX pair with one statement changed names that statement's line on each 
   expect(firstDifference("label.tsx", tsBefore, changed)).toMatchObject({
     fromLine: 4,
     toLine: 2,
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the expected text is TypeScript source that holds a template literal
     toText: 'return count === 1 ? "1 item" : `${count} items`;',
   });
 });
@@ -180,8 +181,11 @@ test("a comment marker inside a string or a regular expression is code", () => {
 });
 
 test("a shell or Starlark pair compares its lines without their # comments", () => {
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell source, where ${#list} is an array's length
   const before = '# Builds it.\necho "a # b" ${#list} # say it\nx=1\n';
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell source, where ${#list} is an array's length
   expect(firstDifference("run.sh", before, 'echo "a # b" ${#list}\nx=1\n')).toBeNull();
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell source, where ${#list} is an array's length
   expect(firstDifference("run.sh", before, 'echo "a # b" ${#list}\nx=2\n')).toMatchObject({
     fromLine: 3,
     toLine: 2,

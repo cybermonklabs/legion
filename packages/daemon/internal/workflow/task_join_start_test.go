@@ -263,12 +263,12 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 // step, which waits for its join, and the task_branch row of its join at generation 1 has not run.
 // The re-admission of the issue carries its run to generation 2, d's wait among it, and the row of
 // generation 1 will finish without acting (the outbox's taskBranch), so the settle of the
-// re-admission's fact queues d's join at generation 2, and d keeps its wait: nothing of its step
-// starts. The end of the join of generation 1 changes nothing; the end of the join of generation 2
-// starts d's step.
+// re-admission's fact queues d's join at generation 2 (the workflow core's joinCarried), and d
+// keeps its wait: nothing of its step starts. The end of the join of generation 1 changes nothing;
+// the end of the join of generation 2 starts d's step.
 //
 // The fault it catches is a join that nothing queues again, so its task waits for ever (its
-// control: the settle without joinAgain: no row at generation 2, and the test fails).
+// control: the settle without the core's joinCarried: no row at generation 2, and the test fails).
 func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
