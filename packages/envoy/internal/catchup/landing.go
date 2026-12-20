@@ -46,7 +46,7 @@ type landing struct {
 // later one (stale) or, past landingGrace, syncs: once the sync record has landed every write before
 // it has, so a head subject that still names an older revision lost h's record to the stream's
 // limits. A value that has nothing to land, a key with no message, has landed.
-func (s *Service) awaitLanding(ctx context.Context, h head) (landing, error) {
+func (s *Service) awaitLanding(ctx context.Context, conn *bus.Client, h head) (landing, error) {
 	if h.revision == 0 || h.marker {
 		return landing{}, nil
 	}
@@ -65,14 +65,14 @@ func (s *Service) awaitLanding(ctx context.Context, h head) (landing, error) {
 	}()
 	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
 	defer cancel()
-	epoch, err := s.currentHeadEpoch(wait)
+	epoch, err := s.currentHeadEpoch(wait, conn)
 	if err != nil {
 		return landing{}, s.landingEnded(ctx, wait, err)
 	}
 	var synced uint64
 	for {
 		s.hooks.landingReads(wait, subject, h.revision)
-		last, held, err := s.lastRecord(wait, subject)
+		last, held, err := s.lastRecord(wait, conn, subject)
 		if err != nil {
 			return landing{}, s.landingEnded(ctx, wait, err)
 		}
@@ -86,15 +86,15 @@ func (s *Service) awaitLanding(ctx context.Context, h head) (landing, error) {
 			return landing{origin: epoch.origin}, nil
 		}
 		if synced != 0 {
-			passed, err := s.syncLanded(wait, epoch, synced)
+			passed, err := s.syncLanded(wait, conn, epoch, synced)
 			if err != nil {
 				return landing{}, s.landingEnded(ctx, wait, err)
 			}
 			if passed {
-				return s.landedAfterSync(wait, epoch, subject, h)
+				return s.landedAfterSync(wait, conn, epoch, subject, h)
 			}
 		} else if time.Since(started) >= landingGrace {
-			if synced, err = s.sync(wait); err != nil {
+			if synced, err = s.sync(wait, conn); err != nil {
 				return landing{}, s.landingEnded(ctx, wait, err)
 			}
 			continue
@@ -119,8 +119,8 @@ func (s *Service) landingEnded(ctx, wait context.Context, err error) error {
 // landedAfterSync decides h's landing once a sync after it has landed: the head subject's newest
 // record names h's revision, a later one, or an older one or none, when h's record has left the
 // stream.
-func (s *Service) landedAfterSync(ctx context.Context, epoch headEpoch, subject string, h head) (landing, error) {
-	last, held, err := s.lastRecord(ctx, subject)
+func (s *Service) landedAfterSync(ctx context.Context, conn *bus.Client, epoch headEpoch, subject string, h head) (landing, error) {
+	last, held, err := s.lastRecord(ctx, conn, subject)
 	if err != nil {
 		return landing{}, err
 	}
@@ -137,22 +137,23 @@ func (s *Service) landedAfterSync(ctx context.Context, epoch headEpoch, subject 
 // sync puts a nonce to h.sync, an ordinary write, and answers the revision it stored. A put whose
 // acknowledgement does not come within recordAttemptWait is put again under a new nonce: any sync
 // that lands after a write proves that write landed.
-func (s *Service) sync(ctx context.Context) (uint64, error) {
+func (s *Service) sync(ctx context.Context, conn *bus.Client) (uint64, error) {
 	for {
 		body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: id.New()})
 		if err != nil {
 			return 0, err
 		}
-		last, err := s.bucketLast(ctx)
+		status, err := conn.StreamStatus(ctx, contextRecordsStream, "")
 		if err != nil {
 			return 0, err
 		}
+		last := status.LastSequence
 		write, err := s.admit(ctx, softlimit.Ordinary, syncCharge(last+1, body))
 		if err != nil {
 			return 0, err
 		}
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		revision, err := s.store.PutKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body)
+		revision, err := conn.PutKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body)
 		cancel()
 		s.settleOrdinary(write, err, ordinaryWrite{key: native.ContextSyncKey, after: last, body: body}, revision)
 		if errors.Is(err, bus.ErrUnacknowledged) && ctx.Err() == nil {
@@ -167,8 +168,8 @@ func (s *Service) sync(ctx context.Context) (uint64, error) {
 
 // syncLanded reports whether the newest sync record ENVOY_NOTIFICATIONS holds names revision or a
 // later one.
-func (s *Service) syncLanded(ctx context.Context, epoch headEpoch, revision uint64) (bool, error) {
-	msg, err := s.store.LastBySubject(ctx, bus.Stream, native.ContextSyncSubject)
+func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEpoch, revision uint64) (bool, error) {
+	msg, err := conn.LastBySubject(ctx, bus.Stream, native.ContextSyncSubject)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return false, nil
 	}

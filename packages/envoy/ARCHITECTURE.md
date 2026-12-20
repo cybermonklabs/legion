@@ -21,6 +21,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts and serves the stored reads; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
 
+- `internal/contextstate`: the pure reducer, `ResolveRegistration` and the restore's comparison of a head with a record.
+  It sits below the serving adapters and outside `infra`, so every reader of a context's records decides from one copy of these rules; catch-up imports it.
+
 - `internal/senderbudget`: the sender budget every path that sends for an agent session draws on, today's rate, scope and refunds with a burst of at most 2,000, kept in one record per sender in `envoy_sender_budget`, changed only by a write conditional on its key's last sequence, so every replica counts one budget and a restart never refills it; a reservation lends a message to an open entry, which counts toward the burst until it is settled or one refill time old, when it is settled as charged; each entry holds its reservation key's digest and the instance a settle names, and lives one refill time, within which a duplicate reuses it; each write gives the record a TTL of two refill times, so a sender's record leaves once it would read as a full budget; catch-up's reserve and settle endpoints serve it.
 
 - `listenerwire/native`, `presence` and `positions` are the shared contracts of native delivery.
@@ -91,6 +94,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames and receipt answers) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+
+- `internal/contextstate` imports only the standard library, `listenerwire` and `listenerwire/native`: no package under `github.com/nats-io/`, no `internal/bus` and nothing of `infra`.
 
 - Dispatch's server reaches Envoy only through public packages, the contracts and published bus operations, and each of its packages imports only what its module note allows, except where `.golangci-boundaries.yml` lists an exclusion: those files still import Envoy's internals, use the bus client's raw NATS handles or break the module order.
   CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.

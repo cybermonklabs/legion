@@ -311,7 +311,7 @@ func (s *Service) activationRecorded(ctx context.Context, sid, transferID string
 			if h.value == nil || h.value.Lost != "" {
 				continue
 			}
-			landed, err := s.awaitLanding(ctx, h)
+			landed, err := s.awaitLanding(ctx, s.store, h)
 			if err != nil {
 				return false, err
 			}

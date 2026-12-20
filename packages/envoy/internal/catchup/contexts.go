@@ -95,14 +95,14 @@ func (c contextState) refusal() error {
 func (s *Service) contextStateOf(ctx context.Context, sid, cid string) (contextState, error) {
 	collected := ""
 	for {
-		h, err := s.readHead(ctx, sid, cid)
+		h, err := s.readHead(ctx, s.store, sid, cid)
 		if err != nil {
 			return contextState{}, err
 		}
 		if h.value == nil || h.value.Lost != "" {
 			return contextState{head: h}, nil
 		}
-		landed, err := s.awaitLanding(ctx, h)
+		landed, err := s.awaitLanding(ctx, s.store, h)
 		if err != nil {
 			return contextState{}, err
 		}
@@ -293,7 +293,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		return listenerwire.CatchupRegisterResult{}, err
 	}
 	for {
-		h, err := s.readHead(ctx, sid, cid)
+		h, err := s.readHead(ctx, s.store, sid, cid)
 		if err != nil {
 			return listenerwire.CatchupRegisterResult{}, err
 		}
@@ -308,7 +308,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			}
 			continue
 		}
-		landed, err := s.awaitLanding(ctx, h)
+		landed, err := s.awaitLanding(ctx, s.store, h)
 		if err != nil {
 			return listenerwire.CatchupRegisterResult{}, err
 		}
@@ -404,7 +404,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		}
 		committed := h
 		committed.revision, committed.value, committed.creation, committed.marker = revision, &value, nil, false
-		landed, err = s.awaitLanding(ctx, committed)
+		landed, err = s.awaitLanding(ctx, s.store, committed)
 		if err != nil {
 			return listenerwire.CatchupRegisterResult{}, err
 		}
@@ -491,7 +491,7 @@ func (s *Service) prepareAcceptedHeads(ctx context.Context, sid, cid string) ([]
 		if h.cid == cid || h.value == nil || h.value.Lost != "" {
 			continue
 		}
-		landed, err := s.awaitLanding(ctx, h)
+		landed, err := s.awaitLanding(ctx, s.store, h)
 		if err != nil {
 			return nil, err
 		}
@@ -515,7 +515,7 @@ func (s *Service) prepareAcceptedHeads(ctx context.Context, sid, cid string) ([]
 			if err := s.collectContext(ctx, h, true); err != nil {
 				return nil, err
 			}
-			after, err := s.readHead(ctx, sid, h.cid)
+			after, err := s.readHead(ctx, s.store, sid, h.cid)
 			if err != nil {
 				return nil, err
 			}
@@ -747,7 +747,7 @@ func (s *Service) headBefore(ctx context.Context, h head, seq uint64) (bool, err
 		return false, err
 	}
 	for from := uint64(1); from < seq; {
-		record, found, err := s.nextRecord(ctx, subject, from)
+		record, found, err := s.nextRecord(ctx, s.store, subject, from)
 		if err != nil || !found || record.seq >= seq {
 			return false, err
 		}
@@ -774,7 +774,7 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 	if err != nil {
 		return native.ContextCommitAnswer{}, err
 	}
-	h, err := s.readHead(ctx, sid, cid)
+	h, err := s.readHead(ctx, s.store, sid, cid)
 	if err != nil {
 		return native.ContextCommitAnswer{}, err
 	}
@@ -787,14 +787,14 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 		}
 	}
 	for {
-		h, err := s.readHead(ctx, sid, cid)
+		h, err := s.readHead(ctx, s.store, sid, cid)
 		if err != nil {
 			return native.ContextCommitAnswer{}, err
 		}
 		if !h.registered() {
 			return s.unregistered(ctx, h, change, false)
 		}
-		landed, err := s.awaitLanding(ctx, h)
+		landed, err := s.awaitLanding(ctx, s.store, h)
 		if err != nil {
 			return native.ContextCommitAnswer{}, err
 		}
@@ -862,7 +862,7 @@ func (s *Service) commitChange(ctx context.Context, h head, value listenerwire.C
 	}
 	committed := h
 	committed.revision, committed.value = revision, &value
-	landed, err := s.awaitLanding(ctx, committed)
+	landed, err := s.awaitLanding(ctx, s.store, committed)
 	if err != nil || landed.stale || landed.seq == 0 {
 		return native.ContextCommitAnswer{}, false, err
 	}
@@ -913,7 +913,7 @@ func (s *Service) unregistered(ctx context.Context, h head, change string, retir
 	if h.change() != change && !inForce {
 		return native.ContextCommitAnswer{}, h.unregisteredRefusal()
 	}
-	landed, err := s.awaitLanding(ctx, h)
+	landed, err := s.awaitLanding(ctx, s.store, h)
 	if err != nil {
 		return native.ContextCommitAnswer{}, err
 	}
@@ -938,14 +938,14 @@ func (s *Service) unregistered(ctx context.Context, h head, change string, retir
 // a session's own retirement. The commit is a settling write from the reserve.
 func (s *Service) retire(ctx context.Context, sid, cid, change string) (native.ContextCommitAnswer, error) {
 	for {
-		h, err := s.readHead(ctx, sid, cid)
+		h, err := s.readHead(ctx, s.store, sid, cid)
 		if err != nil {
 			return native.ContextCommitAnswer{}, err
 		}
 		if !h.registered() {
 			return s.unregistered(ctx, h, change, true)
 		}
-		landed, err := s.awaitLanding(ctx, h)
+		landed, err := s.awaitLanding(ctx, s.store, h)
 		if err != nil {
 			return native.ContextCommitAnswer{}, err
 		}

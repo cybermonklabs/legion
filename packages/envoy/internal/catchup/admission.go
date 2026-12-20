@@ -222,7 +222,7 @@ func (s *Service) resolveWrites(ctx context.Context, records *contextRecords) er
 	if !known {
 		return nil
 	}
-	through, held, err := s.sourcedThrough(ctx)
+	through, held, err := s.sourcedThrough(ctx, s.store)
 	if err != nil || !held {
 		return err
 	}
@@ -266,12 +266,12 @@ func (s *Service) readBack(ctx context.Context, a *awaitingWrite) (bool, error) 
 // at the stream's leader as the newest message of the head and sync subjects, and false where that
 // message is none the current epoch's source stored. The source stores the bucket's head and sync
 // records in the bucket's order, so every one at or below that revision is stored.
-func (s *Service) sourcedThrough(ctx context.Context) (uint64, bool, error) {
-	epoch, err := s.currentHeadEpoch(ctx)
+func (s *Service) sourcedThrough(ctx context.Context, conn *bus.Client) (uint64, bool, error) {
+	epoch, err := s.currentHeadEpoch(ctx, conn)
 	if err != nil {
 		return 0, false, err
 	}
-	newest, err := s.store.LastBySubject(ctx, bus.Stream, native.ContextPrefix+">")
+	newest, err := conn.LastBySubject(ctx, bus.Stream, native.ContextPrefix+">")
 	if errors.Is(err, bus.ErrNoMessage) {
 		return 0, false, nil
 	}

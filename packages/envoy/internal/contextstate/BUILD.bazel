@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "contextstate",
+    srcs = [
+        "compare.go",
+        "reduce.go",
+        "resolve.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/contextstate",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "contextstate_test",
+    srcs = [
+        "compare_test.go",
+        "reduce_test.go",
+        "resolve_test.go",
+    ],
+    data = ["//packages/envoy/listenerwire:reads_contextstate"],  # keep
+    deadline = 600,  # keep
+    # Its test files are //go:build natslive, so the target is the natslive build of them (go_test's
+    # tagged): without the tag it holds no test. None of them dials a server.
+    tagged = "natslive",  # keep
+    deps = [
+        ":contextstate",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+    ],
+)

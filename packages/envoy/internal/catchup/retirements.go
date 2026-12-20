@@ -77,13 +77,13 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		h, err := s.readHead(ctx, request.SessionID, request.ContextID)
+		h, err := s.readHead(ctx, s.store, request.SessionID, request.ContextID)
 		if err != nil {
 			return err
 		}
 		if h.change() == change && h.value.Retirement != nil &&
 			h.value.Retirement.Term == request.Term && h.value.Retirement.Revision == request.Revision {
-			landed, err := s.awaitLanding(ctx, h)
+			landed, err := s.awaitLanding(ctx, s.store, h)
 			if err != nil {
 				return err
 			}
@@ -95,7 +95,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 		if h.revision != request.Revision || !h.registered() {
 			return nil
 		}
-		landed, err := s.awaitLanding(ctx, h)
+		landed, err := s.awaitLanding(ctx, s.store, h)
 		if err != nil {
 			return err
 		}
@@ -111,7 +111,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 				return err
 			}
 			h = confirmed
-			if _, err := s.awaitLanding(ctx, h); err != nil {
+			if _, err := s.awaitLanding(ctx, s.store, h); err != nil {
 				return err
 			}
 		}
@@ -133,7 +133,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 			return fmt.Errorf("commit owner retirement: %w", err)
 		}
 		h.value, h.revision = &value, revision
-		landed, err = s.awaitLanding(ctx, h)
+		landed, err = s.awaitLanding(ctx, s.store, h)
 		if err != nil {
 			return err
 		}

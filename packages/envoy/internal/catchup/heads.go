@@ -49,6 +49,8 @@ type head struct {
 	marker   bool
 	creation *listenerwire.CatchupContextCreation
 	value    *listenerwire.CatchupContextHead
+	// body is the value's bytes as read, which a challenge's binding hashes.
+	body []byte
 }
 
 // registered reports whether the head holds a registration in force: a value whose status is
@@ -98,13 +100,13 @@ func headSubjects(sid, cid string) (key, subject string, err error) {
 }
 
 // readHead reads context cid of session sid's head key at the leader of the bucket's stream.
-func (s *Service) readHead(ctx context.Context, sid, cid string) (head, error) {
+func (s *Service) readHead(ctx context.Context, conn *bus.Client, sid, cid string) (head, error) {
 	key, err := native.ContextHeadKeySubject(sid, cid)
 	if err != nil {
 		return head{}, err
 	}
 	h := head{sid: sid, cid: cid}
-	msg, err := s.store.LastBySubject(ctx, contextRecordsStream, key)
+	msg, err := conn.LastBySubject(ctx, contextRecordsStream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return h, nil
 	}
@@ -119,6 +121,7 @@ func (s *Service) readHead(ctx context.Context, sid, cid string) (head, error) {
 	if h.value, h.creation, err = decodeHeadValue(msg.Data); err != nil {
 		return head{}, fmt.Errorf("the head key %s at %d: %w", key, msg.Sequence, err)
 	}
+	h.body = msg.Data
 	return h, nil
 }
 
@@ -176,6 +179,16 @@ func sourceOrigin(header map[string][]string) (revision uint64, epoch string, ok
 	return revision, hash, true
 }
 
+// corruptHeadRecord is a sourced record whose body does not decode. Classification keeps its
+// position as evidence, where every other reader fails on it.
+type corruptHeadRecord struct {
+	seq, revision uint64
+	cause         error
+}
+
+func (e corruptHeadRecord) Error() string { return e.cause.Error() }
+func (e corruptHeadRecord) Unwrap() error { return e.cause }
+
 // headRecordOf reads msg, a message of a head subject, as a head record; ok is false for a message
 // no source of the bucket stored, which is no record and is passed over.
 func headRecordOf(msg bus.SubjectMessage) (headRecord, bool, error) {
@@ -190,7 +203,7 @@ func headRecordOf(msg bus.SubjectMessage) (headRecord, bool, error) {
 	}
 	var err error
 	if r.value, r.creation, err = decodeHeadValue(msg.Data); err != nil {
-		return headRecord{}, false, fmt.Errorf("the record %d of %s: %w", msg.Sequence, msg.Subject, err)
+		return headRecord{}, false, corruptHeadRecord{seq: msg.Sequence, revision: revision, cause: fmt.Errorf("the record %d of %s: %w", msg.Sequence, msg.Subject, err)}
 	}
 	return r, true, nil
 }
@@ -198,8 +211,8 @@ func headRecordOf(msg bus.SubjectMessage) (headRecord, bool, error) {
 // lastRecord is the newest message of subject in ENVOY_NOTIFICATIONS, read at its leader, as a head
 // record; held is false when the subject holds none, or when its newest message is none the source
 // stored, which shows nothing about the key.
-func (s *Service) lastRecord(ctx context.Context, subject string) (headRecord, bool, error) {
-	msg, err := s.store.LastBySubject(ctx, bus.Stream, subject)
+func (s *Service) lastRecord(ctx context.Context, conn *bus.Client, subject string) (headRecord, bool, error) {
+	msg, err := conn.LastBySubject(ctx, bus.Stream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return headRecord{}, false, nil
 	}
@@ -211,9 +224,9 @@ func (s *Service) lastRecord(ctx context.Context, subject string) (headRecord, b
 
 // nextRecord is the first head record of subject at or after from, read forward at the leader of
 // ENVOY_NOTIFICATIONS, passing over each message no source stored.
-func (s *Service) nextRecord(ctx context.Context, subject string, from uint64) (headRecord, bool, error) {
+func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject string, from uint64) (headRecord, bool, error) {
 	for {
-		msg, err := s.store.NextBySubject(ctx, bus.Stream, subject, from)
+		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return headRecord{}, false, nil
 		}
@@ -306,7 +319,7 @@ func (s *Service) sessionHeads(ctx context.Context, sid string, last uint64) ([]
 		}
 		from = msg.Sequence + 1
 		cid := msg.Subject[strings.LastIndexByte(msg.Subject, '.')+1:]
-		h := head{sid: sid, cid: cid, revision: msg.Sequence}
+		h := head{sid: sid, cid: cid, revision: msg.Sequence, body: msg.Data}
 		if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
 			h.marker = true
 		} else if h.value, h.creation, err = decodeHeadValue(msg.Data); err != nil {

@@ -280,11 +280,11 @@ func (c collector) read(ctx context.Context, h head) (*collection, error) {
 func (a *collection) prepare(ctx context.Context, force bool) error {
 	s := a.c.s
 	for {
-		h, err := s.readHead(ctx, a.sid, a.cid)
+		h, err := s.readHead(ctx, s.store, a.sid, a.cid)
 		if err != nil {
 			return err
 		}
-		landed, err := s.awaitLanding(ctx, h)
+		landed, err := s.awaitLanding(ctx, s.store, h)
 		if err != nil {
 			return err
 		}
@@ -381,7 +381,7 @@ func (a *collection) retirementPassed(ctx context.Context, force bool) (bool, er
 		return false, err
 	}
 	for from := recordSearchStart(a.h); ; {
-		record, found, err := a.c.s.nextRecord(ctx, subject, from)
+		record, found, err := a.c.s.nextRecord(ctx, a.c.s.store, subject, from)
 		if err != nil {
 			return false, err
 		}
@@ -405,7 +405,7 @@ func (a *collection) touched(ctx context.Context, keep map[string]bool) error {
 	}
 	previous := ""
 	for from := uint64(1); ; {
-		r, found, err := a.c.s.nextRecord(ctx, subject, from)
+		r, found, err := a.c.s.nextRecord(ctx, a.c.s.store, subject, from)
 		if err != nil || !found {
 			return err
 		}
@@ -524,7 +524,7 @@ func (a *collection) removeHead(ctx context.Context) (bool, error) {
 	if !a.dropHead {
 		return false, nil
 	}
-	landed, err := a.c.s.awaitLanding(ctx, *a.recorded)
+	landed, err := a.c.s.awaitLanding(ctx, a.c.s.store, *a.recorded)
 	if err != nil || landed.stale {
 		return false, err
 	}
@@ -541,7 +541,7 @@ func (a *collection) removeHead(ctx context.Context) (bool, error) {
 		if err != nil || !empty {
 			return false, err
 		}
-		h, err := a.c.s.readHead(ctx, a.sid, a.cid)
+		h, err := a.c.s.readHead(ctx, a.c.s.store, a.sid, a.cid)
 		if err != nil || h.revision != a.recorded.revision {
 			return false, err
 		}
@@ -559,7 +559,7 @@ func (a *collection) removeHead(ctx context.Context) (bool, error) {
 		case !errors.Is(err, bus.ErrUnacknowledged):
 			return false, fmt.Errorf("delete the head key %s at %d and the stream's last sequence %d: %w", key, a.recorded.revision, g, err)
 		}
-		h, err = a.c.s.readHead(ctx, a.sid, a.cid)
+		h, err = a.c.s.readHead(ctx, a.c.s.store, a.sid, a.cid)
 		if err != nil {
 			return false, err
 		}

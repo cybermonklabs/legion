@@ -7,11 +7,11 @@ import (
 )
 
 func ConfirmHeadForTest(ctx context.Context, s *Service, sid, cid string) (listenerwire.CatchupContextHead, error) {
-	h, err := s.readHead(ctx, sid, cid)
+	h, err := s.readHead(ctx, s.store, sid, cid)
 	if err != nil {
 		return listenerwire.CatchupContextHead{}, err
 	}
-	landed, err := s.awaitLanding(ctx, h)
+	landed, err := s.awaitLanding(ctx, s.store, h)
 	if err != nil {
 		return listenerwire.CatchupContextHead{}, err
 	}

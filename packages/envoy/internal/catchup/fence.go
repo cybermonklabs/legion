@@ -60,7 +60,7 @@ func (s *Service) storeFenced(ctx context.Context, sid, cid, key string, value [
 		if err != nil {
 			return err
 		}
-		h, err := s.readHead(ctx, sid, cid)
+		h, err := s.readHead(ctx, s.store, sid, cid)
 		if err != nil {
 			return err
 		}

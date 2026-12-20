@@ -33,11 +33,19 @@ func sourceConsumerHash(name string) string {
 	return string(hash)
 }
 
-func (s *Service) currentHeadEpoch(ctx context.Context) (headEpoch, error) {
-	status, err := s.store.StreamStatus(ctx, contextRecordsStream, "")
+func (s *Service) currentHeadEpoch(ctx context.Context, conn *bus.Client) (headEpoch, error) {
+	status, err := conn.StreamStatus(ctx, contextRecordsStream, "")
 	if err != nil {
 		return headEpoch{}, fmt.Errorf("read %s recovery state: %w", contextRecordsStream, err)
 	}
+	notifications, err := conn.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return headEpoch{}, fmt.Errorf("read the source of %s: %w", bus.Stream, err)
+	}
+	return headEpochOf(status, notifications)
+}
+
+func headEpochOf(status, notifications bus.StreamStatus) (headEpoch, error) {
 	chain, err := listenerwire.DecodeRecoveryChain(contextRecordsStream, status.ID, status.Metadata)
 	if err != nil {
 		return headEpoch{}, fmt.Errorf("read %s recovery records: %w", contextRecordsStream, err)
@@ -48,10 +56,6 @@ func (s *Service) currentHeadEpoch(ctx context.Context) (headEpoch, error) {
 		epoch = restore.Epoch
 		current.restored = true
 		current.restoredThrough = restore.RestoredThrough
-	}
-	notifications, err := s.store.StreamStatus(ctx, bus.Stream, "")
-	if err != nil {
-		return headEpoch{}, fmt.Errorf("read the source of %s: %w", bus.Stream, err)
 	}
 	sourced, named, err := sourceEpoch(notifications.Sources)
 	if err != nil {

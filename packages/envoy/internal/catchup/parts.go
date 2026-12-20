@@ -54,7 +54,7 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 		return native.ContextPartAnswer{}, err
 	}
 	if kind != native.ContextChangeRegistration {
-		h, err := s.readHead(ctx, sid, cid)
+		h, err := s.readHead(ctx, s.store, sid, cid)
 		if err != nil {
 			return native.ContextPartAnswer{}, err
 		}
@@ -190,7 +190,7 @@ func (s *Service) contextManifest(ctx context.Context, sid, cid string, verb lis
 		return commit, nil, err
 	}
 	for {
-		h, err := s.readHead(ctx, sid, cid)
+		h, err := s.readHead(ctx, s.store, sid, cid)
 		if err != nil {
 			return native.ContextCommitAnswer{}, nil, err
 		}
@@ -198,7 +198,7 @@ func (s *Service) contextManifest(ctx context.Context, sid, cid string, verb lis
 			commit, err := s.unregistered(ctx, h, request.Change, false)
 			return commit, nil, err
 		}
-		landed, err := s.awaitLanding(ctx, h)
+		landed, err := s.awaitLanding(ctx, s.store, h)
 		if err != nil {
 			return native.ContextCommitAnswer{}, nil, err
 		}
@@ -264,7 +264,7 @@ func (s *Service) contextManifest(ctx context.Context, sid, cid string, verb lis
 
 func (s *Service) manifestUnfollow(ctx context.Context, sid, cid string, request native.ContextManifest) (native.ContextCommitAnswer, *listenerwire.CatchupRegisterResult, error) {
 	for {
-		h, err := s.readHead(ctx, sid, cid)
+		h, err := s.readHead(ctx, s.store, sid, cid)
 		if err != nil {
 			return native.ContextCommitAnswer{}, nil, err
 		}
@@ -272,7 +272,7 @@ func (s *Service) manifestUnfollow(ctx context.Context, sid, cid string, request
 			commit, err := s.unregistered(ctx, h, request.Change, false)
 			return commit, nil, err
 		}
-		landed, err := s.awaitLanding(ctx, h)
+		landed, err := s.awaitLanding(ctx, s.store, h)
 		if err != nil {
 			return native.ContextCommitAnswer{}, nil, err
 		}
@@ -338,7 +338,7 @@ func (s *Service) prepareRegistrationHead(ctx context.Context, sid, cid string) 
 		}
 	}
 	for {
-		h, err := s.readHead(ctx, sid, cid)
+		h, err := s.readHead(ctx, s.store, sid, cid)
 		if err != nil {
 			return err
 		}
