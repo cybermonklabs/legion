@@ -202,7 +202,8 @@ func TestAFailureOfAPassedInputStillReturnsIt(t *testing.T) {
 // no return will bring.
 func TestAFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
 	t.Parallel()
-	got, effects := Step(doneAttesting(PullRequestMerged, PullRequestMerged), NewReport(200, cFails("a", "b")))
+	start := doneAttesting(PullRequestMerged, PullRequestMerged)
+	got, effects := Step(start, NewReport(200, cFails("a", "b")))
 	// The step's agent is told once that its fail stands (tellFailStands, spec v135 "Work on main").
 	kinds := []EffectKind{EffectRecordDefect, EffectRecordDefect, EffectRoleMessage, EffectNotice, EffectEndStep, EffectReadInputs}
 	if k := effectKinds(effects); !slices.Equal(k, kinds) {
@@ -215,6 +216,17 @@ func TestAFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
 			"so no return can take it back. Its report (record rec-c): tests fail"}}
 	if defects := recordedDefects(effects); !reflect.DeepEqual(defects, want) {
 		t.Errorf("the failure recorded the defects %+v, want %+v", defects, want)
+	}
+	// Each defect is keyed by the input it fails and that input's head on main (failureKey), never by
+	// the attester: two inputs on main are two failures, so two defects.
+	var keys []string
+	for _, f := range effects {
+		if f.Kind == EffectRecordDefect {
+			keys = append(keys, f.Defect.FailureKey)
+		}
+	}
+	if want := []string{"LEG-7:3:a::" + start.Tasks[0].PassedHead, "LEG-7:3:b::" + start.Tasks[1].PassedHead}; !slices.Equal(keys, want) {
+		t.Errorf("the defects' failure keys are %q, want %q", keys, want)
 	}
 	if end := effects[slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectEndStep })].Step; end.Task != "c" || end.Result != ResultFailed || end.ReturnedTo != 0 {
 		t.Errorf("c's run ended %+v, want it failed, returning nowhere", end)
