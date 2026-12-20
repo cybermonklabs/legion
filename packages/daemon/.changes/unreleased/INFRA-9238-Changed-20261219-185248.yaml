@@ -1,0 +1,32 @@
+kind: Changed
+body: |-
+    The worker image pins the shared public leak check at `leak-check-v53`, replacing
+    `leak-check-v49`. `legion gh`'s read rule is proven against the new tag.
+    In a pod whose token cannot read the check's held fuzz target list, which since each role's
+    token reaches only its claim's repositories is every pod outside OSS Verify, the check's gh
+    guard now finds the destination of three writes it refused as writes whose destination is not
+    known: a GraphQL `enqueuePullRequest` or `dequeuePullRequest` (the repository of the pull
+    request its input names), and a `gh run rerun` or `gh run cancel` with a flag before `-R` or
+    `--repo`, such as `gh run rerun <run id> --failed -R <owner>/<repo>`. It also drops the `=` of
+    `-R=<owner>/<repo>` written before a command's subcommand, as gh does. Without the list, the
+    check still refuses a write to one of the four public OSS Verify repositories and a write whose
+    destination it cannot name, a GraphQL root field outside its table among them.
+    In a blobless clone, the check's push mode fetches the held versions it is about to read in one
+    `git fetch`, from the remotes git's own lazy fetch tries and in git's order, instead of one
+    lazy fetch per version; the fetch changes no verdict. A pre-push call that git cannot make, one
+    with another count than two arguments or whose first argument starts with `-`, is refused with
+    exit 2 before any read, so a push to a remote whose name starts with `-` is refused; give the
+    remote another name. A jj conflict copy file (`.jjconflict-base-N/`, `.jjconflict-side-N/`)
+    that is byte for byte its commit's own file or an input's file at its original path is no
+    longer read, and every other copy file is read as a new file by its own path alone, so a push
+    of such a commit can be refused where `leak-check-v49` passed it.
+    The `gh` read classification, visibility and fork-parent lookups, and install command forms
+    are unchanged.
+
+    A deployment that names the check's manifest digest (`leak_check.manifest_sha256` in
+    `legion.yaml`, or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) must set it to `leak-check-v53`'s
+    manifest digest, `cd0680db30484c3f5d6b5207dae5536e3d1ed91b0c1828b926dae1fda300d7a1`, in the
+    same change as the image. Under the old digest, a pod on this image starts no role agent.
+time: 2026-12-19T18:52:48Z
+custom:
+    Issue: INFRA-9238

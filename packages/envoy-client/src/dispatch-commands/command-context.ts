@@ -13,8 +13,8 @@ import {
 import { documentTargets } from "./document-targets";
 
 /** The actor a write of the call carries: this session, by its id as `hostSession` reads it
- *  (trimmed as Dispatch trims it), or `unknown` for a host that names no session or names one
- *  blank to Go. */
+ *  (trimmed as Dispatch trims it), or `unknown` for a call that names no session or names one
+ *  blank to Go; with the host it runs under, and none where no host runs it. */
 function toolActor(origin: DispatchOrigin, session: SessionContext): Actor {
   const { input, hostSession } = session;
   return {
@@ -22,7 +22,7 @@ function toolActor(origin: DispatchOrigin, session: SessionContext): Actor {
     id: hostSession || "unknown",
     origin: {
       ...origin,
-      host: input.host,
+      ...(input.host === undefined ? {} : { host: input.host }),
       ...(input.sessionTitle === undefined ? {} : { session_title: input.sessionTitle }),
     },
   };

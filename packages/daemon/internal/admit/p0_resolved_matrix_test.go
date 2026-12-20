@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The matrix of the P0 start over the priority Dispatch resolves (C1 to C4 of
@@ -123,7 +124,7 @@ func echoOf(t *testing.T, stored record.Issue, seq int64, title string, own reco
 // the clock must stand past the mark the case seeded for a mark the event writes to show.
 func engineAt(at time.Time) *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return at }}, nil)
+		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return at }}, nil, workflowtest.Core)
 }
 
 // lineEntryOf is key's entry in the test project's waiting line, judged as waitingLine judges it,
