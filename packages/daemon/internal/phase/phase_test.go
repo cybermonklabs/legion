@@ -8,7 +8,7 @@ import (
 // All is the wire contract's phase list, in the transition table's order.
 func TestPhaseValuesMatchWorkflowWireContract(t *testing.T) {
 	want := []string{
-		"admitted", "awaiting_person", "awaiting_children", "planning", "implementing", "testing", "reviewing",
+		"admitted", "awaiting_person", "planning", "implementing", "testing", "reviewing",
 		"step", "accepting", "retro", "merging", "verifying", "done", "held",
 	}
 	got := make([]string, len(All))

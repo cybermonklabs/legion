@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The tool descriptions of `sign_off`, `close_root` and the plan tools say that open children no longer hold a task's start, its retro or its sign-off: `close_root` refuses a root whose children still hold its close with `CHILD_RUNNING`, and Dispatch can refuse the acceptance status write for an open child of another project with `SIGNOFF_CHILD_OPEN`.
+time: 2026-12-20T02:56:51Z
+custom:
+    Issue: INFRA-3570

@@ -16,7 +16,7 @@ control=
 evidence=${COMPOSED_WORKFLOWS_EVIDENCE_DIR:-}
 usage() {
   echo "usage: $0 [--cases readers] [--control remove-issue|drop-client-issue] [--evidence-dir DIR]" >&2
-  echo "       $0 --capture-writer HASH --forms ordinary-child,held-parent --evidence-dir DIR" >&2
+  echo "       $0 --capture-writer HASH --forms ordinary-child --evidence-dir DIR" >&2
   exit 2
 }
 refuse_input() { echo "composed-workflows: $*" >&2; exit 2; }
@@ -38,7 +38,7 @@ if [[ -n "$writer" ]]; then
   IFS=, read -r -a selected_forms <<<"$forms"
   declared_forms=,
   for form in "${selected_forms[@]}"; do
-    case "$form" in ordinary-child|held-parent) ;; *) refuse_input "producer $writer cannot capture form $form" ;; esac
+    case "$form" in ordinary-child) ;; *) refuse_input "producer $writer cannot capture form $form" ;; esac
     [[ "$declared_forms" != *",$form,"* ]] || refuse_input "duplicate form $form"
     declared_forms+="$form,"
   done

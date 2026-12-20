@@ -243,7 +243,7 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [register-gate-basis-across-projects.sh](docs/register-gate-basis-across-projects.md)
 
-## [parent-waits.sh](docs/parent-waits.md)
+## [child-close-restart.sh](docs/child-close-restart.md)
 
 ## [held-merge-close.sh](docs/held-merge-close.md)
 

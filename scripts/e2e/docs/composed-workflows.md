@@ -11,7 +11,7 @@ bash scripts/e2e/composed-workflows.sh --control remove-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control drop-client-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh \
   --capture-writer 4803fa099a4d9cf439f8814daa4d8f76bdf4ff65 \
-  --forms ordinary-child,held-parent --evidence-dir DIR
+  --forms ordinary-child --evidence-dir DIR
 ```
 
 The hosted registry invokes the script without arguments and gives it `COMPOSED_WORKFLOWS_EVIDENCE_DIR`.
@@ -76,7 +76,7 @@ Biome excludes this directory.
 Keep logs, dumps and installed source archives out of the repository.
 The pinned capture overlays one `_test.go` harness on the producer's archive.
 It changes no production source or generated code.
-It accepts only the two forms that producer can write, never owner/part or multi-task states.
+It accepts only the one form that producer can write and the workflow still holds, never owner/part or multi-task states.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 This overlay compiles that release's `PlanDocument` as a test binary.
 The removal controls apply one patch to a disposable copy of the committed head.

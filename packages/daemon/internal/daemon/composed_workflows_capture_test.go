@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -187,7 +186,7 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, form := range forms {
-		if (form != "ordinary-child" && form != "held-parent") || seen[form] {
+		if form != "ordinary-child" || seen[form] {
 			t.Fatalf("unavailable or duplicate producer form %q", form)
 		}
 		seen[form] = true
@@ -199,9 +198,6 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 			r.t, r.d.t = t, t
 			defer func() { r.t, r.d.t = outer, outer }()
 			parentTitle, childTitle := "Service boundary", "Parser implementation"
-			if form == "held-parent" {
-				parentTitle, childTitle = "Queue tuning", "Storage encoding"
-			}
 			parent := r.create(asSession, parentTitle, map[string]any{"labels": []string{"legion"}})
 			grant := r.admit(parent.Key)
 			r.ready(parent.Key)
@@ -214,20 +210,13 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 				"POST /legion/v1/gates/register (issue " + parent.Key + ", artifact " + parent.PrimaryArtifactID + ", version 1)",
 			}
 			approval := "POST /api/v1/artifacts/" + parent.PrimaryArtifactID + "/reviews (state approved, person smoke)"
-			if form == "held-parent" {
-				r.approve(parent.PrimaryArtifactID)
-				operations = append(operations, approval)
-				settled(t, r.d, "parent's ordinary planning start", func(s api.State) bool { return s.Issues[parent.Key].Phase == phase.Planning })
-			}
 			child := r.create(asPerson, childTitle, map[string]any{"parent": parent.Key, "labels": []string{"legion"}})
 			r.setStatus(child.Key, "backlog")
 			operations = append(operations,
 				"POST /api/v1/issues (parent "+parent.Key+", labels [legion], person smoke)",
 				"PATCH /api/v1/issues/"+child.Key+" (status backlog, person smoke)")
-			if form == "ordinary-child" {
-				r.approve(parent.PrimaryArtifactID)
-				operations = append(operations, approval)
-			}
+			r.approve(parent.PrimaryArtifactID)
+			operations = append(operations, approval)
 			status, answer := r.d.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": grant(), "issues": []string{child.Key}}, false)
 			if status != http.StatusOK {
 				t.Fatalf("release child: %d %s", status, answer)
@@ -235,13 +224,7 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 			operations = append(operations, "POST /legion/v1/waves/release (issues ["+child.Key+"], actual architect grant)")
 			state, raw := settled(t, r.d, "actual released child and parent boundary", func(s api.State) bool {
 				childState, ok := s.Issues[child.Key]
-				if !ok || childState.Tree != parent.Key {
-					return false
-				}
-				if form == "held-parent" {
-					return s.Issues[parent.Key].Phase == phase.AwaitingChildren
-				}
-				return childState.Phase != ""
+				return ok && childState.Tree == parent.Key && childState.Phase != ""
 			})
 			if state.Issues[child.Key].Tree != parent.Key {
 				t.Fatal("child lost its ordinary source tree")

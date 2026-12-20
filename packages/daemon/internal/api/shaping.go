@@ -1094,8 +1094,8 @@ const phaseEntriesContract = 94
 // that takes the key off takes those values off too, with no strip of their own. The two words
 // OwnerPlanContract added arrived after the key and ride a value strip
 // (withoutUnadmittedHeldWords; answers.go's heldReasons), and so does `awaiting_children`, which
-// gateBasisContract added, which that strip serves as `children_first`. It changed no request a
-// plugin sends.
+// gateBasisContract added and no daemon writes since the children-holds-gone entry. It changed no
+// request a plugin sends.
 const heldContract = 98
 
 // processReadContract is the daemon contract at which the two claim recoveries read the claim's
@@ -2195,14 +2195,13 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 // The row is rewritten rather than dropped, which is where this parts company with
 // withoutUnadmittedStrandedStates: an older word does stand for it. A word an older word of the
 // field stands in for is served as that word, with its `heldBy`, which names what that word names
-// (heldReasonStandIn): `awaiting_children` as `children_first`, the wait that word named before
-// gateBasisContract gave it its own, and `close_waits` as `at_work`, the word a merged issue whose
-// close waits read before defectCallsContract gave the wait its own. Every other such word is
-// served as `unclassified` with no `heldBy`: each issue of the two holds OwnerPlanContract added
-// read `unclassified` at every daemon before that contract, and a word no row of the table
-// declares is no word any older reader is known to admit. `unclassified`, `children_first` and
-// `at_work` all arrived with the field, so every reader that knows the field admits them. So the
-// row is served as that reader read it before, and every other row as it stands.
+// (heldReasonStandIn): `close_waits` as `at_work`, the word a merged issue whose close waits read
+// before defectCallsContract gave the wait its own. Every other such word is served as
+// `unclassified` with no `heldBy`: each issue of the two holds OwnerPlanContract added read
+// `unclassified` at every daemon before that contract, and a word no row of the table declares is
+// no word any older reader is known to admit. `unclassified` and `at_work` both arrived with the
+// field, so every reader that knows the field admits them. So the row is served as that reader read
+// it before, and every other row as it stands.
 //
 // A state whose rows name no such word is returned as it is, with no copy made. Otherwise the
 // rows are copied before one is written, so the state the source answered is left as it was. It

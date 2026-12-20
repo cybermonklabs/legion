@@ -168,6 +168,13 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 // children (store migration 20261204000100_task_held), which this release writes on no task.
 const legacyChildrenHold = record.HoldReason("children")
 
+// legacyHeldMerge says whether task is a row an earlier release held for its children at its
+// merge, which store migration 20261219223719_children_holds leaves for the boot to convert
+// (convertLegacyMerges): held, for that reason, at its merge.
+func legacyHeldMerge(task record.PlanTask) bool {
+	return task.State == record.TaskHeld && task.HoldReason == legacyChildrenHold && task.Place.Kind == record.PlaceMerge
+}
+
 // errLegacyMergeNotConverted is the failure of a conversion the workflow core declined, which rolls
 // the release back.
 var errLegacyMergeNotConverted = errors.New("the workflow core converted nothing of the task")
@@ -200,7 +207,7 @@ func (e *Engine) convertLegacyMerges(ctx context.Context, tx pgx.Tx) error {
 		}
 		var legacy []record.PlanTask
 		for _, task := range stored.Tasks {
-			if task.State == record.TaskHeld && task.HoldReason == legacyChildrenHold && task.Place.Kind == record.PlaceMerge {
+			if legacyHeldMerge(task) {
 				legacy = append(legacy, task)
 			}
 		}

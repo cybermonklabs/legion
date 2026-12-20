@@ -1400,7 +1400,7 @@ func (e *Engine) startAlreadyQueued(ctx context.Context, tx pgx.Tx, issue *recor
 
 // OpenStepsOf is each running step of issue that takes work (record.Issue.Running), in task id
 // order. An issue that stands at no step has none (record.RunningOf: admitted, awaiting_person,
-// awaiting_children, verifying and done), a stopped task's step is no running step, and a held
+// verifying and done), a stopped task's step is no running step, and a held
 // issue's or a held task's steps come back only with a release of the hold. For an issue of one
 // task it answers the one step whose role works the phase it stands in, and none where no worker
 // does. Whether a step takes work is record.Issue.TakesWork.

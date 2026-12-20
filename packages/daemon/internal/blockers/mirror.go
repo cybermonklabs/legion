@@ -81,8 +81,8 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			}
 			// The release's read carries the child's status, blockers and parent, so its reading
 			// carries those and leaves every other value as the copy holds it. The parent is among
-			// them because the children-first rule (record.ChildWaitsOf) reads the child under the
-			// parent that read showed. The project is this daemon's, since the release adopts only
+			// them because the close's judgement of open children (record.OpenChildren) reads the
+			// child under the parent that read showed. The project is this daemon's, since the release adopts only
 			// issues of its own project (api's releasableChild ends a chain before an ancestor of
 			// another project); a row written under no project would drop out of every project's
 			// read of its children.
@@ -115,7 +115,7 @@ func (m *Mirror) put(ctx context.Context, tx pgx.Tx, reading record.DispatchRead
 // readingOf is observed as a reading of Dispatch at its sequence: it carries all five values
 // observed, the status, the parent, the blockers, the labels and the rank, no parent being one of
 // the things it can have seen, so a child a person took out from under its parent is copied as
-// the issue Dispatch now shows and ends that parent's children-first wait. A claim observed is the
+// the issue Dispatch now shows and holds that parent's close no longer. A claim observed is the
 // claim at that sequence.
 func readingOf(observed intake.IssueStatus) record.DispatchReading {
 	reading := record.DispatchReading{Key: observed.Key, Project: observed.Project, Seq: observed.Seq,
@@ -134,7 +134,8 @@ func readingOf(observed intake.IssueStatus) record.DispatchReading {
 // five values, always shows the claim, and shows the parent of every issue the project has,
 // recorded by the daemon or not. Each value it shows replaces one an older reading wrote, so the
 // first listing after a boot leaves every issue of the project under the parent of the newest
-// reading of it, which is what makes that listing the moment the children-first rule is complete.
+// reading of it, which is what makes that listing the moment the close's judgement of a parent's
+// open children is complete.
 func Observed(project string, summary dispatch.IssueSummary) intake.IssueStatus {
 	parent := ""
 	if summary.Parent != nil {

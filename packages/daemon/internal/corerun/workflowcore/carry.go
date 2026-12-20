@@ -262,10 +262,19 @@ func holdEnd(o workflow.Owe) bool {
 	return o.Failed.Input == "" && o.MovedBack && o.Reason != "" && o.Report == (workflow.Handoff{})
 }
 
+// bootConversion says whether o is the merger's start the boot's conversion of a task an earlier
+// release held for its children at its merge owes (the core's convertLegacyMerge): the merge
+// entered, not moved back, with no reason, no failed input and no report, since no step ended at the
+// boot.
+func bootConversion(o workflow.Owe) bool {
+	return o.Phase == workflow.Merging && !o.MovedBack && o.Reason == "" && o.Failed.Input == "" && o.Report == (workflow.Handoff{})
+}
+
 // reportOf is the report row a start or a held start of o carries, read on on's line, and the phase
 // the move left: for the settle's own-head return (ownHeadReturn) no row, and the phase of the
-// place the task stood at (o.Failed.Place); for a merge's end of a hold (holdEnd) no row, and the
-// phase of the place it enters again; else the row of o's report (handoffOf).
+// place the task stood at (o.Failed.Place); for a merge's end of a hold (holdEnd) and for the boot's
+// conversion of a merge (bootConversion) no row, and the phase of the place it enters; else the row
+// of o's report (handoffOf).
 func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) (record.PhaseRow, phase.Phase, error) {
 	if ownHeadReturn(o) {
 		if o.Failed.Place > int64(len(on.line.phases)) {
@@ -273,9 +282,9 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 		}
 		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Failed.Place-1], nil
 	}
-	if holdEnd(o) {
+	if holdEnd(o) || bootConversion(o) {
 		if o.Place < 1 || o.Place > int64(len(on.line.phases)) {
-			return record.PhaseRow{}, "", fmt.Errorf("start task %s of %s again after its hold ended: its line has no place %d", o.Task, on.issue.Key, o.Place)
+			return record.PhaseRow{}, "", fmt.Errorf("start task %s of %s at place %d with no report: its line has no place %d", o.Task, on.issue.Key, o.Place, o.Place)
 		}
 		return record.PhaseRow{Issue: on.issue.Key}, on.line.phases[o.Place-1], nil
 	}

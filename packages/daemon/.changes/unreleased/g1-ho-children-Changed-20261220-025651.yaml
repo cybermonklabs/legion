@@ -1,0 +1,26 @@
+kind: Changed
+body: |-
+  Work under a parent no longer holds the parent's own work. An issue beneath it in the workflow, a
+  root resting on its approval and an open Dispatch child hold neither its next phase, its retro,
+  its sign-off nor its first phase at its gate's opening; only its close waits for its children.
+  `close_root` refuses a root whose children still hold its close with `CHILD_RUNNING`, the code
+  `rerun_child` answers for a child still in the workflow, for an issue beneath it in the workflow
+  and for an open Dispatch child alike, and a root resting on its approval holds nothing of the
+  close. The daemon no longer writes the phase `awaiting_children`, the hold reason `children` or
+  the held words `awaiting_children`, `children_first` and `children_before_retro`, and no longer
+  sends the `children-first`, `awaiting-children` or `retro-held` notices or the refusals
+  `WAITING_ON_CHILDREN`, `SIGNOFF_CHILD_IN_WORKFLOW` and `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`; the
+  API still admits each value it served before (contract entry `20261219231253`). Dispatch's
+  refusal of an acceptance status write while a child of another project is open stays
+  `SIGNOFF_CHILD_OPEN`. Store migration `20261219223719_children_holds` releases each task held for
+  its children, and each start an issue awaiting its children held, to run at its place again, its
+  start owed to its step's agent at the next fact, keeps a stopped issue stopped, drops the
+  `children_wait*` columns and `children_first_notices`, and retires the queued `phase_ended` and
+  `retire_task` rows and the children notices. A task held for its children at its merge is
+  converted at each boot, as the move into the merge starts it: the merger's start is owed and the
+  retro beside the merge opens. A row the boot must not convert (a generation its issue left, a
+  tree that lingers) stays held until the tree's re-admission, and a row the workflow core declines
+  is logged and left held while the boot goes on.
+time: 2026-12-20T02:56:51Z
+custom:
+  Issue: INFRA-3570

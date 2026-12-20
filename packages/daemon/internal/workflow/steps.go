@@ -101,14 +101,14 @@ type standing struct {
 
 // standingStep is the step s's task stands in on its walk: stepAt where the task stands
 // (standingIn the phase of the place it stands at, TaskScope.placedAt, so a held task's is the step
-// of the phase its hold is from, and a task whose start the issue's wait on its children holds, or
-// that waits on a person, stands in none). Every writer of a step's record takes the step it found,
-// or, for a phase the issue has left, stepAt's (reportEndedStep). A task its plan holds stands in
-// no step (planHold): a stopped task's run ended with its stop, and a parent held for its children
-// has not started its retro, so the end rule ends the run each stood in (runOver) and no start is
-// made for either. Nor does a task whose step waits for its agent (Walk.Wait): nothing of that step
-// has started, so no run of it is opened, at the boot either (OpenUncountedRuns), and its start
-// opens one when it is delivered.
+// of the phase its hold is from, and a task that waits on a person stands in none). Every writer
+// of a step's record takes the step it found, or, for a phase the issue has left, stepAt's
+// (reportEndedStep). A task its plan holds stands in no step (planHold): a stopped task's run
+// ended with its stop, and a merge an earlier release held for its children waits for the boot's
+// conversion, so the end rule ends the run each stood in (runOver) and no start is made for either.
+// Nor does a task whose step waits for its agent (Walk.Wait): nothing of that step has started, so
+// no run of it is opened, at the boot either (OpenUncountedRuns), and its start opens one when it
+// is delivered.
 func standingStep(s TaskScope) (standing, bool) {
 	if planHold(s) || s.walk.Wait != record.StepWaitNone {
 		return standing{}, false
@@ -912,7 +912,8 @@ func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (st
 // that ends its old merge runs only at the fact's end, so the start goes on, and its own settle
 // (settleStart) ends that old run before it opens the new one. A member its plan holds starts no
 // step (standingStep): its stopped task runs again only when a later version of the plan starts
-// the task at its first step, and a parent held for its children has started no retro. The step at
+// the task at its first step, and a merge an earlier release held for its children only at the
+// boot's conversion. The step at
 // the place of a task whose start the fact holds for the workflow core (a promotion's start of its
 // phase worker, StartPromotedWorker's hand-off) gets no run here: the core's entry opens that run,
 // through the carrier of the start it owes (StartHandedStep), and a run opened here first would be

@@ -353,12 +353,11 @@ type awaitDecision struct {
 // kept out by this rule, not by rule 1. The boot's catch-up of the roots this pass can move
 // calls the same predicate (record.CatchesUp).
 //
-// The predicate reads the design gate as well, because a root whose gate has opened waits for
-// its children by the children-first rule: the row says the daemon started the root and nothing
-// about work it has now, so the row alone would let such a root wait on a person. Entering the
-// wait there would stop nothing and free nothing; its own
-// architect stays live to answer the person either way; and it would take every first-phase
-// member of the tree out of the line (record.Waiting), stopping the children it waits for.
+// The predicate reads the design gate as well, because a root whose gate has opened has started
+// its first phase or is due to: the row says the daemon started the root and nothing about work it
+// has now, so the row alone would let such a root wait on a person. Entering the wait there would
+// stop nothing and free nothing; its own architect stays live to answer the person either way; and
+// it would take every first-phase member of the tree out of the line (record.Waiting).
 func decideAwait(v awaitView) awaitDecision {
 	root := v.Root
 	switch {

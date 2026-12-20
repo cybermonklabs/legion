@@ -129,11 +129,11 @@ func heldOlder(outcome clientOutcome, contract int) error {
 	if contract >= api.OwnerPlanContract {
 		return nil
 	}
-	if reason := read.Issue.HoldReason; reason == string(record.HoldTaskStopped) || reason == string(record.HoldForChildren) {
+	if reason := read.Issue.HoldReason; reason == string(record.HoldTaskStopped) {
 		return fmt.Errorf("it answered %s: holdReason %q arrived at contract %d, which contract %d does not know", outcome.Answer, reason, api.OwnerPlanContract, contract)
 	}
 	for _, row := range read.Held {
-		if row.Reason == string(record.HeldTaskStopped) || row.Reason == string(record.HeldChildrenBeforeRetro) {
+		if row.Reason == string(record.HeldTaskStopped) {
 			return fmt.Errorf("it answered %s: the held word %q arrived at contract %d, which contract %d does not know", outcome.Answer, row.Reason, api.OwnerPlanContract, contract)
 		}
 	}

@@ -13,7 +13,7 @@ import (
 
 // endChildWords is the sentence on a status the daemon has not taken yet, then the rules for
 // ending a child (record.StatusNotTakenYet, record.EndChildRule), which close_root's refusals over
-// children (endChildrenFirst) and the notice of a merge into another issue's branch
+// children (closeChildRules) and the notice of a merge into another issue's branch
 // (otherIssueBaseReason) carry.
 const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 

@@ -388,13 +388,13 @@ func newLoadSeed(shape loadShape) *loadSeed {
 		i := add(&loadIssue{class: classLine, phase: phase.Admitted, status: "todo", handed: true, recorded: true})
 		s.line = append(s.line, i.key)
 	}
-	// A parent with open children waits in awaiting_children; it must not also be one of the
-	// leaf holders whose phase the load completes. Keep the running subtrees separate from
-	// those leaves, as the daemon's children-first rule requires.
+	// The roots of the running subtrees stand in their architect's acceptance, which keeps no slot
+	// without a live binding, so they hold none of the slots the load's holders hold, and no step
+	// of theirs is one the load completes.
 	remaining := max(0, shape.live-shape.holders-shape.line)
 	roots := make([]*loadIssue, 0, min(remaining/2, max(1, int(math.Round(210*float64(shape.live)/3600)))))
 	for range cap(roots) {
-		root := add(&loadIssue{class: classOther, phase: phase.AwaitingChildren, status: "in_progress",
+		root := add(&loadIssue{class: classOther, phase: phase.Accepting, status: "needs_review",
 			role: claim.RoleArchitect, recorded: true, handed: true})
 		roots = append(roots, root)
 		s.others = append(s.others, root.key)
@@ -1083,35 +1083,12 @@ func (r *loadRig) seedRecords() {
 			// engine reads a planner or reviewer of an issue at admitted as having no open step, and
 			// gives it no phase task.
 			switch i.phase {
-			case phase.Admitted, phase.AwaitingChildren:
+			case phase.Admitted:
 				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 					return err
 				}
 			default:
 				if _, err := recordtest.SeedAt(ctx, tx, records, issue, i.phase); err != nil {
-					return err
-				}
-			}
-			if i.phase == phase.AwaitingChildren {
-				// A wait on children holds the start of one task of the issue's own plan at its
-				// generation, which owns it (record.ChildrenWait.Owner): the seed writes that plan,
-				// one running implementation task, and the wait after it.
-				v := record.PlanVersion{Issue: i.key, Generation: 1, Version: 1, ArtifactID: "plan-" + i.key, Source: record.PlanSourceOwner,
-					GivenBy: mustClaimToken(t, i.key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
-				task := record.PlanTask{Issue: i.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Continue " + i.key + ".", State: record.TaskRunning}
-				steps := []record.PlanStep{{Issue: i.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"}}
-				if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
-					return err
-				}
-				owner, err := recordtest.TaskOf(ctx, tx, records, i.key, 1, "a")
-				if err != nil {
-					return err
-				}
-				since := time.Now().Add(-time.Hour)
-				issue.ChildrenWaitedAt = &since
-				issue.ChildrenWait = &record.ChildrenWait{Owner: owner, Start: phase.Implementing, Task: "Continue " + i.key,
-					Reason: "the seeded tree waits for its open children", Since: since}
-				if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.AwaitingChildren}); err != nil {
 					return err
 				}
 			}

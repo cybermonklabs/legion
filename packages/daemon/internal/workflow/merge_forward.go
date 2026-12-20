@@ -911,27 +911,20 @@ func latestRunsOrRead(ctx context.Context, store record.Store, tx pgx.Tx, issue 
 
 // clearMergeForward drops the merge forward and forward read the record holds for the pull
 // request of each task of issue (record.PullRequest.MergeForward and ForwardRead,
-// record.Store.TaskPullRequests), on a move into awaiting_children (awaitChildren), where the
-// issue waits on its open children, and when the issue leaves the workflow (leave), which ends
-// the work of every task. A record that holds neither is not written. It answers only the pull
-// requests whose asks it cleared, as the record held them before the clear, in task order, so a
-// reader of the dropped asks reads them by the one rule every reader of the record's ask reads
-// (record.OpenMergeForward). A pull request holding only a read is cleared but not returned.
+// record.Store.TaskPullRequests), when the issue leaves the workflow (leave), which ends the work
+// of every task, and when its merge moves it into its wait for its close (enterVerifying). A record that holds
+// neither is not written. It answers only the pull requests whose asks it cleared, as the record
+// held them before the clear, in task order, so a reader of the dropped asks reads them by the one
+// rule every reader of the record's ask reads (record.OpenMergeForward). A pull request holding
+// only a read is cleared but not returned.
 func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequest, error) {
-	return e.clearMergeForwardWhere(ctx, tx, issue, func(record.PullRequest) bool { return true })
-}
-
-// clearMergeForwardWhere is clearMergeForward over the pull requests of issue's tasks that clears
-// says to clear, alone: a move into a wait on open children while another task of the issue runs
-// clears its owner's (awaitChildren), and that task keeps its own ask.
-func (e *Engine) clearMergeForwardWhere(ctx context.Context, tx pgx.Tx, issue string, clears func(record.PullRequest) bool) ([]record.PullRequest, error) {
 	prs, err := e.store.TaskPullRequests(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
 	var cleared []record.PullRequest
 	for _, pr := range prs {
-		if (pr.MergeForward == nil && pr.ForwardRead == nil) || !clears(pr) {
+		if pr.MergeForward == nil && pr.ForwardRead == nil {
 			continue
 		}
 		before := pr
@@ -1245,8 +1238,8 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // that lingers are suspended. A role the deployment no longer defines is one a restart dropped
 // after the row was queued: mergeForwardWorker writes no row to it, the boot stopped its task
 // (stopLostRoles), and a delivery would wake its released claim, whose launch then fails for want
-// of the role. The workflow drops the ask on a move into the task's implementation step or
-// awaiting_children and when the issue leaves the workflow (clearMergeForward), and a merge forward
+// of the role. The workflow drops the ask on a move into the task's implementation step, on the
+// merge's move into verifying and when the issue leaves the workflow (clearMergeForward), and a merge forward
 // of another head is a newer ask, which has its own messages. A pull request that is not open ends
 // every step: mergeForward asks nothing for one, and no ask, hold or review is delivered while it
 // is closed or merged. A same-head reopen queues the ask and the hold again where the merge is
@@ -1318,8 +1311,7 @@ func leftMergeForwardAt(issue record.Issue, at phase.Phase, lingers bool, pr *re
 // ends, since that step's own work is the merge: an implementer told in testing that its ask is
 // withdrawn and sent back into implementing, whose entry drops the ask, merges there as its own
 // work. Where no merge forward stands, the record dropped the ask with a stretch of work that is
-// over, and the row ends undelivered: a parent waiting in awaiting_children, all of whose queued
-// rows end so (awaitChildren), and the run of a new generation, whose clear dropped the ask
+// over, and the row ends undelivered: the run of a new generation, whose clear dropped the ask
 // (record.Store.ClearGeneration), from admitted until it reaches its implementation step.
 func withdrawalLeft(issue record.Issue, standing phase.Phase, pr record.PullRequest, at withdrawnAt, role claim.Role, head string) string {
 	asked := pr.MergeForward
@@ -1353,8 +1345,7 @@ type withdrawnAt struct {
 // withdrawnAtOf is where the task of pr, a pull request of issue, stands (withdrawnAt), on stored,
 // the plan of the issue's run, nil for a run with no plan rows: read on pr's scope
 // (pullRequestScopeIn), as every fact of the pull request is. The place is the one
-// record.PlacedAt names, as mergeForward reads it, so a parent held for its children stands where
-// its task does on the line of the retro beside the merge.
+// record.PlacedAt names, as mergeForward reads it.
 func withdrawnAtOf(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (withdrawnAt, error) {
 	s, err := pullRequestScopeIn(issue, stored, pr)
 	if err != nil {

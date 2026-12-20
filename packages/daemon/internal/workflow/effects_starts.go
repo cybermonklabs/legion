@@ -33,13 +33,11 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 
 // startWith starts what a move of issue into the phase it now stands in starts, from being the
 // phase the move left, with marks, its caller's beside the round's sentences every start of a step
-// carries (startMarks.roundNamed). Its callers are startMove, for the transition and the release of
-// a retro held for children (StartHeldRetro), and, through start with no mark, the return out of
-// awaiting_children (ReturnFromChildren), the start of each ready task at its first step
-// (startReady), the start again of a stopped task there (startAtFirstStep) and the start the
-// workflow core makes once a freed agent takes a waiting step (StartWaitedStep), so a move into a
-// phase starts the same things whichever makes it: a held
-// accepting whose pull request merged during the wait goes back on today's path into accepting.
+// carries (startMarks.roundNamed). Its callers are startMove, for the transition, and, through
+// start with no mark, the start of each ready task at its first step (startReady), the start again
+// of a stopped task there (startAtFirstStep) and the start the workflow core makes once a freed
+// agent takes a waiting step (StartWaitedStep), so a move into a phase starts the same things
+// whichever makes it.
 //
 // A phase worker, role, is started on work, the task composed for it, in a start stamped with that
 // phase and with the entry it raises for that role (enter), which keeps work as the task the role
@@ -91,8 +89,7 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // The start names the person's re-admission that produced it (startMarks.readmission), which
 // resets each claim it reaches once: the one begun keeps
 // (record.WaitedStart.Readmission) — a start that waited for its agent or for the join of its
-// task's needs, the return out of awaiting_children of a start a re-admission's held
-// (ReturnFromChildren), the first step of a task a held root's release left waiting at no act
+// task's needs, the first step of a task a held root's release left waiting at no act
 // (startReady) — else the one a held root's release names on ctx (withReadmission), which begun
 // takes before the join's check, so it keeps it through a wait for the join or for its agent,
 // else, for the first step's start of a generation a re-admission opened — the move out of
@@ -170,7 +167,7 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		if step.join != "" {
 			// A later step of the join is told a task of its own, composed from begun's report and
 			// reason at its own standing, never the task begun holds as written, which is the
-			// first step's (ReturnFromChildren).
+			// first step's (StartPromotedWorker).
 			stepRole, told.StartTask = step.walk.endingRole(step.walk.placePhase()), ""
 		}
 		if err := e.startOne(ctx, tx, step, stepRole, told, marks, pull); err != nil {

@@ -20,9 +20,8 @@ import (
 
 // phaseHeldLine is the line the engine writes once its fact commits at a failed claim's move into
 // held (claimFailed) and at each escalation of a hold (retryOrEscalate), naming the issue, its
-// tree, the phase it was held from, the role and the reason. The other three moves into held write
-// lines of their own: the stop of a task `workflow: a task is stopped` (stopTask), a parent's hold
-// before its retro `workflow: a parent is held before its retro` (holdBeforeRetro), and the move of
+// tree, the phase it was held from, the role and the reason. The other two moves into held write
+// lines of their own: the stop of a task `workflow: a task is stopped` (stopTask), and the move of
 // a task that leaves the issue held for another task's hold `workflow: phase changed` (arrive),
 // which names the phase the issue stands in beside the task's (issuePhase).
 const phaseHeldLine = "workflow: a phase is held"

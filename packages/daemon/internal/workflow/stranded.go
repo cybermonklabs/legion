@@ -77,7 +77,7 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 //
 //   - A worker of one of its issue's steps: the role of a running step of the issue
 //     (record.Issue.Running), held or not, each at the phase its place derives, which for a held
-//     issue is the phase its hold is from, and its retro for a parent held for its children
+//     issue is the phase its hold is from
 //     (record.RunningOf), or of the step a stop of its task ended
 //     (record.Store.StoppedStep), held there with its issue. Only a start
 //     of that phase brings back a failed or a retired worker, so either is stranded once no such

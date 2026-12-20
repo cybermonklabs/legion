@@ -177,8 +177,7 @@ func (p retroClosePlan) runningAgent() claim.Token {
 // issue in its retro, which only a run whose row of run_retros holds retro_beside_merge false
 // enters, as migration 20261201090000 wrote it on every row it found (its last step moves it
 // there, before its merge; the retro of a run whose row holds true is a task of no phase beside
-// its merge, giveRetroBesideMerge), and not held for its children, whose retro has not started,
-// has that retro, and the close keeps it rather than owing another: running, or queued and not yet
+// its merge, giveRetroBesideMerge), has that retro, and the close keeps it rather than owing another: running, or queued and not yet
 // delivered, as a start of the agent queued for the retro phase's work says (queuedStartActs: a
 // start queued for news alone brings it none). Its bound counts from the start of the retro's row
 // that runs, which, in a run whose work went back from an earlier retro, is later than the run's
@@ -412,8 +411,8 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 // giveRetroBesideMerge gives the implementer the retro of the run of s's issue as a task of no
 // phase, in the move that put s's task, the task that merges, into merging on a run of the retro
 // beside the merge (Walk.RetroBesideMerge), where that move is the pass of its task's last step,
-// after the merger's start, or the release of a parent held before its merge and its retro
-// (StartHeldRetro). linkHolds is that the move found its merge made while a link of the issue's
+// after the merger's start, or the boot's conversion of a merge an earlier release held for its
+// children (convertLegacyMerges). linkHolds is that the move found its merge made while a link of the issue's
 // set holds its close, or before this process's boot has taken the links of the running issues
 // (AwaitBoot), and so started the merger (startMove). It runs as the retro after a close
 // runs (openRetroOn), on the run's record (record.RunRetro), with the issue still in the workflow,

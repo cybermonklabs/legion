@@ -34,9 +34,11 @@
 -- do $$ begin
 --   if to_regclass('plan_tasks') is not null then
 --     drop trigger if exists plan_tasks_stop_episode on plan_tasks;
+--     drop trigger if exists plan_tasks_legacy_held_episode on plan_tasks;
 --   end if;
 -- end $$;
 -- drop function if exists plan_tasks_stop_episode();
+-- drop function if exists plan_tasks_legacy_held_episode();
 -- drop index if exists plan_tasks_unknown_stops;
 -- alter table if exists plan_tasks drop constraint if exists plan_tasks_stop_cause_check;
 -- alter table if exists plan_tasks drop column if exists stop_cause, drop column if exists stop_cause_stamp,
@@ -88,6 +90,26 @@ end $$;
 
 create trigger plan_tasks_stop_episode before insert or update of state, stopped_reason on plan_tasks
   for each row execute function plan_tasks_stop_episode();
+
+-- A write that moves a task held for its children onto or off its merge names neither state nor
+-- stopped_reason (20261201090000_run_retro_beside_merge's way back moves it to its retro): the
+-- episode follows the legacy shape there, and a stopped task's cause is no business of this write.
+create function plan_tasks_legacy_held_episode() returns trigger language plpgsql as $$
+begin
+  if new.state = 'held' and new.hold_reason = 'children' and new.running_kind = 'merge' then
+    if new.stop_episode <= 0 then
+      new.stop_episode := nextval('plan_tasks_stop_episode_seq');
+    end if;
+  elsif new.state <> 'stopped' then
+    new.stop_cause := null;
+    new.stop_cause_stamp := 0;
+    new.stop_episode := 0;
+  end if;
+  return new;
+end $$;
+
+create trigger plan_tasks_legacy_held_episode before update of hold_reason, running_kind on plan_tasks
+  for each row execute function plan_tasks_legacy_held_episode();
 
 create index plan_tasks_unknown_stops on plan_tasks (issue, task, stop_episode, generation)
   where (state = 'stopped' and (coalesce(stop_cause, '') not in ('owner', 'lost_role')

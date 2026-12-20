@@ -2783,7 +2783,7 @@ func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
 //
 // It is refused while an ancestor of the child has already been accepted
 // (CHILD_UNDER_ACCEPTED_PARENT): work entering the workflow beneath such an ancestor would let
-// that ancestor merge a head that does not carry it, which is the order children-first keeps.
+// that ancestor merge a head that does not carry it.
 // The ancestor is named with the remedy its record allows (childUnderAcceptedParent), and the
 // chain is walked past a parent already done, so a grandchild under a done parent is refused by
 // whichever issue above it is still merging.

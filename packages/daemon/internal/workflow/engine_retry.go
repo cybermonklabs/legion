@@ -172,8 +172,9 @@ const restartReason = "the issue was set to todo while its task was stopped"
 // retryOrEscalate is the architect's decision on a held issue: a retry restores the phase the
 // hold is from and starts its role again (retryPhase), and an escalation records the reason
 // `escalated` and tells the controller (escalateHold). A hold its plan holds the issue in, a
-// stopped task or a parent held for its children, is neither one's to release, and both are
-// refused (planHoldRefusal) with nothing changed. The decision is of one held task (heldScope),
+// stopped task or a merge an earlier release held for its children (planHold), is neither one's
+// to release, and both are refused (planHoldRefusal) with nothing changed. The decision is of one
+// held task (heldScope),
 // read on its scope with the stored issue, whatever the plan's count of tasks: the task it
 // names, else the one held task of the run. A decision that names no task while two or more are
 // held is refused TASK_REQUIRED, and one that names a task that does not stand held, as no task of

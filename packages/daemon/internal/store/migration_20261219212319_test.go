@@ -139,7 +139,7 @@ func TestMigrationStopCauseMakesEveryOldStopUnknownWithAnEpisode(t *testing.T) {
 		"version row": `select count(*)::text from schema_version where version = 20261219212319`,
 		"sequence":    `select count(*)::text from pg_class where relname = 'plan_tasks_stop_episode_seq'`,
 		"index":       `select count(*)::text from pg_class where relname = 'plan_tasks_unknown_stops'`,
-		"function":    `select count(*)::text from pg_proc where proname = 'plan_tasks_stop_episode'`,
+		"functions":   `select count(*)::text from pg_proc where proname in ('plan_tasks_stop_episode', 'plan_tasks_legacy_held_episode')`,
 	} {
 		if got := rowsAsText(t, st, query); !slices.Equal(got, []string{"0"}) {
 			t.Fatalf("the %s after the way back = %v, want none", what, got)
@@ -200,7 +200,12 @@ func TestMigrationStopCauseOrdersConcurrentWriters(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer release()
+			// The pool's release counts the connection out; the connection goes back to pgx's pool
+			// first (pg.Pool.Acquire), or closing the pool at cleanup waits for it.
+			defer func() {
+				second.Release()
+				release()
+			}()
 			pid := second.Conn().PgConn().PID()
 			done := make(chan error, 1)
 			go func() {

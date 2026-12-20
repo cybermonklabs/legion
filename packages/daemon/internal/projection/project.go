@@ -764,8 +764,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	// Why each issue that is not working now is not working, one rendered answer on its own view.
 	// It is decided here, after the line and `blocked` are both in hand, because three of the four
-	// states are read off them, and from the two judgements this pass still holds apart — the
-	// links and the children-first waits — which the published list has merged by now.
+	// states are read off them, and from the pass's judgement of the links.
 	//
 	// It reads the held list above for the sentence of most issues it answers, and it is not
 	// that list: the list says where every issue the daemon holds in the workflow stands and why

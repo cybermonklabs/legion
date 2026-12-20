@@ -170,9 +170,9 @@ func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T)
 // promotion raises it again (StartPromotedWorker), so the entry the new work is sent under is
 // above every entry a completion still in flight could name. A phase worker's entry is its run's
 // (record.RunEntry), so the clear reads and writes the run. The task the role was last given for
-// the entry (record.RunEntry.Given, record.Run.GivenFor) is read back as it was written, and goes
-// with the entry's task: it was the old run's. The generation alone would not retire it on a
-// member of a re-admitted tree, which keeps its own generation.
+// the entry (record.RunEntry.Given) is read back as it was written, and goes with the entry's
+// task: it was the old run's. The generation alone would not retire it on a member of a
+// re-admitted tree, which keeps its own generation.
 func TestClearGenerationClearsTheEntryTaskAndLeavesTheEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -185,7 +185,7 @@ func TestClearGenerationClearsTheEntryTaskAndLeavesTheEntry(t *testing.T) {
 		record.RunEntry{Entry: 3, Task: "Continue the change. Issue: LEGION-287. Phase: implementing.", Given: retried}, raised)
 	if run := entryOf(t, pool, issue.Key, claim.RoleImplementer); run.Entry.Entry != 3 {
 		t.Fatalf("the implementer's entry before ClearGeneration stands on the run %+v, want entry 3 as it was seeded", run)
-	} else if given, ok := run.GivenFor(issue.Generation); !ok || given != retried {
+	} else if run.Entry.Given != retried || run.Ref.Generation() != issue.Generation {
 		t.Fatalf("the implementer's run before ClearGeneration = %+v, want it carrying the retry's task %q for entry 3 in generation %d as it was put",
 			run, retried, issue.Generation)
 	}
@@ -198,9 +198,9 @@ func TestClearGenerationClearsTheEntryTaskAndLeavesTheEntry(t *testing.T) {
 		t.Fatalf("the implementer's run still names the work %q of the generation that ended, want none: its promotion writes the task it is given",
 			run.Entry.Task)
 	}
-	if given, ok := run.GivenFor(issue.Generation); ok || run.Entry.Given != "" {
-		t.Fatalf("the implementer's run still names the retry's task %q (%q for generation %d) of the generation that ended, want none",
-			run.Entry.Given, given, issue.Generation)
+	if run.Entry.Given != "" {
+		t.Fatalf("the implementer's run still names the retry's task %q of the generation that ended, want none",
+			run.Entry.Given)
 	}
 	if run.Entry.Entry != 3 || !run.StartedAt.Equal(raised) {
 		t.Fatalf("the implementer's run after ClearGeneration = entry %d raised at %s, want the entry 3 raised at %s it stood on",

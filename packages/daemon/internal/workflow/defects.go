@@ -23,8 +23,8 @@ const maxOpenDefects = 20
 // defectReport applies a role's report_defect (intake.DefectReport, D8). It is refused, recording
 // nothing, for an issue the record does not hold (ISSUE_NOT_FOUND), in a tree that lingers
 // (TREE_LINGERING), after the issue's close (DEFECT_ISSUE_CLOSED), before its task's last step
-// passed, which is everywhere but retro, merging and verifying, a hold from retro or merging and
-// the parent held before its retro for its children included (DEFECT_BEFORE_LAST_STEP), and for a
+// passed, which is everywhere but retro, merging and verifying, and a hold from retro or merging
+// (DEFECT_BEFORE_LAST_STEP), and for a
 // caller that may not report there (DEFECT_CALLER_NOT_ALLOWED, mayReportDefect). A report whose
 // text, trimmed with its white space folded, is an open reported defect's of the issue is that
 // defect, and one naming a check whose reason still stands (checkReasonStands) joins that reason:

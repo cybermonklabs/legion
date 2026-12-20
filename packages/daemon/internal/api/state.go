@@ -1030,7 +1030,7 @@ type Issue struct {
 	// A root carries them as a child does: the architect works admitted, the phase a root's own
 	// architect works, so the two numbers there are the architect's as they are the implementer's
 	// in implementing. Both are absent together for a phase no role works —
-	// awaiting_person, awaiting_children, done and held — where no run is read and a difference
+	// awaiting_person, done and held — where no run is read and a difference
 	// written for one would never close. GivenEntry alone is absent where it is 0, which is a role
 	// the daemon holds no claim row of — the start is what creates the claim — and one whose claim
 	// has been queued no task carrying an entry; PhaseEntry alone is absent where it is 0, a role

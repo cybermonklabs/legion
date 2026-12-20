@@ -1089,10 +1089,10 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // Under a done root the rule is the member's own state and not why it waited: its tree closed
 // and it never started. A member standing at admitted is handed over whatever held it there — an
 // unfinished Dispatch blocker, an ancestor the daemon had accepted (record.HeldUnderAccepted),
-// such an ancestor that left the workflow during the linger, the children-first wait of a parent
-// whose own children are still open, or the admission cap alone, which counts issues and so
-// leaves a released child standing at admitted for a slot. The last two are ordinary rather than
-// rare under that cap, which is why the state and not the hold is read. Nothing would start such
+// such an ancestor that left the workflow during the linger, or the admission cap alone, which
+// counts issues and so leaves a released child standing at admitted for a slot. The last is
+// ordinary rather than rare under that cap, which is why the state and not the hold is read.
+// Nothing would start such
 // a member where it stands: its tree has closed, the line offers a slot to nothing of a closed
 // tree, and a status it already carries moves nobody, so a member left todo at admitted in a
 // closed tree is left there for good — which is the whole of what the hand-over prevents. The

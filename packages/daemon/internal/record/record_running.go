@@ -217,10 +217,9 @@ func EntryWorker(project, issue string, generation uint64, role claim.Role, entr
 // IssueStanding is the issue key as a read of its pod gives it (pods.StepStanding): its running
 // steps read from s's plan rows (pods.RunningColumn) by the rule of the issue's own read
 // (RunningOf), standing where s says. It holds nothing else of the issue, which such a read does
-// not carry, its phase and its hold among them: a reader of where it stands reads s. With no hold
-// reason, a parent held for its children reads its merge row as the merger's, where the issue's
-// own read gives it its retro; a held issue's steps are its held tasks', each marked held
-// (RunningStep.Held), so none takes work (TakesWork).
+// not carry, its phase and its hold among them: a reader of where it stands reads s. A held
+// issue's steps are its held tasks', each marked held (RunningStep.Held), so none takes work
+// (TakesWork).
 func IssueStanding(key string, s pods.StepStanding) Issue {
 	stands := PhaseCopy{Phase: s.Phase}
 	if s.HeldFrom != "" {
@@ -231,8 +230,7 @@ func IssueStanding(key string, s pods.StepStanding) Issue {
 
 // RunningAt is each running step of the issue at p (RunningStep.Phase), in task id order: none
 // where no step runs at p. A held step is among them, at the phase the issue stands at (StandsAt):
-// the phase its place derives, which is the phase the issue's hold is from, and the retro for a
-// parent held for its children (RunningOf).
+// the phase its place derives, which is the phase the issue's hold is from (RunningOf).
 func (i Issue) RunningAt(p phase.Phase) []RunningStep {
 	var at []RunningStep
 	for _, step := range i.Running {

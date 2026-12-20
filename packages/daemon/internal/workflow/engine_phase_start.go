@@ -80,9 +80,9 @@ type moveStart struct {
 // startMove starts what the move of s's task into move.into starts once the move is written, on s,
 // the scope of that task as the move left it (the stored issue and the task's walk), with pr, the
 // pull request of s's task as the caller read it, nil for none. It is the one body of that part of
-// a move, which every move of the table that enters the phase its row names (transition) and the
-// release of a parent held before its retro (StartHeldRetro) both run, so each change to it reaches
-// both; what one caller does otherwise its call says, beside it. In its order:
+// a move, which every move of the table that enters the phase its row names (transition) runs,
+// and a boot's conversion of a merge held for children by an earlier release (convertLegacyMerges)
+// reaches through the core's ordinary merger start. In its order:
 //
 //   - The end of the waits on issue, where the move leaves it accepted (record.Accepted): an issue
 //     the daemon moves into retro or merging leaves R1's first condition, and every step of another
@@ -289,7 +289,7 @@ func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue rec
 // the reconcile has recorded it.
 //
 // Each release out of held calls it after the start of the phase it releases into, as a move does
-// (startAtFirstStep, retryPhase, StartHeldRetro): a hold owes the issue nothing (record.OwedNews names a
+// (startAtFirstStep, retryPhase): a hold owes the issue nothing (record.OwedNews names a
 // held issue UntoldHeld), so a version approved while it was held can reach the holder of the
 // phase entered with no change set recorded, which that start cannot carry and the reconcile
 // records and sends.
@@ -472,7 +472,7 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 // leaves as it stands (stopLostRoles), takes the lost step's reason here. The issue is written
 // where its tasks put it (putScope), held for the stop, with the observation the todo brought,
 // which s's copy carries; the status the record keeps is written back over the todo with the
-// stop's reason, as a todo on a root held for its children has its status written back; and the
+// stop's reason; and the
 // owner is told again, in the task-stopped notice that names the role. Nothing moved, so no
 // movement is marked and no process is stopped: the stop that held the issue stopped it.
 func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
@@ -511,9 +511,8 @@ func lostStop(s TaskScope, lost record.TaskPlace, d plan.Deployment) (string, re
 // while one of its steps names a lost role (keepLostStop). A task whose stop cannot stand where its
 // copy stands now, since no hold is from that phase, is passed over with one log line: the pass
 // reads the stop's refusal first (stopRefusal), as stopTask does, for a root that waits on a
-// person before its first step in awaiting_person and for a parent that waits in
-// awaiting_children. Each stops later, on the move onto its lost step (transition), which for the
-// parent may be its return out of awaiting_children (ReturnFromChildren).
+// person before its first step in awaiting_person, which stops later, on the move onto its lost
+// step (transition).
 //
 // A restart is also where the deployment can take the name of a role the plan in force of an
 // issue defines. That issue keeps its plan's role until a version of its plan changes it

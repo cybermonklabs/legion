@@ -32,7 +32,6 @@ go_test(
         "admission_block_test.go",
         "assignments_test.go",
         "attestation_test.go",
-        "awaiting_children_placement_test.go",
         "branch_refused_test.go",
         "close_wait_pull_requests_test.go",
         "close_wait_test.go",

@@ -106,7 +106,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return view, nil
 }
 
-// openChildren is each child of the read's Dispatch issue that the children-first rule reads as
+// openChildren is each child of the read's Dispatch issue that the close's judgement reads as
 // open (record.ChildOpen) and that the issues beneath do not already count: a child the record
 // holds in the workflow as a member of this tree is an issue beneath (record.OpenBeneath), whose
 // own record judges it. A child that is a tree of its own is no member, so OpenBeneath never

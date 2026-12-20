@@ -28,9 +28,8 @@ import (
 // what says the work of an issue in accepting, retro or merging is going on; stranded are the claims the
 // daemon judges nothing will wake, handed to Project because this package may not read
 // internal/workflow; rows is the Dispatch mirror this pass judged the links from, and facts the
-// pass's own (record.LineFacts): its children-first judgement (ChildWaits, record.ChildWaitsOf),
-// each tree's design gate by its root (Gates), which the design gate's sentence reads
-// (heldReason), and the slot rule the state is read under (Rule).
+// pass's own (record.LineFacts): each tree's design gate by its root (Gates), which the design
+// gate's sentence reads (heldReason), and the slot rule the state is read under (Rule).
 //
 // The four states are read in one order, so no issue carries two answers: claim_stopped, then
 // waiting, then blocked, then unlisted. claim_stopped is first because its fact is about the
@@ -58,13 +57,10 @@ import (
 // judged over this project's records alone, and an issue the workflow does not record at all,
 // an operator's claim, is in no record of own and so carries none either.
 //
-// The three blocked fills read the links and the children-first waits from the two judgements
-// this pass holds apart, and never from state.Admission.Blocked: that list merges both into one
-// record.BlockedIssue apiece (blockers.Blocked), so a reader of it cannot tell a Dispatch link
-// from an open child, and the fills need them apart. The published list is read for the two
-// things only it says: which issues something holds, which is the `blocked` state's own
-// membership, and what a member of the line a link holds waits on where the links half names
-// nothing for it, the one fallback in this file (the waiting arm below).
+// The blocked fills read the links from the pass's judgement of them, and the published list
+// (state.Admission.Blocked) for the two things only it says: which issues something holds, which is
+// the `blocked` state's own membership, and what a member of the line a link holds waits on where
+// the links half names nothing for it, the one fallback in this file (the waiting arm below).
 func whyStates(state *api.State, own []record.Issue, running map[string]struct{}, stranded []supervise.Claim,
 	rows map[string]blockers.Row, facts record.LineFacts,
 ) {

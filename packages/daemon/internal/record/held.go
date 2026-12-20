@@ -157,9 +157,8 @@ type HeldFacts struct {
 	// the pass's one chain (passChain), the same map Waiting walks, so the word and the hold that
 	// caused it answer alike about one chain.
 	Chain map[string]Issue
-	// Facts is the pass's own facts, for the gates, the Dispatch blockers, the children-first
-	// rows and the moment the pass read the record (LineFacts.Now), which the tree_closed word
-	// reads a root's linger against.
+	// Facts is the pass's own facts, for the gates, the Dispatch blockers and the moment the pass
+	// read the record (LineFacts.Now), which the tree_closed word reads a root's linger against.
 	Facts LineFacts
 }
 

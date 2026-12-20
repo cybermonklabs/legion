@@ -207,7 +207,7 @@ func MergeForwardWorker(step MergeForwardStep, issue Issue, runs []Run, task str
 // ask but treats no merge as owed, and no worker is told to wait. A delivery attempt while the
 // pull request is closed ends the row undelivered. When the pull request reopens, the workflow
 // queues the ask again if the merge is still owed (askAtReopen). Every reader of the record's open
-// ask reads this one rule, including the workflow's drop of it on a move into awaiting_children.
+// ask reads this one rule, including the workflow's drop of it on a move into verifying.
 // Two checks of the state stand apart, on purpose, since neither reads the record's ask: the
 // workflow's mergeForward refuses to write a new ask for a closed pull request. Its
 // leftMergeForwardAt tells the daemon to end a queued row undelivered if the pull request is not

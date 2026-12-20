@@ -956,7 +956,6 @@ func (p *PodRecords) PodBackstopArmedAt(ctx context.Context, tx pgx.Tx, id int64
 	return at.UTC(), true, nil
 }
 
-
 // ArmPodBackstop arms token's backstop in the caller's transaction, at armed and due at due
 // (armPodBackstop). If the owner's backstop fires before the owner has been silent long
 // enough, it arms another for when the silence bound will be reached (ownerBackstopFired).

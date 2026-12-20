@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -32,20 +33,19 @@ func legacyMergeHeld(t *testing.T, r *retroRig, key string) int64 {
 
 // legacyMergeHeldOnTodaysLine is legacyMergeHeld on today's line, where the retro runs before the
 // merge and has ended: key seeded at merging on its open pull request (seedAt), then held for its
-// children there. The release before held the merge before any merger ran, so the merge's run that
-// seedAt opens is taken away. It answers the outbox mark taken then.
+// children there. It answers the outbox mark taken then.
 func legacyMergeHeldOnTodaysLine(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) int64 {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedAt(t, pool, root, phase.Merging)
-	if _, err := pool.Exec(t.Context(), `delete from step_starts where issue = $1 and kind = 'merge'`, key); err != nil {
-		t.Fatalf("take away the merge's run of %s: %v", key, err)
-	}
 	return heldForChildrenAtMerge(t, pool, engine, key)
 }
 
 // heldForChildrenAtMerge writes key's task held for its children at its merge, and the issue held
-// from merging, as the release before this one wrote such a hold, and answers the outbox mark.
+// from merging, as the release before this one wrote such a hold, and answers the outbox mark. That
+// release held the task when its last step passed, which ended that step's run, and before any
+// merger started, so every run the seed left open is ended, as the workflow core's own conversion rig
+// ends the merger's.
 func heldForChildrenAtMerge(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) int64 {
 	t.Helper()
 	exec := func(query string) {
@@ -58,6 +58,7 @@ func heldForChildrenAtMerge(t *testing.T, pool *pgxpool.Pool, engine *Engine, ke
 		step_wait = '', step_wait_since = null, agent_wait_effect = 0
 		where issue = $1 and generation = (select generation from issues where key = $1)`)
 	exec(`update issues set phase = 'held', held_from = 'merging', hold_reason = 'children' where key = $1`)
+	exec(`update step_starts set run = 'ended' where issue = $1 and run = 'open'`)
 	if task := taskOf(t, pool, engine, key); task.State != record.TaskHeld || task.Place.Kind != record.PlaceMerge {
 		t.Fatalf("premise: the task of %s = %s at %+v, want held at its merge", key, task.State, task.Place)
 	}
@@ -97,7 +98,7 @@ func releasedLoadsConvertible(t *testing.T, pool *pgxpool.Pool, engine *Engine, 
 		}
 		for _, run := range s.OpenRuns {
 			if run.Task == task.ID && run.Place == task.At && run.Generation == s.Generation {
-				t.Fatalf("premise: the released %s holds the merge's run %+v open already", key, run)
+				t.Fatalf("premise: the released %s holds the merge's run %+v open already; its runs: %s", key, run, runsOf(t, tx, key))
 			}
 		}
 		for _, occupant := range s.RunningAgents {
@@ -110,6 +111,21 @@ func releasedLoadsConvertible(t *testing.T, pool *pgxpool.Pool, engine *Engine, 
 	if !errors.Is(err, errRolledBack) {
 		t.Fatalf("premise: load the released %s: %v", key, err)
 	}
+}
+
+// runsOf is every run of key's places in tx, one line each, for a premise's failure.
+func runsOf(t *testing.T, tx pgx.Tx, key string) string {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), `select format('%s/%s/%s/%s starts %s run %s role %s claim %s entry %s',
+		generation, task, kind, place, starts, run, role, claim, entry) from step_starts where issue = $1 order by generation, task, kind, place, starts`, key)
+	if err != nil {
+		return err.Error()
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err.Error()
+	}
+	return strings.Join(lines, "; ")
 }
 
 // mergersAndRetros is how many merger starts of key's merge and retro starts of its run the outbox
@@ -255,5 +271,70 @@ func TestTheBootLeavesALegacyMergeItMustNotConvert(t *testing.T) {
 				t.Fatalf("the boot started %d mergers and %d retros of %s, want none", mergers, retros, key)
 			}
 		})
+	}
+}
+
+// legacyRowsHeld is how many of key's tasks stand held for their children at their merge.
+func legacyRowsHeld(t *testing.T, pool *pgxpool.Pool, key string) int {
+	t.Helper()
+	held := 0
+	if err := pool.QueryRow(t.Context(), `select count(*) from plan_tasks where issue = $1
+		and state = 'held' and hold_reason = 'children' and running_kind = 'merge'`, key).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	return held
+}
+
+// A boot that meets a legacy row the workflow core declines to convert goes on: that row is rolled
+// back to its savepoint and stays held, and a good row of another tree beside it converts in the same
+// boot, its merger started once. A second boot leaves both as they stand. The bad row is a merge held
+// for children whose merger's run is still open, which the core does not enter again
+// (convertsLegacyMerge).
+//
+// The fault it catches is a decline or a failure that ends the boot, or rolls back the good row's
+// conversion with it.
+func TestABootConvertsTheGoodLegacyMergeBesideOneTheCoreDeclines(t *testing.T) {
+	t.Parallel()
+	const good, bad = "LEGION-208", "LEGION-209"
+	pool := migratedPool(t)
+	engine := returnEngine()
+	mark := legacyMergeHeldOnTodaysLine(t, pool, engine, good)
+
+	root := record.Issue{Key: bad, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: bad,
+		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
+	seedIssue(t, pool, root)
+	seedTreeLifecycle(t, pool, bad)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: bad, Repo: "sjawhar/legion", Number: 43,
+		Branch: claim.IssueBranch(bad), HeadSHA: "head", Failing: []string{}})
+	seedAt(t, pool, root, phase.Merging)
+	for _, query := range []string{
+		`update plan_tasks set state = 'held', hold_reason = 'children', running_kind = 'merge', position = 0,
+			step_wait = '', step_wait_since = null, agent_wait_effect = 0 where issue = $1`,
+		`update issues set phase = 'held', held_from = 'merging', hold_reason = 'children' where key = $1`,
+	} {
+		if _, err := pool.Exec(t.Context(), query, bad); err != nil {
+			t.Fatalf("leave %s held for its children at its merge: %v", bad, err)
+		}
+	}
+	var open int
+	if err := pool.QueryRow(t.Context(), `select count(*) from step_starts where issue = $1 and run = 'open' and kind = 'merge'`, bad).Scan(&open); err != nil || open == 0 {
+		t.Fatalf("premise: %s holds %d open merge runs (%v), want its merger's run open, which the core declines", bad, open, err)
+	}
+	badMark := lastOutboxID(t, pool)
+
+	for boot := int64(1); boot <= 2; boot++ {
+		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
+		if held := legacyRowsHeld(t, pool, good); held != 0 {
+			t.Fatalf("after boot %d %s holds %d legacy rows, want its one converted", boot, good, held)
+		}
+		if mergers, _ := mergersAndRetros(t, pool, good, mark); mergers != 1 {
+			t.Fatalf("after boot %d %s holds %d merger starts, want one", boot, good, mergers)
+		}
+		if held := legacyRowsHeld(t, pool, bad); held != 1 {
+			t.Fatalf("after boot %d %s holds %d legacy rows, want its one, declined, still held", boot, bad, held)
+		}
+		if mergers, retros := mergersAndRetros(t, pool, bad, badMark); mergers != 0 || retros != 0 {
+			t.Fatalf("after boot %d %s holds %d merger and %d retro starts, want none", boot, bad, mergers, retros)
+		}
 	}
 }
