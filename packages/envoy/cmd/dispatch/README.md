@@ -225,10 +225,6 @@ DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD
 
 [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) says what the two-build test runs and why it needs the first-rollout build.
 
-The content-versions migration row (`TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff`) also accepts an optional `DISPATCH_RELEASE_BEFORE_BUILD`, a directory `build-dispatch-build.sh --previous-release` wrote, for a run whose `DISPATCH_PREVIOUS_BUILD` is a build of main.
-That build migrates the row's fresh database first and stops before this build boots on it; unset, the previous build migrates it first.
-A directory that lacks a part of a build fails the row, naming the parts it lacks.
-
 The forward-repair rows also accept image directories through optional `DISPATCH_SERVED_BUILD`, `DISPATCH_FAILED_BUILD`, `DISPATCH_REPAIR_BUILD` and `DISPATCH_BROKER_BUILD` (R/F/N/B).
 Unset overrides keep R on `DISPATCH_PREVIOUS_BUILD` and build F/N/B from this checkout.
 The source fallback stamps F with this checkout's actual commit and leaves N unstamped, so their `server_processes.commit` values differ even though both run this source.
