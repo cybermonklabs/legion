@@ -107,7 +107,8 @@ A container may bind-mount a path of the runner, but to the test Docker the job 
 The job's servers on fixed loopback ports (its Postgres on 5432, NATS on 4222, the remote cache on 9092 and 9093) and the resolver are closed to it: a requires-docker test that runs a server of its own on loopback binds port 0.
 A requires-docker test in a CI job without that Docker fails.
 On a developer machine the test reaches the machine's own Docker (`DOCKER_HOST` where set), which nothing closes, so a pass there proves less than CI's.
-A test that starts NATS through `packages/envoy-client/test/nats-server.ts` (`//packages/envoy-client:bun_test`, and the reply-grant rows of `claude-envoy` and `pi-envoy`) runs the server on the Docker daemon's network (`--network host`), so it needs a Docker that shares the test's network namespace: CI's test Docker, the job's own Docker, or a rootful Docker on the same Linux machine, as the dev boxes have. With a rootless Docker, Docker Desktop, or a developer container on the host's Docker socket, the start fails and its error names that namespace.
+A test that starts NATS through `packages/envoy-client/test/nats-server.ts` (`//packages/envoy-client:bun_test`, and the reply-grant rows of `claude-envoy` and `pi-envoy`) runs the server on the Docker daemon's network (`--network host`), so it needs a Docker that shares the test's network namespace: CI's test Docker, the job's own Docker, or a rootful Docker on the same Linux machine, as the dev boxes have.
+With a rootless Docker, Docker Desktop, or a developer container on the host's Docker socket, the start fails and its error names that namespace.
 rules_oci fetches the images with the credentials in `~/.docker/config.json`: a stale ghcr.io credential there fails the fetch with HTTP 403, and `DOCKER_CONFIG=$(mktemp -d) bazel test ...` fetches them anonymously, as the copies are public.
 `//packages/envoy/internal/dockercanary:dockercanary_test` is the canary of the contract: the declared image starts, an undeclared one cannot, neither the test nor a container of it, bridged or on the runner's network, reaches the internet, a resolver, the job's loopback servers or the runner, and a container that mounts the job Docker's socket finds none; each refused reach stands beside one by the same means that must succeed.
 Its subject is the runner, not the tree, so CI runs it as the step right after the test Docker starts, in each leg whose selection holds a requires-docker test (`.github/workflows/ci.yaml`, "Check the test Docker's contract"): it is tagged `external`, so no cache serves it, `ci-step`, so no leg's selection holds it, and `manual`, so no wildcard runs it on a machine without CI's test Docker.
@@ -197,6 +198,15 @@ An opt-out requires declared inputs and target-owned services where the test use
 The job's server URLs and the directory of its Postgres's test connection budget (`bazel/go/services.bzl#JOB_URLS`) reach only an `external` target, which inherits all of them, and a Go service owner, which inherits those of its `job_services` (a `harness_test` or `bun_test` service owner, always `block-network`, takes none): `go_test`, `go_test_part`, `harness_test`, `step_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`, and neither `.bazelrc` nor a configuration's flags pass them to a test.
 Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
+
+## Benchmarks a gate reads
+
+A gate is a check in a Dispatch issue's Verification document that reads a benchmark's output, as INFRA-7430's checks do.
+A package with such a benchmark has a `go_test_part` of its go_test whose `args` are `BENCH_ONCE` (`bazel/go/defs.bzl`), as `docs_bench_test` and `pmdoc_bench_test` are.
+The part runs every benchmark of the package once and no test, in the plain build, so a benchmark that fails or does not finish fails that part, and Bazel reuses the part's result until one of the part's inputs changes.
+A benchmark that needs an outside input skips without it, so the part does not show that it runs; the part's BUILD comment names each such benchmark.
+`.github/scripts/go_name_lists.py` reads a `-test.run` of `^$` as naming no test, and fails such a part that gives no `-test.bench`.
+It also fails a target whose `-test.bench`, read up to a sub-benchmark's `/`, names a name that no benchmark of its package matches (`.` matches each), since go test then runs no benchmark and passes.
 
 ## Compiled types for a test that type-checks Go source
 

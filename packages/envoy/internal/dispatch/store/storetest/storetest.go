@@ -433,7 +433,7 @@ func ready(t testing.TB) {
 	}
 	raw, set, err := serverFromEnv()
 	if !set {
-		t.Skip(serverVariable() + " must be set to run Postgres-backed Dispatch tests")
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", serverVariable())
 	}
 	if err != nil {
 		t.Fatal(err)
