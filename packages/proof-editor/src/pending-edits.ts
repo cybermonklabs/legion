@@ -942,8 +942,7 @@ function withMemoryRows(
 
 /** The rows `read` reads from IndexedDB, and whether that read failed once IndexedDB opened, as
  *  it does on a backing store that fails: then it answers no stored row, so the lists show this
- *  tab's rows in memory alone and say the stored rows could not be read. A browser that has no
- *  IndexedDB or refuses to open it holds no stored row, and that is no failed read. */
+ *  tab's rows in memory alone and say the stored rows could not be read. */
 function readStored(
   read: (database: IDBDatabase) => Promise<PendingRow[]>
 ): Promise<{ stored: PendingRow[]; unread: boolean }> {
