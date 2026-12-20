@@ -31,6 +31,13 @@ const (
 	// which quint's gRPC client connects to without a DNS lookup, where `localhost` sent TXT
 	// queries for it through each search domain of the resolver.
 	serverHost = "127.0.0.1"
+	// statisticsOptInDomain is the name TLC's execution-statistics collector (in TLC and in the
+	// Apalache server, which holds it) resolves to learn whether the site opted in
+	// (util/ExecutionStatisticsCollector's getOptInDNSRecord, by default
+	// tlaplus-execution-stats-collection01 through each search domain of the resolver). `[` is a
+	// malformed IPv6 literal, which java.net.InetAddress refuses without a lookup, so the answer is
+	// "not opted in", as with no record, and the check reads no network.
+	statisticsOptInDomain = "-Dutil.ExecutionStatisticsCollector.domain=["
 )
 
 type tlaKey struct{ dir, file, module string }
@@ -249,23 +256,13 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 	if err == nil {
 		err = os.WriteFile(config, []byte(cfg), 0o644)
 	}
-	// TLC asks DNS whether the site opted in to its execution statistics (util/
-	// ExecutionStatisticsCollector's getOptInDNSRecord) unless <user.home>/.tlaplus/esc.txt names
-	// a choice, so each run is given a home of its own that says NO_STATISTICS: the check reads no
-	// network, and nothing outside the run's directory.
-	if err == nil {
-		err = os.MkdirAll(filepath.Join(meta, ".tlaplus"), 0o755)
-	}
-	if err == nil {
-		err = os.WriteFile(filepath.Join(meta, ".tlaplus", "esc.txt"), []byte("NO_STATISTICS\n"), 0o644)
-	}
 	if err != nil {
 		return checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}
 	}
 	// TLC reads <module>.cfg beside its main file, so the config is not an argument
 	// (quint/src/tlc.ts:139-152 runs the same command line).
 	args := []string{filepath.Join(q.env["JAVA_HOME"], "bin", "java"),
-		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, "-Djava.io.tmpdir=" + meta, "-Duser.home=" + meta,
+		"-Xmx" + cmp.Or(q.bounds.Heap, "1G"), tlcStackSize, "-Djava.io.tmpdir=" + meta, statisticsOptInDomain,
 		"-cp", q.jar(), "tlc2.TLC", "-deadlock", "-workers", cmp.Or(q.bounds.Workers.String(), "1"),
 		"-metadir", meta, main}
 	return q.session.captureSlots(ctx, checker.Command{Args: args, Dir: m.dir, Env: q.env, Timeout: limit}, q.workers)

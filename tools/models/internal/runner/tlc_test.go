@@ -63,12 +63,6 @@ func TestExhaustiveTranspilesAnEntryOnceAndGivesEachCheckItsWrapperAndConfig(t *
 		}
 		op := tlcCheckOf(t, c)
 		runs[op] = readTLCRun(t, c)
-		// TLC finds its statistics choice in the home the run gives it, so it asks no DNS.
-		if i := slices.Index(c.Args, "-metadir"); i < 0 || i+1 == len(c.Args) {
-			t.Errorf("%s: TLC has no -metadir: %v", op, c.Args)
-		} else if esc, err := os.ReadFile(filepath.Join(c.Args[i+1], ".tlaplus", "esc.txt")); err != nil || string(esc) != "NO_STATISTICS\n" {
-			t.Errorf("%s: the run's home holds no statistics opt-out: %q, %v", op, esc, err)
-		}
 		switch op {
 		case "q_inv == expected":
 			return checker.Output{Text: tlcBad, Code: 12}
@@ -118,7 +112,7 @@ func TestExhaustiveTranspilesAnEntryOnceAndGivesEachCheckItsWrapperAndConfig(t *
 		meta := filepath.Join(got.dir, "<run>")
 		args := strings.Join(got.args, " ")
 		args = strings.ReplaceAll(args, filepath.Base(strings.TrimSuffix(got.args[len(got.args)-1], ".tla")), "<run>")
-		if wantArgs := "/jdk/bin/java -Xmx2G -Xss515m -Djava.io.tmpdir=" + meta + " -Duser.home=" + meta + " -cp /quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar tlc2.TLC -deadlock -workers 1 -metadir " + meta + " " + meta + ".tla"; args != wantArgs {
+		if wantArgs := "/jdk/bin/java -Xmx2G -Xss515m -Djava.io.tmpdir=" + meta + " -Dutil.ExecutionStatisticsCollector.domain=[ -cp /quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar tlc2.TLC -deadlock -workers 1 -metadir " + meta + " " + meta + ".tla"; args != wantArgs {
 			t.Errorf("%s: TLC command\n%s\nwant\n%s", op, args, wantArgs)
 		}
 	}
