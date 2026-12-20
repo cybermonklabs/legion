@@ -470,7 +470,7 @@ esac`, appauth.TokenCommandOwner, tc.pending, time.Now().Add(time.Hour).UTC().Fo
 // removed, while a record still names the repository, which GitHub intake keeps hearing) decides
 // nothing: the mint's refusal is answered at once as no write access, logged at error naming the
 // owner, and held for the permission window, rather than returned for a delivery that would mint
-// again on every redelivery. The review App's own review is restored from what was delivered.
+// again on every redelivery.
 func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionPool(t)
@@ -478,11 +478,9 @@ func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T
 	w := reviewPermissionRuntime(pool, "http://unused.invalid", slog.New(slog.NewJSONHandler(&logged, nil)))
 	tokens := &notInstalledTokens{}
 	w.tokens = tokens
-	review := func(author string) intake.PullRequestReview {
-		return intake.PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: author, Body: "delivered body"}
-	}
+	review := intake.PullRequestReview{Repo: "acme/widgets", Number: 42, State: "approved", Author: "a-writer", Body: "delivered body"}
 	for range 2 {
-		canWrite, err := w.reviewerCanWrite(context.Background(), review("a-writer"))
+		canWrite, err := w.reviewerCanWrite(context.Background(), review)
 		if err != nil || canWrite {
 			t.Fatalf("a review on an owner with no review App = %v, %v; want no write access and no error", canWrite, err)
 		}
@@ -492,10 +490,6 @@ func TestAReviewOnAnOwnerTheReviewAppIsNotInstalledOnDecidesNothing(t *testing.T
 	}
 	if !strings.Contains(logged.String(), `"installation_owner":"acme"`) || !strings.Contains(logged.String(), `"level":"ERROR"`) {
 		t.Fatalf("log = %s, want an error naming the owner the review App is not installed on", logged.String())
-	}
-	w.reviewAppLogin = "legion-review[bot]"
-	if body, err := w.reviewBody(context.Background(), review("legion-review[bot]")); err != nil || body != "delivered body" {
-		t.Fatalf("the review App's own review body = %q, %v; want the delivered body and no error", body, err)
 	}
 }
 
@@ -622,17 +616,15 @@ func reviewPermissionTransferredPool(t *testing.T) *store.Pool {
 // A review GitHub published before the transfer and the daemon processed after it names
 // sjawhar/legion — the daemon hears both names of a configured pair (heardRepositories), so a
 // review arrives under the old name whenever the daemon was down or behind across the transfer,
-// or its delivery was redelivered across it, and that is also the name the record keeps. Both
-// GitHub reads such a review costs are made on cybermonklabs/legion, the repository GitHub holds
+// or its delivery was redelivered across it, and that is also the name the record keeps. The
+// GitHub read such a review costs is made on cybermonklabs/legion, the repository GitHub holds
 // it under now (reviewAppClient, through repositories.serving), since only cybermonklabs'
 // installation covers the repository: this token source mints for that owner alone and refuses
 // every other, as GitHub's does after a transfer (servedOwnerTokens).
 //
-// Both callers of the mint are driven: a person's review, whose permission read decides the
-// round, and the review App's own, whose body is read fresh for the footer. With no pair
-// configured the mint is made for the owner the review names and refused, which is the failure
-// the pair exists to prevent: a permission read refused decides nothing, and a body read refused
-// is returned as an error, which intake negatively acknowledges and delivers again.
+// The caller of the mint is driven: a person's review, whose permission read decides the round.
+// With no pair configured the mint is made for the owner the review names and refused, which is
+// the failure the pair exists to prevent: a permission read refused decides nothing.
 func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderNow(t *testing.T) {
 	t.Parallel()
 	pool := reviewPermissionTransferredPool(t)
@@ -662,24 +654,6 @@ func TestAReviewPublishedBeforeATransferIsReadOnTheRepositoryGitHubHoldsItUnderN
 				}
 				if !canWrite {
 					t.Errorf("a-writer can write = false, want true: GitHub gives write access on the repository it holds the review's under now")
-				}
-				return nil
-			},
-		},
-		{
-			name:    "the review App's own review, whose body is read for its footer",
-			asked:   "/repos/cybermonklabs/legion/pulls/42/reviews/7",
-			answers: `{"body":"Approved.\n\n<!-- legion:review -->"}`,
-			read: func(t *testing.T, w *workflowRuntime) error {
-				t.Helper()
-				own := review
-				own.Author, own.Body, own.BodyTruncated = "legion-reviewer[bot]", "Approved.", true
-				body, err := w.reviewBody(context.Background(), own)
-				if err != nil {
-					return err
-				}
-				if body != "Approved.\n\n<!-- legion:review -->" {
-					t.Errorf("the review's body = %q, want the full one GitHub answered", body)
 				}
 				return nil
 			},
