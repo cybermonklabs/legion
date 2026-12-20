@@ -3,6 +3,7 @@ package stream
 import (
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -109,17 +110,23 @@ func TestAHelloOfAGenerationTheClaimHasLeftIsToldToStop(t *testing.T) {
 	}
 }
 
+// The resolver answers three RPC timeouts after the hello, past the hello's read deadline. The
+// test runs in a testing/synctest bubble on the in-memory listener, so the resolver's wait is on
+// the bubble's clock, the clock the hello's deadline timer runs on: it ends past that deadline
+// whatever the machine's load, and in no real time.
 func TestAStaleHelloResolvedPastItsReadDeadlineIsStillToldToStop(t *testing.T) {
-	const rpcTimeout = 100 * time.Millisecond
-	stale := &resolver{fn: func(string) (claim.Token, uint64, bool, bool, error) {
-		time.Sleep(3 * rpcTimeout)
-		return testClaim, 2, true, true, nil
-	}}
-	h := startListener(t, harnessOptions{rpcTimeout: rpcTimeout, resolver: stale})
-	p := dial(t, h.listener.Addr())
-	p.hello(testToken)
-	p.expect(shimwire.TypeShutdown)
-	p.awaitHangUp()
+	synctest.Test(t, func(t *testing.T) {
+		const rpcTimeout = 100 * time.Millisecond
+		stale := &resolver{fn: func(string) (claim.Token, uint64, bool, bool, error) {
+			time.Sleep(3 * rpcTimeout)
+			return testClaim, 2, true, true, nil
+		}}
+		h := startListener(t, harnessOptions{rpcTimeout: rpcTimeout, resolver: stale, pipe: true})
+		p := h.dial()
+		p.hello(testToken)
+		p.expect(shimwire.TypeShutdown)
+		p.awaitHangUp()
+	})
 }
 
 func TestAFailedStopWriteEndsOnlyTheOlderConnection(t *testing.T) {

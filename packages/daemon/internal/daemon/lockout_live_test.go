@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -293,13 +294,19 @@ func (r *lockoutLive) olderHoldsTenMinutes() {
 			r.fails("no-launch-failure", "the claim was charged %d launch failures %s into the lock-out", c.Budgets.LaunchFailures-charged, time.Since(b2Hello))
 		}
 	}
-	for samples := 0; time.Now().Before(until); samples++ {
+	// The window is what step 3 proves: ten minutes of production's own timers, which the live
+	// daemon runs on the real clock, through which A2 stays bound and the newer refused. The wait
+	// asks checkHeld at each poll, so a break of the hold fails the step when it is read, and it
+	// ends when the window's end has passed.
+	noted := time.Time{}
+	testwait.Holds(time.Until(until), 5*time.Second, func() bool {
 		checkHeld()
-		if samples%8 == 0 {
+		if time.Since(noted) >= 2*time.Minute {
 			r.note("%s into the lock-out: A2 running and bound, newer refused, generation %d, %d launch failures", time.Since(b2Hello).Round(time.Second), b2.spec.Generation, charged)
+			noted = time.Now()
 		}
-		time.Sleep(min(15*time.Second, time.Until(until)))
-	}
+		return !time.Now().Before(until)
+	})
 	checkHeld()
 	controllerToken := claim.ControllerToken(r.project)
 	current, registered := r.heldClaim(controllerToken)
@@ -469,22 +476,29 @@ func (r *lockoutLive) restartKeepsTheOlderRefused() {
 // unknown and sends nothing, and A3's shim keeps running. It ends the step at stop-frame only when
 // every redial was so refused and A3 still runs; else at base-redial-refused or base-older-keeps-running.
 func (r *lockoutLive) baseRedialsUnknown(a3, b3 *localPane, bHello time.Time, from int, released time.Time) {
-	time.Sleep(unknownTokenWindow)
-	windowEnd := time.Now()
+	// The step waits for what it reads: three of A3's redials closed after its release, each with
+	// a refusal logged, within unknownTokenWindow.
 	var redials []relayConn
-	for _, c := range r.relay.connsOf(a3.spec.BootToken) {
-		if c.held || c.helloAt.Before(released) || c.closedAt.IsZero() {
-			continue
+	var refusals []loggedRecord
+	testwait.Holds(unknownTokenWindow, 250*time.Millisecond, func() bool {
+		redials = redials[:0]
+		for _, c := range r.relay.connsOf(a3.spec.BootToken) {
+			if !c.held && !c.helloAt.Before(released) && !c.closedAt.IsZero() {
+				redials = append(redials, c)
+			}
 		}
+		refusals = r.logsFrom(from, func(rec loggedRecord) bool {
+			return strings.HasPrefix(rec.Message, rejectedHelloPrefix) && !rec.at.Before(released)
+		})
+		return len(redials) >= 3 && len(refusals) >= len(redials)
+	})
+	windowEnd := time.Now()
+	for _, c := range redials {
 		if !c.ackAt.IsZero() || len(c.toShim) != 0 {
 			r.fails("base-redial-refused", "%s was answered: acked %s, sent %s", c.label(), clockAt(c.ackAt), c.typesToShim())
 		}
 		r.note("A3 redial %s: hello %s, closed %s", c.label(), clockAt(c.helloAt), clockAt(c.closedAt))
-		redials = append(redials, c)
 	}
-	refusals := r.logsFrom(from, func(rec loggedRecord) bool {
-		return strings.HasPrefix(rec.Message, rejectedHelloPrefix) && !rec.at.Before(released)
-	})
 	for _, rec := range refusals {
 		if rec.Message != refusedUnknown {
 			r.fails("base-redial-refused", "a hello after A3's release was refused for another reason: %s", describe(rec))
@@ -492,7 +506,7 @@ func (r *lockoutLive) baseRedialsUnknown(a3, b3 *localPane, bHello time.Time, fr
 		r.note("%s", describe(rec))
 	}
 	if len(redials) < 3 || len(refusals) < len(redials) {
-		r.fails("base-redial-refused", "A3 made %d refused redials and the daemon logged %d refused hellos in %s after its release; want at least three redials, each refused", len(redials), len(refusals), unknownTokenWindow)
+		r.fails("base-redial-refused", "A3 made %d refused redials and the daemon logged %d refused hellos within %s after its release; want at least three redials, each refused", len(redials), len(refusals), unknownTokenWindow)
 	}
 	if !a3.running() {
 		r.fails("base-older-keeps-running", "A3 (pid %d) ended while its redials were refused", a3.pid)
@@ -506,21 +520,27 @@ func (r *lockoutLive) unmintedTokenRuns() {
 	from, started := r.daemon.count(), time.Now()
 	s := r.rt.startShim("unminted", token, "sleep", "3600")
 	defer s.kill()
-	time.Sleep(unknownTokenWindow)
-	refusals := r.logsFrom(from, func(rec loggedRecord) bool { return rec.Message == refusedUnknown })
-	conns := r.relay.connsOf(token)
+	// The step waits for what it reads: three of the shim's connections and three refusals of its
+	// token, within unknownTokenWindow.
+	var refusals []loggedRecord
+	var conns []relayConn
+	testwait.Holds(unknownTokenWindow, 250*time.Millisecond, func() bool {
+		refusals = r.logsFrom(from, func(rec loggedRecord) bool { return rec.Message == refusedUnknown })
+		conns = r.relay.connsOf(token)
+		return len(refusals) >= 3 && len(conns) >= 3
+	})
 	for _, c := range conns {
 		if len(c.toShim) != 0 {
 			r.fails("unknown-told-nothing", "%s was sent %s", c.label(), c.typesToShim())
 		}
 	}
 	if len(refusals) < 3 || len(conns) < 3 {
-		r.fails("unknown-refused", "%d refusals, %d connections in %s, want at least three", len(refusals), len(conns), unknownTokenWindow)
+		r.fails("unknown-refused", "%d refusals, %d connections within %s, want at least three", len(refusals), len(conns), unknownTokenWindow)
 	}
 	if !s.running() {
 		r.fails("unknown-keeps-running", "the unknown-token shim ended")
 	}
-	r.note("unknown-token shim pid %d: %d connections and %d refusals in %s from %s, sent nothing, still running; first %s; last %s", s.pid, len(conns), len(refusals), unknownTokenWindow, clockAt(started), describe(refusals[0]), describe(refusals[len(refusals)-1]))
+	r.note("unknown-token shim pid %d: %d connections and %d refusals in %s from %s, sent nothing, still running; first %s; last %s", s.pid, len(conns), len(refusals), time.Since(started).Round(time.Millisecond), clockAt(started), describe(refusals[0]), describe(refusals[len(refusals)-1]))
 }
 
 func (r *lockoutLive) awaitNextLaunch(token claim.Token, prev *localPane) *localPane {
@@ -575,16 +595,17 @@ func (r *lockoutLive) connByID(bootToken string, id int) relayConn {
 
 func (r *lockoutLive) awaitFrameOn(bootToken string, id int, typ string, from time.Time, within time.Duration) (relayFrame, bool) {
 	r.t.Helper()
-	deadline := time.Now().Add(within)
-	for time.Now().Before(deadline) {
+	var found relayFrame
+	told := testwait.Holds(within, 100*time.Millisecond, func() bool {
 		for _, f := range r.connByID(bootToken, id).toShim {
 			if f.typ == typ && !f.at.Before(from) {
-				return f, true
+				found = f
+				return true
 			}
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return relayFrame{}, false
+		return false
+	})
+	return found, told
 }
 
 func (r *lockoutLive) awaitBound(bootToken string, from time.Time, within time.Duration) relayConn {

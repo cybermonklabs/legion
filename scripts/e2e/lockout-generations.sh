@@ -13,7 +13,7 @@
 #          receives shutdown before closing and ends within its grace; newer stays bound.
 #   step5  the same lock-out with a daemon restart between cut and release: newer binds after
 #          restart, A3 is refused as stale and stopped, with no unknown-boot-token refusal.
-#   step6  a never-minted token for twenty seconds: at least three refusals, nothing sent,
+#   step6  a never-minted token: at least three refusals within twenty seconds, nothing sent,
 #          shim still running.
 #
 # Needs Linux, go, git, jj 0.38 or later, awk, tar, python3 and bun, after bun install
