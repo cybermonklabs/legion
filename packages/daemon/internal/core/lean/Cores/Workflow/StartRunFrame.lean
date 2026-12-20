@@ -87,11 +87,11 @@ theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at' : Core.Time}
-    (h : Rf X G x) :
+    {g : Option GroupTake} {cy : List GroupReport} (h : Rf X G x) :
     Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand⟩, effects, at', g, cy⟩ :=
   h
 
 theorem rf_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Rf X G m) (hk : ∀ y, Rf X G y → Rf X G (k y)) :
@@ -596,7 +596,7 @@ theorem runsKept_same (s : State) : RunsKept s (s, []) := ⟨List.Sublist.refl _
 theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
     Rf s.openRuns s.generation st := by
   induction h with
-  | base row h =>
+  | base row g h =>
     subst h
     unfold takenWith
     exact Rf.closeOwed ⟨List.Sublist.refl _, rfl⟩

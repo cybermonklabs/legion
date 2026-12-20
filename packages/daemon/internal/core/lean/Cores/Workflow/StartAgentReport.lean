@@ -57,7 +57,7 @@ theorem fixed_tellLateReview (st : Stepping) (ti : Nat) (entry : Int64) (c : Han
 theorem pre_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hp : C5Reach.Pre s t r st)
     (h : AgentInv s) : AgentInv st.s := by
   induction hp with
-  | base row hst =>
+  | base row g hst =>
     subst hst
     unfold takenWith
     rw [closeOwed_eq]

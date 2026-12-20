@@ -109,14 +109,16 @@ theorem KeepsPast.nodup {a b : Stepping} (h : KeepsPast a b) : (b.s.tasks.map (�
   rw [h.ids]; exact h.1
 
 /-- A record update that keeps the tasks and the plan. -/
-theorem KeepsPast.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : KeepsPast a x)
-    (ht : S.tasks = x.s.tasks) (hat : S.attests = x.s.attests) : KeepsPast a { s := S, effects := E, «at» := t } :=
+theorem KeepsPast.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {g : Option GroupTake}
+    {cy : List GroupReport} (h : KeepsPast a x) (ht : S.tasks = x.s.tasks) (hat : S.attests = x.s.attests) :
+    KeepsPast a { s := S, effects := E, «at» := t, group := g, carry := cy } :=
   ⟨h.1, hat.trans h.2.1, by rw [ht]; exact h.2.2.1, fun i => by rw [ht]; exact h.task i⟩
 
 /-- A record update that writes one task `TaskPast` holds of, keeping the plan. -/
 theorem KeepsPast.put {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {i : Nat} {T : Task}
+    {g : Option GroupTake} {cy : List GroupReport}
     (h : KeepsPast a x) (ht : S.tasks = putTask x.s.tasks i T) (hat : S.attests = x.s.attests)
-    (hT : TaskPast a.s i T) : KeepsPast a { s := S, effects := E, «at» := t } := by
+    (hT : TaskPast a.s i T) : KeepsPast a { s := S, effects := E, «at» := t, group := g, carry := cy } := by
   refine ⟨h.1, hat.trans h.2.1, by rw [ht, putTask, List.length_set]; exact h.2.2.1, fun j => ?_⟩
   rw [ht, putTask]
   by_cases hij : i = j

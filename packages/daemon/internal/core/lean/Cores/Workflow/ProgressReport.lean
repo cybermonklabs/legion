@@ -208,7 +208,7 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
     (hown : ∀ o ∈ s.owed, o.role = r.role → (∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
       x.generation = s.generation) ∨ RefusedStart s o) {st : Stepping} (hp : Pre s t r st) :
     ProgressEntry.Keeps P st := by
-  refine Pre.keeps_of (ProgressEntry.Keeps P) (fun row => ?_) (fun _ ti kept hk => keeps_keepAttestations hk ti r kept)
+  refine Pre.keeps_of (ProgressEntry.Keeps P) (fun row g => ?_) (fun _ ti kept hk => keeps_keepAttestations hk ti r kept)
     (fun _ entry hk => keeps_mergerCompleted (keeps_mergerOwed hk false) r entry) (fun _ f hk => keeps_emit hk f)
     (fun _ rows hk => keeps_rows hk rows) (fun _ ti e c row hk => keeps_tellLateReview hk ti e c row)
     (fun _ T c pr hk => keeps_tellPullRequestAtAnotherHead hk T c pr) hp

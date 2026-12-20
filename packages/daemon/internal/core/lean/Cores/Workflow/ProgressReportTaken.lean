@@ -20,7 +20,7 @@ variable (K : Stepping → Prop) {s : State} {t : Core.Time} {r : Report}
 
 /-- What rule 17 does before it moves a task keeps every property each of its writes keeps. -/
 theorem Pre.keeps_of
-    (hbase : ∀ row, K (takenWith s t r row))
+    (hbase : ∀ row g, K (takenWith s t r row g))
     (hkeep : ∀ st ti kept, K st → K (keepAttestations st ti r kept))
     (hmerger : ∀ st entry, K st → K (mergerCompleted { st with s.mergerOwed := false } r entry))
     (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
@@ -29,7 +29,7 @@ theorem Pre.keeps_of
     (hpr : ∀ st T commit pr, K st → K (tellPullRequestAtAnotherHead st T commit pr))
     {st : Stepping} (h : Pre s t r st) : K st := by
   induction h with
-  | base row h => subst h; exact hbase row
+  | base row g h => subst h; exact hbase row g
   | keep ti kept _ ih => exact hkeep _ ti kept ih
   | merger entry _ ih => exact hmerger _ entry ih
   | plain f _ _ ih => exact hplain _ f ih
@@ -61,22 +61,22 @@ theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st
   | plain f _ _ ih => exact hplain _ f ih
   | ite _ _ iha ihb => split <;> assumption
 
-/-- **A taken report's output is a settled stepping that keeps every property rule 17's writes, its moves where
-`Moves` holds of a current report, and the settle keep.** -/
+/-- **A taken report of a task that stands in no group: its output is a settled stepping that keeps every property
+rule 17's writes, its moves where `Moves` holds of a current report, and the settle keep.** -/
 theorem taken_keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
     (hmove : Current s r → Moves s r → ∀ st c n w, Pre s t r st → K st → K (moveOn st (Case.index s r) c n w))
     (hret : Current s r → Moves s r → ∀ st c reason n w, Pre s t r st → K st →
       K (returnWork st (Case.index s r) r.returnTo c reason n w))
     (hround : Current s r → Moves s r → ∀ st row before at' c n w, Pre s t r st → K st →
       K (settleRound st (Case.index s r) row before at' c n w))
-    (hsettle : ∀ st, K st → K (settleAttestations st)) (h : Taken s r) :
+    (hsettle : ∀ st, K st → K (settleAttestations st)) (hG : grouped (Case.task s r) = false) (h : Taken s r) :
     ∃ st, K (settleAttestations st) ∧
       report s t r = ((settleAttestations st).s, (settleAttestations st).effects) := by
   by_cases hm : Current s r ∧ Moves s r
-  · obtain ⟨st, hR, hout⟩ := report_takenAt (t := t) h
+  · obtain ⟨st, hR, hout⟩ := report_takenAt (t := t) hG h
     exact ⟨st, hsettle _ (ReachAt.keeps_of K hpre hplain (hmove hm.1 hm.2) (hret hm.1 hm.2) (hround hm.1 hm.2) hR),
       hout⟩
-  · obtain ⟨st, hS, hout⟩ := report_still (t := t) h hm
+  · obtain ⟨st, hS, hout⟩ := report_still (t := t) hG h hm
     exact ⟨st, hsettle _ (Still.keeps_of K hpre hplain hS), hout⟩
 
 end

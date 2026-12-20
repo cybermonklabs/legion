@@ -72,8 +72,9 @@ no `end_step` or one whose result is a literal other than `stopped` or is known 
 macro "not_run_end" : tactic => `(tactic| exact not_runEnd (by not_run_end_moot) (by not_run_end_step))
 
 /-- A record update that keeps the owed tasks and the effects. -/
-theorem AddsOwes.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : AddsOwes a x)
-    (he : E = x.effects) (ho : S.owed = x.s.owed) : AddsOwes a { s := S, effects := E, «at» := t } :=
+theorem AddsOwes.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {g : Option GroupTake}
+    {cy : List GroupReport} (h : AddsOwes a x) (he : E = x.effects) (ho : S.owed = x.s.owed) :
+    AddsOwes a { s := S, effects := E, «at» := t, group := g, carry := cy } :=
   h.trans ⟨[], by rw [he, List.append_nil], by simp, fun o hoo => Or.inl (ho ▸ hoo)⟩
 
 theorem AddsOwes.emit {a x : Stepping} {f : Effect} (hf : ¬ RunEndEffect f) (h : AddsOwes a x) :

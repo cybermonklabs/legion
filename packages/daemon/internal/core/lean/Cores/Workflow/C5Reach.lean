@@ -43,7 +43,7 @@ namespace Workflow.C5Reach
 
 /-- What rule 17 does with a taken report before it moves a task. -/
 inductive Pre (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
-  | base {st : Stepping} (row : Row) : st = takenWith s t r row → Pre s t r st
+  | base {st : Stepping} (row : Row) (g : Option GroupTake) : st = takenWith s t r row g → Pre s t r st
   | keep {st : Stepping} (ti : Nat) (kept : List Attestation) : Pre s t r st →
       Pre s t r (keepAttestations st ti r kept)
   | merger {st : Stepping} (entry : Run) : Pre s t r st →
@@ -86,8 +86,26 @@ theorem finishesAt_settle {s : State} {t : Core.Time} {r : Report} {st : Steppin
 theorem finishesAt_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : ReachAt s t r st) :
     FinishesAt s t r (reportOn.settleStep st).out := ⟨st, h, rfl⟩
 
-theorem Pre.base' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (row : Row)
-    (h : st = takenWith s t r row) : Pre s t r st := Pre.base row h
+/-- What a taken report read under a group's take finishes with: some stepping `ReachAt` reaches, the settle owed to
+the take (`ProofsBase.FinishesUnder`). -/
+def FinishesAtUnder (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
+  ∃ st, ReachAt s t r st ∧ out = st.out
+
+theorem finishesAtUnder_ite {s : State} {t : Core.Time} {r : Report} {p : Prop} [Decidable p]
+    {a b : Id Stepping} (ha : FinishesAtUnder s t r (Id.run a).out) (hb : FinishesAtUnder s t r (Id.run b).out) :
+    FinishesAtUnder s t r (Id.run (if p then a else b)).out := by
+  split
+  · exact ha
+  · exact hb
+
+theorem finishesAtUnder_owed {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : ReachAt s t r st) :
+    FinishesAtUnder s t r (Id.run (pure (reportOn.settleOwed st) : Id Stepping)).out := ⟨st, h, rfl⟩
+
+theorem finishesAtUnder_owed' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : ReachAt s t r st) :
+    FinishesAtUnder s t r (reportOn.settleOwed st).out := ⟨st, h, rfl⟩
+
+theorem Pre.base' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {g : Option GroupTake} (row : Row)
+    (h : st = takenWith s t r row g) : Pre s t r st := Pre.base row g h
 
 theorem Pre.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect} (h : Pre s t r st)
     (hq : Quiet f) : Pre s t r (emit st f).2 := Pre.plain f hq h
@@ -176,7 +194,8 @@ theorem reportOn_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : T
   simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
     Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
     Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-    Bool.and_self, bne_self_eq_false, Option.isSome_none, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+    Bool.and_self, bne_self_eq_false, Option.isSome_none, Option.any_none, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7,
+    l8, fwk]
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
@@ -202,7 +221,8 @@ theorem reportOn_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Take
   simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
     Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
     Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-    Bool.and_self, bne_self_eq_false, Option.isSome_none, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hlf]
+    Bool.and_self, bne_self_eq_false, Option.isSome_none, Option.any_none, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7,
+    l8, fwk, hlf]
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
@@ -216,6 +236,70 @@ theorem report_takenAt {s : State} {t : Core.Time} {r : Report} (hG : grouped (C
   by_cases hC : Current s r
   · exact reportOn_takenAt_current h hC
   · exact reportOn_takenAt_left h hC
+
+set_option maxHeartbeats 1000000 in
+/-- `reportOn_takenAt_current` under the take of a group that has not decided: the settle is owed to the take. -/
+theorem reportOn_takenAtUnder_current {s : State} {t : Core.Time} {r : Report} (g : GroupTake)
+    (hd : g.decided = false) (h : Taken s r) (hC : Current s r) :
+    FinishesAtUnder s t r (reportOn { s, effects := [], «at» := t, group := some g } r).out := by
+  obtain ⟨hJ, hR⟩ := h
+  have f0 := Fresh.bools hJ.1.1.1.1
+  obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
+  obtain ⟨fw1, fw2⟩ := hJ.1.bools
+  have fwk := OfTheWorker.bool hJ.1
+  simp only [Case.worker] at fwk
+  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  have fc : Case.current s r = true := hC
+  have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
+  rw [hsite] at l2
+  simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, reportOn]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
+    Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
+    Bool.and_self, bne_self_eq_false, Option.isSome_some, Option.any_some, hd, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6,
+    l7, l8, fwk]
+  repeat' (with_reducible apply finishesAtUnder_ite)
+  all_goals first | with_reducible apply finishesAtUnder_owed | with_reducible apply finishesAtUnder_owed'
+  all_goals repeat' reach_at_step
+  all_goals (apply Pre.base'; rfl)
+
+set_option maxHeartbeats 1000000 in
+/-- `reportOn_takenAt_left` under the take of a group that has not decided: the settle is owed to the take. -/
+theorem reportOn_takenAtUnder_left {s : State} {t : Core.Time} {r : Report} (g : GroupTake)
+    (hd : g.decided = false) (h : Taken s r) (hC : ¬ Current s r) :
+    FinishesAtUnder s t r (reportOn { s, effects := [], «at» := t, group := some g } r).out := by
+  obtain ⟨hJ, hR⟩ := h
+  have f0 := Fresh.bools hJ.1.1.1.1
+  obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
+  obtain ⟨fw1, fw2⟩ := hJ.1.bools
+  have fwk := OfTheWorker.bool hJ.1
+  simp only [Case.worker] at fwk
+  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
+  have hlf := RefusedLater.left hR hC
+  have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
+  rw [hsite] at l2
+  simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, reportOn]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
+    Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
+    Bool.and_self, bne_self_eq_false, Option.isSome_some, Option.any_some, hd, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6,
+    l7, l8, fwk, hlf]
+  repeat' (with_reducible apply finishesAtUnder_ite)
+  all_goals first | with_reducible apply finishesAtUnder_owed | with_reducible apply finishesAtUnder_owed'
+  all_goals repeat' reach_at_step
+  all_goals (apply Pre.base'; rfl)
+
+/-- A taken report read under the take of a group that has not decided: a `ReachAt` stepping, the settle owed to the
+take. -/
+theorem reportOn_takenAtUnder {s : State} {t : Core.Time} {r : Report} (g : GroupTake) (hd : g.decided = false)
+    (h : Taken s r) :
+    FinishesAtUnder s t r (reportOn { s, effects := [], «at» := t, group := some g } r).out := by
+  by_cases hC : Current s r
+  · exact reportOn_takenAtUnder_current g hd h hC
+  · exact reportOn_takenAtUnder_left g hd h hC
 
 /-! ## A `Pre` stepping moves no task -/
 
@@ -281,7 +365,7 @@ theorem tellLateReview_kept {s : State} {st : Stepping} (h : Kept s st) (ti : Na
 
 theorem Pre.kept {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Pre s t r st) : Kept s st := by
   induction h with
-  | base row h =>
+  | base row g h =>
     subst h
     simp [Kept, takenWith, closeOwed_eq]
   | keep ti kept _ ih => exact keepAttestations_kept ih ti r kept

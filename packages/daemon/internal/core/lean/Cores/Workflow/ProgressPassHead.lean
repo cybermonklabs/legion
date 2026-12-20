@@ -106,11 +106,11 @@ theorem ph_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {effects : List Effect} {at' : Core.Time} (h : Ph x) :
+    {effects : List Effect} {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport} (h : Ph x) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, x.s.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at', g, cy⟩ :=
   h
 
 /-- `putAttestation` keeps the old rows and puts the new one. -/
@@ -141,11 +141,12 @@ theorem ph_put {x : Stepping} {a : Attestation} {issue tree owner : String} {gen
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {effects : List Effect} {at' : Core.Time} (h : Ph x) (ha : Good a) :
+    {effects : List Effect} {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport} (h : Ph x)
+    (ha : Good a) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, putAttestation x.s.evidence a, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at', g, cy⟩ :=
   good_put h ha
 
 /-- A write of the input state `s0` of an event that keeps its evidence. -/
@@ -157,11 +158,12 @@ theorem ph_updateS {s0 : State} {issue tree owner : String} {generation : Int64}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {effects : List Effect} {at' : Core.Time} (h : PassReadHead s0) :
+    {effects : List Effect} {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport}
+    (h : PassReadHead s0) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, s0.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at', g, cy⟩ :=
   h
 
 theorem ph_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Ph m) (hk : ∀ y, Ph y → Ph (k y)) :
@@ -283,13 +285,14 @@ theorem ph_emit' {st : Stepping} {f : Effect} (h : Ph st) : Ph (emit st f).2 := 
 /-- The output of an event keeps the rule. -/
 def PhR (p : State × List Effect) : Prop := PassReadHead p.1
 
-theorem ph_init' {s : State} {e : List Effect} {t : Core.Time} (h : PassReadHead s) : Ph ⟨s, e, t⟩ := h
+theorem ph_init' {s : State} {e : List Effect} {t : Core.Time} {g : Option GroupTake} {cy : List GroupReport}
+    (h : PassReadHead s) : Ph ⟨s, e, t, g, cy⟩ := h
 
 theorem phR_mk {x : Stepping} {l : List Effect} (h : Ph x) : PhR (x.s, l) := h
 
 theorem phR_same {s : State} {l : List Effect} (h : PassReadHead s) : PhR (s, l) := h
 
-theorem phR_state {e : State} {l : List Effect} (h : Ph ⟨e, [], 0⟩) : PhR (e, l) := h
+theorem phR_state {e : State} {l : List Effect} (h : Ph ⟨e, [], 0, none, []⟩) : PhR (e, l) := h
 
 theorem phR_pure {p : State × List Effect} (h : PhR p) : PhR (pure p : Id (State × List Effect)) := h
 
@@ -308,13 +311,14 @@ theorem phR_bind_fst {β : Type} {m : Id (Stepping × β)} {k : Stepping × β �
     (hm : Ph (Id.run m).1) (hk : ∀ y : Stepping × β, Ph y.1 → PhR (k y)) :
     PhR (m >>= k : Id (State × List Effect)) := hk _ hm
 
-theorem ph_of_s {y : Stepping} {e : List Effect} {t : Core.Time} (h : Ph y) : Ph ⟨y.s, e, t⟩ := h
+theorem ph_of_s {y : Stepping} {e : List Effect} {t : Core.Time} {g : Option GroupTake} {cy : List GroupReport}
+    (h : Ph y) : Ph ⟨y.s, e, t, g, cy⟩ := h
 
 theorem prh_s {y : Stepping} (h : Ph y) : PassReadHead y.s := h
 
 theorem prh_fst {p : State × List Effect} (h : PhR p) : PassReadHead p.1 := h
 
-theorem prh_state {e : State} (h : Ph ⟨e, [], 0⟩) : PassReadHead e := h
+theorem prh_state {e : State} (h : Ph ⟨e, [], 0, none, []⟩) : PassReadHead e := h
 
 theorem prh_ite {a b : State} {c : Prop} [Decidable c] (ha : PassReadHead a) (hb : PassReadHead b) :
     PassReadHead (if c then a else b) := by
