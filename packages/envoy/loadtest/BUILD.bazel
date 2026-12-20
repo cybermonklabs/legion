@@ -7,8 +7,8 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 ALONE = ["TestSamplerHeapReadDelaysNoSample"]
 
 # Every test that reaches loopTestPG (loopseed_write_test.go), directly or through loopTestDB,
-# loopTestDBAt or loopWriteTestSeed: they need a Postgres that no CI configuration gives this
-# package, so loadtest_test skips them and they run only in loadtest_seed_db_test, tagged manual
+# loopTestDBAt or loopWriteTestSeed: they need a Postgres that no CI configuration gives them, so
+# loadtest_test skips them and they run only in loadtest_seed_db_test, tagged manual
 # and ci-excluded, so no CI run reports their skip as a pass.
 # keep
 LOOPSEED_DB = [
@@ -19,6 +19,14 @@ LOOPSEED_DB = [
     "TestLoopSeedWriteLiveResume",
     "TestLoopSeedWriteLiveResumesAPartWrittenProposal",
     "TestReplaySeedReadsPublicUnderAShadowingUserSchema",
+]
+
+# The tests that open Dispatch's test database (storetest.Open, DISPATCH_TEST_DATABASE_URL):
+# loadtest_test skips them, and loadtest_dispatch_db_test runs them under the postgres service.
+# keep
+DISPATCH_DB = [
+    "TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem",
+    "TestTheReadLimitsPreflightPassesOnARealDispatch",
 ]
 
 go_library(
@@ -269,7 +277,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + LOOPSEED_DB),
+        anchored(ALONE + DISPATCH_DB + LOOPSEED_DB),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
@@ -278,8 +286,9 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
     ],
     embed = [":loadtest_lib"],
-    # It starts no server and skips LOOPSEED_DB, which loadtest_seed_db_test runs by hand; the
-    # variable stays empty so no other row finds a server.
+    # It starts no server and skips DISPATCH_DB, which loadtest_dispatch_db_test runs, and
+    # LOOPSEED_DB, which loadtest_seed_db_test runs by hand; the variable stays empty so no other
+    # row finds a server.
     # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
     # ENVOY_TEST_BINARIES).
     env = {
@@ -311,6 +320,7 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
@@ -355,6 +365,20 @@ go_test_part(
     ],
     deadline = 600,
     tags = ["exclusive"],
+)
+
+# DISPATCH_DB, under the Postgres server its service starts. env = {} drops the base's empty
+# LEGION_TEST_PG_DSN, which the service sets.
+# keep
+go_test_part(
+    name = "loadtest_dispatch_db_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(DISPATCH_DB),
+    ],
+    env = {},
+    services = ["postgres"],
 )
 
 # LOOPSEED_DB, by hand only: tagged manual, so no CI selection names it. Run it with
