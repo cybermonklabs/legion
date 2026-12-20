@@ -79,15 +79,10 @@ func TestOnMainTable(t *testing.T) {
 				"effect owe_task task=a place=1", "effect open", "effect end_step task=c result=failed returnedTo=0"}},
 		// Site 1, the settle's stale join, reads no on-main fact: it rejoins an attester on main as main
 		// does (merged_stands_table's site1 cases).
-		// Site 5: a passed task's own pull request event, before its line's end, moves nothing, on main
-		// or not (a passed task holds no completion: the review of cybermonklabs/legion#11055, F1), so
-		// the control moves nothing either; merged_stands_table's site5_control_running_open is the case
-		// where the event moves a task.
-		{name: "a_pull_request_event_of_a_passed_task_moves_nothing_on_main_or_not",
-			start: msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}), on: []string{"b"},
-			event:   msPullEvent(msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep})),
-			want:    []string{"task b: at=1 state=passed wait= pass=0 pull=open joinAttempt=0"},
-			control: []string{"task b: at=1 state=passed wait= pass=0 pull=open joinAttempt=0"}},
+		// Site 5, a passed task's own pull request event before its line's end, reads no on-main fact
+		// either: a passed task holds no completion, on main or not (the review of
+		// cybermonklabs/legion#11055, F1), as merged_stands_table's site5_passed_open_moves_nothing and
+		// site5_control_running_open state.
 		// The merge's gate of a task whose read lacks an input: on main it opens, and the move into the
 		// merge takes no merge, since the task's own pull request is open (takesMergeAtMove), so its
 		// merger's start is owed as usual (the copy's OnMainProbe trace).
