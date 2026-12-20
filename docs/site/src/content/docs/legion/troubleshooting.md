@@ -2316,7 +2316,12 @@ These arrive as messages on the Dispatch issue:
   record names, such as one another session of the review App posted (the controller's, an
   architect's), is nobody's and decides nothing; the remedy is the reviewer's own review through
   `submit_review`. A person's review decides by its webhook on the `commit_id`
-  that event carried. A person's
+  that event carried. A person's approval whose event carries no `commit_id` names no head, so it
+  decides nothing: the daemon logs `workflow: a review decides nothing: a person's approval names no
+  commit: its webhook carried no commit_id, so it approves no head`, and where the reviewer completes
+  the round after it, the stuck notice names that approval as set aside. A person's approval of the
+  head, with its `commit_id`, or the reviewer's own review
+  then ends the round. A person's
   approval leaves the issue in `needs_review` until the reviewer completes its round, since an
   agent can approve on a person's account: a review the reviewer submits after it decides the
   round instead, and the reviewer's completion at the approved head with no review of its own ends

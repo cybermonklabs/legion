@@ -195,7 +195,7 @@ func TestAPersonsApprovalThatNamesNoCommitDecidesNothing(t *testing.T) {
 			var logs bytes.Buffer
 			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
 			apply := applyFacts(t, pool, engine)
-			apply("a person's approval", personApprovalAt(tc.commit, submitted))
+			mustTake(t, "a person's approval", apply("a person's approval", personApprovalAt(tc.commit, submitted)))
 			got := reviewerDecision(t, pool)
 			logged := strings.Count(logs.String(), headlessApprovalLine)
 			if tc.commit != "" {
@@ -213,6 +213,9 @@ func TestAPersonsApprovalThatNamesNoCommitDecidesNothing(t *testing.T) {
 			if got != nil && (got.State != "" || got.Head != "" || got.Person) {
 				t.Errorf("the round's decision = %+v, want none: an approval that names no commit approves no head", got)
 			}
+			if got == nil || !strings.Contains(got.Refused, "a person's approval names no commit") {
+				t.Errorf("the round's decision = %+v, want the approval's refusal kept for the stuck notice", got)
+			}
 			if logged != 1 {
 				t.Errorf("logs = %s, want one line %q", logs.String(), headlessApprovalLine)
 			}
@@ -227,7 +230,7 @@ func TestAPersonsApprovalThatNamesNoCommitDecidesNothing(t *testing.T) {
 				!strings.Contains(told[0].Reason, "set aside - a person's approval names no commit") {
 				t.Errorf("review-stuck notices %+v, want one telling that no review decides the round and naming the approval set aside", told)
 			}
-			if logged := strings.Count(logs.String(), headlessApprovalLine); logged != 1 {
+			if logged = strings.Count(logs.String(), headlessApprovalLine); logged != 1 {
 				t.Errorf("%d set-aside lines after the completion, want the one the approval logged", logged)
 			}
 			again := personApprovalAt(headOne, submitted.Add(time.Minute))
@@ -237,5 +240,116 @@ func TestAPersonsApprovalThatNamesNoCommitDecidesNothing(t *testing.T) {
 				t.Fatalf("after a person's approval of %s the issue is in %s, want accepting", headOne, at)
 			}
 		})
+	}
+}
+
+// A person's approval that names no commit changes no decision the round already holds, whatever
+// came before it, and is told apart from a review set aside for its author. After a person's
+// approval of the head it leaves that approval standing, so the reviewer's completion ends the
+// round. After the reviewer's completion, which told the architect the round is undecided, it tells
+// nothing again and keeps only its refusal, so a person's approval of the head then ends the round.
+// A stranger's approval that names no commit is set aside for its author, not as one that names no
+// commit, and the stuck notice names no review set aside.
+func TestAPersonsApprovalThatNamesNoCommitChangesNoDecisionTheRoundHolds(t *testing.T) {
+	t.Parallel()
+	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
+	headless := personApprovalAt("", submitted.Add(time.Minute))
+	headless.ID = 2
+	t.Run("after a person's approval of the head", func(t *testing.T) {
+		pool := migratedPool(t)
+		seedReviewOf(t, pool, headOne, "green")
+		var logs bytes.Buffer
+		engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
+		apply := applyFacts(t, pool, engine)
+		apply("a person's approval of the head", personApprovalAt(headOne, submitted))
+		mustTake(t, "a person's approval that names no commit", apply("a person's approval that names no commit", headless))
+		if got := reviewerDecision(t, pool); got == nil || got.State != "approved" || got.Head != headOne || !got.Person || got.Refused != "" {
+			t.Fatalf("the round's decision = %+v, want the person's approval of %s, with no refusal", got, headOne)
+		}
+		if logged := strings.Count(logs.String(), headlessApprovalLine); logged != 1 {
+			t.Errorf("logs = %s, want one line %q", logs.String(), headlessApprovalLine)
+		}
+		complete(t, pool, engine, "the reviewer's completion", reviewerCompletesAt(headOne))
+		if at := issuePhase(t, pool); at != phase.Accepting {
+			t.Fatalf("after the reviewer's completion the issue is in %s, want accepting: a person approved the head it read", at)
+		}
+		if told := reviewStuckNotices(t, pool); len(told) != 0 {
+			t.Errorf("review-stuck notices %+v, want none", told)
+		}
+	})
+	t.Run("after the reviewer's completion", func(t *testing.T) {
+		pool := migratedPool(t)
+		seedReviewOf(t, pool, headOne, "green")
+		var logs bytes.Buffer
+		engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
+		apply := applyFacts(t, pool, engine)
+		complete(t, pool, engine, "the reviewer's completion", reviewerCompletesAt(headOne))
+		if told := reviewStuckNotices(t, pool); len(told) != 1 {
+			t.Fatalf("review-stuck notices %+v after the completion, want one: no review decides the round", told)
+		}
+		mustTake(t, "a person's approval that names no commit", apply("a person's approval that names no commit", headless))
+		if at := issuePhase(t, pool); at != phase.Reviewing {
+			t.Fatalf("after a person's approval that names no commit the issue is in %s, want reviewing", at)
+		}
+		if got := reviewerDecision(t, pool); got == nil || got.State != "" || got.Head != "" || got.Person ||
+			!strings.Contains(got.Refused, "a person's approval names no commit") {
+			t.Errorf("the round's decision = %+v, want no decision and the approval's refusal", got)
+		}
+		if told := reviewStuckNotices(t, pool); len(told) != 1 {
+			t.Errorf("review-stuck notices %+v, want still the one: the round is stuck as it was", told)
+		}
+		if logged := strings.Count(logs.String(), headlessApprovalLine); logged != 1 {
+			t.Errorf("logs = %s, want one line %q", logs.String(), headlessApprovalLine)
+		}
+		again := personApprovalAt(headOne, submitted.Add(2*time.Minute))
+		again.ID = 3
+		apply("a person's approval of the head", again)
+		if at := issuePhase(t, pool); at != phase.Accepting {
+			t.Fatalf("after a person's approval of %s the issue is in %s, want accepting", headOne, at)
+		}
+	})
+	t.Run("a stranger's", func(t *testing.T) {
+		pool := migratedPool(t)
+		seedReviewOf(t, pool, headOne, "green")
+		var logs bytes.Buffer
+		engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
+		apply := applyFacts(t, pool, engine)
+		stranger := headless
+		stranger.AuthorCanWrite = false
+		mustTake(t, "a stranger's approval that names no commit", apply("a stranger's approval that names no commit", stranger))
+		if got := reviewerDecision(t, pool); got != nil {
+			t.Errorf("the round's decision = %+v, want none", got)
+		}
+		if logged := strings.Count(logs.String(), headlessApprovalLine); logged != 0 ||
+			!strings.Contains(logs.String(), "a review decides nothing: its author is neither the review App nor an account with write access") {
+			t.Errorf("logs = %s, want the line for its author and none %q", logs.String(), headlessApprovalLine)
+		}
+		complete(t, pool, engine, "the reviewer's completion", reviewerCompletesAt(headOne))
+		if told := reviewStuckNotices(t, pool); len(told) != 1 || strings.Contains(told[0].Reason, "set aside") {
+			t.Errorf("review-stuck notices %+v, want one that names no review set aside", told)
+		}
+	})
+}
+
+// A review the review App submitted decides on the head the daemon posted it at, never on GitHub's
+// commit_id, so the reviewer's own approval whose webhook carries no commit_id still ends the round,
+// and it is not set aside as a person's approval that names no commit.
+func TestTheReviewersOwnApprovalWithNoCommitIDDecidesOnTheDaemonsRecord(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedReviewOf(t, pool, headOne, "green")
+	var logs bytes.Buffer
+	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
+	apply := applyFacts(t, pool, engine)
+	apply("the reviewer's approval", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", Author: testReviewApp,
+		Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)})
+	if at := issuePhase(t, pool); at != phase.Accepting {
+		t.Fatalf("after the reviewer's own approval the issue is in %s, want accepting", at)
+	}
+	if got := reviewerDecision(t, pool); got == nil || got.State != "approved" || got.Head != headOne || got.Person || got.Refused != "" {
+		t.Errorf("the round's decision = %+v, want the reviewer's approval of %s", got, headOne)
+	}
+	if logged := strings.Count(logs.String(), headlessApprovalLine); logged != 0 {
+		t.Errorf("logs = %s, want no line %q", logs.String(), headlessApprovalLine)
 	}
 }

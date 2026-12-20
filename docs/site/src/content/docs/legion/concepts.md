@@ -670,7 +670,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   only where the daemon's record names it, and it decides the round only when the head that record
   holds is the pull request's current head: GitHub rewrites a review's `commit_id` to the current
   head, so the record is the word for the code the review read. A review-App review that no record
-  names is nobody's and decides nothing, and a person's review decides by its webhook alone. A
+  names is nobody's and decides nothing, and a person's review decides by its webhook alone; a
+  person's approval whose webhook carries no `commit_id` approves no head and decides nothing. A
   person's approval ends the round only once the reviewer has completed its round:
   an agent can approve on a person's account, so until the completion a review the reviewer
   submits decides the round instead. An approval counts for the head it names and no

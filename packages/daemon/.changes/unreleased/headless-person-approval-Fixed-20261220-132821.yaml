@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  A person's approval whose GitHub review event carries no `commit_id` no longer stalls a review
+  round. It named no head, so it never ended the round. It was still kept as the round's decision,
+  so the round stayed open after the reviewer completed, and nobody was told. Now the daemon sets
+  it aside, as it sets aside the review App's review of a head the pull request has left. It logs
+  `workflow: a review decides nothing: a person's approval names no commit: its webhook carried no
+  commit_id, so it approves no head` once. When the reviewer completes the round after it, the round
+  is stuck as one that no review decides, and its notice names the approval as set aside. A person's
+  approval of the head with its `commit_id`, or the reviewer's own review, then ends the round. No
+  call is refused for it, and a reviewer's completion that names failed tasks is no longer refused
+  `FAILED_TASKS_NEED_REJECTION` because of such an approval on its row.
+time: 2026-12-20T13:28:21Z
+custom:
+    Issue: INFRA-6532

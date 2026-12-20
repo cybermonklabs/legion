@@ -997,10 +997,11 @@ type RoundRefusal struct {
 type RefusalLasts int
 
 const (
-	// RefusedAtThisHead is a refusal at the head the record holds now and no further: the
-	// reviewer's own review submitted at a head the pull request has left. It is the one refusal
-	// the reviewer's row keeps for the stuck notice (review), as a decision the round could still
-	// have had.
+	// RefusedAtThisHead is the refusal of a review that would have decided the round had it read
+	// the head the record holds: the reviewer's own review submitted at a head the pull request has
+	// left, or a person's approval that names no commit (refusesRound). It is the one refusal the
+	// reviewer's row keeps for the stuck notice (review), as a decision the round could still have
+	// had.
 	RefusedAtThisHead RefusalLasts = iota + 1
 	// RefusedAtEveryHead is a refusal that stands whatever the record comes to hold: who wrote the
 	// review (DecidesRound). It is no decision the round lost, so the reviewer's row keeps nothing
@@ -1033,9 +1034,15 @@ func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullReq
 // daemon posted it at the head its record held, and a push that landed before the review was
 // judged leaves it a review of code the pull request has left. Every other review - a person's,
 // delivered by its webhook - decides on the commit_id the event carried, save that its approval
-// ends the round only once the reviewer has completed it (reviewRound).
+// ends the round only once the reviewer has completed it (reviewRound). A person's approval whose
+// event carried no commit_id names no head, so it approves no code and decides nothing: the
+// round's rules weigh an approval at the head it names (classify.ApprovalStands), and one recorded
+// at no head would hold the round open with no notice.
 func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest) RoundRefusal {
 	if !e.byReviewApp(review.Author) {
+		if review.CommitID == "" && strings.EqualFold(review.State, "approved") {
+			return RoundRefusal{Reason: "a person's approval names no commit: its webhook carried no commit_id, so it approves no head", Lasts: RefusedAtThisHead}
+		}
 		return RoundRefusal{}
 	}
 	if head := submission(review).Head; head != pr.HeadSHA {
@@ -1335,7 +1342,8 @@ func (e *Engine) seeReview(ctx context.Context, tx pgx.Tx, pr *record.PullReques
 // as well. Recorded from commit_id, an approval of the head it was posted at would
 // stand for the head after it the moment that head arrived, approving code the reviewer never
 // read. A person's review is recorded on the commit_id its webhook was delivered with, the head it
-// decides on and the one GitHub had not yet moved.
+// decides on and the one GitHub had not yet moved; a person's approval delivered with none never
+// gets here (refusesRound).
 func (e *Engine) reviewHead(review intake.PullRequestReview) string {
 	if e.byReviewApp(review.Author) {
 		return submission(review).Head
@@ -1399,7 +1407,9 @@ type stuckCause int
 
 const (
 	// stuckUndecided: no review decided it. A COMMENT decides nothing, and neither does a review in
-	// any state but approved or changes_requested, nor one DecidesRound does not count.
+	// any state but approved or changes_requested, nor one DecidesRound does not count, nor one
+	// refusesRound sets aside (a review-App review of a head the pull request has left, a person's
+	// approval that names no commit).
 	stuckUndecided stuckCause = iota + 1
 	// stuckApprovedOtherCode: its approval is of a head whose code the current head may not carry.
 	stuckApprovedOtherCode
