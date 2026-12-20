@@ -92,7 +92,6 @@ go_test(
         "agent_artifacts_migration_test.go",
         "agent_token_scopes_issue_create_migration_test.go",
         "agent_token_scopes_p0_migration_test.go",
-        "apply_order_test.go",
         "approval_hand_back_migrations_test.go",
         "architecture_sources_per_repo_migration_test.go",
         "artifact_reviews_carries_version_test.go",
@@ -309,18 +308,13 @@ go_test(
         "//packages/envoy/internal/dispatch/api:testdata/asof_corpus_derive.test.sql",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/coverage_corpus.sql",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
-        "@dispatch_migrations_base//:base",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":store"],
-    # The apply-order test pairs the migrations this binary embeds with the change base's, which
-    # @dispatch_migrations_base holds as bytes (bazel/change_base.bzl): the key holds both sets and
-    # not the base's commit id, so a new base with the same migrations leaves the result cached.
-    env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
     race = "on",  # keep
     services = ["postgres"],
-    # The apply-order and down-file tests dump each schema with the postgresql tool's pg_dump, of
-    # the test server's major version.
+    # The down-file test dumps each schema with the postgresql tool's pg_dump, of the test server's
+    # major version.
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
@@ -363,7 +357,6 @@ go_test(
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
-        "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
@@ -373,7 +366,6 @@ go_test(
         "//packages/envoy/migrationid",
         "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

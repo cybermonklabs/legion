@@ -11,8 +11,12 @@ Both readers, `pgmigrate.LoadBuilt` at boot and `pgmigrate.Load` in the store's 
 
 Boot applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`Store.Migrate` and `migrateSet` in `store.go`).
 Dispatch creates the table under its advisory lock so that simultaneous boots do not race to create it.
-It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
-If T2 deploys before T1 merges, that database applies T2 then T1, but a fresh database applies T1 then T2.
+
+**A new migration sorts above every migration landed before it.**
+The pre-merge check refuses a change that adds a migration at or below the newest landed version, naming both files and the `git mv` that gives each migration the change adds a fresh timestamp ([`pgmigrate`'s documentation](../../pgmigrate/doc.go), "Checking edits before merge").
+Without it, a database that ran the newer migration would apply the added one after it, while a fresh database applies it first, and the two could end in different schemas.
+The check judges a merged range one entry at a time, in landing order, so two pull requests that each sort above the base's newest cannot land out of order against each other.
+The runner still records a version that arrives below one already applied, once (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`): `20261217175329_check_states_sha256_heads` and `20261217230838_core_outage_items` sort below `20261219115016_merge_window_code_owners`, which landed first.
 Do not depend on a migration in a concurrent pull request; write a migration that needs another's effect after that migration merges.
 See [migration `0008`](migrations/0008_legacy_documents.up.sql) for why version 8 has no SQL.
 
@@ -23,40 +27,6 @@ It widens the column in the locked preparation transaction, using the same `ALTE
 The widening rewrites the version table.
 `/healthz` reports `schema_version` as the highest applied version from `readSchemaVersion` (`max(version)`), not proof that every lower version has applied.
 The auto-deployer's `schema_applied` and `schema_changed` compare the recorded set rather than just its maximum when deciding whether to roll back.
-
-`TestTheAddedAndMergedMigrationsAgreeInBothOrders` (`apply_order_test.go`) holds each pull request to the order rule above in CI.
-It reads the base the run's tree lands onto, the migrations of the change base `LEGION_BASE_SHA` that CI's test legs pass (`.github/scripts/with-legion-base.sh`), which the repository `@dispatch_migrations_base` holds as bytes (`bazel/change_base.bzl`), and the head, the migrations the test binary embeds; it logs each set's file count and digest, and pairs each migration the head adds with each migration of the base above it.
-Its key holds the two sets of migrations and no commit, so a new base with the same migrations leaves its result cached.
-`DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD` are for a person's run by hand: each, only where it is set, names a commit whose migrations the test reads with git in place of the base's or the head's.
-CI never sets them, and the Bazel target inherits neither.
-Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
-A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
-`schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied.
-A difference fails the test and names the pair and its two files, with the schemas' diff or the first table and row that differ; where no pair alone differs, it names every pair, with the difference of the whole orders.
-The seed writes each table after every table its foreign keys take a parent row from, but a key whose columns the table's entry gives in every row orders nothing (`seedWritesKey`).
-Among the tables whose parents are written, it takes first tier 0, a table with a non-internal INSERT trigger, then tier 1, a table that a tier-0 table needs through those keys at any depth, then tier 2, the rest, and within a tier the first by name (`seedOrder`).
-Every table that a table of tier 0 or 1 needs is in tier 0 or 1 too, so every table of those tiers comes before every table of tier 2.
-The order reads the catalog alone and does not know which table a trigger fills.
-A table with no INSERT trigger that an INSERT trigger fills, and that no tier-0 table needs, is in tier 2, so it holds the trigger's rows when the seed reaches it.
-A table that an INSERT trigger fills but that has an INSERT trigger of its own, or that a tier-0 table needs, can be reached before the trigger's table.
-An entry whose literal reads another table through a subquery, as `(select id from artifacts order by id limit 1)` does, reads that table as the seed has left it.
-That table is written first where it, and each table it needs through those keys at any depth, is either a table the entry's table needs or in a lower tier than the entry's table, or in its tier and before it by name; elsewhere the entry can read it empty.
-`artifacts`, which has an INSERT trigger, is written before each table whose entry reads it.
-`comments` needs it through `asks`, and `definitions` through its artifact foreign key.
-`question_owner_revisions`, with no foreign key and no trigger, is in tier 2.
-The seed skips tables that already hold rows and logs their row counts.
-Such tables need no seed entry.
-It writes each remaining table in one transaction, with a savepoint for each row.
-After one row succeeds, it drops a later row refused by the table's own unique or check constraint.
-The error must name a constraint and match the table's schema and relation name.
-The seed logs each dropped row.
-Any other refusal rolls back the table's transaction and is logged.
-A deferred constraint trigger fires at commit, after the row savepoints, so its refusal rolls back the table rather than one row.
-A table left with one row is compared on that row alone, with no null row for its nullable columns.
-The seed judges empty tables after all tables are processed, because a later trigger can still fill a table.
-`TestTheApplyOrderSeedWritesRowsIntoEveryTable` reports every empty table with the refusal that prevented its seed rows.
-A pull request that leaves a table empty must add its entry to `applyOrderSeedValues` in `apply_order_test.go`.
-The entry identifies the constraint, trigger or unsupported column type it handles.
 
 `TestEveryMigrationFileIsEmbedded` checks the files on disk against the `all:` embedding, and `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` runs `pgmigrate.Load` on the embedded set.
 The [package documentation of `internal/pgmigrate`](../../pgmigrate/doc.go) describes the loaders, version identities and verbatim refusals, retry and lock rules, and migration execution modes.
