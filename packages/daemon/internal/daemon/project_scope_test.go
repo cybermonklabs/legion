@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // Daemons of several projects share one database, and admission is each project's own. Another
@@ -630,7 +631,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	raw := record.NewStore()
 	records := projectRecords{Store: raw, project: "LEGION"}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, ProductionCheckBound: time.Hour, ProductionCheckRole: claim.RoleTester}, quietLogger())
+		Linger: time.Hour, ProductionCheckBound: time.Hour, ProductionCheckRole: claim.RoleTester}, quietLogger(), workflowtest.Core)
 	merging := func(project, key, repo string, number int) (record.Issue, record.PullRequest) {
 		return record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: project, Title: key,
 				Phase: phase.Merging, Generation: 1, Status: "retro", Rank: key},
@@ -713,7 +714,7 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	raw := record.NewStore()
 	engine := workflow.New(projectRecords{Store: raw, project: "LEGION"}, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	otherParent := "OTHR-1"
 	putOutboxIssue(t, pool, raw, record.Issue{Key: "LEGION-1", Tree: "LEGION-1", Project: "LEGION", Title: "ancestor", Phase: phase.Accepting, Generation: 1,
 		Status: "needs_review", DispatchStatus: "needs_review", Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
@@ -771,7 +772,7 @@ func TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused(
 	pool := isolatedOutboxPool(t)
 	raw := record.NewStore()
 	engine := workflow.New(projectRecords{Store: raw, project: "OTHR"}, workflow.Config{Project: "OTHR", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	putOutboxIssue(t, pool, raw, record.Issue{Key: "LEGION-1", Tree: "LEGION-1", Project: "LEGION", Title: "ancestor", Phase: phase.Retro, Generation: 1,
 		Status: "retro", DispatchStatus: "needs_review", Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 	openTree(t, pool, "LEGION", "LEGION-1")

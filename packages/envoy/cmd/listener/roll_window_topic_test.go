@@ -57,23 +57,24 @@ func rollWindowRig(t *testing.T, url, dial string, options ...bus.ConnectOption)
 	rig := newSessionConsumerRigOn(t, client, url)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
 	return rig, js
 }
 
-// addStreamSubject plays the newer build's start: it adds subject to the stream.
+// addStreamSubject plays the newer build's start: it adds subject to the stream. Its two requests
+// wait for their answers to the shared give-up (testnats.MaxWait), not nats.go's 5 s.
 func addStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject string) {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(bus.Stream, testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("read %s: %v", bus.Stream, err)
 	}
 	config := info.Config
 	config.Subjects = append(slices.Clone(config.Subjects), subject)
-	if _, err := js.UpdateStream(&config); err != nil {
+	if _, err := js.UpdateStream(&config, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("the newer build adds %s: %v", subject, err)
 	}
 }
@@ -86,22 +87,20 @@ func publishOn(handler http.Handler, topic string) *httptest.ResponseRecorder {
 	return recorder
 }
 
-// requireStored fails the row unless the stream holds a message on topic within 5 s. The
-// publish's 200 says the server took it. In the roll window the route can send it over core NATS
+// requireStored fails the row unless the stream comes to hold a message on topic. The publish's
+// 200 says the server took it. In the roll window the route can send it over core NATS
 // (bus.Client.PublishTakesJetStream), confirmed by a flush alone, and the stream stores it just
-// after, so the row waits for the stored copy, at most 5 s, and past that fails with the stream's
-// last answer and how long it waited.
+// after, so the row waits for the stored copy through the shared wait, which names the stream's
+// last answer when it gives up.
 func requireStored(t *testing.T, js natsgo.JetStreamContext, topic string) {
 	t.Helper()
-	started := time.Now()
-	var err error
-	if !testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool {
-		_, err = js.GetLastMsg(bus.Stream, topic)
-		return err == nil
-	}) {
-		t.Fatalf("the stream holds no message on %s after a publish answered 200 and a wait of %s for its stored copy: %v",
-			topic, time.Since(started).Round(time.Millisecond), err)
-	}
+	testwait.Until(t, "the stream to hold the message published on "+topic, func() (string, bool) {
+		_, err := js.GetLastMsg(bus.Stream, topic, testnats.MaxWait(t))
+		if err != nil {
+			return err.Error(), false
+		}
+		return "stored", true
+	})
 }
 
 // A publish through the older pod on a topic only the subject the newer build added captures is
@@ -109,24 +108,33 @@ func requireStored(t *testing.T, js natsgo.JetStreamContext, topic string) {
 // last read of the stream's subjects ended: the route refuses a topic only on a read that started
 // after the publish asked, so it waits out the rest of the gap and reads (bus.SubjectsAsk).
 //
+// The client's reads of the subjects are timed on a fake (bus.WithSubjectsRereadClock) that stands
+// still from the read whose end the gap runs from until the newer build has added its subject, so
+// that subject lands inside the gap however long the machine takes to update the stream. The row
+// then waits for the publish to arm its wait out of the rest of the gap, and moves the fake to the
+// gap's end. The route's budget is held still too (onStillClock), so only that wait and the
+// server's answers decide the publish.
+//
 // Before that rule, the route judged a topic uncaptured on the subjects it held inside the gap,
 // and refused the publish 400, "no stream subject captures", for a topic the stream stores.
 func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *testing.T) {
-	// Not parallel: the newer build's subject must land within 200 ms, inside the 250 ms reread gap.
+	t.Parallel()
 	const uncaptured = "notifications.lxspec.probe.gap"
 	url := testnats.URL(t)
-	rig, js := rollWindowRig(t, url, url)
+	rereads := clocktest.New(time.Now())
+	// No periodic read of the subjects comes in the row (WithStreamSubjectsRefresh): one that
+	// started after the publish asked would answer it without the wait the row reads.
+	rig, js := rollWindowRig(t, url, url, bus.WithSubjectsRereadClock(rereads), bus.WithStreamSubjectsRefresh(24*time.Hour))
+	onStillClock(rig.deps, clocktest.New(time.Now()))
+	if ended := rig.deps.client.SubjectsRereadEnded(); !ended.IsZero() {
+		t.Fatalf("a read of the stream's subjects ended at %s before the row's first publish, on a reread clock that stands still: that publish would wait out a gap the clock never ends", ended)
+	}
 
 	// A publish of a topic no stream captures reads the subjects again, and is refused on that
-	// read: the read whose end the gap runs from.
+	// read: the read whose end the gap runs from (bus.Client.SubjectsRereadEnded).
 	if answer := publishOn(rig.mux, uncaptured); answer.Code != http.StatusBadRequest {
 		t.Fatalf("a publish on %s, which no stream captures, was answered %d %s, want 400", uncaptured, answer.Code, answer.Body.String())
 	}
-	// The gap runs from that read's end (bus.Client.SubjectsRereadEnded), which comes before the
-	// answer, so the guard below times the newer build's subject from the read's end and not from
-	// the answer: a run slow between the two would otherwise take a subject added past the gap for
-	// one inside it, and the publish below would then read the subjects again at once, which proves
-	// nothing of the wait.
 	read := rig.deps.client.SubjectsRereadEnded()
 	if read.IsZero() {
 		t.Fatal("the refused publish ended no read of the stream's subjects; the row needs the read whose end the gap runs from")
@@ -135,11 +143,24 @@ func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *
 	if rig.deps.client.DeployedStreamCaptures(rollTopic) {
 		t.Fatalf("the listener judged %s captured before reading the subjects again; the row needs the subjects it read before the newer build's start", rollTopic)
 	}
-	if since := time.Since(read); since >= rollRereadGap*4/5 {
-		t.Fatalf("the newer build's subject came %s after the listener's last read; the row measures a publish inside the %s gap", since, rollRereadGap)
-	}
 
-	answer := publishOn(rig.mux, rollTopic)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- publishOn(rig.mux, rollTopic) }()
+	gapEnd := read.Add(rollRereadGap)
+	// A publish answered before the gap ended did not wait out the gap, and can arm no wait any more,
+	// so the wait fails at once on it.
+	testwait.Until(t, "the publish to arm its wait out of the rest of the reread gap, to "+gapEnd.String(), func() ([]time.Time, bool) {
+		select {
+		case answer := <-answered:
+			t.Fatalf("a publish on %s asked inside %s of the listener's last read was answered %d %s before that gap ended: it did not wait out the gap",
+				rollTopic, rollRereadGap, answer.Code, answer.Body.String())
+		default:
+		}
+		armed := rereads.Armed()
+		return armed, slices.ContainsFunc(armed, gapEnd.Equal)
+	})
+	rereads.Set(gapEnd)
+	answer := testwait.Receive(t, "the publish on "+rollTopic+" to answer once the reread gap has passed", answered)
 	if answer.Code != http.StatusOK {
 		t.Fatalf("a publish on %s, which the subject the newer build added inside %s of the listener's last read captures, was answered %d %s: refused on the subjects that read held",
 			rollTopic, rollRereadGap, answer.Code, answer.Body.String())
@@ -444,7 +465,7 @@ func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInT
 	url := testnats.URL(t)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}

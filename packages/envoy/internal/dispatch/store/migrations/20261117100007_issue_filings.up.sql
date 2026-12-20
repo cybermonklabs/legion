@@ -1,9 +1,10 @@
 -- 20261117100007_issue_filings.up.sql
+-- replaces: 20261117100007_issue_filings.up.sql sha256:5e5ffebf5690ab424b38b6817b0689935d5e4ba43ff35ea78fbd7021bff93dac
 --
--- The issues Legion sessions filed, one row per filed issue (dispatch://INFRA-2916, D5), which the
--- splitting eval's day rows count by filing day and by class. The Legion facts consumer writes a
--- row when the filing's `issue.created` event reaches it, classified by the rule legion/metrics
--- classifies a filing by, so a day row is built from stored rows and no read walks the event log.
+-- The issues Legion sessions filed, one row per filed issue (dispatch://INFRA-2916, D5), for the
+-- splitting eval to count by filing day and by class. The Legion facts consumer writes a row when
+-- the filing's `issue.created` event reaches it, classified by the rule legion/metrics classifies
+-- a filing by, so a read of the filings walks no event log.
 --   issue_key       the filed issue, and the row's identity.
 --   project_key     the project whose Legion session filed it: the project a phase worker's
 --                   issue belongs to, or the controller's own project (legion.SessionTitle's
@@ -27,8 +28,9 @@
 --                   (issue_facts_computed.computed_build, 20261117100003) computes again every
 --                   filing of that project another build wrote (legionfacts.otherBuildsFilings),
 --                   as it does the rows of issue_facts.
--- issue_filings_day, (project_key, filed_at), is the read of one project's filings of one day,
--- which is what a day row of the splitting eval counts. issue_filings_filer, (project_key,
+-- issue_filings_day, (project_key, filed_at), is the read of one project's filings of one window
+-- (legionfacts.ReadFilingsIn), for the splitting eval's day rows, which this release did not store.
+-- issue_filings_filer, (project_key,
 -- filer_issue) over the filings a phase worker made (a filer issue that is not the empty string;
 -- the controller's name none), is the Legion facts consumer's read of the stored filings whose
 -- filer's issue a pass recomputes (legionfacts' filingsToCompute), which a filing's class and
@@ -39,10 +41,13 @@
 -- sort after it.
 --
 -- One new table: nothing existing is read or rewritten, and the release before this one neither
--- reads nor writes it, so the two builds roll together (cmd/dispatch/README.md, "Database
--- migrations"). The foreign key to projects takes SHARE ROW EXCLUSIVE on projects for the length
--- of this transaction, which holds a project write and no project read. The census answers 0, and
--- rolling back past it is an image rollback alone.
+-- reads nor writes it, so the two builds roll together
+-- (`internal/dispatch/store/README.md`). The foreign key to projects
+-- takes SHARE ROW EXCLUSIVE on projects for the length of this transaction, which holds a project
+-- write and no project read. Rolling back past it is an image rollback alone.
+-- replaces: 20261117100007_issue_filings.up.sql sha256:336df9a718e748cacad602d4590ded9a8c6d0b0b97307bf5439925fbd1ef4d01
+-- replaces: 20261117100007_issue_filings.up.sql sha256:673ad251efded64a9ce8e59c288bbeeee4ac994c5924b85e28b338f120be208b
+-- replaces: 20261117100007_issue_filings.up.sql sha256:245784d290b25ea468c5dca9723be06f9861d49862db318b524c03194ea969b3
 create table issue_filings (
     issue_key text primary key,
     project_key text not null references projects (key) on delete cascade,
