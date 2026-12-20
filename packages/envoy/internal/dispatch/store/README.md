@@ -341,8 +341,11 @@ A process started later with the setting `on`, or unset, takes the pass up past 
 A read never waits on the fill, on or off: a text with no tree at the version the reading build runs at is read from its markdown on the request, answered, and its tree stored after the answer.
 Each of the three partitioning migrations has a `.down.sql` that restores the schema from before its own up file, so a rollback runs them in the order `20261217203931`, `20261217203930`, `20261217203929`: the first takes `text_trees` back to the plain table with `text_trees_legacy_versions` validated, the second makes that check `NOT VALID` again, reading no row, and the third drops it.
 None deletes a row of `schema_migrations`.
-A revert of INFRA-9244 ships one forward migration whose text is the three files in that order (not one migration per file, which could stop part-way or run out of order), and `20261217203931`'s header gives what it does in each state of `text_trees`.
-A rollback that ran only some of the files leaves `text_trees` plain, perhaps still carrying the check; the boot's refusal prints the full recovery (`store.TextTreesRecoveryCommand`), which runs the three files and the delete of the three versions in one transaction and serves whichever of them already ran.
+A revert of INFRA-9244 keeps the three up files, since the edit check refuses a head that drops a landed version, and ships one forward migration, above every other, whose text is the three down files in that order (not one migration per file, which could stop part-way or run out of order); `20261217203931`'s header gives what it does in each state of `text_trees`.
+A rollback that ran M3's file and not M1's leaves `text_trees` plain with the check: validated after M3's file alone, `NOT VALID` after M3's and M2's; M2's and M1's files alone change nothing on the partitioned table.
+The boot's refusal prints the recovery (`store.TextTreesRecoveryCommand`), which runs the three files and the delete of the three versions in one transaction and serves whichever of them already ran.
+The recovery, with its delete, is only for starting a build that holds the three migrations, never while a revert build is deployed: that build keeps the three up files, so after the delete its next boot runs them again and partitions the table under a build that cannot make a partition for a new version.
+A later redeploy of the revert runs the three down files in that order without the delete, by hand or as a forward migration of the revert under a new version.
 
 **The keyword table holds each past version of the searchable text.**
 Migration `20261120021308_search_text_versions` creates two tables, with no foreign key.

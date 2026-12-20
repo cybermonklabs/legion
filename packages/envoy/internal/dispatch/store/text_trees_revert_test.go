@@ -1,42 +1,66 @@
 package store
 
 // A revert of INFRA-9244 and this build's boot after one: the revert's one forward migration, whose
-// text is the three partitioning migrations' down files in a rollback's order; the boot's refusal
-// over a plain text_trees whose partitioning versions are recorded; and the command that refusal
-// prints. text_trees_partitioned_migration_test.go holds the helpers both files use.
+// text is the three partitioning migrations' down files in a rollback's order, beside the three up
+// files a revert keeps; the boot's refusal over a plain text_trees whose partitioning versions are
+// recorded; the command that refusal prints; and a later redeploy of the revert.
+// text_trees_partitioned_migration_test.go holds the helpers both files use.
 
 import (
 	"context"
+	"io/fs"
 	"math"
 	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
-// revertVersion is the version these tests give a revert's one forward migration, after the three
-// partitioning migrations'.
-const revertVersion = 20261217203932
+// revertVersion is the version these tests give a revert's one forward migration: one above the
+// newest migration of this build's set, as a real revert's must be, since a migration that sorts at
+// or below the newest one on main is refused before it lands.
+func revertVersion(t *testing.T) int {
+	t.Helper()
+	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest := 0
+	for _, entry := range entries {
+		digits, _, _ := strings.Cut(entry.Name(), "_")
+		version, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatalf("%s: %v", entry.Name(), err)
+		}
+		newest = max(newest, version)
+	}
+	return newest + 1
+}
 
 // revertFile is the path, in a migration set, of a revert's one forward migration.
-var revertFile = "migrations/" + strconv.Itoa(revertVersion) + "_text_trees_unpartitioned.up.sql"
+func revertFile(t *testing.T) string {
+	t.Helper()
+	return "migrations/" + strconv.Itoa(revertVersion(t)) + "_text_trees_unpartitioned.up.sql"
+}
 
 // revertMigration is the text of a revert's one forward migration: the three partitioning
-// migrations' down files in a rollback's order, M3's, M2's and M1's, joined as the cat command of
-// 20261217203931_text_trees_partitioned.down.sql's header joins them.
+// migrations' down files in a rollback's order, M3's, M2's and M1's, with nothing between them.
 func revertMigration(t *testing.T) string {
 	t.Helper()
 	return strings.Join(textTreesRollback(t), "")
 }
 
-// revertSet is the migration set of a build that reverts INFRA-9244: none of the three
-// partitioning files, and the revert's one forward migration (revertMigration) at revertFile.
+// revertSet is the migration set of a build that reverts INFRA-9244: every migration of this
+// build, the three partitioning migrations' up files among them, since pgmigrate's edit check
+// refuses a head that lacks a version its base holds, and the revert's one forward migration
+// (revertMigration) at revertFile, above every one of them.
 func revertSet(t *testing.T) fstest.MapFS {
 	t.Helper()
-	revert := migrationsWithout(t, "20261217203929_text_trees_legacy_check", "20261217203930_text_trees_legacy_validate", "20261217203931_text_trees_partitioned")
-	revert[revertFile] = &fstest.MapFile{Data: []byte(revertMigration(t))}
+	revert := migrationsThrough(t, math.MaxInt)
+	revert[revertFile(t)] = &fstest.MapFile{Data: []byte(revertMigration(t))}
 	return revert
 }
 
@@ -44,18 +68,18 @@ func revertSet(t *testing.T) fstest.MapFS {
 func revertRecorded(t *testing.T, store *Store) bool {
 	t.Helper()
 	var recorded bool
-	if err := store.Pool.QueryRow(context.Background(), `select exists(select from schema_migrations where version = $1)`, revertVersion).Scan(&recorded); err != nil {
+	if err := store.Pool.QueryRow(context.Background(), `select exists(select from schema_migrations where version = $1)`, revertVersion(t)).Scan(&recorded); err != nil {
 		t.Fatal(err)
 	}
 	return recorded
 }
 
-// The rollback shipped as a revert's one forward migration: the revert build's set holds none of
-// the three partitioning files and holds one migration whose text is their down files in a
-// rollback's order. The runner leaves the three recorded versions with no file as they are, runs
-// the rollback - its first lock among it - and records it; text_trees is the plain table again with
-// no CHECK and the three versions stay recorded, so a later boot of a build that holds them does not
-// partition the table behind the revert's back.
+// The rollback shipped as a revert's one forward migration: the revert build's set keeps the three
+// partitioning files and adds one migration, above every other, whose text is their down files in a
+// rollback's order. The runner finds the three partitioning versions recorded, runs the rollback -
+// its first lock among it - and records it; text_trees is the plain table again with no CHECK and
+// the three versions stay recorded, so a later boot of a build that holds them does not partition
+// the table behind the revert's back.
 func TestTheRollbackRunsAsOneForwardMigrationOfARevert(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -98,7 +122,7 @@ func TestARevertsOneForwardMigrationThatFailsTakesBackNoneOfTheRollback(t *testi
 	store := openTestStore(t)
 	insertTextTrees(t, store, 0, 2, "seed")
 	revert := revertSet(t)
-	revert[revertFile] = &fstest.MapFile{Data: []byte(revertMigration(t) + failure)}
+	revert[revertFile(t)] = &fstest.MapFile{Data: []byte(revertMigration(t) + failure)}
 	if err := store.migrate(ctx, revert); !isSQLState(err, "22012") {
 		t.Fatalf("the revert's one forward migration, failing after its three parts, answered %v, want the division by zero (22012)", err)
 	}
@@ -117,13 +141,13 @@ func TestARevertsOneForwardMigrationThatFailsTakesBackNoneOfTheRollback(t *testi
 
 	control := openTestStore(t)
 	insertTextTrees(t, control, 0, 2, "seed")
-	three := migrationsWithout(t, "20261217203929_text_trees_legacy_check", "20261217203930_text_trees_legacy_validate", "20261217203931_text_trees_partitioned")
+	three := migrationsThrough(t, math.MaxInt)
 	for i, name := range []string{"text_trees_unpartitioned", "text_trees_legacy_unvalidated", "text_trees_legacy_unchecked"} {
 		text := textTreesDownFile(t, textTreesDownFiles[i])
 		if i == len(textTreesDownFiles)-1 {
 			text += failure
 		}
-		three["migrations/"+strconv.Itoa(revertVersion+i)+"_"+name+".up.sql"] = &fstest.MapFile{Data: []byte(text)}
+		three["migrations/"+strconv.Itoa(revertVersion(t)+i)+"_"+name+".up.sql"] = &fstest.MapFile{Data: []byte(text)}
 	}
 	if err := control.migrate(ctx, three); !isSQLState(err, "22012") {
 		t.Fatalf("control: the rollback as three forward migrations, the last failing, answered %v, want the division by zero (22012)", err)
@@ -144,8 +168,7 @@ func TestARevertsOneForwardMigrationThatFailsTakesBackNoneOfTheRollback(t *testi
 func TestTheFirstLockOfARevertsForwardMigrationTakesEachTableItLocks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	set := migrationsThrough(t, math.MaxInt)
-	set["migrations/29991231235959_text_trees_unpartitioned.up.sql"] = &fstest.MapFile{Data: []byte(revertMigration(t))}
+	set := revertSet(t)
 	conn := connectForTest(t, ctx, openEmptyTestStore(t))
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, set, "migrations"); err != nil {
 		t.Fatalf("the first-lock check over the whole set and the revert's forward migration: %v", err)
@@ -212,7 +235,8 @@ func TestABootOfThisBuildAfterARevertRefusesAndLeavesTheRevertServing(t *testing
 // refusal as an operator reads it and run as psql -1 runs it, takes back the rest and deletes the
 // three versions: the next boot's migrations partition text_trees again, its check passes, and its
 // ensure and a store at its version land in a partition. The control ran all three down files, the
-// state a whole revert leaves. The refusal names where the files are and the database's URL.
+// state a whole revert leaves. The refusal names where the files are and the database's URL, and
+// says the command is only to start this build, never while a revert build is deployed.
 func TestTheRefusalAfterAPartRollbackPrintsACommandAfterWhichTheNextBootPartitions(t *testing.T) {
 	t.Parallel()
 	const commit = "0123456789abcdef0123456789abcdef01234567"
@@ -244,7 +268,8 @@ func TestTheRefusalAfterAPartRollbackPrintsACommandAfterWhichTheNextBootPartitio
 				t.Fatal("the boot's check passed a plain text_trees whose partitioning versions are recorded, want a refusal")
 			}
 			message := refusal.Error()
-			for _, part := range []string{"github.com/cybermonklabs/legion", commit, "packages/envoy/internal/dispatch/store/migrations", "DATABASE_URL"} {
+			for _, part := range []string{"github.com/cybermonklabs/legion", commit, "packages/envoy/internal/dispatch/store/migrations", "DATABASE_URL",
+				"only to start this build", "never while a revert build is deployed"} {
 				if !strings.Contains(message, part) {
 					t.Errorf("the refusal does not name %q: %s", part, message)
 				}
@@ -285,4 +310,108 @@ func TestTheRefusalAfterAPartRollbackPrintsACommandAfterWhichTheNextBootPartitio
 			}
 		})
 	}
+}
+
+// A real revert keeps the three partitioning migrations' up files beside its forward migration:
+// pgmigrate.CheckEdits, which CI's edit check runs over Dispatch's store under StatementRule with
+// both sets read by pgmigrate.Load, refuses a head that lacks a version its base holds ("keep the
+// file"). With this build's set as the base and revertSet as the head it refuses nothing. The
+// control is a head that leaves out M1's files, up and down, which it refuses.
+func TestTheEditCheckAcceptsTheRevertsSet(t *testing.T) {
+	t.Parallel()
+	base, err := pgmigrate.Load(migrationsThrough(t, math.MaxInt), "migrations")
+	if err != nil {
+		t.Fatalf("load this build's set: %v", err)
+	}
+	head, err := pgmigrate.Load(revertSet(t), "migrations")
+	if err != nil {
+		t.Fatalf("load the revert's set: %v", err)
+	}
+	check := pgmigrate.CheckEdits("dispatch", pgmigrate.StatementRule, base, head)
+	for _, refusal := range check.Refusals {
+		t.Errorf("the edit check refuses the revert's set: %v", refusal)
+	}
+	if check.Compared == 0 || check.Unchanged != check.Compared {
+		t.Errorf("control: the edit check compared %d of this build's files and found %d unchanged, want every one compared and unchanged", check.Compared, check.Unchanged)
+	}
+
+	dropped := revertSet(t)
+	delete(dropped, "migrations/20261217203929_text_trees_legacy_check.up.sql")
+	delete(dropped, "migrations/20261217203929_text_trees_legacy_check.down.sql")
+	short, err := pgmigrate.Load(dropped, "migrations")
+	if err != nil {
+		t.Fatalf("control: load the set without M1's files: %v", err)
+	}
+	refused := pgmigrate.CheckEdits("dispatch", pgmigrate.StatementRule, base, short).Refusals
+	if len(refused) != 1 || !strings.Contains(refused[0].Error(), "keep the file") {
+		t.Errorf("control: the edit check over a head without M1's up file answered %v, want one refusal saying to keep the file", refused)
+	}
+}
+
+// After this build rolls forward from a revert, a later redeploy of the revert runs the three down
+// files without the recovery's delete. This build partitions text_trees; the revert's set runs its
+// forward migration, so the table is plain; rolling forward, the recovery command (the down files
+// and the delete) and this build's migrations partition it again. To deploy the revert again, its
+// three down files run by hand without the delete: the table is plain, and the revert's migrations
+// run nothing, the three partitioning versions and the revert's own all recorded. The control runs
+// the three down files with the delete, the whole recovery command: the revert's migrations then
+// run its three up files again and partition text_trees under the revert, which is why the delete
+// is only for starting a build that holds those migrations.
+func TestARedeployOfTheRevertRunsTheDownFilesWithoutTheDelete(t *testing.T) {
+	t.Parallel()
+	recovery, _ := psqlStatements(t, strings.TrimPrefix(TextTreesRecoveryCommand, "psql "))
+	rolledForward := func(t *testing.T) *Store {
+		t.Helper()
+		ctx := context.Background()
+		store := openTestStore(t)
+		insertTextTrees(t, store, 0, 2, "seed")
+		if err := store.migrate(ctx, revertSet(t)); err != nil {
+			t.Fatalf("migrate the revert's set: %v", err)
+		}
+		if kind, recorded := textTreesKind(t, store), revertRecorded(t, store); kind != "r" || !recorded {
+			t.Fatalf("after the revert text_trees is of kind %q and the revert is recorded %t, want the plain table r and recorded", kind, recorded)
+		}
+		if err := runInOneTransaction(t, store, recovery...); err != nil {
+			t.Fatalf("run the recovery command to roll forward: %v", err)
+		}
+		if err := store.Migrate(ctx); err != nil {
+			t.Fatalf("this build's migrations after the recovery: %v", err)
+		}
+		if kind := textTreesKind(t, store); kind != "p" {
+			t.Fatalf("after rolling forward text_trees is of kind %q, want the partitioned parent p", kind)
+		}
+		return store
+	}
+	t.Run("without the delete", func(t *testing.T) {
+		t.Parallel()
+		store := rolledForward(t)
+		if err := runTextTreesRollback(t, store); err != nil {
+			t.Fatalf("run the three down files without the delete: %v", err)
+		}
+		if err := store.migrate(context.Background(), revertSet(t)); err != nil {
+			t.Fatalf("migrate the revert's set again: %v", err)
+		}
+		if kind := textTreesKind(t, store); kind != "r" {
+			t.Errorf("after the redeploy text_trees is of kind %q, want the plain table r", kind)
+		}
+		if recorded, revert := partitioningVersionsRecorded(t, store), revertRecorded(t, store); len(recorded) != 3 || !revert {
+			t.Errorf("after the redeploy schema_migrations records %v of the partitioning versions and the revert %t, want all three and the revert", recorded, revert)
+		}
+		if definition, _, held := textTreesLegacyCheck(t, store); held {
+			t.Errorf("after the redeploy text_trees still holds M1's CHECK %q", definition)
+		}
+	})
+	t.Run("control: with the delete", func(t *testing.T) {
+		t.Parallel()
+		store := rolledForward(t)
+		if err := runInOneTransaction(t, store, recovery...); err != nil {
+			t.Fatalf("run the recovery command, with its delete: %v", err)
+		}
+		if err := store.migrate(context.Background(), revertSet(t)); err != nil {
+			t.Fatalf("migrate the revert's set after the delete: %v", err)
+		}
+		if kind := textTreesKind(t, store); kind != "p" {
+			t.Errorf("control: after the delete the revert's migrations leave text_trees of kind %q, want the partitioned parent p: its up files run again", kind)
+		}
+	})
 }

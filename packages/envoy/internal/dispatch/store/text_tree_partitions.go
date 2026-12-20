@@ -203,8 +203,11 @@ const textTreesMigrationsDirectory = "packages/envoy/internal/dispatch/store/mig
 // deletes their versions, under a 5 s lock_timeout, so that the next boot of this build partitions
 // text_trees again. It serves every state a rollback leaves: all three files run, M3's alone, M3's
 // and M2's, or any of them in another order, since each file changes nothing that the ones before
-// it took back, and on a plain text_trees with no CHECK none of them changes anything. Run it from
-// textTreesMigrationsDirectory. CheckTextTreesPartitioned prints it, and
+// it took back, and on a plain text_trees with no CHECK none of them changes anything. It is only
+// for starting a build that holds the three migrations, never while a revert build is deployed: a
+// revert keeps the three up files, so after the delete a revert build's next boot runs them again
+// and partitions text_trees under a build that cannot make a partition for a new version. Run it
+// from textTreesMigrationsDirectory. CheckTextTreesPartitioned prints it, and
 // 20261217203931_text_trees_partitioned.down.sql's header gives the same command.
 const TextTreesRecoveryCommand = `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261217203931_text_trees_partitioned.down.sql -f 20261217203930_text_trees_legacy_validate.down.sql -f 20261217203929_text_trees_legacy_check.down.sql -c "` + textTreesRollbackVersionsDelete + `"`
 
@@ -237,6 +240,7 @@ func CheckTextTreesPartitioned(ctx context.Context, q Queryer, commit string) er
 		"a revert or a rollback by hand ran some or all of their down files, and this build stores display trees only in a partitioned text_trees. "+
 		"To serve this build, run the three down files in order and then delete those versions, in one transaction, and restart it: its next boot partitions text_trees again. "+
 		"Each down file changes nothing that the ones before it already took back, so the command below serves whichever of them ran. "+
+		"Run it only to start this build, never while a revert build is deployed: a revert keeps these three migrations, so after the delete its next boot would run them again and partition text_trees under a build that cannot make a partition for a new version. "+
 		"This image holds only the binary they are compiled into: take the files from %s in github.com/cybermonklabs/legion at %s, "+
 		"and in that directory, with DATABASE_URL set to this database's URL, run: %s",
 		kind, recorded, textTreesPartitioningVersionList, textTreesMigrationsDirectory, source, TextTreesRecoveryCommand)

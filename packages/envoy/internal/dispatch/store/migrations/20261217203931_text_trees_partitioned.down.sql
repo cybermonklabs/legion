@@ -3,13 +3,15 @@
 -- 20261217203930 left it, validated. It is the first of the three partitioning migrations' down
 -- files; a rollback runs this one, then 20261217203930_text_trees_legacy_validate.down.sql, which
 -- makes the CHECK NOT VALID again, then 20261217203929_text_trees_legacy_check.down.sql, which drops
--- it. A revert of INFRA-9244 must ship one forward migration whose text is the three files in that
--- order, not one migration per file: pgmigrate applies a migration and records its version in one
--- transaction, so one migration takes back all of the rollback or none, where several could stop
--- part-way or be ordered wrong (a store.CheckTextTreesPartitioned refusal below would then send the
--- operator here). A revert must ship, not an image rollback alone: a build without the partition
--- ensure cannot store at a version no partition covers, and the release before this one stores at a
--- version M1's bound would refuse once a raise passed it.
+-- it. A revert of INFRA-9244 keeps the three up files - pgmigrate's edit check refuses a head that
+-- drops a landed version ("keep the file") - and ships one forward migration, above every other,
+-- whose text is the three down files in that order, not one migration per file: pgmigrate applies a
+-- migration and records its version in one transaction, so one migration takes back all of the
+-- rollback or none, where several could stop part-way or be ordered wrong (a
+-- store.CheckTextTreesPartitioned refusal below would then send the operator here). A revert must
+-- ship, not an image rollback alone: a build without the partition ensure cannot store at a version
+-- no partition covers, and the release before this one stores at a version M1's bound would refuse
+-- once a raise passed it.
 --
 -- First, before it touches text_trees, it reads M1's CHECK from text_trees_legacy, attached,
 -- pending or left standalone, and drops every standalone text_trees_legacy or text_trees_v<N> - in
@@ -38,26 +40,33 @@
 -- The trees it drops are a cache: a reader shown no tree reads the markdown and stores the tree
 -- again.
 --
--- No down file of the three deletes a row of schema_migrations. That keeps a process of this build
--- that boots afterwards (a pod recreated during a revert's roll, or a rollback of the revert) from
--- running the three migrations again and partitioning the table behind the revert's back: such a
--- boot runs no migration and refuses to start instead (store.CheckTextTreesPartitioned), which
--- prints the command below.
+-- No down file of the three deletes a row of schema_migrations. That keeps a process of a build
+-- that holds the three migrations, booting afterwards (a pod of this build recreated during a
+-- revert's roll, a rollback of the revert, or the revert build itself, which keeps the three up
+-- files), from running them again and partitioning the table behind the revert's back: the revert
+-- build runs nothing, and this build refuses to start instead (store.CheckTextTreesPartitioned),
+-- which prints the command below.
 --
--- To recover by hand - after a revert, or after a rollback by hand that ran some of these files -
--- run the three down files in that order and then the delete of the three versions, in one
--- transaction, from this directory, naming the database's URL after -d (libpq does not read a URL
--- from PGDATABASE), so the next boot of a build that holds them partitions text_trees again. Each
--- file changes nothing the ones before it took back, so this serves whichever of them already ran;
--- it is the command store.CheckTextTreesPartitioned prints (store.TextTreesRecoveryCommand). psql 18
--- runs every -c and -f in order in one transaction under -1, and with ON_ERROR_STOP=1 rolls back all
--- of it on an error; the first -c bounds each lock wait at 5 s, as pgmigrate's own lock_timeout does
--- when a revert runs the rollback as a forward migration:
+-- To roll forward by hand to a build that holds the three migrations - after a revert, or after a
+-- rollback by hand that ran some of these files - run the three down files in that order and then
+-- the delete of the three versions, in one transaction, from this directory, naming the database's
+-- URL after -d (libpq does not read a URL from PGDATABASE), so that build's next boot partitions
+-- text_trees again. Each file changes nothing the ones before it took back, so this serves whichever
+-- of them already ran; it is the command store.CheckTextTreesPartitioned prints
+-- (store.TextTreesRecoveryCommand). psql 18 runs every -c and -f in order in one transaction under
+-- -1, and with ON_ERROR_STOP=1 rolls back all of it on an error; the first -c bounds each lock wait
+-- at 5 s, as pgmigrate's own lock_timeout does when a revert runs the rollback as a forward
+-- migration:
 --   psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261217203931_text_trees_partitioned.down.sql -f 20261217203930_text_trees_legacy_validate.down.sql -f 20261217203929_text_trees_legacy_check.down.sql -c "delete from public.schema_migrations where version in (20261217203929, 20261217203930, 20261217203931);"
--- Once a build that holds the three migrations has partitioned the table again, a later redeploy of
--- the revert must run its rollback again, by hand or as a forward migration under a new version,
--- since the revert's own migration of it is recorded and does not run twice; on a plain table with
--- no CHECK none of the files touches data, so running them again is safe.
+-- The command, with its delete, is only for starting a build that holds the three migrations, which
+-- is when this build's boot refuses and prints it. Never run it while a revert build is deployed:
+-- the revert keeps the three up files, so after the delete the revert build's next boot runs them
+-- again and partitions text_trees under a build that cannot make a partition for a new version.
+-- Once this build has partitioned the table again, a later redeploy of the revert runs the three
+-- down files in that order without the delete: by hand, the command above without its last -c, or
+-- as a forward migration of the revert under a new version, since the revert's own migration is
+-- recorded and does not run twice. On a plain table with no CHECK none of the files touches data,
+-- so running them again is safe.
 --
 -- The DETACH and the DROP take ACCESS EXCLUSIVE on text_trees until the transaction ends. Run by
 -- hand over a plain text_trees it takes no lock on it; run as a forward migration pgmigrate's first
