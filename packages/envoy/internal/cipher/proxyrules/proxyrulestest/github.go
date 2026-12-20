@@ -251,6 +251,9 @@ type GitHubStand struct {
 	// nextEventSubscription the number of the last one (github_events.go).
 	eventSubscriptions    []GitHubEventSubscription
 	nextEventSubscription int
+	// objects is the repository of each object a row placed (PlaceObject), by its type and
+	// number (objectKey).
+	objects map[string]int64
 }
 
 // NewGitHubStand makes a stand-in for the given App and installations.

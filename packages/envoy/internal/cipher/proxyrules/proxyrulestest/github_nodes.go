@@ -1,11 +1,12 @@
 // packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_nodes.go
 // The GitHub stand-in's routes that read a repository by its id - GET /repositories/{id}, POST
-// /graphql for four fields, and GET /rate_limit - and GitHub's node ids, which the stand mints and
-// reads back. They serve the airlock's account choice (internal/cipher/proxy's
-// chooseGitHubAccount): the owner lookup it makes under each routed secret of a grant, a GraphQL
-// document that names its repository only by a node id, and a request that names its repository
-// by a header alone. The reading of a node id here is the stand's own, written apart from the
-// proxy's, so a fault in one is not hidden by the other.
+// /graphql for six fields, nodes(ids:) among them, and GET /rate_limit - and GitHub's node ids,
+// which the stand mints and reads back by the object they name, as GitHub does. They serve the
+// airlock's account choice (internal/cipher/proxy's chooseGitHubAccount): the owner lookup it
+// makes under each routed secret of a grant, a GraphQL document that names its repository only by
+// a node id, the read of a stored token's mutation targets, and a request that names its
+// repository by a header alone. The reading of a node id here is the stand's own, written apart
+// from the proxy's, so a fault in one is not hidden by the other.
 package proxyrulestest
 
 import (
@@ -142,9 +143,58 @@ func (g *GitHubStand) answerRepositoryByID(w http.ResponseWriter, seen Request, 
 	})
 }
 
-// graphQLFields are the five fields POST /graphql answers, in the order a document is searched
+// graphQLFields are the six fields POST /graphql answers, in the order a document is searched
 // for them: the first one the document calls is the field it asks for.
-var graphQLFields = regexp.MustCompile(`\b(enqueuePullRequest|createPullRequest|createIssue|addComment|node)\s*\(`)
+var graphQLFields = regexp.MustCompile(`\b(enqueuePullRequest|createPullRequest|createIssue|addComment|nodes|node)\s*\(`)
+
+// githubNodeTypes is the GraphQL type GitHub answers a node of each node id type as (nodes'
+// __typename), for the types the stand reads; a node id of any other type is answered as its type
+// prefix.
+var githubNodeTypes = map[string]string{
+	"R": "Repository", "PR": "PullRequest", "PRR": "PullRequestReview", "PRRC": "PullRequestReviewComment",
+	"PRRT": "PullRequestReviewThread", "I": "Issue", "IC": "IssueComment", "LA": "Label", "MI": "Milestone",
+}
+
+// objectKey is the key of one object in the stand's table of placed objects: its node id type and
+// its number.
+func objectKey(prefix string, object int64) string {
+	return prefix + ":" + strconv.FormatInt(object, 10)
+}
+
+// PlaceObject puts the object of node id type prefix and number object in the repository whose id
+// is repository, whatever repository id a node id naming it is written with: GitHub reads a node
+// id by the object it names and ignores the repository id written in it, so an id that names this
+// object beside another repository's id (a forged id) still reaches this object, in its own
+// repository.
+func (g *GitHubStand) PlaceObject(prefix string, object, repository int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.objects == nil {
+		g.objects = map[string]int64{}
+	}
+	g.objects[objectKey(prefix, object)] = repository
+}
+
+// nodeRepository is the repository a node id reaches, read as GitHub reads one: a repository's
+// own id (R_, or the older form) that repository, and any other id its object's repository, where
+// a row placed the object (PlaceObject). An object no row placed is in the repository its id is
+// written with, as each id GitHub mints is.
+func (g *GitHubStand) nodeRepository(id string) (int64, bool) {
+	repository, holds := nodeRepositoryID(id)
+	if !holds {
+		return 0, false
+	}
+	prefix, _, _ := strings.Cut(id, "_")
+	if object := nodeObject(id); object != 0 {
+		g.mu.Lock()
+		placed, known := g.objects[objectKey(prefix, object)]
+		g.mu.Unlock()
+		if known {
+			return placed, true
+		}
+	}
+	return repository, true
+}
 
 // graphQLBodyLiteral is the first body: string literal of a document, escapes left as written.
 var graphQLBodyLiteral = regexp.MustCompile(`\bbody\s*:\s*"((?:[^"\\]|\\.)*)"`)
@@ -172,9 +222,22 @@ func graphQLField(document string) string {
 	return ""
 }
 
-// graphQLNode is the first node id of a document that holds a repository id: each string of its
-// variables, maps in key order, and then each string literal of the document.
-func graphQLNode(document string, variables any) (string, int64, bool) {
+// graphQLNode is the first node id of a document that holds a repository id, and the repository
+// it reaches (nodeRepository): each string of its variables, maps in key order, and then each
+// string literal of the document.
+func (g *GitHubStand) graphQLNode(document string, variables any) (string, int64, bool) {
+	for _, text := range graphQLTexts(document, variables) {
+		if _, holds := nodeRepositoryID(text); holds {
+			repository, _ := g.nodeRepository(text)
+			return text, repository, true
+		}
+	}
+	return "", 0, false
+}
+
+// graphQLTexts is each string of a GraphQL request: of its variables, maps in key order, and then
+// each string literal of its document.
+func graphQLTexts(document string, variables any) []string {
 	var texts []string
 	var walk func(any)
 	walk = func(v any) {
@@ -195,25 +258,65 @@ func graphQLNode(document string, variables any) (string, int64, bool) {
 	for _, match := range graphQLStrings.FindAllStringSubmatch(document, -1) {
 		texts = append(texts, match[1])
 	}
-	for _, text := range texts {
-		if repository, holds := nodeRepositoryID(text); holds {
-			return text, repository, true
-		}
-	}
-	return "", 0, false
+	return texts
 }
 
-// answerGraphQL is GitHub's POST /graphql for the five fields of graphQLFields, each by the
-// repository of the first node id the request holds (graphQLNode): its data for a live token that
-// sees that repository (shows) - the merge queue entry an enqueue made, the node itself, the pull
-// request or issue a create made, numbered and linked under the repository, or the comment an
-// addComment made on the pull request or issue the id names (addCommentByGraphQL) - and for any
-// other token GitHub's own answer to a node it does not show that token, 200 with no data and a
-// NOT_FOUND error naming the id. The request is read once, first, and the call records the field
-// it asks for (GitHubCall.GraphQL) whether or not it is answered. A credential GitHub does not know
-// (readerScope) is answered 401, a body that is no GraphQL request 400, and a document calling none
-// of the five fields 200 with an error naming them. Permissions are not read: the route is about
-// which installation a request reaches, which the scope's account decides.
+// nodesData is GitHub's answer to nodes(ids:) for the node ids of a request, in its order: each
+// node a token of scope sees, by the repository its object is in (nodeRepository), as its
+// __typename (githubNodeTypes) and its repository's nameWithOwner - a repository's own, or its
+// repository { nameWithOwner } - and null for a node the token does not see or no repository
+// holds, as GitHub answers one it does not resolve.
+func (g *GitHubStand) nodesData(scope githubScope, document string, variables any) []any {
+	var ids []string
+	if vars, ok := variables.(map[string]any); ok {
+		if listed, ok := vars["ids"].([]any); ok {
+			for _, id := range listed {
+				if text, ok := id.(string); ok {
+					ids = append(ids, text)
+				}
+			}
+		}
+	}
+	if ids == nil {
+		ids = graphQLTexts(document, nil)
+	}
+	nodes := make([]any, len(ids))
+	for i, id := range ids {
+		repository, holds := g.nodeRepository(id)
+		full, known := g.repositoryOf(repository)
+		if !holds || !known || !g.shows(scope, full) {
+			continue
+		}
+		prefix, _, current := strings.Cut(id, "_")
+		if !current {
+			prefix = "R"
+		}
+		typename, named := githubNodeTypes[prefix]
+		if !named {
+			typename = prefix
+		}
+		if typename == "Repository" {
+			nodes[i] = map[string]any{"__typename": typename, "id": id, "nameWithOwner": full}
+			continue
+		}
+		nodes[i] = map[string]any{"__typename": typename, "id": id, "repository": map[string]string{"nameWithOwner": full}}
+	}
+	return nodes
+}
+
+// answerGraphQL is GitHub's POST /graphql for the six fields of graphQLFields. nodes(ids:) is
+// answered for every id it names (nodesData). Each other field is answered by the repository the
+// first node id the request holds reaches (graphQLNode), which is its object's repository, not the
+// one the id is written with: its data for a live token that sees that repository (shows) - the
+// merge queue entry an enqueue made, the node itself, the pull request or issue a create made,
+// numbered and linked under the repository, or the comment an addComment made on the pull request
+// or issue the id names (addCommentByGraphQL) - and for any other token GitHub's own answer to a
+// node it does not show that token, 200 with no data and a NOT_FOUND error naming the id. The
+// request is read once, first, and the call records the field it asks for (GitHubCall.GraphQL)
+// whether or not it is answered. A credential GitHub does not know (readerScope) is answered 401,
+// a body that is no GraphQL request 400, and a document calling none of the six fields 200 with an
+// error naming them. Permissions are not read: the route is about which installation a request
+// reaches, which the scope's account decides.
 func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request, call *GitHubCall) {
 	document, variables, read := readGraphQL(seen.Body)
 	field := graphQLField(document)
@@ -232,10 +335,14 @@ func (g *GitHubStand) answerGraphQL(w http.ResponseWriter, seen Request, call *G
 		return
 	}
 	if field == "" {
-		_ = json.NewEncoder(w).Encode(map[string]any{"errors": []map[string]string{{"message": "the GitHub stand-in answers enqueuePullRequest, createPullRequest, createIssue, addComment and node"}}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"errors": []map[string]string{{"message": "the GitHub stand-in answers enqueuePullRequest, createPullRequest, createIssue, addComment, nodes and node"}}})
 		return
 	}
-	id, repository, named := graphQLNode(document, variables)
+	if field == "nodes" {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"nodes": g.nodesData(scope, document, variables)}})
+		return
+	}
+	id, repository, named := g.graphQLNode(document, variables)
 	full, known := g.repositoryOf(repository)
 	if !named || !known || !g.shows(scope, full) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
