@@ -464,8 +464,8 @@ theorem failSt_effect (h : Prem s r) {f : Effect} (hf : f ∈ (failSt s t r).eff
       have e' := congrArg Effect.kind e
       exact e'.symm.trans this
     · exact Or.inr (Or.inl ⟨g, hd, e⟩)
-  · exact Or.inr (Or.inr ((congrArg Effect.kind e).symm.trans
-      (show (unId g).kind = EffectRoleMessage from failTells_kind ht)))
+  · have hk : g.kind = EffectRoleMessage := failTells_kind ht
+    exact Or.inr (Or.inr ((congrArg Effect.kind e).symm.trans hk))
 
 theorem failSt_kind (h : Prem s r) {f : Effect} (hf : f ∈ (failSt s t r).effects) :
     f.kind = EffectClose ∨ f.kind = EffectRecordDefect ∨ f.kind = EffectRoleMessage := by
