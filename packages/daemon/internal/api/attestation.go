@@ -32,6 +32,10 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 // readAttestation does GitHub I/O before the fact lock. An unchanged joined read already has
 // ancestry evidence from the outbox. Every other read must contain each recorded source SHA;
 // a failed read is refused, so no completion can silently turn an outage into a passing proof.
+//
+// A completion of a task whose step waits for its join is the workflow core's to judge: a current
+// one is refused HANDOFF_JOIN_WAITING, unspent, and one of a step the task left is judged as any
+// report of a step its task left. So this read neither refuses it nor reads GitHub for it.
 func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, head string, entry int64, role claim.Role) (*intake.AttestationRead, bool) {
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
@@ -46,6 +50,9 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	task, _ := p.plan.TaskOf(p.task)
 	row := p.roleRow(role)
 	if intake.LateAttestationReport(p.plan, p.task, place.Position, row, p.roleEntry(role), head) {
+		return nil, true
+	}
+	if task.StepWait == record.StepWaitJoin {
 		return nil, true
 	}
 	if task.StepWait != record.StepWaitNone {
