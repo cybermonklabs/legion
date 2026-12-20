@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -206,7 +207,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	records := record.NewStore()
 	workflowLog := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(workflowLog, nil))
-	engine := workflow.New(records, workflow.Config{Project: olderLauncherProject, Repositories: testRepositories}, log)
+	engine := workflow.New(records, workflow.Config{Project: olderLauncherProject, Repositories: testRepositories}, log, workflowtest.Core)
 	w := &workflowRuntime{pool: pool, records: records, log: log, handlers: []intake.Handler{engine}}
 
 	r := &olderLauncherRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), pool: pool, st: st, rt: rt, clock: clock, token: token,
@@ -233,7 +234,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	r.boot(sup)
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		project: olderLauncherProject, stateDir: t.TempDir(), tokens: outboxTokens{}, notices: r.notices, dispatch: r.dispatch,
-		handlers: []intake.Handler{engine}, now: time.Now, trees: st}
+		handlers: []intake.Handler{engine}, now: time.Now, trees: st, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return r
 }
 

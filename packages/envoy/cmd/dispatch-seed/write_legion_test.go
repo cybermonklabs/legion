@@ -459,7 +459,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		open := keyStrings(`select issue_key from issue_facts where project_key = $1 and closed_at is null order by issue_key`, project)
 		filed := keyStrings(`select issue_key from issue_filings
 			where project_key = $1 and (issue_key = any($2) or filer_issue = any($2)) order by issue_key`, project, open)
-		population, err := metrics.ReadIssues(ctx, database.Pool, project, open, filed, legionNow)
+		population, err := metrics.ReadIssues(ctx, database.Pool, project, open, filed, legionNow, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
