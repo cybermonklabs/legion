@@ -11,7 +11,8 @@
 #
 #   1. a first text at 6 s fails --bar 5000 with exit 1 and the bar's FAIL line; a first text at 1 s
 #      passes it, and its line keeps the seed's hits, the frozen read the server logged it served
-#      and the item that holds the answer;
+#      and the item that holds the answer, read from an earlier build's text lines and from the
+#      JSON lines this tree's server writes alike;
 #   2. a first text at 1 s read with --delay-first-text 6000 fails --bar 5000 the same way (the
 #      delayed-delivery control); a first text over the bar says whether the held seed or the
 #      answer's part puts it over;
@@ -71,8 +72,8 @@ judge() { # <0 for a pass> <property> <what was seen>
 cat >"$WORK/stand-in.py" <<'PY'
 """A stand-in for Dispatch's card routes: POST /api/v2/going-requests and the run's stream. Each
 stream sends its first text --first-text-ms after it opens, then an item and the end frame, and then
-appends the run's steps line and record to --log: the two lines a real server logged for one run
-(fixtures/card-questions/server-log.txt), with this run's id and times written in."""
+appends the run's frozen seed, steps line and record to --log: the lines a real server logged for
+one run (--captured), with this run's id and times written in, in the form they were captured."""
 
 import argparse
 import http.server
@@ -98,6 +99,26 @@ with open(args.captured, encoding="utf-8") as captured:
     lines = captured.read().splitlines()
 STEPS = next(line for line in lines if "going: the short answer's steps" in line)
 RECORD = next(line for line in lines if "dispatch: model aid run" in line)
+# The text capture holds no frozen seed's line, so the stand-in writes one in that form.
+SEED = next((line for line in lines if "dispatch going: the frozen seed" in line),
+            'time=2026-12-20T00:00:00Z level=INFO msg="dispatch going: the frozen seed" run=0 read=1 took_ms=1201')
+
+
+def changed(line, changes, drop=()):
+    """line in the form it was captured, with each field of changes set and each name of drop taken
+    away."""
+    if line.startswith("{"):
+        fields = {name: value for name, value in json.loads(line).items() if name not in drop}
+        fields.update(changes)
+        return json.dumps(fields, separators=(",", ":"))
+    for name in drop:
+        line = re.sub(r" %s=\S+" % name, "", line)
+    for name, value in changes.items():
+        if re.search(r"\b%s=" % name, line):
+            line = re.sub(r"\b%s=\S+" % name, "%s=%s" % (name, value), line)
+        else:
+            line += " %s=%s" % (name, value)
+    return line
 
 
 class Server(http.server.BaseHTTPRequestHandler):
@@ -131,23 +152,19 @@ class Server(http.server.BaseHTTPRequestHandler):
             self.frame("item", {"kind": "issue", "id": "DEMO-1", "title": "Demo", "href": "/issues/DEMO-1"})
             self.frame("end", {"words": 8, "items": 1})
             with open(args.log, "a", encoding="utf-8") as log:
-                log.write('time=2026-12-20T00:00:00Z level=INFO msg="dispatch going: the frozen seed" run=%s read=1 '
-                          'took_ms=1201\n' % run)
+                log.write(changed(SEED, {"run": run}) + "\n")
                 if not args.no_steps:
                     steps = STEPS if args.seed_ms is None else re.sub(r"search 0-\d+", "search 0-%d" % args.seed_ms, STEPS)
                     if args.no_search_step:
                         steps = re.sub(r"search 0-\d+; ", "", steps)
                     log.write(steps + "\n")
                 if not args.no_record:
-                    record = re.sub(r"\brun=\S+", "run=" + run, RECORD)
-                    record = re.sub(r"\bfirst_text_ms=\d+", "first_text_ms=%d" % args.first_text_ms, record)
+                    record = {"run": run, "first_text_ms": args.first_text_ms}
                     if args.zero_tokens:
-                        record = re.sub(r"\b(input|output)_tokens=\d+", r"\1_tokens=0", record)
-                    if not args.thinking:
-                        record = re.sub(r" thinking_tokens=\d+", "", record)
-                    elif "thinking_tokens=" not in record:
-                        record += " thinking_tokens=40"
-                    log.write(record + "\n")
+                        record.update(input_tokens=0, output_tokens=0)
+                    if args.thinking and "thinking_tokens" not in RECORD:
+                        record["thinking_tokens"] = 40
+                    log.write(changed(RECORD, record, () if args.thinking else ("thinking_tokens",)) + "\n")
             return
         self.json(404, {"error": {"code": "NOT_FOUND"}})
 
@@ -235,6 +252,18 @@ seen="$(jq -r '[.kind, .try, .outcome, (.first_text_ms >= 1000 and .first_text_m
 judge "$([ "$seen" = "$(printf 'status\t1\tanswered\ttrue\ttrue\ttrue\t1\t1\ttrue\t1\t1\t1201\tDEMO-1\tdispatch://DEMO-1\t1333')" ] && echo 0 || echo 1)" \
   "the run's line keeps its client time, tokens, calls, searches, answer, seed hits, seed read and the answer's holder" \
   "line: $line"
+
+# 1b. The same run, its frozen seed, steps line and record as this tree's server writes them: one
+# JSON object each, captured from a real server's log (fixtures/card-questions/server-log-json.txt).
+start_stand_in --first-text-ms 1000 --captured "$FIXTURES/server-log-json.txt"
+status="$(ask "$WORK/one.tsv" "$WORK/fast-json" --bar 5000)"
+line="$(head -n 1 "$WORK/fast-json/runs.jsonl" 2>/dev/null || true)"
+seen="$(jq -r '[.kind, .try, .outcome, (.first_text_ms >= 1000 and .first_text_ms < 5000), (.input_tokens > 0),
+  (.output_tokens > 0), .model_calls, .searches, (.text | length > 0), (.cited | length), .seed_read, .seed_took_ms,
+  (.seed_hits | map(.id) | join(",")), .where, .held_seed_ms] | @tsv' <<<"$line" 2>/dev/null || true)"
+judge "$([ "$status" = 0 ] && [ "$seen" = "$(printf 'status\t1\tanswered\ttrue\ttrue\ttrue\t2\t1\ttrue\t1\t1\t1201\tDEMO-1\tdispatch://DEMO-1\t1211')" ] && echo 0 || echo 1)" \
+  "the run's line read from the JSON lines keeps the same fields" "exit $status, line: $line"
+start_stand_in --first-text-ms 1000
 
 # 2. The delayed-delivery control.
 status="$(ask "$WORK/one.tsv" "$WORK/delayed" --bar 5000 --delay-first-text 6000)"

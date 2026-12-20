@@ -31,7 +31,8 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 
-import { laneCost } from "../tools/lane-cost";
+import { epochMs } from "../tools/bep";
+import { laneCost, requestOf } from "../tools/lane-cost";
 
 const fixtures = join(import.meta.dir, "fixtures", "lane-cost");
 const population = join(fixtures, "population.json");
@@ -764,6 +765,41 @@ test("--target-max judges every Bazel attempt of a target, not only the last", (
     `budget --target-max 300: passed by ${shard1}, whose attempt 1 of 2 ran 400.0 s`
   );
   expect(status).toBe(1);
+});
+
+// A record holds the server log of whichever build its run tested. The two lines are captured
+// from local starts of Dispatch: scripts/e2e/lib/testdata/dispatch-log/text.stderr (an earlier
+// build's slog text line) and head.stderr (this tree's JSON line).
+test("a worker's request line is read in either form the server has written", () => {
+  const text =
+    'time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key}/results path=/api/v1/issues/ACME-1/results caller_kind=shared-token caller="" host=127.0.0.1:17732 address=127.0.0.1 peer=127.0.0.1 user_agent=curl/8.14.1 status=404 elapsed_ms=2 bytes=47 db_ms=1 db_calls=1 db_wait_ms=0 roster_wait_ms=0';
+  const json =
+    '{"time":"2026-12-18T23:53:28.431317396Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/issues/{key}/results","path":"/api/v1/issues/ACME-1/results","caller_kind":"shared-token","caller":"","host":"127.0.0.1:17731","address":"127.0.0.1","peer":"127.0.0.1","user_agent":"curl/8.14.1","status":404,"elapsed_ms":1,"bytes":47,"db_ms":0,"db_calls":1,"db_wait_ms":0,"roster_wait_ms":0,"github_calls":0}';
+  const route = "/api/v1/issues/{key}/results";
+  expect([text, json].map(requestOf)).toEqual([
+    {
+      dbMs: 1,
+      elapsedMs: 2,
+      node: false,
+      route,
+      status: 404,
+      whenMs: epochMs("2026-12-18T23:58:39.834Z"),
+    },
+    {
+      dbMs: 0,
+      elapsedMs: 1,
+      node: false,
+      route,
+      status: 404,
+      whenMs: epochMs("2026-12-18T23:53:28.431317396Z"),
+    },
+  ]);
+  for (const other of [
+    json.replace('"message":"dispatch: request"', '"message":"dispatch: listening"'),
+    json.replace('"status":404,', ""),
+    text.replace(" elapsed_ms=2", ""),
+  ])
+    expect(requestOf(other)).toBeUndefined();
 });
 
 test("--requests gives each row's seed phase and calls, the duplicate seed groups, and names the rows whose server log the records lack", () => {

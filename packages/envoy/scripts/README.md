@@ -2104,7 +2104,9 @@ where no model can be called, and production's embedder does not answer a develo
   server logged, or no input and output tokens makes the whole run UNKNOWN, and so does an answered
   run whose input or output tokens are 0, since the run record writes a count its provider never
   reported as 0; so does a line with no thinking tokens under `--need-thinking`, or a set with no
-  question. `--server <url>` and `--server-log <file>` use a server already running instead.
+  question. `--server <url>` and `--server-log <file>` use a server already running instead. Since
+  `--binary` and `--server` can name any build, `ask` reads the log in either form: this tree's
+  server writes each line as one JSON object, an earlier build slog's text line.
 
 Any subcommand that cannot measure is UNKNOWN (exit 2): a server that does not build, start or
 answer, a missing tool or `DATABASE_URL`, a corpus that does not load, or any other failure. Exit 1
@@ -2124,8 +2126,10 @@ fact asked and link the item that holds it, which must grade `answers`.
 reads a grades file of `id<TAB>grade` lines and prints the useful rate overall and by kind; it is
 UNKNOWN (exit 2) when a control has the wrong grade or an answer has none, and a new reader grades
 again. `card-questions.test.sh` checks the bar, each UNKNOWN, the reads, the loader's SQL and the
-controls over stand-ins, its run record and steps line as a real server logged them
-(`fixtures/card-questions/server-log.txt`); CI runs it as `//packages/envoy/scripts:card_questions_test`.
+controls over stand-ins, its run record and steps line as real servers logged them: an earlier
+build's text lines (`fixtures/card-questions/server-log.txt`), and this tree's JSON lines with the
+frozen seed's (`fixtures/card-questions/server-log-json.txt`); CI runs it as
+`//packages/envoy/scripts:card_questions_test`.
 
 ### The grading rule
 

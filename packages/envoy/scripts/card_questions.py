@@ -573,6 +573,19 @@ def logfmt(line):
     return fields
 
 
+def line_fields(line):
+    """The fields of one line of the server's log, in either form, since --binary and --server can
+    name any build: this tree's server writes each line as one JSON object, an earlier build slog's
+    text line."""
+    if not line.startswith("{"):
+        return logfmt(line)
+    try:
+        fields = json.loads(line)
+    except ValueError:
+        return {}
+    return fields if isinstance(fields, dict) else {}
+
+
 def number(fields, key):
     value = fields.get(key) if fields else None
     if value is None or value == "":
@@ -632,13 +645,13 @@ def log_lines(path, offset, run, wait_seconds=10):
                 log.seek(offset)
                 for line in log:
                     if STEPS in line:
-                        steps = logfmt(line)
+                        steps = line_fields(line)
                     elif SEED in line:
-                        fields = logfmt(line)
+                        fields = line_fields(line)
                         if fields.get("run") == run:
                             seed = fields
                     elif RECORD in line:
-                        fields = logfmt(line)
+                        fields = line_fields(line)
                         if fields.get("run") == run:
                             record = fields
                             break

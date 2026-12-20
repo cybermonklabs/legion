@@ -29,6 +29,7 @@ body: |-
   complete stderr lines and earlier slog formats. TypeScript harnesses and shell drivers use
   their shared readers instead of matching encoded attributes separately. The excerpt-write
   check now finds block-index deferral lines in structured stderr as well as earlier text logs.
+  `card-questions.sh ask` reads the card's frozen seed, steps line and run record in either form.
 
   One blank rule holds for every file setting: each `File` row, in its `_FILE` form and its bare
   form, and each setting whose name ends in `_FILE`. Any of them set to nothing but whitespace now
