@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -53,7 +54,7 @@ func TestTheServersOwnRecheckRaisesTheServedCount(t *testing.T) {
 		defer close(stopped)
 		service.RunSchemaAdmission(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		<-stopped
 	})
