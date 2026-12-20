@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -385,7 +386,9 @@ func TestAnEndedSessionTakesNoInput(t *testing.T) {
 		t.Fatal("the prompt waiting on an ended session got no answer")
 	}
 	ended("the prompt waiting when the session ended", p.err)
-	_, err := c.conn.Prompt(c.ctx, acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: []acp.ContentBlock{acp.TextBlock("too late")}})
+	bounded, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+	defer cancel()
+	_, err := c.conn.Prompt(bounded, acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: []acp.ContentBlock{acp.TextBlock("too late")}})
 	ended("a prompt on the ended session", err)
 	_, err = c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{SessionID: sid.String(), DeliveryID: "s-1", Prompt: []acp.ContentBlock{acp.TextBlock("too late")}})
 	ended("a submit on the ended session", err)
