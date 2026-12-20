@@ -30,6 +30,16 @@ func BranchIssue(branch string) (string, bool) {
 	return issue, ok
 }
 
+// MadeBranchIssue is the issue a branch Legion makes for an issue is of, and whether branch is
+// one: the issue's own branch and each task's branch (BranchIssue), and the join branch of any of
+// them (JoinBranchSuffix), which the task_branch row creates on GitHub (record.PlanTask.JoinBranchOf)
+// though no pull request Legion records is on it. It is the reading of a merge's base as another
+// issue's branch by its name (workflow's Engine.OtherIssueBase); BranchIssue stays the reading of
+// a pull request's head.
+func MadeBranchIssue(branch string) (string, bool) {
+	return BranchIssue(strings.TrimSuffix(branch, JoinBranchSuffix))
+}
+
 // taskSlug is the shape of a task's slug in its branch and its directory: a lower-case letter or
 // digit, then at most 39 lower-case letters, digits and hyphens. It holds no dot, so the first dot
 // of a task's branch ends the issue key, and a slug is a component of a git ref and of a path. A

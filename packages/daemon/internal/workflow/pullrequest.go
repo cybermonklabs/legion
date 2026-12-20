@@ -1241,11 +1241,12 @@ type IssueBase struct {
 // and a merge into it is the issue's. Any other base is another issue's branch where the record
 // holds a pull request of another issue on it in the same repository, regardless of state and of
 // how the branch is spelled, so a merged or closed one counts as an open one does (the first in
-// every state, IssueBase.PullRequest); or, with no such pull request, where its name is a Legion
-// issue's branch (claim.BranchIssue) that names an issue other than pr's, whether or not that
-// issue has a pull request yet and whether or not the record holds it: not closing keeps the work
-// of the other tasks and tells the architect, where closing would lose it. A base of any other
-// name, a branch of pr's own issue or no Legion branch, is no other issue's. It returns nil where
+// every state, IssueBase.PullRequest); or, with no such pull request, where its name is a branch
+// Legion makes for an issue (claim.MadeBranchIssue: the issue's own branch, a task's branch, or the
+// join branch of either) that names an issue other than pr's, whether or not that issue has a pull
+// request yet and whether or not the record holds it: not closing keeps the work of the other tasks
+// and tells the architect, where closing would lose it. A base of any other name, a Legion branch of
+// pr's own issue or no Legion branch, is no other issue's. It returns nil where
 // either branch name is unknown. It is the one judge of whether a merge went into another issue's
 // branch: merged records its answer on the merged pull request
 // (record.PullRequest.MergedIntoIssueBase), which every later reader of that row reads, and the
@@ -1263,7 +1264,7 @@ func (e *Engine) OtherIssueBase(ctx context.Context, tx pgx.Tx, defaultBranch st
 			return &IssueBase{Issue: recorded[at].Issue, PullRequest: &recorded[at]}, nil
 		}
 	}
-	if key, named := claim.BranchIssue(pr.Base); named && key != pr.Issue {
+	if key, named := claim.MadeBranchIssue(pr.Base); named && key != pr.Issue {
 		return &IssueBase{Issue: key}, nil
 	}
 	return nil, nil
