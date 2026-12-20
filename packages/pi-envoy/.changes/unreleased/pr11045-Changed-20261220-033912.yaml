@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The dispatch-writing-specs skill says a role's own guidance supplies its approval and planning
+  responsibilities, where it said "approval gate".
+time: 2026-12-20T03:39:12Z
+custom:
+  Issue: pr11045
