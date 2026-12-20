@@ -234,9 +234,11 @@ func measureAnswersOf(t *testing.T, service *Service, database *store.Store, ser
 			}
 			captures = append(captures, captured)
 		}
-		// A small room can answer faster than a writer's next keystroke.
-		// Spread reconnects over live typing rather than measure only the opening burst.
-		time.Sleep(100 * time.Millisecond)
+		// A small room can answer faster than a writer's next keystroke, so the reconnects are
+		// spaced over the live typing rather than all made in its opening burst.
+		testwait.Span(t, 100*time.Millisecond, "the measurement's spacing of its reconnects over the writers' "+
+			"typing and pauses, which no state, synctest.Wait or later action marks: a reconnect "+
+			"timed off a keystroke would sample only the moments just after one")
 	}
 	writers.active.Store(int32(len(writers.peers)))
 	for index, captured := range captures {

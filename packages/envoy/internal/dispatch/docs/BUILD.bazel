@@ -5,10 +5,14 @@ load(":test_groups.bzl", "GROUPS")  # keep
 # alone in its declared tree.
 BLOCK_PATH = ["TestBlockPathVisitsInProportionToItsPath"]
 
-# The measurement on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: docs_test skips it and docs_measurements_test, tagged manual, runs it by
-# hand, so no CI run reports its skip as a pass.
-MEASUREMENTS = ["TestStatementTimings"]
+# The measurements no CI configuration runs: TestStatementTimings, on a seeded database that
+# benchtime.DatabaseURLEnv names, and TestMeasureTheTimeFromAPagesSyncStep1ToItsAnswer, which runs
+# only where LEGION_MEASURE_ANSWER_LATENCY is 1. docs_test skips them and docs_measurements_test,
+# tagged manual, runs them by hand, so no CI run reports a skip of theirs as a pass.
+MEASUREMENTS = [
+    "TestMeasureTheTimeFromAPagesSyncStep1ToItsAnswer",
+    "TestStatementTimings",
+]
 
 go_library(
     name = "docs",
@@ -660,7 +664,14 @@ go_test_part(
         "-test.run",
         anchored(MEASUREMENTS),
     ],
-    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
+    env_inherit = [
+        "DISPATCH_BENCH_DATABASE_URL",
+        "LEGION_MEASURE_ANSWER_LATENCY",
+        "LEGION_MEASURE_ANSWER_LATENCY_RECONNECTS",
+        "LEGION_MEASURE_ANSWER_LATENCY_SEED",
+        "LEGION_MEASURE_ANSWER_LATENCY_SIZES",
+        "LEGION_MEASURE_ANSWER_LATENCY_STALE",
+    ],
     tags = [
         "ci-excluded",
         "manual",

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1614,19 +1615,23 @@ func holdRoomsPool(t *testing.T, service *Service) (release func()) {
 
 // moveAtArmed moves fake, from a goroutine, to the moment d past its present once a timer is
 // armed there - the deadline a publish's catch-up arms on the service's clock (publishCatchUpTimeout)
-// - and closes the channel it returns once it has, or once roomWait has passed without one.
+// - and closes the channel it returns once it has, or once roomWait has passed without one. Its
+// caller's publish waits for the move, so the wait runs on a goroutine of its own and fails no t
+// (testwait.InHelper). It reads the pending deadlines and moves under one hold of the fake's lock
+// (SetWhen), so the move fires no timer the code armed after the reading that decided it.
 func moveAtArmed(t *testing.T, fake *clocktest.Fake, d time.Duration) <-chan struct{} {
 	armed := fake.Now().Add(d)
 	moved := make(chan struct{})
-	wait := roomWait(t)
+	deadline := time.Now().Add(roomWait(t))
 	go func() {
 		defer close(moved)
-		for deadline := time.Now().Add(wait); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-			if _, ok := fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
+		if err := testwait.InHelper("moveAtArmed", fmt.Sprintf("a timer armed on the fake at %v, or roomWait's end", armed), func() bool {
+			_, ok := fake.SetWhen(func(_ time.Time, pending []time.Time) (time.Time, bool) {
 				return armed, slices.ContainsFunc(pending, func(at time.Time) bool { return !at.Before(armed) && at.Sub(armed) < time.Second })
-			}); ok {
-				return
-			}
+			})
+			return ok || !time.Now().Before(deadline)
+		}); err != nil {
+			t.Error(err)
 		}
 	}()
 	return moved
@@ -1804,13 +1809,48 @@ func TestAPublishLiftsItsFenceHoweverItEnds(t *testing.T) {
 	}
 }
 
+// releaseOnceThePublishWaits, called from beforePublish on the goroutine of the write's publish,
+// closes release once that publish waits for the room still loading (publishWaitsForTheLoad). The
+// publish reaches that wait only after beforePublish returns, so the wait for it runs on a
+// goroutine of its own and fails no t (testwait.InHelper); one that gives up still closes release,
+// so the publish ends and the test reads what it did.
+func releaseOnceThePublishWaits(t *testing.T, release chan<- struct{}) {
+	publisher := goroutinetest.ID()
+	go func() {
+		defer close(release)
+		if err := testwait.InHelper("releaseOnceThePublishWaits", "the write's publish to wait for the room still loading", func() bool {
+			return publishWaitsForTheLoad(publisher)
+		}); err != nil {
+			t.Error(err)
+		}
+	}()
+}
+
+// publishWaitsForTheLoad reports whether the publish on the goroutine publisher is parked on the
+// ready barrier of a room still loading, where publishWaitsForALoadingRoom finds any publish: in
+// the wait for the load its catch-up runs first, on the goroutine that wait starts
+// (awaitRoomLoad), or in its own Apply. It reads that publish's goroutines alone, so the publish of
+// a test running beside this one does not count.
+func publishWaitsForTheLoad(publisher uint64) bool {
+	own := fmt.Sprintf("goroutine %d ", publisher)
+	startedByIt := fmt.Sprintf(" in goroutine %d\n", publisher)
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		header, _, _ := strings.Cut(trace, "\n")
+		if !strings.Contains(header, "[select") || !strings.Contains(trace, "(*Server).getOrCreateRoom(") {
+			return false
+		}
+		return strings.HasPrefix(header, own) ||
+			strings.Contains(trace, "(*Service).awaitRoomLoad.func") && strings.Contains(trace, startedByIt)
+	})
+}
+
 // A room still loading when a committed write is published is caught up before the write reaches
 // it: its load can have read the store before a row the write was built on, so the publish waits
 // for that load (warmLiveDocument) and catches the instance it left up to the write's base
 // (catchUpBeforePublish). Applied as soon as the load ends, the write names items of a row the room
 // lacks, and the room holds them pending; nothing here runs room sync, so no catch-up the load
-// schedules delivers that row. The load is released a moment after the publish begins, long after
-// the publish has looked for the room and found it loading.
+// schedules delivers that row. The load is released once the publish has looked for the room,
+// found it loading and waits for it (publishWaitsForTheLoad).
 func TestAPublishWaitsForARoomStillLoadingAndCatchesItUpFirst(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -1837,12 +1877,7 @@ func TestAPublishWaitsForARoomStillLoadingAndCatchesItUpFirst(t *testing.T) {
 	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, appendBlocks(t, "Bob's paragraph.\n"))
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
 
-	pair.taskA.beforePublish = func(*liveWrite) {
-		go func() {
-			time.Sleep(200 * time.Millisecond)
-			close(release)
-		}()
-	}
+	pair.taskA.beforePublish = func(*liveWrite) { releaseOnceThePublishWaits(t, release) }
 	if _, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{
 		{Op: "insert", Markdown: "Agent's paragraph.", After: "Bob's paragraph."},
 	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
@@ -2030,12 +2065,7 @@ func TestAClientThatHangsUpAfterItsWriteCommitsLeavesThePublishWhole(t *testing.
 		waitForLandedAppends(t, pair.taskB, pair.artifactID)
 		var refused atomic.Int64
 		pair.taskA.afterPublishRefused = func(string) { refused.Add(1) }
-		pair.taskA.beforePublish = func(*liveWrite) {
-			go func() {
-				time.Sleep(200 * time.Millisecond)
-				close(release)
-			}()
-		}
+		pair.taskA.beforePublish = func(*liveWrite) { releaseOnceThePublishWaits(t, release) }
 		commitThenHangUp(t, pair.taskA, pair.artifactID, model.EditOp{Op: "insert", Markdown: "Agent's paragraph.", After: "Bob's paragraph."})
 		if err := <-loaded; err != nil {
 			t.Fatalf("load task A's room: %v", err)
@@ -2068,11 +2098,17 @@ func TestAPublishThatGivesUpOnAReplacedRoomLeavesTheReplacementAlone(t *testing.
 		gate.hold()
 		go pair.taskA.catchUps.catchUp(context.Background(), pair.artifactID)
 		gate.awaitHeld(t, "the write's commit")
+		publisher := goroutinetest.ID()
 		go func() {
-			// The publish is waiting for the held catch-up's mutex long before this: the room
-			// fails, is evicted and loads again from the store, and only then does the clock
-			// reach the publish's bound.
-			time.Sleep(200 * time.Millisecond)
+			// Once the publish waits for the held catch-up's mutex, the room fails, is evicted and
+			// loads again from the store, and only then does the clock reach the publish's bound.
+			// The publish reaches that wait only after beforePublish returns, so this goroutine
+			// waits for it, and fails no t (testwait.InHelper).
+			if err := testwait.InHelper("the room's replacement", "the write's publish to wait for the held catch-up's mutex", func() bool {
+				return waitsForTheCatchUpMutex(publisher)
+			}); err != nil {
+				t.Error(err)
+			}
 			pair.taskA.failRoom(pair.artifactID, errors.New("test: the room fails while a publish waits for its catch-up"))
 			_ = pair.taskA.awaitRoomRecovery(context.Background(), pair.artifactID)
 			_ = pair.taskA.warmLiveDocument(context.Background(), pair.artifactID)
@@ -2102,6 +2138,15 @@ func TestAPublishThatGivesUpOnAReplacedRoomLeavesTheReplacementAlone(t *testing.
 	if markdown := liveMarkdownOf(t, pair.taskA, pair.artifactID); !strings.Contains(markdown, "Agent's paragraph.") {
 		t.Fatalf("the replacement renders %q, want the committed write it loaded from the store", markdown)
 	}
+}
+
+// waitsForTheCatchUpMutex reports whether the goroutine publisher is parked in the wait for a room
+// instance's catch-up mutex (catchUpLock.lockBefore), which neither the service nor a hook of its
+// reports, so its trace is read (goroutinetest).
+func waitsForTheCatchUpMutex(publisher uint64) bool {
+	trace, _ := goroutinetest.Trace(publisher)
+	header, _, _ := strings.Cut(trace, "\n")
+	return strings.Contains(header, "[select") && strings.Contains(trace, ".(*catchUpLock).lockBefore(")
 }
 
 // holdNextLoad holds service's next load of artifactID's room in OnLoadDocument until release.
