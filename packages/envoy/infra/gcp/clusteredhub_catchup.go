@@ -469,6 +469,7 @@ func registerClusteredHubCatchup(ctx *pulumi.Context, s clusteredHubSettings, cl
 	}, append(opts, pulumi.DependsOn(classRead))...); err != nil {
 		return err
 	}
+	return nil
 	if _, err := apiextensions.NewCustomResource(ctx, name, &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("monitoring.googleapis.com/v1"), Kind: pulumi.String("PodMonitoring"),
 		Metadata: objectMeta(name, s.namespace),
