@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  GET /api/v2/merge-bot/journal and its MergeBotJournalV2, MergeBotJournalEntryV2 and
+  MergeBotJournalLayerV2 schemas are new: the merge bot's merge journal for repo and UTC day. Each
+  entry is one unit the bot lands, a pull request or a GitHub stack's unit, which the bot writes
+  before it posts merge-bot success on the unit's heads: staging, action (merge, success_posted,
+  failure_posted, found_done or drained), main_before (the commit main stood at when the bot read
+  it before its post), layers (each layer bottom first: number, head, and commit, its squash
+  commit, empty until it merged), refused_reason (GitHub's refusal, empty for none), intended_at,
+  posted_at and confirmed_at. A drained entry has an empty staging and no layer.
+time: 2026-12-18T06:56:16Z
+custom:
+  Issue: INFRA-7964

@@ -1,4 +1,5 @@
 -- 20261130120654_search_records.up.sql
+-- replaces: 20261130120654_search_records.up.sql sha256:ce0b842c25950bbda79be338a76b6c167ba4d516e74de7b75970248e65ffec59
 --
 -- A record of each search Dispatch answers, from every caller, and of each hit a person opens
 -- from a search in the command bar. The request log holds no query text (accesslog's package
@@ -27,7 +28,8 @@
 --
 -- The tables are new: the release before this one neither reads nor writes them, so it serves
 -- beside this one while the release rolls. Its searches store no record, and its answers carry no
--- search_id, so the command bar reports no hit opened from one of them. The census answers 0.
+-- search_id, so the command bar reports no hit opened from one of them.
+-- replaces: 20261130120654_search_records.up.sql sha256:e1eab9db9d80811cae3d7bb424768fd5e822c2a27be5c866e87a910aeef6899f
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving, the
 -- block below also takes the schema back: it loses every search's record and every opened hit,
@@ -36,6 +38,10 @@
 -- drop table search_opened_hits;
 -- drop table search_records;
 -- delete from schema_migrations where version = 20261130120654;
+--
+-- `search_records_searched_at` on `(searched_at, id)` serves the read route's pages and the sweep's
+-- oldest-first delete. The read route reads each search's opened hits through
+-- `search_opened_hits_search`.
 create table search_records (
     -- Made at the search's entry, before it runs, and answered as the answer's search_id.
     id uuid primary key,

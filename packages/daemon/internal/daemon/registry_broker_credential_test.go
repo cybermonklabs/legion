@@ -367,7 +367,7 @@ func TestRegistryMirrorPresentsTheDaemonListenerCredential(t *testing.T) {
 			if tc.bearer {
 				cfg.EnvoyTokenFile, bearer = "/var/run/legion/ENVOY_TOKEN", "envoy-bearer"
 			}
-			credentials, err := settleCredentials(t.Context(), cfg, "", bearer, "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+			credentials, err := settleCredentials(t.Context(), cfg, bearer, "", getenvOf(podIdentity(t, broker.url)), quietLogger())
 			if err != nil {
 				t.Fatalf("settle listener credential: %v", err)
 			}
@@ -408,7 +408,7 @@ func TestRegistryMirrorSendsNothingWhenRetradeIsRefused(t *testing.T) {
 	})
 	listener := newRegistryStandIn(t, false, func(int) string { return daemonBrokerToken }, func(w http.ResponseWriter, _ int) { answerNotActive(w) })
 	cfg := listenerBrokerConfig(listener.URL)
-	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+	credentials, err := settleCredentials(t.Context(), cfg, "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
 	if err != nil {
 		t.Fatalf("settle listener credential: %v", err)
 	}
@@ -464,7 +464,7 @@ func TestRegistryMirrorRetradesAnInactiveToken(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 	cfg := listenerBrokerConfig(listener.URL)
-	credentials, err := settleCredentials(t.Context(), cfg, "", "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
+	credentials, err := settleCredentials(t.Context(), cfg, "", "", getenvOf(podIdentity(t, broker.url)), quietLogger())
 	if err != nil {
 		t.Fatalf("settle listener credential: %v", err)
 	}
