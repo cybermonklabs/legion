@@ -720,8 +720,9 @@ func (s *memStore) PutClaimStep(_ context.Context, token claim.Token, step StepR
 // holds to (store.Store.PutClaimActivity): it is written onto the launch it names alone, so a
 // report of a launch the claim has moved past is refused, and one older than the report recorded
 // is dropped. A report of running work keeps the start of the stretch the recorded report is in,
-// or starts one where the recorded report said nothing runs. It answers whether the store holds
-// the claim at that launch.
+// or starts one where the recorded report said nothing runs. A dropped report that says nothing
+// runs, from inside the recorded stretch, moves the stretch's start to the recorded report's
+// moment and nothing else. It answers whether the store holds the claim at that launch.
 func (s *memStore) reportActivity(token claim.Token, generation uint64, report ActivityReport) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -730,6 +731,11 @@ func (s *memStore) reportActivity(token claim.Token, generation uint64, report A
 		return false
 	}
 	if !c.ActivityAt.IsZero() && report.At.Before(c.ActivityAt) {
+		if !report.Background && c.ActivityBackground && !c.ActivityBackgroundSince.IsZero() &&
+			!c.ActivityBackgroundSince.After(report.At) {
+			c.ActivityBackgroundSince = c.ActivityAt
+			s.claims[token] = c
+		}
 		return true
 	}
 	since := time.Time{}

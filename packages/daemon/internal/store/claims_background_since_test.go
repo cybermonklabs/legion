@@ -25,9 +25,10 @@ const backgroundSinceVersion = 20261220044941
 // (claimSelect), the rules' role-claim read (record's readRoleClaims), and the launch's report
 // read the adoption hold takes (ClaimActivity). A report that says work runs keeps the start the
 // stored report carries; a report that says nothing runs clears it, and the next report of
-// running work starts a new stretch; a report older than the stored one is dropped, start and all;
-// and a launch clears it with the rest of the report, so the new process's first report of running
-// work starts its own stretch, even one dated before the dead process's.
+// running work starts a new stretch; a report older than the stored one is dropped, but one that
+// says nothing runs from inside the stored stretch ends it, the newer report's moment its new
+// start; and a launch clears it with the rest of the report, so the new process's first report of
+// running work starts its own stretch, even one dated before the dead process's.
 func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -85,10 +86,22 @@ func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 	report(20, true)
 	report(30, true)
 	stretch("after two more reports of the same work", true, at(10))
-	// A reading taken before the last one, which the session's timer sent first and which
-	// arrives last, says nothing runs. It is dropped, and the stretch stands.
-	report(25, false)
-	stretch("after a stale report that nothing runs", true, at(10))
+	// Readings taken before the last one, which arrive last. One from before the stretch began
+	// says nothing runs, and one from inside it says work runs: both are dropped, and the stretch
+	// stands.
+	report(5, false)
+	report(25, true)
+	stretch("after stale reports from before the stretch and of running work", true, at(10))
+	// One from inside the stretch says nothing runs. It is dropped, but it ends the stretch it
+	// falls inside: the work the newest report names began after it, and the store holds no
+	// running report between the two but the newest, so the stretch starts there. The report
+	// itself stands as it was.
+	report(27, false)
+	stretch("after a stale report that nothing runs", true, at(30))
+	if gotAt, background, kinds, _ := storedActivity(t, st, c.Token); !gotAt.Equal(at(30)) || !background || kinds != "async-job" {
+		t.Fatalf("after the stale report the row reads %s, background %t, kinds %q; want the newest report, of async-job at %s, kept",
+			gotAt, background, kinds, at(30))
+	}
 	report(40, false)
 	stretch("after a report that nothing runs", false, time.Time{})
 	report(50, true)

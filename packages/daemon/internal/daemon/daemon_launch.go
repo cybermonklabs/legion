@@ -138,14 +138,15 @@ func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.C
 		reason = fmt.Sprintf("Phase task %s for %s still cannot adopt after waiting %s. %s currently holds adoption with a turn or send in flight. The task still waits. Let that turn or send finish, or ask the controller to stop or retry the holding claim.",
 			stall.DeliveryID, waiting.Token, stall.Age.Round(time.Second), stall.Holder)
 	} else {
-		work := "background work"
+		// The kinds are the newest report's, which need not be what ran when the stretch began.
+		kinds := "Its newest report names no kind of work."
 		if len(stall.Kinds) > 0 {
-			work += " (" + strings.Join(stall.Kinds, ", ") + ")"
+			kinds = "Its newest report names " + strings.Join(stall.Kinds, ", ") + "."
 		}
 		id = fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
 			stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
-		reason = fmt.Sprintf("Phase task %s for %s cannot adopt. %s has reported %s running since %s, %s ago, and no report of it since has said that nothing runs. End the job in that session, or ask the controller to stop or retry the claim.",
-			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Since.UTC().Format(time.RFC3339), stall.Age.Round(time.Second))
+		reason = fmt.Sprintf("Phase task %s for %s cannot adopt. %s has reported background work running since %s, %s ago, and no report since has said that nothing runs. %s End the job in that session, or ask the controller to stop or retry the claim.",
+			stall.DeliveryID, waiting.Token, stall.Holder, stall.Since.UTC().Format(time.RFC3339), stall.Age.Round(time.Second), kinds)
 	}
 	return p.enqueueOnce(ctx, waiting.Issue, id, record.Notice{
 		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,

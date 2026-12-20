@@ -976,6 +976,9 @@ func TestWorkerBackgroundInsideTheBoundTellsNobodyAndPromptsNobody(t *testing.T)
 // deployment's implementer, which reported every 10 to 25 minutes for hours, never was: a bound
 // read against the newest report is never reached. The notice names the moment the stretch began,
 // and the sweeps after it add nothing, since the stretch and so the fact's identity are the same.
+// The worker is told whether its agent is silent or takes a turn before each report, as an agent
+// whose session reports at every turn's end does: such an agent is never past the silence bound,
+// and the sweep judges its background work all the same.
 //
 // The control is the same reports with the work stopping two hours in: the session says nothing
 // runs, and a minute later reports work running again. That report starts a stretch of its own,
@@ -988,8 +991,11 @@ func TestWorkerBackgroundStalledCountsFromTheFirstReportOfItsStretch(t *testing.
 		name string
 		// stops is how long after the first report the session says nothing runs, zero for never.
 		stops time.Duration
+		// steps has the worker's agent step before each report, as a turn whose end sends it.
+		steps bool
 	}{
 		{name: "work reported running every ten minutes"},
+		{name: "work reported running at the end of a turn every ten minutes", steps: true},
 		{name: "work that stops and starts again", stops: 2 * time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1004,6 +1010,9 @@ func TestWorkerBackgroundStalledCountsFromTheFirstReportOfItsStretch(t *testing.
 			quietPastFirst := false
 			for told := 0; told < 3; {
 				rig.clock.advance(every)
+				if tc.steps {
+					rig.stepped(worker)
+				}
 				if tc.stops > 0 && !stopped && !rig.clock.Now().Before(first.Add(tc.stops)) {
 					stopped = true
 					rig.reportsNothingRunning(worker)

@@ -62,8 +62,12 @@ func workerBackgroundEventID(token claim.Token, generation uint64, since time.Ti
 // intake.WorkerSilent for each claim that is up and between turns, in no update round, with its
 // last step past this deployment's bound (config.Config.WorkerSilence) and no report of its
 // session's own explaining that quiet (workflow.ReportExplainsQuiet), and one
-// intake.WorkerBackgroundStalled for each of those whose background report stands past the longer
-// bound (backgroundStalledFact).
+// intake.WorkerBackgroundStalled for each claim up and between turns, in no update round, whose
+// session has reported background work running for longer than the longer bound
+// (backgroundStalledFact), whatever its last step: a session reports at the end of every turn, so
+// a worker whose agent takes a turn every few minutes while its job runs for hours is never past
+// the silence bound, and the controller's tick names it all the same
+// (workflow.BackgroundStalledWorker).
 //
 // The sweep filters on the live claim and the handler decides: the record can have moved since
 // these claims were read, so each handler re-reads it inside the fact's own transaction and
@@ -102,15 +106,17 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 	}
 	bound := s.cfg.WorkerSilence
 	now := s.plan.clock.Now()
-	// judgedClaim is a claim past the bound, by its index in claims, and whether it is silent:
-	// whether its session's report explains none of its quiet. The handler refuses a claim whose
-	// report explains its quiet, so no silence fact is minted for one.
+	// judgedClaim is a claim past the bound, or one whose session reports background work, by its
+	// index in claims, and whether it is silent: whether its session's report explains none of
+	// its quiet. The handler refuses a claim whose report explains its quiet, so no silence fact
+	// is minted for one, and a claim reporting background work is never silent.
 	type judgedClaim struct {
 		index  int
 		silent bool
 	}
-	// judged is every claim past the bound, in claim order, but an architect's; silentIssues is
-	// the issue of each silent one, an architect's among them, which the wait mark is read for.
+	// judged is every claim past the bound or reporting background work, in claim order, but an
+	// architect's; silentIssues is the issue of each silent one, an architect's among them, which
+	// the wait mark is read for.
 	var judged []judgedClaim
 	var silentIssues []string
 	var owners []supervise.Claim
@@ -125,7 +131,11 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 		if c.UpdateRound != "" {
 			continue
 		}
-		if !workflow.PastBound(c.Step.LastStep(), bound, now) {
+		// A claim whose session reports background work is judged for its background fact
+		// whatever its last step: a session reports at the end of every turn, so a worker whose
+		// agent takes a turn every few minutes while its job runs for hours is never past the
+		// silence bound, and the tick names it all the same (workflow.BackgroundStalledWorker).
+		if !c.ActivityBackground && !workflow.PastBound(c.Step.LastStep(), bound, now) {
 			continue
 		}
 		silent := !workflow.ReportExplainsQuiet(c.ActivityBackground, c.ActivityNextReminderAt, now)

@@ -379,17 +379,18 @@ const workerBackgroundDid = "The daemon sent that worker nothing and will send i
 
 // workerBackgroundRecord is the notice's and the log line's text: what the daemon read, then
 // workerBackgroundDid. since is when the stretch of reports that each said the work runs began,
-// and stood how long ago that was.
+// stood how long ago that was, and kinds what the newest of those reports named, which need not
+// be what ran at since.
 func workerBackgroundRecord(issue record.Issue, role claim.Role, current phase.Phase, kinds []string, since time.Time, stood time.Duration) string {
-	return fmt.Sprintf("%s's %s, the worker of %s, is waiting on background work of its own: its session has reported %s since %s, %s ago, and no report of it since has said that nothing runs, which is past the bound this deployment sets for it (worker_background_hours). %s.",
-		issue.Key, role, current, workerBackgroundWork(kinds), since.UTC().Format(time.RFC3339), stood.Round(time.Minute), workerBackgroundDid)
+	return fmt.Sprintf("%s's %s, the worker of %s, is waiting on background work of its own: its session has reported background work running since %s, %s ago, and no report since has said that nothing runs, which is past the bound this deployment sets for it (worker_background_hours). %s %s.",
+		issue.Key, role, current, since.UTC().Format(time.RFC3339), stood.Round(time.Minute), workerBackgroundKinds(kinds), workerBackgroundDid)
 }
 
-// workerBackgroundWork names the work: the kinds the session reported, in its order, or a clause
-// of its own for a report that named none.
-func workerBackgroundWork(kinds []string) string {
+// workerBackgroundKinds is the sentence that names what the session's newest report named: its
+// kinds, in its order, or a sentence of its own for a report that named none.
+func workerBackgroundKinds(kinds []string) string {
 	if len(kinds) == 0 {
-		return "background work running, naming no kind of it"
+		return "Its newest report names no kind of work."
 	}
-	return "background work running of kind " + strings.Join(kinds, ", ")
+	return "Its newest report names " + strings.Join(kinds, ", ") + "."
 }

@@ -165,6 +165,13 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 // column says how long the work has run. A stored running report with no recorded start, which
 // only a row written by something other than this call holds, dates its stretch from itself.
 //
+// A report that says nothing runs ends the stretch it falls inside even when it arrives late, after
+// a newer report of running work (ended): the work it found ended had ended by its reading, so the
+// work the newer report names began after it, and the earliest moment of that work the store
+// holds is the newer report's own. The stretch then starts there. Left as it stood, one stretch
+// would cover two jobs: the second would take the first's notice identity, and a notice told of
+// the first would say nothing of the second however long it ran.
+//
 // It writes only onto the launch the report belongs to, generation: a report of the claim's
 // earlier launch — a dead process's, authenticated just before the relaunch — is never written
 // over the launch's clear and the new process's empty report, since the update's own condition
@@ -172,7 +179,9 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 //
 // A report older than the one recorded is dropped rather than written: a session fires its
 // reports without an in-flight guard, so an earlier reading can land after a later one, and the
-// pod would then be released on a reading the session has already replaced.
+// pod would then be released on a reading the session has already replaced. Of such a report only
+// a reading that nothing runs inside the stored stretch moves anything, the stretch's start, and
+// nothing else of the row, updated_at included.
 //
 // It answers whether the store held the claim at generation when the statement began, which is
 // not always whether it wrote. The answer is the outer select's, read from the snapshot the
@@ -210,7 +219,11 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 				activity_background_since = case when not $3 then null
 					when activity_background then coalesce(activity_background_since, activity_at, $2) else $2 end,
 				activity_kinds = $4, activity_next_reminder_at = $5, updated_at = now()
-			where token = $1 and generation = $6 and (activity_at is null or activity_at <= $2) returning token)
+			where token = $1 and generation = $6 and (activity_at is null or activity_at <= $2) returning token),
+		ended as (
+			update claims set activity_background_since = activity_at
+			where token = $1 and generation = $6 and not $3 and activity_at > $2
+				and activity_background and activity_background_since <= $2 returning token)
 			select exists (select 1 from claims where token = $1 and generation = $6)`,
 			// Only the three known kinds are kept (claim.BackgroundWork.KnownKinds): they reach the
 			// architect's worker-background-stalled notice and the daemon's log.
