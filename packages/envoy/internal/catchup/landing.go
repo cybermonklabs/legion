@@ -20,6 +20,11 @@ const (
 	// landingGrace is how long a landing wait reads the head subject alone before it syncs, since
 	// the source stores a value a moment after its write, and a sync costs an ordinary write.
 	landingGrace = 200 * time.Millisecond
+	// fallbackSkipWindow is how long after h.sync was last stored, with Settings.ClockSkew added, a
+	// collection pass's fallback puts no sync of its own and waits for that one: an hour, never the
+	// pass interval, so across every replica the collector stores at most one fallback sync in each
+	// hour, whatever the replica count and the pass interval.
+	fallbackSkipWindow = time.Hour
 )
 
 // errLandingWait is a landing wait that passed landing_wait: the caller answers unavailable with
@@ -203,6 +208,109 @@ func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEp
 		return false, err
 	}
 	return true, nil
+}
+
+// fallbackSync is a collection pass's one fallback sync, on conn, the pass's attempt for it: at most
+// one sync, two puts and one wait. It reads h.sync at the leader; when the key was stored less than
+// fallbackSkipWindow plus S before the service's clock, it puts nothing and waits for that revision,
+// since that sync proves every head written before it. Otherwise it puts a sync conditional on the
+// revision it read, a settling write from the reserve, sent once more on the same condition when
+// its answer does not come; a refused put means another sync came first, so it reads h.sync again
+// and waits for that one. The wait is syncLanded's, at most landing_wait, and landed is false once
+// that passed.
+func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client) (landed bool, err error) {
+	revision, at, err := s.syncKey(ctx, conn)
+	if err != nil {
+		return false, err
+	}
+	if revision == 0 || s.now().Sub(at) >= fallbackSkipWindow+s.settings.ClockSkew {
+		if revision, err = s.putFallbackSync(ctx, conn, revision); err != nil {
+			return false, err
+		}
+	}
+	epoch, err := s.currentHeadEpoch(ctx, conn)
+	if err != nil {
+		return false, err
+	}
+	return s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
+		return s.syncLanded(wait, conn, epoch, revision)
+	})
+}
+
+// syncKey is h.sync's last revision and stored time, read at the leader of the bucket's stream: 0
+// while the key holds no message.
+func (s *Service) syncKey(ctx context.Context, conn *bus.Client) (uint64, time.Time, error) {
+	msg, err := conn.LastBySubject(ctx, contextRecordsStream, native.ContextSyncKeySubject)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return 0, time.Time{}, nil
+	}
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("read the key %s: %w", native.ContextSyncKey, err)
+	}
+	return msg.Sequence, msg.Time, nil
+}
+
+// putFallbackSync puts a nonce to h.sync conditional on its revision revision, as a settling write,
+// and answers the revision a wait proves the pass's heads by: the put's own, or, where the put was
+// refused or neither of its two sends was answered, h.sync's revision read again.
+func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revision uint64) (uint64, error) {
+	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: id.New()})
+	if err != nil {
+		return 0, err
+	}
+	for sent := 1; ; sent++ {
+		if _, err := s.admit(ctx, softlimit.Settling, syncCharge(uint64(native.JSONSequenceMax), body)); err != nil {
+			return 0, err
+		}
+		s.hooks.bucketWrites(ctx, native.ContextSyncKeySubject)
+		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		stored, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body, revision)
+		cancel()
+		switch {
+		case err == nil:
+			return stored, nil
+		case errors.Is(err, bus.ErrUnacknowledged) && sent < 2 && ctx.Err() == nil:
+			continue
+		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrUnacknowledged) && ctx.Err() == nil:
+			current, _, err := s.syncKey(ctx, conn)
+			return current, err
+		}
+		return 0, fmt.Errorf("write the fallback sync at %d: %w", revision, err)
+	}
+}
+
+// awaitLanded is one landing wait of a collection pass: it asks landed every landingPoll until it
+// answers true, at most landing_wait, and counts the wait among the landing waits. done is false
+// once landing_wait passed while ctx lasts.
+func (s *Service) awaitLanded(ctx context.Context, landed func(context.Context) (bool, error)) (done bool, err error) {
+	records, err := s.records()
+	if err != nil {
+		return false, err
+	}
+	started := time.Now()
+	defer func() {
+		records.landingWaits.Inc()
+		records.landingSeconds.Observe(time.Since(started).Seconds())
+	}()
+	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
+	defer cancel()
+	for {
+		done, err := landed(wait)
+		if err != nil {
+			if ctx.Err() == nil && wait.Err() != nil {
+				return false, nil
+			}
+			return false, err
+		}
+		if done {
+			return true, nil
+		}
+		select {
+		case <-time.After(landingPoll):
+		case <-wait.Done():
+			return false, ctx.Err()
+		}
+	}
 }
 
 // confirm writes the confirmation of h's unconfirmed registration, for a reader that did not

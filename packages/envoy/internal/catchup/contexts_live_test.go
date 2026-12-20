@@ -1088,6 +1088,125 @@ func TestAContextSubjectWithNoRecordAnswersUnknown(t *testing.T) {
 	c.noRecords("the tail check and the retirement of a context with no record")
 }
 
+// The third history of case (25h): while no collection pass has run, the replica's own collection
+// held off by its first hour, the bucket's current generation has no generation key. A new context's
+// challenge carries no generation_seen, and its registration stores no generation key. A collection
+// pass then creates g.<generation> once, with an empty body, and a second new context's challenge
+// carries that key's stored time, as the bucket's stream holds it, as generation_seen.
+func TestAMissingHeadsChallengeCarriesTheGenerationKeysStoredTimeOnceAPassCreatedIt(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	key, err := listenerwire.CatchupGenerationKey(r.writer.ContextRecordsIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := r.contextOf(1, rigSession, 0)
+	if challenge := challenged(t, "the first new context's registration", first.registerWith(first.registerRequest(alphaTopic))); !challenge.GenerationSeen.IsZero() {
+		t.Errorf("the challenge before any pass carries generation_seen %s, want none", challenge.GenerationSeen)
+	}
+	if msg, held := collectionKey(t, r, key); held {
+		t.Fatalf("the registration stored the generation key: %+v", msg)
+	}
+	collectionPass(t, passCollector(a))
+	created := collectionPresent(t, r, key)
+	if len(created.Data) != 0 {
+		t.Errorf("the pass stored the generation key with the body %q, want none", created.Data)
+	}
+	second := r.contextOf(1, rigSession, 1)
+	if challenge := challenged(t, "the second new context's registration", second.registerWith(second.registerRequest(alphaTopic))); !challenge.GenerationSeen.Equal(created.Time) {
+		t.Errorf("the challenge after the pass carries generation_seen %s, want the key's stored time %s", challenge.GenerationSeen, created.Time)
+	}
+	if msg := collectionPresent(t, r, key); msg.Sequence != created.Sequence {
+		t.Errorf("a registration stored the generation key again at %d, after the pass's %d", msg.Sequence, created.Sequence)
+	}
+}
+
+// restoreBucket restores envoy_context_records from a snapshot taken now, every proxy of the rig cut
+// meanwhile, as a restore that starts a new generation: the restored stream names its restore in a
+// recovery record, which gives it a new identity, and the next epoch's source takes its records from
+// the write after the snapshot's last.
+func restoreBucket(t *testing.T, r *rig) {
+	t.Helper()
+	ctx := testnats.Context(t)
+	proxies := r.proxies()
+	for _, proxy := range proxies {
+		proxy.Cut()
+	}
+	previous := r.writer.ContextRecordsIdentity()
+	boundary := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	notifications := r.streamInfo(bus.Stream).Config
+	epoch := nextHeadEpoch(t, notifications.Sources)
+	snapshot, err := testnats.SnapshotStream(ctx, r.operator, catchuptest.ContextRecordsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifications.Sources = nil
+	if _, err := r.js.UpdateStream(ctx, notifications); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.js.DeleteStream(ctx, catchuptest.ContextRecordsStream); err != nil {
+		t.Fatal(err)
+	}
+	r.cluster.AwaitMetaApplied(t)
+	if err := testnats.RestoreStream(ctx, r.operator, catchuptest.ContextRecordsStream, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, catchuptest.ContextRecordsStream)
+	writeBucketRecovery(t, r, previous, boundary, epoch)
+	catchuptest.AttachHeadSource(t, r.cluster, epoch, boundary+1)
+	for _, proxy := range proxies {
+		proxy.Restore()
+	}
+}
+
+// The fourth history of case (25h): after a pass created the current generation's key, the bucket is
+// restored from a snapshot that holds that key, which starts a new generation. A new context's
+// challenge before the next pass carries no generation_seen; the next pass creates the new
+// generation's key, and a challenge after it carries that key's stored time, after the restore.
+// Later passes, past 72 hours, store neither generation's key again and delete neither.
+func TestABucketRestoreGivesANewGenerationKeyThatLaterPassesLeaveAlone(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	collector := passCollector(a)
+	collectionPass(t, collector)
+	earlier, err := listenerwire.CatchupGenerationKey(r.writer.ContextRecordsIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlierKey := collectionPresent(t, r, earlier)
+	restored := time.Now()
+	restoreBucket(t, r)
+	awaitServing(t, r, a)
+	current, err := listenerwire.CatchupGenerationKey(r.writer.ContextRecordsIdentity())
+	if err != nil || current == earlier {
+		t.Fatalf("the restore left the generation key %s (%v), want a new generation's", current, err)
+	}
+	first := r.contextOf(1, rigSession, 0)
+	if challenge := challenged(t, "the new context's registration after the restore", first.registerWith(first.registerRequest(alphaTopic))); !challenge.GenerationSeen.IsZero() {
+		t.Errorf("the challenge before the next pass carries generation_seen %s, want none", challenge.GenerationSeen)
+	}
+	collectionPass(t, collector)
+	created := collectionPresent(t, r, current)
+	if !created.Time.After(restored) {
+		t.Errorf("the new generation's key was stored at %s, not after the restore at %s", created.Time, restored)
+	}
+	second := r.contextOf(1, rigSession, 1)
+	if challenge := challenged(t, "a new context's registration after the next pass", second.registerWith(second.registerRequest(alphaTopic))); !challenge.GenerationSeen.Equal(created.Time) {
+		t.Errorf("the challenge after the next pass carries generation_seen %s, want the new key's stored time %s", challenge.GenerationSeen, created.Time)
+	}
+	for range 2 {
+		clock.advance(73 * time.Hour)
+		collectionPass(t, collector)
+		for _, kept := range []bus.SubjectMessage{earlierKey, created} {
+			key := strings.TrimPrefix(kept.Subject, "$KV."+native.ContextRecordsBucket+".")
+			if msg := collectionPresent(t, r, key); msg.Sequence != kept.Sequence {
+				t.Errorf("a later pass left the generation key %s at %d, want %d", key, msg.Sequence, kept.Sequence)
+			}
+		}
+	}
+}
+
 // A retry of a registration whose answer was lost, the same change under a fresh request id,
 // returns the registration's first commit answer and pair and the triple it captured, its
 // mailbox_stream_id included, not a fresh capture, with seq equal to registration_seq, and writes no
@@ -1573,7 +1692,7 @@ func TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt(t *testing.T) {
 		result, refusal := c.retireAs(change)
 		stored(t, "the retirement", result, refusal)
 		clock.advance(73 * time.Hour)
-		if err := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx).Commit(testnats.Context(t)); err != nil {
+		if err := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx).Collect(testnats.Context(t)); err != nil {
 			t.Fatal(err)
 		}
 		h := r.writer.Head(c.sid, c.ctx)

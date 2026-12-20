@@ -32,11 +32,12 @@ const (
 )
 
 // head is what a context's head key holds, read at the leader of the bucket's stream: its last
-// revision (0 for a key that holds no message), and either a delete or purge marker, a creation
-// record, a head value, or nothing.
+// revision (0 for a key that holds no message) and that message's stored time, and either a delete
+// or purge marker, a creation record, a head value, or nothing.
 type head struct {
 	sid, cid string
 	revision uint64
+	at       time.Time
 	marker   bool
 	creation *listenerwire.CatchupContextCreation
 	value    *listenerwire.CatchupContextHead
@@ -127,7 +128,7 @@ func (s *Service) readHead(ctx context.Context, conn *bus.Client, sid, cid strin
 	if err != nil {
 		return head{}, fmt.Errorf("read the head key %s: %w", key, err)
 	}
-	h.revision = msg.Sequence
+	h.revision, h.at = msg.Sequence, msg.Time
 	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
 		h.marker = true
 		return h, nil

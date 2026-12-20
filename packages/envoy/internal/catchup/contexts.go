@@ -281,7 +281,7 @@ func (s *Service) settle(ctx context.Context, conn *bus.Client, c classification
 // written over: a text proves itself by its key's digest, and an authority part was stored only
 // with bytes that hash to the context.
 func (s *Service) ensureKey(ctx context.Context, conn *bus.Client, sid, cid, key string, value []byte) error {
-	return s.storeFenced(ctx, conn, sid, cid, key, value, textRestoreAge)
+	return s.storeFenced(ctx, conn, sid, cid, key, value, textRestoreAge, 0)
 }
 
 // storeTexts stores the text of each of topics of context cid of session sid (ensureKey).
@@ -316,7 +316,7 @@ func (s *Service) refreshTexts(ctx context.Context, conn *bus.Client, sid, cid s
 		if err != nil {
 			return err
 		}
-		if err := s.storeFenced(ctx, conn, sid, cid, key, nil, textRestoreAge); err != nil {
+		if err := s.storeFenced(ctx, conn, sid, cid, key, nil, textRestoreAge, 0); err != nil {
 			return err
 		}
 	}

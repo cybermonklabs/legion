@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,9 +16,13 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -104,6 +109,13 @@ func collectionPass(t *testing.T, c *catchup.CollectorForTest) {
 	}
 }
 
+// staysAfterCollection reports whether subject is a key of envoy_context_records that no collection
+// deletes: h.sync, and the generation key a pass creates.
+func staysAfterCollection(subject string) bool {
+	_, generation := listenerwire.ParseCatchupGenerationKey(strings.TrimPrefix(subject, "$KV."+native.ContextRecordsBucket+"."))
+	return generation || subject == native.ContextSyncKeySubject
+}
+
 func TestCollectionKeepsTheAcceptedSetAndFollowsAfterEarlierRecordsExpire(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
@@ -175,14 +187,8 @@ func TestCollectionDeletesRetiredKeysAfterItsRecordAndTheHeadLast(t *testing.T) 
 	c.retired()
 	clock.advance(73 * time.Hour)
 	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
-	attempt, err := collector.Read(testnats.Context(t), rigSession, c.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := attempt.Prepare(testnats.Context(t), false); err != nil {
-		t.Fatal(err)
-	}
-	if err := attempt.Commit(testnats.Context(t)); err != nil {
+	attempt := collectionAttempt(t, collector, c.ctx)
+	if err := attempt.Collect(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	collected := r.writer.Head(rigSession, c.ctx)
@@ -190,7 +196,7 @@ func TestCollectionDeletesRetiredKeysAfterItsRecordAndTheHeadLast(t *testing.T) 
 		t.Fatalf("collection record = %+v; want the head, authority and text counted", collected)
 	}
 	r.writer.Landed(rigSession, c.ctx, collected.Revision)
-	if err := attempt.Delete(testnats.Context(t)); err != nil {
+	if err := attempt.DeleteHeads(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	headKey, _ := native.ContextHeadKey(rigSession, c.ctx)
@@ -209,10 +215,14 @@ func TestCollectionDeletesRetiredKeysAfterItsRecordAndTheHeadLast(t *testing.T) 
 	other.registered()
 }
 
+// A write of the head key that lands between the fourth step's read of it and its collection record
+// refuses the record, and the step deletes nothing.
 func TestCollectionCASLossEndsTheAttemptBeforeAnyDelete(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now})
+	hold := newBucketHold()
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{BucketWriting: hold.writing}})
+	t.Cleanup(hold.end)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered()
 	const orphan = "notifications.test.collect.cas"
@@ -220,23 +230,24 @@ func TestCollectionCASLossEndsTheAttemptBeforeAnyDelete(t *testing.T) {
 	r.writer.WriteKey(key, []byte(orphan), 0)
 	clock.advance(73 * time.Hour)
 	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
-	attempt, err := collector.Read(testnats.Context(t), rigSession, c.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := attempt.Prepare(testnats.Context(t), false); err != nil {
-		t.Fatal(err)
-	}
+	attempt := collectionAttempt(t, collector, c.ctx)
+	hold.arm(catchuptest.HeadKey(t, c.sid, c.ctx))
+	done := make(chan error, 1)
+	go func() { done <- attempt.Collect(testnats.Context(t)) }()
+	testwait.Receive(t, "the collection record's append", hold.reached)
 	c.followed("notifications.test.collect.winner")
-	if err := attempt.Commit(testnats.Context(t)); !catchup.CollectionConflictForTest(err) {
+	hold.end()
+	if err := testwait.Receive(t, "the collection step's end", done); !catchup.CollectionConflictForTest(err) {
 		t.Fatalf("collection CAS = %v, want a lost head revision", err)
 	}
-	if err := attempt.Delete(testnats.Context(t)); err != nil {
+	if err := attempt.DeleteHeads(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	collectionPresent(t, r, key)
 }
 
+// A change that stores again a text after the collection record, while the collector's delete of
+// that text is in flight, keeps it: the delete is conditional on the revision the step read again.
 func TestCollectionDeletesLoseToAChangeAfterTheCollectionRecord(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
@@ -248,19 +259,19 @@ func TestCollectionDeletesLoseToAChangeAfterTheCollectionRecord(t *testing.T) {
 	r.writer.WriteKey(key, []byte(topic), 0)
 	clock.advance(73 * time.Hour)
 	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
-	attempt, err := collector.Read(testnats.Context(t), rigSession, c.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := attempt.Prepare(testnats.Context(t), false); err != nil {
-		t.Fatal(err)
-	}
-	if err := attempt.Commit(testnats.Context(t)); err != nil {
-		t.Fatal(err)
+	attempt := collectionAttempt(t, collector, c.ctx)
+	deleting := a.pinned.Withhold("$KV."+native.ContextRecordsBucket+"."+key, "KV-Operation: DEL")
+	defer deleting.Release()
+	done := make(chan error, 1)
+	go func() { done <- attempt.Collect(testnats.Context(t)) }()
+	testwait.Receive(t, "the collector's delete of the text", deleting.Held())
+	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Collect == nil {
+		t.Fatalf("the collector deletes a text before its collection record: %+v", h)
 	}
 	c.followed(topic)
 	before := collectionPresent(t, r, key)
-	if err := attempt.Delete(testnats.Context(t)); err != nil {
+	deleting.Release()
+	if err := testwait.Receive(t, "the collection step's end", done); err != nil {
 		t.Fatal(err)
 	}
 	after := collectionPresent(t, r, key)
@@ -291,14 +302,8 @@ func TestCollectionKeepsLostAndASecondCollectorFinishesAnAbandonedCreation(t *te
 			clock.advance(73 * time.Hour)
 			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
 			if kind == "creation with landed collect" {
-				attempt, err := collector.Read(testnats.Context(t), rigSession, cid)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := attempt.Prepare(testnats.Context(t), false); err != nil {
-					t.Fatal(err)
-				}
-				if err := attempt.Commit(testnats.Context(t)); err != nil {
+				attempt := collectionAttempt(t, collector, cid)
+				if err := attempt.Collect(testnats.Context(t)); err != nil {
 					t.Fatal(err)
 				}
 				r.writer.Landed(rigSession, cid, r.writer.Head(rigSession, cid).Revision)
@@ -360,7 +365,7 @@ func TestCollectionMarkersExpireAndRegistrationReplacesAStandingMarker(t *testin
 			t.Fatal(err)
 		}
 		for subject := range status.Subjects {
-			if subject != native.ContextSyncKeySubject {
+			if !staysAfterCollection(subject) {
 				return false, false
 			}
 		}
@@ -472,16 +477,21 @@ func TestCollectionPurgeMarkerIsNotAContextRecord(t *testing.T) {
 	other.registered()
 }
 
-func collectionAttempt(t *testing.T, collector *catchup.CollectorForTest, cid string) *catchup.CollectionAttemptForTest {
+// collectionAttempt is a pass of the context cid of rigSession alone through its third step: its
+// scan, its proof of the head's landing and its fallback, failing t when a step leaves the context.
+func collectionAttempt(t *testing.T, collector *catchup.CollectorForTest, cid string) *catchup.CollectionPassForTest {
 	t.Helper()
-	attempt, err := collector.Read(testnats.Context(t), rigSession, cid)
+	p, err := collector.ScanContext(testnats.Context(t), rigSession, cid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := attempt.Prepare(testnats.Context(t), false); err != nil {
+	if err := p.Prove(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	return attempt
+	if err := p.Fallback(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func collectionPart(c *contextClient, verb listenerwire.CatchupVerb, request native.ContextPartRequest) {
@@ -540,6 +550,9 @@ func TestCollectionBeforeAManifestAnswersTextMissingThenAcceptsTheRestoredText(t
 	collectionPresent(t, r, collectionTopic(t, c.ctx, topic))
 }
 
+// A pass stopped after its scan, or after its proof of the head, and resumed after a follow of the
+// text and another replica's whole pass, decides from what its fourth step reads again: the
+// committed follow's text stays.
 func TestCollectionAnInterruptedRevisionOrHeadReadCannotDeleteACommittedFollow(t *testing.T) {
 	for _, stopAfterHead := range []bool{false, true} {
 		t.Run(strconv.FormatBool(stopAfterHead), func(t *testing.T) {
@@ -554,12 +567,12 @@ func TestCollectionAnInterruptedRevisionOrHeadReadCannotDeleteACommittedFollow(t
 			r.writer.WriteKey(key, []byte(topic), 0)
 			clock.advance(73 * time.Hour)
 			first := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
-			attempt, err := first.Read(testnats.Context(t), rigSession, c.ctx)
+			attempt, err := first.ScanContext(testnats.Context(t), rigSession, c.ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if stopAfterHead {
-				if err := attempt.Prepare(testnats.Context(t), false); err != nil {
+				if err := attempt.Prove(testnats.Context(t)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -567,18 +580,17 @@ func TestCollectionAnInterruptedRevisionOrHeadReadCannotDeleteACommittedFollow(t
 			clock.advance(73 * time.Hour)
 			collectionPass(t, catchup.NewCollectorForTest(b.service, catchup.CollectionAgesForTest{}))
 			if !stopAfterHead {
-				if err := attempt.Prepare(testnats.Context(t), false); err != nil {
+				if err := attempt.Prove(testnats.Context(t)); err != nil {
 					t.Fatal(err)
 				}
 			}
-			err = attempt.Commit(testnats.Context(t))
-			if stopAfterHead && !catchup.CollectionConflictForTest(err) {
-				t.Fatalf("stopped collection's head CAS = %v, want a revision conflict", err)
-			}
-			if !stopAfterHead && err != nil {
+			if err := attempt.Fallback(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}
-			if err := attempt.Delete(testnats.Context(t)); err != nil {
+			if err := attempt.Collect(testnats.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			if err := attempt.DeleteHeads(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}
 			collectionPresent(t, r, key)
@@ -607,12 +619,18 @@ func TestCollectionRetiredHeadDeleteAndAuthorityDeletesLoseToRegistration(t *tes
 	clock.advance(73 * time.Hour)
 	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
 	attempt := collectionAttempt(t, collector, c.ctx)
-	if err := attempt.Commit(testnats.Context(t)); err != nil {
-		t.Fatal(err)
-	}
+	deleting := a.pinned.Withhold("", "KV-Operation: DEL")
+	defer deleting.Release()
+	done := make(chan error, 1)
+	go func() { done <- attempt.Collect(testnats.Context(t)) }()
+	testwait.Receive(t, "the collector's first key delete", deleting.Held())
 	collectionMultipartRegister(c, parts, "notifications.test.collect.new.registration")
 	registered := r.writer.Head(rigSession, c.ctx)
-	if err := attempt.Delete(testnats.Context(t)); err != nil {
+	deleting.Release()
+	if err := testwait.Receive(t, "the collection step's end", done); err != nil {
+		t.Fatal(err)
+	}
+	if err := attempt.DeleteHeads(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	h := r.writer.Head(rigSession, c.ctx)
@@ -698,7 +716,7 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{MarkerTTL: "1s"})
 			if row.next {
 				first := collectionAttempt(t, collector, c.ctx)
-				if err := first.Commit(testnats.Context(t)); err != nil {
+				if err := first.Collect(testnats.Context(t)); err != nil {
 					t.Fatal(err)
 				}
 				r.writer.Landed(c.sid, c.ctx, r.writer.Head(c.sid, c.ctx).Revision)
@@ -855,7 +873,7 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 		seen := 0
 		messages := uint64(0)
 		for subject, count := range status.Subjects {
-			if subject == native.ContextSyncKeySubject {
+			if staysAfterCollection(subject) {
 				continue
 			}
 			if !wanted[subject] {
@@ -1034,14 +1052,14 @@ func TestCollectionHeadDeleteCannotStrandANewOrRewrittenKey(t *testing.T) {
 			clock.advance(73 * time.Hour)
 			collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
 			attempt := collectionAttempt(t, collector, c.ctx)
-			if err := attempt.Commit(testnats.Context(t)); err != nil {
+			if err := attempt.Collect(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}
 			headSubject, _ := native.ContextHeadKeySubject(c.sid, c.ctx)
-			held := a.proxy.Withhold(headSubject, "KV-Operation: DEL\r\n")
+			held := a.pinned.Withhold(headSubject, "KV-Operation: DEL\r\n")
 			defer held.Release()
 			done := make(chan error, 1)
-			go func() { done <- attempt.Delete(testnats.Context(t)) }()
+			go func() { done <- attempt.DeleteHeads(testnats.Context(t)) }()
 			select {
 			case <-held.Held():
 			case <-testnats.Context(t).Done():
@@ -1089,7 +1107,7 @@ func TestCollectionRejectsAnInvalidContextWithoutWriting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).Read(testnats.Context(t), rigSession, "not-a-context"); err == nil {
+	if _, err := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}).ScanContext(testnats.Context(t), rigSession, "not-a-context"); err == nil {
 		t.Fatal("collector accepted an invalid context")
 	}
 	after, err := client.StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "")
@@ -1210,11 +1228,7 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 func TestCollectionSettlesItsRecordAndHeadDeleteAtTheSoftLimit(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, env: []string{
-		catchup.NotificationsSoftLimitSetting + "=1048576",
-		catchup.ReadingAgeSetting + "=250ms",
-		catchup.WriterBytesSetting + "=1048576",
-	}})
+	a := r.start("a", 0, replicaConfig{now: clock.now, env: collectionSoftLimitEnv()})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered("notifications.test.collect.softlimit")
 	c.retired()
@@ -1223,23 +1237,7 @@ func TestCollectionSettlesItsRecordAndHeadDeleteAtTheSoftLimit(t *testing.T) {
 	other := r.contextOf(1, rigSession, 1)
 	request := acknowledging(other.registerRequest(), challenged(t, "the new context's registration", other.registerWith(other.registerRequest())).Challenge)
 	client := &bus.Client{Conn: r.operator}
-	fill := []byte(strings.Repeat("x", 262144))
-	for {
-		status, err := client.StreamStatus(testnats.Context(t), bus.Stream, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if status.Bytes >= 1048576 {
-			break
-		}
-		r.writer.Notification(alphaTopic, fill)
-	}
-	// A reading taken before the fill admits ordinary writes until it is older than τ, 250ms.
-	filled := time.Now()
-	testwait.Until(t, "the replica's reading from before the fill to pass the reading age", func() (time.Duration, bool) {
-		since := time.Since(filled)
-		return since, since > 250*time.Millisecond
-	})
+	fillToTheSoftLimit(t, r)
 	before, err := client.StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "")
 	if err != nil {
 		t.Fatal(err)
@@ -1494,14 +1492,14 @@ func TestCollectionWaitsForItsOwnRecordBeforeDeletingTheHead(t *testing.T) {
 	attempt := collectionAttempt(t, collector, c.ctx)
 	pauseHeadSource(t, r, 1)
 	defer resumeHeadSource(t, r, 1)
-	if err := attempt.Commit(testnats.Context(t)); err != nil {
+	if err := attempt.Collect(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	collected := r.writer.Head(c.sid, c.ctx)
 	if collected.Value == nil || collected.Value.Collect == nil {
 		t.Fatalf("collector wrote no collection record: %+v", collected)
 	}
-	if err := attempt.Delete(testnats.Context(t)); !catchup.CollectionLandingWaitForTest(err) {
+	if err := attempt.DeleteHeads(testnats.Context(t)); !catchup.CollectionLandingWaitForTest(err) {
 		t.Fatalf("head deletion with its collection record unlanded = %v; want landing_wait", err)
 	}
 	if h := r.writer.Head(c.sid, c.ctx); h.Marker || h.Revision != collected.Revision {
@@ -1509,7 +1507,7 @@ func TestCollectionWaitsForItsOwnRecordBeforeDeletingTheHead(t *testing.T) {
 	}
 	resumeHeadSource(t, r, 1)
 	r.writer.Landed(c.sid, c.ctx, collected.Revision)
-	if err := attempt.Delete(testnats.Context(t)); err != nil {
+	if err := attempt.DeleteHeads(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	head, _ := native.ContextHeadKey(c.sid, c.ctx)
@@ -1531,7 +1529,7 @@ func TestCollectionDeletionMarkersLeaveTheBucket(t *testing.T) {
 			t.Fatal(err)
 		}
 		for subject := range status.Subjects {
-			if subject != native.ContextSyncKeySubject {
+			if !staysAfterCollection(subject) {
 				return false, false
 			}
 		}
@@ -1539,9 +1537,9 @@ func TestCollectionDeletionMarkersLeaveTheBucket(t *testing.T) {
 	})
 }
 
-// A key that a change on another replica stores after the collector's revision read is in no
-// candidate set of that attempt, so only the collector's read after its last chosen delete can see
-// it: the head key stays, and the next pass collects the key and then the head key.
+// A key that a change on another replica stores after the collector's scan is in no candidate set
+// of that pass, so only the collector's read before its head delete can see it: the head key stays,
+// and the next pass collects the key and then the head key.
 func TestCollectionHeadDeleteKeepsAKeyStoredAfterItsRevisionRead(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
@@ -1552,7 +1550,7 @@ func TestCollectionHeadDeleteKeepsAKeyStoredAfterItsRevisionRead(t *testing.T) {
 	c.retired()
 	clock.advance(73 * time.Hour)
 	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
-	attempt, err := collector.Read(testnats.Context(t), rigSession, c.ctx)
+	attempt, err := collector.ScanContext(testnats.Context(t), rigSession, c.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1563,14 +1561,10 @@ func TestCollectionHeadDeleteKeepsAKeyStoredAfterItsRevisionRead(t *testing.T) {
 	if err != nil || answer.Stored != 1 {
 		t.Fatalf("the part request on the other replica = %+v, %v; want its text stored", answer, err)
 	}
-	if err := attempt.Prepare(testnats.Context(t), false); err != nil {
-		t.Fatal(err)
-	}
-	if err := attempt.Commit(testnats.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	if err := attempt.Delete(testnats.Context(t)); err != nil {
-		t.Fatal(err)
+	for _, step := range []func(context.Context) error{attempt.Prove, attempt.Fallback, attempt.Collect, attempt.DeleteHeads} {
+		if err := step(testnats.Context(t)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	key := collectionTopic(t, c.ctx, topic)
 	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Collect == nil {
@@ -1594,7 +1588,7 @@ func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) 
 	c.retired()
 	clock.advance(73 * time.Hour)
 	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
-	if err := attempt.Commit(testnats.Context(t)); err != nil {
+	if err := attempt.Collect(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	r.writer.Landed(c.sid, c.ctx, r.writer.Head(c.sid, c.ctx).Revision)
@@ -1603,12 +1597,13 @@ func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The authority part's marker takes the next sequence and the head key's marker the one after.
-	headMarker := before.LastSequence + 2
-	ack := a.proxy.WithholdPublishAck(catchuptest.ContextRecordsStream, headMarker)
+	// The fourth step stored the authority part's marker, so the head key's marker takes the next
+	// sequence.
+	headMarker := before.LastSequence + 1
+	ack := a.pinned.WithholdPublishAck(catchuptest.ContextRecordsStream, headMarker)
 	defer ack.Release()
 	done := make(chan error, 1)
-	go func() { done <- attempt.Delete(testnats.Context(t)) }()
+	go func() { done <- attempt.DeleteHeads(testnats.Context(t)) }()
 	select {
 	case <-ack.Held():
 	case err := <-done:
@@ -1691,8 +1686,8 @@ func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	}
 }
 
-// A collector whose read of the context's keys fails after its chosen deletes keeps the head key,
-// and a later pass, from new reads, deletes it.
+// A collector whose read of the context's keys fails before its head delete keeps the head key, and
+// a later pass, from new reads, deletes it.
 func TestCollectionHeadDeleteAfterAFailedKeyReadKeepsTheHead(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
@@ -1703,19 +1698,19 @@ func TestCollectionHeadDeleteAfterAFailedKeyReadKeepsTheHead(t *testing.T) {
 	clock.advance(73 * time.Hour)
 	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
 	attempt := collectionAttempt(t, collector, c.ctx)
-	if err := attempt.Commit(testnats.Context(t)); err != nil {
+	if err := attempt.Collect(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	ckey, err := native.ContextCkey(c.sid, c.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := a.proxy.Withhold("$JS.API.STREAM.INFO."+catchuptest.ContextRecordsStream, ckey)
+	read := a.pinned.Withhold("$JS.API.STREAM.INFO."+catchuptest.ContextRecordsStream, ckey)
 	defer read.Release()
 	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- attempt.Delete(ctx) }()
+	go func() { done <- attempt.DeleteHeads(ctx) }()
 	select {
 	case <-read.Held():
 	case err := <-done:
@@ -1743,8 +1738,8 @@ func TestCollectionHeadDeleteAfterAFailedKeyReadKeepsTheHead(t *testing.T) {
 
 // A change stores again each old text it touches before it commits, a topic it stops following
 // included, so a delete the collector chose before the change loses to it: a topic the context
-// left more than 72 hours ago is unfollowed again after the collection record, by a request and by
-// a manifest.
+// left more than 72 hours ago is unfollowed again while the collector's delete of its text is in
+// flight, by a request and by a manifest.
 func TestCollectionDeletesLoseToAnUnfollowThatTouchesTheirText(t *testing.T) {
 	for _, manifest := range []bool{false, true} {
 		t.Run(strconv.FormatBool(manifest), func(t *testing.T) {
@@ -1758,10 +1753,12 @@ func TestCollectionDeletesLoseToAnUnfollowThatTouchesTheirText(t *testing.T) {
 			c.unfollowed(topic)
 			clock.advance(73 * time.Hour)
 			attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
-			if err := attempt.Commit(testnats.Context(t)); err != nil {
-				t.Fatal(err)
-			}
 			key := collectionTopic(t, c.ctx, topic)
+			deleting := a.pinned.Withhold("$KV."+native.ContextRecordsBucket+"."+key, "KV-Operation: DEL")
+			defer deleting.Release()
+			done := make(chan error, 1)
+			go func() { done <- attempt.Collect(testnats.Context(t)) }()
+			testwait.Receive(t, "the collector's delete of the text", deleting.Held())
 			before := collectionPresent(t, r, key)
 			if manifest {
 				digest, _ := native.TopicDigest(topic)
@@ -1773,7 +1770,8 @@ func TestCollectionDeletesLoseToAnUnfollowThatTouchesTheirText(t *testing.T) {
 			} else {
 				c.unfollowed(topic)
 			}
-			if err := attempt.Delete(testnats.Context(t)); err != nil {
+			deleting.Release()
+			if err := testwait.Receive(t, "the collection step's end", done); err != nil {
 				t.Fatal(err)
 			}
 			if after := collectionPresent(t, r, key); after.Sequence <= before.Sequence {
@@ -1908,4 +1906,818 @@ func headerValueOf(header map[string][]string, name string) string {
 		return values[0]
 	}
 	return ""
+}
+
+// collectionWaits is how many landing waits replica a has counted, its collector's among them.
+func collectionWaits(t *testing.T, a *replica) float64 {
+	t.Helper()
+	return landingSample(t, a.service, catchup.LandingWaitsSeries)
+}
+
+// passCollector is replica a's collection at R7's ages.
+func passCollector(a *replica) *catchup.CollectorForTest {
+	return catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+}
+
+// orphanText stores now the text of topic under the context cid of rigSession, a text no commit
+// names, and answers its key.
+func orphanText(t *testing.T, r *rig, cid, topic string) string {
+	t.Helper()
+	key := collectionTopic(t, cid, topic)
+	r.writer.WriteKey(key, []byte(topic), 0)
+	return key
+}
+
+// abandonedCreation writes the creation record of the context of index index of rigSession, as a
+// registration in parts that never sends its manifest leaves it, and an orphan text under it, and
+// answers the context and the text's key.
+func abandonedCreation(t *testing.T, r *rig, index int) (string, string) {
+	t.Helper()
+	cid := contextIDOf(t, rigSession, index)
+	r.writer.WriteHead(rigSession, cid, listenerwire.CatchupContextCreation{Create: true}, 0)
+	return cid, orphanText(t, r, cid, fmt.Sprintf("notifications.test.collect.abandoned.%d", index))
+}
+
+// landedHead waits until the value of c's head key has landed, and answers it.
+func landedHead(t *testing.T, r *rig, c *contextClient) catchuptest.StoredHead {
+	t.Helper()
+	h := r.writer.Head(c.sid, c.ctx)
+	r.writer.Landed(c.sid, c.ctx, h.Revision)
+	return h
+}
+
+// headMarked fails t unless the head key of context cid of rigSession holds a TTL deletion marker.
+func headMarked(t *testing.T, r *rig, cid string) {
+	t.Helper()
+	key, err := native.ContextHeadKey(rigSession, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collectionDeleted(t, r, key, "72h")
+}
+
+// dropContextRecords deletes from ENVOY_NOTIFICATIONS every record of a head subject and of the sync
+// subject, as their age does, so no read of the stream proves that a head landed.
+func dropContextRecords(t *testing.T, r *rig) {
+	t.Helper()
+	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &bus.Client{Conn: r.operator}
+	for from := uint64(1); ; {
+		msg, err := client.NextBySubject(testnats.Context(t), bus.Stream, native.ContextPrefix+">", from)
+		if errors.Is(err, bus.ErrNoMessage) {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := stream.DeleteMsg(testnats.Context(t), msg.Sequence); err != nil {
+			t.Fatal(err)
+		}
+		from = msg.Sequence + 1
+	}
+}
+
+// collectionSoftLimitEnv is the stand-in of the admission of dispatch://INFRA-7055 at
+// ENVOY_NOTIFICATIONS' soft limit of 1 MiB with a reading age of 250 ms, which fillToTheSoftLimit
+// reaches, and more.
+func collectionSoftLimitEnv(more ...string) []string {
+	return append([]string{
+		catchup.NotificationsSoftLimitSetting + "=1048576",
+		catchup.ReadingAgeSetting + "=250ms",
+		catchup.WriterBytesSetting + "=1048576",
+	}, more...)
+}
+
+// fillToTheSoftLimit stores notifications until ENVOY_NOTIFICATIONS holds collectionSoftLimitEnv's
+// soft limit, then waits until a reading taken before the fill is older than its reading age, from
+// which on ordinary writes are refused and settling writes admitted.
+func fillToTheSoftLimit(t *testing.T, r *rig) {
+	t.Helper()
+	client := &bus.Client{Conn: r.operator}
+	fill := []byte(strings.Repeat("x", 262144))
+	for {
+		status, err := client.StreamStatus(testnats.Context(t), bus.Stream, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.Bytes >= 1048576 {
+			break
+		}
+		r.writer.Notification(alphaTopic, fill)
+	}
+	filled := time.Now()
+	testwait.Until(t, "a reading from before the fill to pass the reading age", func() (time.Duration, bool) {
+		since := time.Since(filled)
+		return since, since > 250*time.Millisecond
+	})
+}
+
+// A pass waits at most twice and, after a wait that times out, waits no more, yet collects what its
+// second step proved: with the source paused, five abandoned creation heads that never landed join
+// the fallback, whose sync cannot land; the pass still deletes the old text of a registration proved
+// before the pause, and writes the collection record of a retirement proved before it, whose head it
+// keeps with no second wait. Once the source resumes, the next pass collects the rest.
+func TestAPassWaitsAtMostTwiceAndGoesOnAfterAWaitTimesOut(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
+	proved := r.contextOf(1, rigSession, 0)
+	proved.registered(alphaTopic)
+	orphan := orphanText(t, r, proved.ctx, "notifications.test.collect.waits.orphan")
+	retired := r.contextOf(1, rigSession, 1)
+	retired.registered(betaTopic)
+	retired.retired()
+	landedHead(t, r, proved)
+	landedHead(t, r, retired)
+	pauseHeadSource(t, r, 1)
+	defer resumeHeadSource(t, r, 1)
+	unproved := map[string]string{}
+	for index := 2; index < 7; index++ {
+		cid, key := abandonedCreation(t, r, index)
+		unproved[cid] = key
+	}
+	clock.advance(73 * time.Hour)
+	collector := passCollector(a)
+	before := collectionWaits(t, a)
+	collectionPass(t, collector)
+	if waits := collectionWaits(t, a) - before; waits != 1 {
+		t.Errorf("the pass whose fallback sync timed out counted %v landing waits, want that wait alone", waits)
+	}
+	collectionDeleted(t, r, orphan, "72h")
+	collectionDeleted(t, r, collectionTopic(t, retired.ctx, betaTopic), "72h")
+	if h := r.writer.Head(retired.sid, retired.ctx); h.Value == nil || h.Value.Collect == nil {
+		t.Errorf("the pass left the proved retirement's head %+v, want its collection record", h)
+	}
+	for cid, key := range unproved {
+		collectionPresent(t, r, key)
+		if h := r.writer.Head(rigSession, cid); h.Creation == nil || h.Creation.Collect != nil {
+			t.Errorf("the pass wrote over the unproved creation head of %s: %+v", cid, h)
+		}
+	}
+	resumeHeadSource(t, r, 1)
+	before = collectionWaits(t, a)
+	collectionPass(t, collector)
+	if waits := collectionWaits(t, a) - before; waits > 2 {
+		t.Errorf("the pass after the source resumed counted %v landing waits, want at most two", waits)
+	}
+	headMarked(t, r, retired.ctx)
+	for cid, key := range unproved {
+		collectionDeleted(t, r, key, "72h")
+		headMarked(t, r, cid)
+	}
+}
+
+// A due head whose own record has left ENVOY_NOTIFICATIONS, in a quiet bucket whose only due work is
+// its retired context's old text, at the soft limit (case 26a): no read proves the head, so the
+// pass's fallback sync, a settling write, proves it, and the pass collects the text and the head.
+func TestTheFallbackSyncProvesADueHeadAndThePassCollectsAtTheSoftLimit(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now, env: collectionSoftLimitEnv()})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	c.retired()
+	landedHead(t, r, c)
+	dropContextRecords(t, r)
+	fillToTheSoftLimit(t, r)
+	synced, _ := collectionKey(t, r, native.ContextSyncKey)
+	clock.advance(73 * time.Hour)
+	before := collectionWaits(t, a)
+	collectionPass(t, passCollector(a))
+	if waits := collectionWaits(t, a) - before; waits > 2 {
+		t.Errorf("the pass counted %v landing waits, want at most two", waits)
+	}
+	if sync, held := collectionKey(t, r, native.ContextSyncKey); !held || sync.Sequence <= synced.Sequence {
+		t.Errorf("the pass at the soft limit stored no fallback sync: h.sync holds %+v, %v, before %d", sync, held, synced.Sequence)
+	}
+	collectionDeleted(t, r, collectionTopic(t, c.ctx, alphaTopic), "72h")
+	headMarked(t, r, c.ctx)
+}
+
+// A replica that wrote the collection record of an abandoned creation head and deleted its keys,
+// but stopped before its head delete, leaves a head younger than the scan's 48-hour cutoff (case
+// 26b): the next pass, on another replica, meets it by the head-key read past that cutoff and deletes
+// it, with no wait of 48 or 72 hours.
+func TestTheNextPassDeletesAHeadLeftWithItsCollectionRecordPastTheScanCutoff(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	b := r.start("b", 2, replicaConfig{})
+	cid, key := abandonedCreation(t, r, 0)
+	r.writer.Landed(rigSession, cid, r.writer.Head(rigSession, cid).Revision)
+	clock.advance(73 * time.Hour)
+	first, err := passCollector(a).Scan(testnats.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []func(context.Context) error{first.Prove, first.Fallback, first.Collect} {
+		if err := step(testnats.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collectionDeleted(t, r, key, "72h")
+	if h := r.writer.Head(rigSession, cid); h.Creation == nil || h.Creation.Collect == nil {
+		t.Fatalf("the first replica left the head %+v, want its collection record", h)
+	}
+	collectionPass(t, passCollector(b))
+	headMarked(t, r, cid)
+}
+
+// The source stops after the keys of contexts it stored are due, and resumes 18 hours later (case
+// 26c): the first pass of the outage deletes the old text of a registration proved before it and the
+// texts of a due retirement, whose collection record cannot land, so each pass of the outage keeps
+// that head, waiting at most twice; the first pass after the source resumes deletes it.
+func TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
+	proved := r.contextOf(1, rigSession, 0)
+	proved.registered(alphaTopic)
+	orphan := orphanText(t, r, proved.ctx, "notifications.test.collect.outage.orphan")
+	retired := r.contextOf(1, rigSession, 1)
+	retired.registered(betaTopic)
+	retired.retired()
+	landedHead(t, r, proved)
+	landedHead(t, r, retired)
+	pauseHeadSource(t, r, 1)
+	defer resumeHeadSource(t, r, 1)
+	clock.advance(73 * time.Hour)
+	collector := passCollector(a)
+	for hour := range 18 {
+		before := collectionWaits(t, a)
+		collectionPass(t, collector)
+		if waits := collectionWaits(t, a) - before; waits > 2 {
+			t.Errorf("the pass %d hours into the outage counted %v landing waits, want at most two", hour, waits)
+		}
+		if hour == 0 {
+			collectionDeleted(t, r, orphan, "72h")
+			collectionDeleted(t, r, collectionTopic(t, retired.ctx, betaTopic), "72h")
+		}
+		if h := r.writer.Head(retired.sid, retired.ctx); h.Marker || h.Value == nil || h.Value.Collect == nil {
+			t.Fatalf("the pass %d hours into the outage left the retirement's head %+v, want its collection record kept", hour, h)
+		}
+		clock.advance(time.Hour)
+	}
+	resumeHeadSource(t, r, 1)
+	collectionPass(t, collector)
+	headMarked(t, r, retired.ctx)
+}
+
+// A context written every few minutes still loses its due text (case 26d): its head moves between
+// the scan and the second step, and again between the second step and the fourth, which proves the
+// newer head by its own record and decides from it.
+func TestAContextWrittenEveryFewMinutesStillLosesItsDueText(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	orphan := orphanText(t, r, c.ctx, "notifications.test.collect.busy.orphan")
+	clock.advance(73 * time.Hour)
+	p, err := passCollector(a).Scan(testnats.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, topic := range []string{betaTopic, gammaTopic} {
+		clock.advance(5 * time.Minute)
+		c.followed(topic)
+		if err := p.Prove(testnats.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.Fallback(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(5 * time.Minute)
+	c.unfollowed(betaTopic)
+	if err := p.Collect(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	collectionDeleted(t, r, orphan, "72h")
+	collectionPresent(t, r, collectionTopic(t, c.ctx, gammaTopic))
+	collectionPresent(t, r, collectionTopic(t, c.ctx, betaTopic))
+}
+
+// After a restore of ENVOY_NOTIFICATIONS alone, which attaches the next epoch's consumer (case 26g),
+// a pass proves by reads the head a follow wrote after it, whose record came through that consumer:
+// its epoch is read from the consumer the source names, not from the bucket's recovery chain, which
+// names none. The pass makes no landing wait and deletes the context's old text.
+func TestAPassAfterANotificationsRestoreProvesLandingThroughTheSourcesConsumer(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	landedHead(t, r, c)
+	r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+		RecoveryID: "test-written-notifications-recovery", PreviousStreamID: r.writer.NotificationsIdentity(),
+		StreamID: "notifications-after-restore", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
+	})
+	catchuptest.AttachHeadSource(t, r.cluster, 2, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq+1)
+	c.followed(betaTopic)
+	landedHead(t, r, c)
+	orphan := orphanText(t, r, c.ctx, "notifications.test.collect.restored.orphan")
+	clock.advance(73 * time.Hour)
+	before := collectionWaits(t, a)
+	collectionPass(t, passCollector(a))
+	if waits := collectionWaits(t, a) - before; waits != 0 {
+		t.Errorf("the pass counted %v landing waits, want none: the head's record came through the source's consumer", waits)
+	}
+	collectionDeleted(t, r, orphan, "72h")
+}
+
+// collectionHoldRig is a replica whose context c holds an old text stored below its registration's
+// head, on a collection clock 73 hours ahead, so a pass's fourth step writes a collection record on
+// that head; its log records go to logs.
+func collectionHoldRig(t *testing.T, hooks catchup.Hooks) (*rig, *replica, *contextClient, *logtest.Recorder, string) {
+	t.Helper()
+	r := newRig(t, rigConfig{})
+	logs := &logtest.Recorder{}
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: hooks, logger: slog.New(logs)})
+	c := r.contextOf(1, rigSession, 0)
+	orphan := orphanText(t, r, c.ctx, "notifications.test.collect.hold.orphan")
+	c.registered(alphaTopic)
+	landedHead(t, r, c)
+	clock.advance(73 * time.Hour)
+	return r, a, c, logs, orphan
+}
+
+// keptLossMark fails t unless the head of c is lost, the loss mark at revision.
+func keptLossMark(t *testing.T, r *rig, c *contextClient, revision uint64, what string) {
+	t.Helper()
+	if h := r.writer.Head(c.sid, c.ctx); h.Revision != revision || h.Value == nil || h.Value.Lost != listenerwire.CatchupLostKept {
+		t.Errorf("%s left the head %+v, want its loss mark at %d", what, h, revision)
+	}
+}
+
+// A writer hold with a restore of the bucket across a collection pass's fourth step on one context
+// (case 26k). In the first run the step reads the head and the bucket's identity on the replica's
+// pinned connection and is held before its collection record; the restore ends one revision below
+// the head and writes its loss mark at the head's revision, and the hold ends with that connection
+// gone. The held record answers bus.ErrConnectionEnded or bus.ErrUnacknowledged, is never sent on
+// the reconnecting connection, and the head keeps its loss mark; the next pass reads it again on the
+// replica's next pinned connection, and its collection record keeps lost. In the second run the hold
+// falls between the second step's proof and the fourth step, which reads the bucket's new identity
+// and leaves the context.
+func TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection(t *testing.T) {
+	t.Run("held before its collection record", func(t *testing.T) {
+		hold := newBucketHold()
+		r, a, c, logs, _ := collectionHoldRig(t, catchup.Hooks{BucketWriting: hold.writing})
+		t.Cleanup(hold.end)
+		collector := passCollector(a)
+		p := collectionAttempt(t, collector, c.ctx)
+		headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
+		hold.arm(headKey)
+		relayed, storeStart := a.pinned.Relayed(), len(a.subjects(t))
+		done := make(chan error, 1)
+		go func() { done <- p.Collect(testnats.Context(t)) }()
+		testwait.Receive(t, "the collection record's append", hold.reached)
+		lost := r.writer.Head(c.sid, c.ctx)
+		logged := len(logs.Records())
+		writerHold(t, r, c, listenerwire.CatchupLostKept)
+		awaitServing(t, r, a)
+		hold.end()
+		if err := testwait.Receive(t, "the held step's end", done); !errors.Is(err, bus.ErrConnectionEnded) && !errors.Is(err, bus.ErrUnacknowledged) {
+			t.Errorf("the held collection record answered %v, want %v or %v", err, bus.ErrConnectionEnded, bus.ErrUnacknowledged)
+		}
+		if !heldWriteEnded(logs.Records()[logged:]) {
+			t.Errorf("the replica logged no step that ended with %v or %v", bus.ErrConnectionEnded, bus.ErrUnacknowledged)
+		}
+		keptLossMark(t, r, c, lost.Revision, "the held collection record")
+		if n := countOf(a.subjects(t)[storeStart:], headKey); n != 0 {
+			t.Errorf("the replica published %s %d times on its reconnecting connection, want none", headKey, n)
+		}
+		collectionPass(t, collector)
+		if got := a.pinned.Relayed(); got != relayed+1 {
+			t.Errorf("the pinned proxy relayed %d connections after the next pass and %d before the held step, want one replacement", got, relayed)
+		}
+		if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Lost != listenerwire.CatchupLostKept || h.Value.Collect == nil {
+			t.Errorf("the next pass left the head %+v, want its collection record keeping lost", h)
+		}
+	})
+	t.Run("held between the proof and the fourth step", func(t *testing.T) {
+		r, a, c, _, orphan := collectionHoldRig(t, catchup.Hooks{})
+		p := collectionAttempt(t, passCollector(a), c.ctx)
+		lost := r.writer.Head(c.sid, c.ctx)
+		writerHold(t, r, c, listenerwire.CatchupLostKept)
+		awaitServing(t, r, a)
+		if err := p.Collect(testnats.Context(t)); err == nil {
+			t.Error("the fourth step after the restore answered no error, want the context left to the next pass")
+		}
+		keptLossMark(t, r, c, lost.Revision, "the fourth step after the restore")
+		collectionPresent(t, r, orphan)
+	})
+}
+
+// reuseRevisionsFrom makes the bucket's stream again, every proxy of the rig cut meanwhile, from the
+// messages it holds below from, each at its own sequence, so the bucket's next write takes revision
+// from again, and attaches the next epoch's source from there. restored names the restore in a
+// recovery record, which gives the bucket a new identity; otherwise the stream keeps its identity.
+func reuseRevisionsFrom(t *testing.T, r *rig, from uint64, restored bool) {
+	t.Helper()
+	ctx := testnats.Context(t)
+	proxies := r.proxies()
+	for _, proxy := range proxies {
+		proxy.Cut()
+	}
+	previous := r.writer.ContextRecordsIdentity()
+	var below []*jetstream.RawStreamMsg
+	for next := uint64(1); next < from; {
+		msg, err := catchup.NextBySubject(ctx, r.js, catchuptest.ContextRecordsStream, "$KV."+native.ContextRecordsBucket+".>", next)
+		if errors.Is(err, bus.ErrNoMessage) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read the bucket from %d: %v", next, err)
+		}
+		if msg.Sequence >= from {
+			break
+		}
+		below = append(below, msg)
+		next = msg.Sequence + 1
+	}
+	config := r.streamInfo(catchuptest.ContextRecordsStream).Config
+	notifications := r.streamInfo(bus.Stream).Config
+	epoch := nextHeadEpoch(t, notifications.Sources)
+	notifications.Sources = nil
+	if _, err := r.js.UpdateStream(ctx, notifications); err != nil {
+		t.Fatalf("take the source off %s: %v", bus.Stream, err)
+	}
+	if err := r.js.DeleteStream(ctx, catchuptest.ContextRecordsStream); err != nil {
+		t.Fatalf("delete %s: %v", catchuptest.ContextRecordsStream, err)
+	}
+	r.cluster.AwaitMetaApplied(t)
+	stream, err := r.js.CreateStream(ctx, config)
+	if err != nil {
+		t.Fatalf("make %s again: %v", catchuptest.ContextRecordsStream, err)
+	}
+	r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, catchuptest.ContextRecordsStream)
+	next := uint64(1)
+	for _, msg := range below {
+		for ; next < msg.Sequence; next++ {
+			storeBelowHead(t, r, &natsgo.Msg{Subject: holdFiller}, next)
+		}
+		header := natsgo.Header{}
+		for name, values := range msg.Header {
+			if !strings.HasPrefix(name, "Nats-Expected") && name != jetstream.MsgIDHeader {
+				header[name] = values
+			}
+		}
+		storeBelowHead(t, r, &natsgo.Msg{Subject: msg.Subject, Header: header, Data: msg.Data}, next)
+		next++
+	}
+	for ; next < from; next++ {
+		storeBelowHead(t, r, &natsgo.Msg{Subject: holdFiller}, next)
+	}
+	if err := stream.Purge(ctx, jetstream.WithPurgeSubject(holdFiller)); err != nil {
+		t.Fatalf("purge %s: %v", holdFiller, err)
+	}
+	if restored {
+		writeBucketRecovery(t, r, previous, from-1, epoch)
+	}
+	catchuptest.AttachHeadSource(t, r.cluster, epoch, from)
+	for _, proxy := range proxies {
+		proxy.Restore()
+	}
+}
+
+// A writer hold that makes the bucket again with reused revisions falls between a pass's scan and
+// its work on one context, and a text the scan found old is stored again at its reused revision
+// with a young value (case 26m). The rig's server stamps every stored time with the wall clock, so
+// the collection clock steps back two hours after the scan: the text the scan read was 73 hours
+// old, and its new value is 71. After a restore, whose new identity the fourth step reads, the step
+// leaves the context; when the stream keeps its identity, the step reads the key's revision and
+// stored time again and keeps the young text. Either way the text stays.
+func TestAKeyStoredYoungAtAReusedRevisionIsNotDeleted(t *testing.T) {
+	for _, restored := range []bool{true, false} {
+		t.Run(fmt.Sprintf("restored-%t", restored), func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			clock := &collectionClock{}
+			a := r.start("a", 0, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
+			c := r.contextOf(1, rigSession, 0)
+			c.registered(alphaTopic)
+			landedHead(t, r, c)
+			const topic = "notifications.test.collect.reused.orphan"
+			key := orphanText(t, r, c.ctx, topic)
+			old := collectionPresent(t, r, key)
+			clock.advance(73 * time.Hour)
+			p := collectionAttempt(t, passCollector(a), c.ctx)
+			reuseRevisionsFrom(t, r, old.Sequence, restored)
+			young := []byte(topic)
+			if revision := r.writer.WriteKey(key, young, 0); revision != old.Sequence {
+				t.Fatalf("the young text took revision %d, want the reused %d", revision, old.Sequence)
+			}
+			awaitServing(t, r, a)
+			clock.advance(-2 * time.Hour)
+			err := p.Collect(testnats.Context(t))
+			if restored && err == nil {
+				t.Error("the fourth step after a restore answered no error, want the context left to the next pass")
+			}
+			if !restored && err != nil {
+				t.Fatal(err)
+			}
+			if msg := collectionPresent(t, r, key); msg.Sequence != old.Sequence {
+				t.Errorf("the young text is at %d, want the reused revision %d", msg.Sequence, old.Sequence)
+			}
+		})
+	}
+}
+
+// A writer hold with a restore of the bucket before a pass's fallback sync (case 25k, the run before
+// the fallback sync): the pass holds its put on h.sync at BucketWriting, the restore ends one revision
+// below a registered head and marks it lost, and the hold ends with the pinned connection gone. The
+// put answers bus.ErrConnectionEnded or bus.ErrUnacknowledged, is never sent on the reconnecting
+// connection, and the pass goes on to its end.
+func TestAWriterHoldBeforeTheFallbackSyncEndsItWithItsPinnedConnection(t *testing.T) {
+	hold := newBucketHold()
+	r, a, c, logs, _ := collectionHoldRig(t, catchup.Hooks{BucketWriting: hold.writing})
+	t.Cleanup(hold.end)
+	pauseHeadSource(t, r, 1)
+	abandonedCreation(t, r, 1)
+	hold.arm(native.ContextSyncKeySubject)
+	storeStart, pinnedStart := len(a.subjects(t)), len(a.pinnedSubjects(t))
+	done := make(chan error, 1)
+	go func() { done <- passCollector(a).Pass(testnats.Context(t)) }()
+	testwait.Receive(t, "the fallback sync's put", hold.reached)
+	lost := r.writer.Head(c.sid, c.ctx)
+	logged := len(logs.Records())
+	writerHold(t, r, c, listenerwire.CatchupLostKept)
+	awaitServing(t, r, a)
+	hold.end()
+	if err := testwait.Receive(t, "the pass's end", done); err != nil {
+		t.Fatal(err)
+	}
+	if !heldWriteEnded(logs.Records()[logged:]) {
+		t.Errorf("the replica logged no fallback sync that ended with %v or %v", bus.ErrConnectionEnded, bus.ErrUnacknowledged)
+	}
+	if n := countOf(a.subjects(t)[storeStart:], native.ContextSyncKeySubject); n != 0 {
+		t.Errorf("the replica published %s %d times on its reconnecting connection, want none", native.ContextSyncKeySubject, n)
+	}
+	if n := countOf(a.pinnedSubjects(t)[pinnedStart:], native.ContextSyncKeySubject); n > 1 {
+		t.Errorf("the replica published %s %d times on its pinned connection, want the held put at most once", native.ContextSyncKeySubject, n)
+	}
+	keptLossMark(t, r, c, lost.Revision, "the pass across the writer hold")
+}
+
+// Every write of a collection pass goes on the replica's pinned connection, and none on its
+// reconnecting one: the generation key, a confirmation and a witness record of the second step, the
+// fallback sync, a needed text stored again, collection records, and the deletion markers of keys
+// and heads.
+func TestEveryWriteOfACollectionPassGoesOnThePinnedConnection(t *testing.T) {
+	t.Run("the writes of a pass", func(t *testing.T) {
+		r := newRig(t, rigConfig{})
+		clock := &collectionClock{}
+		a := r.start("a", 0, replicaConfig{now: clock.now})
+		retired := r.contextOf(1, rigSession, 0)
+		retired.registered(alphaTopic)
+		retired.retired()
+		kept := r.contextOf(1, rigSession, 1)
+		kept.registered(betaTopic)
+		unconfirmed := r.contextOf(1, rigSession, 2)
+		unconfirmedRegistration(t, r, unconfirmed)
+		for _, c := range []*contextClient{retired, kept, unconfirmed} {
+			landedHead(t, r, c)
+		}
+		clock.advance(73 * time.Hour)
+		collector := passCollector(a)
+		storeStart, pinnedStart := len(a.subjects(t)), len(a.pinnedSubjects(t))
+		collectionPass(t, collector)
+		if h := r.writer.Head(unconfirmed.sid, unconfirmed.ctx); h.Value == nil || h.Value.Registration.Seq == nil {
+			t.Fatalf("the pass left the unconfirmed registration's head %+v, want its confirmation", h)
+		}
+		cid, orphan := abandonedCreation(t, r, 3)
+		r.writer.Landed(rigSession, cid, r.writer.Head(rigSession, cid).Revision)
+		dropContextRecords(t, r)
+		collectionPass(t, collector)
+		headMarked(t, r, retired.ctx)
+		headMarked(t, r, cid)
+		generation, err := listenerwire.CatchupGenerationKey(r.writer.ContextRecordsIdentity())
+		if err != nil {
+			t.Fatal(err)
+		}
+		authority, err := native.ContextAuthorityKeySubject(retired.sid, retired.ctx, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bucket := "$KV." + native.ContextRecordsBucket + "."
+		pinned := a.pinnedSubjects(t)[pinnedStart:]
+		for what, subject := range map[string]string{
+			"the generation key":                     bucket + generation,
+			"the confirmation":                       catchuptest.HeadKey(t, unconfirmed.sid, unconfirmed.ctx),
+			"the fallback sync":                      native.ContextSyncKeySubject,
+			"the needed text stored again":           bucket + collectionTopic(t, kept.ctx, betaTopic),
+			"the retirement's collection record":     catchuptest.HeadKey(t, retired.sid, retired.ctx),
+			"the authority part's deletion marker":   authority,
+			"the abandoned text's deletion marker":   bucket + orphan,
+			"the abandoned head's record and marker": catchuptest.HeadKey(t, rigSession, cid),
+		} {
+			if countOf(pinned, subject) == 0 {
+				t.Errorf("%s, %s, was not published on the pinned connection", what, subject)
+			}
+		}
+		for _, subject := range a.subjects(t)[storeStart:] {
+			if strings.HasPrefix(subject, bucket) {
+				t.Errorf("the pass published %s on the reconnecting connection", subject)
+			}
+		}
+	})
+	t.Run("the witness record", func(t *testing.T) {
+		r := newRig(t, rigConfig{})
+		state := testWrittenResolution(t, r, "24d")
+		c := state.c
+		before := r.writer.Head(c.sid, c.ctx)
+		a := r.start("a", 0, replicaConfig{now: func() time.Time { return time.Now().Add(49 * time.Hour) }})
+		storeStart, pinnedStart := len(a.subjects(t)), len(a.pinnedSubjects(t))
+		collectionPass(t, passCollector(a))
+		h := r.writer.Head(c.sid, c.ctx)
+		if h.Value == nil || h.Value.Registration.Witness == nil || h.Value.Registration.Witness.Seq != 40 || h.Revision == before.Revision {
+			t.Fatalf("the pass left the head %+v, want the witness record of new40 over %d", h, before.Revision)
+		}
+		headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
+		if countOf(a.pinnedSubjects(t)[pinnedStart:], headKey) == 0 {
+			t.Errorf("the witness record was not published on the pinned connection")
+		}
+		if n := countOf(a.subjects(t)[storeStart:], headKey); n != 0 {
+			t.Errorf("the pass published %s %d times on the reconnecting connection", headKey, n)
+		}
+	})
+}
+
+// fallbackRound is one round of two replicas' passes started together, each replica's put on h.sync
+// withheld at its pinned proxy until both are held or every pass that holds none has ended, and
+// answers how many times each published h.sync there.
+func fallbackRound(t *testing.T, replicas []*replica, collectors []*catchup.CollectorForTest) []int {
+	t.Helper()
+	starts := make([]int, len(replicas))
+	held := make([]*testnats.Withheld, len(replicas))
+	done := make([]chan error, len(replicas))
+	for n, a := range replicas {
+		starts[n] = len(a.pinnedSubjects(t))
+		held[n] = a.pinned.Withhold(native.ContextSyncKeySubject, "")
+		done[n] = make(chan error, 1)
+	}
+	for n := range replicas {
+		go func() { done[n] <- collectors[n].Pass(testnats.Context(t)) }()
+	}
+	ended := make([]bool, len(replicas))
+	for n := range replicas {
+		select {
+		case <-held[n].Held():
+		case err := <-done[n]:
+			if err != nil {
+				t.Fatal(err)
+			}
+			ended[n] = true
+		case <-testnats.Context(t).Done():
+			t.Fatal("a pass neither put h.sync nor ended")
+		}
+	}
+	for _, w := range held {
+		w.Release()
+	}
+	puts := make([]int, len(replicas))
+	for n, a := range replicas {
+		if !ended[n] {
+			if err := testwait.Receive(t, "the pass's end", done[n]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		puts[n] = countOf(a.pinnedSubjects(t)[starts[n]:], native.ContextSyncKeySubject)
+	}
+	return puts
+}
+
+// Two replicas start their passes together every 10 minutes for 3 hours of the collection clock,
+// with the source stopped and ENVOY_NOTIFICATIONS at its soft limit (case 26o). The due contexts are
+// creation heads that carry collect, written after the source stopped, so none is proved. Each round
+// withholds each replica's put on h.sync until both are held, so both read the same h.sync revision.
+// No other writer writes the bucket, so the rise of the bucket stream's last sequence over each hour
+// counts the stored syncs, the first round's generation key aside: at most one, and every pass that
+// finds a sync younger than an hour puts none. After the source resumes, the next passes prove and
+// collect every due head.
+func TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	env := collectionSoftLimitEnv(catchup.LandingWaitSetting+"=250ms", catchup.ClockSkewSetting+"=0s")
+	replicas := []*replica{r.start("a", 0, replicaConfig{now: clock.now, env: env}), r.start("b", 2, replicaConfig{now: clock.now, env: env})}
+	collectors := []*catchup.CollectorForTest{passCollector(replicas[0]), passCollector(replicas[1])}
+	pauseHeadSource(t, r, 1)
+	defer resumeHeadSource(t, r, 1)
+	var due []string
+	for index := range 3 {
+		cid := contextIDOf(t, rigSession, index)
+		r.writer.WriteHead(rigSession, cid, listenerwire.CatchupContextCreation{Create: true, Collect: &listenerwire.CatchupHeadCollect{Keys: 1}}, 0)
+		due = append(due, cid)
+	}
+	fillToTheSoftLimit(t, r)
+	last := func() uint64 { return r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq }
+	hourStart, generationKey := last(), uint64(1)
+	for round := range 18 {
+		sync, synced := collectionKey(t, r, native.ContextSyncKey)
+		younger := synced && clock.now().Sub(sync.Time) < time.Hour
+		puts := fallbackRound(t, replicas, collectors)
+		if younger && puts[0]+puts[1] != 0 {
+			t.Errorf("round %d: the passes that found h.sync %s old put %v syncs, want none", round, clock.now().Sub(sync.Time), puts)
+		}
+		// The rig's server stamps each sync with the wall clock, so the collection clock, which every
+		// replica reads, runs from the stamp of the sync the bucket stored last.
+		if after, stored := collectionKey(t, r, native.ContextSyncKey); stored && (!synced || after.Sequence != sync.Sequence) {
+			clock.offset.Store(0)
+		}
+		if round%6 == 5 {
+			if rise := last() - hourStart - generationKey; rise > 1 {
+				t.Errorf("hour %d stored %d fallback syncs, want at most one", round/6, rise)
+			}
+			hourStart, generationKey = last(), 0
+		}
+		clock.advance(10 * time.Minute)
+	}
+	resumeHeadSource(t, r, 1)
+	for _, collector := range collectors {
+		collectionPass(t, collector)
+	}
+	for _, cid := range due {
+		headMarked(t, r, cid)
+	}
+}
+
+// A pass creates the key g.<generation> of the bucket's current generation once, with an empty
+// body, by a create at revision 0 with no Nats-Msg-Id and no admission, so at the soft limit too; a
+// pass of one context creates none; and later passes, with the clock past 72 hours, neither store
+// it again nor delete it.
+func TestAPassCreatesTheCurrentGenerationsKeyOnceAndNeverWritesOrCollectsIt(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now, env: collectionSoftLimitEnv()})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	fillToTheSoftLimit(t, r)
+	key, err := listenerwire.CatchupGenerationKey(r.writer.ContextRecordsIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector := passCollector(a)
+	collectionAttempt(t, collector, c.ctx)
+	if msg, held := collectionKey(t, r, key); held {
+		t.Fatalf("a pass of one context stored the generation key: %+v", msg)
+	}
+	collectionPass(t, collector)
+	created := collectionPresent(t, r, key)
+	if len(created.Data) != 0 || headerValueOf(created.Header, "Nats-Expected-Last-Subject-Sequence") != "0" {
+		t.Errorf("the generation key holds %q with headers %v, want an empty body created at revision 0", created.Data, created.Header)
+	}
+	if ids := created.Header["Nats-Msg-Id"]; len(ids) != 0 {
+		t.Errorf("the generation key carries the Nats-Msg-Id %v", ids)
+	}
+	for range 2 {
+		clock.advance(73 * time.Hour)
+		collectionPass(t, collector)
+		if msg := collectionPresent(t, r, key); msg.Sequence != created.Sequence {
+			t.Errorf("a later pass left the generation key at %d, want its creation at %d", msg.Sequence, created.Sequence)
+		}
+	}
+}
+
+// A collection record the collector writes on a lost head does not count as landed through the
+// earlier epoch's record of that head subject (case 24j, the collector's half). After a restore of
+// the bucket writes a loss mark on the head of a registration no reader has confirmed and pauses the
+// new epoch's source (restoredHeadHistory), a pass proves the loss mark, deletes the old text it
+// chose, and writes a collection record that keeps lost and confirms nothing. The next pass deletes
+// nothing after that record, until the new epoch's record of its revision lands once the source
+// resumes.
+func TestACollectionRecordOnALostHeadDoesNotLandUntilTheNewEpochsRecord(t *testing.T) {
+	r, c := restoredHeadHistory(t, true)
+	clock := &collectionClock{}
+	a := r.start("a", 2, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
+	first := orphanText(t, r, c.ctx, "notifications.test.collect.lost.first")
+	clock.advance(73 * time.Hour)
+	collector := passCollector(a)
+	collectionPass(t, collector)
+	collectionDeleted(t, r, first, "72h")
+	recorded := r.writer.Head(c.sid, c.ctx)
+	if v := recorded.Value; v == nil || v.Collect == nil || v.Lost != listenerwire.CatchupLostKept || v.Registration.Seq != nil || v.Registration.Witness != nil {
+		t.Fatalf("the pass left the lost head %+v, want its collection record keeping lost, with no confirmation or witness", recorded)
+	}
+	second := orphanText(t, r, c.ctx, "notifications.test.collect.lost.second")
+	tail := r.streamInfo(bus.Stream).State.LastSeq
+	collectionPass(t, collector)
+	collectionPresent(t, r, second)
+	if h := r.writer.Head(c.sid, c.ctx); h.Revision != recorded.Revision {
+		t.Errorf("the pass before the new epoch's record landed moved the head from %d to %+v", recorded.Revision, h)
+	}
+	resumeHeadSource(t, r, 2)
+	testwait.Until(t, "the new epoch's record of the collection record", func() (uint64, bool) {
+		for _, record := range recordsAfter(r, c, tail) {
+			if record.Revision == recorded.Revision {
+				return record.Seq, true
+			}
+		}
+		return 0, false
+	})
+	collectionPass(t, collector)
+	collectionDeleted(t, r, second, "72h")
 }

@@ -226,14 +226,16 @@ func (s *Service) resolve(ctx context.Context, conn *bus.Client, h head, reg lis
 
 // evidenceRead is what resolutionEvidence read: the resolver's evidence and the head subject's
 // records the decision read, the selected history, the landing of the head's value where it waited
-// for it, and the generation key's stored time where it classifies. stale is a value a later one
-// replaced during the landing wait; failure is a read that failed.
+// for it, the generation key's stored time where it classifies, and the API prefix of the epoch its
+// record reads ran under, which a collection pass's later reads of the head subject take. stale is a
+// value a later one replaced during the landing wait; failure is a read that failed.
 type evidenceRead struct {
 	ev      contextstate.Evidence
 	records contextstate.Records
 	history listenerwire.RecoveryChain
 	landed  landing
 	seen    time.Time
+	prefix  string
 	stale   bool
 	failure error
 }
@@ -292,7 +294,7 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 		}
 	}
 	records := &headRecords{s: s, ctx: ctx, conn: conn, subject: subject, epoch: epoch, epochErr: epochErr, read: map[uint64]recordRead{}}
-	read.records = records
+	read.records, read.prefix = records, epoch.apiPrefix
 	unchanged := read.ev
 	unchanged.FirstSeqAgain = read.ev.FirstSeq
 	unchanged.Again = listenerwire.CatchupResolutionAgain{HeadRevision: read.ev.HeadRevision, Notifications: read.ev.History.Identity, Generation: read.ev.Generation}

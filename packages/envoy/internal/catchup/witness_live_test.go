@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -178,10 +179,11 @@ func TestAFollowsStep2WritesTheWitnessBeforeItsCommit(t *testing.T) {
 // Every rewrite of a head keeps the registration's identity and its witness, each null revision
 // written as the revision it names ((24f)): over (24d)'s state, a test-written follow F leaves a
 // head whose newest change's revision is null; a service follow's step 2 writes the witness record
-// over it, naming F's revision, so F keeps its identity; that follow and a retirement keep the
-// registration's identity and the witness. A new logical registration writes a new descriptor with
-// no witness, whose confirmation names its commit's revision; a follow whose records aged out
-// commits again under its change id with a new identity.
+// over it, naming F's revision, so F keeps its identity; that follow, a collection pass's collection
+// record over it, naming the follow's revision, and a retirement keep the registration's identity and
+// the witness. A new logical registration writes a new descriptor with no witness, whose
+// confirmation names its commit's revision; a follow whose records aged out commits again under its
+// change id with a new identity.
 func TestEveryRewriteOfAHeadKeepsTheRegistrationIdentityAndTheWitness(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	state := testWrittenResolution(t, r, "24d")
@@ -195,14 +197,18 @@ func TestEveryRewriteOfAHeadKeepsTheRegistrationIdentityAndTheWitness(t *testing
 	f.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: origin}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{}}
 	fRevision := r.writer.WriteHead(c.sid, c.ctx, f, h.Revision)
 	fSeq := r.writer.Landed(c.sid, c.ctx, fRevision)
-	r.start("a", 0, replicaConfig{})
+	a := r.start("a", 0, replicaConfig{})
 
 	follow, refusal := c.followAs(newChangeID(), betaTopic)
 	followSeq := stored(t, "the follow after the restore", follow, refusal)
+	orphan := orphanText(t, r, c.ctx, "notifications.test.witness.collected")
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{Refresh: time.Nanosecond, Delete: time.Nanosecond}))
+	collectionDeleted(t, r, orphan, "72h")
 	retirement, refusal := c.retireAs(newChangeID())
 	retirementSeq := stored(t, "the retirement", retirement, refusal)
 	witness := listenerwire.CatchupHeadWitness{Identity: registrationIdentity, Seq: new40.Seq, Stream: new40.Stream}
-	sawWitnessRecord := false
+	sawWitnessRecord, sawCollectionRecord := false, false
+	var followRevision uint64
 	for _, record := range recordsAfter(r, c, fSeq) {
 		v := record.Value
 		if v == nil || record.Seq > retirementSeq {
@@ -211,20 +217,28 @@ func TestEveryRewriteOfAHeadKeepsTheRegistrationIdentityAndTheWitness(t *testing
 		if !sameIdentity(v.Registration.Identity, registrationIdentity) || !sameWitness(v.Registration.Witness, &witness) {
 			t.Errorf("the rewrite at %d holds the registration identity %+v and witness %+v, want %+v and %+v", record.Seq, v.Registration.Identity, v.Registration.Witness, registrationIdentity, witness)
 		}
-		switch v.Change.ID {
-		case f.Change.ID:
+		switch {
+		case v.Change.ID == f.Change.ID:
 			sawWitnessRecord = true
 			if v.Change.Identity.Revision == nil || *v.Change.Identity.Revision != fRevision {
 				t.Errorf("the witness record over F names F's identity %+v, want F's revision %d written in place of its null", v.Change.Identity, fRevision)
 			}
-		case follow.Change, retirement.Change:
+		case v.Collect != nil:
+			sawCollectionRecord = true
+			if v.Change.ID != follow.Change || v.Change.Identity.Revision == nil || *v.Change.Identity.Revision != followRevision {
+				t.Errorf("the collection record at %d names the change %s and identity %+v, want the follow's revision %d written in place of its null", record.Seq, v.Change.ID, v.Change.Identity, followRevision)
+			}
+		case v.Change.ID == follow.Change || v.Change.ID == retirement.Change:
+			if record.Seq == followSeq {
+				followRevision = record.Revision
+			}
 			if v.Change.Identity.Revision != nil {
 				t.Errorf("the commit of %s at %d names its own identity %+v, want a null revision", v.Change.ID, record.Seq, v.Change.Identity)
 			}
 		}
 	}
-	if !sawWitnessRecord || followSeq >= retirementSeq {
-		t.Errorf("found no witness record over F before the follow at %d and the retirement at %d", followSeq, retirementSeq)
+	if !sawWitnessRecord || !sawCollectionRecord || followSeq >= retirementSeq {
+		t.Errorf("found the witness record over F %v and the collection record %v before the follow at %d and the retirement at %d", sawWitnessRecord, sawCollectionRecord, followSeq, retirementSeq)
 	}
 
 	request := c.registerRequest(alphaTopic)
