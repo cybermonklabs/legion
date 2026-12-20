@@ -609,7 +609,9 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 
 // Wake yields the session of each commit, yields uuid.Nil once after its connection is cut and
 // redialled (not before), listens again after the redial, and yields a session whose lease ran out
-// with work unfinished, though no commit announces it, and not while its lease is live.
+// with work unfinished, though no commit announces it, and not while its lease is live. The first
+// two sessions get quiet inputs, which leave no unfinished work, so only a notification can yield
+// them.
 func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	t.Parallel()
 	const lease = 2 * time.Second
@@ -634,7 +636,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	}
 
 	first := newSession(t, l)
-	if _, _, err := l.AppendInput(ctx, first, input(t, "d1", true, "hi")); err != nil {
+	if _, _, err := l.AppendInput(ctx, first, input(t, "d1", false, "hi")); err != nil {
 		t.Fatal(err)
 	}
 	next("the first session's commit", func(id uuid.UUID) bool { return id == first })
@@ -650,7 +652,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	next("uuid.Nil after the redial", func(id uuid.UUID) bool { return id == uuid.Nil })
 
 	second := newSession(t, l)
-	if _, _, err := l.AppendInput(ctx, second, input(t, "d2", true, "hi")); err != nil {
+	if _, _, err := l.AppendInput(ctx, second, input(t, "d2", false, "hi")); err != nil {
 		t.Fatal(err)
 	}
 	next("the second session's commit, after the redial", func(id uuid.UUID) bool { return id == second })
