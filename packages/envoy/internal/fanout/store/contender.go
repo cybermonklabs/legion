@@ -43,6 +43,11 @@ type Config struct {
 	// reserve, and each copy, marker and copy stored again under a nonce an ordinary write, but the
 	// copy of a sender notice, which settles.
 	Mailboxes, Notifications *softlimit.Writer
+	// ClockSkew is the replica's reading of its clock against the NATS servers', which each of its
+	// contenders and owners shares: their STREAM.INFO reads are its readings, and the owner's
+	// writes hold while it is past contracts.ClockSkewBound (ClockSkew.Held); nil for one of the
+	// contender's own.
+	ClockSkew *ClockSkew
 }
 
 // check refuses a configuration whose admission of either stream is missing or is a writer of
@@ -92,15 +97,17 @@ func stateSubject(key string) string { return "$KV." + topology.FanoutStateBucke
 
 // handles are the JetStream of a storage connection, a client on that same connection for the
 // leader-answered reads and the fenced writes of single subjects (bus.Client.LastBySubject,
-// NextBySubject, PublishIfLastSubjectSequence), and the buckets an owner writes.
+// NextBySubject, PublishIfLastSubjectSequence), the buckets an owner writes, and the replica's
+// ClockSkew, which takes a reading from each STREAM.INFO read through status.
 type handles struct {
 	js       jetstream.JetStream
 	client   *bus.Client
 	state    jetstream.KeyValue
 	liveness jetstream.KeyValue
+	skew     *ClockSkew
 }
 
-func open(ctx context.Context, conn *nats.Conn) (handles, error) {
+func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew) (handles, error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return handles{}, fmt.Errorf("store: open JetStream: %w", err)
@@ -113,7 +120,13 @@ func open(ctx context.Context, conn *nats.Conn) (handles, error) {
 	if err != nil {
 		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutLivenessBucket, err)
 	}
-	return handles{js: js, client: &bus.Client{Conn: conn}, state: state, liveness: liveness}, nil
+	return handles{js: js, client: &bus.Client{Conn: conn}, state: state, liveness: liveness, skew: skew}, nil
+}
+
+// status is stream's state at its leader under filter (bus.Client.StreamStatus), a reading of the
+// replica's ClockSkew.
+func (h handles) status(ctx context.Context, stream, filter string) (bus.StreamStatus, error) {
+	return h.skew.Read(ctx, h.client, stream, filter)
 }
 
 // copyFenceOf and mailboxFenceOf are partition's two fences, at no sequence. The router slot's copy
@@ -171,7 +184,10 @@ func NewContender(ctx context.Context, conn *nats.Conn, cfg Config) (*Contender,
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
-	h, err := open(ctx, conn)
+	if cfg.ClockSkew == nil {
+		cfg.ClockSkew = NewClockSkew(logger(cfg))
+	}
+	h, err := open(ctx, conn, cfg.ClockSkew)
 	if err != nil {
 		return nil, err
 	}
@@ -260,9 +276,9 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 		reads.Go(func() {
 			c.openingCheckpoint, errs[base] = readCheckpoint(ctx, c.h.client, logger(c.cfg), c.cfg.Partition)
 		})
-		reads.Go(func() { c.openingNotifications, errs[base+1] = c.h.client.StreamStatus(ctx, bus.Stream, "") })
-		reads.Go(func() { c.openingMailboxes, errs[base+2] = c.h.client.StreamStatus(ctx, native.MailboxStream, "") })
-		reads.Go(func() { stateStatus, errs[base+3] = c.h.client.StreamStatus(ctx, stateStream, "") })
+		reads.Go(func() { c.openingNotifications, errs[base+1] = c.h.status(ctx, bus.Stream, "") })
+		reads.Go(func() { c.openingMailboxes, errs[base+2] = c.h.status(ctx, native.MailboxStream, "") })
+		reads.Go(func() { stateStatus, errs[base+3] = c.h.status(ctx, stateStream, "") })
 		reads.Wait()
 		if err := errors.Join(errs...); err != nil {
 			return err

@@ -191,6 +191,10 @@ type Config struct {
 	Clock clock.Clock
 	// Logger takes what the arm reports and does not stop for; nil is slog.Default.
 	Logger *slog.Logger
+	// ClockSkew is the replica's reading of its clock against the NATS servers'
+	// (store.ClockSkew), which every owner the replica runs shares; nil for one of the arm's own,
+	// or of the owner's own where Activate runs one alone.
+	ClockSkew *store.ClockSkew
 }
 
 // DefaultRetryEvery is Config.RetryEvery's default.
@@ -225,6 +229,14 @@ func (cfg Config) check() error {
 func (cfg Config) logger() *slog.Logger { return cmp.Or(cfg.Logger, slog.Default()) }
 
 func (cfg Config) clock() clock.Clock { return cmp.Or[clock.Clock](cfg.Clock, clock.Real()) }
+
+// withClockSkew is cfg with a ClockSkew of its own where it names none.
+func (cfg Config) withClockSkew() Config {
+	if cfg.ClockSkew == nil {
+		cfg.ClockSkew = store.NewClockSkew(cfg.logger().With("holder", cfg.Holder))
+	}
+	return cfg
+}
 
 // Counts are what a replica's owners counted since it started.
 type Counts struct {
@@ -271,13 +283,18 @@ type Arm struct {
 }
 
 // New is the scan arm of cfg on conn, a connection as fan-out's storage user, which every owner of
-// the replica shares.
+// the replica shares, as it shares the replica's ClockSkew.
 func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
+	cfg = cfg.withClockSkew()
 	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}, damaged: map[uint32]*store.DamageHold{}}, nil
 }
+
+// ClockSkew is the replica's reading of its clock against the NATS servers', which every owner the
+// arm runs shares (Config.ClockSkew).
+func (a *Arm) ClockSkew() *store.ClockSkew { return a.cfg.ClockSkew }
 
 // Owned is each partition the arm runs now, in ascending order.
 func (a *Arm) Owned() []uint32 {

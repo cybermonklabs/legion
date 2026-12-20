@@ -6,8 +6,8 @@ It must fail TestAMailboxIdentityReadingWithNoLeaderStoresNothing:
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
 @@ -776,7 +776,7 @@
--	status, err := (&bus.Client{Conn: js.Conn()}).StreamStatus(ctx, native.MailboxStream, "")
-+	stream, err := js.Stream(ctx, native.MailboxStream)
+-	status, err := h.status(ctx, native.MailboxStream, "")
++	stream, err := h.js.Stream(ctx, native.MailboxStream)
  	if err != nil {
  		return "", fmt.Errorf("%w: read its information: %w", ErrNoMailboxIdentity, err)
  	}

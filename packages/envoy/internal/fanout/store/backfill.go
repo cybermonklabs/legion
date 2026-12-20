@@ -127,7 +127,7 @@ func (b *Backfill) Store(ctx context.Context, w *CopyWriter) ([]uint64, error) {
 // grant holds no CONSUMER.CREATE for a consumer that could. A "no message" before the registration
 // is no answer, the read's error, and the core takes none of the range until a read reaches it.
 func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
-	status, err := b.owner.h.client.StreamStatus(ctx, bus.Stream, "")
+	status, err := b.owner.h.status(ctx, bus.Stream, "")
 	if err != nil {
 		return protocol.Read{}, err
 	}
@@ -163,7 +163,7 @@ func (b *Backfill) readSources(ctx context.Context, pending protocol.Pending) (p
 // and the core keeps the registration held. So no decision rests on a range read that a skip
 // could end at an older and wider set.
 func (b *Backfill) readAuthority(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
-	c, err := newChainReader(ctx, b.owner.h.client, pending.Source.StreamID, b.owner.clock.Now())
+	c, err := newChainReader(ctx, b.owner.h, pending.Source.StreamID, b.owner.clock.Now())
 	if err != nil {
 		return protocol.Read{}, err
 	}

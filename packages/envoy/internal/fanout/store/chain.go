@@ -39,13 +39,14 @@ type chainReader struct {
 	read   map[uint64]protocol.Source
 }
 
-// newChainReader reads the stream's first sequence at its leader, the bound of its aged-out proof.
-func newChainReader(ctx context.Context, client *bus.Client, streamID string, now time.Time) (*chainReader, error) {
-	status, err := client.StreamStatus(ctx, bus.Stream, "")
+// newChainReader reads the stream's first sequence at its leader through h, the bound of its
+// aged-out proof.
+func newChainReader(ctx context.Context, h handles, streamID string, now time.Time) (*chainReader, error) {
+	status, err := h.status(ctx, bus.Stream, "")
 	if err != nil {
 		return nil, err
 	}
-	return &chainReader{client: client, streamID: streamID, first: status.FirstSequence, readAt: now, read: map[uint64]protocol.Source{}}, nil
+	return &chainReader{client: h.client, streamID: streamID, first: status.FirstSequence, readAt: now, read: map[uint64]protocol.Source{}}, nil
 }
 
 // at is the message at seq, on subject, which a message stored at namer names; false where the
@@ -223,7 +224,7 @@ func (c *chainReader) keyBack(ctx context.Context, key string, from uint64, name
 // read needs that the leader does not answer is the read's error, ErrUndecided among them, and the
 // source stays held until a later read.
 func (o *Owner) ReadPass(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
-	c, err := newChainReader(ctx, o.h.client, pending.Source.StreamID, o.clock.Now())
+	c, err := newChainReader(ctx, o.h, pending.Source.StreamID, o.clock.Now())
 	if err != nil {
 		return protocol.Read{}, err
 	}
