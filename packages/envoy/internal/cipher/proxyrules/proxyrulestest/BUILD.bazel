@@ -23,6 +23,7 @@ go_test(
         "airlocktest_test.go",
         "castand_test.go",
         "github_expiry_test.go",
+        "github_nodes_test.go",
         "github_routes_test.go",
         "github_test.go",
     ],
