@@ -26,7 +26,7 @@ const (
 	verdictJoinSlack = 2 * time.Second
 	heldLabel        = "merge-window:held"
 	// labelWriterAppID is the App Dispatch writes heldLabel through.
-	labelWriterAppID = queueWriterAppID
+	labelWriterAppID = legionAppID
 	zeroSHA          = "0000000000000000000000000000000000000000"
 	attributionEvent = "issue.pull_request_attribution_changed"
 )
@@ -157,28 +157,31 @@ type repoActivity struct {
 	ActivityType string    `json:"activity_type"`
 }
 
-type branchRule struct {
-	Type       string `json:"type"`
-	Parameters struct {
-		RequiredChecks []struct {
-			Context       string `json:"context"`
-			IntegrationID *int64 `json:"integration_id,omitempty"`
-		} `json:"required_status_checks,omitempty"`
-	} `json:"parameters"`
+// verdictCheckRun is a check run at a pull request's head, with the App that posted it.
+type verdictCheckRun struct {
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Status      string    `json:"status,omitempty"`
+	Conclusion  string    `json:"conclusion"`
+	CompletedAt time.Time `json:"completed_at"`
+	HeadSHA     string    `json:"head_sha"`
+	App         struct {
+		ID int64 `json:"id"`
+	} `json:"app"`
 }
 
 // dayPull is a pull request open at some time of the day. HeadRepo is empty where its head is in
 // the repository itself.
 type dayPull struct {
-	Number      int          `json:"number"`
-	HeadRepo    string       `json:"head_repo,omitempty"`
-	HeadRef     string       `json:"head_ref"`
-	Head        string       `json:"head"`
-	CreatedAt   time.Time    `json:"created_at"`
-	ClosedAt    *time.Time   `json:"closed_at"`
-	IssueEvents []issueEvent `json:"issue_events"`
-	Reviews     []prReview   `json:"reviews"`
-	CheckRuns   []checkRun   `json:"check_runs"`
+	Number      int               `json:"number"`
+	HeadRepo    string            `json:"head_repo,omitempty"`
+	HeadRef     string            `json:"head_ref"`
+	Head        string            `json:"head"`
+	CreatedAt   time.Time         `json:"created_at"`
+	ClosedAt    *time.Time        `json:"closed_at"`
+	IssueEvents []issueEvent      `json:"issue_events"`
+	Reviews     []prReview        `json:"reviews"`
+	CheckRuns   []verdictCheckRun `json:"check_runs"`
 }
 
 type issueEvent struct {
@@ -412,14 +415,14 @@ func (c *apiClient) collectVerdictGitHub(ctx context.Context, r *verdictTimeReco
 			return err
 		}
 		p.Reviews = orEmpty(reviews)
-		p.CheckRuns = []checkRun{}
+		p.CheckRuns = []verdictCheckRun{}
 		var read []string
 		for _, span := range p.heads(p.pushes(r.activityOf(p)), day, end) {
 			if slices.Contains(read, span.sha) {
 				continue
 			}
 			read = append(read, span.sha)
-			runs, err := pageList[checkRun](ctx, c, fmt.Sprintf("/repos/%s/commits/%s/check-runs?filter=all", r.Repo, span.sha), "check_runs")
+			runs, err := pageList[verdictCheckRun](ctx, c, fmt.Sprintf("/repos/%s/commits/%s/check-runs?filter=all", r.Repo, span.sha), "check_runs")
 			if err != nil {
 				return err
 			}
@@ -505,35 +508,24 @@ func nextPage(link string) string {
 	return ""
 }
 
-// requiredCheck is a check the branch's rules require, from app, or from any App where app is 0.
-type requiredCheck struct {
-	context string
-	app     int64
-}
-
+// requiredSet is the checks the branch's rules require, each from its integration, or from any App
+// where the rule names none.
 type requiredSet []requiredCheck
 
 func requiredChecks(rules []branchRule) requiredSet {
 	var required requiredSet
 	for _, rule := range rules {
-		if rule.Type != "required_status_checks" {
-			continue
-		}
-		for _, check := range rule.Parameters.RequiredChecks {
-			var app int64
-			if check.IntegrationID != nil {
-				app = *check.IntegrationID
-			}
-			required = append(required, requiredCheck{check.Context, app})
+		if rule.Type == "required_status_checks" {
+			required = append(required, rule.Parameters.RequiredChecks...)
 		}
 	}
 	return required
 }
 
 // holds is whether run is of a required check that is a fact of a verdict.
-func (required requiredSet) holds(run checkRun) bool {
+func (required requiredSet) holds(run verdictCheckRun) bool {
 	return !slices.Contains(windowChecks, run.Name) && slices.ContainsFunc(required, func(check requiredCheck) bool {
-		return check.context == run.Name && (check.app == 0 || check.app == run.App.ID)
+		return check.Context == run.Name && (check.IntegrationID == nil || *check.IntegrationID == run.App.ID)
 	})
 }
 
