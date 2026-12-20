@@ -52,9 +52,13 @@ jobs:
           persist-credentials: false
 
       # Only private-names-text-rules.sh reads the head, as data, and only on an edit of the title
-      # or the body; on every other event no file of the pull request is checked out.
+      # or the body; on every other event no file of the pull request is checked out. This step and
+      # the next have limits of their own, well inside the job's: a read that stalls fails its step,
+      # and the text step still runs with every rule, where without them it would use up the job's
+      # limit and GitHub would cancel the job before the text step.
       - name: Check out the pull request's head, which is read and never run
         if: ${{ github.event.changes.title || github.event.changes.body }}
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -65,8 +69,10 @@ jobs:
       - name: Choose the rules the text step applies to this edit
         id: text-rules
         if: ${{ !cancelled() && (github.event.changes.title || github.event.changes.body) }}
+        timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 2 # this step's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/private-names-text-rules.sh" "$GITHUB_WORKSPACE/candidate"
 
