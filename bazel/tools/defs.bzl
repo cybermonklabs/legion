@@ -79,6 +79,15 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
+    # Playwright's Chromium for the Playwright of bun.lock, as `playwright install chromium` lays it
+    # out (bazel/chromium.bzl): Chrome for Testing, its headless shell and ffmpeg.
+    # PLAYWRIGHT_BROWSERS_PATH names the repository's root, so Playwright downloads nothing and
+    # launches no host browser, and host-runtime.json, the digests of the host libraries and fonts
+    # Chromium reads. The x86_64 build alone: a test that holds it is an x86_64 test.
+    "playwright_chromium": struct(
+        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:host-runtime.json"},
+        data = ["@playwright_chromium_linux_amd64//:browsers"],
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
     # merged in): its bin/ first on PATH (postgres, initdb, pg_ctl, psql, pg_isready, pg_config) and
@@ -117,12 +126,17 @@ TOOLS = {
     "squawk": struct(path = ["//bazel/tools:squawk"]),
     # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
     # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
-    # libraries the repository's host-runtime.json keys.
-    "tmux": struct(path = ["@tmux//:tmux"]),
+    # libraries the repository's host-runtime.json keys, and in LEGION_TEST_TMUX, the variable
+    # pi-envoy's tmux place test reads the tmux it runs from.
+    "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
     # The uv the worker image ships, pinned by its Dockerfile's ARG UV_VERSION and ARG UV_SHA256
     # (.github/ci-tools.yaml's uv row), which the cache-inode proof of internal/runtime/sandbox
     # runs: on PATH and in LEGION_TEST_UV, the variable that test reads it from (testbin.UV).
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
+    # The watchman the worker image ships as jj's filesystem monitor, pinned by its Dockerfile's
+    # ARG WATCHMAN_TOOL and ARG WATCHMAN_SHA256 (.github/ci-tools.yaml's watchman rows): on PATH,
+    # so a test that starts a watchman, or runs a jj that asks for one, runs that binary.
+    "watchman": struct(path = ["//bazel/tools:watchman"]),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"

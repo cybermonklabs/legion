@@ -17,7 +17,6 @@
 # would fail. release.yaml builds main's head only when its paths call it, so a nightly cannot
 # rely on the tag existing yet. A run that selects a row carrying `"head_worker_image": true`
 # writes head_worker_image=true, and every other run writes head_worker_image=false.
-# why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 #
 # Every refusal names the file, the row and the remedy, and no input reaches a traceback. The
 # script prints one `::error::` line per problem and exits 1 on:
