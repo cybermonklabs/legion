@@ -1,11 +1,12 @@
 #!/bin/sh
-# ci-log-command NAME [KEY=VALUE]... <MESSAGE: see .github/scripts/ci-log-templates.txt.
 set -eu
 export LC_ALL=C
+
 die() {
   echo "ci-log-command: $1" >&2
   exit "${2-1}"
 }
+
 case ${1-} in
 add-mask | error | group | notice | warning) msg=1 ;;
 endgroup | remove-matcher) msg= ;;
@@ -14,6 +15,7 @@ esac
 c=::$1 cr=$(printf '\r') lf='
 '
 shift
+
 esc() {
   e=$1
   shift
@@ -25,6 +27,7 @@ esc() {
     e=$r$e
   done
 }
+
 s=' '
 for p; do
   case $p in [A-Za-z]*=*) k=${p%%=*} ;; *) k=- ;; esac
@@ -33,12 +36,13 @@ for p; do
   c=$c$s$k=$e s=,
 done
 c=$c::
+# The 89-byte frame and command must stay below Linux PIPE_BUF (4096 bytes).
 n=$((4006 - ${#c}))
 [ "$n" -gt 6 ] || die "the properties are too long for one write" 2
 if [ "$msg" ]; then
+  # A sentinel preserves trailing LF through command substitution; drain the rest to avoid SIGPIPE.
   m=$(head -c $((n + 1)) && echo . && cat >/dev/null)
   m=${m%.}
-  [ ${#m} -gt "$n" ] || m=$(printf %s "$m")
   esc "$m"
   if [ ${#e} -gt "$n" ]; then
     e=$(printf %s "$e" | head -c $((n - 6)))
@@ -62,10 +66,12 @@ if [ -z "$f" ]; then
   printf '%s\n' "$c" >&2
   exit
 fi
-t=$(cat "$f") || die "cannot read CI_LOG_STEP_TOKEN_FILE=$f"
+unset t
+t=$(tr -c '0-9a-f' x <"$f") || die "cannot read CI_LOG_STEP_TOKEN_FILE=$f"
 case $t in *[!0-9a-f]*) t= ;; esac
 [ ${#t} -eq 32 ] || die "CI_LOG_STEP_TOKEN_FILE=$f does not hold 32 lowercase hex characters"
 s=${CI_LOG_STEP_SINK-}
+# cat writes this bounded here-document in one syscall; shell printf can split it by line.
 cat >"$s" <<EOF || die "cannot write to CI_LOG_STEP_SINK=$s"
 
 ::$t::
