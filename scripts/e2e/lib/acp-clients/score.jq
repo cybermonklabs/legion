@@ -1,0 +1,197 @@
+# Scores one client and agent pair of harness-acp-clients.sh: reads the pair's evidence.json (the
+# steps the kit ran, each with the tap records it saw and its pane) and writes one row per checklist
+# item, C1 to C12. A check that has nothing to read reports UNKNOWN and names what it could not
+# read; it never passes on nothing.
+
+def recs($s): (.steps[$s].records // []);
+def at: "\(.file):\(.line)";
+def frames: map(select(.frame != null));
+def requests($m): map(select(.dir == "c2a" and .frame.method == $m and .frame.id != null));
+def answer($q; $rs): first($rs[] | select(.dir == "a2c" and .file == $q.file and .frame != null
+  and (.frame | has("method") | not) and .frame.id == $q.frame.id)) // null;
+def squash: gsub("[^A-Za-z0-9]"; "");
+def count($needle): if $needle == "" then 0 else (split($needle) | length) - 1 end;
+def ran($s): .steps[$s] != null;
+def pane_ref($s): .steps[$s].pane_file // empty;
+
+# The agent's reply text in $rs: its agent_message_chunk text, in order.
+def reply($rs): [$rs[] | select(.dir == "a2c" and .frame.method == "session/update")
+  | .frame.params.update | select(.sessionUpdate == "agent_message_chunk") | .content.text // empty] | join("");
+
+# Why the agent said nothing: its first error answer, else the last line of its stderr that reads
+# like an error.
+def agent_error($rs; $stderr): (first($rs[] | select(.dir == "a2c" and .frame.error != null)
+  | .frame.error | "\(.code): \(.message)") // null) as $answer
+  | ($stderr | split("\n") | map(select(test("(?i)error|auth|401|403|denied|api key|login"))) | last) as $line
+  | [$answer, $line] | map(select(. != null)) | join("; ");
+
+# Whether $pane shows the reply to $prompt: when the reply holds the token the prompt asked for,
+# the token must appear more often than the prompt's own echo holds it; otherwise the pane must hold
+# the last 24 letters and digits of the reply. Both compare letters and digits alone, so a client's
+# wrapping, borders and markup change nothing.
+def shows_reply($pane; $prompt; $token; $reply):
+  ($pane | squash) as $p
+  | if ($reply | squash | contains($token | squash))
+    then {how: "token", token: $token, outside_prompt: (($p | count($token | squash)) - ($p | count($prompt | squash)))}
+      | .shown = (.outside_prompt > 0)
+    else ($reply | squash | .[-24:]) as $tail
+      | {how: "reply tail", tail: $tail, shown: (($tail | length) >= 8 and ($p | contains($tail)))}
+    end;
+
+def row($item; $result; $observed; $evidence): {item: $item, result: $result, observed: $observed, evidence: $evidence};
+
+. as $e
+| ($e.steps | keys) as $ran
+| (recs("s1") + recs("s2")) as $run1
+| ($run1 | frames | requests("initialize") | first // null) as $init
+| ($run1 | frames | requests("session/new") | first // null) as $new
+| (if $new then answer($new; $run1) else null end) as $newAnswer
+| (recs("s2") | frames | requests("session/prompt")) as $s2prompts
+| ($newAnswer.frame.result.sessionId // $s2prompts[0].frame.params.sessionId // null) as $sid
+| ($e.prompts.s2 // "") as $s2prompt
+| reply(recs("s2")) as $s2reply
+| ("ok-" + $e.nonces.run1) as $token
+| ($run1 | map(select(.dir == "c2a")) | length) as $c2aCount
+| ($run1 | map(select(.bad != null)) | map(at)) as $bad
+| [
+  # C1: the client opens a session.
+  (if $c2aCount == 0 then
+     row("C1"; "UNKNOWN"; {why: "no c2a line in run 1's tap logs", bad_lines: $bad, agent_error: agent_error($run1; $e.agent_stderr)}; $bad)
+   else
+     ($init.frame.params.clientCapabilities // null) as $caps
+     | row("C1"; (if $init != null and $new != null then "PASS" else "FAIL" end);
+         {initialize: ($init != null), session_new: ($new != null), bad_lines: $bad,
+          capabilities: (if $caps == null then null else
+            {fs: $caps.fs, terminal: $caps.terminal, session: $caps.session, subagents: $caps.subagents,
+             elicitation: ($caps.elicitation != null), meta: ($caps._meta // {} | keys)} end)};
+         ([$init, $new] | map(select(. != null) | at)) + $bad)
+   end),
+
+  # C2: session/new names the kit's work directory.
+  (if $new == null then row("C2"; "UNKNOWN"; {why: "no session/new in run 1"}; [])
+   else ($new.frame.params.cwd // null) as $cwd
+     | row("C2"; (if $cwd == $e.workdir then "PASS" else "FAIL" end); {cwd: $cwd, workdir: $e.workdir}; [$new | at])
+   end),
+
+  # C3: one session/prompt for the one submit of S2.
+  (if $new == null then row("C3"; "UNKNOWN"; {why: "C1: no session/new in run 1"}; [])
+   else row("C3"; (if ($s2prompts | length) == 1 then "PASS" else "FAIL" end);
+     {prompts: ($s2prompts | length), text: ([$s2prompts[].frame.params.prompt[]?.text // empty])};
+     ($s2prompts | map(at)) + [pane_ref("s2")])
+   end),
+
+  # C4: the pane shows the agent's reply.
+  (if ($s2prompts | length) != 1 then row("C4"; "UNKNOWN"; {why: "C3 did not pass: S2 sent \($s2prompts | length) prompts"}; [pane_ref("s2")])
+   elif $s2reply == "" then
+     row("C4"; "UNKNOWN"; {why: "the agent sent no reply text in S2", agent_error: agent_error(recs("s2"); $e.agent_stderr),
+       answer: (answer($s2prompts[0]; recs("s2")).frame // null | {result, error})}; [($s2prompts[0] | at), pane_ref("s2")])
+   else shows_reply($e.steps.s2.pane; $s2prompt; $token; $s2reply) as $shown
+     | row("C4"; (if $shown.shown then "PASS" else "FAIL" end); $shown + {reply: ($s2reply | .[0:200])}; [pane_ref("s2")])
+   end),
+
+  # C5: what the second submit of S3 became.
+  (if ($e.holds_turn | not) then row("C5"; "NA"; {why: "\($e.agent) holds no turn"}; [])
+   elif ran("s3") | not then row("C5"; "UNKNOWN"; {why: "S3 did not run"}; [])
+   else recs("s3") as $rs
+     | ($rs | frames | requests("session/prompt")) as $ps
+     | ($rs | frames | map(select(.dir == "c2a" and .frame.method == "_session/steering"))) as $steer
+     | if ($ps | length) == 0 then row("C5"; "UNKNOWN"; {why: "S3's first submit sent no session/prompt"}; [pane_ref("s3")])
+       else $ps[0] as $p1 | answer($p1; $rs) as $a1
+         | if $a1 != null and ($a1.t_ns - $p1.t_ns) < 3e9 and $a1.file == $p1.file then
+             row("C5"; "UNKNOWN"; {why: "the first prompt was answered \((($a1.t_ns - $p1.t_ns) / 1e6 | floor)) ms after it was sent, before the second submit", answer: $a1.frame.result}; [($p1 | at), ($a1 | at)])
+           else ($ps[1:] | map(select(.file == $p1.file and ($a1 == null or .t_ns < $a1.t_ns)))) as $during
+             | ($ps[1:] | map(select(.file != $p1.file or ($a1 != null and .t_ns >= $a1.t_ns)))) as $after
+             | (if ($steer | length) > 0 then "steer" elif ($during | length) > 0 then "concurrent"
+                elif ($after | length) > 0 then "queued" else "dropped" end) as $class
+             | row("C5"; (if $class == "steer" or $class == "concurrent" then "PASS" else "FAIL" end);
+                 {class: $class, prompts: ($ps | length), steering: ($steer | length),
+                  steering_answer: ([$steer[] | answer(.; $rs).frame.result // empty] | first // null),
+                  first_answer: ($a1.frame.result.stopReason // null)};
+                 ([$p1] + $ps[1:] + $steer | map(at)) + [pane_ref("s3")])
+           end
+       end
+   end),
+
+  # C6: cancel reaches the agent and ends the turn as cancelled.
+  (if ($e.holds_turn | not) then row("C6"; "NA"; {why: "\($e.agent) holds no turn"}; [])
+   elif ran("s4") | not then row("C6"; "UNKNOWN"; {why: "S4 did not run"}; [])
+   else recs("s4") as $rs
+     | ($rs | frames | requests("session/prompt")) as $ps
+     | ($rs | frames | map(select(.dir == "c2a" and .frame.method == "session/cancel"))) as $cancel
+     | if ($ps | length) == 0 then row("C6"; "UNKNOWN"; {why: "S4 sent no session/prompt"}; [pane_ref("s4")])
+       else answer($ps[0]; $rs) as $a
+         | if $a != null and ($a.t_ns - $ps[0].t_ns) < 3e9 and ($cancel | length) == 0 then
+             row("C6"; "UNKNOWN"; {why: "the prompt was answered before the cancel key", answer: $a.frame.result}; [($ps[0] | at), ($a | at)])
+           else ($a.frame.result.stopReason // null) as $stop
+             | row("C6"; (if ($cancel | length) > 0 and $stop == "cancelled" then "PASS" else "FAIL" end);
+                 {cancel_sent: (($cancel | length) > 0), stop_reason: $stop, error: ($a.frame.error // null)};
+                 ([$ps[0]] + $cancel + [$a] | map(select(. != null) | at)) + [pane_ref("s4")])
+           end
+       end
+   end),
+
+  # C7: after the first injection the client still sends prompts.
+  (recs("s5a") | map(select(.dir == "inj"))) as $inj
+  | (if ($inj | length) == 0 then
+       row("C7"; "UNKNOWN"; {why: "no frame was injected in S5's first run: its prompt was never answered",
+         prompts: (recs("s5a") | frames | requests("session/prompt") | length), agent_error: agent_error(recs("s5a"); $e.agent_stderr)}; [pane_ref("s5a")])
+     else (recs("s5a-next") | frames | requests("session/prompt")) as $next
+       | row("C7"; (if ($next | length) > 0 then "PASS" else "FAIL" end);
+           {next_prompts: ($next | length), title_shown: ($e.steps["s5a-next"].pane // "" | contains("kit-injected-title"))};
+           ($inj + $next | map(at)) + [pane_ref("s5a"), pane_ref("s5a-next")])
+     end),
+
+  # C8: the reopened client loads S2's session.
+  (if ran("s6") | not then row("C8"; "UNKNOWN"; {why: "S6 did not run"}; [])
+   elif $sid == null then row("C8"; "UNKNOWN"; {why: "run 1 recorded no session id"}; [])
+   else recs("s6") as $rs | ($e.steps.s6.notes.path // "none") as $path
+     | ($rs | frames | map(select(.dir == "c2a" and (.frame.method == "session/load" or .frame.method == "session/resume")))) as $loads
+     | ($loads | map(select(.frame.params.sessionId == $sid))) as $mine
+     | ($rs | frames | requests("session/list") | length) as $lists
+     | row("C8"; (if ($mine | length) > 0 then "PASS" else "FAIL" end);
+         {path: (if $path == "picker" then (if $lists > 0 then "picker through session/list" else "picker through its own store" end)
+                 elif $path == "flag" then "flag" elif $path == "store" then "own store" else "none: no attach form and no picker" end),
+          method: ($mine[0].frame.method // null), session: $sid,
+          other_loads: ($loads - $mine | map(.frame.params.sessionId)),
+          new_sessions: ($rs | frames | requests("session/new") | length)};
+         ($loads | map(at)) + [pane_ref("s6")])
+   end),
+
+  # C9: the reopened session shows S2's reply.
+  (recs("s6") | frames | map(select(.dir == "c2a" and (.frame.method == "session/load" or .frame.method == "session/resume")
+     and .frame.params.sessionId == $sid))) as $mine
+  | ($e.steps.s5b.pane // "") as $s5b
+  | {compaction_summary_shown: ($s5b | contains("kit-injected-summary")), child_message_shown: ($s5b | contains("kit-injected-child-message")),
+     notice_shown: ($s5b | contains("kit-injected-notice"))} as $injected
+  | (if ($mine | length) == 0 then row("C9"; "UNKNOWN"; {why: "C8 did not pass", injected: $injected}; [pane_ref("s5b")])
+     elif $s2reply == "" then row("C9"; "UNKNOWN"; {why: "S2 had no reply text to look for", injected: $injected}; [pane_ref("s6"), pane_ref("s5b")])
+     else shows_reply($e.steps.s6.pane; $s2prompt; $token; $s2reply) as $shown
+       | row("C9"; (if $shown.shown then "PASS" else "FAIL" end); $shown + {injected: $injected,
+           load_answer: (answer($mine[0]; recs("s6")).frame // null | {result: (.result != null), error})};
+           [($mine[0] | at), pane_ref("s6"), pane_ref("s5b")])
+     end),
+
+  # C10: the client answers an unknown notification with an error whose id is null.
+  ((recs("s5a") + recs("s5b")) as $rs
+   | ($rs | map(select(.dir == "inj"))) as $inj
+   | if ($inj | length) == 0 then row("C10"; "UNKNOWN"; {why: "no frame was injected in S5"}; [])
+     else ($rs | frames | map(select(.dir == "c2a" and (.frame | has("method") | not) and (.frame | has("id")) and .frame.id == null and .frame.error != null))) as $null
+       | row("C10"; (if ($null | length) == 0 then "PASS" else "FAIL" end);
+           {null_id_errors: ($null | map({at: at, error: .frame.error}))}; $null | map(at))
+     end),
+
+  # C11: on each quit the agent exits within 5 s. A quit of a client that had already exited
+  # exercised nothing, and a run that started no agent (acpx's S6 reads its own store) has none to
+  # watch.
+  ([$e.steps | to_entries[] | select(.value.notes.quit != null) | {step: .key} + .value.notes.quit]) as $quits
+  | ($quits | map(select(.client_already_exited != true and .agents > 0))) as $tried
+  | (if ran("s6") | not then row("C11"; "UNKNOWN"; {why: "S6 did not run"}; [])
+     elif ($tried | length) == 0 then row("C11"; "UNKNOWN"; {why: "no quit had a running client and an agent to watch", quits: $quits}; [])
+     else row("C11"; (if ($tried | all(.agent_gone_s != null and .agent_gone_s <= 5)) then "PASS" else "FAIL" end); {quits: $quits};
+       [$e.steps | to_entries[] | select(.value.notes.quit != null) | .value.records[] | select(.dir == "exit") | at])
+     end),
+
+  # C12: S7 attaches to a session with 200 MiB of history, which only the harness serves.
+  row("C12"; "NA"; {why: "S7 runs only against the agents legion and legion-split"}; [])
+]
+| map({client: $e.client, client_version: $e.client_version, agent: $e.agent} + .)

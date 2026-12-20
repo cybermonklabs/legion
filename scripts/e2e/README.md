@@ -39,6 +39,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
 
+## [harness-acp-clients.sh](docs/harness-acp-clients.md)
+
 ## [role-profile-tmux.sh](docs/role-profile-tmux.md)
 
 ## [dispatch-live-stop.sh](docs/dispatch-live-stop.md)

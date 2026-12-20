@@ -1,0 +1,3 @@
+{"jsonrpc":"2.0","method":"_dev.theorem.legion/turn_ended","params":{"sessionId":"${sessionId}","seq":4,"turn":1,"code":"done","model":"kit-model","usage":{},"inputSeqs":[1]}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"${sessionId}","update":{"sessionUpdate":"session_info_update","title":"kit-injected-title"}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"${sessionId}","update":{"sessionUpdate":"usage_update","used":12345,"size":200000}}}
