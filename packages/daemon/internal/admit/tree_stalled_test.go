@@ -913,12 +913,13 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		// 13. A root waiting on a person with one released child of its own standing at admitted.
 		// The daemon starts nothing of a tree whose root waits, so it keeps that child out of the
 		// waiting line itself: the child needs a slot, holds none, and the slot it waits for comes
-		// with its root's answer. Its tree's design gate stands open, so the root's wait is the
-		// only thing holding it.
+		// with its root's answer. Its tree's design gate has opened before and stands closed at a
+		// new version, which the person decides: a gate standing open answers the root's wait on
+		// the next pass (workflow's answerOpenGates), and the root resumes into its first phase.
 		const personRoot, personChild = "LEGION-610", "LEGION-611"
 		seedQuietRoot(t, pool, personRoot, "M", phase.AwaitingPerson)
 		personApproved := 1
-		seedGate(t, pool, record.DesignGate{Issue: personRoot, ArtifactID: "artifact-610", LatestVersion: 1,
+		seedGate(t, pool, record.DesignGate{Issue: personRoot, ArtifactID: "artifact-610", LatestVersion: 2,
 			ApprovedVersion: &personApproved, EverOpened: true})
 		seedQuietChild(t, pool, personRoot, personChild, "M1", phase.Admitted, "todo")
 		seedMirror(t, pool, personRoot, "in_progress")
@@ -1105,8 +1106,11 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 			t.Fatalf("the project holds %#v, want one slot for each of its two roots: the cap is full", deadSlots)
 		}
 		if opened {
-			if got, want := waitingLine(t, deadPool, testProject, nil), []string{deadChild}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("the waiting line of the project is %v, want %v: the child waits for a slot", got, want)
+			// The parent's gate has opened, so it stands in the line as the first phase of a root
+			// the daemon started, holding its slot (record.LineEntry.Holds), which its Dispatch
+			// blocker holds where it stands; the child waits there for a slot.
+			if got, want := waitingLine(t, deadPool, testProject, nil), []string{deadParent, deadChild}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("the waiting line of the project is %v, want %v: the parent with its slot and the child waiting for one", got, want)
 			}
 			return deadPool, deadAdmission
 		}
