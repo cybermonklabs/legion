@@ -68,7 +68,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		for branch, head := range value.Heads {
 			if branch == "" || !IsCommitID(head) {
-				return fmt.Errorf("a task's branch row keeps each need's branch with the full commit id it stood at, not %q at %q", branch, head)
+				return fmt.Errorf("a task's branch row keeps each need's branch, and the join branch, with the full commit id it stood at, not %q at %q", branch, head)
 			}
 		}
 	case WaitDue:
