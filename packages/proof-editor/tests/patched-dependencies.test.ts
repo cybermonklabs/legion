@@ -29,8 +29,16 @@ import { cellAlignments, pasteHtml, placeCaret, tableRows, withHTMLElementGlobal
 const packageDir = join(import.meta.dir, "..");
 const repoRoot = join(packageDir, "..", "..");
 
-/** The packages whose patches change neither the editor nor its parsers. */
-const NON_EDITOR_PACKAGES = ["nats", "playwright", "@assistant-ui/react", "@biomejs/biome", "vite"];
+/** The packages whose patches change neither the editor nor its parsers. `@base-ui/react` is the
+ *  design package's controls, whose patch names the rows that hold it in its own header. */
+const NON_EDITOR_PACKAGES = [
+  "nats",
+  "playwright",
+  "@assistant-ui/react",
+  "@base-ui/react",
+  "@biomejs/biome",
+  "vite",
+];
 
 function patchKeys(): string[] {
   const manifest = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {

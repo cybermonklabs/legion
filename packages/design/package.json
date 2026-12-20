@@ -38,7 +38,7 @@
     "vite": "^5"
   },
   "peerDependencies": {
-    "react": "*",
-    "react-dom": "*"
+    "react": "catalog:",
+    "react-dom": "catalog:"
   }
 }

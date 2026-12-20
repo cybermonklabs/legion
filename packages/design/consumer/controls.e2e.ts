@@ -300,7 +300,9 @@ test("the tooltip has its role and description link on hover and on keyboard foc
     ["Assign", "Assign", "A"],
   ] as const) {
     const trigger = area.getByRole("button", { name, exact: true });
-    const tooltip = page.getByRole("tooltip");
+    // The trigger's own tooltip, by its name: the keyboard reaches Assign from Order, whose
+    // tooltip opens on that focus and may still be closing when Assign's opens.
+    const tooltip = page.getByRole("tooltip", { name: label });
     for (const opening of ["hover", "keyboard focus"] as const) {
       if (opening === "hover") await trigger.hover();
       else await focusByKeyboard(page, trigger);
@@ -315,7 +317,7 @@ test("the tooltip has its role and description link on hover and on keyboard foc
       );
       await page.mouse.move(0, 0);
       await page.locator("h1").click();
-      await expect(tooltip).toHaveCount(0);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
     }
   }
 });
