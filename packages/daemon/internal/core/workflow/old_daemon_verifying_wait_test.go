@@ -3,6 +3,8 @@ package workflow
 import (
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 // INFRA-3570 rollback check, run at main 7e7470c1 (the release before the verifying wait): what this
@@ -37,7 +39,7 @@ func TestTheReleaseBeforeStrandsARunningTaskThatWaitsForAVerifying(t *testing.T)
 	}
 	got := s
 	var effects []Effect
-	for at := int64(400); at <= 600; at += 100 {
+	for at := core.Time(400); at <= 600; at += 100 {
 		var step []Effect
 		got, step = Step(got, NewSettle(at))
 		effects = append(effects, step...)
