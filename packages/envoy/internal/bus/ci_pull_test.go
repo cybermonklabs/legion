@@ -159,3 +159,38 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 			len(empty), err, time.Since(began))
 	}
 }
+
+// A pull returns as soon as a message is there, not at its expiry: one delivery, published beside a
+// pull of up to 100 that may wait 5 seconds, comes back within a second, so the intake applies a lone
+// CI delivery at once. A pull of a durable with nothing pending still waits out its expiry and
+// returns none, so an idle intake does not spin. Mutant: the pull without no_wait (the lone delivery
+// waits for the expiry; fails).
+func TestAPullReturnsOnceAMessageIsThereAndAQuietPullWaitsOutItsExpiry(t *testing.T) {
+	t.Parallel()
+	client := ciPullClient(t, true)
+	const quietWait = 300 * time.Millisecond
+	began := time.Now()
+	quiet, err := client.FetchCI(rowWait(t), ciPullTestDurable, 100, quietWait)
+	if took := time.Since(began); err != nil || len(quiet) != 0 || took < quietWait-50*time.Millisecond || took > quietWait+ciPullMargin {
+		t.Fatalf("a pull of a durable with nothing pending = %d messages, %v after %s; want none, no error, after its %s wait",
+			len(quiet), err, took, quietWait)
+	}
+	type fetched struct {
+		messages []CIMessage
+		err      error
+		took     time.Duration
+	}
+	done := make(chan fetched, 1)
+	ctx := rowWait(t)
+	go func() {
+		began := time.Now()
+		messages, err := client.FetchCI(ctx, ciPullTestDurable, 100, 5*time.Second)
+		done <- fetched{messages, err, time.Since(began)}
+	}()
+	seqs := publishCIRuns(t, client, 1)
+	got := <-done
+	if got.err != nil || len(got.messages) != 1 || got.messages[0].StreamSeq != seqs[0] || got.took > time.Second {
+		t.Fatalf("a pull of up to 100 beside one delivery = %d messages, %v after %s; want the one at %d within a second, not at the pull's 5-second expiry",
+			len(got.messages), got.err, got.took, seqs[0])
+	}
+}
