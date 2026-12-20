@@ -462,6 +462,9 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 		}
 		selected = "its test binary links " + strings.Join(changed, ", ")
 	}
+	if !scratchWanted(importPath) {
+		return nil
+	}
 	name := importPath + ".test"
 	if build := l.build.String(); build != "" {
 		name += " (" + build + ")"
@@ -523,14 +526,23 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			entry.setEvidence(found, info.logic && linksNATS)
 			groups := entry.evidence(info, found)
 			if found.bubbles || len(groups) > 0 {
+				if max := scratchMaxRefine(); max > 0 && refined >= max {
+					break
+				}
+				walkLists, walkGroups, walkBubbles := scratchLists(entry), scratchGroups(groups), found.bubbles
 				started := time.Now()
 				activity := r.activity("refinement", unit+" test "+fn.Name.Name, 0)
-				found = b.testFixpoint(node)
+				var solved, read time.Duration
+				var seedN, ownN int
+				found, solved, read, seedN, ownN = b.testFixpointTimed(node)
 				activity.end()
 				entry.setEvidence(found, info.logic && linksNATS)
 				fixpoints += time.Since(started)
 				refined++
 				groups = entry.evidence(info, found)
+				scratchLog("SCRATCH bin=%s test=%s walk_bubbles=%v walk_groups=[%s] solve=%.3f read=%.3f seed=%d own=%d same_lists=%v same_groups=%v refined_groups=[%s]",
+					name, fn.Name.Name, walkBubbles, walkGroups, solved.Seconds(), read.Seconds(), seedN, ownN,
+					walkLists == scratchLists(entry), walkGroups == scratchGroups(groups), scratchGroups(groups))
 			}
 			if !l.broken {
 				r.read[key.unit()] = true

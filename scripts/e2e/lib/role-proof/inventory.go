@@ -258,6 +258,7 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "role-proof-inventory: -checker-exit is required")
 		return 2
 	}
+	defer scratchStart()()
 	r := newRunner(headTree)
 	r.baseTree, r.out, r.baseCache, r.baseTreeID = baseTree, out, baseCache, baseTreeID
 	r.progress("runtime=%s GOMAXPROCS=%d available_cpus=%d head=%s base=%s base_tree=%s cache=%q", runtime.Version(), runtime.GOMAXPROCS(0), runtime.NumCPU(), head, base, baseTreeID, baseCache)
