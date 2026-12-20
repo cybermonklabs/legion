@@ -23,6 +23,8 @@ body: |-
   `20261218234549_issues_rank_list_order` and `20261218234550_drop_issues_rank_order` replace
   `issues_rank_order` with `issues_rank_list_order`, the same keys with `include (project_key,
   status)`, so a first page in `sort=rank` or `sort=-rank` reads its list by an index-only scan.
+  Both lists read `advances=none&advances=any` (without `own=true`) and `priority=` of every level
+  with `none` as no filter, since each keeps every issue its reader may read.
 time: 2026-12-04T03:43:05Z
 custom:
     Issue: INFRA-7641
