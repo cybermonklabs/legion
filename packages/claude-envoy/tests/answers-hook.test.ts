@@ -1144,20 +1144,23 @@ test("a reader whose outcome cannot be written still keeps the refreshed login a
     recursive: true,
   })
   rowGoesOn()
-  const reader = Bun.spawn(["bun", bundle, "answers-refresh", SESSION, home, "--host", "claude"], {
-    env: {
-      PATH: process.env["PATH"] ?? "",
-      ...NO_TRANSPILER_CACHE,
-      HOME: home,
-      DISPATCH_STATE_DIR: state,
-      CLAUDE_CONFIG_DIR: config,
-      TMPDIR: tmp,
-      ...env,
+  const reader = Bun.spawn(
+    [process.execPath, bundle, "answers-refresh", SESSION, home, "--host", "claude"],
+    {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        ...NO_TRANSPILER_CACHE,
+        HOME: home,
+        DISPATCH_STATE_DIR: state,
+        CLAUDE_CONFIG_DIR: config,
+        TMPDIR: tmp,
+        ...env,
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
     },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  })
+  )
   const ran = Promise.all([
     reader.exited,
     new Response(reader.stdout).text(),
