@@ -1,12 +1,14 @@
 # shellcheck shell=bash disable=SC2154 # the variables below are the caller's (see the header)
-# The harness the two live two-builds proofs share: scripts/e2e/dispatch-two-builds.sh and
-# scripts/e2e/dispatch-search-two-builds.sh, each of which runs the `envoy-dispatch` binary of an
-# older commit beside this checkout's against one PostgreSQL, the way a rolling release serves
-# both at once. Everything here belongs to both of them — the --base-commit argument, the sweep
-# of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both
-# binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server
-# — so a fix to the loopback guard or to the reset lands in one place. Each proof keeps its own
-# header, its own ports, its own seed and its own cases.
+# The harness the three live two-builds proofs share: scripts/e2e/dispatch-two-builds.sh,
+# scripts/e2e/dispatch-search-two-builds.sh and scripts/e2e/dispatch-historical-search-two-builds.sh,
+# each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against
+# one PostgreSQL, the way a rolling release serves both at once. Everything here belongs to all of
+# them — the --base-commit argument, the sweep of what a pane exports, the teardown, the HTTP call,
+# the prerequisites, the build of both binaries (stamped with their commits for the
+# historical-search and cosine-retirement proofs, which read each build's commit back), the reset
+# of the database's `public` schema, the fake Envoy and the start of a server — so a fix to the
+# loopback guard or to the reset lands in one place. Each proof keeps its own header, its own
+# ports, its own seed and its own cases.
 #
 # Each build presents packages/dispatch/e2e/fake-listener-account-token as its identity at the fake
 # Envoy, which checks no bearer, as packages/dispatch/e2e/run-server.sh does: a Dispatch with no
@@ -46,8 +48,7 @@ call_seconds=20
 
 # two_builds_setup LABEL ARGUMENT... reads the run's arguments and its database URL, drops what no
 # process the run starts may inherit, and arms the teardown. LABEL is the run's name in cleanup's
-# last line ("dispatch two builds e2e"), which is the one thing the two proofs' teardown differs
-# in.
+# last line ("dispatch two builds e2e"), which is the one thing the proofs' teardowns differ in.
 two_builds_setup() {
   run_label=$1
   shift
@@ -89,6 +90,8 @@ two_builds_setup() {
   head_pid=''
   target_url=''
   agent_token=''
+  # A proof sets this to its own teardown function before anything can fail; cleanup runs it first.
+  cleanup_hook=${cleanup_hook:-}
 
   trap 'cleanup "$?"' EXIT
   trap 'cleanup 130' INT
@@ -99,10 +102,15 @@ two_builds_setup() {
 # which exits with rc: the script's own status for EXIT, 128 plus the signal's number for INT and
 # TERM. PASS needs rc 0 and the caller's run_end, so a run that a HUP ended, whose EXIT trap reads
 # 0, reads FAIL as an interrupted run does. The work directory goes with a pass.
+#
+# A proof that starts processes of its own beyond the base, the head and the fake Envoy names a
+# function in cleanup_hook, which runs first, before this stops those three: the retirement proof's
+# reader release and maintenance session go that way (empty by default, like timeout_hook).
 cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
+  [ -z "$cleanup_hook" ] || "$cleanup_hook"
   stop_pid "$head_pid"
   stop_pid "$base_pid"
   stop_pid "$fake_envoy_pid"
@@ -181,7 +189,7 @@ json_field() {
   bun -e 'const field = process.argv[1]; let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const value = JSON.parse(data)[field]; if (typeof value !== "string" || value === "") { console.error(`no ${field} in ${data}`); process.exit(1); } console.log(value); });' "$1"
 }
 
-# two_builds_prerequisites REFUSAL [CHECK...] makes every check the two proofs share, in the order
+# two_builds_prerequisites REFUSAL [CHECK...] makes every check the proofs share, in the order
 # they make them. REFUSAL is what a run with no --base-commit is told, which each proof says in
 # its own terms. CHECK, when given, is the proof's own prerequisite, run after the shared ones and
 # before the two notes below, so what it notes lands where it did.
@@ -228,9 +236,16 @@ two_builds_prerequisites() {
   note "base commit $base_sha"
 }
 
-# two_builds_build NAME makes the run's work directory, under TMPDIR and named for the proof, and
-# builds both binaries into it.
+# two_builds_build NAME [HEAD_SOURCE] makes the run's work directory, under TMPDIR and named for
+# the proof, and builds both binaries into it. With HEAD_SOURCE each binary is stamped with the
+# commit it is built from (-ldflags "-X main.buildCommit=<sha>"), as the image build stamps one, so
+# its /healthz and its registry row name that commit: the base with base_sha, and the head with
+# HEAD_SOURCE, built from this checkout, which the caller has checked is that commit and clean,
+# or from the base tree again where HEAD_SOURCE is base_sha (a control that serves the base source
+# as the head). Without it neither binary is stamped, and the registry names both processes one
+# build, `commit unstamped` (processes.Process.Build), as the proofs that pass none have always run.
 two_builds_build() {
+  local head_source=${2-} head_tree=$root base_flags=() head_flags=()
   work=$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXXXX")
   evidence=$work
   note "work directory $work"
@@ -239,16 +254,21 @@ two_builds_build() {
   # working copy is never touched.
   git -C "$root" archive "$base_sha" | tar -x -C "$work/base" ||
     fail "could not take the tree of $base_sha"
-  go -C "$work/base/packages/envoy" build -o "$work/bin/dispatch-base" ./cmd/dispatch ||
+  if [ -n "$head_source" ]; then
+    base_flags=(-ldflags "-X main.buildCommit=$base_sha")
+    head_flags=(-ldflags "-X main.buildCommit=$head_source")
+    [ "$head_source" != "$base_sha" ] || head_tree=$work/base
+  fi
+  go -C "$work/base/packages/envoy" build "${base_flags[@]}" -o "$work/bin/dispatch-base" ./cmd/dispatch ||
     fail "the base build's ./cmd/dispatch did not build"
-  go -C "$root/packages/envoy" build -o "$work/bin/dispatch-head" ./cmd/dispatch ||
-    fail "this checkout's ./cmd/dispatch did not build"
-  note "built the base build from $base_sha and this build from $root"
+  go -C "$head_tree/packages/envoy" build "${head_flags[@]}" -o "$work/bin/dispatch-head" ./cmd/dispatch ||
+    fail "the head build's ./cmd/dispatch, from $head_tree, did not build"
+  note "built the base build from $base_sha and the head build from $head_tree${head_source:+, stamped $base_sha and $head_source}"
 }
 
 # two_builds_reset_database empties the database's public schema. Empty, migrations included: the
 # base build migrates the new schema at boot, and this build migrates it forward, which is the
-# upgrade both proofs are about. empty_public_schema (lib/loopback-dsn.sh) says what goes and why
+# upgrade every proof is about. empty_public_schema (lib/loopback-dsn.sh) says what goes and why
 # the schema's extensions stay.
 two_builds_reset_database() {
   empty_public_schema "$database_url" || fail "could not empty the database's public schema"
@@ -279,7 +299,7 @@ two_builds_identity() {
 # nothing else: identity is the production cookie, minted at the dev sign-in route with a signing
 # key the process generates for itself, HOME and the XDG directories name nothing, and both
 # processes share one agent token, so a session's bearer is good against either. Each VARIABLE
-# given is set beside them, which is where the two proofs differ: the search proof passes
+# given is set beside them, which is where the proofs differ: the two search proofs pass
 # DISPATCH_DEV_EMBEDDER=1, which embeds in this process and calls no model service, and the
 # reference-grammar proof passes none.
 start_server() {

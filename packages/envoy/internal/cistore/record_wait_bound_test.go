@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The ten read and request sites besides update arm RecordWait on the store's clock. Each call
+// The ten read and request sites besides update, and the three writes Dispatch's verify loop makes
+// holding its ci-verify lease (DoneReading, DoneVerifying, and casHead's, which MarkHeld and
+// RetireVerify share), arm RecordWait on the store's clock. Each call
 // stays pending a nanosecond before four seconds and takes its timeout path at four seconds.
 // The proxy holds the site's request in flight. Bus-owned request limits use a separate fake
 // which never advances, ReadRequests reports the test's deadline to its legacy watch, and the
@@ -215,6 +217,38 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)))
 		r.bound("requestHeld", held, func() error {
 			_, err := r.store().requestHeld(h.key())
+			return err
+		})
+	})
+
+	t.Run("DoneReading", func(t *testing.T) {
+		r := newBoundRig(t)
+		held := r.withhold(kvSubject(readKey(h.owner, h.repo, h.number, h.sha)), "")
+		r.bound("DoneReading", held, func() error {
+			return r.writer.DoneReading(context.Background(), ciHead, 1)
+		})
+	})
+
+	t.Run("DoneVerifying", func(t *testing.T) {
+		r := newBoundRig(t)
+		held := r.withhold(kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)), "")
+		r.bound("DoneVerifying", held, func() error {
+			return r.writer.DoneVerifying(context.Background(), ciHead, 1)
+		})
+	})
+
+	t.Run("casHead", func(t *testing.T) {
+		r := newBoundRig(t)
+		r.put(h, nil)
+		stream, err := streamIdentity(testnats.Context(t), r.listener.watcher.KV())
+		if err != nil {
+			t.Fatalf("read the bucket's stream: %v", err)
+		}
+		// MarkHeld reads the stream and the record, unheld, and its compare-and-swap of the
+		// record is the request held: the write casHead sends, which RetireVerify's stop sends too.
+		held := r.withhold(kvSubject(h.key()), "")
+		r.bound("casHead", held, func() error {
+			_, err := r.writer.MarkHeld(context.Background(), ciHead, 1, stream)
 			return err
 		})
 	})

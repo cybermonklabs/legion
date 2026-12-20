@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 go_library(
     name = "testpg",
@@ -13,19 +14,30 @@ go_library(
     ],
 )
 
+# Its subject is the image itself, the extensions this copy preloads, so it starts the image rather
+# than a rules_itest server; image_test.go, the image tag rule (ImageFor), starts nothing.
 go_test(
     name = "testpg_test",
-    srcs = ["textsearch_test.go"],
+    srcs = [
+        "image_test.go",
+        "textsearch_test.go",
+    ],
     embed = [":testpg"],
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],  # keep
-    # Its tests start Postgres containers through testcontainers (testpg.go).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    env = {"LEGION_TEST_PG_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"]},
+    images = ["//bazel/images:ci_pgvector_textsearch"],
+    tags = ["requires-docker"],  # keep
     deps = [
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
     ],
+)
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
+# image constant), for that check's package mode and its tests (//.github/scripts,
+# families/images.bzl).
+# keep
+exports_files(
+    ["testpg.go"],
+    visibility = ["//.github/scripts:__pkg__"],
 )

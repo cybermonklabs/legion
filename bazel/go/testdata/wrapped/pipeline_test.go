@@ -36,7 +36,7 @@ func TestTools(t *testing.T) {
 
 func TestNoTools(t *testing.T) {
 	userEnv(t)
-	for _, variable := range []string{"LEGION_TOOL_PATH", "LEGION_WRAPPED_TEST", "LEGION_TOOL_FILES", "LEGION_TOOL_DIRS"} {
+	for _, variable := range []string{"LEGION_TOOL_PATH", "LEGION_WRAPPED_TEST", "LEGION_TOOL_FILES", "LEGION_TOOL_DIRS", "LEGION_TEST_IMAGES"} {
 		if got := os.Getenv(variable); got != "" {
 			t.Errorf("part inherited %s=%q although it names no tools", variable, got)
 		}
@@ -58,6 +58,23 @@ func TestFixedServiceVariables(t *testing.T) {
 	}
 	if got := os.Getenv("LEGION_TEST_NATS_MONITOR_URL"); got != "" {
 		t.Fatalf("NATS monitor URL = %q, want the target's empty value", got)
+	}
+}
+
+// TestDocker runs in docker_test and docker_part_test (contract.bzl, docker_contract):
+// with-tools.sh has loaded the image the target names into the Docker the test reaches, the
+// setup's test Docker where CI names one, and Testcontainers' reaper is off.
+func TestDocker(t *testing.T) {
+	userEnv(t)
+	if got := os.Getenv("TESTCONTAINERS_RYUK_DISABLED"); got != "true" {
+		t.Fatalf("TESTCONTAINERS_RYUK_DISABLED = %q, want true", got)
+	}
+	if want := os.Getenv("LEGION_TEST_DOCKER_HOST"); want != "" && os.Getenv("DOCKER_HOST") != want {
+		t.Fatalf("DOCKER_HOST = %q, want the test Docker %q", os.Getenv("DOCKER_HOST"), want)
+	}
+	image := os.Getenv("WRAPPER_DOCKER_IMAGE")
+	if output, err := exec.Command("docker", "image", "inspect", "--format", "{{.Id}}", image).CombinedOutput(); err != nil {
+		t.Fatalf("the image %s is not in the test's Docker: %v: %s", image, err, output)
 	}
 }
 

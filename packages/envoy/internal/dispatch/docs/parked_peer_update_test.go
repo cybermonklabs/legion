@@ -55,7 +55,8 @@ func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T)
 		if live == nil {
 			return "no room is resident", false
 		}
-		items := live.PendingStats().Items
+		pending := live.PendingStats()
+		items := pending.Items + pending.Guarded
 		return fmt.Sprintf("the room holds %d pending items", items), items > 0
 	})
 	requireStoredRowsFoldToTheRoom(t, service, artifactID, "while the second keystroke waits")

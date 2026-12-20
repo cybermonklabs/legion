@@ -101,7 +101,7 @@ spec:
       - name: load
         # The worker image of release 23.16.4, the multi-architecture index digest: Go 1.27.3,
         # PostgreSQL 18 with pg_stat_statements, psql, git, jj, tmux and gcloud. The script builds
-        # the nats-server at scripts/e2e/lib/live-daemon-proof.sh's pin with go install.
+        # the nats-server version that the head's lib/live-daemon-proof.sh and packages/envoy pin.
         image: ghcr.io/cybermonklabs/legion-worker@sha256:c040f32384bcac221423e42e6848ab6bacd50a9657313fc0bcb401fa6ca0cf21
         env:
         - {name: HOME, value: /scratch/home}

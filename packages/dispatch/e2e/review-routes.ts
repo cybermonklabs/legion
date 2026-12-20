@@ -6,14 +6,14 @@
  *  `web/src/route-data.ts`, through `e2e/two-builds-routes.ts`: a page the router adds is reviewed
  *  or excluded with a reason, never silently unreviewed.
  *
- *  This module holds data, locators, the one wait built from them, and the two sources that wait
- *  reads requests in flight from, each saying what answers its page: `listedRequests`, Playwright's
- *  own list, for a real server, and `trackDocumentRequests`, which opens a CDP session on the
- *  test's own page, for routes. The visual review runs in a container that carries no `psql`
- *  binary, so nothing here may reach `./psql`, `./seed` or `./delivery-seed`: its only imports are
- *  `@playwright/test` - its types and `expect`, which `waitForRouteSettled` asserts with - and
- *  `./two-builds-routes`'s route paths, a type, from a module whose one import,
- *  `web/src/route-data.ts`, imports nothing. */
+ *  This module holds data, locators, the waits built from them (`waitForRouteSettled`, and its
+ *  first half, `waitForRouteDrawn`), and the two sources `waitForRouteSettled` reads requests in
+ *  flight from, each saying what answers its page: `listedRequests`, Playwright's own list, for a
+ *  real server, and `trackDocumentRequests`, which opens a CDP session on the test's own page, for
+ *  routes. The visual review runs in a container that carries no `psql` binary, so nothing here
+ *  may reach `./psql`, `./seed` or `./delivery-seed`: its only imports are `@playwright/test` - its
+ *  types and `expect`, which the waits assert with - and `./two-builds-routes`'s route paths, a
+ *  type, from a module whose one import, `web/src/route-data.ts`, imports nothing. */
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import type { WalkRoutePath } from "./two-builds-routes";
@@ -81,7 +81,8 @@ export type ReviewRoute =
       /** Everything whose content has to be on the screen before this page has settled, one
        *  locator per fact: a page draws in parts, and the part that arrives last is not always the
        *  part a heading proves. Each row's comment says what each of its locators proves, and
-       *  `waitForRouteSettled` is what every layer waits on, never one of these alone. */
+       *  `waitForRouteSettled` is what every layer waits on, never one of these alone; the sweep
+       *  of boxes that scroll waits on its first half, `waitForRouteDrawn`, which reads them all. */
       readonly ready: (page: Page) => readonly Locator[];
       readonly layers: readonly ReviewLayer[];
     }
@@ -99,7 +100,7 @@ const bothLayers: readonly ReviewLayer[] = ["scan", "shoot"];
 /** The width from which the shell draws its wide layout - the Inbox's reading pane beside the
  *  list, the document margin as a column rather than a bottom sheet. Two rows below branch on
  *  it, so the number lives here and a change to the breakpoint is one edit. */
-const WIDE_LAYOUT_MIN_PX = 1280;
+export const WIDE_LAYOUT_MIN_PX = 1280;
 
 /** Whether `page`'s viewport is wide enough for that layout, which decides what a row has to
  *  wait for: the phone projects draw neither of the two elements above. */
@@ -182,10 +183,29 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
     layers: bothLayers,
-    name: "answers",
-    path: () => "/answers",
-    pattern: "/answers",
-    ready: (page) => [page.getByRole("heading", { name: "Answered by you" })],
+    name: "done",
+    path: () => "/?show=done",
+    // Done is the Inbox page's own view (`?show=done`), so it stands for the Inbox's route. The
+    // Done control pressed, or a phone's bar named Done, says the address opened Done and not the
+    // Inbox; the answered ask's act line, which only a row of Done draws, says its answers read
+    // has answered, so the list is drawn rather than the skeleton before it. A row the reader
+    // opened below the wide layout hides the list and its bar under the reading view, whose Back
+    // and answered ask's body stand for them then, as the `inbox` row's Back does. Each locator
+    // keeps the visible match alone: a hidden bar's title or row comes first in the page.
+    pattern: "/",
+    ready: (page) => [
+      page
+        .locator('[data-done-control][aria-pressed="true"]')
+        .or(page.locator("[data-inbox-phone-bar] h1").filter({ hasText: /^Done$/ }))
+        .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))
+        .filter({ visible: true })
+        .first(),
+      page
+        .locator("[data-inbox-row] [data-done-act-line]")
+        .or(page.locator('[data-inbox-pane-body="answered"]'))
+        .filter({ visible: true })
+        .first(),
+    ],
   },
   {
     kind: "reviewed",
@@ -534,7 +554,12 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "pipeline",
     path: (seed) => `/pipeline?at=${seed.pipelineAt}`,
     pattern: "/pipeline",
-    ready: (page) => [page.getByRole("heading", { level: 1, name: "Pipeline" })],
+    // Both tables draw only from seeded rows, and a reading of their widths needs them drawn.
+    ready: (page) => [
+      page.getByRole("heading", { level: 1, name: "Pipeline" }),
+      page.getByRole("table", { name: "PR CI: slowest jobs" }),
+      page.getByRole("table", { name: "PR CI: jobs that failed in the last 24 hours" }),
+    ],
   },
   {
     kind: "reviewed",
@@ -652,6 +677,20 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/credentials/*",
     reason:
       "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "answers-redirect",
+    pattern: "/answers",
+    reason:
+      "It sends its reader on to Done (`/?show=done`, ROUTES in web/src/route-data.ts), which the `done` entry reviews.",
+  },
+  {
+    kind: "excluded",
+    name: "replies-redirect",
+    pattern: "/replies",
+    reason:
+      "It sends its reader on to the Inbox's Reply rows (ROUTES in web/src/route-data.ts), InboxPage, which the `inbox` entry reviews.",
   },
   {
     kind: "reviewed",
@@ -786,10 +825,7 @@ export async function waitForRouteSettled(
   route: Pick<ReviewedRoute, "ready">,
   requests: PageRequests
 ): Promise<void> {
-  for (const locator of route.ready(page)) {
-    await expect(locator).toBeVisible();
-  }
-  await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
+  await waitForRouteDrawn(page, route);
   switch (requests.answers) {
     case "routes":
       await waitForInboxCountUnmarked(page, requests.inFlight);
@@ -803,6 +839,23 @@ export async function waitForRouteSettled(
         `no Inbox wait for the requests of ${JSON.stringify(requests satisfies never)}`
       );
   }
+}
+
+/** Waits until `route`'s page has drawn everything its row names (`ready`) and no element carries
+ *  `data-markdown-pending`: the first half of `waitForRouteSettled`, which waits on this before
+ *  the artifact header's ring and the Inbox number. A reader that reads neither of those two waits
+ *  on this alone: the sweep of `e2e/scroll-box-names.e2e.ts`, which reads each box that scrolls,
+ *  its role and its name. The ring is a shadow and the number is a link's words; neither adds,
+ *  removes or names a box that scrolls, so the number's quiet window would hold the sweep half a
+ *  second a page for nothing it reads. */
+export async function waitForRouteDrawn(
+  page: Page,
+  route: Pick<ReviewedRoute, "ready">
+): Promise<void> {
+  for (const locator of route.ready(page)) {
+    await expect(locator).toBeVisible();
+  }
+  await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
 }
 
 /** How long the Inbox number of a page a real server answers has to hold one value, with nothing

@@ -17,6 +17,9 @@
     "session_id": {
       "type": "string"
     },
+    "supported": {
+      "type": "boolean"
+    },
     "v": {
       "type": "integer"
     }

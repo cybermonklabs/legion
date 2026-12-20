@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -304,6 +305,183 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 		if err == nil || !strings.HasPrefix(err.Error(), "BROKER_SERVICE_ACCOUNT_SECRETS ") ||
 			!strings.Contains(err.Error(), row.want) || !strings.Contains(err.Error(), strconv.Quote(row.entry)) {
 			t.Errorf("Load(BROKER_SERVICE_ACCOUNT_SECRETS with %q) = %v, want a refusal naming the setting, the entry and %q", row.entry, err, row.want)
+		}
+	}
+}
+
+// TestKMSAppBindingSettingIsRead: BROKER_KMS_APP_SECRETS binds each github-app-kms secret, by the
+// name a session asks for, to one Cloud KMS key version, nil when unset. An entry that is not
+// <name>=<version>, a name that is no agent-secret name, a version that is no key version's full
+// name, and one secret named twice each refuse the start, naming the setting and the entry. Named
+// revert: accept a version of another shape, and its row loads.
+func TestKMSAppBindingSettingIsRead(t *testing.T) {
+	const version = "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/legion/cryptoKeyVersions/1"
+	cfg, err := Load(env(validEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.KMSAppSecrets != nil {
+		t.Fatalf("KMSAppSecrets = %v, want nil when BROKER_KMS_APP_SECRETS is unset", cfg.KMSAppSecrets)
+	}
+	e := validEnv()
+	e["BROKER_KMS_APP_SECRETS"] = " github.legion=" + version + "\tLEGION_APP=" + version + "\n"
+	if cfg, err = Load(env(e)); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"github.legion": version, "LEGION_APP": version}; !maps.Equal(cfg.KMSAppSecrets, want) {
+		t.Fatalf("KMSAppSecrets = %v, want %v", cfg.KMSAppSecrets, want)
+	}
+	for _, entry := range []string{
+		"github.legion",
+		"github.le_gion=" + version,
+		"github.mallory=projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/legion",
+		"github.mallory=" + version + "/",
+		"github.legion=" + version,
+	} {
+		e := validEnv()
+		e["BROKER_KMS_APP_SECRETS"] = "github.legion=" + version + " " + entry
+		_, err := Load(env(e))
+		if err == nil || !strings.HasPrefix(err.Error(), "BROKER_KMS_APP_SECRETS ") || !strings.Contains(err.Error(), strconv.Quote(entry)) {
+			t.Errorf("Load(BROKER_KMS_APP_SECRETS with %q) = %v, want a refusal naming the setting and the entry", entry, err)
+		}
+	}
+}
+
+// TestAppOperationsBindingsAreReadFromTheirSetting: BROKER_GITHUB_APP_OPERATIONS binds each caller
+// of the App operations to the stored secret its operations are made as and the App id that
+// secret must name, whitespace-separated <caller>=<SECRET NAME>:<App id> entries; unset binds
+// none. Each refusal names the setting and the whole entry: an entry of another form, a caller
+// the broker does not know or one that holds no App operation, a name that is no secret's, an App
+// id that is no number and a caller named twice. The answer-loop proof holds no caller name, so a
+// BROKER_API_ACCOUNTS entry naming it refuses the boot as any name the broker does not know does.
+func TestAppOperationsBindingsAreReadFromTheirSetting(t *testing.T) {
+	cfg, err := Load(env(validEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AppOperations != nil {
+		t.Fatalf("AppOperations = %v, want nil when BROKER_GITHUB_APP_OPERATIONS is unset", cfg.AppOperations)
+	}
+
+	e := validEnv()
+	e["BROKER_GITHUB_APP_OPERATIONS"] = " dispatch=WIDGETS_APP:123456\tlegion-daemond=github.widgets:123456\n"
+	cfg, err = Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]appops.Binding{
+		"dispatch":       {Source: "WIDGETS_APP", AppID: "123456"},
+		"legion-daemond": {Source: "github.widgets", AppID: "123456"},
+	}
+	if !maps.Equal(cfg.AppOperations, want) {
+		t.Fatalf("AppOperations = %v, want %v", cfg.AppOperations, want)
+	}
+
+	// Each project's daemon calls as legion-daemond with an account of its own, which also logs
+	// in as the daemons' service: one caller of many accounts, each account named once.
+	maps.Copy(e, map[string]string{
+		"BROKER_K8S_OIDC_ISSUER":   "https://oidc.eks.example.invalid/id/EXAMPLE",
+		"BROKER_K8S_OIDC_AUDIENCE": "agent-secrets",
+		"BROKER_API_ACCOUNTS": "dispatch=system:serviceaccount:example-ns:example-dispatch " +
+			"legion-daemond=system:serviceaccount:legion-acme:legion-daemon legion-daemond=system:serviceaccount:legion-widgets:legion-daemon",
+		"BROKER_SERVICE_LOGINS": "legion-daemond=system:serviceaccount:legion-acme:legion-daemon legion-daemond=system:serviceaccount:legion-widgets:legion-daemon",
+	})
+	cfg, err = Load(env(e))
+	if err != nil {
+		t.Fatalf("Load with two daemons' accounts calling as legion-daemond = %v; want it loaded", err)
+	}
+	daemons := 0
+	for _, account := range cfg.APIAccounts {
+		if account.Name == "legion-daemond" {
+			daemons++
+		}
+	}
+	if daemons != 2 {
+		t.Fatalf("BROKER_API_ACCOUNTS loaded %d accounts calling as legion-daemond, want 2", daemons)
+	}
+
+	proof := maps.Clone(e)
+	proof["BROKER_API_ACCOUNTS"] += " answer-loop-proof=system:serviceaccount:example-ns:example-answer-loop-proof"
+	if _, err := Load(env(proof)); err == nil || !strings.HasPrefix(err.Error(), "BROKER_API_ACCOUNTS ") ||
+		!strings.Contains(err.Error(), strconv.Quote("answer-loop-proof")) || !strings.Contains(err.Error(), "does not know") {
+		t.Fatalf("Load with BROKER_API_ACCOUNTS naming answer-loop-proof = %v; want the refusal of a caller the broker does not know", err)
+	}
+
+	for _, row := range []struct{ entry, want string }{
+		{"legion-daemond", "must be <caller>=<SECRET NAME>:<App id> entries"},
+		{"legion-daemond=WIDGETS_APP", "must be <caller>=<SECRET NAME>:<App id> entries"},
+		{"stranger=WIDGETS_APP:123456", "does not know"},
+		{"listener=WIDGETS_APP:123456", "makes no App operation"},
+		{"legion-daemond=widgets-app:123456", "not an agent secret name"},
+		{"legion-daemond=WIDGETS_APP:12a456", "App id"},
+		{"legion-daemond=WIDGETS_APP:", "App id"},
+		{"dispatch=OTHER_APP:654321", "names the caller dispatch twice"},
+	} {
+		e := validEnv()
+		e["BROKER_GITHUB_APP_OPERATIONS"] = "dispatch=WIDGETS_APP:123456 " + row.entry
+		_, err := Load(env(e))
+		if err == nil || !strings.HasPrefix(err.Error(), "BROKER_GITHUB_APP_OPERATIONS ") ||
+			!strings.Contains(err.Error(), row.want) || !strings.Contains(err.Error(), strconv.Quote(row.entry)) {
+			t.Errorf("Load(BROKER_GITHUB_APP_OPERATIONS with %q) = %v, want a refusal naming the setting, the entry and %q", row.entry, err, row.want)
+		}
+	}
+}
+
+// TestAppOperationsRepositoryScopesAreReadFromTheirSetting: BROKER_GITHUB_APP_REPOSITORIES gives
+// each listed account the repositories its App operations may name, owner/name or owner/*
+// patterns, so each project's daemon account, all called legion-daemond, is held to its own;
+// unset, no account is scoped. Each refusal names the setting and the whole entry: an entry of
+// another form, an account BROKER_API_ACCOUNTS does not list, one whose caller makes no App
+// operation, a pattern that is no owner/name or owner/*, an empty list and an account named twice.
+func TestAppOperationsRepositoryScopesAreReadFromTheirSetting(t *testing.T) {
+	const (
+		acme    = "system:serviceaccount:legion-acme:legion-daemon"
+		widgets = "system:serviceaccount:legion-widgets:legion-daemon"
+	)
+	e := validEnv()
+	maps.Copy(e, map[string]string{
+		"BROKER_K8S_OIDC_ISSUER":   "https://oidc.eks.example.invalid/id/EXAMPLE",
+		"BROKER_K8S_OIDC_AUDIENCE": "agent-secrets",
+		"BROKER_API_ACCOUNTS":      "legion-daemond=" + acme + " legion-daemond=" + widgets + " listener=system:serviceaccount:example-ns:example-listener",
+	})
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for account, entry := range cfg.APIAccounts {
+		if entry.Repositories != nil {
+			t.Fatalf("%s has repositories %v with BROKER_GITHUB_APP_REPOSITORIES unset, want none", account.Address, entry.Repositories)
+		}
+	}
+
+	e["BROKER_GITHUB_APP_REPOSITORIES"] = acme + "=acme/widgets,acme/* \n" + widgets + "=widgets/api"
+	if cfg, err = Load(env(e)); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{acme: {"acme/widgets", "acme/*"}, widgets: {"widgets/api"}}
+	for account, entry := range cfg.APIAccounts {
+		if !slices.Equal(entry.Repositories, want[account.Address]) {
+			t.Fatalf("%s has repositories %v, want %v", account.Address, entry.Repositories, want[account.Address])
+		}
+	}
+
+	for _, row := range []struct{ entry, want string }{
+		{acme, "must be <account>=<owner>/<repository>"},
+		{"system:serviceaccount:legion-other:legion-daemon=other/api", "does not list"},
+		{"system:serviceaccount:example-ns:example-listener=acme/api", "makes no App operation"},
+		{widgets + "=widgets", "owner/name or owner/*"},
+		{widgets + "=-widgets/api", "owner/name or owner/*"},
+		{widgets + "=widgets/..", "owner/name or owner/*"},
+		{widgets + "=*/api", "owner/name or owner/*"},
+		{widgets + "=", "owner/name or owner/*"},
+		{acme + "=acme/gadgets", "names the account " + acme + " twice"},
+	} {
+		e := maps.Clone(e)
+		e["BROKER_GITHUB_APP_REPOSITORIES"] = acme + "=acme/widgets " + row.entry
+		_, err := Load(env(e))
+		if err == nil || !strings.HasPrefix(err.Error(), "BROKER_GITHUB_APP_REPOSITORIES ") ||
+			!strings.Contains(err.Error(), row.want) || !strings.Contains(err.Error(), strconv.Quote(row.entry)) {
+			t.Errorf("Load(BROKER_GITHUB_APP_REPOSITORIES with %q) = %v, want a refusal naming the setting, the entry and %q", row.entry, err, row.want)
 		}
 	}
 }

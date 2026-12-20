@@ -10,7 +10,10 @@ export const RelayHeader = {
   streamSeq: "Envoy-Stream-Seq",
   /** The stream's `envoy_stream_id`. */
   streamID: "Envoy-Stream-Id",
-  /** JetStream's delivery count, decimal; 1 is the first delivery. */
+  /**
+   * The delivery count of the consumer that delivered the frame, decimal. It is counted per
+   * consumer: an ack-floor restart of the relay creates the consumer again, which counts from 1.
+   */
   delivered: "Envoy-Delivered",
   /** When the stream stored the message: RFC 3339 with nanoseconds, UTC. */
   storedAt: "Envoy-Stored-At",
@@ -44,7 +47,7 @@ export interface RelayFrame {
   readonly subject: string;
   readonly streamSeq: number;
   readonly streamID: string;
-  /** JetStream's delivery count; 1 is the first delivery. */
+  /** The delivering consumer's delivery count: an ack-floor restart counts from 1 again. */
   readonly delivered: number;
   /** The stored time as the header carries it (RFC 3339, UTC). */
   readonly storedAt: string;

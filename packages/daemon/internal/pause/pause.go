@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -292,13 +293,13 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 		pause store.Pause
 		asked []store.PauseStopClaim
 	)
-	err = store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if pause, asked, err = s.store.Pause(ctx, req); err != nil {
 			return err
 		}
 		made, stops := pause, asked
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			s.logPaused(made, stops, tell)
 			s.owed.pauseCommitted(made, stops)
 		})
@@ -372,7 +373,7 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 			return err
 		}
 		ended, rows := resumed.Pause, held
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			s.logResumed(ended, rows, tell)
 			s.owed.resumeCommitted(ended)
 		})

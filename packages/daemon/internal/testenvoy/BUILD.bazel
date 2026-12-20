@@ -36,8 +36,6 @@ go_test(
     # Its listener tests build this checkout's listener (testbuild.EnvoyBinary) and run it on
     # testnats's in-process pool; they start no nats-server process.
     tags = [
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],  # keep
     deps = [

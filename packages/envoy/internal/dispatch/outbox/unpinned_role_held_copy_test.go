@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A comment mentions two roles this read can name no holder for: one attempt is past the lease
@@ -35,7 +35,7 @@ func TestAHeldCopyWaitsForALiveUnnamedMentionBesideALapsedOne(t *testing.T) {
 	const lapsedRole = "mentioned-first-whose-attempt-is-past-its-lease"
 	const liveRole = "mentioned-second-whose-attempt-is-live"
 	const holder = "ses_claims_the_issue"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	lapsed, live := "role:"+lapsedRole, "role:"+liveRole
 
 	rig := newRoleRig(t)

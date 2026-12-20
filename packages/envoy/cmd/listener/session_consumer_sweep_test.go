@@ -78,19 +78,19 @@ func newSweepRigVia(t *testing.T, url, deliveryURL string, ttl time.Duration, no
 	}
 	t.Cleanup(client.Close)
 	inbox := "_SWEEP_" + id.New()
-	rig := sweepOver(newSessionConsumerRigWithConnections(t, client, url, deliveryURL,
+	rig := sweepOver(newSessionConsumerRigWithConnectionsAt(t, client, url, deliveryURL,
 		credentials, append([]bus.ConnectOption{bus.WithInboxPrefix(inbox)}, credentials...),
-		sweepSessionOptions(ttl, now)...), now)
+		now.Now, sweepSessionOptions(ttl)...), now)
 	rig.url, rig.inbox = url, inbox
 	return rig
 }
 
 // sweepSessionOptions are the session registry's options of a sweep rig whose bucket keeps a
-// record for ttl, on the clock now.
-func sweepSessionOptions(ttl time.Duration, now *stateClock) []session.SessionRegistryOption {
+// record for ttl. The rig's clock goes to both of its registries apart from these
+// (newSessionConsumerRigAt).
+func sweepSessionOptions(ttl time.Duration) []session.SessionRegistryOption {
 	return []session.SessionRegistryOption{
 		session.WithSessionTTL(ttl),
-		session.WithSessionClock(now.Now),
 		session.WithSessionLiveWindow(sweepSessionWindow),
 		session.WithSessionGoneHorizon(sweepSessionWindow),
 	}

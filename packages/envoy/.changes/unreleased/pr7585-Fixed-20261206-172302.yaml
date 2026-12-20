@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  On the new issue page, an older response could show a kept decision as waiting for review again.
+  The page received that response after Keep, although Dispatch composed it before Keep.
+  Keep now cancels the older read before it stores the kept answer.
+  If a read was out, the page asks for fresh decisions after Keep.
+time: 2026-12-06T17:23:02Z
+custom:
+  Issue: pr7585

@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
@@ -487,7 +488,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	seed.Close()
 	fixtureDSN := pgplan.Copy(t, template)
 	openWrite := pgplan.WritesOn(func(tb testing.TB) *pgxpool.Pool {
-		config, err := store.PoolConfig(pgplan.Copy(tb, template))
+		config, err := pg.PoolConfig(pgplan.Copy(tb, template))
 		if err != nil {
 			tb.Fatal(err)
 		}

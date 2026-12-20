@@ -133,17 +133,18 @@ func TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge(t *testing.T) {
 	}
 }
 
-// A next change started while run 1's retro beside the merge is open ends that retro stopped by
-// its own cause, the next change's start (EndOpenRetro with record.RetroEndNextChange), as a
-// todo that takes the issue into a new run ends one: the change is new work of generation 2, whose
-// issue takes no task of run 1's retro, so the retro does not stay open beside it until its bound.
-// LEGION-208 walks into merging, which opens the retro of run 1, merges into verifying with the
-// retro still open, and a check that fails after the merge starts the next change at the read an
-// hour after the merge (changeDue). Generation 2 then holds no open retro of run 1, or of any run,
-// and a late report of run 1's retro is refused naming its end in the cause's words. Its control:
-// StartNextChange without its call of EndOpenRetro, under which run 1's retro is still open
-// in generation 2.
-func TestANextChangeEndsTheOpenRetroBesideTheMergeOfTheRunBefore(t *testing.T) {
+// The next change a check's fail starts waits for run 1's retro beside the merge (R22): that
+// retro's step run is open while the retro is (openRetroOn), and no change starts while
+// a run of the issue is open (startChangeIfDue). LEGION-208 walks into merging, which opens the
+// retro of run 1, merges into verifying with the retro still open, and the read an hour after the
+// merge (changeDue) answers a check failed: the issue stays at generation 1 with no next change
+// and the retro open. The retro's report then ends the retro passed by its report, and its run at
+// that fact's settle, whose judge of the close starts the change: generation 2, which holds no
+// open retro of run 1 or of any run. A late report of run 1's retro is refused naming its end by
+// the report. Its control: startChangeIfDue without its read of the open runs, under which the
+// read starts the change at once and ends the retro stopped by the next change's start
+// (record.RetroEndNextChange).
+func TestANextChangeWaitsForTheOpenRetroBesideTheMergeOfTheRunBefore(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	r := newRetroRig(t)
@@ -160,22 +161,33 @@ func TestANextChangeEndsTheOpenRetroBesideTheMergeOfTheRunBefore(t *testing.T) {
 
 	r.at(time.Hour + time.Minute)
 	r.readChecks("read-the-fail:"+key, key, 1, failing("c-after", "merge-42"))
+	if held := issueRecord(t, r.pool, key); held.Generation != 1 || held.NextChange != 0 {
+		t.Fatalf("%s after the read of the failed check = generation %d, next change %d; want generation 1 and no next change while the retro's run is open",
+			key, held.Generation, held.NextChange)
+	}
+	if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() {
+		t.Fatalf("the run_retros row of run 1 after the read = %+v, want the retro beside the merge still open", row)
+	}
+
+	mustTake(t, "the retro's report", r.report(t, key, 1))
 	if changed := issueRecord(t, r.pool, key); changed.Generation != 2 || changed.NextChange != 2 {
-		t.Fatalf("%s after the read of the failed check = generation %d, next change %d; want the next change, generation 2", key,
+		t.Fatalf("%s after the retro's report = generation %d, next change %d; want the next change, generation 2", key,
 			changed.Generation, changed.NextChange)
 	}
 	row, found := runRetroOf(t, r.pool, key, 1)
-	if !found || row.open() || row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndNextChange {
-		t.Fatalf("the run_retros row of run 1 after the next change = %+v (found %t), want its retro ended stopped by %q", row, found, record.RetroEndNextChange)
+	if !found || row.open() || row.outcome != record.RetroOutcomePassed || row.endedBy != record.RetroEndReport {
+		t.Fatalf("the run_retros row of run 1 after the next change = %+v (found %t), want its retro ended passed by %q", row, found, record.RetroEndReport)
 	}
 	for _, run := range runRetrosOf(t, r.pool, key) {
 		if run.open() {
 			t.Fatalf("the run_retros rows of %s in generation 2 = %+v, want no open retro", key, runRetrosOf(t, r.pool, key))
 		}
 	}
-	const words = "when a next change of the issue started"
-	if result := r.report(t, key, 1); refusalCode(result) != "RETRO_NOT_OPEN" || !strings.Contains(result.Refusal.Message, words) {
-		t.Fatalf("a late report of run 1's retro after the next change = %+v, want RETRO_NOT_OPEN naming its end %q", result.Refusal, words)
+	const words = "by its report"
+	late := r.apply("late-retro-report:"+key, intake.RetroReport{Issue: key, Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
+		Generation: 1, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
+	if refusalCode(late) != "RETRO_NOT_OPEN" || !strings.Contains(late.Refusal.Message, words) {
+		t.Fatalf("a late report of run 1's retro after the next change = %+v, want RETRO_NOT_OPEN naming its end %q", late.Refusal, words)
 	}
 }
 

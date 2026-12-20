@@ -42,7 +42,7 @@ func firedAt(t *testing.T, pool *pgxpool.Pool, hook string) []int {
 func TestAHookFiresOnTheMovesItSelects(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := workBackEngine(50,
+	engine := workBackEngine(
 		Hook{Name: "every-move", On: HookEventWorkBack, Every: 5,
 			Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar},
 		Hook{Name: "review-loop", On: HookEventWorkBack, Moves: []string{"reviewing-implementing"}, Every: 3,

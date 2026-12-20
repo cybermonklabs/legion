@@ -504,7 +504,7 @@ func TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld(t *testing.T) {
 			t.Fatalf("the prompt's frame is %d bytes (%v), want one under the limit of %d", size, err, shimwire.MaxFrameBytes)
 		}
 		ctx := t.Context()
-		go func() { _ = conn.Prompt(ctx, delivery, message) }()
+		go func() { _, _ = conn.Prompt(ctx, delivery, message) }()
 		planner.mu.Lock()
 		held := planner.held
 		planner.mu.Unlock()
@@ -703,7 +703,7 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 	machine, err := supervise.NewMachine(context.Background(), supervise.Deps{Clock: &heldClock{}, Runtime: fake.NewRuntime(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0)}, supervise.Claim{Token: totalsPlanner, Generation: 2, State: supervise.StateReady,
+		PluginContract: 24}, supervise.Claim{Token: totalsPlanner, Generation: 2, State: supervise.StateReady,
 		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: totalsPlanner, Incarnation: "4242:2", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}})
 	if err != nil {
 		t.Fatalf("build the planner's machine: %v", err)
@@ -724,7 +724,7 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 		default:
 		}
 	}}
-	walk.w.outboxWake.Store(&outbox{supervisor: sup})
+	walk.w.outboxWake.Store(&outbox{supervisor: sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now})
 	return walk
 }
 
@@ -860,7 +860,7 @@ func stopTheTask(r *stepRecordsRig) {
 func completeAtTheBound(r *stepRecordsRig, clock *heldClock, c *stepClaimant, word string, req api.HandoffCompleteRequest, held string) {
 	t := r.t
 	t.Helper()
-	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, word)
+	req.Report = r.report(c.session, word)
 	req.GrantID = c.grant()
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) == 0 }) {
 		t.Fatalf("a bound of an earlier read stays armed before the %s's completion", c.role)
