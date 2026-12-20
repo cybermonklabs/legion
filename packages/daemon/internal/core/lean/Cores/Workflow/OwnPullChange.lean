@@ -466,6 +466,38 @@ theorem take_names {s : State} {c : Change} :
   · show ({ repo := (mergedState s c).pullRequest.repo, number := (mergedState s c).pullRequest.number } : PullRequestKey) = _
     rw [h1, h2]
 
+/-! ## A close while the implementer works -/
+
+/-- The no-plan task at its implementation step. The Go comparison is the "closed without merging while implementing"
+row of `workflow/early_merge_test.go:TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce`. -/
+def implementingCloseState : State :=
+  { (default : State) with
+    issue := "LEGION-208", generation := 1, owner := "LEGION-208/architect",
+    tasks := [{ (default : Task) with
+      id := "default", state := TaskRunning, «at» := 1,
+      line := [{ (default : LineStep) with phase := Implementing, role := Implementer }] }],
+    pullRequest := { (default : PullRequest) with
+      state := PullRequestOpen, head := "head", task := "default", repo := "sjawhar/legion", number := 42 } }
+
+def implementingClose : Change := { (default : Change) with branches := true }
+
+/-- A timely close outside merging queues the branch read, whose answer tells the architect; redelivery tells nothing
+more. Go follows the same path (`workflow/pullrequest.go:1643-1687`, `:1861-1919`, `:1931-1938`); a repeated close
+returns after recording the row (`:1659-1666`). -/
+theorem close_while_implementing :
+    (handle implementingCloseState implementingClose).1.pullRequest.state = PullRequestClosed ∧
+    (handle implementingCloseState implementingClose).1.tasks = implementingCloseState.tasks ∧
+    (handle implementingCloseState implementingClose).2 = [branchRead (closedState implementingCloseState implementingClose)] ∧
+    (readDone (handle implementingCloseState implementingClose).1
+      { (default : ReadDone) with generation := 1 }).2 =
+      [architectNotice (closedState implementingCloseState implementingClose) NoticeClosedUnmerged
+        "pull request sjawhar/legion#42 of LEGION-208 closed without merging while its task \"default\" was in implementing"] ∧
+    (handle (handle implementingCloseState implementingClose).1 { implementingClose with repeated := true }).2 = [] := by
+  decide +kernel
+
+/-- info: 'Workflow.OwnPullChange.close_while_implementing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms close_while_implementing
+
 /-- info: 'Workflow.OwnPullChange.earlier_never_own_at_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms earlier_never_own_at_merge
 /-- info: 'Workflow.OwnPullChange.handle_whatever_its_date' depends on axioms: [propext, Classical.choice, Quot.sound] -/

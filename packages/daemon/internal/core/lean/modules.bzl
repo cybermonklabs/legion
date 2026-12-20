@@ -641,6 +641,7 @@ MODULES = {
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
+        "Cores.Workflow.ReportSameRun",
         "Cores.Workflow.RerunDone",
         "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.RevokeRules",
@@ -684,6 +685,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.NoFailedInputs",
         "Cores.Workflow.Witnesses.OwnHeadRead",
         "Cores.Workflow.Witnesses.PullHead",
+        "Cores.Workflow.Witnesses.ReportRefusals",
         "Cores.Workflow.Witnesses.RerunOnce",
         "Cores.Workflow.Witnesses.RerunUnmerged",
         "Cores.Workflow.Witnesses.Restated",
@@ -1383,6 +1385,7 @@ MODULES = {
     ],
     "Cores.Workflow.Progress": [
         "Cores.Workflow.Fact",
+        "Cores.Workflow.ProofsBase",
         "Cores.Workflow.Rows.Inputs",
     ],
     "Cores.Workflow.ProgressAttestPass": [
@@ -1616,6 +1619,12 @@ MODULES = {
     "Cores.Workflow.ProgressReportFrame": [
         "Cores.Workflow.C5Reach",
     ],
+    "Cores.Workflow.ProgressReportOpen": [
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.Progress",
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.RunsCurrent",
+    ],
     "Cores.Workflow.ProgressReportRound": [
         "Cores.Workflow.ProgressEntryMoves",
     ],
@@ -1740,6 +1749,12 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.SettleFixpoint",
     ],
+    "Cores.Workflow.ReportSameRun": [
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.CaseRules",
+        "Cores.Workflow.Progress",
+        "Cores.Workflow.Rows.InputsOf",
+    ],
     "Cores.Workflow.RerunDone": [
         "Cores.Workflow.SettleKeeps",
         "Cores.Workflow.SettleStill",
@@ -1808,6 +1823,9 @@ MODULES = {
     ],
     "Cores.Workflow.Rows.StartsExact": [
         "Cores.Workflow.Rows.Effects",
+    ],
+    "Cores.Workflow.RunsCurrent": [
+        "Cores.Workflow.Fact",
     ],
     "Cores.Workflow.SettleAttest": [
         "Cores.Workflow.CoverSpec",
@@ -1976,6 +1994,10 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.ReachMergeMissing": [
         "Cores.Workflow.ProgressClose",
+    ],
+    "Cores.Workflow.Witnesses.ReportRefusals": [
+        "Cores.Workflow.ReportSameRun",
+        "Cores.Workflow.RunsCurrent",
     ],
     "Cores.Workflow.Witnesses.RerunOnce": [
         "Cores.Workflow.Faults.StaleEvidenceStalls",

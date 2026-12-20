@@ -41,8 +41,12 @@ lemmas, `ProgressRelease.lean`):
   started (`Close.idle_direct`); a task waiting at no act moves by M9 or M6 (`Close.byRank_next`).
 - M4 `read`: the read of its own head is due (R24).
 - M5 `join`: its join is asked (R8, R24).
-- M6 `waitsOn`: it waits for another open task's milestone (R7, R24), and that task can move. `NextMove` is inductive,
-  so a chain of waits is finite: a cycle has no next move (R29: "complete event waits have no cycle").
+- M6 `waitsOn` and `waitsOnInput`: it waits for another open task's milestone (R7, R24), and that task can move.
+  An idle attester whose completion inputs are not ready can wait on an unpassed join input. `joinIds` reads the direct
+  needs and implementation inputs, excluding carried unmerged inputs (`Attest.lean:143-156`; Go's join reads needs
+  and implementation inputs at `record/attestations.go:84-102`). The plan contract makes each such id a task, and
+  `NeedsAcyclic` gives it a lower rank (`ReportSameRun.joinInput_exists`, `joinInputEdge_wellFounded`). A chain of these
+  waits cannot cycle, and the input must itself have a next move.
 - M7 `notice`: a notice is owed to someone who can act (R13, R42), under the hypothesis `reaches` that the notice reaches
   them, which the notice core proves (t-notices).
 - M8 `mergeQueued`: its merge waits in GitHub's merge queue (R13: "It waits for what GitHub waits for"; R40 and R42 put
@@ -240,11 +244,12 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   | closeHeld : Idle t → phaseAt t = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = false → s.closeHeld = true →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
-  /-- R13 (LEGION 2026-12-18 08:34Z, decision 7): the task stands at its merge and the issue's own pull request closed
-  unmerged: the engine tells the architect once at the close (`pr-closed-unmerged`, or `pr-closed-others-open` where
-  another open pull request holds the close; `workflow/pullrequest.go:1663-1687, 1937-1938` at daemon-cutover
-  3e5132c7), whose decision it is to reopen, reassign or cancel (`:1616-1618`). -/
-  | pullRequestClosed : Idle t → phaseAt t = Merging → s.pullRequest.state = PullRequestClosed →
+  /-- The task's own pull request closed unmerged. The engine tells the architect once, in every phase
+  (`workflow/pullrequest.go:1616-1625,1659-1687,1922-1938`); redelivery tells nothing more (`:1659-1666`). Outside
+  the merge the loaded pull request must name this task. At the merge this retains the existing own-pull-request case.
+  Like that case, this state predicate counts the notice even after its one delivery. -/
+  | pullRequestClosed : Idle t → (phaseAt t = Merging ∨ s.pullRequest.task = t.id) →
+      s.pullRequest.state = PullRequestClosed →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestClosed, task := t.id, place := t.«at» }
   /-- R13, R34: the reviewer's completion left the round at the reviewing step. The core opens the round
   (`openRound`, `Review.lean`, LEGION 2026-12-17 23:07Z): it emits the round effect to the reviewer where the task runs,
@@ -291,6 +296,15 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   | join {t : Task} : t.state = TaskRunning → t.wait = WaitJoin → NextMove reaches s t
   /-- M6 -/
   | waitsOn {t u : Task} : Attesting t → WaitsFor s t u → NextMove reaches s u → NextMove reaches s t
+  /-- M6 for an idle attester whose inputs are not ready: an unpassed join input has its own next move. `joinIds`
+  takes direct needs and implementation inputs (`record/attestations.go:84-102`); the copy excludes carried unmerged
+  inputs (`Attest.lean:143-156`). Each join-input edge descends the needs rank, so these waits have no cycle
+  (`SameRun.joinInputEdge_wellFounded`). The settle rejoins a stale attester when its join is ready
+  (`workflow/attestation.go:672-677`, as modelled by `Step.lean:505-509`). -/
+  | waitsOnInput {t u : Task} : Idle t → ¬ Unstarted t → s.attests = true → isStepPlace t t.«at» = true →
+      (stepAt t t.«at»).1.attests = true → (completionInputs s t t.«at»).2 = false →
+      u ∈ s.tasks → u.id ∈ joinIds s.tasks t → u.id ≠ t.id → (stepsPassed u = false ∨ u.passedHead = "") →
+      Finished u = false → NextMove reaches s u → NextMove reaches s t
   /-- M6 for a task that has not started (R7): a need not done, which can move. `NextMove` is inductive, so the chain
   of needs is finite (R29). -/
   | needsWait {t u : Task} : Unstarted t → u ∈ s.tasks → u.id ∈ t.needs → ¬ NeedDone s u → NextMove reaches s u →
@@ -360,6 +374,17 @@ loader reads both from the same run rows, `corerun/workflowcore/load.go:489-533`
 def RunsApart (s : State) : Prop :=
   ∀ r ∈ s.openRuns, ∀ u ∈ s.runs, r.task = u.task → r.role = u.role → r.entry = u.entry → 0 < r.entry →
     r.place = u.place ∧ r.generation = s.generation
+
+/-- Every recorded approval names its head: each row whose decision approves, and each linked pull request whose
+decision approves, holds a non-empty head (LEGION 2026-12-20 13:02:12Z). Go records a review's decision at the head
+`reviewHead` gives (`workflow/review.go:1175`): an app's submission head, else the review's `commit_id`
+(`:1323-1328`), which intake reads from the webhook unchecked (`intake/decode.go:1510`); the intake check that refuses
+an approval naming no head is pending the intake fix's PR. -/
+def ApprovalsHeaded (s : State) : Prop :=
+  (∀ w ∈ s.rows, w.decision.state = DecisionApproved → w.decision.head ≠ "") ∧
+    ∀ p ∈ s.linked, p.decision.state = DecisionApproved → p.decision.head ≠ ""
+
+instance (s : State) : Decidable (ApprovalsHeaded s) := by unfold ApprovalsHeaded; infer_instance
 
 /-- The loader's contract on every state an event reads (README, "The input's contracts"): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
@@ -649,6 +674,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | read ha hr => exact hR ⟨ha, hr⟩
   | join hs hw => exact hJ ⟨hs, hw⟩
   | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2
+  | waitsOnInput hi _ _ _ _ _ _ _ _ _ _ _ => exact hI hi
   | notice _ hn _ => cases hn <;> exact hI ‹Idle t›
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
