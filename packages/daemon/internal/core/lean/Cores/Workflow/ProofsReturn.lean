@@ -447,7 +447,7 @@ theorem WriteShape.enterGroup (q : Stepping) (u : Task) (mb : Bool) (c : Handoff
   unfold Workflow.enterGroup
   dsimp only
   refine WriteShape.enterMembers _ mb c reason _ _ _ (WriteShape.put _ rfl rfl rfl rfl rfl rfl)
-    (fun p hp => mem_groupOf_isStepPlace (t := { u with groupTaken := [], groupReturnTo := 0 }) hu hp)
+    (fun p hp => mem_groupOf_isStepPlace (t := { u with groupTaken := [] }) hu hp)
 
 /-- `q` kept the task at `k` to `t`'s id, place and line, so does any state written from it. -/
 theorem WriteShape.getD {st q : Stepping} {k : Nat} {t : Task} (h : WriteShape st q k t)

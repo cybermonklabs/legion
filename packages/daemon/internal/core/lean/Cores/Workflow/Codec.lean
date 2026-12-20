@@ -230,6 +230,14 @@ instance : Wire GroupReport where
     pure (⟨place, head, verdict, returnTo, report, role, record, version, session, summary⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire TakenReport where
+  put x rest := Wire.put x.place <| Wire.put x.returnTo rest
+  get bs := do
+    let (place, bs) ← Wire.get (α := Int64) bs
+    let (returnTo, bs) ← Wire.get (α := Int64) bs
+    pure (⟨place, returnTo⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.line <| Wire.put x.at <| Wire.put x.state <|
     Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
@@ -237,8 +245,7 @@ instance : Wire Task where
     Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.joinUnqueued <|
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
     Wire.put x.agentHeldByChildren <| Wire.put x.passedHeadOnMain <| Wire.put x.readCompared <|
-    Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <| Wire.put x.groupTaken <|
-    Wire.put x.groupReturnTo rest
+    Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <| Wire.put x.groupTaken rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -265,12 +272,11 @@ instance : Wire Task where
     let (readComparedKnown, bs) ← Wire.get (α := Bool) bs
     let (pullRepo, bs) ← Wire.get (α := String) bs
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
-    let (groupTaken, bs) ← Wire.get (α := List Int64) bs
-    let (groupReturnTo, bs) ← Wire.get (α := Int64) bs
+    let (groupTaken, bs) ← Wire.get (α := List TakenReport) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, agentHeldByChildren, passedHeadOnMain, readCompared, readComparedKnown, pullRepo,
-      pullNumber, groupTaken, groupReturnTo⟩, bs)
+      pullNumber, groupTaken⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Run where
@@ -940,6 +946,9 @@ instance : Mark GroupReport where
     Mark.mark (p + 4) x.returnTo, Mark.mark (p + 5) x.report, Mark.mark (p + 6) x.role,
     Mark.mark (p + 7) x.record, Mark.mark (p + 8) x.version, Mark.mark (p + 9) x.session, Mark.mark (p + 10) x.summary⟩
 
+instance : Mark TakenReport where
+  mark p x := ⟨Mark.mark (p + 1) x.place, Mark.mark (p + 2) x.returnTo⟩
+
 instance : Mark Task where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.line, Mark.mark (p + 3) x.at,
     Mark.mark (p + 4) x.state, Mark.mark (p + 5) x.pass,
@@ -950,7 +959,7 @@ instance : Mark Task where
     Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.pullMergedIntoIssueBase,
     Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.passedHeadOnMain, Mark.mark (p + 22) x.readCompared,
     Mark.mark (p + 23) x.readComparedKnown, Mark.mark (p + 24) x.pullRepo, Mark.mark (p + 25) x.pullNumber,
-    Mark.mark (p + 26) x.groupTaken, Mark.mark (p + 27) x.groupReturnTo⟩
+    Mark.mark (p + 26) x.groupTaken⟩
 
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,
