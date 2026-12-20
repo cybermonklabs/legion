@@ -99,8 +99,9 @@ esac
     GIT_COMMITTER_EMAIL=dispatch-boundary@example.invalid GIT_AUTHOR_DATE='2000-01-01T00:00:00Z' \
     GIT_COMMITTER_DATE='2000-01-01T00:00:00Z'
   git init -q -b main .
-  # Every declared file is tracked, as in the checkout, an ignored one too.
-  git add -A --force
+  # Every declared file is tracked, as in the checkout, an ignored one too, but the warm caches,
+  # which no checkout holds and which would make git hash more than a gigabyte.
+  git add -A --force -- . ':(exclude).github/scripts/dispatch_boundary_go_cache'
   head_tree=$(git write-tree)
   parent=()
   if [ "$state" = base ]; then
