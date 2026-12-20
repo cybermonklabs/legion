@@ -7,8 +7,8 @@ body: |-
   (none in its record, or one that `GET /v1/enrollments/self`, signed with the sign-in's box key,
   answers not live), the session passes the sign-in over and trades the machine's own identity, as
   `agent-secrets` has since cybermonklabs/legion#5063. A sign-in that is live, or that this machine
-  can renew, is used as before, and a check the broker answers otherwise stops the trade, naming
-  the check.
+  can renew, is used as before, and a check the broker answers otherwise, or that reaches no
+  broker, stops the trade, naming the check.
 time: 2026-12-17T21:01:32Z
 custom:
   Issue: INFRA-9250

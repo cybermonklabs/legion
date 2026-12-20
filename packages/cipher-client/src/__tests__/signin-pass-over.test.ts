@@ -16,7 +16,7 @@ import { compactVerify, importJWK, type JWK } from "jose";
 import { serveMetadataIdentity } from "../../test/metadata-server";
 import { boxes, CLIENT_ID, MACHINE_SESSION, signedIn, stubIssuer } from "../../test/sign-ins";
 import { type BrokerEnvironment, brokerTokenClient } from "../environment";
-import { ENROLLMENT_SELF_PATH } from "../signin-pass-over";
+import { ENROLLMENT_SELF_PATH, enrollmentEnded } from "../signin-pass-over";
 import { SIGNIN_CLIENT_ID_VAR, SIGNIN_CLIENT_SECRET_FILE_VAR } from "../signins";
 import {
   FORM_LAUNCHER_CREDENTIAL,
@@ -188,6 +188,26 @@ test("a check the broker answers with anything but live or not live is refused n
   expect(refusal?.message).not.toContain("secret-looking-words");
   expect(broker.trades()).toHaveLength(0);
 });
+
+// Bun 1.4 names a refused connection `ECONNREFUSED`, and Bun 1.3 `ConnectionRefused`: the check
+// reads neither name, so a broker that takes no connection is refused alike under either runtime.
+test.each([["ECONNREFUSED"], ["ConnectionRefused"]])(
+  "a check that reaches no broker (%s) is refused naming the check and the runtime's code, and passes nothing over",
+  async (code) => {
+    const record = await signedIn(PERSON, { enrollment_id: ENROLLMENT });
+    const refused = (async () => {
+      throw Object.assign(new TypeError("connect to broker.invalid refused"), { code });
+    }) as unknown as typeof fetch;
+    const refusal = await enrollmentEnded("https://broker.invalid", record, refused).then(
+      () => null,
+      (error: unknown) => error as Error
+    );
+    expect(refusal?.message).toBe(
+      `ask the broker whether ${PERSON}'s sign-in holds a live enrollment, since this machine cannot renew it (GET ${ENROLLMENT_SELF_PATH}): ${code}`
+    );
+    expect(refusal?.message).not.toContain("broker.invalid");
+  }
+);
 
 test("a sign-in made with another client than this machine has, holding no enrollment, is passed over", async () => {
   const broker = standIn({ status: 200, body: {} });
