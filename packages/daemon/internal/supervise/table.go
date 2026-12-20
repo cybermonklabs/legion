@@ -452,13 +452,14 @@ type PodUpdateOpen struct {
 //
 // So the text gives five steps, in this order (dispatch://INFRA-4203 R2): push, let each subagent
 // and each background job the role started finish or stop it and push what it made, put code and
-// scripts on the issue's branch and logs and evidence files in the storage the deployment names,
-// linked from Dispatch, answer, and end the turn. The push comes first, so a job
-// that outlives endsAt never keeps a role from pushing its own commits. The answer comes after the
-// work, so a role that follows the steps answers with nothing of its own running. A role whose
-// work finishes after its answer pushes what that work made and answers again with the same
-// round, which podUpdateSignalled records in place of the first answer. One round sends the same
-// preservation instructions to every role.
+// scripts on the issue's branch and every other file it wants to keep on the issue in Dispatch
+// (text to be found by search as a Markdown document), with a file larger than 25 MiB, the most
+// Dispatch takes for any file, in the storage the deployment names, linked from Dispatch, answer,
+// and end the turn. The push comes first, so a job that outlives endsAt never keeps a role from
+// pushing its own commits. The answer comes after the work, so a role that follows the steps
+// answers with nothing of its own running. A role whose work finishes after its answer pushes what
+// that work made and answers again with the same round, which podUpdateSignalled records in place
+// of the first answer. One round sends the same preservation instructions to every role.
 //
 // The step to answer is the one step a role can be unable to do: the op list its `legion` tool
 // holds is a closed enum compiled into its plugin, and a plugin below PodUpdateContract has no
@@ -515,7 +516,7 @@ This message can arrive while you are in a turn. Do these five steps, in this or
 
 1. Push every commit that you want to keep to this issue's branch.
 2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Then commit and push what it made.
-3. Put code and scripts on this issue's branch. Put logs and evidence files in the storage that the deployment names, and link them from Dispatch.
+3. Put code and scripts on this issue's branch. Attach every other file that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.
 
@@ -2207,8 +2208,8 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 // state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
 // (awaitResult) and its request as the one whose acknowledgement the machine took last
 // (Machine.prompts), and, for a phase task, records the agent working in that task's working copy
-// (agentCopy), since the agent took the prompt that puts it there. It records no news: what a turn
-// of the task is credited with is the one rule's (creditNews), read when the turn is credited. It
+// (workIn), since the agent took the prompt that puts it there. It records no news: what a turn of
+// the task is credited with is the one rule's (creditNews), read when the turn is credited. It
 // answers the pending delivery.
 func (m *Machine) takeAck(ev Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
@@ -2218,9 +2219,21 @@ func (m *Machine) takeAck(ev Event) *Delivery {
 		m.notePrompt(p.ID, a.Request, true)
 	}
 	if at, phase := p.phaseCopy(m.claim.Issue); phase {
-		m.agentCopy = at
+		m.workIn(at)
 	}
 	return p
+}
+
+// workIn records the claim's agent working in the copy whose branch is at, as the acknowledgement
+// of a phase task's prompt puts it there (takeAck) and a build reads it off the acknowledged task
+// the row holds (build): agentCopy names it, and workedCopies holds it among the copies the
+// agent's jobs may run in, since a job it starts there stays there. A copy workedCopies does not
+// hold yet goes on a new slice, since a published view shares the old one.
+func (m *Machine) workIn(at string) {
+	m.agentCopy = at
+	if !slices.Contains(m.workedCopies, at) {
+		m.workedCopies = append(slices.Clip(m.workedCopies), at)
+	}
 }
 
 // ackedInTurn is the acknowledgement of a prompt whose turn the stream reported first: Oh My Pi's
