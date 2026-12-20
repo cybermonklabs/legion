@@ -663,6 +663,14 @@ func TestAReviewersPassNamingAFailedTaskIsRefusedAsATestersIs(t *testing.T) {
 	if code := refused(effects); code != "FAILED_TASKS_NEED_FAILURE" {
 		t.Errorf("a reviewer's pass naming a was answered %q (effects %+v), want FAILED_TASKS_NEED_FAILURE", code, effects)
 	}
+	// The same report beside a request for changes on GitHub, where GitHub decides the step (a off
+	// main) and where it does not (a on main): the request does not make the report's own pass a fail.
+	requested := wovIntegration(msDecision(DecisionChangesRequested, "c1"))
+	for _, on := range []bool{false, true} {
+		if _, effects := Step(onMainFact(requested, on, "a"), wovReview("c", "c1", VerdictPass, "a")); refused(effects) != "FAILED_TASKS_NEED_FAILURE" {
+			t.Errorf("a reviewer's pass naming a beside a request for changes (a on main %t) was answered %q, want FAILED_TASKS_NEED_FAILURE", on, refused(effects))
+		}
+	}
 	tester := msTReport()
 	tester.Verdict, tester.FailedTasks = VerdictPass, []string{"a"}
 	if _, effects := Step(mfAttester(), NewReport(200, tester)); refused(effects) != "FAILED_TASKS_NEED_FAILURE" {
@@ -674,5 +682,59 @@ func TestAReviewersPassNamingAFailedTaskIsRefusedAsATestersIs(t *testing.T) {
 	}
 	if got := wovAttested(got, "c", 1); !slices.Equal(got, []string{"a fail"}) {
 		t.Errorf("the control, a reviewer naming a with no verdict, kept %v, want a's fail", got)
+	}
+}
+
+// A review step GitHub does not decide, of an attester whose own work is not on main, passes at the
+// attester's own pull request's head: c reviews a, whose work is on main; c's reviewer approved c's
+// pull request at c0, a push then moved it to c1, and the reviewer completes at c1 naming nothing.
+// c's report decides, so c passes at c1 (its passed and joined heads, and its step's end), and its
+// gate can open on a current head. The control, a not on main, is GitHub's round: the approval of c0
+// is set aside at the pull request's head c1, so the round waits and nothing ends.
+//
+// The fault it catches is the set-aside approval's head written as c's joined head, which leaves c
+// waiting at its merge's gate for a head its pull request no longer has.
+func TestAReportDecidedAttesterPassesAtItsPullRequestsHead(t *testing.T) {
+	t.Parallel()
+	start := wovIntegration(msDecision(DecisionApproved, "c0"))
+	got, effects := Step(onMainFact(start, true, "a"), wovReview("c", "c1", ""))
+	c, _ := taskOf(got.Tasks, "c")
+	end := ""
+	for _, f := range effects {
+		if f.Kind == EffectEndStep && f.Step.Task == "c" {
+			end = f.Step.Commit
+		}
+	}
+	if c.JoinedHead != "c1" || end != "c1" {
+		t.Errorf("with a on main, c approved at c0 and reported at c1 joined %q and ended at %q; want both c1, its pull request's head", c.JoinedHead, end)
+	}
+	got, effects = Step(onMainFact(start, false, "a"), wovReview("c", "c1", ""))
+	if o := wovRead(got, effects, "c"); o.ended != "" || !o.waits {
+		t.Errorf("the control, a not on main, answered %+v; want its round waiting, nothing ended", o)
+	}
+}
+
+// A GitHub approval does not stand a step GitHub does not decide (the settle, attest.go): c, whose
+// one step reviews a, waits for attestation at that step, a's work is on main, and c's reviewer row
+// holds only the reviewer's own approval at c1, no completion. The settle leaves c waiting for its
+// report; it neither moves c on nor reads the approval as its step's work. The control, a not on
+// main, is the headless-approval path: the approval stands the step, and c's step ends.
+//
+// The fault it catches is the settle's approval read keyed on the attester's own work alone, under
+// which GitHub's approval still stands a step whose report decides.
+func TestAnApprovalDoesNotStandAReportDecidedAttestersStep(t *testing.T) {
+	t.Parallel()
+	start := with(wovIntegration(msDecision(DecisionApproved, "c1")), func(s *State) {
+		s.Tasks[1].Wait = WaitAttestation
+	})
+	moved := func(s State, effects []Effect) bool {
+		c, _ := taskOf(s.Tasks, "c")
+		return c.Wait != WaitAttestation || slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectEndStep && f.Step.Task == "c" })
+	}
+	if got, effects := Step(onMainFact(start, true, "a"), NewSettle(300)); moved(got, effects) {
+		t.Errorf("with a on main, the settle moved c on its reviewer's approval alone: %+v", effects)
+	}
+	if got, effects := Step(onMainFact(start, false, "a"), NewSettle(300)); !moved(got, effects) {
+		t.Errorf("the control, a not on main, left c waiting on its reviewer's approval: %+v", effects)
 	}
 }

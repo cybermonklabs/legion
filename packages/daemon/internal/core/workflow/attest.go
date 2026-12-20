@@ -748,6 +748,12 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		return nil, "", ""
 	}
 	inputs := attestedInputs(s, t, t.At)
+	// A pass that names failed tasks contradicts itself, whatever GitHub holds: it is refused as a
+	// tester's is, before a request for changes on GitHub can make the report a fail (LEGION
+	// 2026-12-20 18:36Z).
+	if r.Verdict == VerdictPass && len(r.FailedTasks) > 0 && len(inputs) > 0 {
+		return nil, "FAILED_TASKS_NEED_FAILURE", passNamesFailedWords
+	}
 	fails := reportFails(s, t, inputs, r.Role, r.Verdict, r.FailedTasks, row.Decision)
 	failed, code, words := attestationReport(t.ID, inputs, r.FailedTasks, fails)
 	switch {
@@ -873,10 +879,7 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 // step, waiting for attestation, until mergeAttested lets it on; true where it holds the task. A
 // task that moves leaves its step's wait behind. The on-main fact is of the passed head the loader
 // read it at, so a pass at another head drops it (the copy's passAttested, Attest.lean:858-859). A
-// review passes at the head its approval names, but a review of a task whose own work is on main at
-// the head its report names, since that report alone decides it (spec v135, "A review round": "The
-// report of the step's agent moves the commit that the review step read to the head at which the
-// agent reported"), and at the approval's head only where no report names one, as endingOf ends it.
+// review passes at passedReviewHead's head.
 func (st *stepping) passAttested(ti int) bool {
 	t := st.s.Tasks[ti]
 	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
@@ -886,8 +889,8 @@ func (st *stepping) passAttested(ti int) bool {
 		step := t.Line[t.At-1]
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
 		head := row.Commit
-		if step.Phase == Reviewing && row.Decision.State == DecisionApproved && (!onMain(t) || row.Commit == "") {
-			head = row.Decision.Head
+		if step.Phase == Reviewing {
+			head = passedReviewHead(st.s, t, row, row.Decision.State == DecisionApproved)
 		}
 		if head == "" && t.PullState != "" {
 			head = t.PullHead
@@ -912,6 +915,28 @@ func (st *stepping) passAttested(ti int) bool {
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	}
 	return false
+}
+
+// passedReviewHead is the head a review step of t, whose completion row is row, passes and ends at. A
+// decision of the round (decided) names it where GitHub decides the step, over the commit the
+// completion reported. Where GitHub does not decide (githubDecides false), the report alone decides
+// (spec v135, "A review round": "The report of the step's agent moves the commit that the review step
+// read to the head at which the agent reported"): a task whose own work is on main passes at the head
+// its report names; an attester whose inputs are on main passes at its own pull request's head, since
+// its report may name an input's head and any approval may be set aside by a push. Where no report
+// names a head, the decision's head stands.
+func passedReviewHead(s State, t Task, row Row, decided bool) string {
+	switch {
+	case githubDecides(s, t, attestedInputs(s, t, t.At)):
+		if decided {
+			return row.Decision.Head
+		}
+	case !onMain(t) && t.PullState != "":
+		return t.PullHead
+	case decided && row.Commit == "":
+		return row.Decision.Head
+	}
+	return row.Commit
 }
 
 // doneState is the state of t past its last place: passed, waiting for attestation, on an
@@ -1175,13 +1200,16 @@ func (st *stepping) settleAttestations() {
 			continue
 		}
 		// A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
-		// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet. On
-		// main the report of the step's agent alone decides, so a GitHub approval does not pass the step
-		// without it (spec v135, "A review round": "No review on GitHub decides a round or passes the
-		// step"): an uncompleted row on main waits for the report, where off main a non-person approval
-		// passes without a Legion completion (the headless-approval path).
+		// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet.
+		// Where GitHub does not decide the step (githubDecides false: the task's own work, or every
+		// input it attests, is on main), the report of the step's agent alone decides, so a GitHub
+		// approval does not pass the step without it (spec v135, "A review round": "No review on
+		// GitHub decides a round or passes the step"): an uncompleted row there waits for the report,
+		// where elsewhere a non-person approval passes without a Legion completion (the
+		// headless-approval path).
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
-		if row.Completed == 0 && (onMain(t) || row.Decision.State != DecisionApproved || row.Decision.Person) {
+		inputs := attestedInputs(st.s, t, t.At)
+		if row.Completed == 0 && (!githubDecides(st.s, t, inputs) || row.Decision.State != DecisionApproved || row.Decision.Person) {
 			continue
 		}
 		// A failure that names only work on main holds no task (mergedFailure, R7): the step went on as
@@ -1191,7 +1219,6 @@ func (st *stepping) settleAttestations() {
 		// this attempt before that input reached main, whose return still needs the merged head read
 		// (TestLateMergedFailureStillRejoins): a request beside a report that decided the step does not
 		// join the task again (LEGION 2026-12-20 18:41Z).
-		inputs := attestedInputs(st.s, t, t.At)
 		stepEntry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		merged := mergedFailure(st.s, t, row)
 		requested := row.Decision.State == DecisionChangesRequested &&
