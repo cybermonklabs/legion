@@ -431,7 +431,7 @@ func (n *rigNATS) storedOn(subject string) []storedMessage {
 			if err != nil {
 				n.t.Fatalf("read a stored message's metadata: %v", err)
 			}
-			stored = append(stored, storedMessage{at: meta.Timestamp, seq: meta.Sequence.Stream, data: append([]byte(nil), msg.Data()...)})
+			stored = append(stored, storedMessage{at: meta.Timestamp, seq: meta.Sequence.Stream, subject: msg.Subject(), data: append([]byte(nil), msg.Data()...)})
 		}
 		if err := batch.Error(); err != nil && got == 0 {
 			n.t.Fatalf("fetch %s: %v", subject, err)
@@ -440,11 +440,12 @@ func (n *rigNATS) storedOn(subject string) []storedMessage {
 	return stored
 }
 
-// storedMessage is one message the stream holds.
+// storedMessage is one message the stream holds, with the subject it was stored on.
 type storedMessage struct {
-	at   time.Time
-	seq  uint64
-	data []byte
+	at      time.Time
+	seq     uint64
+	subject string
+	data    []byte
 }
 
 // portIn is the port pattern reads out of the server's log text, failing the test, with the log,
