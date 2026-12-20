@@ -149,13 +149,13 @@ func withRoomSubjects(dispatch set) set {
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state, last-seen and merge-state buckets' subjects (withStateBuckets),
 // JetStream's stream names and the known-session bucket's purge (sinceMergeBase), each added to
-// every set built on listenerGrant, the two grants Dispatch gained (withLegionStateDurable,
-// withRoomSubjects), added to the Dispatch set alone, the merge-state purge and the selection
-// bucket, added to the listener's two sets alone, and the creates and updates of streams Host
-// lost (withoutStreamConfiguration). The listener's two sets end their publish list with the
-// selection bucket's reads and writes (withSelectionBucket), which the fresh consumer naming mode
-// needs, while Host, Dispatch, the session's set and the daemon's gain none of them. Every row
-// compares the full list.
+// every set built on listenerGrant, the three grants Dispatch gained (withLegionStateDurable,
+// withUnfilteredDeliveryCreate, withRoomSubjects), added to the Dispatch set alone, the
+// merge-state purge and the selection bucket, added to the listener's two sets alone, and the
+// creates and updates of streams Host lost (withoutStreamConfiguration). The listener's two sets
+// end their publish list with the selection bucket's reads and writes (withSelectionBucket), which
+// the fresh consumer naming mode needs, while Host, Dispatch, the session's set and the daemon's
+// gain none of them. Every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -167,7 +167,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id))), natsgrant.Listener(id)},
 			"ListenerHost": {withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -233,6 +233,20 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 			"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		),
+		Subscribe: dispatch.Subscribe,
+	}
+}
+
+// withUnfilteredDeliveryCreate is dispatch, a Dispatch set of the merge-base fixture, with the
+// create of the delivery intake's durable that names no filter right after the one that does: the
+// durable has several filter subjects, and the create of such a consumer names none in its subject.
+func withUnfilteredDeliveryCreate(t *testing.T, dispatch set) set {
+	t.Helper()
+	const filtered = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>"
+	after := slices.Index(dispatch.Publish, filtered)
+	require.GreaterOrEqual(t, after, 0, "the fixture's Dispatch set holds no %s", filtered)
+	return set{
+		Publish:   slices.Insert(slices.Clone(dispatch.Publish), after+1, strings.TrimSuffix(filtered, ".>")),
 		Subscribe: dispatch.Subscribe,
 	}
 }

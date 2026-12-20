@@ -91,6 +91,37 @@ export const EnvelopeSchema = z.object({
   supersedes: z.string().min(1).optional(),
   urgency: z.enum(["low", "med", "high", "blocking"]).optional(),
   expects_reply: z.literal(EXPECTS_REPLY_VALUES).optional(),
+  /**
+   * The `X-GitHub-Event` of the delivery a GitHub envelope stands for, on a non-CI envelope of a
+   * listener that publishes GitHub's body (`ENVOY_GITHUB_BODIES`), beside exactly one of
+   * `github_body` and `github_body_omitted`.
+   */
+  github_event: z.string().min(1).optional(),
+  /** GitHub's body as GitHub sent it, a JSON text, read whole: no field of it is cut. */
+  github_body: z.string().min(2).optional(),
+  /**
+   * The marker of a body too large for one message: why it was left out, its size in bytes, and
+   * the delivery and the object it names, which a reader reads from GitHub once. The envelope
+   * keeps its capped `payload`.
+   */
+  github_body_omitted: z
+    .object({
+      body_omitted: z.string().min(1),
+      body_bytes: z.number().int().min(0),
+      event: z.string().min(1),
+      action: z.string().optional(),
+      delivery: z.string().min(1),
+      repository: z.string().min(1),
+      object_id: z.string().optional(),
+      object_name: z.string().optional(),
+      number: z.string().optional(),
+      head_sha: z.string().optional(),
+      before: z.string().optional(),
+      pusher: z.string().optional(),
+      sender: z.string().optional(),
+      head_subject: z.string().optional(),
+    })
+    .optional(),
 });
 
 export type Envelope = z.infer<typeof EnvelopeSchema>;
@@ -112,10 +143,10 @@ const mintedDedupeKey = new RegExp(MINTED_DEDUPE_KEY_PATTERN);
 /**
  * Whether an envelope's dedupe key names its event, so a second envelope under it is that event
  * arriving again and may be dropped: every Dispatch key (the idempotency key Dispatch supplies),
- * a webhook key that is the source plus the upstream's delivery id (the normalizers' shape), and a
- * key minted once per message (`MINTED_DEDUPE_KEY_PATTERN`). Any other key is not a dedupe key at
- * all, because its producer can give two distinct events one: the MCP bridge's content hash
- * (LEGION-423), the Go daemon's outbox row id, which restarts with each new store (LEGION-426).
+ * a webhook key that is the source plus the upstream's delivery id, a GitHub CI copy key
+ * `github-ci.<delivery>`, and a key minted once per message (`MINTED_DEDUPE_KEY_PATTERN`). Any other
+ * key is not a dedupe key at all, because its producer can give two distinct events one: the MCP
+ * bridge's content hash, the Go daemon's outbox row id, which restarts with each new store.
  * Every host decides its own dedupe by this rule. In Go it also decides the MsgId a JetStream
  * publish of an envelope on its own topic is stored under
  * (`contracts.DedupeKeyNamesTheUpstreamEvent`, `bus.envelopeMsgID`): the dedupe key and topic for
@@ -132,11 +163,17 @@ export function dedupeKeyNamesItsEvent(envelope: {
   if (envelope.source === "dispatch" || mintedDedupeKey.test(key)) return true;
   switch (envelope.source) {
     case "github":
+      return (
+        envelope.source_event_id !== undefined &&
+        envelope.source_event_id !== "" &&
+        (key === `github.${envelope.source_event_id}` ||
+          key === `github-ci.${envelope.source_event_id}`)
+      );
     case "slack":
       return (
         envelope.source_event_id !== undefined &&
         envelope.source_event_id !== "" &&
-        key === `${envelope.source}.${envelope.source_event_id}`
+        key === `slack.${envelope.source_event_id}`
       );
     default:
       return false;

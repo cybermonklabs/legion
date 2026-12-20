@@ -113,7 +113,9 @@ const TOPIC_GUIDE =
   "one copy on your own inbox for each conflicting head, payload kind merge_state with repo, number, url, head_sha, base_ref, mergeable " +
   "and confirmed_at). Other GitHub: issue.<n>, issue.<n>.comment, " +
   "issue.<n>.mention, mention, push.branch.<name>, push.tag.<name>, workflow.<file>.<action> (only " +
-  "runs without an associated PR); slack.<team>.<channel>.message|mention and " +
+  "runs without an associated PR), ci.<event>.<action> (a CI delivery's body whole, where the listener " +
+  "publishes CI copies; only a topic that names ci receives one: github.<owner>.<repo>.> does not, " +
+  "github.<owner>.<repo>.ci.> does); slack.<team>.<channel>.message|mention and " +
   "slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<session>.<kind>; " +
   "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>.";
 
