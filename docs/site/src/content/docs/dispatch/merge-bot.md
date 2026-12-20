@@ -667,7 +667,10 @@ and the time it decided, and every Dispatch process deletes the rows older than 
 `GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
 oldest first. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
-UTC day's changes of the issues the caller may see, oldest first. Both routes write nothing.
+UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of an
+acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such
+write of that UTC day, its node, `plan` or `acceptance`, its issue and the time Dispatch stamped
+it with, for the issues the caller may see, oldest first. These routes write nothing.
 
 ## Operator checks
 
