@@ -21,11 +21,13 @@ import (
 // The words this file reads are written out, not taken from the record, so the same file runs
 // against a daemon before the hold, whose record has no such names, and fails there on what that
 // daemon does: the reason a held issue's copy carries (record.HoldPlanSinks), the code its refusal
-// of a completion carries (record.PlanSinksHeldCode) and the line each refusal logs.
+// of a completion carries (record.PlanSinksHeldCode), the line the hold's beginning logs and the line
+// each refused completion logs.
 const (
-	sinksHoldReason = "plan-sinks"
-	sinksHeldCode   = "PLAN_SINKS_HELD"
-	sinksHeldLine   = "workflow: a plan with other than one task that no task needs holds its issue"
+	sinksHoldReason  = "plan-sinks"
+	sinksHeldCode    = "PLAN_SINKS_HELD"
+	sinksHeldLine    = "workflow: a plan with other than one task that no task needs holds its issue"
+	sinksRefusedLine = "workflow: a completion of an issue held for its plan's tasks that no task needs is refused"
 )
 
 // lockedLog is a log a test reads back, written by the engine at each commit.
@@ -126,7 +128,9 @@ func sinksSeen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) str
 // attestation b ended passed beside a, each waiting for a merge's gate that no task holds, with
 // nothing left to move either. Now the completion is refused PLAN_SINKS_HELD, unspent, b stands
 // running at its step, the issue is held for the plan from implementing, its architect is told the
-// version once, and the refusal logs its line, naming the issue and the version.
+// version once, and the log holds one line of the hold's beginning and one line for each refused
+// call: the same completion sent three times writes three lines of refusal, one line of the hold
+// and one notice, and a boot after them writes no line of either.
 //
 // Its control, TestAPlanOfOneSinkStillMoves, passes the same completion on a plan whose b needs a.
 func TestAPlanOfTwoSinksHoldsItsIssueWhereItsStateIsLoaded(t *testing.T) {
@@ -143,6 +147,13 @@ func TestAPlanOfTwoSinksHoldsItsIssueWhereItsStateIsLoaded(t *testing.T) {
 			pool := tc.pool(t)
 			engine, logged, root, implemented := seedSinks(t, pool, tc.sinksCase)
 			result := complete(t, pool, engine, "b-implemented", implemented)
+			for range 2 {
+				if again := complete(t, pool, engine, "b-implemented", implemented); again.Refusal == nil || again.Refusal.Code != sinksHeldCode {
+					t.Fatalf("b's implementer's completion sent again = %+v (refusal %+v), want refused %s", again, again.Refusal, sinksHeldCode)
+				}
+			}
+			rebooted(t, pool)
+			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
 			seen := sinksSeen(t, pool, engine, root.Key)
 			if result.Refusal == nil || result.Refusal.Code != sinksHeldCode || !result.Unspent {
 				t.Fatalf("b's implementer's completion = %+v (refusal %+v), want refused %s, unspent; the issue after it: %s",
@@ -163,8 +174,9 @@ func TestAPlanOfTwoSinksHoldsItsIssueWhereItsStateIsLoaded(t *testing.T) {
 				!strings.Contains(held[0].Summary, "Version 1 of the plan of "+root.Key) || !strings.Contains(held[0].Summary, sinksHeldCode) {
 				t.Errorf("the held notices of %s = %+v, want one for the plan's tasks that no task needs, naming version 1 and %s", root.Key, held, sinksHeldCode)
 			}
-			if n := logged.lines(sinksHeldLine); n == 0 {
-				t.Errorf("the engine logged no %q line", sinksHeldLine)
+			if refused, began := logged.lines(sinksRefusedLine), logged.lines(sinksHeldLine); refused != 3 || began != 1 {
+				t.Errorf("the engine logged %d lines of refusal and %d of the hold's beginning for three refused completions and a boot, want 3 and 1",
+					refused, began)
 			}
 		})
 	}
@@ -188,20 +200,36 @@ func TestAPlanOfOneSinkStillMoves(t *testing.T) {
 	}
 }
 
-// The hold cannot deadlock: the issue held for its plan's tasks that no task needs takes a later
-// version from its architect, here one that adds c, needing a and b, so c alone is needed by no
-// task, as intake holds every version to. The version ends the hold, and b's completion, refused
-// while the hold stood and left unspent, is taken when sent again: b is done at its last step, no
-// longer the issue's merge, and c, whose needs are then done, starts.
+// The hold cannot deadlock, and its words name a version the plan's rules take. The issue held for
+// its plan's tasks that no task needs is refused a completion whose words keep each task as Legion
+// stored it, a and b with no needs, and add one task that needs a and b. The version an architect
+// would write from the plan's document, in which b needs a, is refused: b is running, and a later
+// version can change only its text. The version the words name, a and b kept with no needs and c
+// needing a and b, is taken and ends the hold, and b's completion, refused while the hold stood
+// and left unspent, is taken when sent again: b is done at its last step, no longer the issue's
+// merge, and c, whose needs are then done, starts.
 func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine, _, root, implemented := seedSinks(t, pool, sinksCase{pool: migratedPool, passed: record.TaskDone})
-	if result := complete(t, pool, engine, "b-implemented", implemented); result.Refusal == nil || result.Refusal.Code != sinksHeldCode {
+	result := complete(t, pool, engine, "b-implemented", implemented)
+	if result.Refusal == nil || result.Refusal.Code != sinksHeldCode {
 		t.Fatalf("b's implementer's completion before the version = %+v (refusal %+v), want refused %s; the issue: %s",
 			result, result.Refusal, sinksHeldCode, sinksSeen(t, pool, engine, root.Key))
 	}
-	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+	for _, says := range []string{"a needs no task; b needs no task", "adds one new task that needs a and b"} {
+		if !strings.Contains(result.Refusal.Message, says) {
+			t.Fatalf("the refusal says %q, want it to name the version that keeps the stored needs: %q", result.Refusal.Message, says)
+		}
+	}
+	apply := applyFacts(t, pool, engine)
+	refused := apply("version-2-from-the-document", laterVersion(t, root.Key, root.Generation, 2,
+		keyed(t, "a", "", []string{"implementer"}), keyed(t, "b", "", []string{"implementer"}, "a"),
+		keyed(t, "c", "", []string{"tester"}, "b")))
+	if refused.Refusal == nil || !strings.Contains(refused.Refusal.Message, "task b is running, so a later version can change only its text") {
+		t.Fatalf("the version in which b needs a = %+v (refusal %+v), want it refused for b's change", refused, refused.Refusal)
+	}
+	mustTake(t, "version 2 as the words name it", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "a", "", []string{"implementer"}), keyed(t, "b", "", []string{"implementer"}),
 		keyed(t, "c", "", []string{"tester"}, "a", "b"))))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
@@ -215,11 +243,11 @@ func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T
 	}
 }
 
-// The boot holds each issue whose merge is still ahead and whose plan has other than one task that
-// no task needs, so no load comes first, and logs the line of each, which is how the first boot of
+// The boot holds each issue whose change has not merged and whose plan has no one task that merges,
+// so no load comes first, and logs the beginning of each hold once, which is how the first boot of
 // the release counts them: the boot's fact over the plan of
 // TestAPlanOfTwoSinksHoldsItsIssueWhereItsStateIsLoaded's earlier rule holds the issue, tells its
-// architect once and logs its line.
+// architect once and logs one line; a second boot finds it held and logs nothing.
 func TestTheBootHoldsAPlanOfTwoSinks(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -230,11 +258,13 @@ func TestTheBootHoldsAPlanOfTwoSinks(t *testing.T) {
 	if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != sinksHoldReason {
 		t.Fatalf("%s after the boot stands %s, want held for its plan's tasks that no task needs", root.Key, sinksSeen(t, pool, engine, root.Key))
 	}
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 2})
 	if held := noticesOf(t, pool, root.Key, "held"); len(held) != 1 {
-		t.Errorf("the boot told %s's architect %+v, want one held notice", root.Key, held)
+		t.Errorf("the boots told %s's architect %+v, want one held notice", root.Key, held)
 	}
-	if n := logged.lines(sinksHeldLine); n == 0 {
-		t.Errorf("the boot logged no %q line", sinksHeldLine)
+	if n := logged.lines(sinksHeldLine); n != 1 {
+		t.Errorf("two boots logged %d lines of the hold's beginning, want 1", n)
 	}
 }
 
@@ -303,5 +333,31 @@ func TestAnIssuePastItsMergeIsNotHeldForItsPlansSinks(t *testing.T) {
 				t.Fatalf("%s %s was told or logged a hold: %s", root.Key, tc.name, seen)
 			}
 		})
+	}
+}
+
+// The merge of the one task at its merge moves its issue on, on a plan of two tasks that no task
+// needs: a done, and b at its merge with its merger's run open. GitHub's merge of b's own pull
+// request is the issue's merge (record.StoredPlan.MergingTask takes b, the one such task at its
+// merge, a being done), so the issue leaves merging for verifying or done, unheld. Before, no task
+// of such a plan merged, so the merge of b's pull request was no merge of the issue and the issue
+// stood at merging with nothing left to move it.
+func TestTheMergeOfTheOneTaskAtItsMergeMovesItsIssueOn(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), returnEngine()
+	root := stepRoot(t, pool, phase.Merging)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning,
+			place: record.TaskPlace{Kind: record.PlaceMerge}})
+	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().DeletePullRequest(t.Context(), tx, root.Repo, 42) })
+	seedTaskPRs(t, pool, root.Key, "a", "b")
+	merger := seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber))
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceMerge}, merger,
+		record.RunEntry{Entry: 1, Task: "Merge the pull request."}, stepClock, true)
+	mustSpend(t, "the merge of b's pull request", applyFacts(t, pool, engine)("merged-b",
+		intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b"}))
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Verifying && issue.Phase != phase.Done || issue.Hold != nil {
+		t.Fatalf("%s after the merge of b's pull request stands %s, want verifying or done, unheld", root.Key, sinksSeen(t, pool, engine, root.Key))
 	}
 }

@@ -56,21 +56,22 @@ const HoldTaskStopped HoldReason = "task-stopped"
 const HoldForChildren HoldReason = "children"
 
 // HoldPlanSinks is the hold of an issue whose merge is still ahead (MergeAhead) and whose plan of
-// its generation has other than one task that no task needs (SinksHold): no task of such a plan
-// merges (StoredPlan.MergingTask), so its work would end done with no merge, or each such task
-// passed with no merge to wait for. Intake refuses such a plan (plan.Supported); one stored before
-// intake recorded needs, or carried from such a generation (Store.CarryPlan), holds its issue at the
-// daemon's boot, at the load of its state and at the carry, and the workflow core steps none of its
-// work. Its architect is told the plan's version (PlanSinksWords). A later version, which intake
-// holds to one such task, ends the hold: the issue's standing derives from its tasks again.
+// its generation has no one task that merges (SinksHold, MergingTaskOf): other than one task that no
+// task needs, and not one of several standing at its merge with every other done. No task of such a
+// plan merges, so its work would end done with no merge, or each such task passed with no merge to
+// wait for. Intake refuses such a plan (plan.Supported); one stored before intake recorded needs, or
+// carried from such a generation (Store.CarryPlan), holds its issue at the daemon's boot, at the load
+// of its state and at the carry, and the workflow core steps none of its work. Its architect is told
+// the plan's version and the version that ends the hold (PlanSinksWords). A later version, which
+// intake holds to one such task, ends the hold: the issue's standing derives from its tasks again.
 const HoldPlanSinks HoldReason = "plan-sinks"
 
 // MergeAhead says whether an issue that stands at at with hold has its merge still ahead: it stands
 // at no merge, verifying or done, and is held from neither merging nor verifying. An issue at its
-// merge has a task the workflow core's line gives that merge (workflowcore's linesOf), and an issue
-// in verifying or at done has merged its change: neither is held for its plan's tasks that no task
-// needs (SinksHold). A hold in verifying could not end, since a version registered there is kept
-// as a request for the next change rather than written (LEGION's decision of 2026-12-20).
+// merge has its merge under way, and an issue in verifying or at done has merged its change:
+// neither is held for its plan's tasks that no task needs (SinksHold). A hold in verifying could not
+// end, since a version registered there is kept as a request for the next change rather than
+// written (LEGION's decision of 2026-12-20).
 func MergeAhead(at phase.Phase, hold *Hold) bool {
 	from := at
 	if at == phase.Held && hold != nil {
@@ -84,33 +85,52 @@ func MergeAhead(at phase.Phase, hold *Hold) bool {
 }
 
 // SinksHold says whether issue, whose plan in force at its generation is stored, is held for that
-// plan's tasks that no task needs (HoldPlanSinks), and answers those tasks: a plan of other than
-// one such task (StoredPlan.Sinks) of an issue whose merge is still ahead (MergeAhead). A run with
-// no plan rows walks one task, and an issue at its merge, in verifying or at done is left as it
-// stands.
+// plan's tasks that no task needs (HoldPlanSinks), and answers those tasks: a plan with no one task
+// that merges (StoredPlan.MergingTask) of an issue whose merge is still ahead (MergeAhead). A run
+// with no plan rows walks one task, and an issue at its merge, in verifying or at done is left as it
+// stands. A plan of several such tasks of which one stands at its merge and every other is done gives
+// that one the issue's merge (MergingTaskOf), so a merged pull request of it moves the issue on.
 func SinksHold(issue Issue, stored *StoredPlan) ([]string, bool) {
 	if stored == nil || !MergeAhead(issue.Phase, issue.Hold) {
 		return nil, false
 	}
-	sinks := stored.Sinks()
-	return sinks, len(sinks) != 1
+	if _, merges := stored.MergingTask(); merges {
+		return nil, false
+	}
+	return stored.Sinks(), true
 }
 
-// PlanSinksWords is what the hold of issue for its plan's tasks that no task needs says
-// (HoldPlanSinks): the version of the plan, sinks, the tasks no task needs, and the version that
-// ends the hold, which its architect registers. The log line of each refusal carries it, the held
-// notice to the architect carries it with what the hold does to the agents' reports
-// (PlanSinksNoticeWords), and the refusal of a completion with what its worker does
-// (PlanSinksHeldInstruction).
-func PlanSinksWords(issue string, version PlanVersion, sinks []string) string {
+// PlanSinksWords is what the hold of issue for the tasks of stored, its plan, that no task needs
+// says (HoldPlanSinks): the version of the plan, sinks, the tasks no task needs, and the version
+// that ends the hold, which its architect registers. It names a version the plan's rules take: one
+// that keeps every task of stored with the steps and the needs its rows hold, which a later version
+// may not change for a task that started (plan.RunningChange) or finished (intake.FinishedTask),
+// and adds one task that needs every one of sinks, so that task alone is needed by no task. The
+// needs are the rows' own, never the plan document's: a plan stored before intake recorded needs
+// holds none, whatever its blocks say. The held notice to the architect carries it with what the
+// hold does to the agents' reports (PlanSinksNoticeWords), and the refusal of a completion with
+// what its worker does (PlanSinksHeldInstruction).
+func PlanSinksWords(issue string, stored *StoredPlan, sinks []string) string {
 	has := "no task that no task needs"
 	if len(sinks) > 0 {
 		has = fmt.Sprintf("%d tasks that no task needs (%s)", len(sinks), strings.Join(sinks, ", "))
 	}
+	kept := make([]string, len(stored.Tasks))
+	for i, task := range stored.Tasks {
+		needs := "no task"
+		if len(task.Needs) > 0 {
+			needs = strings.Join(task.Needs, ", ")
+		}
+		kept[i] = fmt.Sprintf("%s needs %s", task.Task, needs)
+	}
 	return fmt.Sprintf("Version %d of the plan of %s at generation %d has %s, and Legion merges only the one task of a plan that "+
 		"no task needs, so no task of it would merge. Legion holds %s and steps none of its work until its architect registers a "+
-		"new version of the plan (register_plan) in which exactly one task is needed by no task, such as one that adds a task that "+
-		"needs the others; that version ends the hold.", version.Version, issue, version.Generation, has, issue)
+		"new version of the plan (register_plan) that keeps every task of version %d with the steps and the needs Legion stored for "+
+		"it (%s), even where the plan's document names other needs, and adds one new task that needs %s, so that new task alone "+
+		"is needed by no task. A later version can change only the text of a task that has started, and nothing of a task that is "+
+		"done, so a version that gives one of them other needs is refused. That version ends the hold.",
+		stored.Version.Version, issue, stored.Version.Generation, has, issue, stored.Version.Version, strings.Join(kept, "; "),
+		strings.Join(sinks, " and "))
 }
 
 // PlanSinksNoticeWords is the held notice's summary for the hold words says (PlanSinksWords): the

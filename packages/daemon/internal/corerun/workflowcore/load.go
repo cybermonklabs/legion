@@ -37,12 +37,14 @@ import (
 // issue applied. A task that breaks the core's contract on the tasks that merge is refused, naming
 // it (mergeContract).
 //
-// An issue whose merge is still ahead (record.MergeAhead) and whose plan has other than one task
-// that no task needs (record.SinksHold) is held for it, and its load is refused with the hold's
-// words (corerun.HeldSubject), so the core steps no event of it: the loader gives the core a plan of
-// other than one such task only of an issue at its merge, in verifying or at done (the copy's
-// Progress.OneSink). The engine writes the hold, tells the architect once and logs each refusal
-// (Engine.HoldForSinks).
+// An issue whose merge is still ahead (record.MergeAhead) and whose plan has no one task that merges
+// (record.SinksHold: other than one task that no task needs, and not one of them standing at its
+// merge with every other done) is held for it, and its load is refused with the hold's words
+// (corerun.HeldSubject), so the core steps no event of it: the loader gives the core a plan of other
+// than one such task only of an issue at its merge, in verifying or at done (the copy's
+// Progress.OneSink). The engine writes the hold and tells the architect once (Engine.HoldForSinks);
+// the load of a completion's report, the one event a caller sends, logs the refusal of that call
+// once (Engine.RefusedForSinks), and the load of any other event logs nothing.
 //
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:
@@ -90,10 +92,13 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 			return workflow.State{}, err
 		}
 		if held {
+			if e.Kind == workflow.EventReport {
+				c.flow.RefusedForSinks(ctx, *issue, stored.Version)
+			}
 			return workflow.State{}, &corerun.HeldSubject{Words: words}
 		}
-		// Its rows put it at its merge, in verifying or at done, where the hold leaves it as it
-		// stands (record.MergeAhead).
+		// Its rows put it at its merge, in verifying or at done, or give one task the merge, where
+		// the hold leaves it as it stands (record.SinksHold).
 		if issue, err = c.store.Issue(ctx, tx, subject); err != nil {
 			return workflow.State{}, err
 		}

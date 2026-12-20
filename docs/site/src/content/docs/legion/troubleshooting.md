@@ -2436,17 +2436,22 @@ These arrive as messages on the Dispatch issue:
   plan-sinks`.** The issue's plan has more or fewer than one task that no task needs. Intake
   refuses such a plan, but a plan stored before intake recorded needs gives every task none, and no
   task of it would merge. While the issue's merge is still ahead, the daemon holds it (at its boot,
-  when it loads the issue, and when a first step or a re-admission carries the plan), steps none
-  of its work, and logs `workflow: a plan with other than one task that no task needs holds its
-  issue` once for each refusal, naming the issue and the plan's version. The architect is told once,
-  in a `held` notice that names the version. Each completion the issue's agents send is refused
-  unspent, and the refusal tells the worker, in the words the `legion` tool's description gives for
-  the code (`packages/contracts/fixtures/daemon-api/plan-sinks-held.json` holds the two equal), not
-  to give up: keep the work, end the turn, and send the same completion again once the architect
-  has registered the new version. Register a later version of the plan in which exactly one task
-  is needed by no task, such as one that adds a task that needs the others; that version ends the
-  hold. An issue at its merge, in verifying or at done is not held: its merge is under way or its
-  change has merged.
+  when it loads the issue, and when a first step or a re-admission carries the plan) and steps none
+  of its work. It logs `workflow: a plan with other than one task that no task needs holds its
+  issue` once when the hold begins, naming the issue and the plan's version, and `workflow: a
+  completion of an issue held for its plan's tasks that no task needs is refused` once for each
+  refused completion. The architect is told once, in a `held` notice that names the version and
+  the version that ends the hold: one that keeps every task with the steps and the needs Legion
+  stored for it, which the notice lists, even where the plan's document names other needs, and
+  adds one task that needs every task that no task needs. A later version can change only the text
+  of a task that has started, so a version that gives one of them other needs is refused. Each
+  completion the issue's agents send is refused unspent, and the refusal tells the worker, in the
+  words the `legion` tool's description gives for the code
+  (`packages/contracts/fixtures/daemon-api/plan-sinks-held.json` holds the two equal), not to give
+  up: keep the work, end the turn, and send the same completion again once the architect has
+  registered the new version. An issue in verifying or at done is not held, and neither is an
+  issue at its merge where one task that no task needs stands at its merge and every other is
+  done: that task's merged pull request is the issue's merge.
 
 The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open
 head from GitHub before judging its merge state.

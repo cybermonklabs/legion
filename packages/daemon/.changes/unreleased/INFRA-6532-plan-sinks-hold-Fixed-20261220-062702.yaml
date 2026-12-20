@@ -8,11 +8,15 @@ body: |-
   the issue at its boot, when it loads the issue's state and when it carries the plan into a new
   generation or a first step; the issue stands at `held` with `holdReason: plan-sinks`, the workflow
   core steps none of its work, a completion of it is refused `409 PLAN_SINKS_HELD` unspent, and its
-  architect is told once which version of the plan holds it and to register a new one. Each refusal
-  logs one line naming the issue and the plan's version, so the first boot counts such issues. The
-  next version the architect registers, which intake holds to one such task, ends the hold. An issue
-  at its merge, in verifying or at done is not held. A caller below the entry's contract is served
-  the held issue with no `holdReason`.
+  architect is told once which version of the plan holds it and the version that ends the hold: one
+  that keeps every task with the steps and the needs Legion stored for it, and adds one task that
+  needs every task that no task needs. The beginning of each hold logs one line naming the issue and
+  the plan's version, so the first boot counts such issues, and each refused completion logs one line
+  of its own, so the refused calls are counted. The next version the architect registers, which
+  intake holds to one such task, ends the hold. An issue in verifying or at done is not held. Where
+  one such task stands at its merge and every other is done, that task's merged pull request is the
+  issue's merge: before this, such an issue stood at merging after GitHub's merge with nothing to
+  move it. A caller below the entry's contract is served the held issue with no `holdReason`.
 time: 2026-12-20T06:27:02Z
 custom:
   Issue: INFRA-6532

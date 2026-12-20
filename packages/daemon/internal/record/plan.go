@@ -562,31 +562,64 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 }
 
 // Sinks is each task of p that no task of p needs (plan.Sinks), in id order: none where p is nil
-// or holds no task. A plan the daemon carries out holds exactly one (MergingTask, SinksHold).
+// or holds no task. A plan the daemon carries out holds exactly one, or one that takes its issue's
+// merge (MergingTask, SinksHold).
 func (p *StoredPlan) Sinks() []string {
 	if p == nil {
 		return nil
 	}
-	tasks := make([]plan.Task, len(p.Tasks))
-	for i, row := range p.Tasks {
-		tasks[i] = plan.Task{ID: row.Task, Needs: row.Needs}
-	}
-	return plan.Sinks(tasks)
+	return sinksOf(p.Tasks)
 }
 
-// MergingTask is the task of p whose work is the issue's that merges: the one task no task needs
-// (Sinks), whatever the plan's count of tasks, and none (false) where the plan holds no task, or
-// more than one task no task needs. Intake refuses such a plan (plan.Supported); one stored before
-// intake recorded needs holds its issue (SinksHold). It is the one rule by which the record reads
-// the task that merges: the read of an issue's merge pull request (MergePullRequest), the task that
-// takes the issue's branch before its start (takesIssueBranch), the merge a clear saves
-// (clearedMerge) and the line of each task (Line), whose retro and merge are that task's alone
-// (Running, and the workflow's walk of each task, Walk.Merges).
+// sinksOf is each of tasks that no task of tasks needs (plan.Sinks), in id order.
+func sinksOf(tasks []PlanTask) []string {
+	shape := make([]plan.Task, len(tasks))
+	for i, row := range tasks {
+		shape[i] = plan.Task{ID: row.Task, Needs: row.Needs}
+	}
+	return plan.Sinks(shape)
+}
+
+// MergingTask is the task of p whose work is the issue's that merges (MergingTaskOf): none where p
+// is nil. It is the one rule by which the record reads the task that merges: the read of an issue's
+// merge pull request (MergePullRequest), the task that takes the issue's branch before its start
+// (takesIssueBranch), the merge a clear saves (clearedMerge) and the line of each task (Line), whose
+// retro and merge are that task's alone (Running, and the workflow's walk of each task,
+// Walk.Merges).
 func (p *StoredPlan) MergingTask() (string, bool) {
-	if sinks := p.Sinks(); len(sinks) == 1 {
+	if p == nil {
+		return "", false
+	}
+	return MergingTaskOf(p.Tasks)
+}
+
+// MergingTaskOf is the task of a plan of tasks whose work is the issue's that merges: the one task
+// no task needs (plan.Sinks), whatever the plan's count of tasks. Of a plan of more than one such
+// task, which intake refuses (plan.Supported) and a plan stored before intake recorded needs holds,
+// it is the one of them that stands at its merge, running, held or done there, where every other
+// one is done or left: its merge is under way or taken and nothing else of the plan will merge, so
+// the issue's merge is that task's, and a merged pull request of it moves the issue on. It is none
+// (false) where the plan holds no task, where none of several such tasks stands at its merge, where
+// two do, or where another still has work, and such a plan holds its issue until its change has
+// merged (SinksHold).
+func MergingTaskOf(tasks []PlanTask) (string, bool) {
+	sinks := sinksOf(tasks)
+	if len(sinks) == 1 {
 		return sinks[0], true
 	}
-	return "", false
+	merging := ""
+	for _, task := range tasks {
+		if !slices.Contains(sinks, task.Task) {
+			continue
+		}
+		switch {
+		case task.Place.Kind == PlaceMerge && merging == "":
+			merging = task.Task
+		case task.Place.Kind == PlaceMerge, task.State != TaskDone && task.State != TaskLeft:
+			return "", false
+		}
+	}
+	return merging, merging != ""
 }
 
 // BaseOf returns the base of a task's pull request: the default branch for a task with no needs,

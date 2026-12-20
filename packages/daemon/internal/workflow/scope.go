@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -1156,10 +1155,10 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // the next write. The one writer writes what it answers (putStanding).
 //
 // Over every one of those, an issue whose merge is still ahead (record.MergeAhead) and whose plan
-// has other than one task that no task needs stands held for it (record.HoldPlanSinks, sinksHeld):
-// no task of such a plan merges, and the workflow core steps none of its work. The hold ends with
-// the version that leaves one such task. An issue at its merge, in verifying or at done stands
-// where its tasks put it.
+// has no one task that merges stands held for it (record.HoldPlanSinks, sinksHeld): no task of such
+// a plan merges, and the workflow core steps none of its work. The hold ends with the version that
+// leaves one task that no task needs. An issue at its merge, in verifying or at done stands where
+// its tasks put it.
 func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
 	at, hold := tasksStandingOf(issue, tasks)
 	if !record.MergeAhead(at, hold) || !sinksHeld(tasks) {
@@ -1189,18 +1188,20 @@ func tasksStandingOf(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hol
 	return at, hold
 }
 
-// sinksHeld says whether tasks, the walk of each task of an issue's run, are of a plan of other
-// than one task that no task needs (record.StoredPlan.Sinks): never for a run with no plan rows,
-// whose one walk merges.
+// sinksHeld says whether tasks, the walk of each task of an issue's run, are of a plan with no one
+// task that merges (record.MergingTaskOf: other than one task that no task needs, and not one of
+// several standing at its merge with every other done): never for a run with no plan rows, whose one
+// walk merges.
 func sinksHeld(tasks []Walk) bool {
 	if len(tasks) == 0 || !tasks[0].Stored {
 		return false
 	}
-	rows := make([]plan.Task, len(tasks))
+	rows := make([]record.PlanTask, len(tasks))
 	for i, w := range tasks {
-		rows[i] = plan.Task{ID: w.Task, Needs: w.Needs}
+		rows[i] = record.PlanTask{Task: w.Task, Needs: w.Needs, State: w.State, Place: w.Place}
 	}
-	return len(plan.Sinks(rows)) != 1
+	_, merges := record.MergingTaskOf(rows)
+	return !merges
 }
 
 // sinksHoldFrom is the phase the hold of a plan's tasks that no task needs is from, where issue's

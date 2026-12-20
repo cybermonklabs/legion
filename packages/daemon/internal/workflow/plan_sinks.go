@@ -9,23 +9,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// planSinksHeldLine is the log line of each refusal to step an issue for the tasks of its plan that
-// no task needs (HoldForSinks): the boot's, the workflow core's load's, a carry's and a first
-// step's. The first boot of the release that holds such issues counts them by it.
+// planSinksHeldLine is the log line of the beginning of the hold of an issue for the tasks of its
+// plan that no task needs (HoldForSinks), one for each issue each time its hold begins: at the
+// boot, at the workflow core's load, at a carry or at a first step. The first boot of the release
+// that holds such issues counts them by it.
 const planSinksHeldLine = "workflow: a plan with other than one task that no task needs holds its issue, and the workflow core steps none of its work"
 
+// planSinksRefusedLine is the log line of each completion refused PLAN_SINKS_HELD
+// (RefusedForSinks): one for each refused call, so the release counts the calls the hold refused.
+const planSinksRefusedLine = "workflow: a completion of an issue held for its plan's tasks that no task needs is refused, and nothing of it is recorded"
+
 // HoldForSinks holds issue, as the record holds it in tx, for the tasks of its plan in force at its
-// generation that no task needs, where that plan has other than one and issue's merge is still
-// ahead (record.SinksHold, record.MergeAhead, record.HoldPlanSinks), and answers the hold's words
-// (record.PlanSinksWords) and whether issue is so held. Each refusal it answers logs one line
-// naming the issue and the plan's version (planSinksHeldLine). The issue is written where its rows
+// generation that no task needs (record.SinksHold, record.HoldPlanSinks), and answers the hold's
+// words (record.PlanSinksWords) and whether issue is so held. The issue is written where its rows
 // put it each time (writeIssue, whose one function derives the hold: derivedStanding), so rows that
-// moved past the hold leave it; an issue newly held has the hold's beginning marked (holdBegan) and
-// its architect is told the words, once, with what the hold does to its agents' reports
-// (record.PlanSinksNoticeWords). It is the one hold of such an issue: the workflow core's load
-// refuses to step one (workflowcore's Load), and so do the boot (holdSinksAtBoot), the carry of a
-// plan to a re-admitted orphan's generation (admit's readmit) and the first step (gateOpened). A
-// version that leaves one such task ends it (endSinksHold).
+// moved past the hold leave it. An issue newly held has the hold's beginning marked (holdBegan) and
+// logged (planSinksHeldLine), and its architect is told the words, once, with what the hold does to
+// its agents' reports (record.PlanSinksNoticeWords); an issue held already is answered as it stands,
+// with no line, since every event of the issue the workflow core loads comes here. It is the one
+// hold of such an issue: the workflow core's load refuses to step one (workflowcore's Load), and so
+// do the boot (holdSinksAtBoot), the carry of a plan to a re-admitted orphan's generation (admit's
+// readmit) and the first step (gateOpened). A version that leaves one such task ends it
+// (endSinksHold).
 func (e *Engine) HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -39,22 +44,30 @@ func (e *Engine) HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return "", false, err
 	}
-	// Its rows put it at its merge, in verifying or at done, past where the hold stands
-	// (record.MergeAhead): it is left where they put it.
+	// Its rows put it at its merge, in verifying or at done, or give one task the merge, past where
+	// the hold stands (record.SinksHold): it is left where they put it.
 	if !record.HeldFor(written, record.HoldPlanSinks) {
 		return "", false, nil
 	}
-	words := record.PlanSinksWords(issue.Key, stored.Version, sinks)
-	e.logOnCommit(ctx, planSinksHeldLine, "issue", issue.Key, "generation", issue.Generation, "version", stored.Version.Version,
-		"sinks", sinks, "from", written.Hold.From)
+	words := record.PlanSinksWords(issue.Key, stored, sinks)
 	if record.HeldFor(issue, record.HoldPlanSinks) {
 		return words, true, nil
 	}
+	e.logOnCommit(ctx, planSinksHeldLine, "issue", issue.Key, "generation", issue.Generation, "version", stored.Version.Version,
+		"sinks", sinks, "from", written.Hold.From)
 	if err := e.holdBegan(ctx, tx, issue.Key, issue.Phase); err != nil {
 		return "", false, err
 	}
 	return words, true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "held", Phase: written.Hold.From,
 		Reason: string(record.HoldPlanSinks), Summary: record.PlanSinksNoticeWords(words)})
+}
+
+// RefusedForSinks logs, once its transaction commits, the one line of a completion of issue refused
+// PLAN_SINKS_HELD (planSinksRefusedLine), naming the issue and the version of the plan that holds
+// it: the workflow core's load of a completion's report calls it, and no other event, so the lines
+// count the refused calls.
+func (e *Engine) RefusedForSinks(ctx context.Context, issue record.Issue, version record.PlanVersion) {
+	e.logOnCommit(ctx, planSinksRefusedLine, "issue", issue.Key, "generation", issue.Generation, "version", version.Version)
 }
 
 // endSinksHold writes key where its rows put it once a version of its plan is written over the
