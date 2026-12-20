@@ -2,6 +2,8 @@ package reviewer
 
 import (
 	"context"
+
+	"github.com/sjawhar/envoy/agentloop"
 )
 
 // Answer is the writer session's answer to Dispatch's one side question: the
@@ -28,6 +30,7 @@ type Rewritten struct {
 // holds one, the writer's answer. A model call that gives no usable answer is a *ModelError, and
 // the Rewritten then still carries the calls made.
 func Rewrite(ctx context.Context, m Model, rules []RuleSet, record Record, answer Answer) (Rewritten, error) {
+	m.Model.Effort = rewriteEffort(m.Model.Effort)
 	p, err := prepare(PurposeRewrite, rules, record, extra{question: answer.Question, answer: answer.Text})
 	if err != nil {
 		return Rewritten{}, err
@@ -41,6 +44,18 @@ func Rewrite(ctx context.Context, m Model, rules []RuleSet, record Record, answe
 	rewritten.Text = ofKind(reply, record.Text.Kind)
 	rewritten.NotApplied = Preserve(record, answer.Text, rewritten.Text)
 	return rewritten, nil
+}
+
+// rewriteEffort is the effort a Rewrite asks of its model group, whose effort Define shares: where
+// the group asks for no reasoning ("off", thinking disabled at effort low), a Rewrite asks for no
+// thinking alone (agentloop.EffortThinkingOff), so its request is the one it made before effort
+// low: at effort low claude-opus-5-5's rewrites buried the decision, Rewrite's first rule
+// (dispatch://INFRA-1588/artifact/effort-low-quality-md). Every other effort is kept.
+func rewriteEffort(effort string) string {
+	if effort == "off" {
+		return agentloop.EffortThinkingOff
+	}
+	return effort
 }
 
 // ofKind is a reply's text as a text of kind: its kind set, only the fields the kind has, and each
