@@ -1,3 +1,4 @@
+-- replaces: 20261206090015_pull_request_former_heads.up.sql sha256:ee44789980ac7ce4b7eee0a3712a0e5af23d06f1849633bb52cb23336b3dcd82
 -- 20261206090015_pull_request_former_heads.up.sql
 --
 -- The former heads of each open pull request: each head a `synchronize` push of the pull
@@ -28,9 +29,9 @@
 --
 -- A new table and its index, a function and a trigger: nothing existing is read or rewritten,
 -- and the release before this one neither reads nor writes the table, so it rolls beside this one
--- (cmd/dispatch/README.md, "Database migrations"). The foreign key and the trigger take SHARE ROW
--- EXCLUSIVE on pull_request_heads to the commit, so a write of a head row waits for that moment
--- while a read does not; the primary key (repo, number) the foreign key references exists.
+-- (internal/dispatch/store/README.md, "Rolling releases"). The foreign key and the trigger take
+-- SHARE ROW EXCLUSIVE on pull_request_heads to the commit, so a write of a head row waits for that
+-- moment while a read does not; the primary key (repo, number) the foreign key references exists.
 create table pull_request_former_heads (
     repo text not null,
     -- number stays integer: it references pull_request_heads (repo, number), whose number is

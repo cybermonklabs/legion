@@ -5,14 +5,6 @@
 //     `globalThis.fetch` override, recording every call;
 //   * `startFakeDispatch` — a real loopback server over that same handler, with the `/ws/live`
 //     upgrade the live socket opens.
-//
-// One stand-in of its own sits beside them, for one call a package makes of Dispatch and not over
-// the route table:
-//
-//   * `fakeLatestHandoff` — the one call `findHandoffReport` makes of Dispatch.
-//
-// `LatestOwnHandoff` lives in a package that depends on this one, so the shape it needs is declared
-// here structurally rather than imported back.
 import type { ServerWebSocket } from "bun";
 
 /** The path the live socket is opened on, the one route `startFakeDispatch` upgrades. */
@@ -226,45 +218,5 @@ export function startFakeDispatch<Frame = unknown>(
     upgrades,
     url: `http://127.0.0.1:${port}`,
     wsUrl: `ws://127.0.0.1:${port}${LIVE_PATH}`,
-  };
-}
-
-/**
- * A handoff record as pi-shared's `LatestHandoffRecord` is: its id, its version and `body`, the
- * record's exact text, which names the head the phase's work was done against. Declared here
- * structurally: pi-shared depends on this package, so importing its type back would invert that.
- */
-export interface FakeHandoffRecord {
-  readonly id: string;
-  readonly version: number;
-  readonly body: string;
-}
-
-/** The newest handoff record of an issue's phase that the pane's session wrote, or `undefined`
- * where it wrote none, as pi-shared's `LatestOwnHandoff` reads it. */
-export type FakeLatestHandoff = (
-  issue: string,
-  word: string
-) => Promise<FakeHandoffRecord | undefined>;
-
-/** A Dispatch answering one thing for every phase's newest record, and every read it was asked. */
-export interface FakeHandoffDispatch {
-  /** `"<issue> <word>"` for every read, in order. */
-  readonly reads: readonly string[];
-  /** The call itself, which `findHandoffReport` is given. */
-  readonly latestHandoff: FakeLatestHandoff;
-}
-
-/** A Dispatch answering `answer` for every phase's newest record, recording each read. */
-export function fakeLatestHandoff(
-  answer: () => Promise<FakeHandoffRecord | undefined>
-): FakeHandoffDispatch {
-  const reads: string[] = [];
-  return {
-    latestHandoff: async (issue, word) => {
-      reads.push(`${issue} ${word}`);
-      return await answer();
-    },
-    reads,
   };
 }
