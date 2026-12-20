@@ -49,6 +49,11 @@ func (c noCI) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.
 	return nil, nil
 }
 
+func (c noCI) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
+	c.t.Error("a pull request, review, push or workflow run recorded a commit status")
+	return 0, nil
+}
+
 // The listener publishes each envelope to NATS whole, and the server refuses a message past its max
 // payload, 1 MiB by default, which would lose the event on every delivery. The normalizer bounds
 // every text an envelope copies from its webhook at MaxEnvelopeTextRunes. Each kind of event the

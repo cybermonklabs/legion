@@ -52,6 +52,10 @@ func (noCI) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CI
 	return nil, nil
 }
 
+func (noCI) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
+	return 0, nil
+}
+
 // slowBodyReadTimeout is the server read timeout these rows pass to newHTTPServer in place of
 // production's 10 s, a caller-passed value no verdict depends on: each row waits for the
 // server's own cut-off or answer, never for how long it took.

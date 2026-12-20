@@ -882,6 +882,10 @@ func (r *failNthCIRecorder) RecordHeld(context.Context, contracts.CIObservation)
 	return nil, nil
 }
 
+func (r *failNthCIRecorder) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
+	return 0, nil
+}
+
 func TestGitHubCIOutcomeCountsOnlySuccessfulStores(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
