@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // After the resume, a hold that a claim recording the pod still needs refuses a controller's round:
@@ -139,7 +140,7 @@ func TestTheControllerOpensARoundOverAnUnusedPostPausePod(t *testing.T) {
 		t.Fatalf("read the pod tables: %v", err)
 	}
 	engine := workflow.New(rig.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Pods: tables, Clock: rig.clock.Now}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps(), Pods: tables, Clock: rig.clock.Now}, quietLogger(), workflowtest.Core)
 	const report = "role-message-after-the-round"
 	if result, err := intake.ApplyFact(rig.ctx, rig.pool, "wake", report, intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(architect), At: rig.clock.Now(), Report: report}, engine); err != nil || result.Refusal != nil {

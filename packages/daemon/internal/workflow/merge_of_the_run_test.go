@@ -321,11 +321,12 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 				seedAt(t, r.pool, root, phase.Retro)
 				seedPR(t, r.pool, record.PullRequest{State: record.PullRequestMerged, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 					Branch: claim.IssueBranch(root.Key), HeadSHA: "head", HeadUpdatedAt: eight, MergeSHA: "merge-42", MergedAt: ten, Failing: []string{}})
-				seedPhase(t, r.pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+				implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
+				seedPhase(t, r.pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
 				mustSpend(t, "the link of "+linkedPR, r.apply("linked", linkEvent(t, r.pool, root.Key, "", 2, deployLink)))
 				mustSpend(t, "the read of "+linkedPR+", merged at 09:00", r.apply("read-6990", mergedDeployRead(root.Key, nine, tenThirty)))
-				mustSpend(t, "retro completes", r.apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
-					Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: "head"}))
+				mustSpend(t, "retro completes", complete(t, r.pool, r.engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
+					Role: claim.RoleImplementer, Claim: implementer, Summary: "retro done", Commit: "head"}))
 				closedDone(t, r.pool, root.Key, "the entry into merging on #42, merged")
 				readTheChecks(t, r.pool, r.apply, root.Key)
 			},

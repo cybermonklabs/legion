@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A person moves an unrecorded labelled root to icebox at 5, approves its spec at 9, moves it to
@@ -82,7 +83,7 @@ func TestAnApprovalAppliedAfterThePersonMovedTheRootToIceboxAgainQueuesNoHandove
 			client.issues = map[string]dispatch.Issue{key: shown}
 			client.logs = map[string][]json.RawMessage{key: tc.log}
 			w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos, defaultBranches: branches, log: quietLogger()}
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 			mirror := blockers.NewMirror(records, "LEGION")
 

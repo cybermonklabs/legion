@@ -95,7 +95,7 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 //     close waits (OwnState verifying). Line adds the retro and the merge only to the line of the
 //     task that merges (plan.Line), so this case reads that task alone. Verifying is the wait of
 //     that task's merge for its close (workflow's enterVerifying and derivedStanding). Its readers
-//     read that task's standing: the merger's completion owed in verifying (workflow's
+//     read that task's standing: the merger's completion owed in verifying (the workflow core's
 //     leftItsPhase, api's handoffPosition) and a pull request opened from its branch after the
 //     merge (workflow's pullRequestOpened).
 //
@@ -305,7 +305,7 @@ type ChildrenWait struct {
 // leave (endTaskWithLeave) and a next change's start and end (StartNextChange, endChange) clear
 // it, owner and all. A wait written where i holds none is a move into it, so it begins there:
 // ChildrenWaitedAt takes the wait's moment (ChildrenWait.Since) and outlives the wait (the
-// workflow's leftItsPhase); beside this, only the store's read writes that mark, the one its row
+// workflow core's leftItsPhase); beside this, only the store's read writes that mark, the one its row
 // holds, after the wait. A wait written where i holds one, and a clear, leave ChildrenWaitedAt as
 // it stands. It reads no phase of i.
 func (i *Issue) SetChildrenWait(wait *ChildrenWait) {

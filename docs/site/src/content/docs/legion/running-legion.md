@@ -324,11 +324,10 @@ the read. Once the start's reads end, it logs one `boot_read_summary` line with 
 requests it listed (`listed`), those it read (`read`), those whose read failed or that a rate limit
 left unread (`failed`), those of `read` whose record owed the start a read (`owed`), and those it
 recovered a fact of (`recovered`). A read that finds a merge or a close and then fails to apply it
-counts in `failed` alone, and logs none of its facts; a failed apply of a head it follows, of the
-mergeability or of a review is logged as a warning, and the read's facts are still logged. A read
-whose reviews it could not read (GitHub's list of them failed, a review in it could not be judged,
-or whether that review was applied already could not be read) counts in `failed` too, beside
-`read`: a review it would have recovered goes unseen. A read the daemon's stop cuts short counts
+counts in `failed` alone, and logs none of its facts; a failed apply of a head it follows or of the
+mergeability is logged as a warning, and the read's facts are still logged. The read reads no
+review: a review reaches the daemon by its webhook, or by the reviewer's own `submit_review`. A
+read the daemon's stop cuts short counts
 in none of them, nor does one of a pull request the record holds closed by the time it is read. So
 a start whose `read` falls short of `listed` read only part of the record and proves nothing, and a
 stretch of starts shows that the start read recovers nothing only where both `recovered` and
@@ -1304,7 +1303,6 @@ What each part is for:
   under `admission.blocked` and in the tick notice's `blocked` list.
   No value turns the notice off,
   so a deployment that wants fewer notices raises the number, to 596 at most),
-  `review_round_cap` (3),
   `controller_wake_interval_seconds` (3600), and the supervision budgets `launch_failure_limit`
   (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2). `launch_failure_limit` also
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
@@ -1510,15 +1508,15 @@ What each part is for:
   (5 minutes). `LEGION_STALL_STEP_MS` is the gap between the ladder's steps, 120000 (2 minutes).
   The worker checks its open calls every quarter of that gap, but never more often than once a
   second and never less often than every 5 seconds, so the default gap gives a check every 5 seconds.
-  Four more variables of the same family set the worker's phase reminder rather than its call
+  Three more variables of the same family set the worker's phase reminder rather than its call
   watch: `LEGION_STALL_REMINDER_MS` (300000, how long after a settle that earned a reminder the
-  reminder is delivered), `LEGION_STALL_WAITING_MS` (900000, what a WAITING reply buys),
-  `LEGION_STALL_RESUME_MS` (120000, after a resume, when the daemon answers that the claim owes
-  work) and
+  reminder is delivered), `LEGION_STALL_RESUME_MS` (120000, after a resume, when the daemon
+  answers that the claim owes work) and
   `LEGION_STALL_ARCHITECT_AFTER` (3: how many delivered reminders in a row change nothing before
   the architect is told, and never fewer than 2). A reminder goes out only while the daemon's
-  record holds work open for the worker's role, and none goes out when the daemon's answer cannot
-  be read: no variable changes that. Each of the six millisecond values is a whole number of 0 or
+  record holds work open for the worker's role and no wait the worker declared stands, and none
+  goes out when the daemon's answer cannot be read: no variable changes that. Each of the five
+  millisecond values is a whole number of 0 or
   more; a value that is not is ignored, the default stands, and the worker's log carries one
   `warn` line naming the variable.
 
@@ -1639,11 +1637,22 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   ```
 
 - **The Dispatch and Envoy tokens** go in the files `dispatch_token_file` and `envoy_token_file`
-  name. The daemon hands each pod its own copy; no pod reads your files. With
-  `dispatch_token_broker: true` in place of `dispatch_token_file`, the daemon trades its own pod
-  identity at the secrets broker for a Dispatch token of its own, each role trades its pod's
+  name. The daemon hands each pod its own copy; no pod reads your files. A daemon that configures
+  `dispatch_url` needs `dispatch_token_broker: true`, under `runtime: tmux` as under
+  `runtime: kubernetes`: Dispatch takes a step's handoff record only from the issue project's own
+  daemon, proven by the token it trades. Without the setting the daemon refuses to boot, and
+  `legion config check` and `legion probe-image` refuse the file, with:
+
+  ```text
+  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
+  ```
+
+  Under `runtime: kubernetes` the setting replaces `dispatch_token_file`: the daemon trades its own
+  pod identity at the secrets broker for a Dispatch token of its own, each role trades its pod's
   identity for one of its own session, and a launch into a pod that carries that identity carries
-  no Dispatch token
+  no Dispatch token. A tmux daemon needs the setting beside `dispatch_token_file`, never
+  `dispatch_token_file` alone: the file stays the bearer every pane presents, while the daemon's
+  own calls present its traded token
   ([The daemon's own Dispatch credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
   Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
   may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of
@@ -1932,8 +1941,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
    at no counts: the migration fills none in from the past. An issue's counts add up to no more
-   than its `pass`, which counts every move back, while its `rounds` counts review rounds alone,
-   a conflict round included. They can add up to less, for example where a move was made while
+   than its `pass`, which counts every move back. They can add up to less, for example where a
+   move was made while
    the daemon's request to merge the base forward onto the current head was open and not withdrawn,
    which raises `pass` and no pair, or where the issue was already in flight at the upgrade. A move
    at a head that only conflicts with its base raises its pair as any other. A hook of `hooks:`
@@ -2188,7 +2197,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   The `rank:` line reports the setting and when the daemon last read the decision from Dispatch.
   While a fresh read is due, the line adds `; unread:` and the reason, such as a rank input that changed since the read or the restart of the daemon.
   The `waiting line` block lists `admission.waiting`.
-  Dispatch decides its bands: priority bands under priority first, or one band under board rank alone.
+  Dispatch decides its bands: one band, `rank: board rank alone`, in one board order across projects, where no priority and no project orders an issue.
+  A Dispatch release before that order decides priority bands instead, as the sample above shows with `rank: priority first` and reasons that name a band.
   Within each band, returned work stands before new starts, oldest first.
   Dispatch orders new starts within the band.
   The daemon passes over an issue that still waits on another issue.
@@ -2205,7 +2215,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `waiting line: the daemon sent no reasons at this caller's contract` where the daemon served
   this caller no sentence at all, which is what a daemon older than the sentence serves.
 
-  Before deploying a release that changes the delivery rank setting, run `legion rank-readers --since <deploy-time>`.
+  Before deploying a release that changes how Dispatch ranks the waiting line, as the Dispatch release that ranks every project by one board order does, run `legion rank-readers --since <deploy-time>`.
   Give the deploy time of the reader release in RFC 3339 format.
   Use a Dispatch bearer that can list all configured projects.
   The command reads `dispatch_url` and `dispatch_token_file` from `--config` unless you supply `--dispatch-url` and `--dispatch-token-file`.
@@ -2418,8 +2428,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   started; `kind`, `returning`, `answered`, `queued_root`, `first_phase` or `waiting_on_issue` (a started
   issue that gave its slot back to wait on another issue,
   [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
-  `priority` gives the band under priority first: 0 for P0 through 3 for P3, or null for none.
-  Under board rank alone there is one band, and `priority` is absent.
+  `priority` gives the band of a decision of a Dispatch release before the one board order: 0 for P0 through 3 for P3, or null for none.
+  A decision of one band, `board_rank_alone`, as Dispatch decides now, gives no `priority`.
   `partPlace` and `partLength` count within the same band and part.
   `holdsSlot` is true when the issue already holds an admission slot.
   Returned work carries `since`, when it came back.
@@ -2470,7 +2480,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `consumer`, `subject`, `streamSeq`, `storedAt`, `eventId`, null for a message that did not
   decode, `deliveries`, `gaveUpAt`, `reason` and the first 300 characters of `lastError`; both
   lists empty, never null, while none is open),
-  `settings` (the daemon's resolved `legion.yaml` — `review_round_cap`, `worker_boot_timeout_seconds`,
+  `settings` (the daemon's resolved `legion.yaml` — `worker_boot_timeout_seconds`,
   `hooks` with each hook's `name`, `on`, `moves`, `every`, `roles` and `prompt_file` but never its
   words, and the rest as the daemon runs them — with every credential, credential source and credential
   file path left out, and a URL with userinfo shown as its scheme and `[a URL with credentials]`), and `agentSecretsLogin` when the

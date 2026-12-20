@@ -666,10 +666,10 @@ const (
 	searchMeaningSeenParamUntil = searchMeaningSeenParam + 1
 )
 
-// searchQOpener opens search's statements with the query's tsquery, first term, own keys,
-// filters, the caller's viewer and the project it names. base is the first of its four
-// parameters. Meaning statements inline q so a custom plan can fold inactive filters before
-// costing vector walks.
+// searchQOpener opens search's statements with the query's tsquery (websearch_to_tsquery of the
+// query as searchWebsearchText gives it), first term, own keys, filters, the caller's viewer and
+// the project it names. base is the first of its four parameters. Meaning statements inline q so a
+// custom plan can fold inactive filters before costing vector walks.
 func searchQOpener(base int, inline bool) string {
 	return searchQOpenerIn(base, searchSince, inline, searchOneProject)
 }
@@ -690,11 +690,11 @@ func searchQOpenerIn(base int, window searchWindow, inline bool, projects search
 		materialization = "not materialized "
 	}
 	return fmt.Sprintf(`
-with q as %[6]s(select websearch_to_tsquery('english', $1) as tsq,
+with q as %[6]s(select websearch_to_tsquery('english', %[8]s) as tsq,
          $4::text as term, $%[1]d::text[] as own_keys,
          $%[2]d::text as status_filter, $%[3]d::text as author_filter, $%[4]d::timestamptz as updated_since%[5]s,
-         $%[7]d::jsonb as viewer, %[8]s as projects),
-`, base, base+1, base+2, base+3, until, materialization, viewer, projects.parameter())
+         $%[7]d::jsonb as viewer, %[9]s as projects),
+`, base, base+1, base+2, base+3, until, materialization, viewer, searchWebsearchText, projects.parameter())
 }
 
 // searchViewer is the caller's viewer as an arm reads it: q's own column, read once for the
@@ -1062,10 +1062,10 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
 	for path := range searchBM25Paths {
-		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25RescoreDepth)
+		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25ProductionDepths)
 	}
 	count := func(projects searchProjectScope, window searchWindow) string {
 		if missing.Has(searchBM25CountIndex) {
@@ -1397,8 +1397,9 @@ func (p searchParameters) countScan() []string {
 // project or several runs at (countBM25, which says why the count alone runs at it), so its bitmap
 // of the GIN index (searchBM25CountSQL) of every project's rows that hold a word of the query stays
 // exact: lossy, it makes the count test the words again on every row of each lossy block.
-// cmd/dispatch/README.md's keyword search section holds the measurement, the choice of 16 MB, why a
-// search of every project keeps the default and the memory it can take.
+// The "Ranking and paging" section of docs/site/src/content/docs/dispatch/server/search.md holds
+// the measurement, the choice of 16 MB, why a search of every project keeps the default and the
+// memory it can take.
 const searchCountWorkMemSize = "16MB"
 
 // searchCountWorkMem and searchCountWorkMemReset set the count's work_mem and set it back (countBM25).
@@ -2396,11 +2397,13 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // documents or both, answered by keywords while every meaning slot is held (runSearch);
 // keyword-degraded is that statement because no embedder answered; and the three meaning shapes
 // name meaningStatementFor's three statements.
-// A search at a cut names the same two keyword shapes for the keyword statement at the cut
-// (searchAsOfQuery), and for meaningStatementAtACut's two statements, which it runs in place of
-// meaningStatementFor's three, meaning-as-of for searchAsOfMeaningQuery and meaning-as-of-scoped for
-// searchAsOfMeaningScopedQuery. A query of stop words alone, which runs no statement, names
-// searchShapeNone.
+// A search at a cut names keyword, keyword-degraded and keyword-busy (below) for the keyword
+// statement at the cut (searchAsOfQuery), and keyword for searchAsOfKeywordQuery, which a search at
+// a cut whose kinds are comments, documents or both alone runs with no meaning slot and no
+// embedding call; for meaningStatementAtACut's two statements, which it runs in place of
+// meaningStatementFor's three, it names meaning-as-of for searchAsOfMeaningQuery and
+// meaning-as-of-scoped for searchAsOfMeaningScopedQuery. A query of stop words alone, which runs
+// no statement, names searchShapeNone.
 //
 // keyword-busy is the keyword statement an interactive search runs because every meaning slot
 // stayed held through its wait for one (runKeywordBusy), whether that answered hits or 503
@@ -2806,7 +2809,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	parameters.ownKeys = keys
 	if len(keys) == 0 {
-		const nodesSQL = "select numnode(websearch_to_tsquery('english', $1))"
+		const nodesSQL = "select numnode(websearch_to_tsquery('english', " + searchWebsearchText + "))"
 		var nodes int
 		step := trace.start(searchStepNumnode)
 		if parameters.versions == nil {

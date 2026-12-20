@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -147,6 +148,14 @@ func TestACreateLogsItsRunBeforeRecordingTheVerdict(t *testing.T) {
 		}
 		requireCreatedLines(t, logged)
 	})
+}
+
+// logJSON points e's log at a buffer of JSON lines and answers the buffer, which the goroutines of
+// a pass may write while the test reads it.
+func logJSON(e *mergewindow.Evaluator) *logtest.Buffer {
+	logged := &logtest.Buffer{}
+	e.Log = slog.New(slog.NewJSONHandler(logged, nil))
+	return logged
 }
 
 func requireLoggedErrorOnce(t *testing.T, logged *logtest.Buffer, msg, errSubstr string) {

@@ -143,10 +143,9 @@ type helloKey struct {
 }
 
 // registers is whether this claim's processes are registered at the secrets broker
-// (ensureRegistered): under Deps.ControllerOnlyExchange only the controller's pod carries the
-// exchange identity, so another claim's machine registers nothing, as one with no Registrar.
+// (ensureRegistered): a machine with no Registrar registers nothing.
 func (m *Machine) registers() bool {
-	return m.deps.Registrar != nil && (!m.deps.ControllerOnlyExchange || m.claim.Role == claim.RoleController)
+	return m.deps.Registrar != nil
 }
 
 // pinHelloKey pins the thumbprint a hello of incarnation names, if it is the first of that

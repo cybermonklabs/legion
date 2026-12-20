@@ -456,8 +456,8 @@ _BUILD_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/")] + glo
     "//packages/proof-editor:LICENSE",
 ]
 
-# Job test-arm64: the dashboard's build, its chunk-rule check, its CSS class check and its
-# asset-size check, in that order (scripts/build-checks.sh).
+# Job test-arm64: the dashboard's build, its chunk-rule check, its route budgets, its CSS class
+# check and its asset-size check, in that order (scripts/build-checks.sh).
 bun_script_test(
     name = "build",
     command = [

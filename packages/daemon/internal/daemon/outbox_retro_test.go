@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -122,6 +123,7 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 			},
 			remove: func(context.Context, workspace.Workspace, sync.Locker) error { r.removed.Add(1); return nil },
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	return r
 }
@@ -211,7 +213,7 @@ func (r *retroOutboxRig) wakeEngine() *workflow.Engine {
 		r.t.Fatalf("read the project's pod records: %v", err)
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Pods: pods}, quietLogger())
+		Linger: time.Hour, Pods: pods}, quietLogger(), workflowtest.Core)
 	r.runner.handlers = append(r.runner.handlers, engine)
 	return engine
 }
@@ -812,7 +814,7 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	}
 	clock := time.Now()
 	engine := workflow.New(r.records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Pods: podRecords, Clock: func() time.Time { return clock }}, quietLogger())
+		Linger: time.Hour, Pods: podRecords, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
 	r.runner.handlers = append(r.runner.handlers, engine)
 	machine, token := r.claimOf(root, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 	architect, architectToken := r.claimOfSession(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByDaemon, retroArchitectSession)
@@ -982,7 +984,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	if err := plannerMachine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
 		t.Fatalf("start the planning turn: %v", err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
 	clock := time.Now()
 	runner := &outbox{
 		dispatchProject: "LEGION",
@@ -992,6 +994,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	run := func(what string) {
 		t.Helper()
@@ -1003,7 +1006,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 
 	// The planner completes planning: the run's first transition, into implementing, starts the
 	// implementer, which takes its implementing task and begins its turn.
-	applyFact(t, pool, "api", "handoff:planner:planning", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner,
+	applyCompletion(t, pool, "handoff:planner:planning", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RolePlanner,
 		Claim: planner, HandoffRecord: "plan-1", HandoffVersion: 1}, engine)
 	run("the transition's effects")
 	machine, started := sup.Machine(implementer)
@@ -1119,7 +1122,7 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 			// A person's confirmation that the closed child's work never merged (D17) lets its todo take today's re-entry.
 			confirmOutboxNeverMerged(t, r.pool, closed.Key)
 			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-				Linger: time.Hour}, quietLogger())
+				Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: closed.Key, ResolvedRepo: "acme/widgets",
 				Seq: closed.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: closed.Title, Parent: *closed.Parent, Rank: closed.Rank}, engine); err != nil {
 				t.Fatalf("apply the person's todo on %s: %v", closed.Key, err)
@@ -1607,7 +1610,7 @@ func TestACancelAfterTheRetrosIssueWentBackToTodoResumesTheRoleWithNoRetroMark(t
 	// A person's confirmation that the closed child's work never merged (D17) lets its todo take today's re-entry.
 	confirmOutboxNeverMerged(t, rig.pool, closed.Key)
 	engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour}, quietLogger())
+		Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	if _, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: closed.Key, ResolvedRepo: "acme/widgets",
 		Seq: closed.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: closed.Title, Parent: *closed.Parent, Rank: closed.Rank}, engine); err != nil {
 		t.Fatalf("apply the person's todo on %s: %v", closed.Key, err)

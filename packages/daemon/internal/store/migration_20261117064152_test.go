@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -144,19 +145,33 @@ func (s rollBackStore) issue(key, tree, phase, heldFrom string, generation int) 
 	}
 	s.exec(fmt.Sprintf(`insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq)
 		values ('%s', '%s', 'LEGION', '%s', '%s', %s, %d, 'in_progress', 'A', 1)`, key, tree, key, phase, held, generation))
-	s.exec(fmt.Sprintf(`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, pass)
-		values ('%s', 'implementer', '', '', 0, '', 1)`, key))
+	column, value := s.rounds()
+	s.exec(fmt.Sprintf(`insert into phases (issue, role, claim, handoff_commit%s, verdict, pass)
+		values ('%s', 'implementer', '', ''%s, '', 1)`, column, key, value))
+}
+
+// rounds is the round column of phases and its value as the release the store stands at names
+// them in an insert: a release before 20261217084908_no_round_count writes rounds, which has no
+// default there, and this release, which dropped the column, names none.
+func (s rollBackStore) rounds() (column, value string) {
+	s.t.Helper()
+	if got := rowsAsText(s.t, s.store, `select count(*)::text from information_schema.columns where table_name = 'phases' and column_name = 'rounds'`); reflect.DeepEqual(got, []string{"1"}) {
+		return ", rounds", ", 0"
+	}
+	return "", ""
 }
 
 // entry raises the entry of role on key, as each start that hands a phase worker its work does
 // (workflow's enter), every release's: on the one row of the role, which an issue with no plan
 // rows has under either key of phases, so the same statement writes before the way back, under
-// the key of a phases row by its step, and after it, under the key (issue, role).
+// the key of a phases row by its step, and after it, under the key (issue, role), naming the round
+// column only where the store has one (rounds).
 func (s rollBackStore) entry(key, role string) {
 	s.t.Helper()
+	column, value := s.rounds()
 	s.exec(fmt.Sprintf(`with raised as (update phases set entry = entry + 1 where issue = '%[1]s' and role = '%[2]s' returning 1)
-		insert into phases (issue, role, claim, handoff_commit, rounds, verdict, pass, entry)
-		select '%[1]s', '%[2]s', '', '', 0, '', 0, 1 where not exists (select 1 from raised)`, key, role))
+		insert into phases (issue, role, claim, handoff_commit%[3]s, verdict, pass, entry)
+		select '%[1]s', '%[2]s', '', ''%[4]s, '', 0, 1 where not exists (select 1 from raised)`, key, role, column, value))
 }
 
 // pullRequest is key's pull request, #number, in state.
@@ -205,17 +220,19 @@ func (s rollBackStore) recordID(place string) string {
 }
 
 // wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
-// that records each step first undoes the later run-row conversion, which folds runs to each
-// place's latest row, and the phase step key, which restores the earlier (issue, role) key. This
-// fixture selects only the generation bounds, legacy reviewer runs, step runs, phase step key and
-// step-record roll-forward ways back, newest first: the generation bounds' puts back the check the
-// step runs wrote on step_starts, so the roll forward that writes that check again applies the
-// bounds again too. Its consumers read issues, phases, step_starts, step_starts_rollback and
-// queued step records; it does not model a full deployment rollback. The roll forward re-applies
-// those five migrations. The tree-run way back is not selected, so the witness kept here and the
-// witness the roll forward reads both use the tree-run definition.
+// that records each step first undoes the round counts' drop, which adds back the round columns of
+// phases and plan_tasks the earlier releases write and the step runs copy, then the generation
+// bounds, which put back the check the step runs wrote on step_starts, then the later run-row
+// conversion, which folds runs to each place's latest row, and the phase step key, which restores
+// the earlier (issue, role) key. This fixture selects only the round counts', generation bounds',
+// legacy reviewer runs, step runs, phase step key and step-record roll-forward ways back, newest
+// first. Its consumers read issues, phases, step_starts, step_starts_rollback and queued step
+// records; it does not model a full deployment rollback. The roll forward re-applies those six
+// migrations. The tree-run way back is not selected, so the witness kept here and the witness the
+// roll forward reads both use the tree-run definition.
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
+	s.exec(wayBackOf(s.t, noRoundCountVersion, noRoundCountRelease))
 	s.exec(wayBackOf(s.t, generationBoundsVersion, generationBoundsRelease))
 	s.exec(wayBackOf(s.t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
 	s.exec(wayBackOf(s.t, stepRunsVersion, stepRunsRelease))
@@ -223,13 +240,13 @@ func (s rollBackStore) wayBack() {
 	s.exec(wayBackOf(s.t, migrations.StepRecordsRollForward, stepRecordsRelease))
 }
 
-// rollForward is the newer image's Migrate, which applies the five migrations the way back
+// rollForward is the newer image's Migrate, which applies the six migrations the way back
 // re-armed: the roll forward, the key of a phases row by its step, one row for each run of a step,
-// the ended run of an earlier reviewer's decision and the generation bounds.
+// the ended run of an earlier reviewer's decision, the generation bounds and the round counts' drop.
 func (s rollBackStore) rollForward() {
 	s.t.Helper()
-	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 5 {
-		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the five the way back re-armed", applied, err)
+	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 6 {
+		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the six the way back re-armed", applied, err)
 	}
 }
 

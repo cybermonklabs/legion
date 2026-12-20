@@ -1787,6 +1787,7 @@ const RIG_DAEMON_REQUEST = {
   world: "/work/run/case-world",
   dispatchUrl: "http://127.0.0.1:4100",
   dispatchTokenFile: "/work/run/dispatch-token",
+  brokerUrl: "http://127.0.0.1:4300",
   envoyUrl: "http://127.0.0.1:4200",
   envoyTokenFile: "/work/services/envoy-token",
   ghLog: "/work/run/gh.jsonl",

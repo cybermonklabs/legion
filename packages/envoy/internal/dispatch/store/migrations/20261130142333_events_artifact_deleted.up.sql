@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261130142333_events_artifact_deleted.up.sql sha256:519ac5d386e0f6da4230fa8f9150f5d804f9043e75afd5dd5487ee01b4802670
 -- 20261130142333_events_artifact_deleted.up.sql: the index on events through which a read at a
 -- cut finds whether each document was deleted at the cut, built concurrently.
 --
@@ -21,9 +22,10 @@
 -- stays correct, but the read does not use this index (asof.TestTheShadowsUseTheirIndexes,
 -- asof.TestEachEventIndexNamesTheTypesItsShadowReads).
 --
--- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
--- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/README.md). So the build's time is downtime. The build reads all of
+-- What it costs at boot. Dispatch applies its migrations before it serves. When the Deployment
+-- uses Recreate, the build's time is downtime. dispatchStrategyFor picks Recreate at or below
+-- minDispatchReplicas and RollingUpdate above it (packages/envoy/infra/gcp/dispatch.go). During a
+-- rolling update, old replicas serve while a new replica migrates. The build reads all of
 -- events two times, as the build of events_artifact_renamed, an index of the same key over one
 -- type, did: that plain build took 1.0 s on the pod over a copy of production's event log whose
 -- table and indexes were 1,459 MB.

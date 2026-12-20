@@ -498,13 +498,23 @@ func (r *podUpdateRig) wantLaunchDelayed(role claim.Role, letOut time.Time) {
 }
 
 // runDelayedLaunch moves the rig's clock to letOut, the turn the wake pacing gave role's launch
-// when it delayed that launch at delayedAt (wantLaunchDelayed), and runs the launch as the pacing's
-// timer runs it at its turn.
+// when it delayed that launch at delayedAt (wantLaunchDelayed), runs the pacing's timers of that turn,
+// and holds the turn to one launch, role's: a launch the pacing delays arms two timers due at its
+// let-out, its turn's and its bound's (supervise's placeFor and boundPlace), and the second finds the
+// launch let out already and makes none, so it is the runtime's launches that count, not the
+// timers that fired.
 func (r *podUpdateRig) runDelayedLaunch(role claim.Role, delayedAt, letOut time.Time) {
 	r.t.Helper()
+	before := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn"))
+	ownBefore := len(r.launchesOf(role))
 	r.clockAt(letOut)
-	if fired := r.clock.fire(letOut.Sub(delayedAt)); fired != 1 {
-		r.t.Fatalf("the wake pacing ran %d launches at its turn, want the %s's one", fired, role)
+	if fired := r.clock.fire(letOut.Sub(delayedAt)); fired == 0 {
+		r.t.Fatalf("the wake pacing ran no timer at the %s's turn", role)
+	}
+	launched := len(r.rt.CallsOf("Resume")) + len(r.rt.CallsOf("Spawn")) - before
+	own := len(r.launchesOf(role)) - ownBefore
+	if launched != 1 || own != 1 {
+		r.t.Fatalf("the wake pacing made %d launches at its turn, %d of them the %s's, want the %s's one", launched, own, role, role)
 	}
 }
 

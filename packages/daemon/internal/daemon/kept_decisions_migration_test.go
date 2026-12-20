@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // keptDecisionsMigrationSuffix ends the file name of the migration that gives the kept decisions
@@ -164,7 +165,7 @@ func TestKeptDecisionsTheReleaseBeforeLeftAreToldOnceAfterTheRenameAndComeBackOn
 	if got := keptDecisionNotices(t, r.pool); !reflect.DeepEqual(got, []record.ControllerNotice{r.migratedNotice()}) {
 		t.Fatalf("step 3: kept-decision notices %#v, want the one the release before wrote, under the new kind", got)
 	}
-	engine := workflow.New(r.records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	first, firstKept := r.composeTheRootsStart(engine)
 	if strings.Count(first, keptSpecRef) != 1 || strings.Contains(first, keptClaimedAsk) || firstKept == nil ||
 		len(firstKept.Decisions) != 1 || firstKept.Decisions[0].Ref != keptSpecRef {

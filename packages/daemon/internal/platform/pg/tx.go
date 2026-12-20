@@ -180,11 +180,7 @@ func (t *typedTx) Savepoint(ctx context.Context, fn func(ctx context.Context, tx
 	if t.unrecognized {
 		return ErrUnrecognizedRawTx
 	}
-	scope := scopeOf(ctx)
-	if scope != nil && !scope.writing.Load() {
-		scope = nil
-	}
-	return inSavepoint(ctx, scope, t.raw, func(ctx context.Context, savepoint pgx.Tx) error {
+	return Savepoint(ctx, t.raw, func(ctx context.Context, savepoint pgx.Tx) error {
 		return fn(ctx, &typedTx{raw: savepoint, readOnly: t.readOnly})
 	})
 }

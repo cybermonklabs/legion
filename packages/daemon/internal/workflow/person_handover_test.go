@@ -233,7 +233,7 @@ func TestAPersonsApprovalOfARecordedBacklogRootsSpecQueuesItAndRecordsItQuietly(
 
 	apply("approval", approvalOf(askPerson, labelledRootView("backlog")))
 
-	assertOutboxKinds(t, pool, []string{"dispatch_status"})
+	assertOutboxKinds(t, pool, []string{"design_gates_publish", "dispatch_status"})
 	if got, want := statusWrites(t, pool, "LEGION-208"), []record.StatusWrite{personHandoverWrite("backlog")}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("status writes = %#v, want %#v", got, want)
 	}
