@@ -164,8 +164,8 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 }
 
 // withinBudget is the first of chosen, in their order, whose requests sum to at most
-// CIRepairReadsPerPass: one an object, a listing's pages, a status list's most pages. The first
-// that does not fit ends the pass's reads, so a later, smaller read never goes before it.
+// CIRepairReadsPerPass: one an object, a listing's pages. The first that does not fit ends the
+// pass's reads, so a later, smaller read never goes before it.
 func withinBudget(chosen []owed) []owed {
 	spent := 0
 	for i, n := range chosen {
