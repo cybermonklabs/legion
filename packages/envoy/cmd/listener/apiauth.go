@@ -846,8 +846,22 @@ func isStopRequest(r *http.Request) bool {
 // instance or a moment still keeps another registration (deleteSessionHandler). Every other
 // request still ends with its caller. TestAStopWhoseCallerHungUpIsStillCarriedOut holds both.
 func stopOutlivesItsCaller(r *http.Request, clk clock.Timeouts) (*http.Request, context.CancelFunc) {
-	ctx, release := clock.WithShownTimeout(clk, context.WithoutCancel(r.Context()), stopRequestBound())
+	caller := r.Context()
+	ctx, release := clock.WithShownTimeout(clk, context.WithValue(context.WithoutCancel(caller), stopCallerKey{}, caller), stopRequestBound())
 	return r.WithContext(ctx), release
+}
+
+// stopCallerKey holds, on the context of a stop request that outlives its caller
+// (stopOutlivesItsCaller), the context of the caller's own request, which ends when the caller goes.
+type stopCallerKey struct{}
+
+// callerContext is the context of the request r's caller sent: the one a stop request carries
+// beside the context that outlives its caller, else r's own.
+func callerContext(r *http.Request) context.Context {
+	if caller, ok := r.Context().Value(stopCallerKey{}).(context.Context); ok {
+		return caller
+	}
+	return r.Context()
 }
 
 // stopRequestBound is how long a stop request may run once its caller has gone

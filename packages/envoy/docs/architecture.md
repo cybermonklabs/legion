@@ -1206,7 +1206,8 @@ The evidence and its expiry change no delivery: an expiry sends no NATS request 
 ### Deregistrations
 
 `envoy_session_deregistrations_total{result, caller}` counts each request `deleteSessionHandler` ends, once, decided at the route's first final status write and never revised.
-If the caller's request context (`r.Context()`) has ended by then, the request counts `abandoned`, whatever status follows, 200 included.
+If the caller's own request has ended by then, the request counts `abandoned`, whatever status follows, 200 included.
+The route's own context (`r.Context()`) does not tell that: a deregistration is carried out after its caller goes (`stopOutlivesItsCaller`), so the count reads the context of the request the caller sent (`callerContext`).
 Otherwise it counts what the route writes:
 
 - `deleted`: a 200 that removed the registration, or a delete, conditional or unconditional, of a key already absent.
@@ -1215,7 +1216,7 @@ Otherwise it counts what the route writes:
 
 - `refused`: every 4xx the route writes.
 
-- `unavailable`: every 5xx the route writes, the store errors `writeStoreError` answers among them; the route's own bounded context ending while the caller still waits is `unavailable`, not `abandoned`.
+- `unavailable`: every 5xx the route writes, the store errors `writeStoreError` answers among them; the route's own bounded context ending while the caller's request is live is `unavailable`, not `abandoned`.
 
 `caller` is `daemon_clean_stop` for a request `daemonCleanStop` admitted, and `session` for every other.
 A request the listener's authentication refuses before the route runs is not counted here, and neither is the consumer delete after the answer (`deleteAfterAnswer`), whose outcomes are its own.

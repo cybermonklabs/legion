@@ -113,7 +113,9 @@ func (w *deregistrationWriter) commit(status int) {
 	w.committed = true
 	result := metrics.Other
 	switch {
-	case w.request.Context().Err() != nil:
+	// A deregistration is carried out after its caller goes (stopOutlivesItsCaller), so its own
+	// context does not end with the caller's request.
+	case callerContext(w.request).Err() != nil:
 		result = "abandoned"
 	case status >= 400 && status < 500:
 		result = "refused"
