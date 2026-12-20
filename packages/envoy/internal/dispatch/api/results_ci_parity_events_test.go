@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -460,7 +461,7 @@ func newCIParityListener(t *testing.T) *ciParityListener {
 	}
 	listener := &ciParityListener{reader: reader}
 	listener.handler = webhook.GitHubHandler(ciParitySecret, "@legion", "", listener, ciStore,
-		webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.WithCICopies(true))
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithCICopies(true))
 	return listener
 }
 

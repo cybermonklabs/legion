@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -120,7 +121,7 @@ func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 		return fmt.Sprint(err), err == nil
 	})
 	route := webhook.GitHubHandler(ciLaneFedSecret, "@legion", "", publisher, ciLaneFedNoListenerRecord{},
-		webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.WithCICopies(true), webhook.WithStatusApp(ciLaneFedListenerApp))
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithCICopies(true), webhook.WithStatusApp(ciLaneFedListenerApp))
 	return &ciLaneFedRig{t: t, pool: pool, publisher: publisher, route: route}
 }
 

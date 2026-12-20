@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -94,22 +93,31 @@ func gateBranchCheck(number int) string {
 // selection's detail, which names the gap.
 const runtimeUndecidedLine = "dispatch: merge gate: Dispatch's CI record cannot decide a check"
 
-// runtimeResultsSteps is how many of the bot's steps that read the issues' results the test watches,
-// from the first group the bot records on (a step's results line follows its group record line, so
-// the step that records it can be the first counted): each such step is a judgement whose gate read
-// could have listed check runs. The bot steps every second on its test intervals, so the readings
-// span about as many seconds; the wall-clock minute they replace held about 60 such steps.
-const runtimeResultsSteps = 10
+// runtimeWindowPasses is how many passes of the merge window the test watches after the first group
+// the bot records. The window's passes are at least two seconds apart (mergewindow.Run's MinGap),
+// and the bot steps every second on its test intervals (mergebot.FastIntervals), rechecking the
+// latest judgement's issue results at each step (mergebot.Bot.Step), so the passes span about ten
+// steps of results reads, each a judgement whose gate read could have listed check runs; the
+// wall-clock minute they replace held about 60 such steps. The window's passes are read, not a
+// line of the gate's reads, since each line the gate writes is one a planted fault of
+// runtimeControls takes away.
+const runtimeWindowPasses = 11
 
-// runtimeResultsStepsAfterFirstGroup counts the lines output holds of the bot's steps that read the
-// issues' results (runtimeResultsLine) after its first group's record line, none where it holds no
-// group's.
-func runtimeResultsStepsAfterFirstGroup(output string) int {
+// runtimeWindowPassesAfterFirstGroup counts the passes of the merge window output holds (the
+// leased pass line of lease merge-window, duty.Exclusive) after the bot's first group's record
+// line, none where it holds no group's.
+func runtimeWindowPassesAfterFirstGroup(output string) int {
 	_, after, found := strings.Cut(output, "dispatch: merge bot: recorded the group it would build")
 	if !found {
 		return 0
 	}
-	return strings.Count(after, runtimeResultsLine)
+	passes := 0
+	for _, line := range groupCancelLines(after, "dispatch duty: leased pass ran") {
+		if line["lease"] == "merge-window" {
+			passes++
+		}
+	}
+	return passes
 }
 
 // TestMergeBotResultsReadsRuntime is the whole process's proof of c-gate-surface: the merge bot's
@@ -134,8 +142,7 @@ func runtimeResultsStepsAfterFirstGroup(output string) int {
 // server logs the head with the fact "earlier attempts not recorded". With the CI reconcile, which
 // lists a head's check runs at GitHub, held off by its lease, the GitHub stand-in lists no check run
 // of ACME-1's heads, nor of ACME-2's, which the gate reads by its ordinary read too. All of it is
-// read through the bot's runtimeResultsSteps steps of results reads after the first group it
-// records.
+// read through the window's runtimeWindowPasses passes after the first group the bot records.
 //
 // Each planted fault of runtimeControls whose subtest is "results" fails the assertion that names
 // it: a run of any App counts (results-any-app); the map's entries are not read (results-no-map);
@@ -194,10 +201,10 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		group, found, err := records.LastGroup(t.Context(), runtimeRepo)
 		return readWith(fmt.Sprintf("%+v %t %v", group, found, err), h.process.Output), err == nil && found
 	})
-	// The readings below are what Dispatch and the conflict worker did through those steps, so both
-	// must run through all of them: a process that exits early leaves readings that say nothing of
-	// the steps after.
-	testwait.Until(t, fmt.Sprintf("the bot's %d steps of results reads after the first group, or an exit", runtimeResultsSteps), func() (withOutput[string], bool) {
+	// The readings below are what Dispatch and the conflict worker did through those passes, so
+	// both must run through all of them: a process that exits early leaves readings that say
+	// nothing of the passes after.
+	testwait.Until(t, fmt.Sprintf("the window's %d passes after the bot's first group, or an exit", runtimeWindowPasses), func() (withOutput[string], bool) {
 		select {
 		case <-h.process.Exited:
 			return readWith("Dispatch exited", h.process.Output), true
@@ -205,14 +212,14 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 			return readWith("the conflict worker exited", h.process.Output), true
 		default:
 		}
-		steps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
-		return readWith(fmt.Sprintf("%d of %d steps", steps, runtimeResultsSteps), h.process.Output), steps >= runtimeResultsSteps
+		passes := runtimeWindowPassesAfterFirstGroup(h.process.Output.String())
+		return readWith(fmt.Sprintf("%d of %d passes", passes, runtimeWindowPasses), h.process.Output), passes >= runtimeWindowPasses
 	})
 	select {
 	case <-h.process.Exited:
-		t.Fatalf("Dispatch exited within %d steps of the first group; its output:\n%s", runtimeResultsSteps, h.process.Output.String())
+		t.Fatalf("Dispatch exited within %d passes of the window after the first group; its output:\n%s", runtimeWindowPasses, h.process.Output.String())
 	case <-h.worker.Exited:
-		t.Fatalf("the conflict worker exited within %d steps of the first group; its output:\n%s", runtimeResultsSteps, h.worker.Output.String())
+		t.Fatalf("the conflict worker exited within %d passes of the window after the first group; its output:\n%s", runtimeWindowPasses, h.worker.Output.String())
 	default:
 	}
 
@@ -284,7 +291,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		return line["head"] == head(gateLaterAttempt) && line["check_run"] == "go-checks" && line["fact"] == "earlier attempts not recorded"
 	})
 
-	t.Logf("%d steps after the first group, the last group %+v", runtimeResultsSteps, judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+	t.Logf("%d passes of the window after the first group, the last group %+v", runtimeWindowPasses, judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
 	t.Logf("#%d's window checks %+v (%v); undecided lines %d, unlogged %v, #%d's earlier attempts not recorded logged %t; "+
 		"listings of ACME-1's heads %d, of ACME-2's %d",
 		gateOtherApp, window.CheckRuns, windowErr, len(undecided), unlogged, gateLaterAttempt, attemptsLogged, listed, branchListed)
