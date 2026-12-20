@@ -88,6 +88,37 @@ export async function seedTwelve(): Promise<TwelveItems> {
   return { doc: approval.ask.id, reply, short: short.id };
 }
 
+/** The rows the layout rows read: the twelve items, then two questions on issues of their own. */
+export const LAYOUT_ITEMS = 14;
+
+/** The twelve items, and two questions after them: the first three sentences long (the card's
+ *  rows, the divider's and row 27 open it), the second naming the twelve's first issue by its
+ *  reference (row 30 hovers it). */
+export interface LayoutItems extends TwelveItems {
+  readonly asks: readonly [string, string];
+}
+
+/** Every layout row's seed, so the rows of one pointer run as one row of the pull-request lane:
+ *  the twelve items, then the two questions, each on an issue whose title shares no word with the
+ *  twelve's (the server refuses a title too like another's as a possible duplicate). The twelve's
+ *  first issue, CORE-1, is "Release day". */
+export async function seedLayouts(): Promise<LayoutItems> {
+  const twelve = await seedTwelve();
+  const long = await createIssue({ project: "CORE", title: "Eastern freeze" });
+  const named = await createIssue({ project: "CORE", title: "Region order" });
+  const asks = [
+    (await createAsk(long.key, { question: THREE_SENTENCES }, asSession())).id,
+    (
+      await createAsk(
+        named.key,
+        { question: "Should the replay follow dispatch://CORE-1 before tonight's freeze?" },
+        asSession()
+      )
+    ).id,
+  ] as const;
+  return { ...twelve, asks };
+}
+
 /** Questions seeded on issues of their own, by id, and the issue of the first. */
 export interface SeededQuestions {
   readonly asks: readonly string[];

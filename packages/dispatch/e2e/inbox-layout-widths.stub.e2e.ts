@@ -14,10 +14,11 @@ import { nextFrames } from "./frames";
 import {
   boxOf,
   HEIGHT,
+  LAYOUT_ITEMS,
+  type LayoutItems,
   openInbox,
   recordNumbers,
-  seedQuestions,
-  seedTwelve,
+  seedLayouts,
 } from "./inbox-layout-widths";
 import {
   dragDividerTo,
@@ -32,22 +33,11 @@ import { drawnIds } from "./inbox-view";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
 import { stubbed } from "./stub/stub-test";
-import { expect, type Locator, type Page } from "./test";
+import { expect, type Locator, type Page, type TestInfo } from "./test";
 
-/** The twelve items c-two-layouts and c-no-empty-band read. */
-const test = stubbed(seedTwelve);
-/** One question, three sentences long: the divider's and the card's rows. */
-const oneQuestionTest = stubbed(() => seedQuestions(1));
-/** Two questions: the head's row opens the first. */
-const twoQuestionsTest = stubbed(() => seedQuestions(2));
-/** Two questions, the second naming the first's issue by its reference: row 30 hovers it. */
-const referenceTest = stubbed(() =>
-  seedQuestions(2, (index) =>
-    index === 1
-      ? "Should the replay follow dispatch://CORE-1 before tonight's freeze?"
-      : "Do we hold the ledger's cost under its monthly cap?"
-  )
-);
+/** Every layout row's seed: the twelve items c-two-layouts and c-no-empty-band read, then a
+ *  question three sentences long and one naming CORE-1 by its reference (`seedLayouts`). */
+const test = stubbed(seedLayouts);
 
 /** R7: the widest window the phone layout may still draw, and the smallest list and pane. */
 const SPLIT_AT_MOST = 1100;
@@ -114,7 +104,7 @@ function layoutNow(page: Page): Promise<string> {
  * the split width the list and its bar are drawn and the bar's Menu with them.
  */
 async function expectSidebar(page: Page, width: number): Promise<void> {
-  await openInbox(page, width, 12);
+  await openInbox(page, width, LAYOUT_ITEMS);
   const at = `at ${width}x${HEIGHT}`;
   const navigation = page.locator('aside[aria-label="Navigation"]');
   const menu = page.getByRole("button", { name: "Open navigation" });
@@ -159,16 +149,12 @@ function columnWidths(page: Page, what: string): Promise<{ list: number; pane: n
 // among them. At W - 2 px, W, 1146, 1278 and 1280 px the sidebar is a drawer below 1280 px and
 // docked at 1280 px. At W and at 1280 px the divider keeps the list 320 px and the pane 480 px
 // wide at its default place and at both ends of a drag.
-// SLOW(>=2s): twelve items seeded, then the layout read at 337 widths, five loads read for the
-// sidebar, and six divider places.
-test("the Inbox has two layouts: side by side from one split width of at most 1100 px, the phone layout below it, the sidebar a drawer below 1280 px, and the divider keeps the list 320 px and the pane 480 px wide @pr", async ({
-  page,
-  scene: _twelve,
-}, testInfo) => {
-  test.setTimeout(180_000);
+// SLOW(>=2s): the layout read at 337 widths, five loads read for the sidebar, and six divider
+// places. A step of the merged row below.
+async function twoLayouts(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
-    await openInbox(page, 1440, 12);
+    await openInbox(page, 1440, LAYOUT_ITEMS);
     const third = (await drawnIds(page))[2] ?? "";
     await selectRow(page, third);
 
@@ -243,46 +229,43 @@ test("the Inbox has two layouts: side by side from one split width of at most 11
   } finally {
     await recordNumbers(testInfo, numbers);
   }
-});
+}
 
 // The divider's limits where the columns and the divider mount in one commit: an item opened
 // below the split width, then the window widened past it. The divider's largest value is the
 // widest list that leaves the pane its minimum, and its value is the list's drawn width, also
 // after ArrowRight asks for a wider list than the grid can draw.
-// SLOW(>=2s): one ask seeded, opened on the phone layout, and the window widened.
-oneQuestionTest(
-  "an item opened below the split width keeps the divider's limits once the window widens past it @pr",
-  async ({ page, scene }) => {
-    const ask = scene.asks[0] ?? "";
-    await openInbox(page, PHONE_LAYOUT_WIDTH, 1);
-    await selectRow(page, ask);
-    await page.setViewportSize({ height: HEIGHT, width: COMPACT_VIEWPORT_WIDTH });
-    const at = `${COMPACT_VIEWPORT_WIDTH} px`;
-    const divider = page.getByTestId("inbox-pane-divider");
-    await expect(divider, `the divider at ${at}`).toBeVisible();
-    await divider.focus();
-    await page.keyboard.press("ArrowRight");
-    const { list } = await columnWidths(page, `the columns at ${at} after ArrowRight`);
-    const aria = await settledValue(`the divider's values at ${at}`, () =>
-      divider.evaluate((line) => ({
-        max: line.getAttribute("aria-valuemax"),
-        now: line.getAttribute("aria-valuenow"),
-      }))
-    );
-    expect
-      .soft(
-        Math.abs(Number(aria.max) - list),
-        `the divider's largest value (${aria.max}) against the list's drawn width, ${list} px`
-      )
-      .toBeLessThanOrEqual(1);
-    expect
-      .soft(
-        Math.abs(Number(aria.now) - list),
-        `the divider's value (${aria.now}) against the list's drawn width, ${list} px`
-      )
-      .toBeLessThanOrEqual(1);
-  }
-);
+// A step of the merged row below.
+async function dividerLimitsAfterWidening(page: Page, scene: LayoutItems): Promise<void> {
+  const ask = scene.asks[0];
+  await openInbox(page, PHONE_LAYOUT_WIDTH, LAYOUT_ITEMS);
+  await selectRow(page, ask);
+  await page.setViewportSize({ height: HEIGHT, width: COMPACT_VIEWPORT_WIDTH });
+  const at = `${COMPACT_VIEWPORT_WIDTH} px`;
+  const divider = page.getByTestId("inbox-pane-divider");
+  await expect(divider, `the divider at ${at}`).toBeVisible();
+  await divider.focus();
+  await page.keyboard.press("ArrowRight");
+  const { list } = await columnWidths(page, `the columns at ${at} after ArrowRight`);
+  const aria = await settledValue(`the divider's values at ${at}`, () =>
+    divider.evaluate((line) => ({
+      max: line.getAttribute("aria-valuemax"),
+      now: line.getAttribute("aria-valuenow"),
+    }))
+  );
+  expect
+    .soft(
+      Math.abs(Number(aria.max) - list),
+      `the divider's largest value (${aria.max}) against the list's drawn width, ${list} px`
+    )
+    .toBeLessThanOrEqual(1);
+  expect
+    .soft(
+      Math.abs(Number(aria.now) - list),
+      `the divider's value (${aria.now}) against the list's drawn width, ${list} px`
+    )
+    .toBeLessThanOrEqual(1);
+}
 
 /**
  * The widest vertical band of the Inbox that no text, picture or painted control crosses, from the
@@ -451,12 +434,8 @@ function widestEmptyBand(
 
 // R7: from the split width to 2560 px, with a short ask, a reply and a long document open in
 // turn, no vertical band of the Inbox wider than 64 px holds no text, control or picture.
-// SLOW(>=2s): twelve items seeded, then three items opened at each of four sizes.
-test("from the split width to 2560 px the Inbox leaves no empty band wider than 64 px, whichever item is open @pr", async ({
-  page,
-  scene,
-}, testInfo) => {
-  test.setTimeout(120_000);
+// A step of the merged row below: three items opened at each of four sizes.
+async function noEmptyBand(page: Page, scene: LayoutItems, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   const opened: [string, string, string][] = [
     ["a short ask", scene.short, "Ship it today?"],
@@ -475,7 +454,7 @@ test("from the split width to 2560 px the Inbox leaves no empty band wider than 
         // The item opens by its address, which every build of the Inbox reads the same way, and
         // the pointer rests off the list, so no row draws the controls a hover shows.
         await page.goto(`/?item=${id}`);
-        await expect(page.locator("[data-inbox-row]")).toHaveCount(12);
+        await expect(page.locator("[data-inbox-row]")).toHaveCount(LAYOUT_ITEMS);
         await page.mouse.move(0, 0);
         // The words the column shows, not a hidden name that holds them too: a shared list's
         // trigger carries its own name in a `hidden` span (Snooze, the issue key and its title),
@@ -498,7 +477,7 @@ test("from the split width to 2560 px the Inbox leaves no empty band wider than 
   } finally {
     await recordNumbers(testInfo, numbers);
   }
-});
+}
 
 /** The windows row 27 reads the head in: the split width at a laptop's 768 px height, and
  *  1180x820, each with touch on. */
@@ -532,14 +511,15 @@ const HEADINGS = {
 } as const;
 
 /** Reads each group heading `where` draws, records the tallest as `<named> <window>`, and holds
- *  it to `HEADING_AT_MOST`. Under a finger it also holds each heading's fold toggle to a press of
- *  `TOUCH_TARGET` both ways - the larger of its box and the square its `::after` draws past the
- *  line - and records the least as `<named> press <window>`. */
+ *  it to `HEADING_AT_MOST`. Under a finger (`touch`, the row's own context) it also holds each
+ *  heading's fold toggle to a press of `TOUCH_TARGET` both ways - the larger of its box and the
+ *  square its `::after` draws past the line - and records the least as `<named> press <window>`. */
 async function expectCompactHeadings(
   page: Page,
   named: string,
   numbers: Record<string, number>,
-  where: keyof typeof HEADINGS = "inbox"
+  where: keyof typeof HEADINGS,
+  touch: boolean
 ): Promise<void> {
   const { lines, named: kind } = HEADINGS[where];
   const headings = page.locator(lines);
@@ -552,7 +532,7 @@ async function expectCompactHeadings(
   expect
     .soft(tallest, `${named}: the tallest ${kind}, of ${heights.join(", ")} px`)
     .toBeLessThanOrEqual(HEADING_AT_MOST);
-  if (!(await page.evaluate(() => window.matchMedia("(any-pointer: coarse)").matches))) return;
+  if (!touch) return;
   const presses = await headings.locator("button[aria-expanded]").evaluateAll((all) =>
     all.map((button) => {
       const box = button.getBoundingClientRect();
@@ -606,102 +586,93 @@ function headControls(page: Page) {
 // (`FIRST_ROW_AT_MOST`). The opened item's card starts under the reading pane's own head strip,
 // which `t-card-head` takes away, so the card's 128 px bound is that task's row (the plan's
 // hardening ledger).
-// SLOW(>=2s): two windows, each with an item open and every control of the head read.
-twoQuestionsTest.describe("with touch", () => {
-  twoQuestionsTest.use({ hasTouch: true });
-  twoQuestionsTest(
-    "row 27: from the split width to 1279 px the Inbox's head is one row @pr",
-    async ({ page, scene }, testInfo) => {
-      const open = scene.asks[0] ?? "";
-      const numbers: Record<string, number> = {};
-      try {
-        await eachHeadWindow();
-      } finally {
-        await recordNumbers(testInfo, numbers);
-      }
-      async function eachHeadWindow(): Promise<void> {
-        for (const size of HEAD_WINDOWS) {
-          const named = `${size.width}x${size.height}`;
-          await page.setViewportSize(size);
-          await page.goto(`/?item=${open}`);
-          const card = page.locator(`[data-ask-card="${open}"]`).filter({ visible: true }).first();
-          await expect(card, `${named}: the opened item's card`).toBeVisible();
-          await nextFrames(page);
+// SLOW(>=2s): two windows, each with an item open and every control of the head read. A step of
+// the merged row with touch below.
+async function row27(page: Page, scene: LayoutItems, testInfo: TestInfo): Promise<void> {
+  const open = scene.asks[0];
+  const numbers: Record<string, number> = {};
+  try {
+    await eachHeadWindow();
+  } finally {
+    await recordNumbers(testInfo, numbers);
+  }
+  async function eachHeadWindow(): Promise<void> {
+    for (const size of HEAD_WINDOWS) {
+      const named = `${size.width}x${size.height}`;
+      await page.setViewportSize(size);
+      await page.goto(`/?item=${open}`);
+      const card = page.locator(`[data-ask-card="${open}"]`).filter({ visible: true }).first();
+      await expect(card, `${named}: the opened item's card`).toBeVisible();
+      await nextFrames(page);
 
-          const controls = await settledValue(`${named}: the head's controls`, () =>
-            headControls(page)
-          );
-          const drawn = controls
+      const controls = await settledValue(`${named}: the head's controls`, () =>
+        headControls(page)
+      );
+      const drawn = controls
+        .map(
+          (control) =>
+            `${control.name} ${control.width}x${control.height} centred on ${control.centre}`
+        )
+        .join(", ");
+      const firstRow = Math.round(
+        (
+          await boxOf(
+            page.locator("[data-inbox-row]").filter({ visible: true }).first(),
+            `${named}: the list's first row`
+          )
+        ).y
+      );
+      numbers[`first row top ${named}`] = firstRow;
+      expect
+        .soft(firstRow, `${named}: the list's first row starts ${firstRow} px down, under ${drawn}`)
+        .toBeLessThanOrEqual(FIRST_ROW_AT_MOST);
+
+      // The page's title is there for a screen reader alone: the shell's bar or sidebar already
+      // names the page, and no reader sees a title in the head.
+      const title = page.getByRole("heading", { level: 1, name: "Inbox" });
+      expect
+        .soft(
+          await title.evaluate((heading) => heading.getBoundingClientRect().width),
+          `${named}: the head draws no page title a reader sees`
+        )
+        .toBeLessThanOrEqual(1);
+
+      expect
+        .soft(
+          controls.some((control) => control.name.includes("Search asks")),
+          `${named}: the search box stands in the head's one row, which holds ${drawn}`
+        )
+        .toBe(true);
+      expect
+        .soft(
+          controls.some((control) => control.name.includes("Blocked on you")),
+          `${named}: the Blocked line is a control of that row, which holds ${drawn}`
+        )
+        .toBe(true);
+      // One row, read on the line the controls are centred on rather than their top edges: the
+      // bar centres controls of its own heights on one line.
+      expect
+        .soft(
+          new Set(controls.map((control) => control.centre)).size,
+          `${named}: the head's controls stand on one row: ${drawn}`
+        )
+        .toBe(1);
+      expect
+        .soft(
+          controls
+            .filter(
+              (control) => control.pressWidth < TOUCH_TARGET || control.pressHeight < TOUCH_TARGET
+            )
             .map(
               (control) =>
-                `${control.name} ${control.width}x${control.height} centred on ${control.centre}`
-            )
-            .join(", ");
-          const firstRow = Math.round(
-            (
-              await boxOf(
-                page.locator("[data-inbox-row]").filter({ visible: true }).first(),
-                `${named}: the list's first row`
-              )
-            ).y
-          );
-          numbers[`first row top ${named}`] = firstRow;
-          expect
-            .soft(
-              firstRow,
-              `${named}: the list's first row starts ${firstRow} px down, under ${drawn}`
-            )
-            .toBeLessThanOrEqual(FIRST_ROW_AT_MOST);
-
-          // The page's title is there for a screen reader alone: the shell's bar or sidebar already
-          // names the page, and no reader sees a title in the head.
-          const title = page.getByRole("heading", { level: 1, name: "Inbox" });
-          expect
-            .soft(
-              await title.evaluate((heading) => heading.getBoundingClientRect().width),
-              `${named}: the head draws no page title a reader sees`
-            )
-            .toBeLessThanOrEqual(1);
-
-          expect
-            .soft(
-              controls.some((control) => control.name.includes("Search asks")),
-              `${named}: the search box stands in the head's one row, which holds ${drawn}`
-            )
-            .toBe(true);
-          expect
-            .soft(
-              controls.some((control) => control.name.includes("Blocked on you")),
-              `${named}: the Blocked line is a control of that row, which holds ${drawn}`
-            )
-            .toBe(true);
-          // One row, read on the line the controls are centred on rather than their top edges: the
-          // bar centres controls of its own heights on one line.
-          expect
-            .soft(
-              new Set(controls.map((control) => control.centre)).size,
-              `${named}: the head's controls stand on one row: ${drawn}`
-            )
-            .toBe(1);
-          expect
-            .soft(
-              controls
-                .filter(
-                  (control) =>
-                    control.pressWidth < TOUCH_TARGET || control.pressHeight < TOUCH_TARGET
-                )
-                .map(
-                  (control) =>
-                    `${control.name} drawn ${control.width}x${control.height}, pressed ${control.pressWidth}x${control.pressHeight}`
-                ),
-              `${named}: every control of the head takes a press at least ${TOUCH_TARGET} by ${TOUCH_TARGET} px under a finger`
-            )
-            .toEqual([]);
-        }
-      }
+                `${control.name} drawn ${control.width}x${control.height}, pressed ${control.pressWidth}x${control.pressHeight}`
+            ),
+          `${named}: every control of the head takes a press at least ${TOUCH_TARGET} by ${TOUCH_TARGET} px under a finger`
+        )
+        .toEqual([]);
     }
-  );
-});
+  }
+}
 
 /** Row 8's windows beside the column: the split width at a laptop's 768 px height, and 1180x820.
  *  `main` draws its middle view in both, which hides the list once an item opens. */
@@ -744,7 +715,7 @@ async function openThird(
 ): Promise<string> {
   await page.setViewportSize(size);
   await page.goto("/");
-  await expect(page.locator("[data-inbox-row]")).toHaveCount(12);
+  await expect(page.locator("[data-inbox-row]")).toHaveCount(LAYOUT_ITEMS);
   const third = (await drawnIds(page))[2] ?? "";
   const column = await inboxPane(page)
     .waitFor({ state: "visible", timeout: 5_000 })
@@ -804,57 +775,48 @@ async function sideBySideInEachWindow(
 // a mouse and with touch; at 1022x768 and 820x1000 with touch the item opens in the phone reading
 // view, its card within 128 px of the window's top, its strip's Previous and Next drawn. Rows 5
 // and 6 keep the swipe and `j` and `k`.
-// SLOW(>=2s): twelve items seeded, two windows loaded and an item opened in each.
-test("row 8: the middle width layout is fixed: side by side at 1024x768 and 1180x820 with a mouse @pr", async ({
-  page,
-  scene: _twelve,
-}, testInfo) => {
+// A step of the merged row below.
+async function row8WithMouse(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
     await sideBySideInEachWindow(page, "click", numbers);
   } finally {
     await recordNumbers(testInfo, numbers);
   }
-});
+}
 
-test.describe("with touch", () => {
-  test.use({ hasTouch: true });
-  // SLOW(>=2s): twelve items seeded, four windows loaded and an item opened in each.
-  test("row 8: the middle width layout is fixed: side by side at 1024x768 and 1180x820, the phone reading view with Previous and Next at 1022x768 and 820x1000, with touch @pr", async ({
-    page,
-    scene: _twelve,
-  }, testInfo) => {
-    const numbers: Record<string, number> = {};
-    try {
-      await sideBySideInEachWindow(page, "tap", numbers);
-      for (const size of PHONE_WINDOWS) {
-        const named = `${size.width}x${size.height} by tap`;
-        await openThird(page, size, "tap");
-        const view = readingView(page);
-        await expect.soft(view, `${named}: the opened item's reading view`).toBeVisible();
-        expect
-          .soft(
-            await layoutNow(page),
-            `${named}: the item opens in the phone reading view, in the list's place`
-          )
-          .toBe("phone");
-        const strip = view.locator("[data-inbox-reading-bar]");
-        for (const name of ["Previous item", "Next item"]) {
-          await expect
-            .soft(strip.getByRole("button", { exact: true, name }), `${named}: the strip's ${name}`)
-            .toBeEnabled();
-        }
-        const top = await cardTop(view, named);
-        numbers[`card top ${named}`] = top;
-        expect
-          .soft(top, `${named}: the opened item's card starts ${top} px below the window's top`)
-          .toBeLessThanOrEqual(CARD_AT_MOST);
+// A step of the merged row with touch below.
+async function row8WithTouch(page: Page, testInfo: TestInfo): Promise<void> {
+  const numbers: Record<string, number> = {};
+  try {
+    await sideBySideInEachWindow(page, "tap", numbers);
+    for (const size of PHONE_WINDOWS) {
+      const named = `${size.width}x${size.height} by tap`;
+      await openThird(page, size, "tap");
+      const view = readingView(page);
+      await expect.soft(view, `${named}: the opened item's reading view`).toBeVisible();
+      expect
+        .soft(
+          await layoutNow(page),
+          `${named}: the item opens in the phone reading view, in the list's place`
+        )
+        .toBe("phone");
+      const strip = view.locator("[data-inbox-reading-bar]");
+      for (const name of ["Previous item", "Next item"]) {
+        await expect
+          .soft(strip.getByRole("button", { exact: true, name }), `${named}: the strip's ${name}`)
+          .toBeEnabled();
       }
-    } finally {
-      await recordNumbers(testInfo, numbers);
+      const top = await cardTop(view, named);
+      numbers[`card top ${named}`] = top;
+      expect
+        .soft(top, `${named}: the opened item's card starts ${top} px below the window's top`)
+        .toBeLessThanOrEqual(CARD_AT_MOST);
     }
-  });
-});
+  } finally {
+    await recordNumbers(testInfo, numbers);
+  }
+}
 
 /** Row 9's windows: the split width at a laptop's 768 px height, 1180x820 and 1440x900. */
 const HEADING_WINDOWS = [
@@ -864,17 +826,21 @@ const HEADING_WINDOWS = [
 ] as const;
 
 /** Row 9 in each of its windows: the Inbox's twelve items in their bands, then the project's
- *  Issues table grouped by status, each group heading read. */
-async function headingsInEachWindow(page: Page, numbers: Record<string, number>): Promise<void> {
+ *  Issues table grouped by status, each group heading read, under a finger where `touch`. */
+async function headingsInEachWindow(
+  page: Page,
+  numbers: Record<string, number>,
+  touch: boolean
+): Promise<void> {
   for (const size of HEADING_WINDOWS) {
     const named = `${size.width}x${size.height}`;
     await page.setViewportSize(size);
     await page.goto("/");
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(12);
-    await expectCompactHeadings(page, named, numbers);
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(LAYOUT_ITEMS);
+    await expectCompactHeadings(page, named, numbers, "inbox", touch);
     await page.goto("/projects/CORE/issues?group=status");
     await expect(page.locator("[data-issue-row]").first()).toBeVisible();
-    await expectCompactHeadings(page, named, numbers, "table");
+    await expectCompactHeadings(page, named, numbers, "table", touch);
   }
 }
 
@@ -885,34 +851,25 @@ async function headingsInEachWindow(page: Page, numbers: Record<string, number>)
 // Inbox's bands and a grouped table's lines alike, is one line at most 36 px tall at 1024x768,
 // 1180x820 and 1440x900, with a mouse and with touch, and under a finger its fold toggle takes a
 // press of at least 44 by 44 px that reaches past the line.
-// SLOW(>=2s): twelve items seeded and six pages loaded.
-test("row 9: a group's heading is one line at most 36 px tall in the Inbox and a grouped table at 1024x768, 1180x820 and 1440x900 with a mouse @pr", async ({
-  page,
-  scene: _twelve,
-}, testInfo) => {
+// A step of the merged row below.
+async function row9HeadingWithMouse(page: Page, testInfo: TestInfo): Promise<void> {
   const numbers: Record<string, number> = {};
   try {
-    await headingsInEachWindow(page, numbers);
+    await headingsInEachWindow(page, numbers, false);
   } finally {
     await recordNumbers(testInfo, numbers);
   }
-});
+}
 
-test.describe("with touch", () => {
-  test.use({ hasTouch: true });
-  // SLOW(>=2s): twelve items seeded and six pages loaded.
-  test("row 9: a group's heading is one line at most 36 px tall in the Inbox and a grouped table, its toggle a 44 px press, with touch @pr", async ({
-    page,
-    scene: _twelve,
-  }, testInfo) => {
-    const numbers: Record<string, number> = {};
-    try {
-      await headingsInEachWindow(page, numbers);
-    } finally {
-      await recordNumbers(testInfo, numbers);
-    }
-  });
-});
+// A step of the merged row with touch below.
+async function row9HeadingWithTouch(page: Page, testInfo: TestInfo): Promise<void> {
+  const numbers: Record<string, number> = {};
+  try {
+    await headingsInEachWindow(page, numbers, true);
+  } finally {
+    await recordNumbers(testInfo, numbers);
+  }
+}
 
 /** The widths the card rows read the opened item at: a phone, either side of the split width, a
  *  third of an ultrawide, and three desktop windows. */
@@ -975,64 +932,58 @@ async function readCardAtEachWidth(
 
 // c-fixes row 9: at each Inbox width the opened question keeps at least half the card's width,
 // and the asker's line stands above it.
-// SLOW(>=2s): one question seeded, then read at seven widths.
-oneQuestionTest(
-  "row 9: at each Inbox width the question keeps at least half the card's width @phone @pr",
-  async ({ page, scene }) => {
-    await readCardAtEachWidth(page, scene.asks[0] ?? "", (at, parts) => {
-      expect
-        .soft(parts.question?.width ?? 0, `${at}: the question's width against half the card's`)
-        .toBeGreaterThanOrEqual(parts.card.width / 2);
-      expect
-        .soft(
-          parts.askerBottom !== null &&
-            parts.question !== null &&
-            parts.askerBottom <= parts.question.top,
-          `${at}: the asker's line stands above the question`
-        )
-        .toBe(true);
-    });
-  }
-);
+// A step of the merged card row below.
+async function row9Card(page: Page, scene: LayoutItems): Promise<void> {
+  await readCardAtEachWidth(page, scene.asks[0], (at, parts) => {
+    expect
+      .soft(parts.question?.width ?? 0, `${at}: the question's width against half the card's`)
+      .toBeGreaterThanOrEqual(parts.card.width / 2);
+    expect
+      .soft(
+        parts.askerBottom !== null &&
+          parts.question !== null &&
+          parts.askerBottom <= parts.question.top,
+        `${at}: the asker's line stands above the question`
+      )
+      .toBe(true);
+  });
+}
 
 // c-fixes row 10: at each Inbox width, and at 1440 px with the divider dragged to each end, the
 // opened question's card takes the whole width of the pane it stands in: its edges stand within
 // 1 px of the pane's content box.
-// SLOW(>=2s): one question seeded, then read at seven widths and two divider places.
-oneQuestionTest(
-  "row 10: the card takes the whole width of the column it stands in @phone @pr",
-  async ({ page, scene }) => {
-    const ask = scene.asks[0] ?? "";
-    const edges = (at: string, parts: CardParts) => {
-      expect
-        .soft(
-          Math.abs(parts.card.left - parts.content.left),
-          `${at}: the card's left edge against the pane's content box`
-        )
-        .toBeLessThanOrEqual(1);
-      expect
-        .soft(
-          Math.abs(parts.card.right - parts.content.right),
-          `${at}: the card's right edge against the pane's content box`
-        )
-        .toBeLessThanOrEqual(1);
-    };
-    await readCardAtEachWidth(page, ask, edges);
-    if (test.info().project.name === "stub-phone") return;
-    await page.setViewportSize({ height: HEIGHT, width: 1440 });
-    await page.goto(`/?item=${ask}`);
-    for (const [place, x] of [
-      ["the window's left edge", 0],
-      ["the window's right edge", 1439],
-    ] as const) {
-      await dragDividerTo(page, x);
-      const at = `at 1440 px with the divider dragged to ${place}`;
-      const parts = await settledValue(`the card ${at}`, () => cardParts(page, ask));
-      if (parts === null) throw new Error(`${at}: the card or its pane is not drawn`);
-      edges(at, parts);
-    }
+// A step of the merged card row below.
+async function row10Card(page: Page, scene: LayoutItems): Promise<void> {
+  const ask = scene.asks[0];
+  const edges = (at: string, parts: CardParts) => {
+    expect
+      .soft(
+        Math.abs(parts.card.left - parts.content.left),
+        `${at}: the card's left edge against the pane's content box`
+      )
+      .toBeLessThanOrEqual(1);
+    expect
+      .soft(
+        Math.abs(parts.card.right - parts.content.right),
+        `${at}: the card's right edge against the pane's content box`
+      )
+      .toBeLessThanOrEqual(1);
+  };
+  await readCardAtEachWidth(page, ask, edges);
+  if (test.info().project.name === "stub-phone") return;
+  await page.setViewportSize({ height: HEIGHT, width: 1440 });
+  await page.goto(`/?item=${ask}`);
+  for (const [place, x] of [
+    ["the window's left edge", 0],
+    ["the window's right edge", 1439],
+  ] as const) {
+    await dragDividerTo(page, x);
+    const at = `at 1440 px with the divider dragged to ${place}`;
+    const parts = await settledValue(`the card ${at}`, () => cardParts(page, ask));
+    if (parts === null) throw new Error(`${at}: the card or its pane is not drawn`);
+    edges(at, parts);
   }
-);
+}
 
 /** Row 30's widths: the phone layout's own and the column's, up to the last below 1280 px. */
 const ROW_30_WIDTHS = [820, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH, 1180, 1279] as const;
@@ -1125,24 +1076,7 @@ async function hoverCardsHoldOneColumn(page: Page, ask: string, pointer: string)
 // c-fixes row 30: the hover card at the Inbox's middle widths draws its title whole, with a mouse
 // and with touch on: below 1280 px a coarse pointer's 44 px floor made every link
 // `inline-flex`, which laid the card's one link's heading, pills and body out side by side.
-// SLOW(>=2s): five widths, each loaded and hovered.
-referenceTest(
-  "row 30: the hover card at the middle width draws its title whole @pr",
-  async ({ page, scene }) => {
-    await hoverCardsHoldOneColumn(page, scene.asks[1] ?? "", "with a mouse");
-  }
-);
-
-referenceTest.describe("with touch on", () => {
-  referenceTest.use({ hasTouch: true });
-  // SLOW(>=2s): five widths, each loaded and hovered.
-  referenceTest(
-    "row 30: the hover card at the middle width draws its title whole @pr",
-    async ({ page, scene }) => {
-      await hoverCardsHoldOneColumn(page, scene.asks[1] ?? "", "with touch on");
-    }
-  );
-});
+// A step of each merged row below, with a mouse and with touch on.
 
 /** What row 7 audits: the surfaces this task draws - beside the column its one-row head and the
  *  divider between the columns, and in the phone layout its one bar. The opened item's strip is
@@ -1154,37 +1088,96 @@ const HEAD_AND_LAYOUTS = [
   "[data-inbox-phone-bar]",
 ].join(", ");
 
-for (const width of [1440, SPLIT_WIDTH] as const) {
-  // Row 7 at the column's widths, with a mouse: the head, its controls and the divider take the
-  // design language's control height, spacing and type sizes. Beside the column the head draws
-  // its controls as words, with no icon, so the icons audit reads nothing there, as it says.
-  // SLOW(>=2s): one load with an item open, and every audit read over the head.
-  oneQuestionTest(
-    `the Inbox head and layouts pass the design audits at ${width} px @pr`,
-    async ({ page, scene }) => {
-      await page.setViewportSize({ height: HEIGHT, width });
-      await page.goto(`/?item=${scene.asks[0] ?? ""}`);
-      await expect(page.locator("[data-inbox-head]")).toBeVisible();
-      await expect(page.getByTestId("inbox-pane-divider")).toBeVisible();
-      await nextFrames(page);
-      await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's head and layouts", {
-        nothingToRead: ["icons"],
-      });
-    }
-  );
+// Row 7 at one of the column's widths, with a mouse: the head, its controls and the divider take
+// the design language's control height, spacing and type sizes. Beside the column the head draws
+// its controls as words, with no icon, so the icons audit reads nothing there, as it says. A step
+// of the merged row below.
+async function auditsAt(page: Page, scene: LayoutItems, width: number): Promise<void> {
+  await page.setViewportSize({ height: HEIGHT, width });
+  await page.goto(`/?item=${scene.asks[0]}`);
+  await expect(page.locator("[data-inbox-head]")).toBeVisible();
+  await expect(page.getByTestId("inbox-pane-divider")).toBeVisible();
+  await nextFrames(page);
+  await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's head and layouts", {
+    nothingToRead: ["icons"],
+  });
 }
 
 // Row 7 on a phone, with a finger: the phone layout's bar over the list, each control on its
 // 44 px press square.
-// SLOW(>=2s): one load of the list, every audit read over its bar.
-oneQuestionTest(
-  "the Inbox head and layouts pass the design audits with a finger at 390 px @phone @phone-only @pr",
-  // The scene is asked for so that the Inbox holds its seeded question: a fixture no row names is
-  // never set up, and an Inbox with no rows draws no phone bar.
-  async ({ page, scene: _seeded }) => {
-    await page.goto("/");
-    await expect(page.locator("[data-inbox-phone-bar]")).toBeVisible();
-    await nextFrames(page);
-    await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
+// A step of the merged phone row below.
+async function auditsOnPhone(page: Page): Promise<void> {
+  await page.goto("/");
+  await expect(page.locator("[data-inbox-phone-bar]")).toBeVisible();
+  await nextFrames(page);
+  await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
+}
+
+// The three rows below run every layout row as a step over the one seed, one row per pointer, so
+// the pull-request lane keeps its 350 rows (dispatch://INFRA-1407's R1) while every check runs
+// there: with a mouse, with touch, and on a phone. A step that fails ends its row, and the step's
+// name says which plan row it was.
+
+// SLOW(>=2s): the layout read at 337 widths, three items opened at four sizes, an item opened and
+// widened, two audited loads, two windows of row 8, six pages of row 9, the card read at seven
+// widths twice and at two divider places, and five hovered widths.
+test("with a mouse: c-two-layouts, c-no-empty-band, the divider's limits, row 7 at 1440 and 1024 px, row 8, row 9's group heading, c-fixes rows 9 and 10 of the card, and row 30's hover card @pr", async ({
+  page,
+  scene,
+}, testInfo) => {
+  test.setTimeout(720_000);
+  await test.step("c-two-layouts: side by side from one split width of at most 1100 px, the phone layout below it, the sidebar a drawer below 1280 px, the divider keeping the list 320 px and the pane 480 px", () =>
+    twoLayouts(page, testInfo));
+  await test.step("c-no-empty-band: no empty band wider than 64 px from the split width to 2560 px, whichever item is open", () =>
+    noEmptyBand(page, scene, testInfo));
+  await test.step("an item opened below the split width keeps the divider's limits once the window widens past it", () =>
+    dividerLimitsAfterWidening(page, scene));
+  for (const width of [1440, SPLIT_WIDTH] as const) {
+    await test.step(`row 7: the Inbox head and layouts pass the design audits at ${width} px`, () =>
+      auditsAt(page, scene, width));
   }
-);
+  await test.step("row 8: the middle width layout is fixed: side by side at 1024x768 and 1180x820", () =>
+    row8WithMouse(page, testInfo));
+  await test.step("row 9: a group's heading is one line at most 36 px tall in the Inbox and a grouped table", () =>
+    row9HeadingWithMouse(page, testInfo));
+  await test.step("c-fixes row 9: at each Inbox width the question keeps at least half the card's width", () =>
+    row9Card(page, scene));
+  await test.step("c-fixes row 10: the card takes the whole width of the column it stands in", () =>
+    row10Card(page, scene));
+  await test.step("c-fixes row 30: the hover card at the middle width draws its title whole", () =>
+    hoverCardsHoldOneColumn(page, scene.asks[1], "with a mouse"));
+});
+
+test.describe("with touch", () => {
+  test.use({ hasTouch: true });
+  // SLOW(>=2s): four windows of row 8, each with an item opened, six pages of row 9, two windows of
+  // row 27 with every head control read, and five hovered widths.
+  test("with touch: row 8 with the phone reading view's Previous and Next, row 9's group heading and its 44 px press, row 27's one-row head, and row 30's hover card @pr", async ({
+    page,
+    scene,
+  }, testInfo) => {
+    test.setTimeout(300_000);
+    await test.step("row 8: side by side at 1024x768 and 1180x820, the phone reading view with Previous and Next at 1022x768 and 820x1000", () =>
+      row8WithTouch(page, testInfo));
+    await test.step("row 9: a group's heading is one 36 px line in the Inbox and a grouped table, its toggle a 44 px press", () =>
+      row9HeadingWithTouch(page, testInfo));
+    await test.step("row 27: from the split width to 1279 px the Inbox's head is one row", () =>
+      row27(page, scene, testInfo));
+    await test.step("c-fixes row 30: the hover card at the middle width draws its title whole", () =>
+      hoverCardsHoldOneColumn(page, scene.asks[1], "with touch on"));
+  });
+});
+
+// SLOW(>=2s): the card read at seven widths twice, and one audited load of the list.
+test("on a phone: c-fixes rows 9 and 10 of the card, and row 7 with a finger at 390 px @phone @phone-only @pr", async ({
+  page,
+  scene,
+}) => {
+  test.setTimeout(180_000);
+  await test.step("c-fixes row 9: at each Inbox width the question keeps at least half the card's width", () =>
+    row9Card(page, scene));
+  await test.step("c-fixes row 10: the card takes the whole width of the column it stands in", () =>
+    row10Card(page, scene));
+  await test.step("row 7: the Inbox head and layouts pass the design audits with a finger at 390 px", () =>
+    auditsOnPhone(page));
+});
