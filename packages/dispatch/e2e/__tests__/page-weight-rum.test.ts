@@ -77,3 +77,16 @@ test(
   },
   rowLimit("short")
 );
+
+// RUM drops the rarest groups first when it cuts an answer, and those are the stale files
+// --expect-none looks for, so an answer that warns, or holds as many groups as were asked for,
+// cannot show a file is gone.
+test(
+  "an answer RUM cut short (a warning, or as many groups as the limit) exits 2",
+  async () => {
+    const { code, lines } = await rum("warned");
+    expect(code).toBe(2);
+    expect(lines.at(-1)).toBe("UNKNOWN: the read resources-1 came back unfinished or cut short");
+  },
+  rowLimit("short")
+);

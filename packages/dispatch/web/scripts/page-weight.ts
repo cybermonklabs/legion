@@ -50,6 +50,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -68,6 +69,7 @@ import {
   type Forward,
   fillTargets,
   formatComparison,
+  KEY_COOKIE,
   largest,
   moduleBytes,
   moduleName,
@@ -187,22 +189,30 @@ function chains(outDir: string, needles: readonly string[]): number {
       queue.push(next);
     }
   }
+  let code = 0;
   for (const needle of needles) {
-    const hit = queue.find((id) => repoPath(id).includes(needle));
-    if (hit === undefined) {
-      console.log(`${needle}: no static chain from the entry`);
+    // A name that no module of the build holds would read as "no static chain" for any build, so
+    // it is UNKNOWN rather than an answer.
+    if (!Object.keys(graph).some((id) => repoPath(id).includes(needle))) {
+      console.log(`UNKNOWN ${needle}: no module of the graph matches`);
+      code = 2;
       continue;
     }
-    const chain: string[] = [];
-    for (let at: string | undefined = hit; at !== undefined; at = previous.get(at))
-      chain.unshift(at);
-    console.log(`${needle}:`);
-    chain.forEach((id, i) => {
-      const line = i + 1 < chain.length ? `:${importLine(id, chain[i + 1])}` : "";
-      console.log(`  ${moduleName(id)}${line}`);
-    });
+    const hits = queue.filter((id) => repoPath(id).includes(needle));
+    if (hits.length === 0) console.log(`${needle}: no static chain from the entry`);
+    for (const hit of hits) {
+      const chain: string[] = [];
+      for (let at: string | undefined = hit; at !== undefined; at = previous.get(at)) {
+        chain.unshift(at);
+      }
+      console.log(`${needle}: ${moduleName(hit)}`);
+      chain.forEach((id, i) => {
+        const line = i + 1 < chain.length ? `:${importLine(id, chain[i + 1])}` : "";
+        console.log(`  ${moduleName(id)}${line}`);
+      });
+    }
   }
-  return 0;
+  return code;
 }
 
 /** The options of each mode, for `parseArgs`. */
@@ -241,15 +251,23 @@ function readArgs(
   }
 }
 
-/** `--out`, or a new directory under `$TMPDIR`; undefined where `--out` is outside `$TMPDIR`,
- *  which it then does not make. */
-function outDirectory(given: string | undefined): string | undefined {
+/** `--out`, or a new directory under `$TMPDIR`; or why `--out` is refused: it is outside
+ *  `$TMPDIR`, or it already holds files, which a run that failed would leave for `compare` to
+ *  judge as this run's. A refused `--out` is not made. */
+function outDirectory(given: string | undefined): { out: string } | { refused: string } {
   const tmp = resolve(tmpdir());
-  if (given === undefined) return mkdtempSync(join(tmp, "page-weight-"));
+  if (given === undefined) return { out: mkdtempSync(join(tmp, "page-weight-")) };
   const out = resolve(given);
-  if (!out.startsWith(tmp + sep) && !out.startsWith(realpathSync(tmp) + sep)) return undefined;
+  if (!out.startsWith(tmp + sep) && !out.startsWith(realpathSync(tmp) + sep)) {
+    return {
+      refused: `--out must be a directory under ${tmpdir()}: the readings hold the data measured`,
+    };
+  }
+  if (existsSync(out) && readdirSync(out).length > 0) {
+    return { refused: `--out already holds files (${out}): name a new directory for each run` };
+  }
   mkdirSync(out, { recursive: true });
-  return out;
+  return { out };
 }
 
 /** The readings as two tab-separated tables: each load's JavaScript, and its JSON. */
@@ -305,16 +323,18 @@ async function browse(outDir: string, args: string[]): Promise<number> {
     return typeof value === "string" ? value : undefined;
   };
   const login = text("login");
-  const out = outDirectory(text("out"));
-  if (login === undefined || login === "" || out === undefined) {
-    console.error(
-      login === undefined || login === ""
-        ? "browse needs --login: the person /auth/whoami answers as"
-        : `--out must be a directory under ${tmpdir()}: the readings hold the data measured`
-    );
+  if (login === undefined || login === "") {
+    console.error("browse needs --login: the person /auth/whoami answers as");
     console.error(USAGE);
     return 2;
   }
+  const chosen = outDirectory(text("out"));
+  if ("refused" in chosen) {
+    console.error(chosen.refused);
+    console.error(USAGE);
+    return 2;
+  }
+  const { out } = chosen;
   const values = Object.fromEntries(
     PLACEHOLDERS.flatMap((name) => {
       const value = text(name);
@@ -347,12 +367,18 @@ async function browse(outDir: string, args: string[]): Promise<number> {
   let sent: Sent[] = [];
   let inflight = 0;
   let lastActivity = Date.now();
+  // The server reads Dispatch as this session, so it answers only this run's browser: its host,
+  // and on `/api/` the key each context holds as a cookie (`answer`).
+  const key = crypto.randomUUID();
+  let host = "";
   const server = Bun.serve({
     async fetch(request) {
       inflight++;
       lastActivity = Date.now();
       try {
-        return await answer(request, { forward, login, outDir }, (entry) => sent.push(entry));
+        return await answer(request, { forward, host, key, login, outDir }, (entry) =>
+          sent.push(entry)
+        );
       } finally {
         inflight--;
         lastActivity = Date.now();
@@ -362,6 +388,7 @@ async function browse(outDir: string, args: string[]): Promise<number> {
     idleTimeout: 255,
     port: 0,
   });
+  host = `127.0.0.1:${server.port}`;
   const readings: PageWeightReading[] = [];
   const browser = await chromium.launch();
   try {
@@ -373,24 +400,34 @@ async function browse(outDir: string, args: string[]): Promise<number> {
         continue;
       }
       const context = await browser.newContext({ viewport });
+      await context.addCookies([{ name: KEY_COOKIE, url: `http://${host}`, value: key }]);
       const page = await context.newPage();
+      const thrown: string[] = [];
+      page.on("pageerror", (pageError) => thrown.push(pageError.message.split("\n")[0] ?? ""));
       sent = [];
       const started = Date.now();
       lastActivity = started;
       let error = "";
       try {
-        await page.goto(`http://127.0.0.1:${server.port}${target.path}`, {
+        await page.goto(`http://${host}${target.path}`, {
           timeout: capMs,
           waitUntil: "load",
         });
-      } catch (thrown) {
-        error = thrown instanceof Error ? (thrown.message.split("\n")[0] ?? "") : String(thrown);
+      } catch (failed) {
+        error = failed instanceof Error ? (failed.message.split("\n")[0] ?? "") : String(failed);
       }
       while (Date.now() - started < capMs) {
         if (inflight === 0 && Date.now() - lastActivity >= QUIET_MS) break;
         await Bun.sleep(100);
       }
+      // A page that broke downloads and reads less than the page does: the headings of the error
+      // boundary it shows and the errors it threw hold the reading UNKNOWN (`compareReadings`).
+      const boundaries = await page
+        .locator('[data-testid="error-boundary"] h2')
+        .allTextContents()
+        .catch((failed: unknown) => [`the error boundary could not be read: ${String(failed)}`]);
       const load = {
+        broken: [...boundaries.map((heading) => heading.trim()), ...thrown],
         error,
         ms: Date.now() - started,
         settled: inflight === 0 && Date.now() - lastActivity >= QUIET_MS,
@@ -452,19 +489,24 @@ function compare(args: string[]): number {
   return comparison.code;
 }
 
-if (import.meta.main) {
-  const [mode, first, ...rest] = process.argv.slice(2);
+/** The mode `args` name, run; an error it does not expect (a run directory or a file that is not
+ *  there, a build with no manifest) is UNKNOWN, exit 2, since exit 1 says an expectation failed. */
+async function run(args: string[]): Promise<number> {
+  const [mode, first, ...rest] = args;
   const outDir = first === undefined ? undefined : resolve(WEB_DIR, first);
-  if (mode === "static" && outDir !== undefined) {
-    process.exit(staticReport(outDir));
-  } else if (mode === "chains" && outDir !== undefined) {
-    process.exit(chains(outDir, rest));
-  } else if (mode === "browse" && outDir !== undefined) {
-    process.exit(await browse(outDir, rest));
-  } else if (mode === "compare") {
-    process.exit(compare(process.argv.slice(3)));
-  } else {
-    console.error(USAGE);
-    process.exit(2);
+  try {
+    if (mode === "static" && outDir !== undefined) return staticReport(outDir);
+    if (mode === "chains" && outDir !== undefined) return chains(outDir, rest);
+    if (mode === "browse" && outDir !== undefined) return await browse(outDir, rest);
+    if (mode === "compare") return compare(args.slice(1));
+  } catch (error) {
+    console.error(`UNKNOWN: ${error instanceof Error ? error.message : String(error)}`);
+    return 2;
   }
+  console.error(USAGE);
+  return 2;
+}
+
+if (import.meta.main) {
+  process.exit(await run(process.argv.slice(2)));
 }

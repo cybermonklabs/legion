@@ -277,20 +277,41 @@ function kindOfFile(path: string): Sent["kind"] {
 /** Sends a read to Dispatch: the path with its query, and the request's headers to send on. */
 export type Forward = (pathAndQuery: string, headers: Record<string, string>) => Promise<Response>;
 
+/** The name of the cookie that carries a run's key to its server. */
+export const KEY_COOKIE = "page-weight-key";
+
 /**
  * The server's answer to `request`, recorded with `record`: the build's files from `outDir`, and
  * `index.html` for any other path that is no file; `/auth/whoami` as a person signed in as `login`;
  * each `GET /api/...` through `forward`, with its `accept` and `dispatch-*` headers; nothing on
  * `/ws/` or any other `/auth/` path; and a 405 for any method but GET and HEAD, which it sends
  * nowhere, so a run writes nothing.
+ *
+ * It answers only its own browser, since `forward` reads Dispatch as this session: a request for
+ * any host but `host` (a page whose name a DNS rebinding points at 127.0.0.1) and an `/api/` read
+ * whose `page-weight-key` cookie is not the run's `key` (any other process on the host) get 403,
+ * and are neither recorded nor sent.
  */
 export async function answer(
   request: Request,
-  { outDir, login, forward }: { outDir: string; login: string; forward: Forward | undefined },
+  {
+    outDir,
+    login,
+    forward,
+    host,
+    key,
+  }: { outDir: string; login: string; forward: Forward | undefined; host: string; key: string },
   record: (sent: Sent) => void
 ): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
+  const cookies = (request.headers.get("cookie") ?? "").split(";").map((part) => part.trim());
+  if (
+    url.host !== host ||
+    (path.startsWith("/api/") && !cookies.includes(`${KEY_COOKIE}=${key}`))
+  ) {
+    return new Response("page-weight: not this run's browser", { status: 403 });
+  }
   if (request.method !== "GET" && request.method !== "HEAD") {
     record({ kind: "refused", path: `${request.method} ${path}`, status: 405, bytes: 0 });
     return new Response("page-weight: a read-only run sends no write", { status: 405 });
@@ -349,7 +370,14 @@ export interface PageWeightReading {
   readonly target: Target;
   /** Why the load did not run, where it did not: a placeholder with no value. */
   readonly unknown?: string;
-  readonly load: { readonly settled: boolean; readonly ms: number; readonly error: string };
+  /** How the load ended: settled, how long it took, the navigation's error, and the headings of
+   *  the error boundary and the errors the page threw (`broken`). */
+  readonly load: {
+    readonly settled: boolean;
+    readonly ms: number;
+    readonly error: string;
+    readonly broken: readonly string[];
+  };
   readonly js: {
     /** Null where the load fetched no JavaScript: UNKNOWN. */
     readonly total: number | null;
@@ -388,7 +416,7 @@ export function unknownReading(target: Target, why: string): PageWeightReading {
       total: null,
     },
     json: { bytes: null, reads: [] },
-    load: { error: why, ms: 0, settled: false },
+    load: { broken: [], error: why, ms: 0, settled: false },
     refused: [],
     target,
     unknown: why,
@@ -530,13 +558,35 @@ export interface PageWeightComparison {
   readonly code: 0 | 1 | 2;
 }
 
-/** Why a reading cannot be judged: missing, not loaded, or one that read nothing. */
+/** Why a reading cannot be judged: missing, not loaded, one that read nothing, or a load that
+ *  broke (its navigation failed, its page showed the error boundary or threw), which downloads and
+ *  reads less than the page does. */
 function unreadable(reading: PageWeightReading | undefined, run: "base" | "head"): string | null {
   if (reading === undefined) return `missing from the ${run} run`;
   if (reading.unknown !== undefined) return `UNKNOWN in the ${run} run: ${reading.unknown}`;
+  if (reading.load.error !== "") return `the ${run} run's load failed: ${reading.load.error}`;
+  if (reading.load.broken.length > 0) {
+    return `the ${run} run's page broke: ${reading.load.broken.join("; ")}`;
+  }
   if (reading.js.total === null) return `fetched no JavaScript in the ${run} run`;
   if (reading.json.bytes === null) return `received no 2xx /api/ answer in the ${run} run`;
   return null;
+}
+
+/** A read the head run was refused (not 2xx) whose path the base run read with a 2xx answer: the
+ *  head's page lost data the base's had, so its smaller JSON says nothing of the change. */
+function refusedInHead(base: PageWeightReading, head: PageWeightReading): string | null {
+  const answered = new Set(
+    base.json.reads
+      .filter((read) => read.status >= 200 && read.status < 300)
+      .map((read) => read.path)
+  );
+  const refused = head.json.reads.find(
+    (read) => (read.status < 200 || read.status >= 300) && answered.has(read.path)
+  );
+  return refused === undefined
+    ? null
+    : `the head run was refused a read the base run answered: ${refused.status} ${refused.path}`;
 }
 
 /** A file or a read path that one run has and the other lacks: how often it came, and its bytes. */
@@ -648,6 +698,7 @@ export function compareReadings(
     const why =
       unreadable(before, "base") ??
       unreadable(after, "head") ??
+      (before !== undefined && after !== undefined ? refusedInHead(before, after) : null) ??
       (files.recounted.length > 0
         ? `one run fetched ${files.recounted.length} files a different number of times (a reload): browse it again on both sides`
         : null);

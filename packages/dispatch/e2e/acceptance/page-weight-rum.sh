@@ -21,9 +21,11 @@
 # file with its hash. A group with fewer than MIN_VIEWS views prints `UNKNOWN <group>: <n> views`.
 #
 # Exit codes: 0 the read holds; 1 under --expect-none, a matching event exists; 2 the script cannot
-# measure, printing UNKNOWN and why: an input unset, a read that failed or came back cut short, no
-# view in any group, or, under --expect-none, a group with fewer than MIN_VIEWS views, since a
-# group the read barely saw cannot show that a file is gone. Exit 1 comes before exit 2.
+# measure, printing UNKNOWN and why: an input unset, a read that failed or came back cut short (it
+# warns, or holds as many groups as the read's limit, since RUM drops the rarest groups first and
+# those are the stale files --expect-none looks for), no view in any group, or, under
+# --expect-none, a group with fewer than MIN_VIEWS views, since a group the read barely saw cannot
+# show that a file is gone. Exit 1 comes before exit 2.
 
 set -euo pipefail
 set +x
@@ -82,7 +84,7 @@ read_rum() {
       --query "$2" --group-by "$3" --compute "$4" >"$answer" 2>"$work/pup" ||
       unknown "the read $1: pup rum aggregate failed: $(head -c 600 "$work/pup" | tr '\n' ' ')"
   fi
-  jq -e '.meta.status == "done" and (.meta.page.after // null) == null and (.data.buckets | type) == "array"' \
+  jq -e '.meta.status == "done" and (.meta.page.after // null) == null and ((.meta.warnings // []) | length) == 0 and (.data.buckets | type) == "array" and (.data.buckets | length) < 10000' \
     "$answer" >/dev/null ||
     unknown "the read $1 came back unfinished or cut short"
 }

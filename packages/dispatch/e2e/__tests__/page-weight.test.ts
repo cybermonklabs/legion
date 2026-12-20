@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -93,15 +93,19 @@ const read = (path: string, bytes: number, status = 200): Sent => ({
   status,
 });
 
-/** A reading of the settings page from `sent`, each file one module named for its chunk. */
-function settingsReading(sent: Sent[]): PageWeightReading {
+/** A reading of the settings page from `sent`, each file one module named for its chunk, over a
+ *  load that settled with no error unless `load` says otherwise. */
+function settingsReading(
+  sent: Sent[],
+  load: Partial<PageWeightReading["load"]> = {}
+): PageWeightReading {
   return readingOf(
     SETTINGS,
     sent,
     LAYOUT,
     (file) => new Map([[`web/src/${file.replace(/^assets\/|-[^-]+\.js$/g, "")}.tsx`, 1]]),
     () => 1,
-    { error: "", ms: 10, settled: true }
+    { broken: [], error: "", ms: 10, settled: true, ...load }
   );
 }
 
@@ -232,6 +236,57 @@ test("a reading with no 2xx /api/ answer is UNKNOWN, never PASS", () => {
   expect(lines[0]).toEndWith("verdict=UNKNOWN");
 });
 
+// A load that broke downloads less and reads less, so its smaller bytes would pass a check that a
+// change cut them. The shell's own reads still answer 2xx, so the 2xx test alone cannot see it.
+test("a load whose navigation failed is UNKNOWN", () => {
+  const failed = [
+    settingsReading([js("assets/index-ZzZzZzZz.js", 101), read("/api/v1/settings?a=2", 30)], {
+      error: "net::ERR_ABORTED",
+    }),
+  ];
+  const { code, lines } = compared(
+    [{ js_delta: { max: 1_000 }, targets: ["settings"] }],
+    BASE,
+    failed
+  );
+  expect(code).toBe(2);
+  expect(lines).toContain("  UNKNOWN settings: the head run's load failed: net::ERR_ABORTED");
+});
+
+test("a load whose page showed the error boundary or threw is UNKNOWN", () => {
+  const broken = [
+    settingsReading([js("assets/index-ZzZzZzZz.js", 101), read("/api/v1/settings?a=2", 30)], {
+      broken: ["Something went wrong"],
+    }),
+  ];
+  const { code, lines } = compared(
+    [{ js_delta: { max: 1_000 }, targets: ["settings"] }],
+    BASE,
+    broken
+  );
+  expect(code).toBe(2);
+  expect(lines).toContain("  UNKNOWN settings: the head run's page broke: Something went wrong");
+});
+
+test("a head read refused where the base answered the same read is UNKNOWN", () => {
+  const refusedRead = [
+    settingsReading([
+      js("assets/index-ZzZzZzZz.js", 101),
+      read("/api/v1/me/state", 40),
+      read("/api/v1/settings?a=1", 0, 500),
+    ]),
+  ];
+  const { code, lines } = compared(
+    [{ js_delta: { max: 1_000 }, targets: ["settings"] }],
+    BASE,
+    refusedRead
+  );
+  expect(code).toBe(2);
+  expect(lines).toContain(
+    "  UNKNOWN settings: the head run was refused a read the base run answered: 500 /api/v1/settings?a=1"
+  );
+});
+
 test("a target with an unfilled placeholder is skipped as UNKNOWN", () => {
   const [person] = fillTargets([{ id: "person", path: "/people/{login}", route: "person" }], {});
   expect(person).toMatchObject({ missing: ["login"], path: "/people/{login}" });
@@ -274,6 +329,11 @@ test("a check with an unknown key, no bound or a value that is not an object is 
   ).not.toHaveProperty("error");
 });
 
+/** The run's key, which the browser's context holds as a cookie, and the host it serves on. */
+const KEY = "run-key";
+const HOST = "local";
+const KEYED = `page-weight-key=${KEY}; s=1`;
+
 /** The server's answer to `request` over a build of one entry file, what it recorded, and what
  *  it sent on to Dispatch. */
 async function served(request: Request, forwarding = true) {
@@ -290,6 +350,8 @@ async function served(request: Request, forwarding = true) {
             return Response.json({ ok: true }, { headers: { etag: '"1"' } });
           }
         : undefined,
+      host: HOST,
+      key: KEY,
       login: "alice",
       outDir: out,
     },
@@ -298,10 +360,29 @@ async function served(request: Request, forwarding = true) {
   return { forwarded, recorded, response };
 }
 
+// The server reads Dispatch as this session through the proxy's socket, so only the browser this
+// run started may use it: any other process on the host, or a page whose name a DNS rebinding
+// points at 127.0.0.1, gets 403 and nothing is sent.
+test("a read without the run's key, or for another host, is refused with 403 and never sent", async () => {
+  for (const request of [
+    new Request(`http://${HOST}/api/v1/issues/CORE-1`, { headers: { cookie: "s=1" } }),
+    new Request(`http://${HOST}/api/v1/issues/CORE-1`, {
+      headers: { cookie: "page-weight-key=other" },
+    }),
+    new Request("http://rebound.example/api/v1/issues/CORE-1", { headers: { cookie: KEYED } }),
+    new Request("http://rebound.example/", { headers: { cookie: KEYED } }),
+  ]) {
+    const refused = await served(request);
+    expect(refused.response.status, request.url).toBe(403);
+    expect(refused.forwarded, request.url).toEqual([]);
+    expect(refused.recorded, request.url).toEqual([]);
+  }
+});
+
 test("the server sends Dispatch each read with its own headers and refuses a write without sending it", async () => {
   const reading = await served(
-    new Request("http://local/api/v1/issues/CORE-1?x=1", {
-      headers: { accept: "application/json", cookie: "s=1", "dispatch-trees": "1" },
+    new Request(`http://${HOST}/api/v1/issues/CORE-1?x=1`, {
+      headers: { accept: "application/json", cookie: KEYED, "dispatch-trees": "1" },
     })
   );
   expect(reading.forwarded).toEqual([
@@ -314,7 +395,11 @@ test("the server sends Dispatch each read with its own headers and refuses a wri
     { bytes: 11, kind: "api", path: "/api/v1/issues/CORE-1?x=1", status: 200 },
   ]);
   const write = await served(
-    new Request("http://local/api/v1/issues", { body: "{}", method: "POST" })
+    new Request("http://local/api/v1/issues", {
+      body: "{}",
+      headers: { cookie: KEYED },
+      method: "POST",
+    })
   );
   expect(write.response.status).toBe(405);
   expect(write.forwarded).toEqual([]);
@@ -355,6 +440,75 @@ test(
     expect(noLogin.code).toBe(2);
   },
   rowLimit("short", "short")
+);
+
+// A run that failed would leave an earlier run's readings there for `compare` to judge, so a
+// directory that holds files is refused before any browser starts, and nothing in it is touched.
+test(
+  "an --out that exists and is not empty is refused with exit 2, and its files are unchanged",
+  async () => {
+    const used = join(tmpdir(), `page-weight-used-${process.pid}-${Date.now()}`);
+    mkdirSync(used);
+    const readings = join(used, "readings.json");
+    writeFileSync(readings, "[]");
+    const before = statSync(readings).mtimeMs;
+    const reused = await command(["browse", scratch(), "--login", "alice", "--out", used]);
+    expect(reused.stderr).toContain("--out already holds files");
+    expect(reused.code).toBe(2);
+    expect(readdirSync(used)).toEqual(["readings.json"]);
+    expect(readFileSync(readings, "utf8")).toBe("[]");
+    expect(statSync(readings).mtimeMs).toBe(before);
+  },
+  rowLimit("short")
+);
+
+// An error compare does not expect (a missing run, a missing expectation file) would otherwise
+// exit 1, which says an expectation failed, and a control that must exit 1 would pass unread.
+test(
+  "compare over a missing readings.json exits 2",
+  async () => {
+    const missing = await command(["compare", join(scratch(), "nothing"), join(scratch(), "none")]);
+    expect(missing.stdout + missing.stderr).toContain("UNKNOWN:");
+    expect(missing.code).toBe(2);
+  },
+  rowLimit("short")
+);
+
+// `chains` answers "no static chain" only for a module the build holds: a misspelt name would
+// otherwise read as proof that the module left the entry.
+test(
+  "chains prints each matching module's chain, and a name no module matches exits 2",
+  async () => {
+    const out = scratch();
+    writeFileSync(
+      join(out, "module-graph.json"),
+      JSON.stringify({
+        "/x/packages/dispatch/web/index.html": {
+          imported: ["/x/packages/dispatch/web/src/main.tsx"],
+        },
+        "/x/packages/dispatch/web/src/lazy-tools.ts": { imported: [] },
+        "/x/packages/dispatch/web/src/main.tsx": {
+          imported: [
+            "/x/packages/dispatch/web/src/tools.ts",
+            "/x/packages/dispatch/web/src/tools-constants.ts",
+          ],
+        },
+        "/x/packages/dispatch/web/src/tools-constants.ts": { imported: [] },
+        "/x/packages/dispatch/web/src/tools.ts": { imported: [] },
+      })
+    );
+    const found = await command(["chains", out, "tools"]);
+    expect(found.code).toBe(0);
+    expect(found.stdout).toContain("tools: /x/packages/dispatch/web/src/tools.ts");
+    expect(found.stdout).toContain("tools: /x/packages/dispatch/web/src/tools-constants.ts");
+    const unreached = await command(["chains", out, "lazy-tools"]);
+    expect(unreached.stdout).toContain("lazy-tools: no static chain from the entry");
+    expect(unreached.code).toBe(0);
+    const misspelt = await command(["chains", out, "toolz"]);
+    expect(misspelt.stdout).toContain("UNKNOWN toolz: no module of the graph matches");
+    expect(misspelt.code).toBe(2);
+  },
+  rowLimit("short", "short", "short")
 );
 
 test(
