@@ -1258,9 +1258,8 @@ var undefinedFlag = regexp.MustCompile(`(?:unknown flag|flag provided but not de
 // passes stops at the flags, and its Failed pod is refused naming the flag its CLI lacks. When the
 // runtime's agent secrets name an exchange audience, the line must also say the image's Oh My Pi
 // takes --session-id (bootprobe.SessionIDFlag: bootprobe.OmpFlagTaken), which every new Oh My Pi
-// role of a pod that carries the exchange identity starts with (the controller's pod alone under
-// controller_only_exchange without dispatch_token_broker): a help that lists no such flag, a help
-// the probe could not read, and a line from a CLI of this contract that predates the mark are
+// role of a pod that carries the exchange identity starts with: a help that lists no such flag, a
+// help the probe could not read, and a line from a CLI of this contract that predates the mark are
 // each refused (sessionIDRefusal); with none, the mark is never judged. Where requireResumeInCWD
 // is set (ImageProbe.RequireResumeInCWD), the line must say the image's Oh My Pi takes
 // --resume-in-cwd (bootprobe.ResumeInCWDFlag: bootprobe.OmpFlagTaken), which every Oh My Pi resume
@@ -1388,11 +1387,10 @@ func ompFlagEvidence(version, mark, state, flag string) string {
 // the flag, and the remedy. Under the setting every new Oh My Pi role of a pod that carries the
 // exchange identity starts with `--session-id <id>`, and one it resumes by its recorded file with
 // `--resume <id>` (launch.agentArgv), and an Oh My Pi that does not define the flag stops at it
-// (`Error: unknown flag: --session-id`), so no role of such a pod would start. Under
-// controller_only_exchange without dispatch_token_broker, such a pod is the controller's alone.
+// (`Error: unknown flag: --session-id`), so no role of such a pod would start.
 func sessionIDRefusal(name, version, flag string) string {
 	return fmt.Sprintf("pod %s Succeeded, but %s; runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role of a pod that carries the exchange identity "+
-		"(the controller's pod alone under controller_only_exchange) with --session-id <id> and resumes one by its recorded file with --resume <id>, "+
+		"with --session-id <id> and resumes one by its recorded file with --resume <id>, "+
 		"and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no such role would start: "+
 		"use a worker image built with an Oh My Pi that takes --session-id (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351) and a legion that reports it, "+
 		"or unset runtime.kubernetes.agent_secrets.exchange_audience", name, ompFlagEvidence(version, "omp-session-id", flag, "--session-id"))

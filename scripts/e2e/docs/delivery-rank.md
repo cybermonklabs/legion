@@ -37,9 +37,6 @@ The `c-no-setting` steps run the releases before this change beside the branch (
 - The daemon of the reader release's merge (`47a8e01774cf45e16632cd7156c2213f4b5af4bb`), archived and built as the pre-reader base's `legion` is, and run with the OMP stand-in; the steps read its line with its own `legion state`.
 
 - The earlier Dispatch release: `DELIVERY_RANK_EARLIER_DISPATCH_COMMIT`, by default `18d523222b3c71b95ad8f762eb41b08d54f19fa0`, a main before the one board order.
-  For each migration file it holds, the text `HEAD`'s runner records as applied for that version must be that file's text or one its replaces lines name, and `HEAD`'s file of the version must accept that file's text.
-  `HEAD`'s runner records, for a file edited after it shipped, an earlier text of the version with the same statements (`pgmigrate.Migration.AppliedChecksum`), so a comment edit with its replaces line keeps both true.
-  `c508a7cd4444f`, the default before, refused the branch's database while runners recorded each file's own text as applied: main edited `20261125125702_after_merge_states` after it.
   Select an ancestor of `HEAD` that carries the reader's per-project rank route, `project_rank_orders` and the window's stand-down on an unreadable setting.
   The table and stand-down merges are `c5465e6545e442bfd04d3bfad400a558108a42fe` and `e692215cd3652f767e79ae952250439b468c33af`.
   `build-dispatch-build.sh` also refuses a commit older than `legion-envoy-v30.11.0`.

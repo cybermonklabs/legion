@@ -16,7 +16,7 @@ import (
 // for the cap while a lower one was freed.
 func TestQueueCapNamesTheLayerBelowThatHoldsBackAReadyTopLayer(t *testing.T) {
 	t.Parallel()
-	bottom := pull(30, issueAt("ACME", 35), layerOf(7, "main"), approvedEarlier)
+	bottom := pull(30, issueAt("ACME", 35), layerOf(7, "main"), changesRequested)
 	top := pull(31, issueAt("ACME", 15), layerOf(7, "b30"))
 	lower := pull(40, issueAt("ACME", 45))
 	e := evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), bottom, top, lower)...))
