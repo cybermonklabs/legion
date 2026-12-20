@@ -53,7 +53,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.TableRowsTooWide, Code: apicode.TableWidth},
 			apicode.Refusal{Condition: apicode.FindCrossesMarkedSpan, Code: apicode.FindCrossesSpan},
 			apicode.Refusal{Condition: apicode.InsertParentCannotHold, Code: apicode.InsertDoesNotFit},
-			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
+			editPreconditionMalformedRefusal,
 			apicode.Refusal{Condition: apicode.ConditionalEditsQueued, Code: apicode.EditQueueFull},
 		),
 	}

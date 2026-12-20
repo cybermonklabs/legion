@@ -150,6 +150,13 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/artifacts/:slug/text", () =>
     Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 })
   ),
+  // The text read a pending suggestion tied to text is drawn with (`useHeldDocumentRead`), which
+  // its Reject is held to: every card, thread and focused node that offers that Reject makes it,
+  // so a test that draws one makes this read without being about the hold. A test about the hold
+  // spies `api.getArtifactText` or fills the read, and never reaches this handler.
+  http.get("/api/v1/artifacts/:id/text", () =>
+    Response.json({ markdown: "", token: "sha256:unit-document", version: 1 })
+  ),
   // The navigation rail reads the two fault counts on every page it is drawn on
   // (`features/sidebar/Sidebar.tsx`, `prioritySummaryQuery`), so every test that renders the
   // rail or the shell around it makes this read without being about priorities. The answer is

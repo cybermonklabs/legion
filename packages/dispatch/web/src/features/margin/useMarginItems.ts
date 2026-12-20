@@ -106,6 +106,9 @@ export type MarginItem =
 export interface MarkPlacement {
   pos: number;
   top: number;
+  /** The ids of the document-level blocks the mark's text stands in, where the editor names each
+   *  of them (`markPlacements`): what a reject of a suggestion is held to (`heldPrecondition`). */
+  blocks?: readonly string[];
 }
 
 /**
@@ -644,7 +647,12 @@ export function useMarginItems(
     () => [...needsYou.map((ask) => ({ ask, kind: "ask" as const })), ...items],
     [items, needsYou]
   );
-  const { actionFailure, mutateItem, pendingActionIds, retryItem } = useCommentActionQueue<{
+  const {
+    actionFailure,
+    mutateItem: pressAction,
+    pendingActionIds,
+    retryItem,
+  } = useCommentActionQueue<{
     previous: Comment[] | undefined;
   }>({
     // A read of the comments asked while an action is out waits until Dispatch has taken it - its
@@ -692,6 +700,22 @@ export function useMarginItems(
       }
     },
   });
+  /** A press of `kind` on comment `id`. A reject names its suggestion's anchor - undefined where
+   *  the comments read holds no row of it yet - and the document-level blocks the editor names
+   *  from its mark (`MarkPlacement.blocks`), which the queue holds it to; a mark the editor has
+   *  not drawn names none. */
+  const mutateItem = ({ id, kind }: { id: string; kind: CommentAction }) => {
+    if (kind !== "reject") {
+      pressAction({ id, kind });
+      return;
+    }
+    const anchor = comments.data?.find((candidate) => candidate.id === id)?.anchor;
+    const blocks =
+      anchor === null || anchor === undefined
+        ? undefined
+        : markPlacements.get(anchor.mark_id)?.blocks;
+    pressAction({ anchor, blocks, id, kind });
+  };
 
   const answeredAskError = answeredAsks.error;
   const retryAnsweredAsk =

@@ -161,6 +161,7 @@ export type {
   DuplicateCandidate,
   EditCommentInput,
   EditOp,
+  EditPrecondition,
   Event,
   EventsLiveResume,
   EventsLiveView,
@@ -314,6 +315,7 @@ export type {
   WriteRecipientAttempt,
   WriteRecipients,
   WriteSuggestion,
+  WriteTokens,
   WriteValue,
 } from "@legion/contracts";
 

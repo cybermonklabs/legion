@@ -436,6 +436,7 @@ export const WRITE_ROWS = {
   /** `acceptSuggestionCommand` also reads `lost`, which it says nothing of where it is absent. */
   acceptSuggestion: commentOwner.extend({ lost: z.boolean().nullish() }),
   rejectSuggestion: commentOwner,
+  rejectSuggestionHeld: commentOwner,
   editComment: commentOwner,
   message: writeObject({ id: messageFields.id, advice }),
   /** `editMessageCommand` reads the id and the issue, which it refuses when null. */
