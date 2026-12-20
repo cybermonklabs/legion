@@ -13,6 +13,11 @@
 // released the tool. Toolwrap makes the record running before it opens the gate; when its standard
 // input ends without the go line, it keeps the gate shut and records the call exited as not
 // started, so the live call's result says the tool did not run.
+//
+// The executor runs on Linux only: it tells a live process from a gone one by its start time in
+// /proc, which no other system has, and every answer of a follower and of Reconcile rests on that.
+// New refuses to open elsewhere rather than answer wrongly; legion-toolwrap builds for every
+// release target, so the archives stay alike.
 package executor
 
 import (
@@ -26,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,7 +75,8 @@ type Config struct {
 	// Workdir is the directory each tool process starts in: the workspace.
 	Workdir string
 	// Toolwrap is the path of the supervisor binary, `legion-toolwrap`; empty is ToolwrapName in
-	// the directory of this process's own executable, where the release puts it beside `legion`.
+	// the directory of this process's own executable, where the release archive and the worker
+	// image put it beside `legion`.
 	// It runs with an empty environment: it gets nothing of the executor's own.
 	Toolwrap string
 	// User is the identity tools run as; nil runs them as the executor's own user.
@@ -165,6 +172,9 @@ type session struct {
 // records hold: it follows each running call, and each starting call whose toolwrap lives, to its
 // end, reports each exited one, and drops each starting record with no live toolwrap.
 func New(cfg Config) (*Executor, error) {
+	if runtime.GOOS != "linux" {
+		return nil, fmt.Errorf("executor: the harness executor runs on Linux only, not %s: it reads each process's start time from /proc", runtime.GOOS)
+	}
 	switch {
 	case cfg.ID == "", cfg.Dir == "", cfg.Resolve == nil, cfg.Log == nil, cfg.Start == nil:
 		return nil, errors.New("executor: the config needs ID, Dir, Resolve, Log and Start")
@@ -174,7 +184,7 @@ func New(cfg Config) (*Executor, error) {
 		if err != nil {
 			return nil, fmt.Errorf("executor: find %s beside this executable: %w", ToolwrapName, err)
 		}
-		cfg.Toolwrap = filepath.Join(filepath.Dir(self), ToolwrapName)
+		cfg.Toolwrap = toolwrapBeside(self)
 	}
 	if cfg.Grace == 0 {
 		cfg.Grace = procgroup.StopGrace
@@ -185,8 +195,8 @@ func New(cfg Config) (*Executor, error) {
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
 	}
-	if _, err := os.Stat(cfg.Toolwrap); err != nil {
-		return nil, fmt.Errorf("executor: the supervisor binary: %w", err)
+	if err := supervisorPresent(cfg.Toolwrap); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("executor: %w", err)
@@ -206,6 +216,23 @@ func New(cfg Config) (*Executor, error) {
 		return nil, err
 	}
 	return e, nil
+}
+
+// toolwrapBeside is the supervisor binary in the directory of the executable self.
+func toolwrapBeside(self string) string {
+	return filepath.Join(filepath.Dir(self), ToolwrapName)
+}
+
+// supervisorPresent refuses a supervisor binary that is not a file at path, naming the path.
+func supervisorPresent(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("executor: the supervisor binary: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("executor: the supervisor binary %s is not a file", path)
+	}
+	return nil
 }
 
 // Close stops following calls and frees the directory. It kills nothing: toolwrap keeps each
@@ -562,7 +589,6 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 			now, err := toolwrap.ReadRecord(path)
 			return err != nil || now == nil || now.State == toolwrap.StateExited || !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart)
 		})
-
 		if rec, err = toolwrap.ReadRecord(path); err != nil || rec == nil || rec.State == toolwrap.StateExited {
 			return err
 		}
