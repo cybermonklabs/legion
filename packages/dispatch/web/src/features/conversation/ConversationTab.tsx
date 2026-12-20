@@ -788,7 +788,12 @@ export const ConversationTab = memo(function ConversationTab({
             ref={setTurnList}
             aria-hidden={phoneThread === undefined ? undefined : true}
             aria-label="Conversation turns"
-            className="flex flex-col gap-1"
+            // `[&>*]:shrink-0`: the list never shrinks a card. The section around it gives the list
+            // a definite height, which the cards' own heights can overrun by a fraction of a pixel;
+            // to shrink them by it, the browser measures the smallest height of each card that
+            // changed, which for an open thread with a reply being typed is a layout of the whole
+            // thread at each keystroke. No card is meant to be drawn shorter than what it holds.
+            className="flex flex-col gap-1 [&>*]:shrink-0"
             inert={phoneThread === undefined ? undefined : true}
           >
             <DrawnTurns
