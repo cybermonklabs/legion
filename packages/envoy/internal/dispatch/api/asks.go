@@ -560,7 +560,9 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		}
 		asThePerson = &person
 	}
-
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -631,6 +633,16 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
 	return ask, true
+}
+
+// requireAskReads holds the caller of a write to the ask the path's {id} names to what it may read
+// (requireCallerReads): one it may not read is answered as the write answers a missing ask, whose
+// read in the write's transaction finds no row (pgx.ErrNoRows), which every version's writer maps
+// to its own not-found. The reword (rewordAsk), the hand-on (handAskOn), the answer
+// (recordAnswer), the resolution (recordResolution) and the decline (recordDecline) ask it before
+// they open their transaction.
+func (s *server) requireAskReads(w http.ResponseWriter, r *http.Request) bool {
+	return s.requireCallerReads(w, r, pgx.ErrNoRows, projectPathAsk)
 }
 
 // rewordInputRefusal is rewordAsk's refusal of a reword that names none of the fields it rewords.

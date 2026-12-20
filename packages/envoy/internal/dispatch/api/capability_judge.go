@@ -13,7 +13,12 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 // plannedStep is one binding a call takes, before it is judged: its route, the path the call
@@ -141,16 +146,69 @@ func declareTargetsReadByJudge(route string) bool {
 // to the caller, which judgeStep answers at-call TARGET_NOT_READABLE.
 var errStepTargetUnreadable = errors.New("a target of the step is missing or unreadable to its caller")
 
-// stepTargetsReadable is the read of step's targets (readStepTargets) for a judge of
-// targetsReadByJudge, at the place its handler first reads: errStepTargetUnreadable where the
-// caller cannot read one.
-func (s *server) stepTargetsReadable(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) error {
-	readable, err := s.readStepTargets(ctx, q, caller, step)
-	if err == nil && !readable {
+// missingRowAtCall is a judge's answer to its read of a row keyed from a row it already read, made
+// as the call's write makes it: the read's pgx.ErrNoRows, which the write answers 404 NOT_FOUND,
+// is atCall, the read named at-call, since the call reads the row again on its own transaction;
+// any other error stands.
+func missingRowAtCall(err error, atCall *ruleAtCall) (*ruleAtCall, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return atCall, nil
+	}
+	return nil, err
+}
+
+// missingTargetUnreadable is a judge's answer to its read of a row its step's path names, made as
+// the call's write makes it: the read's pgx.ErrNoRows, which the write answers as not found, is
+// errStepTargetUnreadable, so a missing row and one the caller may not read answer alike, as
+// readStepTargets answers them; any other error stands.
+func missingTargetUnreadable(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return errStepTargetUnreadable
 	}
 	return err
 }
+
+// stepTargetsReadable is the read of step's targets (readStepTargets) for a judge of
+// targetsReadByJudge, at the place its handler first reads: errStepTargetUnreadable where the
+// caller cannot read one.
+func (s *server) stepTargetsReadable(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) error {
+	read, err := s.readStepTargets(ctx, q, caller, step)
+	if err == nil && read != targetsRead {
+		return errStepTargetUnreadable
+	}
+	return err
+}
+
+// unreadTargetQueryer is the queryer a route's judge runs on for a step whose target its caller
+// cannot read and whose call reads that target only inside its handler (targetUnreadInHandler).
+// Each statement answers errStepTargetUnreadable, so a refusal the judge makes before its first
+// read is the step's denial, as the handler makes it before its own, and every rule that reads
+// comes after the target's verdict.
+type unreadTargetQueryer struct{}
+
+func (unreadTargetQueryer) QueryRow(context.Context, string, ...any) pgx.Row {
+	return refusedRow{err: errStepTargetUnreadable}
+}
+
+func (unreadTargetQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errStepTargetUnreadable
+}
+
+func (unreadTargetQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	return unreadTargetBatch{}
+}
+
+// unreadTargetBatch is unreadTargetQueryer's answer to a batch: each of its results answers
+// errStepTargetUnreadable, and it begins no transaction.
+type unreadTargetBatch struct{}
+
+func (unreadTargetBatch) Exec() (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, errStepTargetUnreadable
+}
+func (unreadTargetBatch) Query() (pgx.Rows, error) { return nil, errStepTargetUnreadable }
+func (unreadTargetBatch) QueryRow() pgx.Row        { return refusedRow{err: errStepTargetUnreadable} }
+func (unreadTargetBatch) Close() error             { return errStepTargetUnreadable }
+func (unreadTargetBatch) Tx() pgx.Tx               { return nil }
 
 // judgeStep judges planned for caller on q, the check's read-only transaction: the judge of each
 // row of routeLayerTable that applies to the route, in the table's order, which is the order a
@@ -159,9 +217,12 @@ func (s *server) stepTargetsReadable(ctx context.Context, q queryer, caller rule
 // judge's own, for a route of targetsReadByJudge). The first refusal is the step's denial, with
 // the code and message the call answers, in the version of r, the capability request
 // (handlerRefusalOf); a refusal of the call's body is at-call INPUT_REFUSED, and a target the call
-// would answer as not found, or that the caller cannot read, at-call TARGET_NOT_READABLE. A
-// refusal of 500 or more is no verdict but the check's own failure, and so is a judge that answers
-// both a rule at call and an error.
+// would answer as not found, or that the caller cannot read, at-call TARGET_NOT_READABLE. A target
+// whose call reads it only inside its handler (targetUnreadInHandler) is judged after the judge's
+// rules that read nothing, as the handler runs them first: the judge runs on unreadTargetQueryer,
+// and only a refusal it makes before its first read comes before that verdict. A refusal of 500 or
+// more is no verdict but the check's own failure, and so is a judge that answers both a rule at
+// call and an error.
 func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, caller ruleCaller, planned plannedStep, judge capabilityJudge) (verdict stepVerdict, err error) {
 	defer func() {
 		if err == nil && !verdict.stated {
@@ -189,19 +250,24 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 		}
 		return inputRefusedStep(refusal, input), nil
 	}
+	unread := false
 	for _, layer := range routeLayerTable {
 		if !layer.applies(route) {
 			continue
 		}
 		judged, err := layer.judge(s, ctx, q, caller, &step, planned.body)
 		switch {
+		case errors.Is(err, errStepTargetUnreadable):
+			return unreadableTargetStep(), nil
 		case err != nil:
 			return stepVerdict{}, err
 		case judged.refusal != nil:
 			return refused(judged.refusal)
 		case judged.inputRefusal != nil:
 			return inputRefused(judged.inputRefusal)
-		case judged.unreadable:
+		case judged.unreadInHandler:
+			unread, q = true, unreadTargetQueryer{}
+		case judged.unreadable, unread && judged.atCall != nil:
 			return unreadableTargetStep(), nil
 		case judged.atCall != nil:
 			return atCallStep(judged.atCall), nil
@@ -215,6 +281,8 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 		return unreadableTargetStep(), nil
 	case err != nil:
 		return refused(err)
+	case unread:
+		return unreadableTargetStep(), nil
 	case atCall != nil:
 		return atCallStep(atCall), nil
 	}
@@ -233,17 +301,52 @@ var stepTargetPaths = map[string]projectPath{
 	"results":   projectPathResult,
 }
 
+// stepTargetRead is readStepTargets' answer: whether the caller reads each target of a step, and
+// of one it does not, where the step's call answers it.
+type stepTargetRead uint8
+
+const (
+	// targetsRead is every target read by the caller.
+	targetsRead stepTargetRead = iota
+	// targetUnread is a target the call answers as not found before its handler runs a rule of
+	// its own: at a layer, at the handler's first statement, or at the read that finds no row.
+	targetUnread
+	// targetUnreadInHandler is a target the call answers only inside its handler, after the rules
+	// its handler runs first: a row of a project the caller does not read on a route that hides
+	// no such row from its handler, and a document, hidden or missing, that its handler reads by
+	// its id, which answers both as a missing one (withinSeenDocument).
+	targetUnreadInHandler
+)
+
 // readStepTargets reads the targets of step on q as its call's handler first reads them, and
-// answers whether caller reads each: every object the path names (stepTargetPaths), the rows a
-// body names that its call answers as not found (stepBodyTargets), and the project a body names
-// for a write of one (scopeProjectInBody), read as the handler reads it but with no lock. Each
-// object's project is read first, through the project check's resolver, and
-// one of a project the caller does not read now (viewerReads) is unreadable: for a document, the
-// hidden-document rule (withinSeenDocument), before any read that could answer 410 or 400. Then
-// whether the object exists is read through its handler's own read (stepTargetHeld), and one no
-// row holds is unreadable as well. An object of no project is readable here, and the rules its
+// answers whether caller reads each, and of one it does not, where the call answers it
+// (stepTargetRead): every object the path names (stepTargetPaths), the rows a body names that its
+// call answers as not found (stepBodyTargets), and the project a body names for a write of one
+// (scopeProjectInBody), read as the handler reads it but with no lock. Each
+// object's project is read first, through the project check's resolver, and one of a project the
+// caller does not read now (viewerReads) is unreadable: for a document, the hidden-document rule
+// (withinSeenDocument), before any read that could answer 410 or 400. A result's project is its
+// check's issue's, as its handler reads it (requireReadResultV2). On a route whose handler hides a
+// row its caller may not read (rowsHiddenByHandler), the caller is read as that handler reads it
+// (hiddenRowViewer): a credential that readsAsItsPerson, as its person; and a row of no project is
+// unreadable where access's rule of its conversation does not admit the caller
+// (rowOfNoProjectReadable), as the handler hides it (callerReadsRow). Then whether the object
+// exists is read through its handler's own read (stepTargetHeld), and one no row holds is
+// unreadable as well. An object of no project is readable on every other route, and the rules its
 // handler holds it to are its judge's. A failed read is its error, and it answers nothing else.
-func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (readable bool, err error) {
+// Only a path's object is answered inside the handler (targetUnreadInHandler); every other target
+// is answered where it is read.
+func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (stepTargetRead, error) {
+	route := step.route.Method + " " + step.route.Pattern
+	_, hides := rowsHiddenByHandler[route]
+	viewer := caller.viewer
+	if hides && readsAsItsPerson(caller.credential) {
+		var err error
+		if viewer, err = access.RecordedViewer(asof.WithoutCut(ctx), q, caller.actor); err != nil {
+			return targetUnread, err
+		}
+	}
+	document := documentPathOf(*step.route)
 	segments := strings.Split(step.route.Pattern, "/")
 	for index := 1; index < len(segments); index++ {
 		name, wildcard := strings.CutPrefix(segments[index], "{")
@@ -251,38 +354,52 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 		if !wildcard || !named {
 			continue
 		}
-		resolve, _ := s.resolverOf(of)
-		project, _, err := resolve(ctx, q, step.path)
+		project, _, err := s.rowProjectResolver(of)(ctx, q, step.path)
 		if err != nil {
-			return false, err
+			return targetUnread, err
 		}
-		if project != "" && !viewerReads(caller.viewer, project) {
-			return false, nil
+		unread := targetUnread
+		if of == document && readsDocumentByID(*step.route, of) {
+			unread = targetUnreadInHandler
 		}
-		held, err := s.stepTargetHeld(ctx, q, of, step.path.PathValue(strings.TrimSuffix(name, "}")))
+		id := step.path.PathValue(strings.TrimSuffix(name, "}"))
+		switch {
+		case project != "" && !viewerReads(viewer, project) && !hides && of != document:
+			return targetUnreadInHandler, nil
+		case project != "" && !viewerReads(viewer, project):
+			return unread, nil
+		case project == "" && hides:
+			if readable, err := rowOfNoProjectReadable(ctx, q, of, id, viewer); err != nil || !readable {
+				return targetUnread, err
+			}
+		}
+		held, err := s.stepTargetHeld(ctx, q, of, id)
 		if err != nil || !held {
-			return false, err
+			return unread, err
 		}
 	}
-	if read, declared := stepBodyTargets[step.route.Method+" "+step.route.Pattern]; declared && step.decoded != nil {
+	if read, declared := stepBodyTargets[route]; declared && step.decoded != nil {
 		if readable, err := read(s, ctx, q, caller, step); err != nil || !readable {
-			return false, err
+			return targetUnread, err
 		}
 	}
 	if step.route.Scope != scopeProjectInBody || step.decoded == nil {
-		return true, nil
+		return targetsRead, nil
 	}
 	var body struct {
 		Project string `json:"project"`
 	}
 	if json.Unmarshal(step.decoded.raw, &body) != nil || body.Project == "" {
-		return true, nil
+		return targetsRead, nil
 	}
 	_, found, err := projectVisibility(ctx, q, body.Project)
 	if err != nil {
-		return false, err
+		return targetUnread, err
 	}
-	return found && viewerReads(caller.viewer, body.Project), nil
+	if found && viewerReads(caller.viewer, body.Project) {
+		return targetsRead, nil
+	}
+	return targetUnread, nil
 }
 
 // stepBodyTargetRead answers whether caller reads the rows step's body names that its call
@@ -306,11 +423,12 @@ func declareStepBodyTargets(route string, read stepBodyTargetRead) bool {
 	return true
 }
 
-// stepTargetHeld is whether the object of kind of that a path names by value exists, read on q
-// through the read its routes' handlers make first: an issue's (requireIssueV2), a project's
-// (requireProjectV2), a document's by its id (loadArtifactRowByID), and an ask's, a comment's, a
-// message's and a check result's (requireHeldV2). An id that is no uuid is held by none of them and
-// costs no statement.
+// stepTargetHeld is whether the object of kind of that a path names by value exists, read on q:
+// an issue's as its handlers read it (requireIssueV2), a project's (requireProjectV2), a
+// document's by its id (loadArtifactRowByID), an ask's, a comment's and a message's (requireHeldV2),
+// and a check result's (resultHeldRead). A route that hides a row its caller may not read answers a
+// missing one in that read check (requireCallerReads). An id that is no uuid is held by none of
+// them and costs no statement.
 func (s *server) stepTargetHeld(ctx context.Context, q queryer, of projectPath, value string) (bool, error) {
 	switch of {
 	case projectPathIssue:

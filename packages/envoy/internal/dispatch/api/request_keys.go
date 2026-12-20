@@ -214,6 +214,13 @@ type keyedRoute struct {
 	// reread is the route's row of keyedRereads, which keyedWrites sets; nil for a route that
 	// rereads no post.
 	reread keyedReread
+	// readsRow is the hidden-row check (requireCallerReads) of a route whose handler answers a row
+	// its caller may not read as an id no row has (rowsHiddenByHandler), which keyedWrites sets:
+	// answerHeldKey asks it before it answers anything from a key it holds, so a caller that may
+	// no longer read the row gets the answer of an id no row has, never the answer of a write it
+	// made while it could, nor the row as it stands, nor what its key holds. Nil for every other
+	// route.
+	readsRow func(w http.ResponseWriter, r *http.Request) bool
 }
 
 // keyedReplays lists the /api/v1 routes whose write commits a recovery point: writes that also
@@ -476,6 +483,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		run = s.slowedByTestHook(handler)
 	}
 	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
+	if missing, hides := rowsHiddenByHandler[method+" "+pattern]; hides {
+		base.readsRow = func(w http.ResponseWriter, r *http.Request) bool {
+			return s.requireCallerReads(w, r, missing(r.PathValue("id")), mounted.ProjectOf)
+		}
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := base
 		if mounted.KeyedFor != nil {
@@ -1269,8 +1281,9 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 // request still running told so, and a write that landed and lost its answer said to have landed.
 // A key past its window and one whose holder died with nothing committed answer nothing: the
 // repeat runs the request there. route is the route's keyedRoute, whose replay answers a recovery
-// point, whose reread a kept post (nil for a route that rereads no post), and whose refuse a
-// refusal.
+// point, whose reread a kept post (nil for a route that rereads no post), whose refuse a refusal,
+// and whose readsRow, where it has one, answers a caller that may no longer read the row before
+// any replay or reread does.
 //
 // A recovery replay answers what the write made as it stands now and keeps beside it the
 // replayKeptMembers of the stored answer (writeRefreshed), or, for an upload, the stored answer
@@ -1283,6 +1296,9 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 func (s *server) answerHeldKey(
 	w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, state keyState, route keyedRoute,
 ) bool {
+	if (state == keyRecovered || state == keyAnswered) && route.readsRow != nil && !route.readsRow(w, r) {
+		return true
+	}
 	switch state {
 	case keyReused:
 		// Nothing ran under this request, and the row's point is another request's: it names none.

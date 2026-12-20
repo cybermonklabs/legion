@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -14,9 +13,13 @@ import (
 // Drops stops whose signature carries an error out, each by one form of its type, and the
 // admitted shape: a function that answers a plain value and logs its own error.
 
+// blocksFormat is a variable, so the census cannot read what parseCount's error carries: it could
+// wrap a mapped refusal. The drops rows test where that error goes, not what it is.
+var blocksFormat = "no blocks in %q"
+
 func parseCount(text string) (int, error) {
 	if text == "" {
-		return 0, errors.New("no blocks")
+		return 0, fmt.Errorf(blocksFormat, text)
 	}
 	return len(text), nil
 }

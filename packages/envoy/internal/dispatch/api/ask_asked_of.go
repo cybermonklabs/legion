@@ -72,18 +72,21 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	// Who the ask is handed to, canonicalised and held to having signed in
 	// (400 ASSIGNEE_NOT_ALLOWED), resolved before the transaction opens: allowedLogin reads the
 	// shared pool, which refuses a second connection to a caller already holding one
 	// (poolguard.ErrNestedAcquire), so it cannot run under the transaction below - the reason
-	// rewordAsk resolves its acting person before it begins. A caller naming nobody who has
-	// signed in is therefore told so before the ask is read.
+	// rewordAsk resolves its acting person before it begins. It reads a row, so it comes after the
+	// read check above: a caller that may read the ask and names nobody who has signed in is told so
+	// before the transaction reads the ask.
 	askedOf, err := allowedLogin(r.Context(), s.deps.Store.Pool, named)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

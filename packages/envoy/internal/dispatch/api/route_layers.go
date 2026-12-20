@@ -32,6 +32,10 @@ type layerJudgement struct {
 	// unreadable is a target the call answers as not found, or one the caller cannot read, which
 	// judgeStep answers at-call TARGET_NOT_READABLE.
 	unreadable bool
+	// unreadInHandler is a target the caller cannot read that the call reads only inside its
+	// handler (targetUnreadInHandler), which judgeStep answers at-call TARGET_NOT_READABLE once the
+	// route's judge has run the rules its handler runs before its first read.
+	unreadInHandler bool
 	// atCall is a rule the layer applies that the check cannot judge.
 	atCall *ruleAtCall
 }
@@ -405,9 +409,9 @@ func (s *server) judgeStepTargets(ctx context.Context, q queryer, caller ruleCal
 	if targetsReadByJudge[step.route.Method+" "+step.route.Pattern] {
 		return layerJudgement{}, nil
 	}
-	readable, err := s.readStepTargets(ctx, q, caller, *step)
+	read, err := s.readStepTargets(ctx, q, caller, *step)
 	if err != nil {
 		return layerJudgement{}, err
 	}
-	return layerJudgement{unreadable: !readable}, nil
+	return layerJudgement{unreadable: read == targetUnread, unreadInHandler: read == targetUnreadInHandler}, nil
 }

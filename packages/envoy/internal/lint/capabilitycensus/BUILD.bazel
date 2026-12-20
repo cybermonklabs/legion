@@ -3,12 +3,17 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 go_library(
     name = "capabilitycensus",
     srcs = [
+        "built.go",
         "capabilitycensus.go",
         "drops.go",
+        "funcs.go",
         "held.go",
         "leaves.go",
         "matrix.go",
         "read.go",
+        "sameread.go",
+        "served.go",
+        "sink.go",
         "stops.go",
         "walk.go",
     ],
@@ -37,6 +42,7 @@ go_analysis_test(
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
         "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

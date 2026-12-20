@@ -193,9 +193,47 @@ type Package struct {
 	Types []Type
 	// Interfaces are the interfaces whose methods a Value names.
 	Interfaces []Interface
+	// Conversions is each conversion the package's non-test files make to a named interface of the
+	// module (refactor/satisfy's constraints, and each type assertion and type switch case to one):
+	// the capability census follows a call of a method of such an interface only while no type
+	// outside the module can be its value.
+	Conversions []Conversion
 	// Stores is each variable or field the package's non-test files store a function in, and the
 	// functions stored there that the summaries keep.
 	Stores []Store
+	// OpenElements is each func type, Strings[e], whose values the package's non-test files write
+	// into a slice or a map that is no Store's: the capability census closes no Store of elements
+	// of that type.
+	OpenElements []int
+	// Sentinels is each package-level variable of type error the package declares with a value,
+	// and where that value comes from (Sink.Origins), by its declaration alone: the capability
+	// census follows a sentinel no writer maps to it, while no body assigns the variable.
+	Sentinels []Sentinel
+	// Contexts is each type the package's non-test files declare that implements
+	// context.Context with an Err method of its own, Strings[c] "<path>.<name>" for each c: the
+	// capability census reads context.Context's Err as carrying no mapped error only while no type
+	// of the served program does, since a type that embeds a context takes its Err.
+	Contexts []int
+	// Rows is each type of the module whose value the package's non-test files hand on as a
+	// pgx.Row or a pgx.CollectableRow, Strings[r] "<path>.<name>" for each r: the capability census
+	// enters the Scan of such a type through those interfaces, and no other type's.
+	Rows []int
+	// Texts and Declarations are what the capability census's built-statement stops hash: each
+	// declared function with a string result, a call of a function of the module with a string
+	// or an integer parameter, or a QueryRow whose statement is no constant; and each
+	// package-level constant or variable of a string or an integer type (recordTexts).
+	Texts        []TextFunc
+	Declarations []TextDeclaration
+	// Taken is each function of the module, by TextName, that the package's non-test files name
+	// other than as a call's callee: a func value, whose parameters a closure cannot follow.
+	Taken []string
+}
+
+// Sentinel is a package-level error variable, Strings[Var] "<path>.<name>", and where its
+// declared value comes from; a result of a call is unread, named by its call.
+type Sentinel struct {
+	Var  int
+	From []Read
 }
 
 // Pos is a place in one of the package's files, Files[File], its line and its column as
@@ -281,9 +319,25 @@ type Function struct {
 	// DecisionChecks is each call of api's blockBoundError over a call of itemblocks.Check, the
 	// shared check of a body's decision block.
 	DecisionChecks []Pos
-	// Census is each place of the body the capability census reads a refusal, a test of one or a
-	// read of the stored rows at (CensusSite), in the order of the body's source.
+	// Census is each place of the body the capability census reads a refusal, a test of one, a
+	// read of the stored rows or a status written at (CensusSite), in the order of the body's
+	// source.
 	Census []CensusSite
+	// Returns is where each result of the function that is an error or a code comes from at its
+	// returns (Sink.Returns), which the capability census follows an error or a code into.
+	Returns []Returned
+	// FuncReturns is where each result of a func type comes from at its returns
+	// (Sink.FuncReturns), which the capability census follows a func value into.
+	FuncReturns []Returned
+	// RowStatements are the statements a stop of the capability census can pin in the function,
+	// each once: those of the reads of one row whose not-found the summary keeps (ReadNotFound's
+	// Name) and those whose QueryRow row a call hands on (Call.Rows).
+	RowStatements []RowStatement
+	// Assigns is each package-level variable the body assigns, takes the address of, or stores
+	// through (a field, an element or a pointee reached from it), by Strings[v], "<path>.<name>":
+	// the capability census reads a sentinel as itself, and a package outside the module as
+	// keeping no state of the module's, only while no body changes them.
+	Assigns []int
 	// Shape is what the capability census reads of the function's signature.
 	Shape Shape
 	// Unwraps is, for an Unwrap method that Shape marks Renders, the index + 1 in Strings of its
@@ -303,12 +357,16 @@ type CensusSite struct {
 	Kind CensusKind
 	// Name is Strings[Name], what the site names, "<path>.<name>": the type, the variable, the
 	// receiver or the predicate CensusKind says; for a LeavesError site, where the value goes
-	// (Package.Leaving).
+	// (Package.Leaving); for a WritesStatus site, the function outside the module it calls, empty
+	// for a WriteHeader call (StatusSite).
 	Name int
 	// Leaves is how a LeavesError site's value leaves its function, and Type the value's type,
 	// Strings[Type]; zero for any other site.
 	Leaves Leave
 	Type   int
+	// Status is how a WritesStatus site reads its status: the one a WriteHeader call writes, or
+	// each argument of the call of Name, by its index; nil for any other site.
+	Status []Read
 }
 
 // CensusKind is what a CensusSite is.
@@ -340,6 +398,9 @@ const (
 	// LeavesError is a send or a panic of a value whose type can hold an error (HoldsError), by
 	// how (Leave) and the channel a send is on (Package.Leaving).
 	LeavesError
+	// WritesStatus is a call that writes the answer's status (StatusSite), and how it reads that
+	// status (Status).
+	WritesStatus
 )
 
 // Shape marks what the capability census reads of a function's signature.
@@ -420,11 +481,48 @@ type Call struct {
 	// the function never assigns.
 	Inside []int
 	Holds  []Held
+	// Rows is each argument of type pgx.Row whose origin the capability census reads: Param -1 for
+	// a row a QueryRow on a DatabaseReceivers type or a pgx.BatchResults answers, -2 for such a row
+	// whose statement answers exactly one row (Sink.RowOrigin), and otherwise the calling
+	// function's own pgx.Row parameter, which it never assigns (Sink.RowOrigin).
+	Rows []Held
+	// InertVariadic is whether each argument the call gives its callee's variadic parameter is of an
+	// inert type, or a spread of a slice of the addresses of inert locals (Sink.InertVariadic): the
+	// capability census reads a Scan into destinations the callee takes from that parameter
+	// (ReadRowParam's Variadic) as inert only where it is.
+	InertVariadic bool
+	// Errors is where each argument given to a parameter of type error comes from (Sink.Origins),
+	// by its index; a spread to a variadic parameter has none. The capability census follows a
+	// parameter of the function the call runs to it.
+	Errors []ArgFrom
+	// Funcs is where each argument given to a parameter of a func type comes from as a func value
+	// (Sink.FuncOrigins), by its index, and the receiver of a method of a func type at index -1;
+	// a spread to a variadic parameter has none. The capability census follows a func parameter
+	// of the function the call runs to it.
+	Funcs []ArgFrom
+}
+
+// ArgFrom is an argument of a call, by its index, and where it comes from.
+type ArgFrom struct {
+	Index int
+	From  []Read
 }
 
 // Held is an argument of a call, by its index, that is the calling function's parameter Param.
+// For a row a QueryRow answers (Call.Rows' Param -1), Strings[Statement] is what a stop of the
+// calling function pins its statement by (Sink.rowPin): its hash, or "built <index>" for one built
+// at run time; empty where neither can.
 type Held struct {
 	Arg, Param int
+	Statement  int
+}
+
+// RowStatement is a statement a stop can pin: Strings[Hash] its hash (statementHash), OneRow that
+// a one-row stop can pin it too (oneRowStop), and Strings[Insert] the table such an INSERT inserts
+// into, empty for a SELECT.
+type RowStatement struct {
+	Hash, Insert int
+	OneRow       bool
 }
 
 // InterfaceStatement is one statement sent through an interface that may hold a bare pool.
@@ -578,11 +676,33 @@ type Interface struct {
 	Methods []Method
 }
 
-// Store is one variable or field, Strings[Var] its key, and each function the package stores in
-// it.
+// Store is one variable or field of a func type, or of a slice, an array or a map of them,
+// Strings[Var] its key, and what the package's non-test files write in it: Values each function a
+// write names, Params each parameter a write stores, which its function never assigns, and Open
+// whether a write stores anything else or takes its address. Strings[Elem-1] is the func type of a
+// slice's, an array's or a map's elements, whose writes through any other slice OpenElements holds;
+// 0 for a func.
 type Store struct {
 	Var    int
 	Values []Value
+	Params []StoredParam
+	Open   bool
+	Elem   int
+}
+
+// StoredParam is parameter Param of Functions[Func-1], which a write stores in a Store.
+type StoredParam struct {
+	Func, Param int
+}
+
+// Conversion is one conversion to the interface Strings[Interface], a named interface of the
+// module as types.TypeString writes it: of a value of the type Strings[From], a non-generic named
+// type of the module that declares each method of the interface itself; of a value of the
+// module's interface Strings[From] (Via); or of a value of any other type (Outside), Strings[From]
+// its text.
+type Conversion struct {
+	Interface, From int
+	Via, Outside    bool
 }
 
 func run(pass *analysis.Pass) (any, error) {

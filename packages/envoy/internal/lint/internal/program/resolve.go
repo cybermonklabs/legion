@@ -28,6 +28,9 @@ type Program struct {
 	byName          map[string][]*Func
 	nodes           map[*Package][]*Func
 	stored          map[string][]*Func
+	storedParams    map[string][]StoredParamOf
+	storedOpen      map[string]bool
+	openElements    map[string]bool
 	types           []*concrete
 	implementations map[string][]*Func
 }
@@ -166,6 +169,9 @@ func newProgram(packages []*Package) *Program {
 		byName:          map[string][]*Func{},
 		nodes:           map[*Package][]*Func{},
 		stored:          map[string][]*Func{},
+		storedParams:    map[string][]StoredParamOf{},
+		storedOpen:      map[string]bool{},
+		openElements:    map[string]bool{},
 		implementations: map[string][]*Func{},
 	}
 	for _, pkg := range packages {
@@ -200,11 +206,30 @@ func newProgram(packages []*Package) *Program {
 		}
 	}
 	for _, pkg := range packages {
+		for _, element := range pkg.OpenElements {
+			p.openElements[pkg.Strings[element]] = true
+		}
+	}
+	for _, pkg := range packages {
 		for _, store := range pkg.Stores {
 			key := pkg.Strings[store.Var]
+			unheld := false
 			for _, value := range store.Values {
-				p.stored[key] = appendNew(p.stored[key], p.resolve(pkg, value)...)
+				funcs := p.resolve(pkg, value)
+				p.stored[key] = appendNew(p.stored[key], funcs...)
+				unheld = unheld || len(funcs) == 0 && value.Func != 0
 			}
+			if unheld {
+				p.storedOpen[key] = true
+			}
+			for _, param := range store.Params {
+				if fn := p.function(pkg, param.Func); fn != nil {
+					p.storedParams[key] = append(p.storedParams[key], StoredParamOf{Func: fn, Param: param.Param})
+				} else {
+					p.storedOpen[key] = true
+				}
+			}
+			p.storedOpen[key] = p.storedOpen[key] || store.Open || store.Elem > 0 && p.openElements[pkg.Strings[store.Elem-1]]
 		}
 	}
 	for _, fn := range p.Functions {
@@ -235,6 +260,27 @@ func newProgram(packages []*Package) *Program {
 		}
 	}
 	return p
+}
+
+// StoredParamOf is a parameter of Func that a write stores in a variable or a field (Store).
+type StoredParamOf struct {
+	Func  *Func
+	Param int
+}
+
+// StoredIn is what the closure writes in the variable or field key (Store): the functions its
+// writes name, the parameters they store, and whether a write stores anything else, takes its
+// address, or writes an element of its func type through another slice or map. written is false
+// where no package of the closure writes it.
+func (p *Program) StoredIn(key string) (funcs []*Func, params []StoredParamOf, open, written bool) {
+	open, written = p.storedOpen[key]
+	return p.stored[key], p.storedParams[key], open, written
+}
+
+// Function is the function a Read's or a StoredParam's Func names in pkg (a Value's Func), or nil
+// where the closure keeps none.
+func (p *Program) Function(pkg *Package, index int) *Func {
+	return p.function(pkg, index)
 }
 
 // name is fn's name as Func.Name gives it.
@@ -440,7 +486,9 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 // "unfollowed" are its parameters (Function.Assigned, Function.Uses); "renders", "takes writer",
 // "takes code" and "unwraps <type>" its shape, and each census site "refusal literal", "refusal
 // conversion", "refusal var", "tests type", "tests var", "code", "reads" or "access" with what it
-// names, less the module's path, or "leaves <how> <type> <target>" (Package.Leaving). A call is
+// names, less the module's path, "leaves <how> <type> <target>" (Package.Leaving), or "status
+// <what it calls> <reads>" (Package.Writing), and "returns <result> <origins>" where a result that
+// is an error or a code comes from (Package.ReturnedText). A call is
 // "<index> <what it names>"; then, for a call of an interface method or through a variable or
 // field, "-> <what it runs>"; then "after <the calls that can come before it>", "passes <what it
 // is passed>", "hands <what the variables or fields it is handed hold>", "field <the receiver's
@@ -469,7 +517,22 @@ func (p *Program) String() string {
 					values = append(values, short(fn))
 				}
 			}
+			for _, param := range store.Params {
+				if fn := p.function(pkg, param.Func); fn != nil {
+					values = append(values, fmt.Sprintf("param %d of %s", param.Param, short(fn)))
+				}
+			}
+			if store.Open {
+				values = append(values, "open")
+			}
 			functions = append(functions, "store "+strings.TrimPrefix(pkg.Strings[store.Var], report.ModulePath+"/")+" {"+strings.Join(values, " ")+"}")
+		}
+		for _, sentinel := range pkg.Sentinels {
+			var from []string
+			for _, read := range sentinel.From {
+				from = append(from, pkg.readText(read))
+			}
+			functions = append(functions, "sentinel "+strings.TrimPrefix(pkg.Strings[sentinel.Var], report.ModulePath+"/")+" "+strings.Join(from, " or "))
 		}
 		header := fmt.Sprintf("%s (declares %d", strings.TrimPrefix(strings.TrimPrefix(pkg.Path, report.ModulePath), "/"), pkg.Declared)
 		if len(pkg.Imports) > 0 {
@@ -614,11 +677,21 @@ func (p *Program) render(fn *Func) string {
 		TestsVar: "tests var", NamesCode: "code", ReadsRows: "reads", CallsAccess: "access",
 	}
 	for _, site := range f.Census {
-		if site.Kind == LeavesError {
+		switch site.Kind {
+		case LeavesError:
 			items = append(items, "leaves "+fn.Package.Leaving(site))
+			continue
+		case WritesStatus:
+			items = append(items, fn.Package.Writing(site))
 			continue
 		}
 		items = append(items, kinds[site.Kind]+" "+strings.TrimPrefix(fn.Package.Strings[site.Name], report.ModulePath+"/"))
+	}
+	for _, returned := range f.Returns {
+		items = append(items, fn.Package.ReturnedText(returned))
+	}
+	for _, variable := range f.Assigns {
+		items = append(items, "changes "+strings.TrimPrefix(fn.Package.Strings[variable], report.ModulePath+"/"))
 	}
 	for index, site := range fn.Calls {
 		name := site.Name
@@ -685,6 +758,13 @@ func (p *Program) render(fn *Func) string {
 		}
 		for _, held := range site.Call.Holds {
 			item += fmt.Sprintf(" holds %d as %d", held.Arg, held.Param)
+		}
+		for _, argument := range site.Call.Errors {
+			var from []string
+			for _, read := range argument.From {
+				from = append(from, fn.Package.readText(read))
+			}
+			item += fmt.Sprintf(" error %d %s", argument.Index, strings.Join(from, " or "))
 		}
 		items = append(items, item)
 	}
