@@ -48,7 +48,9 @@ import (
 //     after it checks out the base branch. git lists an include's key whether or not it applies.
 //   - extensions.worktreeConfig on, which gives each worktree a configuration of its own
 //     (.git/worktrees/<name>/config.worktree) that a git run in another worktree reads and this
-//     read does not.
+//     read does not. A sparse checkout keeps its settings (core.sparseCheckout) in config.worktree
+//     under it, so unsetting it drops them; the refusal sends such a worktree's call to a directory
+//     outside the repository instead, where there is nothing to read.
 //
 // With both refused, every worktree of the repository reads the configuration this read saw, so
 // `gh pr checkout --worktree` and `gh issue develop --worktree`, which reuse only a linked worktree
@@ -103,7 +105,7 @@ func ghRepoGitConfigRefusal(ctx context.Context, env []string) error {
 		case (strings.HasPrefix(key, "include.") || strings.HasPrefix(key, "includeif.")) && name == "path":
 			return fmt.Errorf("the repository's git configuration (%s) sets %s, an include whose file, and whether git reads it, can change between this call's read and the git gh runs after it, so it sends nothing; unset it with `git config --unset-all %s`", origin, key, key)
 		case key == "extensions.worktreeconfig" && gitConfigTrue(value, hasValue):
-			return fmt.Errorf("the repository's git configuration (%s) sets %s, which gives each worktree a configuration of its own that a git gh runs in another worktree reads and this call does not, so it sends nothing; unset it with `git config --unset-all %s`", origin, key, key)
+			return fmt.Errorf("the repository's git configuration (%s) sets %s, which gives each worktree a configuration of its own that a git gh runs in another worktree reads and this call does not, so it sends nothing; unset it with `git config --unset-all %s`. In a sparse checkout, whose settings (core.sparseCheckout) git keeps in config.worktree under it, unsetting it drops them: run gh from a directory outside the repository instead, and name the repository with -R OWNER/NAME", origin, key, key)
 		case strings.HasPrefix(key, "http.") && name == "sslverify" && gitConfigTrue(value, hasValue):
 		case strings.HasPrefix(key, "http.") && (strings.HasPrefix(name, "ssl") || strings.HasPrefix(name, "proxy")):
 			return fmt.Errorf("the repository's git configuration (%s) sets %s, which would let the git gh runs send its token past a certificate check or to a proxy this call cannot see, so it sends nothing; unset it with `git config --unset-all %s`", origin, key, key)
