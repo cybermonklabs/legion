@@ -1,6 +1,7 @@
 package program
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -14,6 +15,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/objectpath"
+	"golang.org/x/tools/refactor/satisfy"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
@@ -96,8 +98,7 @@ type builder struct {
 	refs     map[Ref]int
 	strs     map[string]int
 	ifaces   map[string]int
-	encoder  *objectpath.Encoder
-	fields   map[*types.Package]map[*types.Var]string
+	keyer    *Keyer
 	writers  map[*types.TypeName]bool
 }
 
@@ -142,13 +143,23 @@ type node struct {
 	// interfaceMethods is the method of each of function.Interfaces, which record names in Strings.
 	interfaceMethods []string
 	// census is each of function.Census, and unwraps function.Unwraps, before record names them in
-	// Strings; leaves each of its LeavesError sites likewise.
-	census  []censusSite
-	unwraps string
-	leaves  []leaveSite
-	// effects is whether the body holds an effect a rule reads; handler and check whether it
-	// serves a route or is one of the checks a rule names; live whether it holds an effect or a
-	// call that can run one; recorded whether the summary keeps it, and index its place there.
+	// Strings; leaves each of its LeavesError sites likewise, statuses each of its WritesStatus
+	// sites, returns function.Returns and funcReturns function.FuncReturns.
+	census      []censusSite
+	unwraps     string
+	leaves      []leaveSite
+	statuses    []StatusSite
+	returns     []Returns
+	funcReturns []Returns
+	// sink is the body as Sink reads it (readStatus), and assigns the package-level variables the
+	// body changes (Function.Assigns).
+	sink    *Sink
+	assigns []*types.Var
+	// effects is whether the body holds an effect a rule reads, changes a package-level variable,
+	// or returns an error or a code the capability census follows (an origin other than nil and
+	// unread); handler and check whether it serves a route or is one of the checks a rule names;
+	// live whether it holds an effect or a call that can run one; recorded whether the summary
+	// keeps it, and index its place there.
 	effects, handler, check, live, recorded bool
 	index                                   int
 	function                                Function
@@ -197,8 +208,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 		refs:     map[Ref]int{},
 		strs:     map[string]int{},
 		ifaces:   map[string]int{},
-		encoder:  new(objectpath.Encoder),
-		fields:   map[*types.Package]map[*types.Var]string{},
+		keyer:    NewKeyer(),
 		writers:  map[*types.TypeName]bool{},
 	}
 	for _, file := range pass.Files {
@@ -619,7 +629,12 @@ func (b *builder) readEffects(n *node) {
 	}
 	b.readCensus(n)
 	b.readLeaves(n)
-	n.effects = holds(fn) || len(n.census) > 0 || len(n.leaves) > 0
+	b.readStatus(n)
+	followed := func(each Returns) bool {
+		return slices.ContainsFunc(each.From, func(origin Origin) bool { return origin.Kind != ReadUnread && origin.Kind != ReadNil })
+	}
+	n.effects = holds(fn) || len(n.census) > 0 || len(n.leaves) > 0 || len(n.statuses) > 0 || len(n.assigns) > 0 ||
+		slices.ContainsFunc(n.returns, followed) || slices.ContainsFunc(n.funcReturns, followed)
 	if n.object != nil {
 		switch guardName(n.object) {
 		case DecisionBlockRefusal, DecisionBlockCheck:
@@ -758,6 +773,11 @@ func (b *builder) keep() {
 	for _, n := range b.nodes {
 		n.live = n.effects
 	}
+	for _, n := range b.nodes {
+		if holder := b.storedParamHolder(n); holder != nil {
+			n.live, holder.live = true, true
+		}
+	}
 	// What a call names beside the package's own bodies, an interface method, a variable or a
 	// function of another package, is live or not from the start; only the bodies turn live as
 	// the loop below goes on, so a call that is not live yet is read again through them alone.
@@ -854,6 +874,14 @@ func (b *builder) record() {
 		// The path walk's order is read only by the calls the summary keeps.
 		walkPaths(n)
 		fn.Calls = b.recordCalls(n)
+		fn.Census, fn.Returns = b.recordStatus(n, fn.Census)
+		for _, each := range n.funcReturns {
+			fn.FuncReturns = append(fn.FuncReturns, Returned{Result: each.Result, From: b.reads(n, each.From)})
+		}
+		fn.RowStatements = b.recordRowStatements(n)
+		for _, variable := range n.assigns {
+			fn.Assigns = append(fn.Assigns, b.str(objectName(variable)))
+		}
 		for index := range fn.Interfaces {
 			fn.Interfaces[index].Method = b.str(n.interfaceMethods[index])
 		}
@@ -864,6 +892,11 @@ func (b *builder) record() {
 	}
 	b.recordTypes()
 	b.recordStores()
+	b.recordConversions()
+	b.recordSentinels()
+	b.recordContexts()
+	b.recordRows()
+	b.recordTexts()
 	for _, file := range b.sources {
 		for _, spec := range file.Imports {
 			if path, err := strconv.Unquote(spec.Path.Value); err == nil && report.InModule(path) {
@@ -879,6 +912,19 @@ func (b *builder) record() {
 			b.pkg.CopyLockAt = b.pos(lock.Pos())
 		}
 	}
+}
+
+// recordRowStatements is function.RowStatements: each statement of n's QueryRows that a stop can
+// pin (Sink.RowStatements).
+func (b *builder) recordRowStatements(n *node) []RowStatement {
+	if n.sink == nil {
+		return nil
+	}
+	var statements []RowStatement
+	for _, each := range n.sink.RowStatements() {
+		statements = append(statements, RowStatement{Hash: b.str(each.Hash), Insert: b.str(each.Insert), OneRow: each.OneRow})
+	}
+	return statements
 }
 
 // recordCalls writes each call of n that can run something a rule reads, in the path walk's
@@ -959,8 +1005,21 @@ func (b *builder) recordCalls(n *node) []Call {
 				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Param: param})
 			}
 		}
+		if n.sink != nil {
+			record.InertVariadic = n.sink.InertVariadic(c.expr)
+		}
 		for at, argument := range c.expr.Args {
 			typ := b.staticType(argument)
+			if pgxType(b.pass.TypesInfo.TypeOf(argument), "Row") && n.sink != nil {
+				switch read, always, param, hash := n.sink.RowOrigin(argument); {
+				case always:
+					record.Rows = append(record.Rows, Held{Arg: at, Param: -2})
+				case read:
+					record.Rows = append(record.Rows, Held{Arg: at, Param: -1, Statement: b.str(hash)})
+				case param >= 0:
+					record.Rows = append(record.Rows, Held{Arg: at, Param: param})
+				}
+			}
 			switch {
 			case typ == nil:
 			case runsInside(typ):
@@ -969,6 +1028,35 @@ func (b *builder) recordCalls(n *node) []Call {
 				if index, ok := b.parameter(n, argument); ok && !n.assigned[index] {
 					record.Holds = append(record.Holds, Held{Arg: at, Param: index})
 				}
+			}
+		}
+		if signature, ok := callSignature(b.pass.TypesInfo, c.expr); ok && n.sink != nil {
+			params := signature.Params()
+			for at, argument := range c.expr.Args {
+				var param types.Type
+				switch {
+				case signature.Variadic() && at >= params.Len()-1:
+					if !c.expr.Ellipsis.IsValid() {
+						param = params.At(params.Len() - 1).Type().(*types.Slice).Elem()
+					}
+				case at < params.Len():
+					param = params.At(at).Type()
+				}
+				if param == nil {
+					continue
+				}
+				if types.Identical(param, errorType) {
+					record.Errors = append(record.Errors, ArgFrom{Index: at, From: b.reads(n, n.sink.Origins(argument))})
+				}
+				if _, isFunc := param.Underlying().(*types.Signature); isFunc {
+					record.Funcs = append(record.Funcs, ArgFrom{Index: at, From: b.reads(n, n.sink.FuncOrigins(argument))})
+				}
+			}
+			if receiver := FuncReceiver(b.pass.TypesInfo, c.expr); receiver != nil {
+				record.Funcs = append(record.Funcs, ArgFrom{Index: -1, From: b.reads(n, n.sink.FuncOrigins(receiver))})
+			}
+			if b.calledFunction(c.expr) == nil {
+				record.Through = b.reads(n, n.sink.FuncOrigins(c.expr.Fun))
 			}
 		}
 		calls[index] = record
@@ -1175,105 +1263,550 @@ func (b *builder) recordTypes() {
 	}
 }
 
-// recordStores writes each function the non-test files store in a variable or a struct field:
-// assigned, declared with one, or written into a composite literal.
+// recordStores writes what the non-test files write in each variable or struct field of a func
+// type, or of a slice, an array or a map of them, and each function they store in any other
+// (Store): assigned, declared with one, written into a struct literal, or appended, and the func
+// types whose elements they write through a slice or a map that is no variable's or field's
+// (OpenElements).
 func (b *builder) recordStores() {
-	stored := map[string][]Value{}
+	stores := map[string]*storeWrites{}
 	var keys []string
-	store := func(target types.Object, value ast.Expr) {
-		variable, ok := target.(*types.Var)
-		if !ok {
-			return
-		}
-		var values []Value
-		for _, t := range b.functionValue(value) {
-			if b.targetLive(t) {
-				if v, ok := b.value(t); ok {
-					values = append(values, v)
-				}
+	open := map[string]bool{}
+	for _, n := range b.nodes {
+		b.readStores(n.body, n, stores, &keys, open)
+	}
+	for _, file := range b.sources {
+		for _, declared := range file.Decls {
+			if decl, ok := declared.(*ast.GenDecl); ok {
+				b.readStores(decl, nil, stores, &keys, open)
 			}
 		}
-		if len(values) == 0 {
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		each := stores[key]
+		store := Store{Var: b.str(key), Values: each.values, Params: each.params, Open: each.open}
+		if each.elem != "" {
+			store.Elem = b.str(each.elem) + 1
+		}
+		b.pkg.Stores = append(b.pkg.Stores, store)
+	}
+	for _, elem := range slices.Sorted(maps.Keys(open)) {
+		b.pkg.OpenElements = append(b.pkg.OpenElements, b.str(elem))
+	}
+}
+
+// recordConversions writes each conversion the non-test files make to a named interface of the
+// module (Conversion): refactor/satisfy's constraints, and each type assertion and type switch
+// case to one, whose value is the asserted value's.
+func (b *builder) recordConversions() {
+	info := b.pass.TypesInfo
+	finder := satisfy.Finder{Result: map[satisfy.Constraint]bool{}}
+	finder.Find(info, b.sources)
+	held := map[Conversion]bool{}
+	add := func(to, from types.Type) {
+		key := ModuleInterface(to)
+		if key == "" {
 			return
 		}
-		key := b.varKey(variable.Origin())
-		if _, held := stored[key]; !held {
-			keys = append(keys, key)
+		conversion := Conversion{Interface: b.str(key)}
+		switch {
+		case types.IsInterface(from):
+			if via := ModuleInterface(from); via != "" {
+				conversion.From, conversion.Via = b.str(via), true
+			} else {
+				conversion.From, conversion.Outside = b.str(types.TypeString(from, nil)), true
+			}
+		case moduleImplementation(to.Underlying().(*types.Interface), from):
+			conversion.From = b.str(types.TypeString(from, nil))
+		default:
+			conversion.From, conversion.Outside = b.str(types.TypeString(from, nil)), true
 		}
-		stored[key] = append(stored[key], values...)
+		if !held[conversion] {
+			held[conversion] = true
+			b.pkg.Conversions = append(b.pkg.Conversions, conversion)
+		}
 	}
-	info := b.pass.TypesInfo
+	for constraint := range finder.Result {
+		add(constraint.LHS, constraint.RHS)
+	}
 	for _, file := range b.sources {
 		ast.Inspect(file, func(visited ast.Node) bool {
-			switch n := visited.(type) {
-			case *ast.AssignStmt:
-				if len(n.Lhs) != len(n.Rhs) {
+			switch x := visited.(type) {
+			case *ast.TypeAssertExpr:
+				if x.Type != nil {
+					add(info.TypeOf(x.Type), info.TypeOf(x.X))
+				}
+			case *ast.TypeSwitchStmt:
+				var asserted ast.Expr
+				switch assign := x.Assign.(type) {
+				case *ast.AssignStmt:
+					asserted = assign.Rhs[0]
+				case *ast.ExprStmt:
+					asserted = assign.X
+				}
+				assertion, ok := asserted.(*ast.TypeAssertExpr)
+				if !ok {
 					break
 				}
-				for index, value := range n.Rhs {
-					switch target := ast.Unparen(n.Lhs[index]).(type) {
-					case *ast.Ident:
-						store(info.ObjectOf(target), value)
-					case *ast.SelectorExpr:
-						if selection, ok := info.Selections[target]; ok {
-							store(selection.Obj(), value)
-						} else {
-							store(info.Uses[target.Sel], value)
+				for _, clause := range x.Body.List {
+					for _, each := range clause.(*ast.CaseClause).List {
+						if t := info.TypeOf(each); t != nil {
+							add(t, info.TypeOf(assertion.X))
 						}
 					}
-				}
-			case *ast.ValueSpec:
-				for index, value := range n.Values {
-					if index < len(n.Names) {
-						store(info.Defs[n.Names[index]], value)
-					}
-				}
-			case *ast.KeyValueExpr:
-				if key, ok := n.Key.(*ast.Ident); ok {
-					store(info.Uses[key], n.Value)
 				}
 			}
 			return true
 		})
 	}
-	slices.Sort(keys)
-	for _, key := range keys {
-		b.pkg.Stores = append(b.pkg.Stores, Store{Var: b.str(key), Values: stored[key]})
+	slices.SortFunc(b.pkg.Conversions, func(x, y Conversion) int {
+		return cmp.Or(strings.Compare(b.pkg.Strings[x.Interface], b.pkg.Strings[y.Interface]), strings.Compare(b.pkg.Strings[x.From], b.pkg.Strings[y.From]))
+	})
+}
+
+// moduleImplementation reports whether t, a type that is no interface, is a named type of the
+// module with no type arguments, or a pointer to one, that declares each method of iface in the
+// module, its own or promoted from a type of the module.
+func moduleImplementation(iface *types.Interface, t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	if pointer, isPointer := types.Unalias(t).(*types.Pointer); isPointer {
+		named, ok = types.Unalias(pointer.Elem()).(*types.Named)
+	}
+	if !ok || named.TypeArgs().Len() > 0 || named.Obj().Pkg() == nil || !report.InModule(named.Obj().Pkg().Path()) {
+		return false
+	}
+	for method := range iface.Methods() {
+		object, _, _ := types.LookupFieldOrMethod(t, true, method.Pkg(), method.Name())
+		fn, ok := object.(*types.Func)
+		if !ok || fn.Pkg() == nil || !report.InModule(fn.Pkg().Path()) {
+			return false
+		}
+	}
+	return true
+}
+
+// callSignature is the signature of what c calls: a function, a method or a func value; ok is
+// false for a conversion and a builtin.
+func callSignature(info *types.Info, c *ast.CallExpr) (*types.Signature, bool) {
+	value, ok := info.Types[c.Fun]
+	if !ok || !value.IsValue() || value.IsBuiltin() {
+		return nil, false
+	}
+	signature, ok := value.Type.Underlying().(*types.Signature)
+	return signature, ok
+}
+
+// storeWrites is what the package writes in one variable or field (Store), elem the func type of
+// its elements, empty for a func.
+type storeWrites struct {
+	values []Value
+	params []StoredParam
+	open   bool
+	elem   string
+}
+
+// readStores reads the writes of root, the body of n or a package-level declaration (n nil), but
+// its function literals', each of which is a node of its own (recordStores).
+func (b *builder) readStores(root ast.Node, n *node, stores map[string]*storeWrites, keys *[]string, open map[string]bool) {
+	info := b.pass.TypesInfo
+	writes := func(variable *types.Var) *storeWrites {
+		key := b.varKey(variable.Origin())
+		if stores[key] == nil {
+			stores[key] = &storeWrites{}
+			*keys = append(*keys, key)
+		}
+		return stores[key]
+	}
+	write := func(target ast.Expr, value ast.Expr) {
+		if index, ok := ast.Unparen(target).(*ast.IndexExpr); ok {
+			if variable := storeVar(info, index.X); variable != nil {
+				if elem := funcElement(variable.Type()); elem != nil {
+					each := writes(variable)
+					each.elem = types.TypeString(elem, nil)
+					if value == nil {
+						each.open = true
+					} else {
+						b.storeFunc(each, value, n)
+					}
+				}
+			} else if elem := funcElement(info.TypeOf(index.X)); elem != nil {
+				open[types.TypeString(elem, nil)] = true
+			}
+			return
+		}
+		variable := storeVar(info, target)
+		if variable == nil {
+			return
+		}
+		_, isFunc := variable.Type().Underlying().(*types.Signature)
+		elem := funcElement(variable.Type())
+		switch {
+		case value == nil && (isFunc || elem != nil):
+			writes(variable).open = true
+		case isFunc:
+			b.storeFunc(writes(variable), value, n)
+		case elem != nil:
+			each := writes(variable)
+			each.elem = types.TypeString(elem, nil)
+			b.storeElements(each, variable, value, n)
+		case value != nil:
+			var values []Value
+			for _, t := range b.functionValue(value) {
+				if v, ok := b.value(t); ok && b.targetLive(t) {
+					values = append(values, v)
+				}
+			}
+			if len(values) > 0 {
+				each := writes(variable)
+				each.values = append(each.values, values...)
+			}
+		}
+	}
+	ast.Inspect(root, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.AssignStmt:
+			for index, target := range x.Lhs {
+				var value ast.Expr
+				if len(x.Lhs) == len(x.Rhs) && (x.Tok == token.ASSIGN || x.Tok == token.DEFINE) {
+					value = x.Rhs[index]
+				}
+				write(target, value)
+			}
+		case *ast.ValueSpec:
+			for index, name := range x.Names {
+				var value ast.Expr
+				if len(x.Values) == len(x.Names) {
+					value = x.Values[index]
+				}
+				if len(x.Values) > 0 || value != nil {
+					write(name, value)
+				}
+			}
+		case *ast.RangeStmt:
+			if x.Tok == token.ASSIGN {
+				for _, target := range []ast.Expr{x.Key, x.Value} {
+					if target != nil {
+						write(target, nil)
+					}
+				}
+			}
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				write(x.X, nil)
+			}
+		case *ast.CompositeLit:
+			structure, ok := info.TypeOf(x).Underlying().(*types.Struct)
+			if !ok {
+				break
+			}
+			for index, element := range x.Elts {
+				field, value := (*types.Var)(nil), element
+				if pair, ok := element.(*ast.KeyValueExpr); ok {
+					key, _ := pair.Key.(*ast.Ident)
+					if key != nil {
+						field, _ = info.Uses[key].(*types.Var)
+					}
+					value = pair.Value
+				} else if index < structure.NumFields() {
+					field = structure.Field(index)
+				}
+				if field != nil {
+					b.writeField(field, value, n, writes)
+				}
+			}
+		case *ast.CallExpr:
+			if ident, ok := ast.Unparen(x.Fun).(*ast.Ident); ok && len(x.Args) == 2 {
+				if builtin, ok := info.Uses[ident].(*types.Builtin); ok && builtin.Name() == "copy" {
+					write(&ast.IndexExpr{X: x.Args[0]}, nil)
+				}
+			}
+		}
+		return true
+	})
+}
+
+// writeField reads value written into field by a struct literal of root's (readStores).
+func (b *builder) writeField(field *types.Var, value ast.Expr, n *node, writes func(*types.Var) *storeWrites) {
+	_, isFunc := field.Type().Underlying().(*types.Signature)
+	elem := funcElement(field.Type())
+	switch {
+	case isFunc:
+		b.storeFunc(writes(field), value, n)
+	case elem != nil:
+		each := writes(field)
+		each.elem = types.TypeString(elem, nil)
+		b.storeElements(each, field, value, n)
+	default:
+		var values []Value
+		for _, t := range b.functionValue(value) {
+			if v, ok := b.value(t); ok && b.targetLive(t) {
+				values = append(values, v)
+			}
+		}
+		if len(values) > 0 {
+			each := writes(field)
+			each.values = append(each.values, values...)
+		}
 	}
 }
 
-// varKey names a variable or a struct field the same way in every pass that can name it: a
-// package-level variable by its package's path and its name, a field of a package-level named
-// type (or of a package-level variable of a struct type) by that name and the fields that lead
-// to it, any other through objectpath; and a variable no other package can name (a local, a field
-// of a local type) by its package and its place.
+// storedParamHolder is the function whose parameter n's own body writes into a variable or a
+// field of a func type, or of a slice, an array or a map of them, which a Store keeps as one of
+// its Params; nil where its body writes none. Both are kept, since the census follows the
+// parameter at that function's calls.
+func (b *builder) storedParamHolder(n *node) *node {
+	info := b.pass.TypesInfo
+	var holder *node
+	param := func(value ast.Expr) {
+		ident, ok := ast.Unparen(value).(*ast.Ident)
+		if !ok || holder != nil {
+			return
+		}
+		variable, ok := info.Uses[ident].(*types.Var)
+		if !ok {
+			return
+		}
+		for each := n; each != nil; each = each.within {
+			if each.sig != nil && slices.Contains(slices.Collect(each.sig.Params().Variables()), variable) {
+				holder = each
+				return
+			}
+		}
+	}
+	held := func(target ast.Expr) bool {
+		variable := storeVar(info, target)
+		if variable == nil {
+			return false
+		}
+		_, isFunc := variable.Type().Underlying().(*types.Signature)
+		return isFunc || funcElement(variable.Type()) != nil
+	}
+	ast.Inspect(n.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.AssignStmt:
+			if len(x.Lhs) != len(x.Rhs) {
+				break
+			}
+			for index, target := range x.Lhs {
+				if !held(target) {
+					continue
+				}
+				value := x.Rhs[index]
+				if c, ok := ast.Unparen(value).(*ast.CallExpr); ok && len(c.Args) > 1 {
+					for _, element := range c.Args[1:] {
+						param(element)
+					}
+				}
+				param(value)
+			}
+		case *ast.KeyValueExpr:
+			if key, ok := x.Key.(*ast.Ident); ok {
+				if field, ok := info.Uses[key].(*types.Var); ok && field.IsField() {
+					if _, isFunc := field.Type().Underlying().(*types.Signature); isFunc || funcElement(field.Type()) != nil {
+						param(x.Value)
+					}
+				}
+			}
+		}
+		return holder == nil
+	})
+	return holder
+}
+
+// storeFunc reads value, a func value n (nil for a package-level declaration) writes into a
+// Store: a function it names (open where the summary keeps none of it), nil, a parameter of n or
+// of a function whose body holds n, which that function never assigns; any other value is open.
+func (b *builder) storeFunc(each *storeWrites, value ast.Expr, n *node) {
+	if targets := b.functionValue(value); len(targets) > 0 {
+		for _, t := range targets {
+			if v, ok := b.value(t); ok {
+				each.values = append(each.values, v)
+			} else {
+				each.open = true
+			}
+		}
+		return
+	}
+	ident, ok := ast.Unparen(value).(*ast.Ident)
+	if !ok {
+		each.open = true
+		return
+	}
+	switch object := b.pass.TypesInfo.Uses[ident].(type) {
+	case *types.Nil:
+		return
+	case *types.Var:
+		for holder := n; holder != nil; holder = holder.within {
+			if holder.sig == nil {
+				continue
+			}
+			index := slices.Index(slices.Collect(holder.sig.Params().Variables()), object)
+			if index < 0 {
+				continue
+			}
+			if holder.recorded && holder.sink != nil && holder.sink.unassigned(index) {
+				each.params = append(each.params, StoredParam{Func: holder.index + 1, Param: index})
+				return
+			}
+			break
+		}
+	}
+	each.open = true
+}
+
+// storeElements reads value, a slice, an array or a map of func values written into variable
+// (storeFunc for each element): a literal, an append to variable itself, to nil or to a literal,
+// variable itself or a slicing of it, or nil; any other value is open.
+func (b *builder) storeElements(each *storeWrites, variable *types.Var, value ast.Expr, n *node) {
+	info := b.pass.TypesInfo
+	same := func(expression ast.Expr) bool {
+		if slice, ok := ast.Unparen(expression).(*ast.SliceExpr); ok {
+			expression = slice.X
+		}
+		held := storeVar(info, expression)
+		return held != nil && held.Origin() == variable.Origin()
+	}
+	switch x := ast.Unparen(value).(type) {
+	case *ast.Ident:
+		if _, isNil := info.Uses[x].(*types.Nil); isNil || same(x) {
+			return
+		}
+	case *ast.SelectorExpr, *ast.SliceExpr:
+		if same(x) {
+			return
+		}
+	case *ast.CompositeLit:
+		for _, element := range x.Elts {
+			if pair, ok := element.(*ast.KeyValueExpr); ok {
+				element = pair.Value
+			}
+			b.storeFunc(each, element, n)
+		}
+		return
+	case *ast.CallExpr:
+		builtin, _ := ast.Unparen(x.Fun).(*ast.Ident)
+		if builtin == nil || len(x.Args) == 0 {
+			break
+		}
+		if called, ok := info.Uses[builtin].(*types.Builtin); !ok || called.Name() != "append" {
+			break
+		}
+		if !same(x.Args[0]) {
+			b.storeElements(each, variable, x.Args[0], n)
+		}
+		if x.Ellipsis.IsValid() {
+			if len(x.Args) == 2 {
+				b.storeElements(each, variable, x.Args[1], n)
+			} else {
+				each.open = true
+			}
+			return
+		}
+		for _, element := range x.Args[1:] {
+			b.storeFunc(each, element, n)
+		}
+		return
+	}
+	each.open = true
+}
+
+// storeVar is the variable or field expression names; nil for any other expression.
+func storeVar(info *types.Info, expression ast.Expr) *types.Var {
+	switch x := ast.Unparen(expression).(type) {
+	case *ast.Ident:
+		variable, _ := info.ObjectOf(x).(*types.Var)
+		return variable
+	case *ast.SelectorExpr:
+		if selection, ok := info.Selections[x]; ok {
+			variable, _ := selection.Obj().(*types.Var)
+			return variable
+		}
+		variable, _ := info.Uses[x.Sel].(*types.Var)
+		return variable
+	}
+	return nil
+}
+
+// funcElement is the element type of t, a slice, an array or a map of func values; nil for any
+// other type.
+func funcElement(t types.Type) types.Type {
+	var elem types.Type
+	switch container := t.Underlying().(type) {
+	case *types.Slice:
+		elem = container.Elem()
+	case *types.Array:
+		elem = container.Elem()
+	case *types.Map:
+		elem = container.Elem()
+	default:
+		return nil
+	}
+	if _, isFunc := elem.Underlying().(*types.Signature); !isFunc {
+		return nil
+	}
+	return elem
+}
+
+// varKey names a variable or a struct field the same way in every pass that can name it
+// (Keyer.Key); and a variable no other package can name (a local, a field of a local type) by its
+// package and its place.
 func (b *builder) varKey(v *types.Var) string {
 	if v.Pkg() == nil {
 		return v.Name()
 	}
+	if key := b.keyer.Key(v); key != "" {
+		return key
+	}
 	path := v.Pkg().Path()
-	if v.Parent() == v.Pkg().Scope() {
-		return path + "." + v.Name()
-	}
-	if v.IsField() {
-		if name, ok := b.fieldNames(v.Pkg())[v]; ok {
-			return path + "." + name
-		}
-	}
-	if encoded, err := b.encoder.For(v); err == nil {
-		return path + "#" + string(encoded)
-	}
 	if p := b.pos(v.Pos()); p.File >= 0 && v.Pkg() == b.pass.Pkg {
 		return fmt.Sprintf("%s@%s:%d:%d.%s", path, b.pkg.Files[p.File], p.Line, p.Column, v.Name())
 	}
 	return path + "@" + v.Name()
 }
 
+// Keyer names a variable or a struct field the same way in every pass that can name it (Key).
+type Keyer struct {
+	encoder *objectpath.Encoder
+	fields  map[*types.Package]map[*types.Var]string
+}
+
+// NewKeyer is a Keyer with nothing read yet.
+func NewKeyer() *Keyer {
+	return &Keyer{encoder: new(objectpath.Encoder), fields: map[*types.Package]map[*types.Var]string{}}
+}
+
+// Key is v's key: a package-level variable by its package's path and its name, a field of a
+// package-level named type (or of a package-level variable of a struct type) by that name and the
+// fields that lead to it, and any other through objectpath; "" where none names it.
+func (k *Keyer) Key(v *types.Var) string {
+	if v.Pkg() == nil {
+		return ""
+	}
+	path := v.Pkg().Path()
+	if v.Parent() == v.Pkg().Scope() {
+		return path + "." + v.Name()
+	}
+	if v.IsField() {
+		if name, ok := k.fieldNames(v.Pkg())[v]; ok {
+			return path + "." + name
+		}
+	}
+	if encoded, err := k.encoder.For(v); err == nil {
+		return path + "#" + string(encoded)
+	}
+	return ""
+}
+
 // fieldNames names each field of pkg's package-level named struct types, and of its package-level
 // variables of a struct type, by the name of the type or variable and the fields that lead to it
 // through struct types that are no named types.
-func (b *builder) fieldNames(pkg *types.Package) map[*types.Var]string {
-	if names, ok := b.fields[pkg]; ok {
+func (k *Keyer) fieldNames(pkg *types.Package) map[*types.Var]string {
+	if names, ok := k.fields[pkg]; ok {
 		return names
 	}
 	names := map[*types.Var]string{}
@@ -1302,6 +1835,6 @@ func (b *builder) fieldNames(pkg *types.Package) map[*types.Var]string {
 			walk(object.Type(), name)
 		}
 	}
-	b.fields[pkg] = names
+	k.fields[pkg] = names
 	return names
 }

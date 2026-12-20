@@ -128,13 +128,20 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 	requireActingToken(t, "the stored resolution's", resolution.Actor.Act, actingSession, token, model.ScopePerson, model.ScopeApprove)
 	requirePersonActor(t, "the ask.resolved event's", latestAskEventActor(t, database, byAgent, "ask.resolved"), "alice")
 
-	// An approval request is answered with its two options, by whoever may answer it.
+	// An approval request is answered with its two options, by whoever may answer it, on either
+	// version: PUT /api/v2/asks/{id}/state with the state declined is the same decline.
 	approval := openApprovalAsk(t, handler, issue.PrimaryArtifactID)
 	requireNotDeclinable(t, "a person's decline of an approval request",
 		dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+approval+"/decline", declineBody(&note), "alice"))
 	requireNotDeclinable(t, "an agent's decline of an approval request with the person's token",
 		agentRequest(t, handler, http.MethodPost, "/api/v1/asks/"+approval+"/decline?session="+actingSession,
 			declineBody(nil), token.Token))
+	requireNotDeclinable(t, "a person's decline of an approval request on /api/v2",
+		dispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+approval+"/state",
+			map[string]any{"state": "declined", "reason": note}, "alice"))
+	requireNotDeclinable(t, "an agent's decline of an approval request on /api/v2 with the person's token",
+		agentRequest(t, handler, http.MethodPut, "/api/v2/asks/"+approval+"/state",
+			map[string]any{"state": "declined", "actor": map[string]any{"kind": "session", "id": actingSession}}, token.Token))
 	requireAskState(t, database, "after the refused declines", approval, "open")
 	options := []string{}
 	for _, option := range readBlockAsk(t, handler, approval).Options {

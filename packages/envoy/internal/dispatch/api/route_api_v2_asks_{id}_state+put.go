@@ -37,7 +37,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"and its rule; " +
 			"400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request " +
 			"changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its " +
-			"state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND.",
+			"state refuses, 409 ISSUE_CLOSED on a closed issue. 404 ASK_NOT_FOUND for an id no ask has and, before " +
+			"every rule over what the stored ask holds, for an ask the caller may not read: one of a project it does " +
+			"not read, or of an agent's conversation that the conversation's rule does not let it read.",
 		Handler:  s.putAskStateV2,
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{

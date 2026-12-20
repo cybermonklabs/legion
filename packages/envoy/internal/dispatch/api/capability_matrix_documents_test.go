@@ -77,7 +77,9 @@ func matrixSpecOf(key string) map[string]string {
 const matrixWaitingSummary = "The matrix's first summary of what the human approves."
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name: "documents",
+	name:    "documents",
+	private: matrixDocumentsPrivate,
+	public:  matrixDocuments,
 	options: func(*testing.T) testServerOptions {
 		return testServerOptions{specRoots: matrixDocumentIssue(matrixDocumentsSpecRoot)}
 	},
@@ -240,7 +242,8 @@ var capabilityMatrixDocumentsCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantRuleAtCall("PRECONDITION_FAILED"), nil)},
 	{tool: "dispatch_doc_edit", state: "replace-naming-no-with",
 		lookup: matrixDocument(matrixEdited), policy: map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "alpha"}}},
-		want: matrixIssuesWant(wantDenied("REPLACE_FIELDS"), nil)},
+		want:       matrixIssuesWant(wantDenied("REPLACE_FIELDS"), nil),
+		restricted: matrixBodyBeforeTheTarget("REPLACE_FIELDS")},
 	{tool: "dispatch_doc_edit", state: "deleted",
 		lookup: matrixDocument(matrixMarked), policy: map[string]any{"ops": matrixEditOps},
 		want: matrixIssuesWant(wantDenied("ARTIFACT_DELETED"), nil)},
@@ -300,7 +303,10 @@ var capabilityMatrixDocumentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_request_approval", state: "actor-of-another-session",
 		lookup: matrixDocument(matrixApprovedByActor), policy: map[string]any{"summary": "A session asks for this approval.", "actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},
-		want:  matrixIssuesWant(wantAllowed(), matrixProvingSession)},
+		want:  matrixIssuesWant(wantAllowed(), matrixProvingSession),
+		// The approval request reads its document before its actor, and answers a document its
+		// caller does not see 404 ARTIFACT_NOT_FOUND.
+		restricted: new(wantTargetNotReadable())},
 	{tool: "dispatch_request_approval", state: "private-project",
 		lookup: matrixPrivateProjectDocument, policy: map[string]any{"summary": "A private document's approval."},
 		want: matrixPrivateDocumentWant(wantAllowed())},

@@ -21,8 +21,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"under a new Idempotency-Key, since the key keeps this 409. A message of a closed issue is deleted too. A " +
 			"message of a conversation with no issue is 409 NOT_AN_ISSUE_MESSAGE, and a second delete is 409 " +
 			"POST_DELETED. Answers the message as the delete leaves it and appends message.deleted. 404 " +
-			"MESSAGE_NOT_FOUND for an id no message has and, before every rule above, for a message of a project the " +
-			"caller does not read.",
+			"MESSAGE_NOT_FOUND for an id no message has and, before every rule above, for a message the caller may not " +
+			"read: one of a project it does not read, or a message of a conversation with no issue that the " +
+			"conversation's rule does not let it read.",
 		Handler:  s.deleteMessageV2,
 		Resource: "messages", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},

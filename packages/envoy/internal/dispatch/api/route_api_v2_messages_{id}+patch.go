@@ -18,7 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"of a conversation with no issue is 409 NOT_AN_ISSUE_MESSAGE, and a deleted message 409 POST_DELETED. " +
 			"Answers the message and appends message.edited. 400 INVALID_MESSAGE for an empty body, 400 CAP_EXCEEDED " +
 			"past a bound. 404 MESSAGE_NOT_FOUND for an id no message has and, before every rule above, for a message " +
-			"of a project the caller does not read.",
+			"the caller may not read: one of a project it does not read, or a message of a conversation with no issue " +
+			"that the conversation's rule does not let it read.",
 		Handler:  s.editMessageV2,
 		Resource: "messages", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: editMessageInput{}},

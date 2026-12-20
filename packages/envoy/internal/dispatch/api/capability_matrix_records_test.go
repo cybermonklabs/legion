@@ -46,6 +46,12 @@ const (
 	matrixResultRecorder  = "ses_matrix_recorder"
 )
 
+// matrixPrivateResult is the pass the records family's fill records on k1 of matrixSharedCheck's
+// private parent as matrixResultRecorder, as it records its other results: a class that cannot
+// read that project is answered as for a missing result, before the retraction asks who may
+// retract it.
+const matrixPrivateResult = `select id::text from check_results where issue_key = 'MXRECP-1'`
+
 // The lenses the records family's fill writes on matrixLenses' spec as brokerTestPerson: one
 // reserved for its author, and one the person then took gone. matrixMissingLens is a lens no node
 // holds.
@@ -67,7 +73,9 @@ var (
 const matrixRecordsAssignee = "matrix-records-assignee@example.com"
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name: "records",
+	name:    "records",
+	private: matrixRecordsPrivate,
+	public:  matrixRecords,
 	options: func(t *testing.T) testServerOptions {
 		return matrixRecordsServers(t, nil)
 	},
@@ -122,10 +130,10 @@ func matrixRecordsServers(t *testing.T, calls *atomic.Int64) testServerOptions {
 
 // fillCapabilityMatrixRecords files the records family's states: the three projects, the issues
 // of matrixRecords in the order of their constants, the Verification documents that make k1 a
-// check of both matrixSharedCheck and its private parent, the two results, the default repository
-// of matrixRecords, so a record's call asks GitHub of its commit, the delivery-rank setting no
-// project holds, the source, the signed-in assignee, the lenses and the deleted document, and then
-// matrixRecordsPrivate made private.
+// check of both matrixSharedCheck and its private parent, the two results of matrixResults and the
+// one of the private parent, the default repository of matrixRecords, so a record's call asks
+// GitHub of its commit, the delivery-rank setting no project holds, the source, the signed-in
+// assignee, the lenses and the deleted document, and then matrixRecordsPrivate made private.
 func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error {
 	for _, project := range []string{matrixRecords, matrixRecordsPrivate, matrixRecordsSourced} {
 		requireTaken(t, "create project "+project, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -156,6 +164,7 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 	requireTaken(t, "retract a result", fill.asPerson(t, http.MethodPut, "/api/v2/results/"+retracted.ID+"/state", map[string]any{
 		"state": "retracted", "reason": matrixRetractedReason,
 	}), http.StatusOK)
+	recordResultAsSession(t, fill.handler, parent.Key, matrixResultRecorder, resultBody("k1", "pass", headCommit, nil))
 	requireTaken(t, "close "+matrixRecord(matrixClosedHandoffs), fill.asPerson(t, http.MethodPatch, "/api/v1/issues/"+matrixRecord(matrixClosedHandoffs), map[string]any{"status": "done"}), http.StatusOK)
 	notes := uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixLenses), "notes.md", "# Notes\n\nA document an earlier build deleted.\n")
 	for _, statement := range []struct {
@@ -300,12 +309,21 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		lookup:   map[string]string{"retract": matrixRetractedResult},
 		withheld: map[string]any{"reason": "Another reason altogether."},
 		want:     matrixRecordsWant(wantDenied("RETRACTION_FORBIDDEN"), map[string]matrixWant{"browser": wantRuleAtCall("RESULT_RETRACTED")}, matrixOtherPersons)},
+	{tool: "dispatch_result", state: "retract-a-missing-result",
+		targets: map[string]string{"retract": capabilityMissingID}, policy: map[string]any{"reason": "No run recorded it."},
+		want: matrixRecordsWant(wantTargetHidden(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})},
+	{tool: "dispatch_result", state: "retract-a-private-result",
+		lookup: map[string]string{"retract": matrixPrivateResult}, policy: map[string]any{"reason": "The run was stale."},
+		want: matrixRecordsWant(wantTargetHidden(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")})},
 	{tool: "dispatch_result", state: "unknown-check",
 		targets: map[string]string{"issue": matrixRecord(matrixResults)}, policy: map[string]any{"check": "k9", "verdict": "fail", "commit": headCommit},
 		want: matrixRecordsWant(wantDenied("UNKNOWN_CHECK"))},
 	{tool: "dispatch_result", state: "a-check-its-private-parent-shares",
 		targets: map[string]string{"issue": matrixRecord(matrixSharedCheck)}, policy: map[string]any{"check": "k1", "verdict": "fail", "commit": headCommit},
-		want: matrixRecordsWant(wantDenied("CHECK_AMBIGUOUS"), map[string]matrixWant{"project-scoped": wantRuleAtCall("CHECK_PROVED_BY_CI")})},
+		want: matrixRecordsWant(wantDenied("CHECK_AMBIGUOUS"), map[string]matrixWant{"project-scoped": wantRuleAtCall("CHECK_PROVED_BY_CI")}),
+		// resolveCheckRows counts a check of each private project its token lists, and the unseen
+		// class's token lists the parent's.
+		unseen: new(wantDenied("CHECK_AMBIGUOUS"))},
 	{tool: "dispatch_result", state: "record",
 		targets: map[string]string{"issue": matrixRecord(matrixResults)},
 		policy:  map[string]any{"check": "k1", "verdict": "pass", "commit": headCommit, "negative_control": "Removed the guard and the test failed."},
@@ -356,7 +374,8 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		want: matrixRecordsWant(wantDenied("SOURCE_NOT_FOUND"))},
 	{tool: "dispatch_architecture_sync", state: "a-repo-of-no-owner",
 		targets: map[string]string{"project": matrixRecordsSourced}, policy: map[string]any{"repo": "matrix-no-owner"},
-		want: matrixRecordsWant(wantDenied("SOURCE_INPUT"))},
+		want:       matrixRecordsWant(wantDenied("SOURCE_INPUT")),
+		restricted: matrixBodyBeforeTheTarget("SOURCE_INPUT")},
 	{tool: "dispatch_architecture_sync", state: "missing-project",
 		targets: map[string]string{"project": "MXNONE"},
 		want:    matrixRecordsWant(wantTargetNotReadable(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})},
@@ -371,7 +390,8 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		want:     matrixRecordsWant(wantDenied("ISSUE_CLOSED"), matrixAtBrowser)},
 	{tool: "dispatch_handoff_write", state: "body-of-no-object",
 		targets: map[string]string{"issue": matrixRecord(matrixHandoffs)}, policy: map[string]any{"phase": "implement", "body": "[1]"},
-		want: matrixRecordsWant(wantDenied("HANDOFF_INPUT"), matrixAtBrowser)},
+		want:       matrixRecordsWant(wantDenied("HANDOFF_INPUT"), matrixAtBrowser),
+		restricted: matrixBodyBeforeTheTarget("HANDOFF_INPUT")},
 	{tool: "dispatch_handoff_write", state: "actor-of-another-session",
 		targets: map[string]string{"issue": matrixRecord(matrixHandoffs)}, policy: map[string]any{"phase": "review", "actor": matrixOtherSession},
 		withheld: map[string]any{"body": `{"note": "A handoff naming another session."}`},
@@ -400,14 +420,17 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 	{tool: "dispatch_lens", state: "project-lens-on-an-author-only-lens",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)},
 		policy:  map[string]any{"on": lensAddress(matrixAuthorLens), "kind": "inversion", "visibility": graphstore.VisibilityProject},
-		want:    matrixRecordsWant(wantTargetNotReadable(), matrixLensAuthor)},
+		want:    matrixRecordsWant(wantTargetNotReadable(), matrixLensAuthor),
+		// An author-only lens is its author's alone, and the unseen class's person is not its author.
+		unseen: &matrixUnseenTarget},
 	{tool: "dispatch_lens", state: "author-only",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)},
 		policy:  map[string]any{"on": matrixLensSpec, "kind": "botec", "visibility": graphstore.VisibilityAuthor},
 		want:    matrixRecordsWant(wantAllowed(), map[string]matrixWant{"shared-agent": wantDenied("AUTHOR_NAMES_NOBODY")})},
 	{tool: "dispatch_lens", state: "blank-finding",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, policy: map[string]any{"on": matrixLensSpec, "kind": "trade-off", "findings": []any{"   "}},
-		want: matrixRecordsWant(wantDenied("LENS_INPUT"))},
+		want:       matrixRecordsWant(wantDenied("LENS_INPUT")),
+		restricted: matrixBodyBeforeTheTarget("LENS_INPUT")},
 	{tool: "dispatch_lens", state: "actor-of-another-session",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)},
 		policy:  map[string]any{"on": matrixLensSpec, "kind": "trade-off", "actor": matrixOtherSession},

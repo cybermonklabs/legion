@@ -49,6 +49,14 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 	return s.loadComment(ctx, tx, id)
 }
 
+// requireCommentReads holds the caller of a write to the comment the path's {id} names to what it
+// may read (requireCallerReads): one it may not read is answered as the write's prologue answers a
+// missing comment (lockedComment, lockedCommentAllowingClosed: pgx.ErrNoRows), on every version
+// that mounts the write. Each write asks it before it opens its transaction.
+func (s *server) requireCommentReads(w http.ResponseWriter, r *http.Request) bool {
+	return s.requireCallerReads(w, r, pgx.ErrNoRows, projectPathComment)
+}
+
 // correctionActor is the writer of a write that records who made it and takes every credential:
 // a correction, an edit or a delete, of a comment (editCommentAs, deleteCommentAs) or of an issue
 // message (editMessageAs, deleteMessageAs, message_corrections.go); a document's title correction
@@ -242,6 +250,9 @@ func (s *server) reopenComment(w http.ResponseWriter, r *http.Request) {
 // resolved who acts: the work of POST /api/v1/comments/{id}/reopen and of PUT
 // /api/v2/comments/{id}/state {state: open}. It answers the comment itself, or the refusal.
 func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+	if !s.requireCommentReads(w, r) {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -377,6 +388,9 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if err := editCommentRefusal(input, match != nil); err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !s.requireCommentReads(w, r) {
 		return
 	}
 	tx, err := s.begin(r.Context())
@@ -663,6 +677,9 @@ func (s *server) commentAction(w http.ResponseWriter, r *http.Request, action st
 // {state: resolved, accepted or rejected}. It answers the comment itself, an accept with
 // whether its text was lost (acceptedComment), or the refusal.
 func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
+	if !s.requireCommentReads(w, r) {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

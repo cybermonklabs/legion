@@ -191,7 +191,7 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 // ETag the request's If-Match names (commentBodyPrecondition). A request whose If-Match names no
 // ETag is refused 400 PRECONDITION_REQUIRED before anything is locked.
 func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireAuthenticated(w, r) || !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	match, named := ifMatchOf(r)

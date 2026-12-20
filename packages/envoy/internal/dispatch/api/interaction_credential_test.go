@@ -14,8 +14,10 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -97,7 +99,9 @@ func (c interactionCredential) references(t *testing.T, handler http.Handler, di
 //     under her live run with an Idempotency-Key, sent again under the same key and run header
 //     once the run has ended, is answered its stored 201 with the same comment, and the store
 //     holds the one comment and its one changed_by_run; the same key with no run header is
-//     422 KEY_REUSED.
+//     422 KEY_REUSED. A keyed edit of a comment written under the run, sent again under the
+//     ended run once alice no longer reads the comment, is answered as an edit of an id that no
+//     comment holds.
 //   - The node, its authored_by and each frame value are written before either projected row, in
 //     the one transaction of their writer: triggers in the test's own database fail the write
 //     before the projected row and after it and find neither side afterwards, record the
@@ -377,7 +381,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		t.Errorf("comment %s holds %d changed_by_run tuples to run %s after a second write under it, want the one", comment, held, run)
 	}
 	requireARunOfNobodyIsReadByNobody(t, handler, server, database, []interactionCredential{alice, bob, cookie, shared})
-	requireARepeatAfterItsRunEndedReadsTheWrite(t, handler, database, alice, issue, run)
+	requireARepeatAfterItsRunEndedReadsTheWrite(t, handler, server, database, alice, issue, run)
 	return run, comment
 }
 
@@ -390,7 +394,13 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 // nothing more is stored. Ending the run moves its going_requests.ends_at into the past, as
 // runWindowAhead moved it ahead: that row is what the run check reads (readLiveGoingRun). A fresh
 // comment under the ended run is refused first, so the replay is read off a run the check refuses.
-func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Handler, database *store.Store, alice interactionCredential, issue, run string) {
+//
+// An edit of a comment that alice's token made under the live run with a key of its own is a
+// write of the row its path names: once the issue's project is private and owned by another
+// person, so that alice no longer reads the comment, the same keyed edit sent again under the
+// ended run is answered as an edit of an id that no comment holds, and not its stored 200. The
+// project is made public again afterwards.
+func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Handler, server *server, database *store.Store, alice interactionCredential, issue, run string) {
 	ctx := context.Background()
 	const key = "a-comment-repeated-after-its-run-ended"
 	const words = "The comment alice's token wrote under a key for its run."
@@ -418,6 +428,26 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 		t.Fatalf("write the keyed comment under the run with %s: status=%d body=%s", alice.name, first.Code, first.Body.String())
 	}
 	comment := decodeBody[writtenRecord](t, first).ID
+	const editKey = "a-comment-edit-repeated-once-its-reader-lost-the-row"
+	agent := map[string]any{"kind": "session", "id": "alice-agent"}
+	toEdit := alice.request(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+		"body": "A comment alice's run edits under a key.", "actor": agent,
+	}, run)
+	if toEdit.Code != http.StatusCreated {
+		t.Fatalf("write the comment the run edits with %s: status=%d body=%s", alice.name, toEdit.Code, toEdit.Body.String())
+	}
+	edited := decodeBody[writtenRecord](t, toEdit).ID
+	editKeyed := func(id string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := alice.newRequest(t, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": "Edited under the run.", "actor": agent}, run)
+		request.Header.Set(contracts.IdempotencyKeyHeader, editKey)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	if firstEdit := editKeyed(edited); firstEdit.Code != http.StatusOK {
+		t.Fatalf("edit the comment under the run with %s and a key: status=%d body=%s", alice.name, firstEdit.Code, firstEdit.Body.String())
+	}
 	if _, err := database.Pool.Exec(ctx, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run); err != nil {
 		t.Fatalf("end run %s: %v", run, err)
 	}
@@ -453,6 +483,32 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	if count := held(); count != 1 {
 		t.Errorf("after the key was sent with no run header the issue holds %d comments of the keyed words, want the one", count)
 	}
+
+	project := issue[:strings.LastIndex(issue, "-")]
+	const carol = "carol-owns-the-run-project@example.com"
+	seedExec(t, database, "carol, a full member", `insert into people (email, member_kind) values ($1, 'full') on conflict (email) do nothing`, carol)
+	accessWrite(t, database, "give "+project+" to carol and make it private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(ctx, tx, server.deps.Events, project, carol, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, server.deps.Events, project, model.ProjectPrivate, by)
+		return err
+	})
+	hidden := editKeyed(edited)
+	absent := uuid.NewString()
+	missing := alice.request(t, handler, http.MethodPatch, "/api/v1/comments/"+absent, map[string]any{"body": "Edited under the run.", "actor": agent}, "")
+	t.Logf("the keyed edit under the ended run once alice no longer reads the comment: status=%d replayed=%q body=%s; an edit of an id no comment holds: status=%d body=%s",
+		hidden.Code, hidden.Header().Get(contracts.IdempotencyReplayedHeader), hidden.Body.String(), missing.Code, missing.Body.String())
+	if want := strings.ReplaceAll(missing.Body.String(), absent, edited); hidden.Code != http.StatusNotFound ||
+		hidden.Code != missing.Code || hidden.Body.String() != want {
+		t.Errorf("the keyed edit sent again under the ended run once %s no longer reads the comment answers %d %s, and an edit of an id no comment holds answers %d %s: want the missing id's answer, not the stored 200",
+			alice.name, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+	}
+	accessWrite(t, database, "make "+project+" public again", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(ctx, tx, server.deps.Events, project, model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
 }
 
 // requireARunOfNobodyIsReadByNobody records a run for model.Actor{}, which only a direct call writes,
