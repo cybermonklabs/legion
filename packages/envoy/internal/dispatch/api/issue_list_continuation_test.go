@@ -698,7 +698,7 @@ func keyStatementTerms(name string) map[string]bool {
 	plain := strings.HasPrefix(name, "plain")
 	if strings.Contains(name, "_stored_") {
 		return map[string]bool{
-			"priority_keys": true, "priority_inherited": false, "advances_relations": true, "advancing": true, "advances_originating": true,
+			"priority_keys": true, "priority_inherited": false, "advances_relations": false, "advancing": true, "advances_originating": true,
 			"filter_chain": false, "filter_priority": false, "filter_advances": false,
 		}
 	}
