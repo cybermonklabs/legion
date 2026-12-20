@@ -174,16 +174,19 @@ const (
 // where the role has none; previous_count and previous_largest_tree, the role's highest count and
 // largest tree at its censuses of the hour before this one, `-` at its first census of the hour;
 // elapsed, how long this census took, from its start to the end of its counting, and
-// hour_max_elapsed, the longest a census of the hour took, this one among them, each a Go duration
-// rounded to the millisecond; dropped, how many census lines the census dropped since the last one
-// it queued for its writer, because the queue was full (Census.queueLine); and root_pid and root,
-// the largest tree's root by its pid and its name (processName), 0 and "" where the role has no
-// tree. A census writes it for a role at the role's first census of the hour and at each census
-// where the role's count or its largest tree passes the hour's high, and for every role at a
-// census that took longer than its rest of censusEvery, so a role whose processes hold or fall
-// writes nothing while the censuses keep their time. censusUnreadLine is a census that could not
-// list the processes, written once until a listing reads again, and censusOffLine a census that
-// panicked, after which the census takes no other.
+// hour_max_elapsed, the longest a census of the hour has taken so far, this one included, a
+// running maximum and not the hour's final one, each a Go duration rounded to the millisecond;
+// dropped, how many censusLines, the rows of the roles alone, the census dropped since the last one
+// it queued for its writer, because the queue was full; and root_pid and root, the largest tree's
+// root by its pid and its name (processName), 0 and "" where the role has no tree. A census writes
+// it for a role at the role's first census of the hour and at each census where the role's count or
+// its largest tree passes the hour's high, and for every role at a census that took longer than its
+// rest of censusEvery, so a role whose processes hold or fall writes nothing while the censuses
+// keep their time. censusUnreadLine is a census that could not list the processes, queued once
+// until a listing reads again and tried again at the next failed listing where the queue was full,
+// and censusOffLine a census that panicked, after which the census takes no other, queued where
+// the queue has room within censusWriterWait. Both are best-effort: a writer held in a write can
+// keep the queue full, and then they are lost.
 const (
 	censusLine = linePrefix + `census window=%s at=%s role=%s no_role=%s count=%d largest_tree=%d previous_count=%s previous_largest_tree=%s` +
 		` elapsed=%s hour_max_elapsed=%s dropped=%d root_pid=%d root="%s"`

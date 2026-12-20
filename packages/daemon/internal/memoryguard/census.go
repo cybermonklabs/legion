@@ -23,6 +23,13 @@ const censusEvery = 2 * time.Second
 // holds several censuses' lines while the launcher's log writer is held by another line.
 const censusQueue = 64
 
+// censusWriterWait is the longest the census waits for its writer where waiting is the one way
+// on: at its end for the writer to write what it queued (Census.Run), and for room in the queue for
+// its off line after a panic (Census.step). A writer held longer than that by the launcher's log
+// writer, whose lock another line holds while that line's write waits, is left to end with the
+// process, so the launcher's own return waits for no stuck write of the census's.
+const censusWriterWait = time.Second
+
 // CensusConfig is what a census lists and whom it asks: the seams of Config that a census uses,
 // so the guard's fakes drive it. It holds no Signaler and no Sink, since a census ends nothing and
 // reports nothing.
@@ -52,11 +59,13 @@ type CensusConfig struct {
 // only at memory highs.
 //
 // It runs on a goroutine of its own beside the guard's loop (Run), never on it, and its loop never
-// waits for a line: it queues each line for a writer goroutine of its own, and drops the line,
-// counting it, where the queue is full (queueLine). Two things are still shared with the guard.
-// The launcher gives both the same log writer, which holds its lock while it writes a line, so a
-// census line being written can make a guard line wait for that one write, as a role's output
-// already can. And the launcher's classifier takes, for each census as for each scan of the
+// waits for a line: it queues each line for a writer goroutine of its own (queueLine). Where the
+// queue is full it drops a role's censusLine and counts it, tries its unread line again at the
+// next failed listing, and waits up to censusWriterWait for room for its off line; both of those
+// are best-effort, and lost where the writer stays held. Two things are still shared with the
+// guard. The launcher gives both the same log writer, which holds its lock while it writes a line,
+// so a census line being written can make a guard line wait for that one write, as a role's
+// output already can. And the launcher's classifier takes, for each census as for each scan of the
 // guard's, the locks that guard each role's running generation and the launcher's held processes,
 // for as long as it takes to copy them.
 type Census struct {
@@ -68,18 +77,18 @@ type Census struct {
 	// classifier says, as the guard spares its own.
 	self int
 	// lines is the queue of the lines the census has written and its writer has not (Run), and
-	// dropped how many census lines it dropped since the last one it queued, which the next one
-	// it queues carries. dropped is the census loop's alone.
+	// dropped how many census lines, the censusLine of a role alone, it dropped since the last one
+	// it queued, which the next one it queues carries. dropped is the census loop's alone.
 	lines   chan string
 	dropped int
 	// window is the start of the UTC hour of the last census, highs each role's highest count and
-	// largest tree in that hour, by role ("" for no role), and slowest the longest any census took
-	// in it.
+	// largest tree in that hour, by role ("" for no role), and slowest the longest a census of that
+	// hour has taken so far.
 	window  time.Time
 	highs   map[string]censusHigh
 	slowest time.Duration
-	// unlisted is whether the last census could not list the processes, so a listing that keeps
-	// failing writes its censusUnreadLine once, until a listing reads again.
+	// unlisted is whether the census queued a censusUnreadLine for a listing that failed and no
+	// listing has read since, so a listing that keeps failing queues that line once.
 	unlisted bool
 	// roles, names, seen, walk and trees are each census's own work, kept to be reused by the
 	// next, so a census every 2 seconds over a pod of thousands of processes makes no new maps.
@@ -132,12 +141,14 @@ func NewCensus(cfg CensusConfig) *Census {
 }
 
 // Run takes a census at once and then one censusEvery after each census ends, until ctx ends, and
-// returns once its writer has written every line it queued. It is called once. Its writer is a
-// goroutine of its own that writes each queued line through the census's Logf, so a write that
-// waits holds up no census. A census that panics queues one censusOffLine and turns the census off
-// for good (step): the launcher runs it on a goroutine of its own, and a panic that left it would
-// end the launcher, PID 1 of the pod. A panic in the writer ends the writer alone, and the census
-// drops its lines from then on.
+// then returns once its writer has written every line it queued, or after censusWriterWait where
+// the writer is still held in a write: such a writer is left to end with the process. It is called
+// once. Its writer is a goroutine of its own that writes each queued line through the census's
+// Logf, so a write that waits holds up no census. A census that panics queues one censusOffLine,
+// at best (step), and turns the census off for good: the launcher runs it on a goroutine of its
+// own, and a panic that left it would end the launcher, PID 1 of the pod. A panic in the writer
+// ends the writer alone: the census's lines then wait in the queue until it is full, and each line
+// after that is dropped.
 func (c *Census) Run(ctx context.Context) {
 	written := make(chan struct{})
 	go func() {
@@ -149,7 +160,12 @@ func (c *Census) Run(ctx context.Context) {
 	}()
 	defer func() {
 		close(c.lines)
-		<-written
+		wait := time.NewTimer(censusWriterWait)
+		defer wait.Stop()
+		select {
+		case <-written:
+		case <-wait.C:
+		}
 	}()
 	for c.step() {
 		select {
@@ -161,11 +177,20 @@ func (c *Census) Run(ctx context.Context) {
 	<-ctx.Done()
 }
 
-// step takes one census (take), and is false once a panic has turned the census off.
+// step takes one census (take), and is false once a panic has turned the census off. The off line
+// is best-effort: where the queue is full it waits up to censusWriterWait for room, and is lost
+// where the writer is held that long.
 func (c *Census) step() (on bool) {
 	defer func() {
 		if p := recover(); p != nil {
-			c.queueLine(fmt.Sprintf(censusOffLine, panicReason("panic", p)))
+			if line := fmt.Sprintf(censusOffLine, panicReason("panic", p)); !c.queueLine(line) {
+				wait := time.NewTimer(censusWriterWait)
+				defer wait.Stop()
+				select {
+				case c.lines <- line:
+				case <-wait.C:
+				}
+			}
 			on = false
 		}
 	}()
@@ -174,13 +199,12 @@ func (c *Census) step() (on bool) {
 }
 
 // queueLine hands line to the census's writer without waiting (Run), and is false where the queue
-// is full: the census then drops the line and counts it in dropped.
+// is full and the line not queued.
 func (c *Census) queueLine(line string) bool {
 	select {
 	case c.lines <- line:
 		return true
 	default:
-		c.dropped++
 		return false
 	}
 }
@@ -189,17 +213,18 @@ func (c *Census) queueLine(line string) bool {
 // largest tree passes the hour's high, or that this census is the role's first of the UTC hour
 // in, in the order of the roles' names, and for every role where this census took longer than
 // censusEvery. Each line carries how long this census took, from its start to the end of its
-// counting, the longest a census took in the hour, and how many census lines were dropped since
-// the last one queued. A role this census lists no process of writes nothing and keeps its highs.
-// A listing that fails queues its censusUnreadLine, once until one reads again, and changes no
-// high.
+// counting, the longest a census of the hour has taken so far, this one included, and how many
+// censusLines were dropped since the last one queued, where the queue was full. A role this census
+// lists no process of writes nothing and keeps its highs. A listing that fails queues its
+// censusUnreadLine and changes no high; once that line is queued, no further one comes until a
+// listing reads again, and where the queue was full the next failed listing tries again. The line
+// is best-effort all the same: a writer held in a write can keep the queue full.
 func (c *Census) take() {
 	at := c.clock.Now()
 	t, err := Scan(c.proc)
 	if err != nil {
-		if !c.unlisted {
+		if !c.unlisted && c.queueLine(fmt.Sprintf(censusUnreadLine, err)) {
 			c.unlisted = true
-			c.queueLine(fmt.Sprintf(censusUnreadLine, err))
 		}
 		return
 	}
@@ -242,6 +267,8 @@ func (c *Census) take() {
 			elapsed.Round(time.Millisecond), c.slowest.Round(time.Millisecond), c.dropped, rootPID, rootName)
 		if c.queueLine(line) {
 			c.dropped = 0
+		} else {
+			c.dropped++
 		}
 	}
 }

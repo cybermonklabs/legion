@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -532,9 +533,10 @@ func TestCensusWritesEveryRoleWhereACensusTakesLongerThanItsRest(t *testing.T) {
 		censusWant{at: at, role: "tester", count: 3, tree: 2, previousCount: "-", previousTree: "-", root: 200, name: "bash"})
 }
 
-// A role named `none` and the processes of no role write two lines a reader tells apart, each
-// with its own count and tree: the role's with `role=none no_role=no`, and no role's with `role=-
-// no_role=yes`, as the processes line keeps the two apart in its no_role and roles fields.
+// A role named `none`, a role named `-` and the processes of no role write three lines a reader
+// tells apart, each with its own count and tree: no role's with `role=- no_role=yes`, and each
+// role's with its name and `no_role=no`, as the processes line keeps no role apart from the roles
+// in its no_role and roles fields.
 func TestCensusTellsARoleNamedNoneFromTheProcessesOfNoRole(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(
@@ -542,11 +544,15 @@ func TestCensusTellsARoleNamedNoneFromTheProcessesOfNoRole(t *testing.T) {
 		fakeProcess{pid: 200, ppid: 100, args: []string{"bash", "-c", "make"}},
 		fakeProcess{pid: 201, ppid: 200, args: []string{"make"}},
 		fakeProcess{pid: 300, ppid: 1, args: []string{"node", "server.js"}},
+		fakeProcess{pid: 400, ppid: 1, args: []string{"sleep", "600"}},
 	)
 	classify := func(t *Table) map[int]Class {
 		out := map[int]Class{}
 		for _, p := range t.Processes() {
-			if p.PID != 300 {
+			switch {
+			case p.PID == 400:
+				out[p.PID] = Class{Role: "-"}
+			case p.PID != 300:
 				out[p.PID] = Class{Role: "none", Protected: p.PID == 100}
 			}
 		}
@@ -557,13 +563,15 @@ func TestCensusTellsARoleNamedNoneFromTheProcessesOfNoRole(t *testing.T) {
 	takeCensus(c)
 	want := []string{
 		censusAt(testStart, "", 1, 1, "-", "-", 300, "node"),
+		censusAt(testStart, "-", 1, 1, "-", "-", 400, "sleep"),
 		censusAt(testStart, "none", 3, 2, "-", "-", 200, "bash"),
 	}
 	if got := log.with("census "); !slices.Equal(got, want) {
 		t.Fatalf("the census lines are\n%q\nwant\n%q", got, want)
 	}
-	if !strings.Contains(want[0], " role=- no_role=yes count=1 ") || !strings.Contains(want[1], " role=none no_role=no count=3 ") {
-		t.Fatalf("the census lines %q do not tell the role named none from no role", want)
+	if !strings.Contains(want[0], " role=- no_role=yes count=1 ") || !strings.Contains(want[1], " role=- no_role=no count=1 ") ||
+		!strings.Contains(want[2], " role=none no_role=no count=3 ") {
+		t.Fatalf("the census lines %q do not tell the roles named none and - from no role", want)
 	}
 }
 
@@ -645,5 +653,68 @@ func TestCensusGoesOnWhileItsWriterIsHeldInAWrite(t *testing.T) {
 	}
 	if got := log.with("census "); !slices.Equal(got, want) {
 		t.Fatalf("the census lines are\n%q\nwant\n%q", got, want)
+	}
+}
+
+// At its context's end Run waits for its writer at most censusWriterWait: a writer held in a write
+// that does not return, as one behind the launcher's log writer held by a stalled stderr would be,
+// is left to end with the process, so serveMemoryGuard's wait and the launcher's return wait for no
+// stuck write of the census's.
+func TestCensusReturnsWithinItsWaitWhileItsWriterIsHeldInAWrite(t *testing.T) {
+	pod := newFakePod(t)
+	pod.add(agent(gib), fakeProcess{pid: 200, ppid: 100, args: []string{"bash", "-c", "make"}})
+	clock := newFakeClock()
+	held, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	var writes atomic.Int32
+	logf := func(string, ...any) {
+		if writes.Add(1) == 1 {
+			close(held)
+		}
+		<-release
+	}
+	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: protect("tester", 100), Clock: clock, Logf: logf})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Run(ctx)
+	}()
+	testwait.Receive[struct{}](t, "the writer's first write, of the first census's line", held)
+	testwait.Receive[fakeWait](t, "the census's first rest", clock.waits)
+	cancelled := time.Now()
+	cancel()
+	testwait.ReceiveWithin[struct{}](t, censusWriterWait+5*time.Second, "the census's return while its writer was held in a write",
+		"Run waits for a held writer at most censusWriterWait", done)
+	if took := time.Since(cancelled); took < censusWriterWait {
+		t.Fatalf("Run returned %s after its context ended, while its writer was held, want after its wait of %s", took, censusWriterWait)
+	}
+	if got := writes.Load(); got != 1 {
+		t.Fatalf("the writer began %d writes, want the one it is held in", got)
+	}
+}
+
+// The census's unread line is queued once for a listing that keeps failing, but only once it is
+// queued: a failed listing that finds the queue full queues none, and the next failed listing, the
+// queue written, queues it; a later failed listing queues none.
+func TestCensusTriesItsUnreadLineAgainWhereItsQueueWasFull(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "proc")
+	clock, log := newFakeClock(), &lineLog{}
+	c := NewCensus(CensusConfig{Proc: missing, Clock: clock, Logf: log.logf})
+	c.lines = make(chan string, 1)
+	c.lines <- "a line queued before"
+	c.take()
+	writeQueued(c)
+	if got := log.all(); !slices.Equal(got, []string{"a line queued before"}) {
+		t.Fatalf("after a failed listing with the queue full the lines are %q, want the one queued before alone", got)
+	}
+	for range 2 {
+		clock.advance(censusEvery)
+		takeCensus(c)
+	}
+	unread := log.with("census unread ")
+	if len(unread) != 1 || !strings.HasPrefix(unread[0], linePrefix+"census unread reason=open "+missing+": ") {
+		t.Fatalf("the census's unread lines are %q, want one, of the listing of %s", unread, missing)
 	}
 }

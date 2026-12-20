@@ -12,7 +12,9 @@ body: |-
     stopping at protected processes. The processes of no role write `role=- no_role=yes`, so a role
     named `none` keeps its own series. The census ends nothing and changes no rule, order or
     threshold of the guard; it shares the launcher's log writer and the classifier's snapshot locks
-    with the guard, and its own loop never waits for a line. Its lines are the data a later per-role
+    with the guard, its own loop never waits for a line, and when the launcher stops it waits at
+    most 1 second for its writer, leaving a writer still held in a write to end with the process.
+    Its unread and off lines are best-effort. Its lines are the data a later per-role
     and per-command ceiling on processes is to be sized from, after a fan-out of git fetches took
     INFRA-8499's implementer from 471 processes to 1,686 in six minutes on 2026-12-19 and the kernel
     ended the pod's container. The guard, in an issue pod and in a gVisor controller pod, also

@@ -643,7 +643,8 @@ Each `census` line gives how long its census took, and the slowest census of the
 It shares the pod's CPU with the guard and the roles, and two things more with the guard.
 The guard's lines and the census's go through one log writer, the launcher's, which holds its lock while it writes a line, so a census line being written can make a guard line wait for that one write, as a role's output already can.
 And the classifier copies each role's running generation and the launcher's held processes under their locks at each census, as at each of the guard's scans, for as long as the copy takes.
-The census's own loop never waits for a line: it queues its lines for a writer of its own, and where 64 lines already wait it drops the line and counts it.
+The census's own loop never waits for a line: it queues its lines for a writer of its own, and where 64 lines already wait it drops a role's line and counts it.
+When the launcher stops, the census waits at most 1 second for its writer to write what it queued; a writer still held in a write then is left to end with the launcher's process, so the launcher's return does not wait for it.
 It knows each process's role, and whether the guard protects it, by the guard's classifier ("What it protects, and why", above).
 
 For each role it counts the role's processes, protected ones included, and finds the role's largest command tree.
@@ -659,9 +660,13 @@ A census that took longer than its 2 second rest writes every role's line, wheth
 `largest_tree` is how many processes the role's largest command tree holds, and `root_pid` and `root` name its root as the other lines name a process, by its executable's base name or its `comm`, never by an argument.
 Of two equal trees the line names the one whose root has the lower pid, and a role with no tree writes `largest_tree=0 root_pid=0 root=""`.
 `previous_count` and `previous_largest_tree` are the role's highs in the hour before this census, and `-` at the role's first census of the hour.
-`elapsed` is how long this census took, from its start to the end of its counting, and `hour_max_elapsed` the longest any census of the UTC hour took, this one included, each a Go duration rounded to the millisecond.
-`dropped` is how many `census` lines the census dropped since the last one it queued, because 64 lines already waited for its writer; the highs of a census whose line was dropped still count, so the next line's `previous_*` gives them.
-`census unread` comes once when a census cannot list the processes, and not again until a listing reads; `census off` comes once when a census panics, and the launcher then takes no other census and goes on.
+`elapsed` is how long this census took, from its start to the end of its counting, and `hour_max_elapsed` the longest a census of the UTC hour has taken so far, this one included: a running maximum through this census, not the hour's final one, since a later census slower than that but within its rest writes no line unless something rose.
+Each is a Go duration rounded to the millisecond.
+`dropped` is how many role lines (`census` rows) the census dropped since the last one it queued, because 64 lines already waited for its writer; the highs of a census whose line was dropped still count, so the next line's `previous_*` gives them.
+`census unread` comes once when a census cannot list the processes, and not again until a listing reads; where the queue was full when it was due, the next census whose listing fails tries it again.
+`census off` comes once when a census panics, and the launcher then takes no other census and goes on; where the queue is full it waits up to 1 second for room.
+Both are best-effort: a writer held in a write can keep the queue full, and then they are lost.
+A panic in the census's writer ends the writer alone: the census's lines wait in the queue until it is full, and each line after that is dropped.
 
 These lines are there to size a later bound on processes, a ceiling for each role and one for each command tree, checked from this listing (dispatch://INFRA-9324/artifact/infra-9324-study-md).
 No other line counts a command tree's processes, and the `roles` field of a `processes` line counts a role's processes only at the scans that memory highs start.
