@@ -54,6 +54,8 @@ function standsInRange(box: HTMLElement): boolean {
  * the floor goes once the reader's place no longer needs it, and a navigation releases it too.
  */
 export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
+  private anchoring: { value: string; priority: string } | null = null;
+
   private readonly floor = new HeldFloor({
     watchedElements: (box) => {
       const next = new Set<Element>();
@@ -78,6 +80,11 @@ export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
       const box = this.props.main.current;
       const scroll = document.documentElement;
       if (box !== null && scroll.scrollTop > 0) {
+        this.anchoring = {
+          value: scroll.style.getPropertyValue("overflow-anchor"),
+          priority: scroll.style.getPropertyPriority("overflow-anchor"),
+        };
+        scroll.style.setProperty("overflow-anchor", "none");
         const height = scroll.scrollHeight;
         // A second swap measures while the first floor still stands. There is no layout read
         // between releasing it and writing the next, so no intermediate short page is laid out.
@@ -89,6 +96,13 @@ export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
   }
 
   componentDidUpdate(): void {
+    if (this.anchoring !== null) {
+      const scroll = document.documentElement;
+      void scroll.getBoundingClientRect();
+      if (this.anchoring.value === "") scroll.style.removeProperty("overflow-anchor");
+      else scroll.style.setProperty("overflow-anchor", this.anchoring.value, this.anchoring.priority);
+      this.anchoring = null;
+    }
     this.floor.watch();
   }
 
