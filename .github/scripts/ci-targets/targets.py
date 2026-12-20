@@ -844,8 +844,10 @@ def select(args):
     if args.route == "pull_request":
         # A changed Bazel option, runtime key writer or //... can change every test's cache key.
         # A widened selection over an empty answer for a nonempty change also has unknown reach.
+        # Otherwise the change reaches what bazel-diff names: a test the widening adds for a value
+        # only a pull request gives it (unrun) is unreached, so it costs a cache check.
         reached_tests = set(tests) if impacted is None or options_changed or runtime_keys_changed or (not impacted and changed) else (
-            set(tests) if universe is not None else set(population(impacted)))
+            set(tests) - unrun if universe is not None else set(population(impacted)))
     elif args.impacted:
         impacted = read_impacted(args.impacted)
         reached_tests = set(tests) if impacted is None else set(population(impacted))

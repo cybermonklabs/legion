@@ -1253,9 +1253,14 @@ class WorkThatRuns(unittest.TestCase):
         self.assertEqual(graph.leg_numbers()["test-arm64"], [1])
         self.assertCountEqual(graph.labels("test-arm64"), external + plain)
 
+    # A change to a file a run of ci.yaml executes selects, on a pull request, the tests the change
+    # reaches and those whose run only a pull request shows (targets.py's widening rules): the
+    # unreached tests below read LEGION_RUN_FUZZ_ITERS, a pull-request value, so the widening
+    # selects them while bazel-diff does not name them.
     def test_runtime_rc_writer_change_prices_all_tests_at_uncached_cost(self):
         labels = ["//u:reached_test", "//u:unreached_test"]
-        fixture = {label: {"kind": "sh_test"} for label in labels}
+        fixture = {labels[0]: {"kind": "sh_test"},
+                   labels[1]: {"kind": "sh_test", "env_inherit": ["LEGION_RUN_FUZZ_ITERS"]}}
         rows = {labels[0]: {"uncached_seconds": 100}, labels[1]: {"uncached_seconds": 900}}
         for text, expected in (
             ('lines+=("test:ci --test_env=GOCACHE=/new/path")\n', 250),
@@ -1282,7 +1287,8 @@ class WorkThatRuns(unittest.TestCase):
 
     def test_runtime_identity_producer_change_prices_all_tests_uncached(self):
         labels = ["//u:reached_test", "//u:unreached_test"]
-        fixture = {label: {"kind": "sh_test"} for label in labels}
+        fixture = {labels[0]: {"kind": "sh_test"},
+                   labels[1]: {"kind": "sh_test", "env_inherit": ["LEGION_RUN_FUZZ_ITERS"]}}
         rows = {labels[0]: {"uncached_seconds": 100}, labels[1]: {"uncached_seconds": 900}}
         graph = Graph(graph=fixture, table={"targets": rows})
         source = "tools/bazelci/runtimeinputs/identity.go"
@@ -1317,15 +1323,17 @@ class WorkThatRuns(unittest.TestCase):
         self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], exclusive + short)
 
     def test_an_unreached_test_adds_only_its_cache_check(self):
-        # A change to a file ci.yaml executes selects every test, but bazel-diff still names what
-        # the change reaches: the unreached 900 s test is a remote-cache hit, so both tests share
-        # one leg. That leg's limit still covers both running uncached.
-        fixture = {"//u:reached_test": {"kind": "sh_test"}, "//u:unreached_test": {"kind": "sh_test"}}
+        # A change to a file ci.yaml executes selects, beside what the change reaches, the tests
+        # whose run only a pull request shows (the unreached test reads LEGION_RUN_FUZZ_ITERS), but
+        # bazel-diff still names what the change reaches: the unreached 900 s test is a remote-cache
+        # hit, so both tests share one leg. That leg's limit still covers both running uncached.
+        fixture = {"//u:reached_test": {"kind": "sh_test"},
+                   "//u:unreached_test": {"kind": "sh_test", "env_inherit": ["LEGION_RUN_FUZZ_ITERS"]}}
         rows = {"//u:reached_test": {"uncached_seconds": 100}, "//u:unreached_test": {"uncached_seconds": 900}}
         graph = Graph(graph=fixture, table={"targets": rows})
         graph.change(".github/workflows/ci.yaml")
         self.assertEqual(graph.select("pull_request", impacted=["//u:reached_test"]).returncode, 0, graph.stderr)
-        self.assertIn("every test is selected", graph.stderr)
+        self.assertIn("1 of them not reached already: //u:unreached_test", graph.stderr)
         self.assertEqual(graph.leg_numbers()["test-arm64"], [1])
         leg = graph.selection()["legs"]["test-arm64"]["1"]
         self.assertEqual(leg["labels"], ["//u:reached_test", "//u:unreached_test"])
@@ -1399,20 +1407,23 @@ class WorkThatRuns(unittest.TestCase):
                 self.assertAlmostEqual(leg["expected_test_seconds"], probability * 1000 + (1 - probability) * .7)
 
     def test_an_empty_impact_answer_after_widening_is_unknown_not_unaffected(self):
+        # The test the widening adds, which reads a pull-request value, is no answer of
+        # bazel-diff's: an empty answer for the change is still refused as unknown.
         labels = ["//u:first_test", "//u:second_test"]
-        fixture = {label: {"kind": "sh_test"} for label in labels}
+        fixture = {labels[0]: {"kind": "sh_test"},
+                   labels[1]: {"kind": "sh_test", "env_inherit": ["LEGION_RUN_FUZZ_ITERS"]}}
         table = {"targets": {labels[0]: {"uncached_seconds": 100}, labels[1]: {"uncached_seconds": 900}}}
         graph = Graph(graph=fixture, table=table)
         graph.change(".github/workflows/ci.yaml")
-        self.assertEqual(graph.select("pull_request", impacted=[]).returncode, 0, graph.stderr)
-        legs = graph.selection()["legs"]["test-arm64"]
-        self.assertCountEqual([label for entry in legs.values() for label in entry["labels"]], labels)
-        self.assertEqual(sum(entry["expected_test_seconds"] for entry in legs.values()), 250)
+        self.assertEqual(graph.select("pull_request", impacted=[]).returncode, 1, graph.stderr)
+        self.assertIn("1 of them not reached already: //u:second_test", graph.stderr)
+        self.assertIn("UNKNOWN: the change touches 1 file(s) (.github/workflows/ci.yaml)", graph.stderr)
 
     def test_cold_cache_work_does_not_exceed_a_family_limit_when_legs_allow(self):
         reached = "//u:reached_test"
         cached = [f"//u:cached_{n:02d}_test" for n in range(10)]
-        fixture = {label: {"kind": "sh_test", "tags": ["exclusive"]} for label in cached}
+        fixture = {label: {"kind": "sh_test", "tags": ["exclusive"], "env_inherit": ["LEGION_RUN_FUZZ_ITERS"]}
+                   for label in cached}
         fixture[reached] = {"kind": "sh_test"}
         rows = {label: {"uncached_seconds": 400} for label in cached}
         rows[reached] = {"uncached_seconds": 100}

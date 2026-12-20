@@ -93,7 +93,7 @@ load(
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_inherit", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "test_tags", "without_docker")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 load(":vet.bzl", "vet_twin")
 

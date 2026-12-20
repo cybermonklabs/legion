@@ -708,19 +708,19 @@ class QualityReport(unittest.TestCase):
         return [kind for _, kind, _ in walked_steps(document, case, name, **kwargs)[0] if kind]
 
     def test_report_off_uploads_no_artifact_and_unset_keeps_the_upload(self):
-        # QUALITY_REPORT=off runs no report, so pr-title uploads no artifact, and
-        # quality-report-post.yaml, finding none, posts no check.
+        # QUALITY_REPORT=off runs no report, so the quality job uploads no artifact, and
+        # quality-report-post.yaml, finding none, posts no check. pr-title's text check runs either way.
         document = load(CI_TEXT)
         for name in ("pull request", "draft pull request"):
             case = next(case for case in CASES if case.name == name)
             text = [] if case.draft else ["title"]
             with self.subTest(case=name, variables="off"):
-                self.assertEqual(self.trace(document, case, variables={"QUALITY_REPORT": "off"}),
-                                 ["history", *text, *[kind for kind in self.REPORT if kind != "upload"]])
+                self.assertEqual(self.trace(document, case, "quality", variables={"QUALITY_REPORT": "off"}),
+                                 [kind for kind in self.REPORT if kind != "upload"])
+                self.assertEqual(self.trace(document, case, "pr-title", variables={"QUALITY_REPORT": "off"}), text)
             for variables in (None, {}, {"QUALITY_REPORT": "on"}):
                 with self.subTest(case=name, variables=variables):
-                    self.assertEqual(self.trace(document, case, variables=variables),
-                                     ["history", *text, *self.REPORT])
+                    self.assertEqual(self.trace(document, case, "quality", variables=variables), self.REPORT)
 
     def assert_placement(self, document, case):
         # The report's steps are the quality job's alone, and pr-title holds the text check and the
@@ -1561,15 +1561,16 @@ class EmptyLegs(unittest.TestCase):
         # made the merge bot read the setup failure as the change's (reads.go clears SetupOnly).
         document = load(CI_TEXT)
         for job in TEST_JOBS:
-            for case_name in ("merge group", "merge bot staging on its staging ref"):
+            for case_name in ("merge group", "merge bot staging push"):
                 for verdict, want in (("failure", True), ("skipped", False)):
                     with self.subTest(job=job, case=case_name, verdict=verdict):
                         self.assertEqual(self.failed_targets_runs(document, job, case_name, verdict), want)
         broken = load(CI_TEXT)
         for job in TEST_JOBS:
             kept = next(step for step in broken["jobs"][job]["steps"] if step.get("name") == "Keep the failed targets")
-            kept["if"] = "failure() && (github.event_name == 'merge_group' || inputs.merge-bot-staging)"
-            self.assertTrue(self.failed_targets_runs(broken, job, "merge group", "skipped"), job)
+            kept["if"] = "failure() && (github.event_name == 'merge_group' || github.event_name == 'push')"
+            for case_name in ("merge group", "merge bot staging push"):
+                self.assertTrue(self.failed_targets_runs(broken, job, case_name, "skipped"), (job, case_name))
 
 
 class FreshPacking(unittest.TestCase):
@@ -1660,9 +1661,10 @@ class PullRequestValues(unittest.TestCase):
         apart = self.apart(load(CI_TEXT))
         self.assertEqual(apart, {"LEGION_KEPT_PROPERTY_RUNS", "LEGION_RUN_FUZZ_ITERS"})
         self.assertLessEqual(apart, listed)
-        # The control: a test step that comes to give a pull request a value of its own is seen.
-        broken = mutate(("          CI_LEG_FRESH: ${{ inputs.fresh }}\n",
-                         "          CI_LEG_FRESH: ${{ inputs.fresh }}\n"
+        # The control: a test step that comes to give a pull request a value of its own is seen. The
+        # targets job's selector names CI_LEG_FRESH too, so the plant goes into the test steps' env.
+        broken = mutate(("        env: &test-env\n          CI_LEG_FRESH: ${{ inputs.fresh }}\n",
+                         "        env: &test-env\n          CI_LEG_FRESH: ${{ inputs.fresh }}\n"
                          "          LEGION_PR_ONLY: ${{ github.event_name == 'pull_request' && '1' || '' }}\n"))
         self.assertEqual(self.apart(broken) - listed, {"LEGION_PR_ONLY"})
 
@@ -2180,7 +2182,9 @@ class StagingRunsWhatAMergeGroupRuns(unittest.TestCase):
 
     def test_a_planted_merge_group_only_gate_is_named(self):
         # A step of ci.yaml's test legs gated to merge groups: the walk names it for the bot's push.
-        ci_plant = mutate(("name: Keep the ordinary run's evidence\n        if: ${{ !cancelled() }}",
+        # The plant drops the step's read of the checkout's outcome, which no fixture holds, so the
+        # walk decides the planted condition on both events.
+        ci_plant = mutate(("name: Keep the ordinary run's evidence\n        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}",
                            "name: Keep the ordinary run's evidence\n        if: ${{ !cancelled() && github.event_name == 'merge_group' }}"))
         _, missing = self.gaps(ci_plant)
         for name, keys in missing.items():
@@ -2263,9 +2267,13 @@ class StagingSetupSteps(unittest.TestCase):
         "Check the graph, its inputs, the image triggers and the Go test name lists",
         # private-names.
         "Check no file names the private deployment repository, company or internal host",
-        # The graph route's test legs, from the leg's own selection check to its verdict.
+        # The graph route's test legs, from the leg's own selection check to its verdict. The daily
+        # pair's run from nothing runs the leg's tests, and the failed targets are kept only after a
+        # verdict that failed; the walk counts both as run, since each `if:` reads an earlier step's
+        # outcome.
         "Validate this leg's selection", "Prepare this leg's tests", "Write and freeze this leg's runtime.bazelrc",
         "Run this leg's ordinary bazel test", "Keep the ordinary run's evidence", "Judge this leg",
+        "Run the daily pair from nothing and compare it", "Keep the failed targets",
         # ci-ok. Its refusal of a merge group's re-run attempt never runs on attempt 1; its reading
         # of failed legs against the group's change is a judgement, as its verdict is.
         "Account for every browser target's rows", "Judge the failed test legs against the group's change",
