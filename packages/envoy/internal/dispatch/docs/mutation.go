@@ -442,7 +442,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		return joinedSchemaError(s.qualifyPlacementRetries(ctx, op.tx, artifactID, before.Node(), opts.refuse, actor, func() (string, error) {
 			err := start()
 			return beforeMarkdown, err
-		}, func() (*crdt.Doc, error) { return fork, nil }, mutateErr), start)
+		}, mutateErr), start)
 	}
 	// A write whose transactions changed nothing made no update and writes nothing. Appended, an
 	// empty update would refresh the anchors and mark the document owing a settlement again
@@ -570,12 +570,17 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 // (stampAskBlockIDs), on a tree no trial ran on: a tried refusal then names no anchor and gives
 // ErrUnkeptBlockIDs as each anchor's cause, before any store read. A missing before is answered the
 // same way, as a guard: no batch runs on a tree the reader refuses. Otherwise the stamp mints
-// nothing, and before is the tree each trial ran on. fork is the request's copy of the live
-// document, which a passing trial's write is weighed over for the decode cap
-// (refuseRetryPastDecodeCap). Where previous finds the document outside the schema, a write at any
-// anchor is a repair, so each trial is judged as applyLiveOperation judges one: against no previous
-// text and no prior tree.
-func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), fork func() (*crdt.Doc, error), err error) error {
+// nothing, and before is the tree each trial ran on. Where previous finds the document outside the
+// schema, a write at any anchor is a repair, so each trial is judged as applyLiveOperation judges
+// one: against no previous text and no prior tree.
+//
+// It judges the content each trial writes, never the live state that write would leave: a retry
+// whose live state passes the decode cap is an edit, which rebuilds the document's history
+// (rebuildUpload), so the cap is no cause to withhold its anchor. It reserves nothing either: it
+// writes and publishes nothing, locks no room and asks no other process, so a named anchor says
+// the retry's content is taken, not that its rebuild will find no room open. The retry's own write
+// still refuses that rebuild where a room of the document may be open (holdRoomForRebuild).
+func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), err error) error {
 	var refusal *ErrInsertDoesNotFit
 	if !errors.As(err, &refusal) {
 		return err
@@ -649,18 +654,12 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				return joinedSchemaError(renderErr, func() error { return outside })
 			}
 			judge := batchWrite{ops: retry.ops, batch: retry.batch, valid: retry.valid}
-			if _, checkErr := s.refuseWrittenTree(ctx, tx, artifactID, growth{
+			_, checkErr := s.refuseWrittenTree(ctx, tx, artifactID, growth{
 				before: beforeMarkdown, after: markdown, unchanged: beforeMarkdown == markdown,
 				anchors:     anchorWatch{before: prior},
 				serverState: func() bool { return prior != nil && retry.valid.Node().EqualOutsideServerState(prior) },
-			}, renderedTree{tree: retry.valid.Node(), markdown: markdown, offsets: offsets}, &judge); checkErr != nil {
-				return checkErr
-			}
-			live, forkErr := fork()
-			if forkErr != nil {
-				return forkErr
-			}
-			return refuseRetryPastDecodeCap(live, retry.valid, retry.batch.beforeTree)
+			}, renderedTree{tree: retry.valid.Node(), markdown: markdown, offsets: offsets}, &judge)
+			return checkErr
 		}
 		if checkErr := qualify(); checkErr != nil {
 			var invalidAsk *ErrInvalidAskBlock
@@ -2368,7 +2367,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	if err != nil {
 		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition}, actor, func() (string, error) {
 			return documentMarkdown(tree)
-		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
+		}, err)
 	}
 	return snapshots, nil
 }

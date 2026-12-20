@@ -175,26 +175,3 @@ func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
 		})
 	}
 }
-
-// savedVersionsOf is artifactID's saved versions, each number's markdown.
-func savedVersionsOf(t *testing.T, service *Service, artifactID string) map[int]string {
-	t.Helper()
-	rows, err := service.store.Pool.Query(context.Background(), `select number, coalesce(markdown, '') from artifact_versions where artifact_id = $1`, artifactID)
-	if err != nil {
-		t.Fatalf("read the saved versions: %v", err)
-	}
-	defer rows.Close()
-	saved := make(map[int]string)
-	for rows.Next() {
-		var number int
-		var markdown string
-		if err := rows.Scan(&number, &markdown); err != nil {
-			t.Fatalf("read a saved version: %v", err)
-		}
-		saved[number] = markdown
-	}
-	if err := rows.Err(); err != nil || len(saved) == 0 {
-		t.Fatalf("read the saved versions: %d, %v; want at least the document's first", len(saved), err)
-	}
-	return saved
-}
