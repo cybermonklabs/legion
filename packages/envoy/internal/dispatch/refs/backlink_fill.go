@@ -161,15 +161,8 @@ func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRoun
 	`, w.Definition); err != nil {
 		return round, fmt.Errorf("start the fill of backlink count definition %s: %w", w.Definition, err)
 	}
-	rows, err := w.Pool.Query(ctx, backlinkFillRankSQL, w.Definition)
+	issues, err := w.fillRank(ctx)
 	if err != nil {
-		return round, fmt.Errorf("rank the issues backlink count definition %s fills: %w", w.Definition, err)
-	}
-	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return round, fmt.Errorf("rank the issues backlink count definition %s fills: %w", w.Definition, err)
-	}
-	if err := w.reach(ctx, backlinkFillRanked, nil, ""); err != nil {
 		return round, err
 	}
 	if err := w.makeClaims(ctx, issues); err != nil {
@@ -206,6 +199,32 @@ func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRoun
 		w.logger().Info("dispatch: backlink count fill ended", "process", w.Process, "definition", w.Definition)
 	}
 	return round, nil
+}
+
+// fillRank reads the issues the definition holds no stored count of, in the fill's order
+// (backlinkFillRankSQL), with a serial plan (backlinkFillSerialSQL), and reaches backlinkFillRanked
+// in that transaction once it has read them.
+func (w *BacklinkWorker) fillRank(ctx context.Context) ([]string, error) {
+	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("begin the rank of the issues backlink count definition %s fills: %w", w.Definition, err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, backlinkFillSerialSQL); err != nil {
+		return nil, fmt.Errorf("keep the rank of backlink count definition %s serial: %w", w.Definition, err)
+	}
+	rows, err := tx.Query(ctx, backlinkFillRankSQL, w.Definition)
+	if err != nil {
+		return nil, fmt.Errorf("rank the issues backlink count definition %s fills: %w", w.Definition, err)
+	}
+	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("rank the issues backlink count definition %s fills: %w", w.Definition, err)
+	}
+	if err := w.reach(ctx, backlinkFillRanked, tx, ""); err != nil {
+		return nil, err
+	}
+	return issues, tx.Commit(ctx)
 }
 
 // makeClaims makes the claim row of each of issues where none exists, as makeClaim does for one,
@@ -299,8 +318,15 @@ func (w *BacklinkWorker) fillPass(ctx context.Context, slots int, cursor *backli
 	return counted, nil
 }
 
-// fillCount is one count transaction of a fill pass, REPEATABLE READ: its first statement takes a
-// free slot of the definition's slots (backlinkFillSlotSQL), which takes its snapshot; holding it,
+// backlinkFillSerialSQL keeps a statement of the fill, its rank and each of its counts, to a
+// serial plan. The fill runs in the background beside the reads it is filling for: a parallel plan
+// would hold parallel workers and CPU through the whole fill (about 11 minutes of every parallel
+// worker on production after a deploy) and slow the live reads that run beside it.
+const backlinkFillSerialSQL = `set local max_parallel_workers_per_gather = 0`
+
+// fillCount is one count transaction of a fill pass, REPEATABLE READ: after it keeps its plans
+// serial (backlinkFillSerialSQL, which takes no snapshot), its first query takes a free slot of the
+// definition's slots (backlinkFillSlotSQL), which takes its snapshot; holding it,
 // it takes the next issue from cursor, skips it where the issue hold holds it or where the
 // transaction's snapshot finds it stored, and counts it through the claim, count and commit of
 // countIn. Its commit or rollback frees the slot. The claim of an issue whose count another worker
@@ -312,6 +338,9 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 		return 0, fmt.Errorf("begin a fill pass of backlink count definition %s: %w", w.Definition, err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, backlinkFillSerialSQL); err != nil {
+		return 0, fmt.Errorf("keep a fill pass of backlink count definition %s serial: %w", w.Definition, err)
+	}
 	var slot int
 	switch err := tx.QueryRow(ctx, backlinkFillSlotSQL, backlinkFillSlotNamespace, w.Definition, slots).Scan(&slot); {
 	case errors.Is(err, pgx.ErrNoRows):

@@ -156,7 +156,9 @@ func fillRound(t *testing.T, worker *BacklinkWorker) backlinkFillRound {
 //     passes stand still again, so the slot its commit freed goes to a pass that had found none.
 //
 // The cases before the last two run with one pass (fillRound), and compare the exact order of the
-// counts' commits. Each ends with every stored count Q.
+// counts' commits. Each ends with every stored count Q. The fill's rank and each of its count
+// transactions hold max_parallel_workers_per_gather at 0, so the fill takes no parallel worker
+// from the reads.
 func TestFillOrder(t *testing.T) {
 	t.Parallel()
 	filled := func(t *testing.T) (*store.Store, *BacklinkWorker, []string) {
@@ -164,9 +166,26 @@ func TestFillOrder(t *testing.T) {
 		database := newFillSeed(t)
 		worker := newBacklinkWorker(t, database, "definition")
 		order := &filledInOrder{}
-		recordFilled(worker, order, nil)
+		serial := map[backlinkPoint]int{}
+		recordFilled(worker, order, func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error {
+			if point != backlinkFillRanked && point != backlinkFillAfterSlot {
+				return nil
+			}
+			var workers string
+			if err := tx.QueryRow(ctx, `select pg_catalog.current_setting('max_parallel_workers_per_gather')`).Scan(&workers); err != nil {
+				return fmt.Errorf("read the parallel workers of the fill at %s of %q: %w", point, issue, err)
+			}
+			if workers != "0" {
+				return fmt.Errorf("the fill at %s of %q may plan %s parallel workers a gather, want 0", point, issue, workers)
+			}
+			serial[point]++
+			return nil
+		})
 		if round := fillRound(t, worker); !round.ended || round.counted != len(fillLinks) {
 			t.Fatalf("the fill's first round counted %d issues and ended %t, want every issue, %d, and its end", round.counted, round.ended, len(fillLinks))
+		}
+		if serial[backlinkFillRanked] == 0 || serial[backlinkFillAfterSlot] == 0 {
+			t.Fatalf("the fill reached its rank %d times and its counts %d times with a serial plan, want both", serial[backlinkFillRanked], serial[backlinkFillAfterSlot])
 		}
 		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 		return database, worker, order.read()

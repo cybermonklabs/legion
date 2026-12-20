@@ -927,6 +927,7 @@ two servers never count one issue at once, since each count takes that issue's o
   read. `issue_backlink_count_definitions` records when the fill started and ended.
   The first round records `fill_started_at`; a round whose REPEATABLE READ snapshot finds no missing count records `fill_ended_at`.
   A new issue made during the fill is counted by a later round or the mark loop before the fill ends, and an issue whose claim is held is left for a later round.
+  Each count of the fill runs with `max_parallel_workers_per_gather = 0`, so the fill takes no parallel worker, and less CPU, from the reads it runs beside.
   After the fill ends, the process checks every five seconds whether it holds a definition that still needs filling, and at once when registration wakes it.
 - **The report.** Once a minute each server reports how long the oldest mark of its definition
   has waited for its count, whether or not a mark waits: as the gauge
