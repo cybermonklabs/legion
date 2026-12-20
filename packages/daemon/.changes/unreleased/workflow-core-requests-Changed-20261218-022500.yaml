@@ -3,8 +3,10 @@ body: |-
     The workflow core decides the move back (`request_backward_move`), the operator's retry of a
     step's worker (`legion claims retry`) and the failure of a phase worker's claim, each by one
     rule. A failed phase worker no longer holds its task: the workflow owes the step's entry again,
-    so the claim is started again, and the architect is told one `worker-died` for each attempt
-    that failed. A retry of a start held for a busy agent keeps it held, and one with
+    so the claim is started again at once, where earlier releases held it until the architect's
+    `retry_or_escalate`, bounded by `launch_failure_limit` failed launches within the hour, and the
+    architect is told one `worker-died` for each attempt that failed. A retry of a start held for a
+    busy agent keeps it held, and one with
     `--fresh-session` starts it in a session of its own once the agent is free (store migration
     `20261218021809_start_fresh`). A move back out of the retro or the merge carries the open
     defects of the task, and every return is counted once, a return to the same step included. A
