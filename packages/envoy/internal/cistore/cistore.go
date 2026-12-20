@@ -101,6 +101,12 @@ type Check struct {
 	Conclusion string     `json:"conclusion"` // success|failure|... ("" until completed)
 	// ObservedAt orders observations of this run (completion, else start).
 	ObservedAt string `json:"observed_at"`
+	// StartedAt is the run's started_at, as the observation carries it
+	// (contracts.CIObservation.StartedAt), "" where none named it; an observation of the same run
+	// that names none keeps the one held. It decides whether a run of ci-ok's proves a check
+	// (checkStart); a listener or a Dispatch of an earlier release drops it at its next write of the
+	// record, after which the time the record observed the run stands in for it.
+	StartedAt string `json:"started_at,omitempty"`
 	// AppID is the id of the GitHub App that posted the run, as the observation carries it
 	// (contracts.CIObservation.AppID), and empty where the observation named none. A listener or
 	// a Dispatch of an earlier release drops it at its next write of the record.
@@ -127,6 +133,16 @@ type Check struct {
 	// skipped (SummaryOf). The zero value is none. A listener of the release before ignores it on
 	// read and drops it at its next write, as an earlier writer drops AppID.
 	Concluded ConcludedRun `json:"concluded,omitzero"`
+	// BeforeCIOKEnd is, for a check of ci-ok's (contracts.NamesCIOK) whose own run did not begin
+	// before contracts.CIOKEvidenceEnd (provesCIOK), the completed run of its name of the highest
+	// id below its own that began before that instant (beforeCIOKEndRun): from that instant a pull
+	// request's run tests nothing, so the newest run of ci-ok's from before it decides a check
+	// whatever later run of the name the head holds, and Dispatch's check states settler reads it
+	// here, as the results route reads GitHub's. The zero value is none. It decides no group, no
+	// check_runs entry and no snapshot (Hash). A listener or a Dispatch of an earlier release drops
+	// it at its next write of the record, which then holds no run that proves a check, so the
+	// settler reads the check as having no run: never a pass.
+	BeforeCIOKEnd CIOKRun `json:"before_ci_ok_end,omitzero"`
 }
 
 // ConcludedRun is the run a check keeps below its own (Check.Concluded): its id, GitHub's
@@ -137,6 +153,14 @@ type ConcludedRun struct {
 	Conclusion string     `json:"conclusion"`
 	URL        string     `json:"url"`
 	ObservedAt string     `json:"observed_at"`
+}
+
+// CIOKRun is a run of ci-ok's from before contracts.CIOKEvidenceEnd that a check keeps below its
+// own (Check.BeforeCIOKEnd): the run as a concluded run holds it, and its start, "" where the
+// record held none.
+type CIOKRun struct {
+	ConcludedRun
+	StartedAt string `json:"started_at,omitempty"`
 }
 
 // UnmarshalJSON reads records written by deployed listeners: their checks
@@ -1581,11 +1605,19 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // where it does not; a run that concludes keeps none, since it decides its check alone.
 //
 // A change stamps the record's LastEventAt on the store's clock. The record keeps the App that
-// posted each run (Check.AppID). An observation that differs from the held run only in the App it
-// names is written and moves neither the settlement nor the quiet period, as a suite's listing
-// alone does (recordSuite): a run's App is no new fact of the head's CI. A record written before
-// the record kept the App holds none, and a writer of an earlier release drops it at each write,
-// so a read writes the same run back with its App, which must take no claim away.
+// posted each run (Check.AppID) and the run's start (Check.StartedAt). An observation that differs
+// from the held run only in the App it names or its start is written and moves neither the
+// settlement nor the quiet period, as a suite's listing alone does (recordSuite): neither is a new
+// fact of the head's CI. A record written before the record kept them holds none, and a writer of
+// an earlier release drops them at each write, so a read writes the same run back with them, which
+// must take no claim away.
+//
+// A check of ci-ok's keeps the newest run of its name the record observed completed and started
+// before contracts.CIOKEvidenceEnd, beside a later own run (Check.BeforeCIOKEnd,
+// foldBeforeCIOKEnd), an older run arriving after a later one included. A change of that run
+// changes what the check states settler reads, so it re-arms the record as any other change does;
+// an earlier-release writer that drops it leaves no run to take it again from, so it never
+// re-arms the record twice for one run.
 //
 // A run already held under the same CheckRunID keeps its stored marks (Check.MergeWindow,
 // Check.MergeBot). Only a new run takes the store's mark (mergeWindowRun, mergeBotRun), and a
@@ -1629,19 +1661,34 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 		Status:     observation.Status,
 		Conclusion: observation.Conclusion,
 		ObservedAt: observation.ObservedAt,
+		StartedAt:  observation.StartedAt,
 		AppID:      observation.AppID,
 	}
 	if held && next.CheckRunID == current.CheckRunID {
 		next.MergeWindow, next.MergeBot = current.MergeWindow, current.MergeBot
+		next.StartedAt = cmp.Or(next.StartedAt, current.StartedAt)
 	} else {
 		next.MergeWindow, next.MergeBot = s.mergeWindowRun(observation), s.mergeBotRun(observation)
 	}
+	incoming := next
 	if held {
 		switch {
 		case checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)):
 			run := next
 			if !concludes(run) || concludes(current) || !concludedMayReplace(run, current.Concluded) {
-				return false
+				// The record keeps its own run, but an older run of ci-ok's from before the end
+				// may be the one that decides (Check.BeforeCIOKEnd): taking it changes what the
+				// check states settler reads, so it re-arms the record as any other change does.
+				kept := current
+				foldBeforeCIOKEnd(key, &kept, run)
+				if kept == current {
+					return false
+				}
+				st.Checks[key] = kept
+				st.LastEventAt = s.clock.Now().UnixMilli()
+				rearm(st)
+				st.SettledHash = ""
+				return true
 			}
 			next = current
 			next.Concluded = run.concludedRun()
@@ -1658,11 +1705,14 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 		if concludes(next) {
 			next.Concluded = ConcludedRun{}
 		}
+		next.BeforeCIOKEnd = CIOKRun{}
+		foldBeforeCIOKEnd(key, &next, current)
+		foldBeforeCIOKEnd(key, &next, incoming)
 		if current == next {
 			return false
 		}
 		named := current
-		named.AppID = next.AppID
+		named.AppID, named.StartedAt = next.AppID, next.StartedAt
 		if named == next {
 			st.Checks[key] = next
 			return true
@@ -1696,6 +1746,65 @@ func concludes(c Check) bool {
 // concludedRun is c as the concluded run of a newer run of its name (Check.Concluded).
 func (c Check) concludedRun() ConcludedRun {
 	return ConcludedRun{CheckRunID: c.CheckRunID, Conclusion: c.Conclusion, URL: c.URL, ObservedAt: c.ObservedAt}
+}
+
+// checkStart is when c, a run the record holds, began: its StartedAt, and where the record holds
+// none that reads, the time it observed the run, its start for a run in progress and its
+// completion for a completed one, never before the start; zero where neither reads.
+func checkStart(c Check) time.Time {
+	if started, err := time.Parse(time.RFC3339, c.StartedAt); err == nil {
+		return started
+	}
+	observed, _ := time.Parse(time.RFC3339, c.ObservedAt)
+	return observed
+}
+
+// provesCIOK reports whether c, the record's run of the check named name, is a run of ci-ok's
+// that can prove a check: one that began before contracts.CIOKEvidenceEnd (checkStart,
+// contracts.CIOKRunProves).
+func provesCIOK(name string, c Check) bool {
+	return contracts.NamesCIOK(name) && contracts.CIOKRunProves(checkStart(c))
+}
+
+// beforeCIOKEndRun is c, the record's run of the check named name (the record's key of it), as a
+// run of ci-ok's from before contracts.CIOKEvidenceEnd (Check.BeforeCIOKEnd): a completed run with
+// an id that can prove a check (provesCIOK). Any other c is the zero value, none.
+func beforeCIOKEndRun(name string, c Check) CIOKRun {
+	if c.CheckRunID == 0 || c.Status != "completed" || !provesCIOK(name, c) {
+		return CIOKRun{}
+	}
+	return CIOKRun{ConcludedRun: c.concludedRun(), StartedAt: c.StartedAt}
+}
+
+// foldBeforeCIOKEnd takes into own.BeforeCIOKEnd, own being the record's run of the check named
+// name, the run of ci-ok's from before the end that c, another copy of that check, holds: itself
+// (beforeCIOKEndRun) or its own BeforeCIOKEnd, where it ranks above the one own holds
+// (beforeCIOKEndOrder) and is not own's own run. A check whose own run can prove it itself
+// (provesCIOK), in progress or completed, or of a name that is not ci-ok's, keeps none: its own
+// run decides, as the results route takes the newest run of ci-ok's that began before the end.
+func foldBeforeCIOKEnd(name string, own *Check, c Check) {
+	if !contracts.NamesCIOK(name) || provesCIOK(name, *own) {
+		own.BeforeCIOKEnd = CIOKRun{}
+		return
+	}
+	for _, run := range [2]CIOKRun{c.BeforeCIOKEnd, beforeCIOKEndRun(name, c)} {
+		if run.CheckRunID > 0 && run.CheckRunID != own.CheckRunID && beforeCIOKEndOrder(run, own.BeforeCIOKEnd) > 0 {
+			own.BeforeCIOKEnd = run
+		}
+	}
+}
+
+// beforeCIOKEndOrder ranks two runs of ci-ok's from before the end, above zero where a ranks higher:
+// the higher id, then the later observation of one run, then the rest as written, so the rank is
+// the same in any order (MergeStates). The zero value, none, ranks below every run.
+func beforeCIOKEndOrder(a, b CIOKRun) int {
+	return cmp.Or(
+		cmp.Compare(a.CheckRunID, b.CheckRunID),
+		observedOrder(a.ObservedAt, b.ObservedAt),
+		strings.Compare(a.Conclusion, b.Conclusion),
+		strings.Compare(a.URL, b.URL),
+		strings.Compare(a.ObservedAt, b.ObservedAt),
+		strings.Compare(a.StartedAt, b.StartedAt))
 }
 
 // concludedMayReplace reports whether run, which concludes, may replace kept, the concluded run its
@@ -1948,6 +2057,21 @@ func MergeStates(states ...State) State {
 		merged.LastEventAt = max(merged.LastEventAt, st.LastEventAt)
 		merged.Schema = max(merged.Schema, st.Schema)
 	}
+	// A check of ci-ok's keeps the run from before the end that ranks highest among every copy,
+	// each copy's own run and its BeforeCIOKEnd alike (foldBeforeCIOKEnd), so a pull request that
+	// holds only a later run at the commit hides no earlier run another holds there, in any order.
+	for name, check := range merged.Checks {
+		if !contracts.NamesCIOK(name) {
+			continue
+		}
+		check.BeforeCIOKEnd = CIOKRun{}
+		for _, st := range states {
+			if held, ok := st.Checks[name]; ok {
+				foldBeforeCIOKEnd(name, &check, held)
+			}
+		}
+		merged.Checks[name] = check
+	}
 	return merged
 }
 
@@ -1978,7 +2102,8 @@ func checkOrder(a, b Check) int {
 		strings.Compare(a.ObservedAt, b.ObservedAt),
 		strings.Compare(a.URL, b.URL),
 		strings.Compare(a.Name, b.Name),
-		strings.Compare(a.AppID, b.AppID))
+		strings.Compare(a.AppID, b.AppID),
+		strings.Compare(a.StartedAt, b.StartedAt))
 }
 
 // suiteOrder ranks two records' copies of one suite as checkOrder ranks a check's, with no run id:

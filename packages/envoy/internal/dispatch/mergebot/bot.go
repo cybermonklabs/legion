@@ -396,8 +396,8 @@ func (b *Bot) Step(ctx context.Context) {
 		if claimed {
 			b.recordOutcomes(ctx, repo, now)
 		}
-		// A stage, drain or land bot built without its staging or tree store stays dormant, as
-		// stageStep and treeStep do, rather than calling a method of a nil interface.
+		// A stage, drain or land bot built without its staging store stays dormant, as stageStep
+		// does, rather than calling a method of a nil interface.
 		if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {
 			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.intervals().Staging)
 			if err != nil {

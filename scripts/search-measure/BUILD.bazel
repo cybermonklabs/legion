@@ -1,6 +1,6 @@
 load("//bazel/sh:defs.bzl", "deadline_test")
 
-# Job test-arm64: the search-measure helpers' twelve unittest modules in scripts/search-measure.
+# Job test-arm64: the search-measure helpers' thirteen unittest modules in scripts/search-measure.
 # Stand-ins answer for Dispatch and the model gateway on 127.0.0.1, so the tests need no outside
 # network; pg_test.py reads Envoy's DSN corpus. stream_test's CopyIntoPostgresTest runs the real
 # psql against the Postgres the postgres service starts (LEGION_TEST_PG_DSN), and fails under
@@ -21,6 +21,7 @@ deadline_test(
         "quality_rerank_test",
         "quality_outcome_test",
         "quality_gate_test",
+        "quality_leave_out_test",
         "quality_candidates_test",
         "dispatch_read_test",
     ],

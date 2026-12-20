@@ -25,5 +25,6 @@
 -- writes the column, and its upsert names its columns, so a row it inserts reads true and an update
 -- of its leaves the column as this release last wrote it. That release serves beside this one
 -- unchanged, and rolling back past this migration is an image rollback alone, with no down step
--- (cmd/dispatch/README.md, "Database migrations").
+-- (internal/dispatch/store/README.md, "Rolling releases").
+-- replaces: 20261209140658_pull_request_heads_attribution_complete.up.sql sha256:61de87e4bfddea675ea044835e7aeb49aaf53e4771f716b5446b068fdc722240
 alter table pull_request_heads add column attribution_complete boolean not null default true;

@@ -12,8 +12,8 @@ import {
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
-import { issueCoverageQuery } from "../../api/queries";
-import type { Artifact, IssuePriority } from "../../api/types";
+import { issueCoverageQuery, issueQuery } from "../../api/queries";
+import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
@@ -28,6 +28,7 @@ import {
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
+import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
@@ -280,6 +281,24 @@ function SpecDocument({
   );
 }
 
+/** The issue's documents as the Conversation reads them (`IssueDocumentAddress`), selected out of
+ *  the issue read, whose answers are shared structurally. An answer that moves none of them - a
+ *  new version of a document, the new sequence every event of the issue brings - hands back the
+ *  list as it was, and the Conversation draws none of its cards again. */
+function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
+  return (issue.artifacts ?? []).map(
+    ({ id, issue_key, kind, primary, project, session_id, slug }) => ({
+      id,
+      issue_key,
+      kind,
+      primary,
+      project,
+      session_id,
+      slug,
+    })
+  );
+}
+
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const {
     activeTab,
@@ -466,9 +485,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (!activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
+  const documentAddresses = useQuery({
+    ...issueQuery(route.key),
+    select: documentAddressesOf,
+  }).data;
   const issueArtifacts = useMemo(
-    () => new Map((issue.data?.artifacts ?? []).map((artifact) => [artifact.id, artifact])),
-    [issue.data?.artifacts]
+    () => new Map((documentAddresses ?? []).map((address) => [address.id, address])),
+    [documentAddresses]
   );
 
   // The title bar holds no markup, so an issue's key and title go in as the characters they
