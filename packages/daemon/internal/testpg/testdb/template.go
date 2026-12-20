@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -155,6 +156,21 @@ func templateTeardownContext() (context.Context, context.CancelFunc) {
 
 func profDump(admin *pgxpool.Pool) {
 	ctx := context.Background()
+	if entries, err := os.ReadDir("/proc"); err == nil {
+		for _, entry := range entries {
+			cmd, err := os.ReadFile("/proc/" + entry.Name() + "/cmdline")
+			if err != nil || !(strings.HasPrefix(string(cmd), "postgres") || strings.HasSuffix(strings.SplitN(string(cmd), "\x00", 2)[0], "/postgres")) {
+				continue
+			}
+			stat, err := os.ReadFile("/proc/" + entry.Name() + "/stat")
+			if err != nil {
+				continue
+			}
+			fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+2:]))
+			// utime stime cutime cstime are fields 14-17 of stat, 12-15 after pid and comm.
+			fmt.Fprintf(os.Stderr, "PROFILE proc pid=%s utime=%s stime=%s cutime=%s cstime=%s cmd=%q\n", entry.Name(), fields[11], fields[12], fields[13], fields[14], strings.ReplaceAll(string(cmd), "\x00", " ")[:min(80, len(cmd))])
+		}
+	}
 	if _, err := admin.Exec(ctx, "create extension if not exists pg_stat_statements"); err != nil {
 		fmt.Fprintf(os.Stderr, "PROFILE pgss: %v\n", err)
 		return
