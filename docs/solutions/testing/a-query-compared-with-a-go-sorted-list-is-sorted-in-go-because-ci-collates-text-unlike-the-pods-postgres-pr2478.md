@@ -21,10 +21,12 @@ Extends docs/solutions/database-issues/a-batched-lookup-keeps-the-row-loop-and-a
   expected list is written in the database's order, not sorted in Go.
 - An SQL `order by` on text follows the database's collation. CI's Postgres collates `en_US.utf8`,
   which ignores punctuation at the first level (`legion-33-checks` before `legion-3-checks`); an
-  issue pod's embedded Postgres has only `C`, which is byte order, as Go's sort is. So the pod is
-  green and CI is red on the same code.
-- To see the CI order in a pod, recreate `template1` under the ICU provider first
-  (docs/solutions/testing/recreate-template1-under-the-icu-provider-and-the-pods-postgres-runs-the-collation-test-too-INFRA-56.md).
+  issue pod's embedded Postgres had only `C` then, which is byte order, as Go's sort is. So the pod
+  was green and CI red on the same code.
+- The pod's own test Postgres, `legion-testpg`, now makes its cluster in glibc's `en_US.UTF-8`, the
+  order CI's and the deployment's databases sort in
+  (docs/solutions/testing/a-pod-postgres-for-dispatch-tests-is-initialised-with-icu-collation-so-the-rank-order-test-runs-pr2397.md),
+  so a pod on a worker image that carries it reads CI's order.
 
 ## Evidence
 

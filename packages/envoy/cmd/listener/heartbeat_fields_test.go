@@ -24,11 +24,16 @@ func requireOneEntryWrite(t *testing.T, writes *termBucketWrites, before [3]int6
 
 // TestAHeartbeatWithAMovedResumePointIsUnchanged sends heartbeats of a kept session whose resume
 // point (delivery.resume, the stream and sequence the plugin last received) moves at each: its
-// sequence moves on, then its stream, then it is left out. A resume point is read only when the
-// session's consumer is created, so none of them is a change: each heartbeat takes the unchanged
-// path by registerBody's two oracles, writes the session bucket once and the interest and
-// known-session buckets not at all, as the publishes on their $KV subjects show
-// (observeTermBucketWrites), and is answered what the heartbeat that found the session kept was.
+// sequence moves on, then it is left out, then it names another stream. The unchanged path reads
+// no stream, so a point of the stream the kept answer names, at any sequence, and a point left
+// out are no change: each such heartbeat takes the unchanged path by registerBody's two oracles,
+// writes the session bucket once and the interest and known-session buckets not at all, as the
+// publishes on their $KV subjects show (observeTermBucketWrites), and is answered what the
+// heartbeat that found the session kept was. A point that names another stream is answered a gap
+// by the full path whatever consumer it finds (sessionDelivery.resumeGap), and the kept answer
+// holds the stream to compare it with (keptRegistration.resumesAnotherStream): that heartbeat
+// takes the full path and is answered gap true, and the one after it, whose point is left out
+// again, takes the unchanged path once more and is answered gap false.
 func TestAHeartbeatWithAMovedResumePointIsUnchanged(t *testing.T) {
 	t.Parallel()
 	c := newCauseCase(t, causeRigConfig{})
@@ -48,13 +53,15 @@ func TestAHeartbeatWithAMovedResumePointIsUnchanged(t *testing.T) {
 		}
 		return moved
 	}
+	gapOf := func(answer subscribeAnswer) bool {
+		return answer.Delivery != nil && answer.Delivery.Gap != nil && *answer.Delivery.Gap
+	}
 	for _, move := range []struct {
 		what   string
 		resume map[string]any
 	}{
 		{"a heartbeat naming a resume point", map[string]any{"stream_id": first.Delivery.StreamID, "seq": 1}},
 		{"a heartbeat whose resume point's sequence moved on", map[string]any{"stream_id": first.Delivery.StreamID, "seq": 7}},
-		{"a heartbeat whose resume point names another stream", map[string]any{"stream_id": "a-stream-before-this-one", "seq": 3}},
 		{"a heartbeat whose resume point is left out again", nil},
 	} {
 		s.body = s.body.with("delivery", delivery(move.resume))
@@ -64,6 +71,20 @@ func TestAHeartbeatWithAMovedResumePointIsUnchanged(t *testing.T) {
 		if answer.raw != kept.raw {
 			t.Errorf("%s of %s was answered %s, want what the kept heartbeat was answered, %s", move.what, s.id, answer.raw, kept.raw)
 		}
+	}
+
+	what := "a heartbeat whose resume point names another stream"
+	s.body = s.body.with("delivery", delivery(map[string]any{"stream_id": "a-stream-before-this-one", "seq": 3}))
+	if answer := c.register(t, s, what, wantFullPath); !gapOf(answer) {
+		t.Errorf("%s of %s was answered %s, want gap true: the full path answers a resume point of another stream a gap", what, s.id, answer.raw)
+	}
+	what = "the heartbeat after it, whose resume point is left out again"
+	s.body = s.body.with("delivery", delivery(nil))
+	before := writes.snapshot(t)
+	answer := c.register(t, s, what, wantUnchangedPath)
+	requireOneEntryWrite(t, writes, before, what)
+	if gapOf(answer) {
+		t.Errorf("%s of %s was answered %s, want gap false", what, s.id, answer.raw)
 	}
 }
 

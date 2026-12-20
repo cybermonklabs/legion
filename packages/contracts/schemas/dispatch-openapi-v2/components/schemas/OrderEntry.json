@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "done_boundary": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "inherits": {
+      "type": "boolean"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "rank_chain": {
+      "items": {
+        "$ref": "#/components/schemas/RankLink"
+      },
+      "type": "array"
+    },
+    "rank_inputs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "rank_source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "inherits",
+    "rank_chain",
+    "rank_inputs",
+    "done_boundary"
+  ],
+  "type": "object"
+}

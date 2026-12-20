@@ -490,7 +490,7 @@ func TestAnIssuePodsRoleIsReadFromItsClaimNotItsContainer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		record, err := r.recordFor(claim.RoleTester, 1, r.enrollsIn(nil, claim.RoleTester), r.dispatch.Bearer != "")
+		record, err := r.recordFor(claim.RoleTester, 1, r.enrollsIn(nil, claim.RoleTester), false)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -2,12 +2,14 @@ package github_test
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/githubname/githubnametest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 )
@@ -175,6 +177,51 @@ func TestNewSetTakesAManagedUsersRepository(t *testing.T) {
 	claims, err := decide(set, workflowToken(managed, run, run, ref), "release-bot", nil)
 	if err != nil || !slices.Equal(claims.Projects, []string{project}) || claims.Person != person {
 		t.Errorf("decide(a run's trade, a run of %s) = %+v, %v; want the projects [%s] for %s", managed, claims, err, project, person)
+	}
+}
+
+// TestNewRefusesARepositoryThatGithubnameRefuses: New reads a workflow or result entry's
+// repository as githubname reads one: split at its first "/", the owner a login and the name a
+// repository's own name. It gives each row of githubname's tables (githubnametest) githubname's
+// verdict: each login with the name proofs, and the owner acme with each name. So it refuses
+// acme/. and acme/.., which name no repository in a path, a 40-character owner and a
+// 101-character name. The rows written here add a capitalized repository and the shapes that are
+// no <owner>/<name>: an empty owner or name, ../x and ./x, and a name holding another "/". Each
+// row is one workflow entry and one result entry, each valid but for its repository, so the
+// repository is the only thing New can refuse, and the refusal names the entry and what a
+// repository is.
+func TestNewRefusesARepositoryThatGithubnameRefuses(t *testing.T) {
+	repositories := map[string]bool{
+		"Acme/Proofs": true, "../x": false, "./x": false, "/x": false, "acme/": false, "/": false,
+		"": false, "acme//x": false, "acme/x/": false, "acme/x/y": false,
+	}
+	for login, valid := range githubnametest.Logins {
+		repositories[login+"/proofs"] = valid
+	}
+	for name, valid := range githubnametest.RepositoryNames {
+		repositories["acme/"+name] = valid
+	}
+	for repo, valid := range repositories {
+		result := resultEntry(resultsPattern)
+		result.Repository = repo
+		for _, entry := range []struct {
+			kind    string
+			config  github.Config
+			refusal string
+		}{
+			{"workflow entry", github.Config{Workflows: []github.WorkflowEntry{{Repository: repo, Workflow: workflow, Ref: ref, Project: project, Person: person}}},
+				fmt.Sprintf("exchange: workflow entry 1, %q: a repository is <owner>/<name>", repo+"/"+workflow+"@"+ref)},
+			{"result entry", github.Config{Results: []github.ResultEntry{result}},
+				fmt.Sprintf("exchange: result entry 1, %q on %q: a repository is <owner>/<name>", repo+"/"+resultsWorkflow+"@"+resultsWorkflowRef, resultsPattern)},
+		} {
+			_, err := github.New(entry.config)
+			switch {
+			case valid && err != nil:
+				t.Errorf("New(a %s of %q) = %v; want it taken", entry.kind, repo, err)
+			case !valid && (err == nil || err.Error() != entry.refusal):
+				t.Errorf("New(a %s of %q) = %v; want the refusal %q", entry.kind, repo, err, entry.refusal)
+			}
+		}
 	}
 }
 

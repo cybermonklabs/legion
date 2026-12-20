@@ -418,11 +418,12 @@ export function isRefusal(answer: unknown): answer is Refusal {
 const POINTER =
   /dispatch:\/\/(([A-Z][A-Z0-9]*)-(\d+))\/artifact\/([a-z0-9-]+)-md#b-([A-Za-z0-9-]+)/g;
 
-/** Makes, in the row's own database, what a block pointer of `markdown` names (`serves`, `needs`):
- *  its issue, and in it the document `<name>.md` holding a requirement block of each id the
- *  pointers name. A published write refuses a pointer whose target no document holds, or whose
- *  target sits outside the writing issue and the issues above it, so each issue the row writes
- *  under is made a child of the one issue returned here. Returns no issue for no pointer. */
+/** Makes, in the database the row's group shares, what a block pointer of `markdown` names
+ *  (`serves`, `needs`): its issue, and in it the document `<name>.md` holding a requirement block
+ *  of each id the pointers name. A published write refuses a pointer whose target no document
+ *  holds, or whose target sits outside the writing issue and the issues above it, so each issue
+ *  the row writes under is made a child of the one issue returned here. Returns no issue for no
+ *  pointer. Only two fixtures name a pointer, and they fall in different groups. */
 export async function makePointerTargets(
   markdown: string
 ): Promise<{ issue?: string; pointers: string[] }> {

@@ -4,10 +4,10 @@ Every Legion agent process under `runtime: kubernetes` — architect, planner, i
 — runs from one image, `ghcr.io/cybermonklabs/legion-worker` (public), on Oh My Pi or, for a phase worker `worker_backends` puts on `claude`, on Claude Code.
 It carries:
 
-- the pinned OMP fork build the daemon's default `omp_invocation` names
+- the Oh My Pi fork build `.omp-pin` names
   — the linux-x64 archive of the release the single pin source `.omp-pin` names, fetched at build time from that release's download address and checked against the Dockerfile's `ARG OMP_SHA256` (a bump of `.omp-pin` moves that digest in the same commit), and laid out as a tmux host's `mise x github:cybermonklabs/oh-my-pi@<version>` lays it out;
   installed at `/opt/omp/bin/omp` (`LEGION_OMP_PATH`).
-  A figure measured on that binary names its build: read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `"$LEGION_OMP_PATH" --version` with the pin, since a pod's binary can be another build.
+  A figure measured on that binary names its build: read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `sha256sum "$LEGION_OMP_PATH"` with the `bin/omp` of that release's linux-x64 archive, since a pod's binary can be another build and `--version` prints only the upstream version, the same for every fork release of that version.
 
 - `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.
   It links the commit it was built from: `docker run --rm ghcr.io/cybermonklabs/legion-worker@sha256:… version` prints `legion (devel) commit <sha>`.
@@ -59,6 +59,8 @@ It carries:
 
 - OMP's native module, extracted at build into `/home/legion/.omp/natives/<version>-<digest prefix>/` (the version and the first 12 hexadecimal digits of the embedded addons' digest):
   from 18.11.0 OMP writes only the variant the CPU selects (AVX2 or not), so this is the build runner's variant, and a pod whose node selects the same one extracts nothing, while a node that selects the other has each role write that one (125 MiB) into its own home overlay, on the pod's `role-homes` volume, at its first OMP run;
+
+- watchman at `/usr/local/bin/watchman`, the release `ARG WATCHMAN_TOOL` pins, which needs nothing of the image but its C and C++ runtime libraries, and the empty directory `/var/run/legion/watchman`, owned by the runtime user, for the socket every role is told, watchman's listener, its statefile and its log: the pod's launcher runs it as jj's file monitor for the issue's workspace ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod));
 
 - pinned Bun, `jj` (a fork of jj, the version the dogfood daemon runs) and `gh` at `/usr/local/bin`, and `git` at `/usr/bin/git` from the `debian:trixie-slim` base
   — jj's git backend requires git >= 2.42 (bookworm's 2.39.5 made every `jj git clone` in the init container fail), so the build also proves the image's jj accepts its git with a network-free `jj git clone` of a scratch bare repository before the probes run, and its last step refuses a git anywhere but `/usr/bin/git`;
@@ -406,6 +408,11 @@ So the wrapper, `packages/daemon/docker/agent-browser/agent-browser`, sets `AGEN
 It reaches nothing else: every other HTTPS request the CLI makes keeps the compiled-in roots, among them the Chrome release feed it reads to warn of an outdated browser (`AGENT_BROWSER_NO_VERSION_CHECK=1` stops that read), a remote browser's endpoint under `--cdp` or `connect`, a `--provider`'s API and a flow replay's requests, and the pages the browser opens are the browser's to verify, against the Chrome Root Store revision the pinned Chrome for Testing carries.
 A caller keeps the compiled-in roots with `AGENT_BROWSER_USE_SYSTEM_CA=0` (or `false`, or `no`) or with `--use-system-ca false`, which outranks the variable.
 The variable outranks the `useSystemCa` of `~/.agent-browser/config.json`, so under the wrapper that setting has no effect.
+
+`/usr/local/bin/kubectl` is the client; `/opt/legion/bin/kubectl`, earlier on `PATH`, is a wrapper for one case.
+A `kubectl --request-timeout` call loses client-go's in-cluster fallback and dials `localhost:8080` (kubernetes/kubernetes#93474), so for an otherwise unconfigured such call the wrapper points the client at the pod's own cluster.
+It selects a read-only kubeconfig for `https://kubernetes.default.svc:443` with the projected service-account token, only for a built-in API command (or `create -f` or a built-in `create` subcommand) that gives `--request-timeout`, no connection flag and no unknown flag, with no `$HOME/.kube/config`, `.kubeconfig` or `kuberc`, no `KUBECONFIG`, `KUBERNETES_MASTER` or non-`off` `KUBERC`, and the service-account token and CA present under `KUBERNETES_SERVICE_PORT=443`.
+Any explicit server, token, context, user, certificate or kubeconfig, any `config` subcommand, any unknown flag or plugin, and the direct `/usr/local/bin/kubectl`, bypass it, so the wrapper never sends the projected token to a caller-named server and writes no kubeconfig.
 
 It runs as user `legion` (uid 1000, declared numerically so `runAsNonRoot` can verify it from the image alone) with `HOME=/home/legion`, which must be writable (OMP writes logs and `models.db` under `~/.omp/profiles/legion`;
 every session is a row in the session database).

@@ -200,7 +200,8 @@
 #   * a `FROM` argument, continuations joined, with each `ARG`'s default substituted into it.
 #     Docker builds `FROM` the default when no `--build-arg` overrides it, so the default is the
 #     image the build fetches. A `FROM` naming an earlier stage of the same Dockerfile is not a
-#     reference. A `FROM` on a variable the Dockerfile declares with no default anywhere is not
+#     reference, nor is `FROM scratch`, the empty base Docker reserves that name for, which pulls
+#     nothing. A `FROM` on a variable the Dockerfile declares with no default anywhere is not
 #     one either: whoever runs the build passes that value, so no image can be read here;
 #   * the image a `docker pull`, `docker run` or `docker create` fetches, in a `run:` script or a
 #     shell file. Every literal reference the command holds is read. A command holding none must
@@ -469,6 +470,7 @@ REACH = (
     "packages/envoy/internal/testnats/nats.go",
     "packages/envoy/internal/testpg/testpg.go",
     "packages/envoy/internal/tests3/seaweedfs.go",
+    "packages/envoy/internal/eventstoreimage/main.go",
     "packages/envoy-client/test/nats-server.ts",
     ".github/scripts/dispatch-browser-visual-suite.sh",
     ".github/scripts/dispatch-e2e-prepare.sh",
@@ -482,7 +484,6 @@ REACH = (
     "scripts/e2e/lib/kind-sandbox.sh",
     "scripts/e2e/tar-pin.sh",
     "scripts/e2e/broker-boot-recovery.sh",
-    "scripts/e2e/controller-exchange.sh",
     # The quality report's two image constants, ShellCheckImage and SqruffImage, which the report
     # runs with docker.
     "tools/quality/internal/tools/shellcheck.go",
@@ -520,12 +521,6 @@ IMAGE_FROM = {
         "the reference in it"
     ),
     ("scripts/e2e/automatic-upgrade-kind.sh", "image"): (
-        "the worker image of the checkout under test: LEGION_E2E_IMAGE, else "
-        "kind_sandbox_worker_image of scripts/e2e/lib/kind-sandbox.sh, which resolves "
-        "ghcr.io/cybermonklabs/legion-worker:sha-<head> to its digest; worker-image.yaml builds it "
-        "from that commit, and .github/ci-images.yaml pins no copy of it to compare"
-    ),
-    ("scripts/e2e/controller-exchange.sh", "image"): (
         "the worker image of the checkout under test: LEGION_E2E_IMAGE, else "
         "kind_sandbox_worker_image of scripts/e2e/lib/kind-sandbox.sh, which resolves "
         "ghcr.io/cybermonklabs/legion-worker:sha-<head> to its digest; worker-image.yaml builds it "
@@ -1403,8 +1398,9 @@ def expand(text: str, defaults: dict[str, str]) -> str:
 
 def scan_dockerfile(path: Path, lines: list[str]) -> None:
     """Rules 4 to 7 over a Dockerfile: every FROM, read with the ARG defaults substituted
-    into it. A FROM naming an earlier stage of the same Dockerfile is not a reference, and
-    neither is a FROM on a variable the Dockerfile declares with no default anywhere."""
+    into it. A FROM naming an earlier stage of the same Dockerfile is not a reference, nor is
+    FROM scratch, the empty base Docker reserves that name for and pulls nothing of, and neither
+    is a FROM on a variable the Dockerfile declares with no default anywhere."""
     defaults: dict[str, str] = {}
     declared: set[str] = set()
     stages: set[str] = set()
@@ -1433,7 +1429,7 @@ def scan_dockerfile(path: Path, lines: list[str]) -> None:
         image = rest[0]
         if len(rest) > 2 and rest[1].upper() == "AS":
             stages.add(rest[2].lower())
-        if image.lower() in stages:
+        if image.lower() in stages or image.lower() == "scratch":
             continue
         if VARIABLE.search(image):
             resolved = expand(image, defaults)

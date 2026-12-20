@@ -40,6 +40,7 @@ import {
   approvalEntry,
   asAgent,
   assigneeTrigger,
+  attachHeaderLabels,
   closeOpenChildren,
   DESKTOP,
   details,
@@ -50,7 +51,9 @@ import {
   HEADER_PROJECT,
   headerFamilies,
   headerLabels,
+  headerLimit,
   headerParts,
+  headerReading,
   holdClipboard,
   holdFrames,
   holdLabelsAtTheirChips,
@@ -856,6 +859,83 @@ test("the approval entries stay in the header and read the document each step ap
   });
 });
 
+// `offset` places the extra line from the top of the box that holds it: the clip where the clip
+// is positioned, else the header's band, since an absolute box is held by its nearest positioned
+// ancestor.
+for (const [name, position, offset, overflow, partlyVisible, extraCounted] of [
+  ["fully clipped extra line is excluded", "absolute", 26, "hidden", false, false],
+  ["partially visible extra line exceeds the limit", "absolute", 14, "hidden", true, true],
+  ["visibly overflowing extra line exceeds the limit", "absolute", 26, "visible", false, true],
+  [
+    "an extra line its clipping parent does not hold exceeds the limit",
+    "static",
+    226,
+    "hidden",
+    false,
+    true,
+  ],
+] as const) {
+  test(`the header reader respects overflow clips: ${name}`, async ({ page }) => {
+    const baseLines = Array.from({ length: 9 }, (_, index) => `Header line ${index + 1}`);
+    await page.setContent(`
+      <!doctype html>
+      <html>
+        <body style="margin: 0">
+          <main data-issue-page style="font: 16px/20px monospace; width: 300px">
+            <header data-issue-header style="display: contents">
+              <div style="height: 260px; position: relative">
+                <h1 style="font: inherit; margin: 0">${baseLines[0]}</h1>
+                ${baseLines
+                  .slice(1)
+                  .map((line) => `<div>${line}</div>`)
+                  .join("")}
+                <div data-clip style="height: 20px; left: 0; overflow: ${overflow}; position: ${position}; top: 200px; width: 280px">
+                  <span data-extra style="left: 0; position: absolute; top: ${offset}px; white-space: nowrap">Extra line</span>
+                </div>
+              </div>
+            </header>
+            <div data-filter-row style="height: 20px"></div>
+          </main>
+        </body>
+      </html>
+    `);
+    const geometry = await page.locator("[data-clip]").evaluate((clip) => {
+      const extra = clip.querySelector("[data-extra]");
+      const row = document.querySelector("[data-filter-row]");
+      if (extra === null || row === null) throw new Error("the clipping fixture is incomplete");
+      const range = document.createRange();
+      range.selectNodeContents(extra);
+      const text = range.getBoundingClientRect();
+      return {
+        bandBottom: row.getBoundingClientRect().top,
+        clipBottom: clip.getBoundingClientRect().bottom,
+        overflow: getComputedStyle(clip).overflowY,
+        position: getComputedStyle(clip).position,
+        textBottom: text.bottom,
+        textTop: text.top,
+      };
+    });
+    expect(geometry.overflow).toBe(overflow);
+    expect(geometry.position).toBe(position);
+    expect(geometry.textBottom).toBeLessThan(geometry.bandBottom);
+    expect(geometry.textBottom).toBeGreaterThan(geometry.clipBottom);
+    expect(geometry.textTop < geometry.clipBottom, "the extra line starts inside the clip").toBe(
+      partlyVisible
+    );
+    const reading = await headerReading(page);
+    expect(reading).toEqual({
+      height: 260,
+      lines: extraCounted ? [...baseLines, "Extra line"] : baseLines,
+    });
+    const limit = headerLimit(IPHONE_13.width, true, 1);
+    if (limit === undefined) throw new Error("390 px has no header limit");
+    expect(
+      (reading?.lines.length ?? 0) > limit.lines,
+      `${reading?.lines.length} lines against the ${limit.lines}-line limit`
+    ).toBe(extraCounted);
+  });
+}
+
 // Row (3): the header holds its limits in the typeface and, with every request for the
 // typeface's file refused, in the fallback. What the file holds and its licence are not the
 // header's, and the row reads neither. On the phone it reads what the 390 px viewport decides
@@ -939,6 +1019,9 @@ test("the header holds its limits when the typeface does not load @phone", async
               message: `the ${TYPEFACE} face did not fail at ${width} px, so this is not the fallback`,
             })
             .toEqual(["error"]);
+          if (requestWaiting && width === IPHONE_13.width) {
+            await attachHeaderLabels(without, "fallback-header-390-waiting");
+          }
           await expectHeaderWithinItsLimit(without, width, requestWaiting, "the fallback");
           if (requestWaiting && (width === DESKTOP.width || width === IPHONE_13.width)) {
             expect(

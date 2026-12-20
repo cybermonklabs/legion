@@ -3,8 +3,9 @@
 // without deleting data or lowering limits; Check compares every key of each store's and
 // consumer's configuration with the declaration and changes nothing. Both send the JetStream API's
 // requests themselves (Requester) and read the raw configuration nats-server returns. Both take
-// declaration rows and a consumer-name mode: in fresh mode Apply creates no declared consumer, and
-// Check reports a missing consumer as owed to its creator.
+// declaration rows and a consumer-name mode: in fresh mode Apply creates no declared consumer that
+// its creator names afresh (topology.Consumer.FreshlyNamed), and Check reports such a consumer the
+// hub lacks as owed to its creator.
 package topology
 
 import (
@@ -69,6 +70,44 @@ const (
 func isAPIError(err error, code uint16) bool {
 	var answer *APIError
 	return errors.As(err, &answer) && answer.ErrCode == code
+}
+
+// peerOfflineDescription is the description of nats-server v2.15.4's ErrCodeNoSuitablePeers
+// answer whose one reason is a peer offline (selectPeerError.Error,
+// server/jetstream_cluster.go:11076-11122).
+const peerOfflineDescription = "no suitable peers for placement, peer offline"
+
+// IsPeerOffline reports whether err is the answer ErrCodeNoSuitablePeers whose one reason is a
+// peer offline, wrapped or not, and where err joins errors, as Apply joins its refusals, whether
+// each of them is. nats-server v2.15.4 gives that answer to a stream create, and to an update that
+// raises a stream's replicas (server/jetstream_cluster.go:11982-11986), while the meta leader holds
+// no statistics of a server it may place on, or while too few of those servers are online
+// (selectPeerGroup, server/jetstream_cluster.go:11299-11303 and 11404-11414). A member resets its
+// record of a peer to one with no statistics when it registers the first route of the peer's route
+// pool, and holds it so until the peer's next STATSZ (addRoute, server/route.go:2397-2414), so a
+// later request can find the answer changed. Every other reason, such as insufficient storage, a
+// tag no server holds or JetStream not enabled, is not momentary, and neither is any other error
+// beside the answer.
+func IsPeerOffline(err error) bool {
+	for err != nil {
+		switch held := err.(type) {
+		case *APIError:
+			return held.ErrCode == ErrCodeNoSuitablePeers && held.Description == peerOfflineDescription
+		case interface{ Unwrap() []error }:
+			joined := held.Unwrap()
+			for _, each := range joined {
+				if !IsPeerOffline(each) {
+					return false
+				}
+			}
+			return len(joined) > 0
+		case interface{ Unwrap() error }:
+			err = held.Unwrap()
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // requestTimeout bounds each read of the JetStream API that Apply and Check send (readConfig), as
@@ -201,9 +240,10 @@ const (
 	// FreshNames is the mode in which a creator gives a consumer a fresh name each time it makes
 	// it, and never makes a consumer again under its old name. Dispatch then makes its durable
 	// itself, as topology.DispatchCIRevisionsDurable~<nuid> with its selection record, so Apply
-	// makes no declared consumer. It only updates an existing one in place, never recreating one
-	// that vanishes. Check owes a declared consumer the hub lacks to Dispatch (Owed) rather than
-	// counting it a difference.
+	// makes no declared consumer the table marks topology.Consumer.FreshlyNamed. It only updates an
+	// existing one in place, never recreating one that vanishes. Check owes such a consumer the hub
+	// lacks to Dispatch (Owed) rather than counting it a difference. A declared consumer not so
+	// marked keeps its declared name, and Apply and Check take it as in FixedNames.
 	FreshNames ConsumerNames = true
 )
 

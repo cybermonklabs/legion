@@ -18,8 +18,7 @@ body: |-
   prompt, and that prompt's turn confirms the task whether it starts before or after the
   compaction's end. A send that runs out before its prompt is written, such as an adoption of the
   working copy that times out, sent nothing: the task stays owed, no other turn confirms it, and it
-  goes at the next send. No prompt goes out under an id whose result already came, even where the
-  write of the task's new id failed.
+  goes at the next send.
   A claim in a turn is still refused `CLAIM_IN_A_TURN`, now with the reason that Oh My Pi refuses
   a compaction's handoff in that turn. A pod of an older release needs nothing new: its shim
   forwards the `handoff` line to Oh My Pi as it forwarded `compact`.

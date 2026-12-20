@@ -61,8 +61,8 @@ type registrationCauseEntry struct {
 
 // registrationCauses is every cause of a full registration, one entry for each.
 var registrationCauses = []registrationCauseEntry{
-	{cause: causeFieldChanged, what: "a request field of the full-path class changed, or plugin or plugin_version changed while delivery.consumer is false",
-		arises: "the request (subscribeFieldClasses)", reaches: reachDecision},
+	{cause: causeFieldChanged, what: "a request field of the full-path class changed, or plugin or plugin_version changed while delivery.consumer is false, or delivery.resume names a stream other than the kept answer's, which the full path answers a gap",
+		arises: "the request (subscribeFieldClasses, keptRegistration.resumesAnotherStream)", reaches: reachDecision},
 	{cause: causePrincipalChanged, what: "the principal or the token's projects changed",
 		arises: "requestPrincipal, registeringProjects", reaches: reachDecision},
 	{cause: causeAdmissionMoved, what: "the admission does not hold, or the known record's leader no longer stands at the admission's revision: another principal's admission and its clear among them",
@@ -93,8 +93,8 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "the relay in the binding task; the registering listener, whose entry write moves the revision", reaches: reachLocal | reachRevision},
 	{cause: causeConsumerDeletedAndCreated, what: "the consumer deleted and created again by another listener's session reaper, clean stop, consumer sweep or retry by name",
 		arises: "the repairing listener (tryDelete, repairRegistered), whose rewrite of the entry follows the create (rewriteAfterDelete, sessionRewrites)", reaches: reachLocal | reachRevision},
-	{cause: causeConsumerUnconfirmed, what: "the consumer unconfirmed by the registration's own repair: its read failed, its Ensure failed or did not answer, or its read found no record or a row below the one written",
-		arises: "the registering listener, in its own full registration (confirmRegistered)", reaches: reachLocal | reachRevision},
+	{cause: causeConsumerUnconfirmed, what: "the consumer unconfirmed by the registration's own repair: its read failed, its Ensure failed or did not answer, its read found no record or a row below the one written, or it made none because the consumer's create was still in flight when the registration answered (the create's landing repairs the consumer, and a create that fails keeps its start for the registration after it, keptCreate)",
+		arises: "the registering listener, in its own full registration (confirmRegistered, or sendCreate for a create still in flight)", reaches: reachLocal | reachRevision},
 	{cause: causeDeleteRepairUnanswered, what: "a repair after a delete whose Ensure did not answer",
 		arises: "any listener's session reaper, clean stop, consumer sweep or retry by name (tryDelete), whose repair asks for the entry's rewrite (repairRegistered, sessionRewrites)", reaches: reachRevision},
 	{cause: causeDeleteRepairReadFailed, what: "a repair after a delete whose read of its target failed, or found no record on a replica that lags",
@@ -120,7 +120,9 @@ const (
 	// a full-path cause while it is false.
 	fieldRidesEntryWriteWhileConsumer
 	// fieldNoChange is a field whose change is no change of the registration: the session's key,
-	// and the resume point.
+	// and the resume point. A resume point that names a stream other than the kept answer's is
+	// still a full-path cause, compared with that answer rather than with the last request
+	// (keptRegistration.resumesAnotherStream).
 	fieldNoChange
 	// fieldHolder holds fields of their own, each classed one by one.
 	fieldHolder
@@ -261,7 +263,8 @@ func (m *registrationMemory) written(sessionID string, generation, revision uint
 }
 
 // sameRequest compares only fields whose changes need a full registration. The entry-only
-// fields and resume point ride the heartbeat; plugin identity also decides unasked delivery.
+// fields and resume point ride the heartbeat, but for a resume point of another stream, which
+// resumesAnotherStream reads; plugin identity also decides unasked delivery.
 func (k *keptRegistration) sameRequest(body listenerwire.SubscribeRequest) bool {
 	before, now := subscribeDelivery(k.body), subscribeDelivery(body)
 	return slices.Equal(k.body.Topics, body.Topics) &&

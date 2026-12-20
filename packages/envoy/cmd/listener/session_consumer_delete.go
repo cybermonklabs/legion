@@ -344,9 +344,18 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	// for the connection with the lock held, and the wait for it is made with the lock released
 	// (relockAfterReconnect), under the unmarked ctx.
 	locked := bus.WithLockHeld(ctx)
+	// A create of the session's consumer in flight (consumerCreate) is waited for, within its own
+	// bound, before the bucket is read: a delete that read the bucket first could find the record
+	// gone, delete nothing, and leave the consumer the create then lands behind it. The create
+	// signals its end before its landing needs the session's lock (awaitCreate), and that landing,
+	// which takes the lock after this delete, finds the session gone and does nothing (land).
+	m.awaitCreate(ctx, sessionID)
 	for {
 		switch _, err := d.sessions.RefreshFromLeader(locked, sessionID); {
 		case errors.Is(err, nats.ErrKeyNotFound):
+			// The session is gone, so no registration of it is left to make the create a start
+			// is kept for (keptCreate).
+			m.forgetKept(sessionID)
 		case m.relockAfterReconnect(ctx, sessionID, &unlock, err):
 			continue
 		case err != nil:

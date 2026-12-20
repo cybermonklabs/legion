@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  `.omp-pin` moves from `v18.18.6-sami.20261215-204018` to Oh My Pi `v18.18.6-sami.20261216-034156`
+  (`9ae88b95`) of cybermonklabs/oh-my-pi, for worker images. In that build a timed-out or aborted
+  `glob`, `grep`, `fuzzyFind`, `astGrep` or `astEdit` gives up its filesystem worker and frees the
+  paths it held, instead of walking on in the background; on 2026-12-16 such a walk grew one omp
+  process on the CI box by about 24 GiB an hour. Oh My Pi's native thread pools (the two Tokio
+  runtimes and the Rayon pool) are capped on Linux and macOS, where each started about one thread
+  per CPU.
+
+  On providers that honour the option, plain auto-compaction, advisors, session titling and
+  `omp auth-gateway stdio` hand a rate limit (HTTP 429) to the next model in their own list after
+  one request, where a later candidate is usable at that moment. Provider-native and
+  remote-endpoint compaction keep their retries, as do the last usable candidate and a stdio reply
+  that has started streaming; the stdio gateway also skips a fallback it would reject before
+  sending. A model row's output cap no longer exceeds its final context window, so
+  `omp models anthropic` lists `claude-haiku-5-5` with a 100K output cap where it listed 128K; the
+  bundled model data is unchanged. A configured discovery caches the endpoint's own rows and
+  applies user overrides when it serves them, `/extended-context` names the configuration layer
+  that kept its old value, and the Codex client version is resolved at runtime. The SQL session
+  store is unchanged.
+time: 2026-12-16T17:43:15Z
+custom:
+  Issue: pr9941
