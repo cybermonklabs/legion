@@ -12,10 +12,13 @@
 // 5xx, a timeout, a connection lost after the send) is resolved by the next identical write, no
 // earlier than keyedSettle after the attempt's last send, by its class's rule
 // (github_keyed_class.go): a marker-class write is read for its marker and sent again under the
-// same attempt only where none is found; a repeat_safe write is sent again; an unmarked write is
-// read from its run where it has one, and is otherwise answered that its outcome is unknown, and
-// not sent again until its window has passed. An identical write after an attempt GitHub answered
-// is a deliberate repeat, and a new attempt.
+// same attempt only where the read finds none; a repeat_safe write is sent again; an unmarked
+// write is read from its run where it has one, and is otherwise answered that its outcome is
+// unknown, and not sent again until its window has passed. A read that fails, or that stops at
+// its bound with pages left unread, finds nothing a resend can stand on: the write is answered
+// unknown. An identical write after an attempt GitHub answered is a deliberate repeat, and a new
+// attempt, but for an answer of no body (a dispatch's 204) inside the window: the proxy cannot
+// tell that such an answer reached gh, so the identical write is given it, and not sent.
 package proxy
 
 import (
@@ -146,7 +149,8 @@ type githubKeyedTransport struct {
 }
 
 // keptAnswer is GitHub's answer to one send as the proxy keeps it: its status, its body where the
-// whole of it was within keyedBodyBound, and the object it names (its url member).
+// whole of it was within keyedBodyBound (a body of no bytes, never nil, where the answer had none,
+// which the store tells from a body too large to keep), and the object it names (its url member).
 type keptAnswer struct {
 	status    int
 	body      []byte
@@ -548,3 +552,8 @@ func withBody(out *http.Request, body io.Reader, n int64) *http.Request {
 
 // errKeyedRead is a read of what an attempt made that GitHub did not answer with what was asked.
 var errKeyedRead = errors.New("GitHub's answer to the read could not be read")
+
+// errKeyedBound is a read of what an attempt made that stopped at its bound, keyedPages pages,
+// with pages it left unread: the object could be on one of them, so the read found nothing it can
+// stand on, and the write is answered unknown rather than sent again.
+var errKeyedBound = fmt.Errorf("the read stopped at its bound of %d pages of %d with pages left unread", keyedPages, keyedPage)

@@ -892,17 +892,17 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}}
 	}
 	// A write to GitHub's API carries a key (github_keyed.go), held in the broker's Postgres: the
-	// enrollment and the session it is sent for, the account the request's slot holds, the call's
-	// one GraphQL parse, and whether the secret that serves it is an App's, which alone marks a
-	// write.
+	// enrollment and the session it is sent for, the account the chooser read from the request
+	// ("" for a call no chooser ran for), the call's one GraphQL parse, and whether the secret
+	// that serves it is an App - its slot one installation's token (requests.GitHubSlot) - which
+	// alone marks a write. A github block whose value is a token is no App: it serves an account
+	// outside the App's installations, and a write there carries no marker. The session is the
+	// grant's until the proxy user names the call's own.
 	var keyed *githubKeyedTransport
 	if info.host == s.gitHubAPIHost && r.Method != http.MethodGet && r.Method != http.MethodHead && s.writeKeys != nil {
-		account := ""
-		if owner, ok := strings.CutPrefix(chosen.slot, requests.SlotGitHubPrefix); ok {
-			account = owner
-		}
 		keyed = &githubKeyedTransport{keys: s.writeKeys, clock: s.clock, base: transport, result: result, log: s.log, graphql: graphql, call: githubKeyedCall{
-			enrollment: info.grant.EnrollmentID, session: info.grant.SessionID, account: account, app: secret.GitHubValue != "",
+			enrollment: info.grant.EnrollmentID, session: info.grant.SessionID, account: account.Account,
+			app: strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix),
 		}}
 		transport = keyed
 	}

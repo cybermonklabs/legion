@@ -114,13 +114,17 @@ func scanGitHubWrite(row pgx.Row) (GitHubWriteRow, error) {
 }
 
 // AdmitGitHubWrite admits w at at.Now: it inserts w's row, sending and held by w.Holder, and
-// answers true, unless an open row of w's key stands, which it answers in its place. In the same
-// transaction, first, it deletes up to githubWritePrune rows first sent more than githubWriteKeep
-// before at.Now, oldest first, and lapses the open row of w's key whose last send is at.Window old -
-// an unresolved or undelivered row, or a sending one whose holder has held it at.Hold - so the write
-// after a window is a new attempt. The transaction is read committed: an insert that waited on
-// another admission's open row reads, in a statement of its own, the row that admission committed,
-// where under repeatable read it would fail to serialize.
+// answers true, unless a row of w's key answers it in its place: an open row, or a done row of a
+// 2xx answer that had no body (kept as a body of no bytes) whose last send is inside at.Window.
+// The proxy learns that a copy of an answer to gh failed only from a write of its body, so an
+// answer of no body - a workflow dispatch's 204 - may never have reached gh, and the same write
+// run again is given it rather than sent a second time. In the same transaction, first, it deletes
+// up to githubWritePrune rows first sent more than githubWriteKeep before at.Now, oldest first,
+// and lapses the open row of w's key whose last send is at.Window old - an unresolved or
+// undelivered row, or a sending one whose holder has held it at.Hold - so the write after a
+// window is a new attempt. The transaction is read committed: an insert that waited on another
+// admission's open row reads, in a statement of its own, the row that admission committed, where
+// under repeatable read it would fail to serialize.
 func (s *Store) AdmitGitHubWrite(ctx context.Context, w GitHubWrite, at GitHubWriteTimes) (admitted bool, open GitHubWriteRow, err error) {
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		admitted, open = false, GitHubWriteRow{}
@@ -134,6 +138,17 @@ func (s *Store) AdmitGitHubWrite(ctx context.Context, w GitHubWrite, at GitHubWr
 				and (state in ('unresolved', 'undelivered') or (state = 'sending' and held_at < $3))`,
 			w.Key, at.Now.Add(-at.Window), at.Now.Add(-at.Hold)); err != nil {
 			return fmt.Errorf("lapse the GitHub write key's open row past its window: %w", err)
+		}
+		bodyless, err := scanGitHubWrite(tx.QueryRow(ctx, `select `+githubWriteColumns+` from github_write_keys
+			where key = $1 and state = 'done' and answer_status between 200 and 299
+				and octet_length(answer_body) = 0 and last_sent >= $2
+			order by last_sent desc limit 1`, w.Key, at.Now.Add(-at.Window)))
+		if err == nil {
+			open = bodyless
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("read the GitHub write key's done row of no body: %w", err)
 		}
 		for range githubWriteAdmitTries {
 			inserted, err := tx.Exec(ctx, `insert into github_write_keys

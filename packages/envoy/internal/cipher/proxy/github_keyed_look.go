@@ -4,8 +4,9 @@
 // marker-class write's target list, newest pages first, for an object whose text ends with the
 // attempt's marker; a rerun's run, for a start after the attempt's first send; a workflow
 // dispatch's runs, for one whose title holds the attempt's id. A read GitHub does not answer with
-// what was asked is an error, never a "found nothing": a write sent again on a failed read could be
-// made twice.
+// what was asked is an error, never a "found nothing", and so is a read that stops at its bound
+// (keyedPages pages) with pages left unread (errKeyedBound): a write sent again on such a read
+// could be made twice.
 package proxy
 
 import (
@@ -87,7 +88,8 @@ func (t *githubKeyedTransport) look(out *http.Request, row store.GitHubWriteRow)
 // findInList reads path's list for the object whose text (its body member) ends with the
 // attempt's marker, a page of keyedPage at a time, newest first: page after page of a list GitHub
 // answers newest first (newestFirst), and otherwise its first page, which says its last, and then
-// from its last page back, keyedPages in all.
+// from its last page back, keyedPages in all. A list longer than that read is errKeyedBound, not
+// "found none": a page left unread could hold the object.
 func (t *githubKeyedTransport) findInList(ctx context.Context, out *http.Request, path string, query url.Values, newestFirst bool) (*writeFound, error) {
 	query.Set("per_page", strconv.Itoa(keyedPage))
 	read := func(page int) ([]json.RawMessage, int, *writeFound, error) {
@@ -121,12 +123,18 @@ func (t *githubKeyedTransport) findInList(ctx context.Context, out *http.Request
 				return found, err
 			}
 		}
+		if len(items) == keyedPage {
+			return nil, errKeyedBound
+		}
 		return nil, nil
 	}
 	for page := last; page >= 2 && page > last-keyedPages; page-- {
 		if _, _, found, err = read(page); err != nil || found != nil {
 			return found, err
 		}
+	}
+	if last-keyedPages >= 2 {
+		return nil, errKeyedBound
 	}
 	return nil, nil
 }
@@ -204,7 +212,7 @@ func (t *githubKeyedTransport) dispatchBody(out *http.Request, body []byte) []by
 // dispatchRun reads the runs of workflow dispatched since the attempt's first send less
 // keyedSkew, a page at a time, for the one whose title holds the attempt's id, where the workflow
 // at the caller's ref declares request_id (the first attempt carried it then), and answers it as
-// GitHub answers a dispatch, 204.
+// GitHub answers a dispatch, 204. Runs past keyedPages full pages are errKeyedBound.
 func (t *githubKeyedTransport) dispatchRun(ctx context.Context, out *http.Request, repo, workflow, since string) (*writeFound, error) {
 	var dispatch workflowDispatch
 	if json.Unmarshal(t.write.body, &dispatch) != nil || dispatch.Ref == "" {
@@ -235,10 +243,10 @@ func (t *githubKeyedTransport) dispatchRun(ctx context.Context, out *http.Reques
 			}
 		}
 		if len(listed.Runs) < keyedPage {
-			break
+			return nil, nil
 		}
 	}
-	return nil, nil
+	return nil, errKeyedBound
 }
 
 // declaresRequestID reads workflow's file at ref (`GET /repos/{owner}/{repo}/contents/{path}`),
@@ -321,7 +329,7 @@ func yamlMember(mapping *yaml.Node, name string) *yaml.Node {
 // findGraphQL reads the subject of a marker-class mutation's input, newest objects first, a page
 // of keyedPage at a time back to keyedPages, for the object whose text ends with the attempt's
 // marker, and answers the mutation's answer rebuilt from that object, read with the mutation's own
-// selection of it.
+// selection of it. Objects left past keyedPages pages are errKeyedBound.
 func (t *githubKeyedTransport) findGraphQL(ctx context.Context, out *http.Request) (*writeFound, error) {
 	g := t.write.graphql
 	search := g.input.search
@@ -371,7 +379,7 @@ func (t *githubKeyedTransport) findGraphQL(ctx context.Context, out *http.Reques
 		cursor := conn.PageInfo.StartCursor
 		before = &cursor
 	}
-	return nil, nil
+	return nil, errKeyedBound
 }
 
 // carrying is the id of the object node holds whose text ends with attempt's marker, or "": the
