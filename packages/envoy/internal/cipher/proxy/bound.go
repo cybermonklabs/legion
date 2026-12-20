@@ -1531,12 +1531,20 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 
 // ownerLookupFields is the call line of one owner lookup the chooser sent GitHub for a call
 // (githubOwnerLookup): the call's own answer id and grant, the secret and slot the lookup went
-// under, GET /repositories/{id} on GitHub's API host, GitHub's status as both the line's status and
-// its upstream_status, the slot's account and installation, and owner_lookup, which tells it from
-// the call's own line. GitHub counts each lookup against the installation as it counts any call.
+// under, GET /repositories/{id} on GitHub's API host - or, for a nodes(ids:) read of a stored
+// token's mutation targets, POST /graphql and node_ids, how many ids it asked about - GitHub's
+// status as both the line's status and its upstream_status, the slot's account and installation,
+// and owner_lookup, which tells it from the call's own line. GitHub counts each lookup against the
+// token as it counts any call.
 func (s *Server) ownerLookupFields(id string, c call, asked ownerAsk) []any {
 	lookup := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/repositories/" + strconv.FormatInt(asked.repositoryID, 10)}}
+	if asked.nodes > 0 {
+		lookup = &http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/graphql"}}
+	}
 	fields := append(s.callFields(id, c, lookup, asked.status, asked.reason), "owner_lookup", true)
+	if asked.nodes > 0 {
+		fields = append(fields, "node_ids", asked.nodes)
+	}
 	if asked.status != 0 {
 		fields = append(fields, "upstream_status", asked.status)
 	}

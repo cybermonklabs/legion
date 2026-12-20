@@ -143,10 +143,12 @@ type routedValue struct {
 
 // repositoryOwners is who owns a repository GitHub knows by id: the full name GitHub answers GET
 // /repositories/{id} with under the first routed secret of the grant, in order, that it answers
-// 200 to, and ErrRepositoryUnknown when every one of them is answered 404. githubOwnerLookup is
-// the proxy's; a row reads its own behind the same rule.
+// 200 to, and ErrRepositoryUnknown when every one of them is answered 404; and which repository
+// node ids are in, as GitHub reads them under a stored token secret's token (RepositoriesOfNodes).
+// githubOwnerLookup is the proxy's; a row reads its own behind the same rule.
 type repositoryOwners interface {
 	OwnerOf(ctx context.Context, repositoryID int64, routed []routedSecret) (fullName string, err error)
+	RepositoriesOfNodes(ctx context.Context, secret routedSecret, ids []string) (map[string]githubNode, error)
 }
 
 // ErrRepositoryUnknown is a repository id no routed secret of the grant can read: GitHub answered
@@ -363,10 +365,10 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
 			if refusal != nil {
 				return githubAccount{}, refusal
 			}
-			return s.holdToStoredToken(r, graphql, nil, picked, routed)
+			return s.holdToStoredToken(ctx, r, graphql, nil, picked, routed, owners)
 		}
 		if only, one := onlyInstallation(routed); one && eventSubscriptionList(r) {
-			return s.holdToStoredToken(r, graphql, nil, only, routed)
+			return s.holdToStoredToken(ctx, r, graphql, nil, only, routed, owners)
 		}
 	}
 	// The node ids the GraphQL body holds are names too, read beside the names it spells, so a
@@ -425,7 +427,7 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
 	if first.repository != "" {
 		picked.Repository = githubname.Entry(first.account, first.repository)
 	}
-	return s.holdToStoredToken(r, graphql, names, picked, routed)
+	return s.holdToStoredToken(ctx, r, graphql, names, picked, routed, owners)
 }
 
 // notServed is GITHUB_REPOSITORY_NOT_SERVED for name, naming the grant's routed secrets.

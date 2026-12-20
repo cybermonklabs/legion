@@ -10,7 +10,9 @@
 package proxy
 
 import (
+	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"regexp"
 	"slices"
@@ -23,75 +25,359 @@ import (
 // storedTokenScope and storedGraphQLScope are what a stored token secret's refusal says the
 // broker sends it for, before the part of the call it refused.
 const (
-	storedTokenScope   = "is a stored token, which the broker sends on a write (a method but GET and HEAD) only where its path names a repository it serves, /repos/OWNER/REPO/… or git's /OWNER/REPO on github.com"
-	storedGraphQLScope = "is a stored token, which the broker sends on a GraphQL mutation only where the document is that one operation and every repository and node id its input names is one the broker holds to what the token serves"
+	storedTokenScope   = "is a stored token, which the broker sends on a write (a method but GET and HEAD) only where its path names a repository it serves, /repos/OWNER/REPO/… or git's /OWNER/REPO on github.com, and its body names no account (organization, owner or new_owner) whose every repository it does not serve"
+	storedGraphQLScope = "is a stored token, which the broker sends on a GraphQL mutation only where the document is that one operation, each of its root fields is a mutation of one repository's object (the repository, an issue, a pull request, or a comment or review of one) named by a node id, and GitHub, asked under the token, reads each such id as an object of a repository it serves"
 )
 
+// storedTokenMutations is the one list of GraphQL mutations a stored token is sent on, each with
+// the inputs that name its target, the one object it writes, by node id: gh's writes of an issue,
+// a pull request, a comment or review of one, and a label on one (the write classes of the keyed
+// writes), each of one repository's object. A mutation not on it - one of the token's owner
+// (changeUserStatus), of an account (createRepository), of a project, or of a branch named by
+// OWNER/REPO (createCommitOnBranch) - is refused, since GitHub would run it as the token's owner
+// wherever it reaches.
+var storedTokenMutations = map[string][]string{
+	"addComment":                    {"subjectId"},
+	"addPullRequestReview":          {"pullRequestId"},
+	"addPullRequestReviewComment":   {"pullRequestId", "pullRequestReviewId"},
+	"addPullRequestReviewThread":    {"pullRequestId", "pullRequestReviewId"},
+	"createIssue":                   {"repositoryId"},
+	"createPullRequest":             {"repositoryId"},
+	"updateIssue":                   {"id"},
+	"updatePullRequest":             {"pullRequestId"},
+	"closeIssue":                    {"issueId"},
+	"reopenIssue":                   {"issueId"},
+	"closePullRequest":              {"pullRequestId"},
+	"reopenPullRequest":             {"pullRequestId"},
+	"mergePullRequest":              {"pullRequestId"},
+	"markPullRequestReadyForReview": {"pullRequestId"},
+	"convertPullRequestToDraft":     {"pullRequestId"},
+	"addLabelsToLabelable":          {"labelableId"},
+	"removeLabelsFromLabelable":     {"labelableId"},
+	"enablePullRequestAutoMerge":    {"pullRequestId"},
+	"disablePullRequestAutoMerge":   {"pullRequestId"},
+	"enqueuePullRequest":            {"pullRequestId"},
+	"dequeuePullRequest":            {"id"},
+	"updatePullRequestBranch":       {"pullRequestId"},
+	"updateIssueComment":            {"id"},
+	"requestReviews":                {"pullRequestId"},
+}
+
+// storedTargetTypes are the types GitHub may read a stored token mutation's target as
+// (nodes(ids:)'s __typename): each is one repository's object, or the repository itself.
+var storedTargetTypes = map[string]bool{"Repository": true, "Issue": true, "PullRequest": true, "IssueComment": true, "PullRequestReview": true}
+
+// bodyAccountFields are the fields of a REST write's JSON body that name an account the write makes
+// something in: a fork's organization, a generated repository's owner, a transfer's new_owner.
+var bodyAccountFields = []string{"organization", "owner", "new_owner"}
+
 // holdToStoredToken is picked where its secret is an App's, or a stored token's whose rule the
-// call keeps (storedTokenRefusal), and the refusal where it does not.
-func (s *Server) holdToStoredToken(r *http.Request, graphql githubGraphQL, names []githubName, picked githubAccount, routed []routedSecret) (githubAccount, *accountRefusal) {
+// call keeps (storedTokenRefusal, and for a GraphQL mutation storedTargetsRefusal, which asks
+// GitHub under the token through owners), and the refusal where it does not.
+func (s *Server) holdToStoredToken(ctx context.Context, r *http.Request, graphql githubGraphQL, names []githubName, picked githubAccount, routed []routedSecret, owners repositoryOwners) (githubAccount, *accountRefusal) {
 	for _, secret := range routed {
 		if secret.Name != picked.Secret || secret.App {
 			continue
 		}
-		if refusal := storedTokenRefusal(r, s.gitHubAPIHost, graphql, names, secret.Name); refusal != nil {
+		targets, refusal := storedTokenRefusal(r, s.gitHubAPIHost, graphql, names, secret)
+		if refusal == nil && len(targets) > 0 {
+			refusal = storedTargetsRefusal(ctx, owners, secret, targets)
+		}
+		if refusal != nil {
 			return githubAccount{}, refusal
 		}
 	}
 	return picked, nil
 }
 
-// storedTokenRefusal is why a call the chooser handed the stored token secret named secret is
-// refused, 403 GITHUB_REPOSITORY_NOT_SERVED, and nil where it is carried. A GET or HEAD is a read
-// and is carried. Any other REST call is a write, carried only where its path names a repository
-// - /repos/OWNER/REPO/…, or git's /OWNER/REPO on github.com - which the chooser has held to the
-// secret's serves: a Cipher-Repository header names the repository a call is for, but not what a
-// write to a path of no repository changes, so a write named by the header alone, to an account's
-// route (/user/…, /orgs/OWNER/…, /users/OWNER/…), to a repository by id or to Event Streams is
-// refused. A GraphQL call is held to graphQLStoredTokenRefusal.
-func storedTokenRefusal(r *http.Request, apiHost string, graphql githubGraphQL, names []githubName, secret string) *accountRefusal {
+// storedTokenRefusal is why a call the chooser handed the stored token secret is refused, 403
+// GITHUB_REPOSITORY_NOT_SERVED, and nil where it is carried, with the node ids of a GraphQL
+// mutation's targets, which GitHub is to be asked about (storedTargetsRefusal). A GET or HEAD is a
+// read and is carried. Any other REST call is a write, carried only where its path names a
+// repository - /repos/OWNER/REPO/…, or git's /OWNER/REPO on github.com - which the chooser has
+// held to the secret's serves: a Cipher-Repository header names the repository a call is for, but
+// not what a write to a path of no repository changes, so a write named by the header alone, to an
+// account's route (/user/…, /orgs/OWNER/…, /users/OWNER/…), to a repository by id or to Event
+// Streams is refused. A write on GitHub's API host is held to its JSON body too
+// (bodyAccountRefusal). A GraphQL call is held to graphQLStoredTokenRefusal.
+func storedTokenRefusal(r *http.Request, apiHost string, graphql githubGraphQL, names []githubName, secret routedSecret) ([]string, *accountRefusal) {
 	host := fold.ASCII(hostHeaderOf(r.Host))
 	if host == apiHost && r.Method == http.MethodPost && r.URL.Path == "/graphql" {
-		if why := graphQLStoredTokenRefusal(graphql, names); why != "" {
-			return &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed, secret + " " + storedGraphQLScope + "; " + why}
+		why, targets := graphQLStoredTokenRefusal(graphql, names)
+		if why != "" {
+			return nil, storedRefusal(secret, storedGraphQLScope, why)
 		}
-		return nil
+		return targets, nil
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		return nil
+		return nil, nil
 	}
 	if name, named := pathName(host, r.URL.Path); !named || name.repository == "" {
-		return &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed, secret + " " + storedTokenScope + "; this " + r.Method + "'s path names none"}
+		return nil, storedRefusal(secret, storedTokenScope, "this "+r.Method+"'s path names none")
+	}
+	if host == apiHost {
+		if why := bodyAccountRefusal(r, secret); why != "" {
+			return nil, storedRefusal(secret, storedTokenScope, why)
+		}
+	}
+	return nil, nil
+}
+
+// storedRefusal is the 403 GITHUB_REPOSITORY_NOT_SERVED of a call the stored token secret's rule
+// refuses: the secret, what the broker sends it for (scope), and why.
+func storedRefusal(secret routedSecret, scope, why string) *accountRefusal {
+	return &accountRefusal{http.StatusForbidden, codeGitHubRepositoryNotServed, secret.Name + " " + scope + "; " + why}
+}
+
+// bodyAccountRefusal is why a REST write on GitHub's API host is refused for its body, and "" where
+// it is not: a body the broker cannot read whole (past maxGraphQLBody) could name any account, and
+// a JSON body that names an account in one of bodyAccountFields makes something in that account,
+// so the account must be one the secret serves whole (an "OWNER/*" entry). The body is read once
+// and put back for the call (readBoundedBody).
+func bodyAccountRefusal(r *http.Request, secret routedSecret) string {
+	if r.Body == nil || r.Body == http.NoBody {
+		return ""
+	}
+	body, whole := readBoundedBody(r)
+	if !whole {
+		return "its body is larger than the broker reads (1 MiB), so the broker cannot tell which account it names"
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return ""
+	}
+	for _, key := range bodyAccountFields {
+		var account string
+		if json.Unmarshal(fields[key], &account) != nil || account == "" {
+			continue
+		}
+		if !covers(secret.Serves, githubName{account: fold.ASCII(account)}) {
+			return "its body's " + key + " names " + account + ", an account it does not serve whole"
+		}
+	}
+	return ""
+}
+
+// graphQLStoredTokenRefusal is why a GraphQL call is not carried under a stored token, and ""
+// where it is, with the node ids of its mutation's targets. A document of no mutation is a read
+// and is carried. One that holds a mutation is a write, carried only where it is that one
+// operation (GitHub runs the one operationName picks, so a second could be the write the broker
+// did not read); where each of its root fields is on storedTokenMutations, its targets named by
+// node id (graphQLMutationTargets); where it names a repository other than by the header; and
+// where every node id it holds is one whose repository the broker reads (repositoryIDOfNodeID),
+// since a project's, a user's, an organization's or a team's id reaches what it names under the
+// token. A body the broker does not read is refused, since it cannot tell a read of it from a
+// write. The targets, at most maxNodeRepositories, are then asked of GitHub (storedTargetsRefusal),
+// since GitHub reads a node id by the object it names, not the repository id written in it.
+func graphQLStoredTokenRefusal(graphql githubGraphQL, names []githubName) (string, []string) {
+	if !graphql.read {
+		return "its body is no GraphQL request the broker reads, so the broker cannot tell whether it writes", nil
+	}
+	operations := graphQLOperationTypes(graphql.tokens)
+	if !slices.Contains(operations, "mutation") {
+		return "", nil
+	}
+	if len(operations) != 1 {
+		return "it holds a mutation among " + strconv.Itoa(len(operations)) + " operations, and the broker sends a write only as the one operation of its document", nil
+	}
+	targets, why := graphQLMutationTargets(graphql)
+	if why != "" {
+		return why, nil
+	}
+	if !slices.ContainsFunc(names, func(name githubName) bool { return name.source != sourceHeader && name.repository != "" }) {
+		return "its mutation names no repository but by the Cipher-Repository header", nil
+	}
+	if id, unread := unreadNodeID(graphql); unread {
+		return "it holds the node id " + strconv.Quote(id) + ", whose repository the broker does not read", nil
+	}
+	if len(targets) > maxNodeRepositories {
+		return "its mutation targets more than " + strconv.Itoa(maxNodeRepositories) + " objects, more than the broker asks GitHub about for one call", nil
+	}
+	return "", targets
+}
+
+// graphQLMutationTargets is the node ids of the targets of a document's mutation, each root field's
+// in order, and "" where each root field is one of storedTokenMutations and names its target by
+// node id (mutationTargets); else why it is not: a root field not on the list, under its alias or
+// none, is named; a fragment at the root, spread or inline, is refused, since its fields are root
+// fields the broker would not read; and so is a mutation of no root field. A root field's
+// directives and selection set are passed over.
+func graphQLMutationTargets(graphql githubGraphQL) ([]string, string) {
+	tokens := graphql.tokens
+	open := -1
+	for i := 0; i < len(tokens) && open < 0; {
+		keyword := tokens[i].kind == 'n' && (tokens[i].text == "query" || tokens[i].text == "mutation" || tokens[i].text == "subscription" || tokens[i].text == "fragment")
+		if !keyword && !graphQLPunct(tokens, i, "{") {
+			i++
+			continue
+		}
+		mutation := keyword && tokens[i].text == "mutation"
+		for i < len(tokens) && !graphQLPunct(tokens, i, "{") {
+			if graphQLPunct(tokens, i, "(") {
+				i = graphQLSkip(tokens, i, "(", ")")
+				continue
+			}
+			i++
+		}
+		if mutation {
+			open = i
+			break
+		}
+		i = graphQLSkip(tokens, i, "{", "}")
+	}
+	var targets []string
+	fields := 0
+	for i := open + 1; open >= 0 && i < len(tokens) && !graphQLPunct(tokens, i, "}"); {
+		switch token := tokens[i]; {
+		case token.kind == 'o' && strings.HasPrefix(token.text, "..."):
+			return nil, "its mutation's root holds a fragment, whose fields the broker does not read as root fields"
+		case token.kind != 'n':
+			return nil, "its mutation's root holds " + strconv.Quote(token.text) + ", which the broker does not read"
+		}
+		field := tokens[i].text
+		i++
+		if graphQLPunct(tokens, i, ":") && i+1 < len(tokens) && tokens[i+1].kind == 'n' {
+			field = tokens[i+1].text
+			i += 2
+		}
+		inputs, listed := storedTokenMutations[field]
+		if !listed {
+			return nil, "its root field " + field + " is no mutation of one repository's object the broker sends a stored token on"
+		}
+		var arguments []graphQLToken
+		if graphQLPunct(tokens, i, "(") {
+			end := graphQLSkip(tokens, i, "(", ")")
+			arguments = tokens[i+1 : max(end-1, i+1)]
+			i = end
+		}
+		named := mutationTargets(arguments, inputs, graphql.variables)
+		if len(named) == 0 {
+			return nil, "its root field " + field + " names its target by no node id the broker reads (" + strings.Join(inputs, " or ") + ")"
+		}
+		targets = append(targets, named...)
+		fields++
+		for graphQLPunct(tokens, i, "@") {
+			if i += 2; graphQLPunct(tokens, i, "(") {
+				i = graphQLSkip(tokens, i, "(", ")")
+			}
+		}
+		if graphQLPunct(tokens, i, "{") {
+			i = graphQLSkip(tokens, i, "{", "}")
+		}
+	}
+	if fields == 0 {
+		return nil, "its mutation holds no root field the broker reads"
+	}
+	return targets, ""
+}
+
+// mutationTargets is the node ids a root field's arguments name its target by: the string each of
+// inputs holds in its input argument, written as an object literal ({subjectId: …}) whose field is
+// a string literal or a variable, or as a variable whose value is that object ($input, as gh writes
+// it).
+func mutationTargets(arguments []graphQLToken, inputs []string, variables map[string]any) []string {
+	variable := func(j int) (any, bool) {
+		if graphQLPunct(arguments, j, "$") && j+1 < len(arguments) && arguments[j+1].kind == 'n' {
+			value, held := variables[arguments[j+1].text]
+			return value, held
+		}
+		return nil, false
+	}
+	var targets []string
+	for j, depth := 0, 0; j < len(arguments); j++ {
+		token := arguments[j]
+		switch {
+		case token.kind == 'p' && strings.Contains("{[(", token.text):
+			depth++
+			continue
+		case token.kind == 'p' && strings.Contains("}])", token.text):
+			depth--
+			continue
+		case depth != 0 || token.kind != 'n' || token.text != "input" || !graphQLPunct(arguments, j+1, ":"):
+			continue
+		}
+		if value, held := variable(j + 2); held {
+			object, _ := value.(map[string]any)
+			for _, key := range inputs {
+				if id, named := object[key].(string); named && id != "" {
+					targets = append(targets, id)
+				}
+			}
+			return targets
+		}
+		if !graphQLPunct(arguments, j+2, "{") {
+			return nil
+		}
+		for k, inner := j+3, 1; k < len(arguments) && inner > 0; k++ {
+			switch key := arguments[k]; {
+			case key.kind == 'p' && strings.Contains("{[(", key.text):
+				inner++
+			case key.kind == 'p' && strings.Contains("}])", key.text):
+				inner--
+			case inner == 1 && key.kind == 'n' && slices.Contains(inputs, key.text) && graphQLPunct(arguments, k+1, ":"):
+				if k+2 < len(arguments) && arguments[k+2].kind == 's' {
+					targets = append(targets, arguments[k+2].text)
+				} else if value, held := variable(k + 2); held {
+					if id, named := value.(string); named && id != "" {
+						targets = append(targets, id)
+					}
+				}
+			}
+		}
+		return targets
 	}
 	return nil
 }
 
-// graphQLStoredTokenRefusal is why a GraphQL call is not carried under a stored token, and ""
-// where it is. A document of no mutation is a read and is carried. One that holds a mutation is a
-// write, carried only where it is that one operation (GitHub runs the one operationName picks, so
-// a second could be the write the broker did not read); where it names a repository other than by
-// the header, by a name or a node id the chooser has held to the secret's serves; and where every
-// node id it holds is one whose repository the broker reads (repositoryIDOfNodeID), since a
-// project's, a user's, an organization's or a team's id reaches what it names under the token. A
-// body the broker does not read is refused, since it cannot tell a read of it from a write.
-func graphQLStoredTokenRefusal(graphql githubGraphQL, names []githubName) string {
-	if !graphql.read {
-		return "its body is no GraphQL request the broker reads, so the broker cannot tell whether it writes"
+// storedTargetsRefusal is why a stored token's mutation is refused for its targets, and nil where
+// each is in a repository the secret serves, as GitHub reads it: one nodes(ids:) read under the
+// token (owners.RepositoriesOfNodes), since GitHub reads a node id by the object it names and
+// ignores the repository id written in it, which the chooser read. A target GitHub shows the token
+// no node for, or reads as a type no mutation of storedTokenMutations targets, or as an object of
+// a repository the secret does not serve, is refused 403 GITHUB_REPOSITORY_NOT_SERVED naming it; a
+// read GitHub did not answer is 502 UPSTREAM_UNREACHABLE.
+func storedTargetsRefusal(ctx context.Context, owners repositoryOwners, secret routedSecret, targets []string) *accountRefusal {
+	if owners == nil {
+		return &accountRefusal{http.StatusBadGateway, codeUpstream, "the broker cannot ask GitHub which repository the node ids this mutation targets are in"}
 	}
-	operations := graphQLOperationTypes(graphql.tokens)
-	if !slices.Contains(operations, "mutation") {
-		return ""
+	nodes, err := owners.RepositoriesOfNodes(ctx, secret, targets)
+	if err != nil {
+		return &accountRefusal{http.StatusBadGateway, codeUpstream, "GitHub did not say which repository the node ids this mutation targets are in: " + err.Error()}
 	}
-	if len(operations) != 1 {
-		return "it holds a mutation among " + strconv.Itoa(len(operations)) + " operations, and the broker sends a write only as the one operation of its document"
+	for _, id := range targets {
+		node, shown := nodes[id]
+		owner, repository, named := splitRepository(node.repository)
+		switch {
+		case !shown:
+			return storedRefusal(secret, storedGraphQLScope, "GitHub shows its token no node "+strconv.Quote(id))
+		case !storedTargetTypes[node.typename]:
+			return storedRefusal(secret, storedGraphQLScope, "GitHub reads the node id "+strconv.Quote(id)+" as a "+node.typename+", which no mutation the broker sends it on targets")
+		case !named || !covers(secret.Serves, githubName{account: fold.ASCII(owner), repository: fold.ASCII(repository)}):
+			return storedRefusal(secret, storedGraphQLScope, "GitHub reads the node id "+strconv.Quote(id)+" as an object of "+node.repository+", which it does not serve")
+		}
 	}
-	if !slices.ContainsFunc(names, func(name githubName) bool { return name.source != sourceHeader && name.repository != "" }) {
-		return "its mutation names no repository but by the Cipher-Repository header"
+	return nil
+}
+
+// graphQLPunct reports whether tokens[i] is the punctuator text.
+func graphQLPunct(tokens []graphQLToken, i int, text string) bool {
+	return i < len(tokens) && tokens[i].kind == 'p' && tokens[i].text == text
+}
+
+// graphQLSkip is the index just past the list tokens[i] opens with open and closes with close,
+// counting nested ones, or the end of tokens where it does not close.
+func graphQLSkip(tokens []graphQLToken, i int, open, close string) int {
+	for depth := 0; i < len(tokens); i++ {
+		switch {
+		case graphQLPunct(tokens, i, open):
+			depth++
+		case graphQLPunct(tokens, i, close):
+			if depth--; depth == 0 {
+				return i + 1
+			}
+		}
 	}
-	if id, unread := unreadNodeID(graphql); unread {
-		return "it holds the node id " + strconv.Quote(id) + ", whose repository the broker does not read"
-	}
-	return ""
+	return i
 }
 
 // graphQLOperationTypes reads a document's tokens for the type of each operation it defines, in
@@ -99,28 +385,11 @@ func graphQLStoredTokenRefusal(graphql githubGraphQL, names []githubName) string
 // fragment is no operation. Each definition's selection set is passed over whole, and so are its
 // variables and directives' arguments, so a word inside them is never read as an operation.
 func graphQLOperationTypes(tokens []graphQLToken) []string {
-	punct := func(i int, text string) bool {
-		return i < len(tokens) && tokens[i].kind == 'p' && tokens[i].text == text
-	}
-	// skip is the index just past the list tokens[i] opens and closes, counting nested ones.
-	skip := func(i int, open, close string) int {
-		for depth := 0; i < len(tokens); i++ {
-			switch {
-			case punct(i, open):
-				depth++
-			case punct(i, close):
-				if depth--; depth == 0 {
-					return i + 1
-				}
-			}
-		}
-		return i
-	}
 	var operations []string
 	for i := 0; i < len(tokens); {
 		keyword := tokens[i].kind == 'n' && (tokens[i].text == "query" || tokens[i].text == "mutation" || tokens[i].text == "subscription" || tokens[i].text == "fragment")
 		switch {
-		case !keyword && !punct(i, "{"):
+		case !keyword && !graphQLPunct(tokens, i, "{"):
 			i++
 			continue
 		case !keyword:
@@ -128,14 +397,14 @@ func graphQLOperationTypes(tokens []graphQLToken) []string {
 		case tokens[i].text != "fragment":
 			operations = append(operations, tokens[i].text)
 		}
-		for i < len(tokens) && !punct(i, "{") {
-			if punct(i, "(") {
-				i = skip(i, "(", ")")
+		for i < len(tokens) && !graphQLPunct(tokens, i, "{") {
+			if graphQLPunct(tokens, i, "(") {
+				i = graphQLSkip(tokens, i, "(", ")")
 				continue
 			}
 			i++
 		}
-		i = skip(i, "{", "}")
+		i = graphQLSkip(tokens, i, "{", "}")
 	}
 	return operations
 }
