@@ -255,19 +255,7 @@ export function startInboxRowRead(
       }
     );
   } else if (thread.kind === "ask") {
-    // A decision block's ask opens its document's column, whose reads need the ask's block: they
-    // go out from the ask's answer, while the open is still the reader's.
-    start(DISPATCH_TIMING_GET_ROUTES.ask, (read) =>
-      inboxAskQuery(thread.thread_id, read, ({ ask }) => {
-        if (
-          (open === undefined || open.isCurrent()) &&
-          ask.id === thread.thread_id &&
-          isDecisionAsk(ask)
-        ) {
-          startDecisionDocumentReads(client, ask);
-        }
-      })
-    );
+    start(DISPATCH_TIMING_GET_ROUTES.ask, (read) => inboxAskQuery(thread.thread_id, read));
   } else if (thread.kind === "message") {
     const issueKey = thread.issue?.key;
     if (issueKey !== undefined) {
