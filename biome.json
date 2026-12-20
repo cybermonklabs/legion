@@ -66,7 +66,6 @@
       "!!tools/bazelci/testdata/playwright",
       "!!tools/bazelci/testdata/playwright-projects",
       "!!tools/bazelci/testdata/uploads",
-      "!!tools/bazelci/cmd/ci-size/testdata",
       "!!tools/moves/internal/transform/testdata/specifiers",
       "!!packages/envoy/internal/cipher/approval/templates",
       "!!packages/daemon/docker/language-servers/package-lock.json",
