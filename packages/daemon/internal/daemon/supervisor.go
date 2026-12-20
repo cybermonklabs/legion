@@ -66,6 +66,13 @@ type supervisor struct {
 	// every other claim whose background work would hold an adoption. nil, for a daemon with no
 	// workflow and a supervisor a test builds with none, answers that every claim does.
 	worksCurrentRun func(ctx context.Context, c supervise.Claim) (bool, error)
+	// claimCopies is the workflow's answer to which working copies the agent of token's claim on
+	// issue may work in (workflowRuntime.claimCopies, plan.claimCopies), which claimInTurn and
+	// claimBackgroundWork ask of another claim whose machine does not know which copy its agent works
+	// in. known is false where the record cannot say. nil, for a daemon with no workflow and a
+	// supervisor a test builds with none, answers that such a claim may work in every copy of its
+	// issue.
+	claimCopies func(ctx context.Context, issue string, token claim.Token) (copies []string, known bool, err error)
 	// finals is each write of a launch's final totals (supervision.keepFinal), which a fact's read
 	// of its agents' totals waits for (workflowRuntime.readTotals).
 	finals pendingFinals

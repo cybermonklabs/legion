@@ -151,6 +151,12 @@ func (w *workflowRuntime) worksCurrentRun(ctx context.Context, c supervise.Claim
 	return works, nil
 }
 
+// claimCopies is the test-first stub of the record's answer to which working copies the agent of
+// token's claim on key may work in: it answers that the record cannot say.
+func (w *workflowRuntime) claimCopies(context.Context, string, claim.Token) ([]string, bool, error) {
+	return nil, false, nil
+}
+
 // reportedJoinedStartStands preserves a start that brings a reported joined worker back while its
 // task still stands at that join. It never admits a queued task: those must not repeat the report.
 func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, generation uint64, c supervise.Claim, d supervise.Delivery) (bool, error) {
