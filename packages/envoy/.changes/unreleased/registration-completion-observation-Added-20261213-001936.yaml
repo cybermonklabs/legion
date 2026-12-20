@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The listener logs `listener registration accepted` at INFO only at a registration's final
+  HTTP 200 boundary, with outcome `accepted` and numeric status 200. Each repeated successful
+  request counts again, including an admitted registration with warnings. Refused registrations
+  emit no success event, including late known-session write and principal-record failures.
+  The event adds no credential, private payload, subject or session identifier and changes no
+  registration response, storage or delivery behavior.
+time: 2026-12-13T00:19:36Z
+custom:
+  Issue: registration-completion-observation
