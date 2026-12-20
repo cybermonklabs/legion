@@ -133,13 +133,17 @@ EOF
   "$NATSD" -c "$DATA/nats-$i.conf" > "$OUT/nats-$i.log" 2>&1 &
   PIDS+=("$!")
 done
+# Each server is ready once its full health check answers, which holds until the cluster's
+# JetStream meta group has a leader: with js-enabled-only, which checks only that JetStream is on,
+# the bucket creation below ran before a leader existed and timed out reading envoy_interests
+# (Jobs legion-rt-q5852 and legion-rt-58qdn).
 for i in 0 1 2; do
   ready=0
   for _ in $(seq 1 120); do
-    if curl -fsS "http://127.0.0.1:$((18222 + i))/healthz?js-enabled-only=true" > /dev/null 2>&1; then ready=1; break; fi
+    if curl -fsS "http://127.0.0.1:$((18222 + i))/healthz" > /dev/null 2>&1; then ready=1; break; fi
     sleep 1
   done
-  [ "$ready" = 1 ] || unknown "nats-server $i did not become ready; see $OUT/nats-$i.log"
+  [ "$ready" = 1 ] || unknown "nats-server $i did not become healthy; see $OUT/nats-$i.log"
 done
 "$DATA/bin/infra" buckets create --nats "$NATS_URL" --replicas 3 > "$OUT/buckets.log" 2>&1 || unknown "envoy-infra buckets create failed; see $OUT/buckets.log"
 
