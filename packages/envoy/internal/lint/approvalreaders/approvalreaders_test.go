@@ -1,7 +1,7 @@
 package approvalreaders
 
 import (
-	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -75,7 +75,11 @@ func TestEveryAnchorNamesAFileOfTheModule(t *testing.T) {
 			linttest.RequirePackages(t, report.ModulePath+"/"+dir)
 			continue
 		}
-		linttest.RequireFiles(t, fmt.Sprintf("the anchor %s of approvalreaders.Anchors", anchor.ID), relative)
+		if info, err := os.Stat(linttest.FromTest(relative)); err != nil {
+			t.Errorf("approvalreaders.Anchors holds anchor %s of %s: %v", anchor.ID, anchor.File, err)
+		} else if !info.Mode().IsRegular() {
+			t.Errorf("approvalreaders.Anchors holds anchor %s of %s, which is not a regular file", anchor.ID, anchor.File)
+		}
 	}
 }
 
