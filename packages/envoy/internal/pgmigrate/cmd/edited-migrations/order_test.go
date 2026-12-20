@@ -487,41 +487,50 @@ func TestTwoRefusalsOfOneRangeOfferVersionsThatPassOnceBothRename(t *testing.T) 
 	}
 }
 
+// brokerDir is the directory of the broker's store in stores.
+func brokerDir(t *testing.T) string {
+	t.Helper()
+	for _, store := range stores {
+		if store.name == "broker" {
+			return store.dir
+		}
+	}
+	t.Fatal("stores holds no broker store")
+	return ""
+}
+
+// commitBroker writes name into the broker's directory of root and commits it with subject.
+func commitBroker(t *testing.T, root, subject, name string) {
+	t.Helper()
+	file := filepath.Join(root, filepath.FromSlash(brokerDir(t)), name)
+	if err := os.WriteFile(file, []byte("-- "+name+"\nselect 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "add", "-A")
+	gitIn(t, root, "commit", "-q", "-m", subject)
+}
+
+// brokerRepository is orderRepository whose base's broker set holds 0001 and 0003, a numbered set
+// with a gap, so a change can add a number below its newest.
+func brokerRepository(t *testing.T) (string, string) {
+	t.Helper()
+	root, _ := orderRepository(t)
+	commitBroker(t, root, "feat: broker 0003", "0003_third.up.sql")
+	return root, gitIn(t, root, "rev-parse", "HEAD")
+}
+
 // A refused entry lands again only after the rest of its range, so its rename offers versions
 // above every version a later entry of the range adds. In the broker's numbered set, whose base
 // holds 0001 and 0003, entry x adds 0002, below 0003, and entry y then adds 0004: x's rename gives
 // 0005, not 0004, which y takes. Once y lands and then the renamed x, the range passes, where 0004
 // would leave two files of one version.
 func TestARefusalOffersVersionsAboveALaterEntryOfItsRange(t *testing.T) {
-	var brokerDir string
-	for _, store := range stores {
-		if store.name == "broker" {
-			brokerDir = store.dir
-		}
-	}
-	if brokerDir == "" {
-		t.Fatal("stores holds no broker store")
-	}
-	commitBroker := func(root, subject, name string) {
-		t.Helper()
-		file := filepath.Join(root, filepath.FromSlash(brokerDir), name)
-		if err := os.WriteFile(file, []byte("-- "+name+"\nselect 1;\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		gitIn(t, root, "add", "-A")
-		gitIn(t, root, "commit", "-q", "-m", subject)
-	}
-	brokerRepository := func() (string, string) {
-		t.Helper()
-		root, _ := orderRepository(t)
-		commitBroker(root, "feat: broker 0003", "0003_third.up.sql")
-		return root, gitIn(t, root, "rev-parse", "HEAD")
-	}
+	dir := brokerDir(t)
 	const x, y = "0002_x.up.sql", "0004_y.up.sql"
 
-	root, base := brokerRepository()
-	commitBroker(root, "feat: x", x)
-	commitBroker(root, "feat: y", y)
+	root, base := brokerRepository(t)
+	commitBroker(t, root, "feat: x", x)
+	commitBroker(t, root, "feat: y", y)
 	t.Setenv("MIGRATIONS_LAND", "entries")
 	status, output := runOrder(t, base)
 	if status != 1 {
@@ -530,7 +539,7 @@ func TestARefusalOffersVersionsAboveALaterEntryOfItsRange(t *testing.T) {
 	if strings.Contains(output, "REFUSED "+y) {
 		t.Errorf("%s, above every version landed before it, is refused", y)
 	}
-	rename := regexp.MustCompile(regexp.QuoteMeta("git mv "+path.Join(brokerDir, x)+" "+brokerDir+"/") + `(\d{4})_x\.up\.sql`).FindStringSubmatch(output)
+	rename := regexp.MustCompile(regexp.QuoteMeta("git mv "+path.Join(dir, x)+" "+dir+"/") + `(\d{4})_x\.up\.sql`).FindStringSubmatch(output)
 	if rename == nil {
 		t.Fatalf("output names no rename of %s", x)
 	}
@@ -538,11 +547,43 @@ func TestARefusalOffersVersionsAboveALaterEntryOfItsRange(t *testing.T) {
 		t.Errorf("the rename gives %s number %s, want 0005, above 0004, which a later entry of its range adds", x, rename[1])
 	}
 
-	root, base = brokerRepository()
-	commitBroker(root, "feat: y", y)
-	commitBroker(root, "feat: x", rename[1]+"_x.up.sql")
+	root, base = brokerRepository(t)
+	commitBroker(t, root, "feat: y", y)
+	commitBroker(t, root, "feat: x", rename[1]+"_x.up.sql")
 	t.Setenv("MIGRATIONS_LAND", "entries")
 	if status, _ := runOrder(t, base); status != 0 {
 		t.Errorf("y, then x under its printed number: exit %d, want 0", status)
+	}
+}
+
+// The printed rename runs as printed even where one added file's new name is another added file's
+// present name: a change adds broker 0002_fix, below 0003, and 0004_fix, and the rename gives them
+// 0004 and 0005, so 0004_fix must move first. Running the printed command from the repository's
+// root succeeds, and the same change then passes.
+func TestTheRenameMovesAFileOutOfTheWayFirst(t *testing.T) {
+	dir := brokerDir(t)
+	root, base := brokerRepository(t)
+	commitBroker(t, root, "feat: two fixes", "0002_fix.up.sql")
+	commitBroker(t, root, "feat: two fixes, second", "0004_fix.up.sql")
+	status, output := runOrder(t, base)
+	if status != 1 {
+		t.Errorf("a change that adds 0002 below 0003: exit %d, want 1", status)
+	}
+	want := "git mv " + path.Join(dir, "0004_fix.up.sql") + " " + path.Join(dir, "0005_fix.up.sql") +
+		" && git mv " + path.Join(dir, "0002_fix.up.sql") + " " + path.Join(dir, "0004_fix.up.sql")
+	if !strings.Contains(output, want) {
+		t.Errorf("output lacks the rename %q", want)
+	}
+	rename := regexp.MustCompile(`keeping their order: (.*)\n`).FindStringSubmatch(output)
+	if rename == nil {
+		t.Fatal("output holds no rename to run")
+	}
+	cmd := exec.Command("sh", "-c", rename[1])
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the printed rename %q: %v: %s", rename[1], err, out)
+	}
+	if status, _ := runOrder(t, base); status != 0 {
+		t.Errorf("after the printed rename: exit %d, want 0", status)
 	}
 }

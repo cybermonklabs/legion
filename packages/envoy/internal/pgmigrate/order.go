@@ -140,8 +140,9 @@ func CheckOrder(store, change, dir string, landed, head []Listed, fresh time.Tim
 }
 
 // freshVersions are the versions the renamed migrations take, count of them, each the version the
-// migration of that place in Added gets, every one above both newest's and above, the highest
-// version an earlier refusal of the run offered:
+// migration of that place in Added gets, every one above both newest's and above, the caller's
+// floor of the highest version an earlier refusal of the run offered and of every version another
+// entry of the range lands:
 //   - in a numbered set, which the broker's is and whose guard asks for the next free number, the
 //     numbers above those, each written with as many digits as newest's file name gives it;
 //   - in a timestamped set, which Dispatch's and the event store's are, the identifier of fresh,
@@ -178,9 +179,12 @@ func freshVersions(newest Listed, numbered bool, fresh time.Time, above, count i
 
 // renameCommand gives each of added, in its order, its version of versions: git mv of its file and
 // of its rollback script, each path below dir, joined by &&. A file that already has its version
-// takes no move, since git refuses to move a file onto itself.
+// takes no move, since git refuses to move a file onto itself. A move whose destination is another
+// added file's present name runs after that file's own move, since git refuses to move onto a file
+// that is still there; the new versions rise with the old ones, so no two moves wait on each other.
 func renameCommand(dir string, added []Listed, versions []string) string {
-	moves := make([]string, 0, 2*len(added))
+	type move struct{ from, to string }
+	pending := make([]move, 0, 2*len(added))
 	for i, migration := range added {
 		for _, name := range []string{migration.Name, migration.DownName} {
 			if name == "" {
@@ -188,9 +192,32 @@ func renameCommand(dir string, added []Listed, versions []string) string {
 			}
 			_, rest, _ := strings.Cut(name, "_")
 			if renamed := versions[i] + "_" + rest; renamed != name {
-				moves = append(moves, "git mv "+shellword.Word(path.Join(dir, name))+" "+shellword.Word(path.Join(dir, renamed)))
+				pending = append(pending, move{name, renamed})
 			}
 		}
+	}
+	moves := make([]string, 0, len(pending))
+	for len(pending) > 0 {
+		unmoved := make(map[string]bool, len(pending))
+		for _, m := range pending {
+			unmoved[m.from] = true
+		}
+		waiting := pending[:0]
+		for _, m := range pending {
+			if unmoved[m.to] {
+				waiting = append(waiting, m)
+				continue
+			}
+			moves = append(moves, "git mv "+shellword.Word(path.Join(dir, m.from))+" "+shellword.Word(path.Join(dir, m.to)))
+		}
+		if len(waiting) == len(pending) {
+			// Unreachable while the new versions rise with the old ones; stop rather than spin.
+			for _, m := range waiting {
+				moves = append(moves, "git mv "+shellword.Word(path.Join(dir, m.from))+" "+shellword.Word(path.Join(dir, m.to)))
+			}
+			break
+		}
+		pending = waiting
 	}
 	return strings.Join(moves, " && ")
 }

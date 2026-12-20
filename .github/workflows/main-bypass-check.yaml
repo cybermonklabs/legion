@@ -173,24 +173,6 @@ jobs:
           HEAD_HISTORY_FILE="$RUNNER_TEMP/main-bypass-head-history.json"
           first_parents "$HEAD_SHA" > "$HEAD_HISTORY_FILE"
           export HEAD_HISTORY_FILE
-          # The forward migrations this push adds to a store's set, which part 22 reads for rules
-          # C and D: the head's tree against that of the commit main pointed at before the push,
-          # where the head's first-parent history holds that commit below the head, so a native
-          # stack's lower layers, which one push lands under its top layer, count too; else against
-          # the head's first parent's, where parts 13 and 21 start a run anyway. The fetch above
-          # holds no tree, so git fetches the two it compares; a read that fails ends the step
-          # through pipefail, as a failed read above does. -z writes each name as it is, where git
-          # would quote one with a byte above 0x7F, which would then not end in .up.sql. The
-          # directories are the edited-migrations command's stores (its main.go), and the git stub
-          # in main-bypass-check.test.sh matches them: a store added there goes here too.
-          added_from="$HEAD_SHA^"
-          if jq -e --arg before "$BASE_SHA" '.[1:] | any(.sha == $before)' "$HEAD_HISTORY_FILE" > /dev/null; then
-            added_from=$BASE_SHA
-          fi
-          HEAD_ADDS_MIGRATIONS=$(git diff-tree -z -r --no-commit-id --name-only --no-renames --diff-filter=A "$added_from" "$HEAD_SHA" -- \
-            packages/envoy/internal/dispatch/store/migrations packages/envoy/internal/cipher/store/migrations \
-            packages/envoy/internal/dispatch/telemetry/schema | tr '\0' '\n' | jq -nRc '[inputs | select(endswith(".up.sql"))]')
-          export HEAD_ADDS_MIGRATIONS
           # The dispatch runs of ci.yaml that concluded success in the last three days and whose
           # head names that tree; a landing's group run passed shortly before it lands. About 130
           # such runs a day, under the 1,000 a filtered list returns. The decision holds each run
@@ -303,6 +285,27 @@ jobs:
           fi
           export TRAIN_RUN_FILE
 
+          # The forward migrations this push adds to a store's set, which part 22 reads for rules
+          # C and D: the head's tree against that of the commit main pointed at before the push,
+          # where the head's first-parent history holds that commit below the head, so a native
+          # stack's lower layers, which one push lands under its top layer, count too; else against
+          # the head's first parent's, where parts 13 and 21 start a run anyway. It reads the
+          # history as the decision does, after the Train-Run read above may have read it deeper.
+          # The fetches above hold no tree, so git fetches the two it compares; a read that fails
+          # ends the step through pipefail, as a failed read above does. -z writes each name as it
+          # is, where git would quote one with a byte above 0x7F, which would then not end in
+          # .up.sql. The directories are the edited-migrations command's stores (its main.go), and
+          # the git stub in main-bypass-check.test.sh matches them: a store added there goes here
+          # too.
+          added_from="$HEAD_SHA^"
+          if jq -e --arg before "$BASE_SHA" '.[1:] | any(.sha == $before)' "$HEAD_HISTORY_FILE" > /dev/null; then
+            added_from=$BASE_SHA
+          fi
+          HEAD_ADDS_MIGRATIONS=$(git diff-tree -z -r --no-commit-id --name-only --no-renames --diff-filter=A "$added_from" "$HEAD_SHA" -- \
+            packages/envoy/internal/dispatch/store/migrations packages/envoy/internal/cipher/store/migrations \
+            packages/envoy/internal/dispatch/telemetry/schema | tr '\0' '\n' | jq -nRc '[inputs | select(endswith(".up.sql"))]')
+          export HEAD_ADDS_MIGRATIONS
+
           set +e
           tokens=$(.github/scripts/main-bypass-check.sh 2>"$RUNNER_TEMP/reasoning")
           decided=$?
@@ -318,7 +321,7 @@ jobs:
           while read -r act sha; do
             case $act in dispatch) ;; *) continue ;; esac
             gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$BASE_SHA"
-            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, ending no passing group's landing, landed by no merge bot and naming no passing run that merged it, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it"
+            echo "::notice::$sha reached $GITHUB_REF_NAME and the rules in .github/scripts/main-bypass-check.sh did not count it as tested (its reasoning is above), so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it"
             {
               echo
               echo "Started \`ci.yaml\` on \`$GITHUB_REF_NAME\` for commit \`$sha\`."

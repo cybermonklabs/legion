@@ -1554,6 +1554,21 @@ check "reads the run's head 400 commits deep, the first depth that reaches the b
   "$(is "$(cat "$step_dir/depth-$(w a1a1 219)")" 400)"
 check "and its summary names member 150 and the run" \
   "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of pull request #11150 from its head $(w b0b0 150), which run 50600000001 on $window_staging merged and passed")"
+echo "case: a push whose commit before it lies past the first 100 commits reads its migrations from it, once the Train-Run read has read that deep"
+# The same window, pushed from s10, 140 commits under s150, as a hand-made fast-forward lands it.
+# The first read of the head's history holds s150 to s51 alone; the Train-Run read reads it 400
+# deep. The push's commits under s150 add a migration, and s150 itself adds none.
+step_before=$(w 5e5e 10)
+printf '%s\n' packages/envoy/internal/dispatch/store/migrations/20261219100000_under.up.sql > "$step_dir/added"
+: > "$step_dir/added-top"
+step_run "$step_dir/window-pulls.json"
+rm "$step_dir/added" "$step_dir/added-top"
+step_before=$(w 5e5e 149)
+check "the step passes" "$(is "$status" 0)"
+check "diffs from the commit before the push, which only the deeper read holds" \
+  "$(is "$(cat "$step_dir/diff-from")" "$(w 5e5e 10)")"
+check "and starts ci.yaml on main for the migration under the head" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$(w 5e5e 10)")"
 echo "case: a run whose history shares no commit with main's stops reading at 3,200 commits and starts a run"
 # The same run with its base and the commits under it renamed, so no commit of it is main's.
 sed -i "s/$window_base/$(w dead 0)/; s/0d0d/0e0e/g" "$step_dir/train-parents"
