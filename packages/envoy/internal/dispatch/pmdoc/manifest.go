@@ -320,6 +320,10 @@ func EmbeddedWaitingTypes() []string {
 	return embedded.waitingOrder
 }
 
+// readingType is the typed block that holds a reading of a decision, which the decisions step
+// writes into a decision block and into a block that waits on a person.
+const readingType = "reading"
+
 func compileManifest(raw []byte) (*compiledManifest, error) {
 	var value BlockSchema
 	if err := json.Unmarshal(raw, &value); err != nil {
@@ -452,6 +456,15 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		}
 		if len(markdownServer) > 0 {
 			compiled.markdownServerAttributes[typ.Name] = markdownServer
+		}
+	}
+	// Checked once every type is read, since reading and a waiting type come in either order. A
+	// manifest that declares no reading has no place to write one, and so nothing to refuse.
+	if _, declared := compiled.types[readingType]; declared {
+		for _, name := range compiled.waitingOrder {
+			if !compiled.admitted[name][readingType] {
+				return nil, fmt.Errorf("invalid: waiting type %q must be a parent of %q, which holds the readings the decisions step writes into its blocks", name, readingType)
+			}
 		}
 	}
 	compiled.linkKinds = slices.Sorted(maps.Keys(linkKinds))

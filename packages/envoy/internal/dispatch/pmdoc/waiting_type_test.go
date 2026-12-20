@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"encoding/json"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -28,7 +29,9 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 		attribute   string
 		property    string
 		replacement json.RawMessage
-		wantError   string
+		// outsideReading leaves the copy out of the parents of reading.
+		outsideReading bool
+		wantError      string
 	}{
 		{name: "same-shape"},
 		{name: "explicit-markdown-default", attribute: "state", property: "markdown", replacement: json.RawMessage(`true`)},
@@ -38,6 +41,7 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 		{name: "answer-without-server", attribute: "answer", property: "server", wantError: `attribute "answer" must have server`},
 		{name: "invalid-in-markdown", attribute: "invalid", property: "markdown", replacement: json.RawMessage(`true`), wantError: `attribute "invalid" must have markdown`},
 		{name: "different-enum-choices", attribute: "state", property: "choices", replacement: json.RawMessage(`["open","answered","archived"]`), wantError: `attribute "state" must have choices`},
+		{name: "outside-reading", outsideReading: true, wantError: `must be a parent of "reading"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			// Keep the new field in raw JSON so the test does not need the generated Go field.
@@ -48,6 +52,20 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 			var types []map[string]json.RawMessage
 			if err := json.Unmarshal(manifest["types"], &types); err != nil {
 				t.Fatal(err)
+			}
+			if !row.outsideReading {
+				at := slices.IndexFunc(types, func(typ map[string]json.RawMessage) bool { return string(typ["name"]) == `"reading"` })
+				if at < 0 {
+					t.Fatal("the embedded manifest has no reading type")
+				}
+				var parents []string
+				if err := json.Unmarshal(types[at]["parents"], &parents); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				if types[at]["parents"], err = json.Marshal(append(parents, "inquiry")); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for _, typ := range types {
 				if string(typ["name"]) != `"ask"` {
