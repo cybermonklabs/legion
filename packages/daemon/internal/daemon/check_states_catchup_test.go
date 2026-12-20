@@ -660,9 +660,14 @@ func newStalledPagesRig(t *testing.T) *stalledPagesRig {
 	r.cfg = workflowConfigOn(t, natsURL, func(*testing.T, string) string { return server.URL })
 	r.cfg.Project, r.cfg.Projects = "ACME", map[string]config.Project{"ACME": {}}
 	r.cfg.PostgresDSN = r.pool.Config().ConnString()
+	// Dispatch lists an issue at its log's last sequence, and the record stands there too, so the
+	// boot's listing finds ACME-1 caught up on its own facts and shows its log past every cursor
+	// the rows leave.
+	last := int64(statesLogFirst + 2*statesPage)
 	issue := acmeIssue("ACME-1", phase.Testing, workflow.PhaseStatus(phase.Testing))
-	issue.DispatchStatus = issue.Status
+	issue.DispatchStatus, issue.LastDispatchSeq = issue.Status, last
 	board.show(issue.Key, issue.Status)
+	board.sequence(issue.Key, "U", last)
 	seedCatchUp(t, r.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if err := seedCheckStateIssue(ctx, tx, records, issue); err != nil {
 			return err
