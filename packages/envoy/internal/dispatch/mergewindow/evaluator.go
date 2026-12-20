@@ -41,9 +41,11 @@ const (
 	// of those hours, against the earlier bound of 400, with posts still refused. 480 leaves 20 an
 	// hour below GitHub's limit for writes no count saw. The bounds also hold the merge bot's check
 	// posts (ReserveCheckWrite), which reserve under broker:GITHUB_DISPATCH_CHECKS on App 5341240's
-	// installation and so move from 400 to 480 an hour too; the bot posts one check for each group
-	// it lands, far below either bound, so the raise adds nothing to that installation's writes,
-	// whose force-cancels (11 in the same 25 hours), merges and labels reserve nothing.
+	// installation and so move from 400 to 480 an hour too: the bot posts one check for each head of
+	// a unit it lands, a failure for each layer it does not merge and one for each head it sweeps,
+	// a count bounded by the groups it lands and far below either bound, so the raise adds nothing
+	// to that installation's writes, whose force-cancels (11 in the same 25 hours) and merges
+	// reserve nothing.
 	PostsPerMinute = 60
 	PostsPerHour   = 480
 	// A patch of the numbers of a wait for the queue cap reserves an attempt only while the
@@ -1109,10 +1111,10 @@ func falseFirst(a, b bool) int {
 // that has no posted run gets a new run (createReason); a new failure at a head with a posted run
 // or a write not yet settled revokes the pass GitHub may show there (change.revokes). One whose
 // title or summary alone differs has its run's title and summary patched (patchDue): a new run
-// moves the head's CI
-// record in the listener, which then settles the head again, and a hold's title names every
-// holder, so a holder joining or leaving a hold that stays would otherwise make a new run each
-// time. A head where every pull request gives way gets no patch of its summary alone.
+// moves the head's CI record in the listener, which then settles the head again, and a hold's
+// title names every holder, so a holder joining or leaving a hold that stays would otherwise make
+// a new run each time. A head where every pull request gives way gets no patch of its summary
+// alone.
 // A head whose publication could not be observed (unread) gets no new success: a new create
 // intent already made its posted run unconfirmed durably, and a failed observation permits its
 // first conservative correction, a failure, but is no new evidence requiring the same confirmed
