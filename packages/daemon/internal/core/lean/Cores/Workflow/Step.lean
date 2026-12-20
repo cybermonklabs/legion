@@ -1032,6 +1032,32 @@ def settleStart (s : State) (at_ : Core.Time) (starting : StartPlace) : State ×
   let st := endOverRuns { s, effects := [], «at» := at_ } (some starting)
   (st.s, st.effects)
 
+/-- Go's `convertsLegacyMerge` (`step.go`): the boot's conversion of `p` applies. The task `p.task` stands in the
+issue's plan, running at `p.place` and waiting for nothing. The step there is its merge. No start of it at that place
+is owed, and no run of it there is open in the issue's generation. A converted task (its merger's start owed, or that
+start's run open) and a task no longer at its merge both fail it. -/
+def convertsLegacyMerge (s : State) (p : StartPlace) : Bool :=
+  let t := s.tasks.getD (taskIndex s.tasks p.task).1 default
+  (taskIndex s.tasks p.task).2 && (stepAt t p.place).2 && (stepAt t p.place).1.phase == Merging &&
+    t.«at» == p.place && t.state == TaskRunning && t.wait == "" &&
+    !s.owed.any (fun o => o.task == t.id && o.place == p.place) &&
+    !s.openRuns.any (fun r => r.task == t.id && r.place == p.place && r.generation == s.generation)
+
+/-- Go's `convertLegacyMerge` (`step.go`), the event `EventConvertLegacyMerge`. It converts a task that a release
+before INFRA-3570's hold removal left held for its children at its merge, once the engine has written that task
+running there again (`Progress.EngineWrite.releaseLegacyMerge`). Where the conversion applies (`convertsLegacyMerge`),
+the task's merge is entered as a live move into it enters it (`enter`, as `moveOn` calls it). The entry is not moved
+back, carries no report, gives no reason and tells no end of a step, since no step ended in this event. Elsewhere
+nothing changes: each boot and each later fact may name the task again, and only its first conversion enters
+(LEGION and Main, 2026-12-20: per row, idempotent; the parallel retro is the engine's `giveRetroBesideMerge`, not
+the core's). -/
+def convertLegacyMerge (s : State) («at» : Core.Time) (p : StartPlace) : State × List Effect :=
+  if convertsLegacyMerge s p then
+    let st := enter { s, effects := [], «at» } (s.tasks.getD (taskIndex s.tasks p.task).1 default) false default ""
+      default
+    (st.s, st.effects)
+  else (s, [])
+
 /-- Go's `Step`. -/
 def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
@@ -1044,6 +1070,7 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventConvertLegacyMerge then convertLegacyMerge s e.«at» e.starting
   else (s, [])
 
 end Workflow
