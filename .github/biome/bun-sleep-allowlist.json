@@ -72,10 +72,6 @@
       "category": "outside-process-or-server",
       "reason": "Polls live TCP reconnects and auth callout refusals against real spawned NATS server and Go auth subprocesses."
     },
-    "packages/envoy-client/src/__tests__/nats-redial.test.ts": {
-      "category": "timing-as-subject",
-      "reason": "Compares actual nats.js redial schedules and session-switch completion against live deadlines, with flat, blind and no-poll controls."
-    },
     "packages/envoy-client/src/__tests__/session-reply-grant.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Polls live NATS reply delivery and permission refusals across an external running NATS server process."
