@@ -125,7 +125,7 @@ In production mode `W` is the historical warning seed build (`HISTORICAL_WARNING
 The families read the fixtures `W` seeds on a database that `P` then migrates (`ensureUpgradedFromWarning`), as `H` does in complete mode, and compare `W`'s answers with `P`'s where they compare them with `H`'s.
 What needs `B` keeps its complete-mode evidence and does not run at `P`:
 
-- the families `main-control`, its parts `main-control-r02-dgh`, `main-control-r02-pp` and `main-control-r02-put-on`, and `mixed-build`, which send each form to `B`, and `reply-controls`, `delivery-acceptance-controls` and `own-session-subscriber-controls`, whose cross-build comparisons, `W`-to-`B` and `B`-to-`H`, each read `B`;
+- the families `main-control`, its nine parts (`identifierMainControlParts`, [Shards and the union](#shards-and-the-union)), and `mixed-build`, which send each form to `B`, and `reply-controls`, `delivery-acceptance-controls` and `own-session-subscriber-controls`, whose cross-build comparisons, `W`-to-`B` and `B`-to-`H`, each read `B`;
 
 - in `keyed`, the in-flight cases, the SDK refused run and the `warning-key-finished` case of each entry `W` predates or ignores, which `B` seeds; in `keyed/legacy-refusal-replay`, the in-flight barrier `T2` and `B`'s repeat of each stored refusal; the family `keyed/w-created-replays`, whose replays run on `B`; and the `B` side of each refused run;
 
@@ -248,23 +248,39 @@ bash "$REMOTE" --ref <sha> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d
 ## Shards and the union
 
 One process cannot run every case of `TestIdentifierRefusalsLive` inside a build Job's 12-hour limit, so the proof runs it as a fixed list of disjoint shards, each in a Job of its own, and then checks the shards' records together.
+Each shard holds units that took about 6000 s or less of a census run's test time, so its Job ends within about 2 h with its build, and a shard run again after a merge of `main` costs that shard's time alone.
 A shard is not a development selector: it is a proof run of every unit the shard holds, and the proof passes only when every shard passes and the union check passes.
 `IDENTIFIER_REFUSALS_SHARD=<shard>` selects one shard in any mode.
 The wrapper refuses a name that is not in the list, refuses it together with `IDENTIFIER_REFUSALS_GO_TEST_RUN` or `IDENTIFIER_REFUSALS_CAPTURE_MEASURE`, and prints no NON-PROOF note for it.
 
-A unit is one form of an inventory entry in one phase, one registered family other than `r4`, one entry the family `reads` reads, or one R4 case.
-`identifierShardRules` in `packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go` gives each unit to the first rule that names it, or to `main-control` when none does, so a new entry, read entry, family or R4 case always lands in exactly one shard.
+A unit is one form of an inventory entry in one phase, one registered family other than `r4`, one entry the family `reads` reads, one entry the family `mixed-build` runs, or one R4 case.
+`identifierShardRules` in `packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go` gives each unit to the first rule that names it, or to `main-control` when none does, so a new entry, read entry, `mixed-build` entry, family or R4 case always lands in exactly one shard.
+An entry rule names a method and API version, and where one shard cannot hold all of those entries, the resources it holds, the path segment after `api-v<n>-` in the entry ID; an entry of a resource no rule names runs in `main-control`.
 Every phase of an entry (`warning-build`, `warning-build/not-applicable` and `refusal-build`) follows its entry ID, because `refusal-build` compares each form with the answer `warning-build` recorded in the same process.
 An R4 case follows its group, the first segment of its name.
 The family `reads` reads each `?session` read of row 2 on stacks of its own (`actRowIsReadEntry`), and each of those is a read unit apart from the same entry's phases: the entry `r02-get-<x>` runs its phases in `r02-get` and its reads in `reads-get`.
 The family runs in each shard that holds one of its read units or its own unit, and reads there only the entries whose read unit that shard holds.
 Its own unit stands for its readers outside those entries, `label-filter`, `boundary-removed` and `unchanged-readers` (`actRowRunLegacyReaders`), which run only in `reads-get`.
+The family `mixed-build` runs each entry of class `refuses` that has a control in a case of its own (`famMiscIsMixedEntry`), and each of those is a `mixed-build` unit apart from the same entry's phases: the entry `r01-post-<x>` runs its phases in an `r01-post-` shard and its `mixed-build` case in `mixed-build-1`.
+The family runs in each shard that holds one of its `mixed-build` units or its own unit, and runs there only the entries whose unit that shard holds.
+Its own unit stands for its case `no-control`, the entries of class `refuses` that have no control, which runs only in `mixed-build-1`.
+A shard that holds a family that needs the upgraded database (`ensureUpgradedFromWarning`), as `reads`, `keyed`, the families that share `keyed`'s shard and `mixed-build` do, spends about 1800 s on it before its first family, so those shards hold fewer units.
 `TestIdentifierRefusalsLive` leaves out each unit outside its shard by that assignment, never by a `-run` pattern, so the unit has no subtest and no SKIP line.
-The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefusalsShardAssignment` holds the two lists equal, every rule to registered units, no unit to two rules, no shard empty, and the split of `reads` to the rules over an inventory of its own.
+The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefusalsShardAssignment` holds the two lists equal, every rule to registered units, no unit to two rules, no shard empty, and the splits of `reads` and `mixed-build` to the rules over inventories of their own.
 
-- `r01-post`: the entries whose IDs start `r01-post-`, and the R4 group `github`.
+- `r01-post-1`: the entries whose IDs start `r01-post-api-v1-issues-`.
 
-- `r01-other`: the entries `r01-delete-`, `r01-patch-` and `r01-put-`, and the R4 groups `outputs`, `client-target` and `client-refusal-log`.
+- `r01-post-2`: the entries `r01-post-api-v1-` of the resources `agents`, `artifacts`, `asks`, `comments`, `delivery`, `messages`, `priorities` and `results`.
+
+- `r01-post-3`: the entries `r01-post-api-v1-projects-`, the entries `r01-post-api-v2-` of the resources `agents`, `artifacts`, `priorities`, `projects` and `session`, and the R4 group `github`.
+
+- `r01-post-4`: the entries `r01-post-api-v2-` of the resources `comments`, `issues` and `messages`.
+
+- `r01-other-1`: the entries `r01-delete-`, and the R4 groups `client-target` and `client-refusal-log`.
+
+- `r01-other-2`: the entries `r01-patch-`, `r01-put-api-v1-` and `r01-put-api-v2-asks-`.
+
+- `r01-other-3`: the entries `r01-put-api-v2-` of the resources `comments`, `issues`, `messages`, `projects`, `results` and `settings`, and the R4 group `outputs`.
 
 - `r02-head`: the entries `r02-head-`, and the R4 groups `architecture-title`, `architecture-failure`, `broadcast-title`, `delivery-title`, `roster` and `ci-refusal`.
 
@@ -274,20 +290,59 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
 
 - `reads-head`: the read units of the entries `r02-head-`.
 
-- `r02-post`: the entries `r02-post-`, and the families `suggestion-sweep-hold` and `compaction-run`.
+- `r02-post-1`: the entries `r02-post-api-v1-` of the resources `agents` and `artifacts`, and the family `compaction-run`.
 
-- `r02-put`: the entries `r02-put-`, and the R4 groups `copies`, `last-error` and `cause`.
+- `r02-post-2`: the entries `r02-post-api-v1-` of the resources `asks`, `broadcasts` and `definitions`, and the family `suggestion-sweep-hold`.
 
-- `r02-delete-patch`: the entries `r02-delete-` and `r02-patch-`.
+- `r02-post-3`: the entries `r02-post-api-v1-` of the resources `comments`, `credential`, `issues`, `machine`, `me` and `signins`.
 
-- `r03-on`: the entries `r03-` to `r99-`, and the families `mixed-build`, `keyed`, `keyed/legacy-refusal-replay`, `keyed/w-created-replays`, `legacy`, `whole-set`, `structured-member`, `stored-identifier`, `free-text` and `logs`.
+- `r02-post-4`: the entries `r02-post-api-v2-`.
+
+- `r02-put-1`: the entries `r02-put-api-v1-` of the resources `asks`, `comments` and `projects`, and the R4 groups `copies`, `last-error` and `cause`.
+
+- `r02-put-2`: the entries `r02-put-api-v1-me-` and `r02-put-api-v2-credential-`.
+
+- `r02-put-3`: the entries `r02-put-api-v2-asks-`.
+
+- `r02-put-4`: the entries `r02-put-api-v1-issues-` and `r02-put-api-v2-comments-`.
+
+- `r02-put-5`: the entries `r02-put-api-v2-issues-`.
+  The steps and commit-set rows of the resource `issues` take most of `r02-put-4` and `r02-put-5`.
+
+- `r02-delete-patch-1`: the entries `r02-delete-api-v1-` of the resources `artifacts`, `asks` and `comments`.
+
+- `r02-delete-patch-2`: the entries `r02-delete-api-v1-` of the resources `issues`, `me`, `messages` and `projects`, and the entries `r02-patch-api-v1-`.
+
+- `r02-delete-patch-3`: the entries `r02-delete-api-v2-`.
+
+- `r02-delete-patch-4`: the entries `r02-patch-api-v2-me-`.
+
+- `r02-delete-patch-5`: the entries `r02-patch-api-v2-` of the resources `artifacts`, `asks`, `comments`, `messages` and `projects`.
+
+- `r03-on-1`: the entries `r03-` to `r09-`.
+
+- `r03-on-2`: the entries `r10-` to `r99-`.
+
+- `keyed`: the families `keyed`, `keyed/legacy-refusal-replay`, `keyed/w-created-replays`, `legacy`, `whole-set`, `structured-member`, `stored-identifier`, `free-text` and `logs`.
   `logs` protects the values `keyed`, `structured-member` and `stored-identifier` seed, which each enforcement build's stop scans its stderr for ([Synthetic evidence output format](#synthetic-evidence-output-format)), so the four share a shard.
 
-- `r4-native`: the R4 groups `native`, `target-read`, `scalars`, `listener-reason`, `refusal` and `claim-title`.
+- `mixed-build-1`: the `mixed-build` units of the entries `r01-`, and the own unit of the family `mixed-build`.
+
+- `mixed-build-2`: the `mixed-build` units of the entries `r02-delete-`, `r03-` to `r99-` and `issue-labels-`.
+
+- `mixed-build-3`: the `mixed-build` units of the entries `r02-patch-` and `r02-post-`.
+
+- `mixed-build-4`: the `mixed-build` units of the entries `r02-put-`.
+
+- `r4-native-1`: the R4 groups `native`, `claim-title`, `scalars` and `listener-reason`.
+
+- `r4-native-2`: the R4 groups `refusal` and `target-read`.
+  The cases of `refusal` take up to about 14 GiB, so it shares its shard with no group that needs memory of its own.
 
 - `main-control`: the family `main-control`, the R4 group `historical`, and every unit no rule above names, such as an entry whose ID has no `rNN-` prefix.
   The family `main-control` sends every registered entry's forms to `B` alone inside a whole-schema window and holds each to the tables its request may change and to rows of the request's own, a row that carries an identifier of the request or its answer, or one whose whole primary key, as `B`'s own catalog gives it, a row of the request's own holds as resource names, while `refusal-build` compares the values of those rows with `W`'s, column by column (`TestIdentifierMainControlFormsAreComparedInRefusalBuild` holds that every such form is compared).
-  One process cannot send them all inside a Job's limit, so `identifierMainControlParts` (`identifier_refusals_r4_e2e_test.go`) gives the entries `r02-delete-`, `r02-get-` and `r02-head-` to the family `main-control-r02-dgh`, `r02-patch-` and `r02-post-` to `main-control-r02-pp`, and `r02-put-` and `r03-` to `r99-` to `main-control-r02-put-on`, each in the shard of its name; the family `main-control` keeps every other entry.
+  One process cannot send them all inside a shard's time, so `identifierMainControlParts` (`identifier_refusals_r4_e2e_test.go`) gives the entries to the nine parts listed below.
+  The family `main-control` keeps every other entry: `r01-patch-`, `r01-post-api-v2-`, the entries whose IDs have no `rNN-` prefix, and any entry under a prefix no part names.
   The request's identifiers include the values it sent in its route's identifier slots, its actor and its session (`identifierSlotValues`), each value its path holds in one of its route's parameters, whatever it looks like, the ref key `<key>/<slug>` B forms from a route's key and slug, and the id of a path's `<kind>/<id>` node (`identifierRouteIdentifiers`).
   A resource name holding whitespace joins only where it is byte for byte a value the request sent in one of its route's identifier slots, its line ending included.
   A row whose every key column holds an identifier, a value of the request's own path, query or body, or a login its credential holds (`r4CredentialIdentities`) is own (`identifierKeyOfRequest`).
@@ -302,7 +357,7 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
   An issue class moves only by its own `search_coverage_issues` rows' class moves, as the issue-class trigger writes them (`identifierIssueClassMove`).
   A `delivery_changes` row names no row, so it is judged on its own table: one insert of its kind for each change the session-group or settings triggers log for the request's own rows, past the highest seq before the window (`identifierDeliveryChangesOwn`, `TestIdentifierOwnRowsJoinAsTheirWritersFormThem`, `TestIdentifierMainControlRulesJoinTheRequestsOwnRows`).
 
-- `main-control-r02-dgh`, `main-control-r02-pp` and `main-control-r02-put-on`: the family of the same name each, the part of `main-control`'s entries named above.
+- The nine parts of `main-control`, each a family that runs in the shard of its name: `r01-post-api-v1-` to `main-control-r01-post-v1`, `r01-delete-` and `r01-put-` to `main-control-r01-delete-put`, `r02-delete-` to `main-control-r02-delete`, `r02-get-` and `r02-head-` to `main-control-r02-get-head`, `r02-patch-` to `main-control-r02-patch`, `r02-post-api-v1-` to `main-control-r02-post-v1`, `r02-post-api-v2-` and `r02-put-api-v2-` to `main-control-r02-post-put-v2`, `r02-put-api-v1-` to `main-control-r02-put-v1`, and `r03-` to `r99-` to `main-control-r03-on`.
 
 Before the first shard starts, take the tested main from the pushed head: the main the head contains, which its last merge of `main` brought in, and the recovery image `R` that the recovery exercise runs (`--recovery-image` and `--recovery-index-digest` of `dispatch-identifier-refusals-recovery.sh`).
 The proof command for one shard (complete mode with no development selector; `BASE_COMMIT` and `EXPECTED_TESTED_MAIN` both name that main; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling) names the shard, the tested main and `R`, and stores its evidence directory; run it once for each shard at the same pushed head:
@@ -345,21 +400,50 @@ It runs at the pushed head itself, without `--pr-base`:
 
 ```sh
 bash "$REMOTE" --ref <pushed-head> --namespace builds-linux --project linux \
-  --input r01-post.tar.gz=<prefix>/r01-post.tar.gz#<generation>@<sha256> \
-  --input r01-other.tar.gz=<prefix>/r01-other.tar.gz#<generation>@<sha256> \
+  --input r01-post-1.tar.gz=<prefix>/r01-post-1.tar.gz#<generation>@<sha256> \
+  --input r01-post-2.tar.gz=<prefix>/r01-post-2.tar.gz#<generation>@<sha256> \
+  --input r01-post-3.tar.gz=<prefix>/r01-post-3.tar.gz#<generation>@<sha256> \
+  --input r01-post-4.tar.gz=<prefix>/r01-post-4.tar.gz#<generation>@<sha256> \
+  --input r01-other-1.tar.gz=<prefix>/r01-other-1.tar.gz#<generation>@<sha256> \
+  --input r01-other-2.tar.gz=<prefix>/r01-other-2.tar.gz#<generation>@<sha256> \
+  --input r01-other-3.tar.gz=<prefix>/r01-other-3.tar.gz#<generation>@<sha256> \
   --input r02-head.tar.gz=<prefix>/r02-head.tar.gz#<generation>@<sha256> \
   --input r02-get.tar.gz=<prefix>/r02-get.tar.gz#<generation>@<sha256> \
   --input reads-get.tar.gz=<prefix>/reads-get.tar.gz#<generation>@<sha256> \
   --input reads-head.tar.gz=<prefix>/reads-head.tar.gz#<generation>@<sha256> \
-  --input r02-post.tar.gz=<prefix>/r02-post.tar.gz#<generation>@<sha256> \
-  --input r02-put.tar.gz=<prefix>/r02-put.tar.gz#<generation>@<sha256> \
-  --input r02-delete-patch.tar.gz=<prefix>/r02-delete-patch.tar.gz#<generation>@<sha256> \
-  --input r03-on.tar.gz=<prefix>/r03-on.tar.gz#<generation>@<sha256> \
-  --input r4-native.tar.gz=<prefix>/r4-native.tar.gz#<generation>@<sha256> \
+  --input r02-post-1.tar.gz=<prefix>/r02-post-1.tar.gz#<generation>@<sha256> \
+  --input r02-post-2.tar.gz=<prefix>/r02-post-2.tar.gz#<generation>@<sha256> \
+  --input r02-post-3.tar.gz=<prefix>/r02-post-3.tar.gz#<generation>@<sha256> \
+  --input r02-post-4.tar.gz=<prefix>/r02-post-4.tar.gz#<generation>@<sha256> \
+  --input r02-put-1.tar.gz=<prefix>/r02-put-1.tar.gz#<generation>@<sha256> \
+  --input r02-put-2.tar.gz=<prefix>/r02-put-2.tar.gz#<generation>@<sha256> \
+  --input r02-put-3.tar.gz=<prefix>/r02-put-3.tar.gz#<generation>@<sha256> \
+  --input r02-put-4.tar.gz=<prefix>/r02-put-4.tar.gz#<generation>@<sha256> \
+  --input r02-put-5.tar.gz=<prefix>/r02-put-5.tar.gz#<generation>@<sha256> \
+  --input r02-delete-patch-1.tar.gz=<prefix>/r02-delete-patch-1.tar.gz#<generation>@<sha256> \
+  --input r02-delete-patch-2.tar.gz=<prefix>/r02-delete-patch-2.tar.gz#<generation>@<sha256> \
+  --input r02-delete-patch-3.tar.gz=<prefix>/r02-delete-patch-3.tar.gz#<generation>@<sha256> \
+  --input r02-delete-patch-4.tar.gz=<prefix>/r02-delete-patch-4.tar.gz#<generation>@<sha256> \
+  --input r02-delete-patch-5.tar.gz=<prefix>/r02-delete-patch-5.tar.gz#<generation>@<sha256> \
+  --input r03-on-1.tar.gz=<prefix>/r03-on-1.tar.gz#<generation>@<sha256> \
+  --input r03-on-2.tar.gz=<prefix>/r03-on-2.tar.gz#<generation>@<sha256> \
+  --input keyed.tar.gz=<prefix>/keyed.tar.gz#<generation>@<sha256> \
+  --input mixed-build-1.tar.gz=<prefix>/mixed-build-1.tar.gz#<generation>@<sha256> \
+  --input mixed-build-2.tar.gz=<prefix>/mixed-build-2.tar.gz#<generation>@<sha256> \
+  --input mixed-build-3.tar.gz=<prefix>/mixed-build-3.tar.gz#<generation>@<sha256> \
+  --input mixed-build-4.tar.gz=<prefix>/mixed-build-4.tar.gz#<generation>@<sha256> \
+  --input r4-native-1.tar.gz=<prefix>/r4-native-1.tar.gz#<generation>@<sha256> \
+  --input r4-native-2.tar.gz=<prefix>/r4-native-2.tar.gz#<generation>@<sha256> \
   --input main-control.tar.gz=<prefix>/main-control.tar.gz#<generation>@<sha256> \
-  --input main-control-r02-dgh.tar.gz=<prefix>/main-control-r02-dgh.tar.gz#<generation>@<sha256> \
-  --input main-control-r02-pp.tar.gz=<prefix>/main-control-r02-pp.tar.gz#<generation>@<sha256> \
-  --input main-control-r02-put-on.tar.gz=<prefix>/main-control-r02-put-on.tar.gz#<generation>@<sha256> \
+  --input main-control-r01-post-v1.tar.gz=<prefix>/main-control-r01-post-v1.tar.gz#<generation>@<sha256> \
+  --input main-control-r01-delete-put.tar.gz=<prefix>/main-control-r01-delete-put.tar.gz#<generation>@<sha256> \
+  --input main-control-r02-delete.tar.gz=<prefix>/main-control-r02-delete.tar.gz#<generation>@<sha256> \
+  --input main-control-r02-get-head.tar.gz=<prefix>/main-control-r02-get-head.tar.gz#<generation>@<sha256> \
+  --input main-control-r02-patch.tar.gz=<prefix>/main-control-r02-patch.tar.gz#<generation>@<sha256> \
+  --input main-control-r02-post-v1.tar.gz=<prefix>/main-control-r02-post-v1.tar.gz#<generation>@<sha256> \
+  --input main-control-r02-post-put-v2.tar.gz=<prefix>/main-control-r02-post-put-v2.tar.gz#<generation>@<sha256> \
+  --input main-control-r02-put-v1.tar.gz=<prefix>/main-control-r02-put-v1.tar.gz#<generation>@<sha256> \
+  --input main-control-r03-on.tar.gz=<prefix>/main-control-r03-on.tar.gz#<generation>@<sha256> \
   --sh 'IDENTIFIER_REFUSALS_UNION="$RT_INPUTS" bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/union.log"
 ```
@@ -383,8 +467,125 @@ The union check fails unless:
 
 The union prints every compared field with its one value (`same in every shard: <field> = <value>`), and every stamped field with each shard's value (`stamped by each Job (<why>): <field>: <shard>=<value> ...`).
 
-A failure names each missing or duplicated entry unit by its phase, ID, form, method, pattern, field and branch, each read unit as `read <ID>` with its method, pattern, field and branch, each family by name and each R4 case by name and P row.
+A failure names each missing or duplicated entry unit by its phase, ID, form, method, pattern, field and branch, each read unit as `read <ID>` and each `mixed-build` unit as `mixed-build <ID>`, each with its method, pattern, field and branch, each family by name and each R4 case by name and P row.
 For the removed-builder control, run every shard and the union: each record holds the finding `<n> inventory entries lack a registered builder (first 20): <id> (<method> <pattern> field=<field> branch=<branch>)`, and the union fails naming it and the shards that report it.
+
+## Carrying a shard's result across a merge of main
+
+`packages/envoy/cmd/identifier-shard-reach` decides, for each shard, whether a later merge of `main` into the head reaches the code that the shard's run runs.
+A shard that no change reaches can carry its result across the merge, and only the reached shards run again at the new head and tested main.
+It reads two diffs: the old head `H` to the new head `H'`, and the old tested main `B` to the new tested main `B'`.
+It needs the four commits and, for each shard, the evidence of its run at `H` and `B`:
+
+```sh
+go run ./cmd/identifier-shard-reach -old-head <H> -new-head <H'> -old-main <B> -new-main <B'> \
+  -evidence <run>=<the shard's artifacts.tar.gz or evidence directory> ... \
+  -out reach.json -summary reach.txt
+```
+
+Run it at the root of `packages/envoy` in a checkout that holds the four commits.
+It loads the programs of each commit, as the read census does, so run it in a build Job, not on a shared machine:
+
+```sh
+bash "$REMOTE" --ref <pushed-head> --namespace builds-linux --project linux --mem 16Gi --deadline 3600 \
+  --input <shard>.tar.gz=<prefix>/<shard>.tar.gz#<generation>@<sha256> ... \
+  --sh 'for c in <H> <H′> <B> <B′>; do git fetch -q --depth=1 origin $c; done && cd packages/envoy &&
+    go run ./cmd/identifier-shard-reach -old-head <H> -new-head <H′> -old-main <B> -new-main <B′> \
+      -evidence <run>="$RT_INPUTS/<shard>.tar.gz" ... -out /work/evidence/reach.json -summary /work/evidence/reach.txt' \
+  --artifacts /work/evidence --out "$TMPDIR/process/reach.log"
+```
+
+### What a shard's run runs
+
+For each commit, the tool builds SSA of each program that a shard's run builds there.
+At a head, these are Dispatch (`cmd/dispatch`), the harness's test binary (`cmd/dispatch`'s tests with the `e2e` tag), the listener and the sign-in issuer.
+At a tested main, these are Dispatch and the listener.
+Its call graph follows each static call, and each call on an interface to every method of a module type that the call can reach.
+It also follows each function named as a value, each closure, and each exported method of a module type of which a value becomes an interface.
+
+- Every shard runs Dispatch's start (its `main` and package initializers), the route layers (`routeLayers`, `routeHandler`, `ServeHTTP`), the keyed layer (`request_keys.go`), the request decoder (`decode_v2.go` and `decodeJSON`), the listener and the issuer, and what each of them reaches.
+  The walk from Dispatch's start enters a route's handler only where code calls it, never where a route table only names it.
+
+- A shard's routes are the routes that its previous run's Dispatch processes served on that build (`H` for the head pair, `B` for the main pair), from the run's routes-hit records.
+  The routes of the inventory entries that the shard's units send are added to them: its entries, its read and mixed-build units, and the main-control family that sends its entries' forms to `B`.
+  The code of a shard's routes is the closure of their handlers.
+
+- A shard's harness cases are the harness files that register only families and R4 cases of that shard (`registerIdentifierFamily`, `registerR4Case`, each named by a constant).
+  Every other harness file is every shard's: the driver, the comparators, the parsers, the shard rules, the entry builders that several families share, and the warning seeders.
+  The init functions, `TestMain` and package-level initializers of the other tests that build into the same binary are every shard's.
+  What the harness's functions call in its own process, the module's code among it, takes the shards of the functions that call it.
+
+Each Dispatch process that the run stops leaves the routes it served in the run's evidence directory, under `routes-hit/<role>/<label>-<n>.txt`.
+`<role>` is the build's role (`W`, `B`, `H` or `P`) and `<label>` the stack's label.
+Each line is one `<method> <route>` pair from the process's access lines, with the route pattern Dispatch mounted, and never a path or another value.
+An access line whose method or route is not of that form gives `? ?`.
+
+### How a change reaches a shard
+
+Each changed declaration is judged on its side of the diff, in the programs of that commit, so a function that a merge removes is judged where it was.
+
+- A changed function reaches the shards whose code holds it, and every shard where it is code that every shard runs.
+
+- A changed variable, constant, type, `init` function, blank import or build directive reaches each shard whose code holds a function of its package.
+
+- A changed declaration of the harness's test binary reaches the shards that run it or read it, and every shard where it is in a file that every shard runs.
+
+- Every shard is reached by a migration or another SQL file, a build or configuration file (`go.mod`, `go.sum`, `go.work`, `BUILD.bazel`, Bazel files, `package.json`, `bun.lock`), an asset that a program embeds and the dispatch CLI (`packages/envoy-client` and the workspace packages it imports).
+  At a head, the harness's script, its libraries and its test data reach every shard too, and so does any other file of `packages/envoy` that the tool cannot place.
+
+- No shard is reached by a comment outside every declaration, documentation, a changelog entry, the test data of another package, a Go file that no program compiles, or a file outside the module, the CLI, the harness and the build configuration.
+
+A shard that no change reaches is `carried`.
+Any other shard is `reached`, and its deciding changes are every change that reaches it.
+
+### Where the tool takes every route
+
+A shard takes every route, and the report says why, in each of these cases:
+
+- no evidence of its previous run was given;
+
+- the evidence is of another head or tested main than the old pair;
+
+- the run did not pass (`test_passed` false, or `wrapper_verdict` not `pass`);
+
+- the evidence holds no routes-hit record of the role, as no run before the records existed does;
+
+- a routes-hit record holds `? ?`.
+
+The listener logs no line for each request, so no shard's set of listener handlers can be known: all of the listener is every shard's.
+
+### The report
+
+`-out` writes JSON: the tool's name and version (`sha256:` of its own sources, `cmd/identifier-shard-reach` and `cmd/internal/routegraph`), the two head commits and the two main commits.
+For each shard, it holds the verdict, where its routes came from on each pair (the evidence's run, path, SHA-256, head and tested main, or the reason it took every route) and each deciding change, with its pair, side, `file:line`, declaration and reason.
+Under `changes`, it holds every change that the tool judged, with the shards it reaches, an empty list where it reaches none.
+`-summary` writes one line for each shard and each reached shard's first deciding changes.
+The tool's last line on standard error gives its elapsed time and its peak resident memory.
+
+### Controls
+
+`go test ./cmd/identifier-shard-reach` runs the tool over a small module of its own, laid out as Envoy's, with four shards and their evidence:
+
+- a no-op edit inside a function that only one route runs reaches the shards whose runs served that route, and no other shard, and with no edit every shard is carried;
+
+- a no-op edit in a function that no program calls, and in a package that no program imports, reaches no shard;
+
+- a harness edit that makes a family send a route that its shard's previous run never served reaches that family's shard;
+
+- a shard with no evidence, or with evidence of another head, takes every route;
+
+- a migration, `go.mod`, the keyed layer and Dispatch's start reach every shard;
+
+- a function that a merge removes from a shard's code reaches that shard.
+
+On real commits, the controls run the tool with the merge's old head and tested main as the old pair, the same tested main as the new one, and a new head that the Job makes on the old head with `git commit-tree`, which adds the one statement `_ = 0` as the first line of one function.
+Give one shard evidence whose routes the tool can read.
+
+- An edit in the handler of a route that the shard's run served reaches that shard, with that handler as its deciding change.
+
+- An edit in the handler of a route that the shard's run did not serve leaves that shard carried, and reaches each shard that takes every route.
+
+- An edit in a function of a command that no shard's run builds, such as `cmd/cipherd`, reaches no shard.
 
 ## A killed run's progress
 
@@ -917,7 +1118,7 @@ A write answer's attempt `state` and `kept` that the two sides give differently,
 Each side's state must be `pending` or its own row's settled state, its `kept` must be true for `queued` alone, and the two rows must have settled alike; the copy of the answer its `request_keys` row stores takes the same judgement at the same place and in its bytes, and the rows themselves still compare exactly.
 Where a comparison holds the case's R4 permission at `$.error`, a refusal whose text the two sides may word differently (`B`-to-`H`, and `W`-to-`H`, which applies the case's R4 permissions), the copy of each side's answer that its keyed write stored is judged under that permission at the `request_keys` row's `after.response.json.error` and `after.response.raw` (`identifierStoredErrorConfig`).
 Each side's stored error and bytes must be its own answer's exactly, and the two errors must pass the permission; a permission the comparison already holds there (`r4PermitStoredErrors`) stays, and any other value at those paths stays a difference.
-The family `keyed/w-created-replays` (complete mode only, shard `r03-on`) compares replays of keys `W` created: `W` writes a 204 key, a bare-array key, a kept refusal key (409 `NOT_REMOVABLE`) and a kept object key twice each on one database and replays one copy of each without and with the preference, then stops, and `B` migrates the same database and replays the other copy the same two ways.
+The family `keyed/w-created-replays` (complete mode only, shard `keyed`) compares replays of keys `W` created: `W` writes a 204 key, a bare-array key, a kept refusal key (409 `NOT_REMOVABLE`) and a kept object key twice each on one database and replays one copy of each without and with the preference, then stops, and `B` migrates the same database and replays the other copy the same two ways.
 Each `W` replay is compared with `B`'s of the same preference as a repeat of a `W`-created key, so `WB-4d` judges the 204 and array replays, and the kept refusal and object take no entry: `B` must replay them byte for byte as `W` does.
 The binder pairs the two keys, each stack's fixture tokens, and each value at which the two copies' stored answers differ, so each side's replay must answer its own copy's value there.
 The family `keyed/legacy-refusal-replay` repeats each refusal `W` stored under a key, in a request capture of its own on each side: `W` repeats it once it stored it, before any build migrates the database (`famReplayRig.replay`), and on the database `H` migrated from `W`'s, in complete mode `B` repeats it first and `H` then.
