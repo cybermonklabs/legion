@@ -211,7 +211,7 @@ for its need `a` (M6). -/
 theorem r0_progressing (reaches : Notice → Prop) : Progressing reaches r0 := by
   intro _ x ⟨hx, hF⟩
   have hc : NextMove reaches r0 (r0.tasks.getD 2 default) :=
-    .report (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    .report (by decide +kernel) (by decide +kernel) (Workflow.Progress.Close.reportOpen_of_by (by decide +kernel))
   have ha : NextMove reaches r0 (r0.tasks.getD 0 default) :=
     .waitsOn (by decide +kernel)
       (WaitsFor.attester (u := r0.tasks.getD 2 default) (x := (r0.tasks.getD 0 default).id) (by decide +kernel)

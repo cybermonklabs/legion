@@ -274,7 +274,20 @@ theorem refutes : ¬ FactKeepsProgress stepWith := by
 /-- The planted result holds none of the close's exclusions (`Close.Excluded`): its stall is none of the configurations
 the guarantee leaves out. -/
 theorem planted_excluded : Close.Excluded planted := by
-  constructor <;> first | decide +kernel | exact not_finishedAttesterUncovered (by decide +kernel)
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · decide +kernel
+  · decide +kernel
+  · decide +kernel
+  · exact not_finishedAttesterUncovered (by decide +kernel)
+  · decide +kernel
+  · decide +kernel
+  · decide +kernel
+  · decide +kernel
+  · refine ⟨?_, ?_, ?_, ?_⟩
+    · decide +kernel
+    · decide +kernel
+    · decide +kernel
+    · decide +kernel
 
 /-- Row 3's rule refutes the registered guarantee, the close's stated exclusions carried (`FactKeepsProgressExcluded`,
 `ProgressStated.lean`): the same fact from `before`, which keeps `KeptAll`, under its loads, whose result is not
@@ -283,7 +296,8 @@ theorem refutes_excluded : ¬ FactKeepsProgressExcluded stepWith := by
   obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
   exact refute_excluded_of before_inv before_keptAll (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
     (by unfold IdsPositive; decide +kernel)) acts_loads
-    ⟨planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
+    ⟨planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding, planted_excluded.nothingToMerge,
+      planted_excluded.onMain, planted_excluded.pending⟩
     hout hm hf hn
 
 /-- The control: the copy's step meets the same fact's contract, and returns `c` to its implementation step, running

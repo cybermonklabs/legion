@@ -668,7 +668,8 @@ theorem refutes_excluded : ¬ FactKeepsProgressExcluded stepWith := by
   obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
   exact refute_excluded_of before_inv before_keptAll (acts_ok stepWith (by unfold IdsPositive; decide +kernel)
     (by unfold IdsPositive; decide +kernel)) acts_loads
-    ⟨planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
+    ⟨planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding, planted_excluded.nothingToMerge,
+      planted_excluded.onMain, planted_excluded.pending⟩
     hout hm hf hn
 
 /-- A state whose every task is finished has no open task, so it is progressing. -/

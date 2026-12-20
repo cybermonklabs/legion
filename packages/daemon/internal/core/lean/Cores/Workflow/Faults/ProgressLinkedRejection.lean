@@ -509,7 +509,7 @@ theorem b1_inv : Inv b1 := by
 
 /-- Before the first fact `c` has a next move: its reviewer's report is owed (M3). -/
 theorem b1_report (reaches : Notice → Prop) : NextMove reaches b1 (b1.tasks.getD 1 default) :=
-  .report (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  .report (by decide +kernel) (by decide +kernel) (Workflow.Progress.Close.reportOpen_of_by (by decide +kernel))
 
 theorem acts1_plant : FactActs stepWith 210 [] [] b1 [] acts1 := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide

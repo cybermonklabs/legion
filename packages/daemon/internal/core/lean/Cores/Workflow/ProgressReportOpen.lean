@@ -753,16 +753,22 @@ theorem report_open {s : State} {t : Task} {o : OpenRun}
       (fun h => hX.attestingInput t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, h⟩)
       (fun h => hX.approvalHeadless t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, h⟩)⟩
 
-/-- `ReportOpen` with its completion named (`openCompletion`), which decides, so the kernel checks a concrete state's M3. -/
+/-- The key a concrete witness's completion carries. `openCompletion`'s fresh key is built from the lengths of the keys
+applied, which the kernel does not reduce (`String.length`), so the decided form names its own key instead. -/
+def openKey : String := "progress-m3-open"
+
+/-- `ReportOpen` with its completion named (`openCompletion` under the key `openKey`), which decides, so the kernel
+checks a concrete state's M3. -/
 def ReportOpenBy (s : State) (t : Task) : Prop :=
   ∃ o ∈ s.openRuns, o.task = t.id ∧ o.place = t.«at» ∧ o.generation = s.generation ∧
-    ((rowAt s.rows t.id t.«at» o.role).completed = 0 ∨ ¬ WaitsAfterReport t) ∧ Taken s (openCompletion s t o)
+    ((rowAt s.rows t.id t.«at» o.role).completed = 0 ∨ ¬ WaitsAfterReport t) ∧
+    Taken s { openCompletion s t o with key := openKey }
 
 instance (s : State) (t : Task) : Decidable (ReportOpenBy s t) := by unfold ReportOpenBy; infer_instance
 
 theorem reportOpen_of_by {s : State} {t : Task} (h : ReportOpenBy s t) : ReportOpen s t := by
   obtain ⟨o, ho, h1, h2, h3, hc, hT⟩ := h
-  exact ⟨o, ho, h1, h2, h3, hc, openCompletion s t o, openCompletion_sends s t o, hT⟩
+  exact ⟨o, ho, h1, h2, h3, hc, { openCompletion s t o with key := openKey }, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, hT⟩
 
 /-- info: 'Workflow.Progress.Close.report_taken_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms report_taken_open

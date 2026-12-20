@@ -1,4 +1,5 @@
 import Cores.Workflow.Progress
+import Cores.Workflow.Witnesses.ReportRefusals
 
 /-!
 # ReportRefusedM3: the bound M3 asks more than the M3 before it (INFRA-6532)
@@ -12,9 +13,9 @@ there.
 - `NextMoveBefore`: c2acaa0c's `NextMove`, word for word but for its name, kept to state the comparison.
 - `nextMove_before`, `progressing_before`: every next move is one of the M3 before it, so the guarantee now states
   more (`Progressing` implies `ProgressingBefore`).
-- The strictness and its control are kernel facts over `ProgressCloseCx.mergeOwed`, where the old M3 counts the
-  merger's refused report and the new one does not, and `mergeOwedOpen`, where both count it
-  (`Witnesses/ReportRefusals.lean`, `NothingToMerge`).
+- `strict`, `strict_control`: kernel facts over `Witnesses/ReportRefusals.lean`'s `NothingToMerge.mergeOwed` (the
+  `ProgressCloseCx.mergeOwed` fixture), where the old M3 counts the merger's refused report and the new one does not,
+  and `NothingToMerge.mergeOwedOpen`, where both count it.
 -/
 
 namespace Workflow.Faults.ReportRefusedM3
@@ -72,5 +73,25 @@ theorem progressing_before {reaches : Notice → Prop} {s : State} (h : Progress
 /-- info: 'Workflow.Faults.ReportRefusedM3.progressing_before' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms progressing_before
+
+open Workflow.Witnesses.ReportRefusals in
+/-- **The bound M3 asks strictly more**: on `NothingToMerge.mergeOwed` (the merger idle at its merge, its report owed,
+no pull request) the old M3 counts the merger's report as a move, and the new one counts nothing: every completion of
+the run is refused 409 MERGE_NO_PULL_REQUEST, and the merger has no next move (`NothingToMerge.stuck`). -/
+theorem strict : NextMoveBefore (fun _ => True) NothingToMerge.mergeOwed NothingToMerge.mergeTask ∧
+    ¬ NextMove (fun _ => True) NothingToMerge.mergeOwed NothingToMerge.mergeTask :=
+  ⟨.report (by decide +kernel) (by decide +kernel) (by decide +kernel), NothingToMerge.stuck _⟩
+
+open Workflow.Witnesses.ReportRefusals in
+/-- **The control**: with the issue's pull request open (`NothingToMerge.mergeOwedOpen`) the core takes the merger's
+report, and both forms of M3 count it. -/
+theorem strict_control : NextMoveBefore (fun _ => True) NothingToMerge.mergeOwedOpen NothingToMerge.mergeTask ∧
+    NextMove (fun _ => True) NothingToMerge.mergeOwedOpen NothingToMerge.mergeTask :=
+  ⟨nextMove_before (NothingToMerge.control _).2.2.2, (NothingToMerge.control _).2.2.2⟩
+
+/-- info: 'Workflow.Faults.ReportRefusedM3.strict' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms strict
+/-- info: 'Workflow.Faults.ReportRefusedM3.strict_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms strict_control
 
 end Workflow.Faults.ReportRefusedM3

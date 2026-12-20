@@ -199,7 +199,8 @@ theorem refutes_of (W : State → State → List (String × Int64) → List (Str
   intro h
   obtain ⟨hout, hm, hf, hn⟩ := stuck (fun _ => True)
   exact hn ((h (fun _ => True) ghBefore acts 101 [] [] before_inv hK (acts_ok W hW) hL).2
-    ⟨planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding⟩
+    ⟨planted_excluded.finishedAttesterUncovered, planted_excluded.workNotStanding, planted_excluded.nothingToMerge,
+      planted_excluded.onMain, planted_excluded.pending⟩
     (fun _ _ _ => trivial) hout mergingM ⟨hm, hf⟩)
 
 /-- **The plant refutes the guarantee**: the engine's writes with the old clear, for every invariant of the evidence
@@ -284,7 +285,8 @@ theorem control (reaches : Notice → Prop) :
     FactActs step 101 [] [] ghBefore [] newActs ∧ mergingM ∈ copied.tasks ∧ copied.openRuns = [mergerOpen] ∧
       NextMove reaches copied mergingM := by
   have ht : copied.tasks = [mergingM] := by decide +kernel
-  refine ⟨?_, by rw [ht]; simp, by decide +kernel, .report (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+  refine ⟨?_, by rw [ht]; simp, by decide +kernel,
+    .report (by decide +kernel) (by decide +kernel) (Workflow.Progress.Close.reportOpen_of_by (by decide +kernel))⟩
   simp only [newActs, FactActs, ActsOK, Progress.CloseOK, true_and]
   refine ⟨[("m", 1)], [], new_write, ?_⟩
   repeat' apply And.intro
