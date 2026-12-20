@@ -287,6 +287,13 @@ func firstLine(lines []logLine, after int64, match func(logLine) bool) (logLine,
 	return logLine{}, false
 }
 
+// selfHealthInterference finds a monitor failure or rebuild during the recorded observation.
+func selfHealthInterference(lines []logLine) (logLine, bool) {
+	return firstLine(lines, 0, func(line logLine) bool {
+		return line.msg == "self-health probe failed" || line.msg == "self-health rebuild started"
+	})
+}
+
 // The kvwatch lines about a recreated bucket. The watcher's stream probe (or the gate on a record,
 // or the check before a read completes) logs foundLine when it finds the stream replaced under it,
 // and every watch that installs onto a stream other than the one read before logs installLine as
