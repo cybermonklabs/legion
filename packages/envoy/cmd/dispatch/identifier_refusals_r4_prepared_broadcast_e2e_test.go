@@ -308,6 +308,7 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 			body := r4PreparedJSON(t, map[string]any{"body": fmt.Sprintf("R4 broadcast fixture %d", index), "delivery": "aside", "session_ids": ids})
 			s.quiesce(t, role.Name+" before broadcast "+prefix)
 			before := captureR4Probes(t, s.Probes)
+			var left []map[string]int64
 			var lastEvent int64
 			if err := s.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&lastEvent); err != nil {
 				t.Fatal(err)
@@ -335,6 +336,9 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 				// copy the send owed has settled on this program.
 				broadcastID, _ := r4PreparedDecodeMember(answer.body, "id").(string)
 				r4PreparedAwaitBroadcastSettled(t, s, role.Name+" broadcast "+prefix, broadcastID)
+				// The replay's window waits for the wakes the create's held copies owe, so they
+				// are awaited here, in a slice the variant's probe span leaves out.
+				left = append(left, r4AwaitHeldWakeSlice(t, s.identifierRoleStack, role.Name+" broadcast "+prefix+" before its replay", before["nats_stream_head"]))
 				if _, err := s.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=$2 where idempotency_key=$1`, key, r4PreparedLeaseRewindAt); err != nil {
 					t.Fatal(err)
 				}
@@ -356,8 +360,11 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 					t.Errorf("%s broadcast-title/%s %s: the recovery point's exclusion title is not the answer's (%s)", role.Name, name, prefix, r4PreparedShape(got))
 				}
 			}
+			// The settle below waits for every copy the listener holds, which would bring each
+			// copy's wake into the span, so the wakes are awaited first, in a slice it leaves out.
+			left = append(left, r4AwaitHeldWakeSlice(t, s.identifierRoleStack, role.Name+" after broadcast "+prefix, before["nats_stream_head"]))
 			s.quiesce(t, role.Name+" after broadcast "+prefix)
-			for probe, delta := range r4ProbeDelta(before, captureR4Probes(t, s.Probes)) {
+			for probe, delta := range r4SpanProbes(before, captureR4Probes(t, s.Probes), left...) {
 				obs.Probes[prefix+probe] = delta
 			}
 			if !r4PreparedObserveRequestKey(t, obs, prefix+"request_keys", "idempotency_key="+key, s, key) {
