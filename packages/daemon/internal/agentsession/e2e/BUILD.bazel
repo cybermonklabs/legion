@@ -1,0 +1,40 @@
+load("//bazel/controls.bzl", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "e2e_test",
+    srcs = [
+        "acp_test.go",
+        "footprint_test.go",
+        "model_test.go",
+        "recovery_test.go",
+        "rig_test.go",
+        "turn_test.go",
+    ],
+    # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/internal/agentsession/e2e/historyfixture",
+        "//packages/daemon/internal/agentsession/e2e/mockmodel",
+    ],  # keep
+    deadline = 2400,  # keep
+    env = {
+        "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+        "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
+    },  # keep
+    # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
+    services = ["postgres"],
+    tags = ["x86_64"],  # keep
+    deps = [
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
