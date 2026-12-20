@@ -46,7 +46,7 @@ func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room s
 // unmarked, for its own call to meet the gate again, which refuses it and closes the room for its
 // issue.
 //
-// A run of an instance that has dropped an update the gate refused is refused whole
+// A run of an instance that holds an update the store never will is refused whole
 // (errRoomDroppedRefusal, roomCursor.refusalDropped), and so is every other append of that
 // instance in the transaction, the update a write derived and a repair included.
 func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (persistence.Version, int, error) {
