@@ -125,8 +125,9 @@ func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.
 }
 
 // A client that has not confirmed this generation's retention durable leaves an interest stream
-// that a lower generation stamped as it is, so no subject arrives before a durable covers it; the
-// client that creates the durable raises it.
+// that a lower generation stamped as it is, so no subject arrives before a durable covers it. Once
+// HoldRetention makes its retention steps, as envoy-listener calls it for the session listener, it
+// creates the durable and only then raises the stream; the hub sees the two requests in that order.
 func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -139,20 +140,43 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	startOnCluster(t, cluster, answered(t)...)
+	client := startOnCluster(t, cluster, answered(t)...)
 	info := readStream(t, js, Stream)
 	if slices.Contains(info.Config.Subjects, added) || MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration-1 {
 		t.Fatalf("a client with no retention durable wrote generation %d with subjects %v; want generation %d left as it was",
 			MetadataGeneration(info.Config.Metadata, streamGenerationKey), info.Config.Subjects, streamConfigGeneration-1)
 	}
-	startOnCluster(t, cluster, answered(t, WithRetentionDurable())...)
+	sniffer := testnats.Connect(t, cluster.URLs()[0])
+	requests := make(chan *nats.Msg, 256)
+	for _, subject := range []string{"$JS.API.STREAM.UPDATE." + Stream, "$JS.API.CONSUMER.CREATE." + Stream + ".>"} {
+		if _, err := sniffer.ChanSubscribe(subject, requests); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	client.HoldRetention()
 	info = readStream(t, js, Stream)
 	if !slices.Contains(info.Config.Subjects, added) || MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration {
-		t.Fatalf("the client that holds the retention durable left generation %d with subjects %v; want generation %d with %s",
+		t.Fatalf("after HoldRetention the stream is generation %d with subjects %v; want generation %d with %s",
 			MetadataGeneration(info.Config.Metadata, streamGenerationKey), info.Config.Subjects, streamConfigGeneration, added)
 	}
 	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
 		t.Fatalf("the retention durable after the raise: %v", err)
+	}
+	// The hub sent every request it got before the flush's answer, so the channel holds them all.
+	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for len(requests) > 0 {
+		order = append(order, (<-requests).Subject)
+	}
+	created := slices.Index(order, "$JS.API.CONSUMER.CREATE."+Stream+"."+RetentionDurable)
+	updated := slices.Index(order, "$JS.API.STREAM.UPDATE."+Stream)
+	if created < 0 || updated < 0 || created > updated {
+		t.Fatalf("requests %v: want the create of %s before the stream's update", order, RetentionDurable)
 	}
 }
 
