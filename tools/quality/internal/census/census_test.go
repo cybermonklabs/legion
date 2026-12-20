@@ -212,6 +212,15 @@ func TestRootGitattributesSetsEveryClassByValue(t *testing.T) {
 	}
 }
 
+func TestClassTokenProblemsNamesEachTokenWithNoValue(t *testing.T) {
+	text := "# quality-class in a comment\n*.sh quality-class=shell\na.sh -quality-class\nb.sh !quality-class\nc.sh quality-class\nd.sh text quality-class=text\n"
+	got := classTokenProblems(text)
+	want := []string{"line 3: -quality-class", "line 4: !quality-class", "line 5: quality-class"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("classTokenProblems = %q, want %q", got, want)
+	}
+}
+
 func TestCheckNamesASetOrUnsetClassAsUnknown(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{
 		".gitattributes": ".gitattributes quality-class=config\na.sh -quality-class\nb.sh quality-class\n",
