@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The program of a with_tools_test (bazel/tools/defs.bzl): resolve tool_attributes' runfiles, load
 # a requires-docker test's images, then replace this process with the wrapped test,
-# LEGION_WRAPPED_TEST, run with this target's args.
+# LEGION_WRAPPED_TEST, run with this target's args; under LEGION_RACE_MEMORY, a target's memory
+# cap (race_memory_limit_kb), replace it with race_memory.py running the wrapped test.
 set -euo pipefail
 
 runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
@@ -123,4 +124,7 @@ fi
 # exec keeps this process's environment (XML_OUTPUT_FILE, the test.log on standard output and
 # --test_env's variables) and its working directory, so the wrapped test runs as Bazel would run it.
 wrapped=$(resolve "${LEGION_WRAPPED_TEST:?with_tools_test names the wrapped test in LEGION_WRAPPED_TEST}")
+if [ -n "${LEGION_RACE_MEMORY:-}" ]; then
+  exec python3 -B "$(resolve "$LEGION_RACE_MEMORY")" "$wrapped" "$@"
+fi
 exec "$wrapped" "$@"

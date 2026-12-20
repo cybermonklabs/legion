@@ -14,6 +14,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -196,6 +197,7 @@ type Conn struct {
 	log         *slog.Logger
 	events      *eventQueue
 
+	heard   atomic.Uint64
 	mu      sync.Mutex
 	pending map[string]pendingRequest
 	// acked is the prompt OMP last answered `{success:true}` on this connection, until its turn
@@ -243,9 +245,10 @@ type ackedPrompt struct {
 	deliveryID string
 }
 
-func newConn(nc net.Conn, token claim.Token, rpcTimeout time.Duration, log *slog.Logger, events *eventQueue) *Conn {
+func newConn(nc net.Conn, token claim.Token, generation uint64, rpcTimeout time.Duration, log *slog.Logger, events *eventQueue) *Conn {
 	return &Conn{
 		claim:           token,
+		generation:      generation,
 		nc:              nc,
 		writer:          shimwire.NewWriter(connWriter{nc: nc, timeout: rpcTimeout}),
 		rpcTimeout:      rpcTimeout,
@@ -801,6 +804,7 @@ func (c *Conn) read(src io.Reader) {
 			}
 			return
 		}
+		c.heard.Add(1)
 		frame, err := shimwire.Decode(line)
 		if err != nil {
 			c.logNotAFrame(line, err)

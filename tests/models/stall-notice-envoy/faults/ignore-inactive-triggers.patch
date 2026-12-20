@@ -1,0 +1,13 @@
+# ignore-inactive-triggers: forget known head/base events between sessions; violates knownTriggersBlockStaleCopies.
+--- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
++++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
+@@ -470,3 +470,3 @@
+     net.heads.get(i).length() > 0,
+-    val owing = env.reads and (subs.get(i) or rec.get(i).kept)
++    val owing = env.reads and (subs.get(i) or (gh.get(i).state != OPEN and rec.get(i).kept))
+     all {
+@@ -485,3 +485,3 @@
+     val owing = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed) and subs.get(i))
+-    val known = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed))
++    val known = PRS.filter(i => env.reads and rec.get(i).kept and not(rec.get(i).closed) and subs.get(i))
+     all {

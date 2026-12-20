@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -60,7 +59,7 @@ func TestLogJudgedWaitsForAnApprovalStillCommitting(t *testing.T) {
 			return <-releases
 		}
 		go func() {
-			_, err := m.ApplyJudgeDecision(context.Background(), recordID, judgeModel, map[string]any{"verdict": "approve"})
+			_, err := m.ApplyJudgeDecision(context.Background(), recordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(context.Background(), recordID))
 			done <- err
 		}()
 		select {
@@ -105,7 +104,7 @@ func TestLogJudgedWaitsForAnApprovalStillCommitting(t *testing.T) {
 		req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 		const run = 200 * time.Millisecond
 		fake, ctx := judgeRun(t, run)
-		m.Clock = fake
+		onTheRunsClock(t, m, fake)
 		if wait := m.landedWait(ctx); wait != run/2 {
 			t.Fatalf("landedWait with %s of the run left = %s; want half of it, %s, so the other half is left to write the row", run, wait, run/2)
 		}
@@ -145,8 +144,8 @@ func TestLogJudgedRecordsACancelCommittingUnderIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	actor := "session:" + enr
-	end := store.RequestEnd{State: "cancelled", Actor: actor, DecidedBy: &actor, Detail: "cancelled by the requesting session"}
-	if _, err := store.EndPendingRequests(ctx, tx, store.RequestByID, req.ID, end); err != nil {
+	end := requestEnd{State: "cancelled", Actor: actor, DecidedBy: &actor, Detail: "cancelled by the requesting session"}
+	if _, err := endPendingRequests(ctx, tx, requestByID, req.ID, end); err != nil {
 		t.Fatal(err)
 	}
 	answered := onItsOwn(func() (JudgedLog, error) {

@@ -54,8 +54,14 @@ func TestAnUnsubscribeThroughANATSReconnectFailsByName(t *testing.T) {
 		t.Fatalf("the unsubscribe during the outage answered %s, want 503 naming the interest write and the reconnect deadline", answer)
 	}
 	t.Log(waitChildRecord(t, listener, from, "listener unsubscribe", "session_id", sessionID))
-	if strings.Contains(listener.Output.String(), reconnectBufferRefusal) {
-		t.Errorf("the listener logged %q during the outage, want the reconnect named instead", reconnectBufferRefusal)
+	if output := listener.Output.String(); strings.Contains(output, reconnectBufferRefusal) {
+		var raw strings.Builder
+		for line := range strings.Lines(output) {
+			if strings.Contains(line, reconnectBufferRefusal) {
+				raw.WriteString("\n" + strings.TrimSuffix(line, "\n"))
+			}
+		}
+		t.Errorf("the listener logged %q during the outage, want the reconnect named instead:%s", reconnectBufferRefusal, raw.String())
 	}
 }
 
