@@ -5683,12 +5683,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // on, whichever claim took it. The record names the session the claim was made for and this
       // process, so a second process reading the same
       // transcript — a continuation that resumed a live session's id — tells its own records
-      // from this one's. The launch's role is claimed again at every pass, so a claim of it that
-      // the newest record on the branch already names — that role, for that session, by this
-      // process — writes nothing. A stopping session writes no record at all (the write gate).
+      // from this one's. The launch's role, in either spelling, is claimed again at every pass, so
+      // a claim of it that the newest record on the branch already names — that role, for that
+      // session, by this process — writes nothing. A stopping session writes no record at all (the
+      // write gate).
       if (shuttingDown) return;
       const newest =
-        role === sessionRole
+        sessionRole !== undefined && listenerRoleKey(role) === listenerRoleKey(sessionRole)
           ? transcriptRoleRecord(activeSessionContext?.sessionManager.getBranch?.() ?? [])
           : undefined;
       const recorded =

@@ -14978,24 +14978,30 @@ describe("envoy OMP extension", () => {
     expect(unset.records()).toEqual([]);
   });
 
+  // A transcript that spells the launch's role another way (`_.fan-cloud` for `fan-cloud`, or the
+  // reverse) names the same claim. Each pass claims the role hard in the transcript's spelling,
+  // and only the first writes a record, as for the same spelling (the last row).
   for (const [launchRole, recordedRole] of [
     ["fan-cloud", "_.fan-cloud"],
     ["_.fan-cloud", "fan-cloud"],
+    ["fan-cloud", "fan-cloud"],
   ] as const) {
-    test(`claims the launch role hard when its transcript uses ${recordedRole}`, async () => {
+    test(`claims launch role ${launchRole} hard, recording it once, when its transcript uses ${recordedRole}`, async () => {
       const session = "ses_pod_alias";
       const listener = sessionPodListener();
       const pod = await bootSessionPod(
-        `session-role-alias-${recordedRole}`,
+        `session-role-alias-${launchRole}-${recordedRole}`,
         session,
         listener,
         { role: launchRole, session },
         [{ type: "custom", customType: "envoy-role-claim", data: { role: recordedRole } }]
       );
       await pod.heartbeat();
+      await pod.heartbeat();
       await pod.shutdown();
       const claim = roleClaimBody(session, recordedRole);
-      expect(listener.claims(session)).toEqual([claim, claim]);
+      expect(listener.claims(session)).toEqual([claim, claim, claim]);
+      expect(pod.records().slice(1)).toEqual([roleClaimRecord(recordedRole, session)]);
     });
   }
 
