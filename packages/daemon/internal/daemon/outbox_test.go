@@ -2351,8 +2351,9 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindMergeRead:        false,
 		record.OutboxKindForwardMergeRead: false,
 		// Records write the history of work to Dispatch, not to a role.
-		record.OutboxKindStepRecord: false,
-		record.OutboxKindPlanRecord: false,
+		record.OutboxKindStepRecord:        false,
+		record.OutboxKindPlanRecord:        false,
+		record.OutboxKindAttestationRecord: false,
 		// State events publish on the project's state topic, never a role's.
 		record.OutboxKindStateChange:    false,
 		record.OutboxKindStateAdmission: false,

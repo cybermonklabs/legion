@@ -14,17 +14,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The records of an issue's work — each step's and the plan's — run on a lane of their own, which
-// runs no other kind: a Dispatch that is slow to take a record, or that backs one off until it has
-// the route, must hold no status write, notice or start of its issue.
+// The records of an issue's work — each step's, the plan's and each attestation's — run on a lane
+// of their own, which runs no other kind: a Dispatch that is slow to take a record, or that backs
+// one off until it has the route, must hold no status write, notice or start of its issue.
 func TestTheRecordLaneRunsTheStepAndThePlanRecordsAlone(t *testing.T) {
-	for _, kind := range []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord} {
+	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
+	for _, kind := range records {
 		if lane := LaneOf(kind); lane != LaneRecord {
 			t.Fatalf("LaneOf(%s) = %q, want %q", kind, lane, LaneRecord)
 		}
 	}
-	if kinds := LaneKinds(LaneRecord); !reflect.DeepEqual(kinds, []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord}) {
-		t.Fatalf("LaneKinds(%s) = %v, want the step record and the plan record alone", LaneRecord, kinds)
+	if kinds := LaneKinds(LaneRecord); !reflect.DeepEqual(kinds, records) {
+		t.Fatalf("LaneKinds(%s) = %v, want the step, plan and attestation records alone", LaneRecord, kinds)
 	}
 }
 
