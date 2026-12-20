@@ -977,11 +977,12 @@ const unbounded = time.Duration(math.MaxInt64)
 // than these waits.
 const startMargin = 30 * time.Second
 
-// testDeadline is when a wait of t on a server's own fact gives up: startMargin before t's
-// deadline, or halfway to it when less than twice startMargin is left (as startMargin says), or
-// the deadline itself once it has already passed, never after it, so a stall before the wait
-// begins cannot push the give-up past the deadline, and never when t names no deadline (bounded
-// false), so the wait lasts as long as the binary does. It reads the wall clock.
+// testDeadline is the end of a wait of t on a server's own fact: startMargin before t's deadline,
+// or halfway to it when less than twice startMargin is left (as startMargin says), or the deadline
+// itself once it has already passed, never after it, so a stall before the wait begins cannot push
+// the end a failure names past the deadline (the wait gives up at once either way), and none when
+// t names no deadline (bounded false), so the wait lasts as long as the binary does. It reads the
+// wall clock.
 // Each such wait ends on its fact: a server accepting connections (awaitReady), a cluster's
 // JetStream ready (Cluster.AwaitReady), a bucket every member answers for (Cluster.AwaitBucket), a
 // seed the server admits (awaitSeed). A server can take longer than a fixed wait

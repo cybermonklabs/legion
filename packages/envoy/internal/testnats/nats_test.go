@@ -101,7 +101,7 @@ const shortDeadline = 4 * time.Second
 // millisecond, and Context's deadline lies between halfway to the deadline and the deadline,
 // where testwait.Context's has passed. A fact that never holds fails until at its end, halfway to
 // the deadline and not before, naming what it waited for and testDeadline. A deadline that has
-// already passed ends the wait at that deadline itself, never after it.
+// already passed puts the wait's end at that deadline itself, never after it.
 func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 	// Not parallel: a tight wall-clock bound: its waits end halfway to a deadline shortDeadline away,
 	// and its receive fails when the machine holds its goroutine 100 ms, as a test running beside it
@@ -171,8 +171,9 @@ func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 	// failure names, which TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline reads.
 	passed := time.Now().Add(-time.Second)
 	stalled := deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: passed}
-	if end := boundOf(stalled); !end.end.Equal(passed) {
-		t.Errorf("a wait whose deadline passed a second ago ends at %s, want the deadline itself, %s", end, passed.Format(time.RFC3339Nano))
+	if stalledEnd := boundOf(stalled); !stalledEnd.bounded || !stalledEnd.end.Equal(passed) {
+		t.Errorf("a wait whose deadline passed a second ago ends at %s (bounded %t), want the deadline itself, %s",
+			stalledEnd, stalledEnd.bounded, passed.Format(time.RFC3339Nano))
 	}
 }
 
@@ -383,10 +384,8 @@ func (f *fatalRecorder) Deadline() (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// deadlineRecorder is fatalRecorder with a test binary deadline of its own, which testDeadline and
-// the shared wait read in place of the test's: the package's handle for a row that says what
-// deadline a wait is given, fixed when the handle is made (errorRecorder, delete_streams_test.go,
-// sets its own later).
+// deadlineRecorder is fatalRecorder with a test binary deadline of its own, given when the handle is
+// made, which testDeadline and the shared wait read in place of the test's.
 type deadlineRecorder struct {
 	*fatalRecorder
 	deadline time.Time

@@ -314,10 +314,10 @@ func TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline(t *testing.T) {
 	// Nor an end read from a fixed span shorter than the test's deadline gives: testDeadline is
 	// halfway to the deadline here (little is left), so the end is no earlier than short/2 before
 	// at. A fixed span F, read as the wait begins, is named at at-short+F, so this fires while
-	// F is shorter than short/2; a stall of s between at and the wait's start names it s later,
-	// so a stall shrinks the spans still caught (F+s < short/2). The check therefore can miss such
-	// a mistake under load, and fails no sound bound. A span in [short/2, short) passes, as it did
-	// before, so this bounds only the fixed-span mistake.
+	// F is shorter than short/2; a stall of s between the line that sets at and the wait's start
+	// names it s later, so a stall shrinks the spans still caught (F+s < short/2). The check can
+	// miss such a mistake under load, and fails no sound bound. A span in [short/2, short) passes,
+	// as it did before, so this bounds only the fixed-span mistake.
 	if earliest := at.Add(-short / 2); named.Before(earliest) {
 		t.Fatalf("control: the failing wait named its end %s, want one no earlier than %s, which the test's deadline gives", named.Format(time.RFC3339Nano), earliest.Format(time.RFC3339Nano))
 	}
