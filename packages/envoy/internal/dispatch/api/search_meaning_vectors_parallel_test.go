@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -420,7 +421,7 @@ func (w *armsWorld) holdPool(t *testing.T) func() {
 		}
 		held = held[:0]
 	}
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	for range pool.Config().MaxConns - 1 {
 		conn, err := pool.Acquire(context.Background())
 		if err != nil {

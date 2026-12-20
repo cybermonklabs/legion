@@ -34,7 +34,7 @@ create table public.meaning_vectors_shrink_seen (
   partition text,
   kind text,
   owner_id text,
-  removed integer,
+  removed bigint,
   xid xid8,
   seen_at timestamptz default clock_timestamp()
 );
