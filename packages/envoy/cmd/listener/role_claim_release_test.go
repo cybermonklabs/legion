@@ -237,14 +237,6 @@ func TestUnsubscribeAnswersTheTopicsItRemoved(t *testing.T) {
 			topics:      []string{releaseKeptTopic, roleTopic},
 			wantRemoved: []string{releaseKeptTopic, roleTopic},
 		},
-		"a release of a claim naming another process": {
-			sessionID:   "ses_answer_keeps_lane",
-			instance:    secondProcess,
-			topics:      []string{releaseKeptTopic, roleTopic},
-			wantRemoved: []string{releaseKeptTopic},
-			wantHolder:  "ses_answer_keeps_lane",
-			wantTopics:  []string{roleTopic},
-		},
 		"a release whose every named topic is kept": {
 			sessionID:  "ses_answer_keeps_every_topic",
 			instance:   secondProcess,

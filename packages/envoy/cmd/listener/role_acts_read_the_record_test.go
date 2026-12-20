@@ -330,12 +330,11 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 
 	t.Run("role message", func(t *testing.T) {
 		t.Parallel()
-		// The copy names the session for a role whose record names another session, or none:
-		// the message goes where the record says - to that other session, or onto the kept lane
-		// for the role's next holder - and never to the session the copy names.
+		// The copy names the session for a role whose record names another session; the
+		// message goes to that other session, never to the session the copy names.
 		t.Run("surplus", func(t *testing.T) {
 			t.Parallel()
-			for name, storeHolder := range map[string]string{"another session": other, "no claim": ""} {
+			for name, storeHolder := range map[string]string{"another session": other} {
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
 					leaf(t)

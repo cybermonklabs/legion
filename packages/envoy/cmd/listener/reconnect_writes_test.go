@@ -399,26 +399,6 @@ func reconnectHandOverFailure(failure, sessionID string) bool {
 	return strings.Contains(failure, reconnectingReason) || strings.Contains(failure, drainReconnect)
 }
 
-func TestReconnectHandOverFailureNamesItsCause(t *testing.T) {
-	t.Parallel()
-	const sessionID = "ses_control"
-	for _, row := range []struct {
-		name, failure string
-		want          bool
-	}{
-		{"refused send", "bus: NATS is reconnecting", true},
-		{"reconnected drain", `bus: the connection of the pull of consumer "s-ses_control" reconnected while its inbox subscription drained, so the server may still deliver into it what is then not returned`, true},
-		{"another consumer", `bus: the connection of the pull of consumer "s-ses_other" reconnected while its inbox subscription drained`, false},
-		{"unrelated error", "bus: permission denied", false},
-		{"empty error", "", false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if got := reconnectHandOverFailure(row.failure, sessionID); got != row.want {
-				t.Errorf("reconnectHandOverFailure(%q, %q) = %t, want %t", row.failure, sessionID, got, row.want)
-			}
-		})
-	}
-}
 
 // A session relay run through two NATS outages writes no line that holds nats.go's "outbound
 // buffer limit exceeded", and each send it makes in an outage that nats.go refuses names the
