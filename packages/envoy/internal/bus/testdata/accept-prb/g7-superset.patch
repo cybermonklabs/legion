@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/bus/stream.go b/packages/envoy/internal/bus/stream.go
+index 29d6cd2eeaf..35d313f2242 100644
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -639,6 +639,7 @@ var streamSubjects = []string{
+ 	// owning architect's role topic.
+ 	"notifications.legion.>",
+ 	"notifications.ghostwispr.>",
++	"notifications.envoy.github_rate.>",
+ 	"notifications.whatsapp.>",
+ 	// A team's own topic, the one namespace an agent names itself
+ 	// (notifications.team.deploy-squad): the listener's publish route stores it so a session
+@@ -907,7 +908,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
+ // reverts what the newer one set. The consumer cap (streamMaxConsumers) takes none: like the
+ // copies and the byte limit it is only ever raised, so two builds that compile different caps
+ // never lower each other's.
+-const streamConfigGeneration = 6
++const streamConfigGeneration = 7
+ 
+ // streamGenerationKey is the stream metadata key that holds the generation of its settings. A
+ // stream without it was last set by a build before generations: generation 0.
