@@ -311,6 +311,7 @@ go_test(
         "late_synchronize_test.go",
         "left_tree_stops_test.go",
         "line_test.go",
+        "linger_member_pod_test.go",
         "link_read_before_the_run_test.go",
         "linked_pull_request_holds_test.go",
         "linked_pull_request_round10_reopen_test.go",
