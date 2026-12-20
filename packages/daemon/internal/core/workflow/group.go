@@ -180,12 +180,14 @@ func takenReturnTo(t Task, place int64) int64 {
 
 // enterGroup starts each active member of t's group at its own place, as enter starts one step: a
 // member whose agent is busy, another task's or a member's started in this pass (memberBusy), waits
-// in the group and starts once that agent is free (startWaitingMembers). The owner is told the step
-// the move ended once.
+// for it in the agent queue at its own place (waitMember) and starts once that agent is free
+// (startWaitingMembers, agentAvailable). The group's entry supersedes every earlier wait of the
+// task, as a step's entry does. The owner is told the step the move ended once.
 func (st *stepping) enterGroup(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	t.GroupTaken = nil
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.mootAgentTask(t.ID, core.EntrySuperseded)
 	for i, p := range groupOf(t) {
 		told := Notice{}
 		if i == 0 {
@@ -195,10 +197,11 @@ func (st *stepping) enterGroup(t Task, movedBack bool, carried Handoff, reason s
 	}
 }
 
-// enterMember starts t's member at place p, or leaves it waiting in the group where its agent is
-// busy: its row's last completion cleared and any start still owed for it withdrawn either way.
-// fromAgent and failed are enterReady's: whether the start comes from a hand-off of the engine's
-// (awaitAgent), and the input a failure returned it for.
+// enterMember starts t's member at place p, or holds its start in the agent queue where its agent
+// is busy (waitMember): its row's last completion cleared and any start still owed for it withdrawn
+// either way, so the held start answers for the owed start its entry withdraws. fromAgent and
+// failed are enterReady's: whether the start comes from a hand-off of the engine's (awaitAgent), and
+// the input a failure returned it for.
 func (st *stepping) enterMember(t Task, p int64, movedBack bool, carried Handoff, reason string, told Notice, fromAgent bool, failed FailedInput) {
 	view := memberView(t, p)
 	step := t.Line[p-1]
@@ -213,10 +216,51 @@ func (st *stepping) enterMember(t Task, p int64, movedBack bool, carried Handoff
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == p && o.Role == step.Role }, core.EntrySuperseded)
+		st.waitMember(t, p, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed,
+			GroupReports: st.carry}, st.at)
 		st.tellEnded(told)
 		return
 	}
 	st.enterReady(view, step, claim, movedBack, carried, reason, told, fromAgent, failed)
+}
+
+// waitMember holds start, the start of the member of t's group at place, on a wait for its busy
+// agent from since, as waitAgent holds the start of a step of its own: an await_agent of the
+// member's start at its place, its start obligation, and its place in the agent queue, which shows
+// it (pods' steps column, the record's agent waiters). Only that member's earlier wait is withdrawn
+// (mootAgentMember); the task itself waits for nothing and stands where it stood, beside its other
+// members' runs.
+func (st *stepping) waitMember(t Task, place int64, step LineStep, start Owe, since core.Time) {
+	st.mootAgentMember(t.ID, place, core.EntrySuperseded)
+	claim := start.Claim
+	o := Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: place, Phase: step.Phase,
+		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed, GroupReports: start.GroupReports}
+	a := agentOfStep(step, claim)
+	identity := AgentWaitIdentity{Generation: st.s.Generation, Since: since, Agent: a.planned, ClaimAgent: a.claim}
+	id := st.emit(Effect{Kind: EffectAwaitAgent, Owe: o, AgentWait: identity})
+	w := AgentWaiter{Generation: identity.Generation, Task: t.ID, Place: place, Role: step.Role, Claim: claim,
+		Agent: identity.Agent, ClaimAgent: identity.ClaimAgent, Since: identity.Since, Episode: id, Start: o}
+	st.s.AgentWaiters = put(st.s.AgentWaiters, w, func(a, b AgentWaiter) int {
+		return cmp.Or(cmp.Compare(a.Since, b.Since), cmp.Compare(a.Task, b.Task), cmp.Compare(a.Episode, b.Episode))
+	})
+	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: agentWaitSubject(st.s.Issue, w),
+		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.StartBound}})
+}
+
+// startMemberWait starts the member whose wait is the agent queue's at i, a member of the group of
+// the task at ti: its wait ends as started, and its task is owed from the wait at its own place,
+// carrying the start's report, reason, failed input and the group's reports, as agentAvailable
+// starts a free waiter of a step of its own.
+func (st *stepping) startMemberWait(ti, i int) {
+	w := st.s.AgentWaiters[i]
+	t := st.s.Tasks[ti]
+	step, _ := stepAt(t, w.Place)
+	st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: "start", Subject: agentWaitSubject(st.s.Issue, w),
+		Episode: int64(w.Episode), Outcome: core.Started}})
+	st.removeAgentWait(i)
+	st.carry = w.Start.GroupReports
+	st.enterReady(memberView(t, w.Place), step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed)
+	st.carry = nil
 }
 
 // handGroup takes start, a start of the first active member of the group the task at ti stands at
@@ -273,10 +317,14 @@ func groupAgentRunning(s State, t Task, place int64, identity agentIdentity) boo
 }
 
 // memberStarted says whether t's member at p was started in this round of its group: the group took
-// its report, a start of it is owed, or an open run of it stands (OpenRuns). The record's running
-// agents list a member waiting for its agent as running, so they do not say it started.
+// its report, a start of it is owed, an open run of it stands (OpenRuns), or its start waits in the
+// agent queue (waitMember). The record's running agents list a member waiting for its agent as
+// running, so they do not say it started.
 func memberStarted(s State, t Task, p int64) bool {
 	if tookReport(t, p) || slices.ContainsFunc(s.Owed, func(o Owed) bool { return o.Task == t.ID && o.Place == p }) {
+		return true
+	}
+	if slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool { return w.Task == t.ID && w.Place == p && w.Episode != 0 }) {
 		return true
 	}
 	return slices.ContainsFunc(s.OpenRuns, func(u OpenRun) bool {
@@ -284,26 +332,21 @@ func memberStarted(s State, t Task, p int64) bool {
 	})
 }
 
-// startWaitingMembers starts each active member of the task at ti's group that waits in the group
-// for its agent (memberStarted false) and whose agent is now free, in place order. Its task carries
-// the report of the step whose work the group reads (workFromHandoff).
+// startWaitingMembers starts, in place order, each active member of the task at ti's group whose
+// start waits in the agent queue (waitMember) and whose agent is now free (agentWaitReady), as
+// agentAvailable starts a free waiter (startMemberWait): a member's report frees its agent in the
+// step that takes it, so the member that waited for that agent starts in the same step.
 func (st *stepping) startWaitingMembers(ti int) {
 	t := st.s.Tasks[ti]
-	if t.State != TaskRunning || !grouped(t) || st.s.Lingers {
+	if !memberStanding(t, t.At) || st.s.Lingers {
 		return
 	}
 	for _, p := range groupOf(t) {
-		t = st.s.Tasks[ti]
-		if memberStarted(st.s, t, p) {
+		i := slices.IndexFunc(st.s.AgentWaiters, func(w AgentWaiter) bool { return w.Task == t.ID && w.Place == p && w.Episode != 0 })
+		if i < 0 || invalidAgentWait(st.s, st.s.AgentWaiters[i]) != "" || !agentWaitReady(st.s, i) {
 			continue
 		}
-		view := memberView(t, p)
-		step := t.Line[p-1]
-		claim := claimOf(st.s, view, p)
-		if step.Phase == Accepting || st.memberBusy(view, step, claim) {
-			continue
-		}
-		st.enterReady(view, step, claim, false, workFromHandoff(st.s, t), "", Notice{}, false, FailedInput{})
+		st.startMemberWait(ti, i)
 	}
 }
 

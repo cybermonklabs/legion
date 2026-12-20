@@ -444,10 +444,16 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{})
 }
 
-// enterReady raises the entry only after the start's holds and agent wait have cleared.
+// enterReady raises the entry only after the start's holds and agent wait have cleared. An entry
+// not from a wait withdraws the task's earlier waits; the entry of a member of a group withdraws
+// that member's own alone (mootAgentMember), and leaves the other members' waits in the queue.
 func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string, ended Notice, fromAgent bool, failed FailedInput) {
 	if !fromAgent {
-		st.mootAgentTask(t.ID, core.EntrySuperseded)
+		if grouped(t) {
+			st.mootAgentMember(t.ID, t.At, core.EntrySuperseded)
+		} else {
+			st.mootAgentTask(t.ID, core.EntrySuperseded)
+		}
 	}
 	if !fromAgent {
 		if row, stands := enteredRow(st.s, t, step); stands {
