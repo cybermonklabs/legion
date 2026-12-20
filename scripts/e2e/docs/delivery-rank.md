@@ -185,7 +185,7 @@ The deadline includes the selected release builds and the two-build test.
 A cold Go cache adds compilation work, and the earlier Dispatch build also installs dependencies and builds its web app and command.
 The `c-rank-source-stack` and `c-rank-source-hidden-stack-lending` steps each wait for the next five-minute reconcile period.
 The two `c-no-setting-window` steps each wait, once the earlier process stops, for a five-minute reconcile period that no process has served, so that the branch window's first complete read is not skipped.
-These are configured limits, not a measurement of the current proof's duration.
+The rank-source waits are configured limits, the window steps' wait ends when no process has served the period, and neither is a measurement of the current proof's duration.
 
 Set `DELIVERY_RANK_STEPS` to a comma-separated list of check IDs or exact step names.
 For example, `DELIVERY_RANK_STEPS=c-returned,c-dependencies-chain` selects both returned steps and the chain.
