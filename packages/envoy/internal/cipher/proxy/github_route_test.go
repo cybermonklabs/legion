@@ -9,14 +9,17 @@ package proxy
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
 // TestRESTRouteNamesItsTemplate: each part of a REST path that names one object is a placeholder:
 // the owner and repository after /repos/, an owner after /orgs/ and /users/, every all-digit
-// segment, every 40-hex commit, and everything after /contents/, /git/refs/, /compare/ and
-// /branches/, which is a path or a ref of its own that may hold slashes. Other segments, the
-// words of GitHub's API, stay as written, and a query never reaches the route.
+// segment, every 40-hex commit, and everything after /contents/, /git/refs/, /git/ref/,
+// /git/matching-refs/, /releases/tags/, /compare/ and /branches/, which is a path, a ref or a tag
+// of its own that may hold slashes, but never after an owner or a repository that bears one of
+// those words as its name. Other segments, the words of GitHub's API, stay as written, a trailing
+// slash stays (GitHub answers such a path 404), and a query never reaches the route.
 func TestRESTRouteNamesItsTemplate(t *testing.T) {
 	for _, row := range []struct{ method, path, want string }{
 		{http.MethodGet, "/repos/acme/a/actions/runs/9/jobs", "/repos/{owner}/{repo}/actions/runs/{id}/jobs"},
@@ -33,6 +36,14 @@ func TestRESTRouteNamesItsTemplate(t *testing.T) {
 		{http.MethodGet, "/rate_limit", "/rate_limit"},
 		{http.MethodGet, "/search/issues", "/search/issues"},
 		{http.MethodGet, "/repos/acme", "/repos/{owner}"},
+		{http.MethodGet, "/repos/acme/a/git/ref/heads/feature/x", "/repos/{owner}/{repo}/git/ref/{path}"},
+		{http.MethodGet, "/repos/acme/a/git/matching-refs/heads/feature", "/repos/{owner}/{repo}/git/matching-refs/{path}"},
+		{http.MethodGet, "/repos/acme/a/releases/tags/v1.2/rc", "/repos/{owner}/{repo}/releases/tags/{path}"},
+		{http.MethodGet, "/repos/acme/a/git/tags/0123456789abcdef0123456789abcdef01234567", "/repos/{owner}/{repo}/git/tags/{sha}"},
+		{http.MethodGet, "/repos/acme/contents/pulls/5", "/repos/{owner}/{repo}/pulls/{id}"},
+		{http.MethodGet, "/repos/git/refs/issues/5", "/repos/{owner}/{repo}/issues/{id}"},
+		{http.MethodGet, "/users/branches/repos", "/users/{owner}/repos"},
+		{http.MethodGet, "/repos/acme/a/pulls/550/", "/repos/{owner}/{repo}/pulls/{id}/"},
 		{http.MethodGet, "/", "/"},
 	} {
 		if got := githubRoute(row.method, row.path, githubGraphQL{}); got != row.want {
@@ -41,11 +52,14 @@ func TestRESTRouteNamesItsTemplate(t *testing.T) {
 	}
 }
 
-// TestGraphQLRouteNamesOperationAndField: a POST to /graphql is named by its document: the
-// operation's type (query when the document opens with a bare selection), and the first field it
-// selects. The operation's name and its variable definitions are skipped, and a comment or a
-// string is never read as the field. A document the route cannot read is "graphql", so the line
-// still says which API it was.
+// TestGraphQLRouteNamesOperationAndField: a POST to /graphql is named by its document: the type
+// of the operation GitHub runs (query when it is a bare selection), and the first field it
+// selects. That operation is the one the body's operationName names, and the document's one
+// operation where it names none; two operations and no name is "graphql" alone. The
+// operation's name and its variable definitions are skipped, and a
+// comment or a string is never read as the field. A document the route cannot read is "graphql",
+// so the line still says which API it was, and a document cut off anywhere, or nested past any
+// depth, ends the walk with no panic.
 func TestGraphQLRouteNamesOperationAndField(t *testing.T) {
 	for _, row := range []struct{ body, want string }{
 		{`{"query":"mutation{addComment(input:{subjectId:\"I_1\",body:\"b\"}){clientMutationId}}"}`, "graphql mutation addComment"},
@@ -59,6 +73,21 @@ func TestGraphQLRouteNamesOperationAndField(t *testing.T) {
 		{`{"query":"query { ...Fields }"}`, "graphql query"},
 		{`not json`, "graphql"},
 		{``, "graphql"},
+		{`{"query":"query A { viewer { login } } mutation B { addStar(input:{starrableId:\"R_1\"}) { clientMutationId } }","operationName":"B"}`, "graphql mutation addStar"},
+		{`{"query":"query A { viewer { login } } mutation B { addStar(input:{starrableId:\"R_1\"}) { clientMutationId } }","operationName":"A"}`, "graphql query viewer"},
+		{`{"query":"query A { viewer { login } } mutation B { addStar(input:{starrableId:\"R_1\"}) { clientMutationId } }","operationName":"C"}`, "graphql"},
+		{`{"query":"{ viewer { login } } query B { rateLimit { remaining } }","operationName":"B"}`, "graphql query rateLimit"},
+		{`{"query":"query A { viewer { login } }","operationName":null}`, "graphql query viewer"},
+		{`{"query":"query A { viewer { login } } mutation B { addStar(input:{starrableId:\"R_1\"}) { clientMutationId } }"}`, "graphql"},
+		{`{"query":"fragment F on X { a } { viewer { login } } fragment G on Y { b }"}`, "graphql query viewer"},
+		{`{"query":"query A { a } mutation B","operationName":"B"}`, "graphql mutation"},
+		{`{"query":"query A { a ","operationName":"B"}`, "graphql"},
+		{`{"query":"query Q($a: Int"}`, "graphql query"},
+		{`{"query":"fragment F on X { a"}`, "graphql"},
+		{`{"query":"{"}`, "graphql query"},
+		{`{"query":"query Q @d(a: {b: (c)}) { x }"}`, "graphql query x"},
+		{`{"query":"query Q(` + strings.Repeat("(", 100000) + `) { x }"}`, "graphql query"},
+		{`{"query":"` + strings.Repeat("fragment F on X { a } ", 1000) + `{ y }"}`, "graphql query y"},
 	} {
 		if got := githubRoute(http.MethodPost, "/graphql", parseGitHubGraphQL([]byte(row.body))); got != row.want {
 			t.Errorf("githubRoute(POST, /graphql, %s) = %q; want %q", row.body, got, row.want)
