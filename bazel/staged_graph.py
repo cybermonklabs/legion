@@ -1,8 +1,7 @@
 """The check that a test which reads the build graph makes before it reads the graph.
 
 Such a test names bazel/staged_graph.bzl's GRAPH_TEST_ENV in its env_inherit, and its harness calls
-staged_graph() first. No program a CI step runs imports this module, so it counts in no size of the
-CI code.
+staged_graph() first.
 """
 
 import json

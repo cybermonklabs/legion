@@ -38,7 +38,7 @@ def ci_run_targets():
     # Job test-arm64: ci-graph.sh, the build graph a leg makes for the tests that read it, over
     # scratch repositories and a stand-in Bazel: the tree record and the sorted rules, the same
     # bytes and digests from one tree, --env's three lines and what moves the tree digest, a GIT_DIR
-    # of another repository, a failed query, no repository and the usage errors.
+    # of another repository, empty and partial graphs, query and write failures, and usage errors.
     harness_test(
         name = "ci_graph_test",
         src = "ci-graph.test.sh",
