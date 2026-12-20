@@ -613,6 +613,58 @@ func TestManyNodeIDsAreRefusedUnasked(t *testing.T) {
 	}
 }
 
+// TestANodeIDOfATypeHoldingNoRepositoryNamesNone: only a node id of a type GitHub keeps inside one
+// repository holds that repository's id as the second number of its array. A ProjectV2's
+// (PVT_kwDO…), a project item's, a team's or an organization's array holds an owner's or a
+// project's number there, which may be some repository's id too: read as one, it would send the
+// call under whatever account that repository is of, a guess. So a call that names its object
+// only by such an id names nothing (GITHUB_ACCOUNT_UNNAMED) and nothing is asked of GitHub, here
+// though its second number is acme/a's id; beside a pull request's id the pull request decides.
+// The named revert: proxy-node-id-any-type, which reads every array of three.
+func TestANodeIDOfATypeHoldingNoRepositoryNamesNone(t *testing.T) {
+	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	held := rr.holder(routedApp, "acme")
+	project := proxyrulestest.GitHubNodeID("PVT", 101, 9)
+	answer, body := rr.call(http.MethodPost, "/graphql", graphQL(`query($p:ID!){node(id:$p){id}}`, `{"p":"`+project+`"}`), held)
+	checkRefused(t, rr.rig, "a project's node id alone", answer, body, http.StatusBadRequest, refusedUnnamed, "Cipher-Repository: OWNER/REPO")
+	if calls := rr.standCalls(0); len(calls) != 0 {
+		t.Fatalf("the stand saw %+v; want no lookup and no call for a project's id", calls)
+	}
+	pull := proxyrulestest.GitHubNodeID("PR", 1415231272, 4)
+	answer, body = rr.call(http.MethodPost, "/graphql", graphQL(`query($p:ID!,$c:ID!){p:node(id:$p){id} c:node(id:$c){id}}`, `{"p":"`+project+`","c":"`+pull+`"}`), held)
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("a project's id beside beta/b's pull request's answered %d %s; want 200", answer.StatusCode, body)
+	}
+	calls := rr.standCalls(0)
+	for _, call := range calls {
+		if call.Path == "/repositories/101" {
+			t.Errorf("the stand was asked %s; want the project's id never read as a repository's", call.Path)
+		}
+	}
+	if last := calls[len(calls)-1]; last.Path != "/graphql" || last.Installation != 7002 {
+		t.Errorf("the stand saw %+v last; want the call under beta's installation 7002", last)
+	}
+}
+
+// TestOnlyRepositoryScopedNodeIDsNameARepository: repositoryIDOfNodeID reads the repository of the
+// types GitHub keeps inside one repository, in the array [0, repository, object], and of R_'s
+// [0, repository]; every other type names none whatever its array holds.
+func TestOnlyRepositoryScopedNodeIDsNameARepository(t *testing.T) {
+	for _, kind := range []string{"PR", "PRR", "PRRC", "PRRT", "I", "IC", "LA", "MI", "CR", "CS", "RE", "RA", "WFR", "D", "DC", "CC"} {
+		if got, ok := repositoryIDOfNodeID(proxyrulestest.GitHubNodeID(kind, 1344760051, 3)); !ok || got != 1344760051 {
+			t.Errorf("repositoryIDOfNodeID of a %s_ id = %d, %t; want 1344760051", kind, got, ok)
+		}
+	}
+	if got, ok := repositoryIDOfNodeID(proxyrulestest.GitHubRepositoryNodeID(1415231272)); !ok || got != 1415231272 {
+		t.Errorf("repositoryIDOfNodeID of an R_ id = %d, %t; want 1415231272", got, ok)
+	}
+	for _, kind := range []string{"PVT", "PVTI", "PVTF", "T", "U", "O", "BOT", "A", "E", "MDE", "PRX"} {
+		if got, ok := repositoryIDOfNodeID(proxyrulestest.GitHubNodeID(kind, 1344760051, 3)); ok {
+			t.Errorf("repositoryIDOfNodeID of a %s_ id = %d; want none: a %s_ array holds no repository", kind, got, kind)
+		}
+	}
+}
+
 // TestAnOwnerLookupGitHubDidNotAnswerIsNoUnknownRepository: GITHUB_REPOSITORY_UNKNOWN says that
 // every routed secret was shown nothing (404). A lookup GitHub answered otherwise - here 401, every
 // token of the stand ended - says nothing of whose the repository is, so the call is answered 502

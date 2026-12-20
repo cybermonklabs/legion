@@ -1,6 +1,8 @@
 package policy_test
 
 import (
+	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -100,15 +102,17 @@ func TestRoutedProfileRefusesValueTokenOnlyFields(t *testing.T) {
 	}
 }
 
-// TestARoutedProfileNeedsRequestersTheLoadCanSee: the load refuses a file in which two routed
-// profiles one principal may hold serve one repository, which it can check only for principals the
-// file names. So a routed profile takes requesters of its own, or of its source's entry in the same
-// file, and a routed profile of neither is refused, naming the profile and why: a requesters tag
-// of the source is not in the file.
+// TestARoutedProfileNamesItsOwnRequesters: the load refuses a file in which two routed profiles
+// one principal may hold serve one repository, which it can check only for principals the file
+// names. So a routed profile names its own requesters, and one that leaves them out is refused,
+// naming the profile and why, whatever its source's entry says: the requesters a profile with none
+// is served to are its source's requesters tag, which is not in the file, and an entry of the
+// source's own name is that entry's, not the tag. Every secret states its principals beside the
+// repositories it serves.
 //
-// The named revert: take a routed profile with no requesters the file can see as one nobody holds,
-// and the two refused rows load.
-func TestARoutedProfileNeedsRequestersTheLoadCanSee(t *testing.T) {
+// The named revert: read a routed profile's requesters from its source's entry, and the second
+// row loads.
+func TestARoutedProfileNamesItsOwnRequesters(t *testing.T) {
 	t.Parallel()
 	const serves = `, "serves": ["acme/*"]`
 	source := `{"name": "APP_KEY", "requesters": ["ada@example.com"], ` + routedReadOn + `}`
@@ -119,7 +123,7 @@ func TestARoutedProfileNeedsRequestersTheLoadCanSee(t *testing.T) {
 		loads   bool
 	}{
 		{"requesters of its own", []string{routedApp("GITHUB_ROUTED", `, "requesters": ["ada@example.com"]`+serves)}, true},
-		{"its source's entry's requesters", []string{source, routedApp("GITHUB_ROUTED", serves)}, true},
+		{"its source's entry's requesters alone", []string{source, routedApp("GITHUB_ROUTED", serves)}, false},
 		{"no requesters and no entry of its source", []string{routedApp("GITHUB_ROUTED", serves)}, false},
 		{"no requesters and a source's entry of none", []string{sourceOfNone, routedApp("GITHUB_ROUTED", serves)}, false},
 	} {
@@ -132,7 +136,7 @@ func TestARoutedProfileNeedsRequestersTheLoadCanSee(t *testing.T) {
 				return
 			}
 			if err == nil {
-				t.Fatal("ParseProfiles loaded a routed profile whose principals the file does not name; want it refused")
+				t.Fatal("ParseProfiles loaded a routed profile that names no requesters of its own; want it refused")
 			}
 			for _, word := range []string{`"GITHUB_ROUTED"`, "requesters", "no two secrets serve one repository for one principal"} {
 				if !strings.Contains(err.Error(), word) {
@@ -141,6 +145,76 @@ func TestARoutedProfileNeedsRequestersTheLoadCanSee(t *testing.T) {
 			}
 		})
 	}
+}
+
+// unroutedProfiles is testdata/profiles-unrouted.json: a profiles file of no serves that holds one
+// profile of each shape a deployment's file holds (an App's installations and its token, each
+// with and without a source, a tier and a maxGrant, GitHub profiles behind a proxy block with
+// requesters of their own and without, and non-GitHub profiles behind one), each name made up.
+// That a deployment's own file loads is checked where the file is, by `envoy-broker profiles
+// check` in that repository's CI.
+const unroutedProfiles = "testdata/profiles-unrouted.json"
+
+// TestAFileOfUnroutedProxiedProfilesLoadsUnchanged: the requirement that a routed profile name its
+// own requesters holds routed profiles alone, those that declare serves, so a file that declares
+// none and holds proxied profiles that leave their requesters to their source (GITHUB_SAMPLE_AGENT,
+// SAMPLE_PROBE and SAMPLE_API_KEY) loads. So a broker of this release starts on such a file
+// unchanged, and the change that routes a profile (GITHUB_SAMPLE_AGENT gains serves and the
+// installations form) gives it requesters of its own in the same edit: routed with none it is
+// refused, naming it, and routed with its own it loads.
+//
+// The named revert: hold every proxied profile to requesters of its own, and the file is refused.
+func TestAFileOfUnroutedProxiedProfilesLoadsUnchanged(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(unroutedProfiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := policy.ParseProfiles(data)
+	if err != nil {
+		t.Fatalf("ParseProfiles of a file of no serves = %v; want it loaded unchanged", err)
+	}
+	agent := profiles.Lookup("GITHUB_SAMPLE_AGENT")
+	if agent == nil || agent.Requesters != nil || agent.Serves != nil {
+		t.Fatalf("GITHUB_SAMPLE_AGENT = %+v; want the fixture's profile of no requesters and no serves, which the row is about", agent)
+	}
+	if _, err := policy.ParseProfiles(routedAgent(t, data, nil)); err == nil || !strings.Contains(err.Error(), `"GITHUB_SAMPLE_AGENT"`) || !strings.Contains(err.Error(), "requesters") {
+		t.Fatalf("ParseProfiles of the file with GITHUB_SAMPLE_AGENT routed and no requesters of its own = %v; want it refused naming the profile and its requesters", err)
+	}
+	if _, err := policy.ParseProfiles(routedAgent(t, data, []string{"person@example.com"})); err != nil {
+		t.Fatalf("ParseProfiles of the file with GITHUB_SAMPLE_AGENT routed and given its own requesters = %v; want it loaded", err)
+	}
+}
+
+// routedAgent is the profiles file data with GITHUB_SAMPLE_AGENT routed: serves sample-org/*, the
+// installations form, and requesters where given.
+func routedAgent(t *testing.T, data []byte, requesters []string) []byte {
+	t.Helper()
+	var file map[string]any
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, entry := range file["profiles"].([]any) {
+		profile := entry.(map[string]any)
+		if profile["name"] != "GITHUB_SAMPLE_AGENT" {
+			continue
+		}
+		found = true
+		profile["serves"] = []string{"sample-org/*"}
+		profile["github"].(map[string]any)["value"] = "installations"
+		if requesters != nil {
+			profile["requesters"] = requesters
+		}
+	}
+	if !found {
+		t.Fatal("the fixture holds no GITHUB_SAMPLE_AGENT to route")
+	}
+	routed, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return routed
 }
 
 // TestARoutedProfileBehindNoKindIsRefusedAtTheLoad: only the airlock proxy chooses a secret by the
@@ -169,7 +243,7 @@ func TestARoutedProfileBehindNoKindIsRefusedAtTheLoad(t *testing.T) {
 // TestOverlappingServesWithSharedRequestersRefuseTheFile: the airlock proxy uses the one secret of
 // a grant whose serves covers the request's repository, so two routed profiles whose serves
 // overlap — OWNER/* overlaps OWNER/* and every OWNER/REPO, OWNER/REPO overlaps itself, compared
-// without regard to case — and whose requesters intersect, their own or their source's entry's,
+// without regard to case — and whose own requesters intersect,
 // make ParseProfiles refuse the file, naming both profiles and the entry the two serve alike.
 //
 // The named reverts: compare entries only where they are the same, and the first row loads.
@@ -197,10 +271,9 @@ func TestOverlappingServesWithSharedRequestersRefuseTheFile(t *testing.T) {
 			routedApp("GITHUB_A", `, "requesters": ["ada@example.com", "bob@example.com"], "serves": ["acme/*"]`),
 			routedToken("GITHUB_B", `, "requesters": ["bob@example.com", "carol@example.com"], "serves": ["acme/a"]`),
 		}, "acme/a"},
-		{"a requester one takes from its source's entry", []string{
-			`{"name": "APP_KEY", "requesters": ["ada@example.com"], ` + routedReadOn + `}`,
-			routedApp("GITHUB_A", `, "serves": ["acme/*"]`),
-			routedToken("GITHUB_B", `, "requesters": ["ada@example.com"], "serves": ["acme/a"]`),
+		{"one requester of three in common", []string{
+			routedApp("GITHUB_A", `, "requesters": ["ada@example.com", "bob@example.com", "dan@example.com"], "serves": ["acme/*"]`),
+			routedToken("GITHUB_B", `, "requesters": ["dan@example.com"], "serves": ["acme/a"]`),
 		}, "acme/a"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -236,10 +309,9 @@ func TestOverlappingServesWithDisjointRequestersLoad(t *testing.T) {
 			routedApp("GITHUB_A", `, "requesters": ["ada@example.com", "carol@example.com"], "serves": ["acme/a"]`),
 			routedToken("GITHUB_B", `, "requesters": ["bob@example.com"], "serves": ["ACME/a"]`),
 		}},
-		{"a source's entry's requesters and others", []string{
-			`{"name": "APP_KEY", "requesters": ["ada@example.com"], ` + routedReadOn + `}`,
-			routedApp("GITHUB_A", `, "serves": ["acme/*", "beta/*"]`),
-			routedToken("GITHUB_B", `, "requesters": ["bob@example.com"], "serves": ["acme/*", "beta/*"]`),
+		{"several requesters on each side, none in common", []string{
+			routedApp("GITHUB_A", `, "requesters": ["ada@example.com", "dan@example.com"], "serves": ["acme/*", "beta/*"]`),
+			routedToken("GITHUB_B", `, "requesters": ["bob@example.com", "erin@example.com"], "serves": ["acme/*", "beta/*"]`),
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
