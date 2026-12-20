@@ -40,8 +40,8 @@ engine's refusal of a rejection whose task's own work is on main, below). `revie
 
 The engine's readings on that path:
 
-- `review.go:1757-1758`: the rejection's `rejectedAttestation` runs for every task on an attesting plan, and takes the
-  linked pull request the review rejected (`r.other`).
+- `review.go:1757-1758`: the rejection's `rejectedAttestation` runs for every task on an attesting plan and, on any
+  plan, for a task whose own pull request merged, and takes the linked pull request the review rejected (`r.other`).
 - `attestation.go:480-492`: a task whose own pull request merged is failed by no rejection, whatever pull request it
   rejected, and its reviewer is told once (`tellOwnWorkOnMain`, `:587-614`), before any input is read.
 - `attestation.go:465-471` `failureOnMain` and `:551-578` `rejectionReturnsWork`: a rejection whose failed tasks are all
@@ -79,9 +79,10 @@ rejection (`rejectedAttestation` and `rejectionTell`, `Review.lean`: `onMain`), 
 (`engineRejectedAttestation`; Go `attestation.go:480-492`): before any input is read, no input returns, no fail and no
 wait is written, and the reviewer is told once (`engineTellOwnOnMain`; Go `tellOwnWorkOnMain`, `:587-614`) in the
 core's words (`failureOnMainWords`) under the core's told record (`tellReviewerOnce`). The engine reads the task's own
-merge alone (`onMainByOwnPullRequest`; Go `ownPullRequestMerged`, `:411-415`), since no record holds R7's other way to
-main, the passed head on main (`passedHeadOnMain`), which the core's `onMain` also counts. The defect of the issue the
-spec has Legion record from such a fail is written by no write of this path.
+merge alone (`onMainByOwnPullRequest`; Go `record.IssueMerged` of the task's own pull request, `:486-490`), since no
+record holds R7's other way to main, the passed head on main (`passedHeadOnMain`), which the core's `onMain` also
+counts. The defect of the issue the spec has Legion record from such a fail is written by no write of this path; plan
+task t-g1-wom records it.
 
 What the copy's state cannot hold is carried by the fact (`ReviewFact`), each field the value of the engine's own
 reading: the author and submission (`byReviewApp`, `byReviewer`, `reviewersAnswer`, `reviewHead`, `RefusesRound`), the
@@ -377,13 +378,14 @@ def engineTellOwnOnMain (st : Stepping) (t : Task) (row : Row) (other : Nat) : B
 /-- The engine's `rejectedAttestation` (`attestation.go:480-544`). A task whose own pull request merged as the issue's
 work (`:482-492`) is failed by no rejection, whatever pull request it rejected: before any input is read, nothing is
 applied and its reviewer is told once (`engineTellOwnOnMain`), as the core's `rejectedAttestation` refuses a task on
-main (`Review.lean`). The engine reads the own merge alone (`ownPullRequestMerged`), not `passedHeadOnMain`. A task
-that implements is failed by its own review, and a rejection of a linked pull request is of other work: both are
-applied (`:493-495`). A task that implements nothing fails its inputs: no attested input, applied; the inputs this
-entry and join attempt failed, applied where each failed at the decision's head and the input's passed head, and where
-the failure is not main's; else one input and a decision, a fail written where the decision's head is constructed from
-its passed head, and only where the failure is not main's. A clarification it sends (`clarifyAttestationFailure`,
-`:799`) is a prompt and a processed mark of a kind the core does not load. -/
+main (`Review.lean`), on any plan (`engineSettleReview`). The engine reads the own merge alone (`record.IssueMerged`
+of `scopePullRequestRow`, `:486-490`), not `passedHeadOnMain`. A task that implements is failed by its own review,
+and a rejection of a linked pull request is of other work: both are applied (`:493-495`). A task that implements
+nothing fails its inputs: no attested input, applied; the inputs this entry and join attempt failed, applied where
+each failed at the decision's head and the input's passed head, and where the failure is not main's; else one input and
+a decision, a fail written where the decision's head is constructed from its passed head, and only where the failure
+is not main's. A clarification it sends (`clarifyAttestationFailure`, `:799`) is a prompt and a processed mark of a
+kind the core does not load. -/
 def engineRejectedAttestation (st : Stepping) (t : Task) (row : Row) (other : Nat) : Bool × Stepping := Id.run do
   if onMainByOwnPullRequest t then
     return engineTellOwnOnMain st t row other
@@ -605,8 +607,9 @@ def engineStuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) (
   return st
 
 /-- `settleReview` (`review.go:1737-1809`), no join reachable. Its moves follow Go's `transition` (FactNext §5):
-a rejection is applied by `engineRejectedAttestation` (`:1757-1762`), which runs for every task on an
-attesting plan, the rejected linked pull request with it (`r.other`), and returns the work (`engineReturnWork`,
+a rejection is applied by `engineRejectedAttestation` (`:1757-1762`), which runs for every task on an attesting plan
+and, on any plan, for a task whose own pull request merged (`record.IssueMerged` of the round's own pull request), the
+rejected linked pull request with it (`r.other`), and returns the work (`engineReturnWork`,
 `:1766`); an approval attests (the copy's `approveAttestation`, whose engine twin's linger guard the holds' note
 deletes, `attestation.go:166-168`) and moves on (`engineMoveOn`, `review.go:1775`). The rejection's linger guard
 (`review.go:1754-1756`) is deleted by the holds' note (LEGION 2026-12-17 22:45Z). `none` where Go errs, so the fact's
@@ -617,7 +620,7 @@ def engineSettleReview (st : Stepping) (ti : Nat) (row : Row) (before : Round) (
   let r := engineReviewRound st.s t row st.«at»
   if r.outcome == .roundRejected then
     let mut st := st
-    if st.s.attests then
+    if st.s.attests || onMainByOwnPullRequest t then
       let (ready, failedAt) := engineRejectedAttestation st t row r.other
       if !ready then
         return failedAt
@@ -880,8 +883,10 @@ def routeWrite : State × List Effect := reviewHandler reviewing 200 changesRequ
    returns nothing though the input it would fail, `a`, is not on main (`attestation.go:480-492`): no fail is written,
    `a` is not returned, `m` neither waits nor moves, the request for changes stays on its row, and its reviewer is told
    once in the core's words under the core's told record (`engineTellOwnOnMain`; Go `tellOwnWorkOnMain`, `:587-614`):
-   with that record already written, nothing is told. The control is the route itself (`handler_leaves_unstood`),
-   whose attester's own pull request is open: `a` returns and `m` waits for its attestation. -/
+   with that record already written, nothing is told. On a plan that does not attest the same rejection returns
+   nothing too (`review.go:1757`): `m` keeps its place and pass, and its reviewer is told once. The control is the route
+   itself (`handler_leaves_unstood`), whose attester's own pull request is open: `a` returns and `m` waits for its
+   attestation; on a plan that does not attest, `m` with its own pull request open runs its step again (item 4). -/
 theorem handler_cases :
     (rowAt (reviewHandler heldReviewing 200 changesRequested).1.rows "m" 1 Reviewer).decision.state =
       DecisionChangesRequested ∧
@@ -911,6 +916,11 @@ theorem handler_cases :
     (reviewHandler mergedReviewing 200 changesRequested).2.map (·.message.body) =
       [failureOnMainWords "task m's pull request" "m1" "m" ["m"]] ∧
     (reviewHandler { mergedReviewing with told := [ownOnMainTold] } 200 changesRequested).2 = [] ∧
+    ((reviewHandler { mergedReviewing with attests := false } 200 changesRequested).1.tasks.getD 1 default) =
+      { reviewer with pullState := PullRequestMerged } ∧
+    (reviewHandler { mergedReviewing with attests := false } 200 changesRequested).1.told = [ownOnMainTold] ∧
+    (reviewHandler { mergedReviewing with attests := false } 200 changesRequested).2.map (·.kind) =
+      [EffectRoleMessage] ∧
     (reviewHandler mainFailureReviewing 200 changesRequested).1.evidence = [] ∧
     ((reviewHandler mainFailureReviewing 200 changesRequested).1.tasks.getD 1 default) = reviewer ∧
     ((reviewHandler mainFailureReviewing 200 changesRequested).1.tasks.getD 0 default) =
