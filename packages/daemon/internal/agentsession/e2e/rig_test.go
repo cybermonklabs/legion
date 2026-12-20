@@ -4,11 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,11 +20,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -113,13 +111,11 @@ func harnessBinary(t *testing.T) string {
 		t.Fatal(err)
 	}
 	for from, to := range map[string]string{legion: "legion", toolwrap: "legion-toolwrap"} {
-		src, err := os.Open(from)
+		body, err := os.ReadFile(from)
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = programfile.Write(filepath.Join(dir, to), os.O_EXCL, 0o755, src)
-		_ = src.Close()
-		if err != nil {
+		if err := execfile.Write(filepath.Join(dir, to), body, 0o755); err != nil {
 			t.Fatalf("copy %s beside legion: %v", from, err)
 		}
 	}
@@ -161,7 +157,8 @@ const executorID = "e2e"
 
 // rig is one harness under test: a database of its own, the mock model, and the harness's
 // processes, which a test kills and starts again. The driver reaches Postgres through a proxy that
-// counts the bytes Postgres sends it; in the together mode that is the whole harness.
+// counts the bytes Postgres sends it (testdb.Counted); in the together mode that is the whole
+// harness.
 type rig struct {
 	t    *testing.T
 	ctx  context.Context
@@ -169,7 +166,7 @@ type rig struct {
 	dir  string
 
 	dsn, dsnFile string
-	proxy        *countingProxy
+	dbRead       *atomic.Int64
 	proxyDSNFile string
 	log          *sessionlog.PG
 
@@ -194,16 +191,18 @@ func newRig(t *testing.T, m mode) *rig {
 	r := &rig{t: t, ctx: testwait.Context(t), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
 	r.dsn = testdb.PlainDatabase(t, "harness_e2e")
 	r.dsnFile = r.file("dsn", r.dsn+"\n")
-	r.proxy = newCountingProxy(t, r.dsn)
-	r.proxyDSNFile = r.file("proxy-dsn", r.proxy.dsn+"\n")
+	proxyDSN, dbRead := testdb.Counted(t, r.dsn)
+	r.dbRead = dbRead
+	r.proxyDSNFile = r.file("proxy-dsn", proxyDSN+"\n")
+	// The schema comes from the binary under test, as a deployment brings it forward.
+	if out, err := exec.CommandContext(r.ctx, harnessBinary(t), "harness", "migrate", "--postgres-dsn-file", r.dsnFile).CombinedOutput(); err != nil {
+		t.Fatalf("legion harness migrate: %v\n%s", err, out)
+	}
 	log, err := sessionlog.Open(r.ctx, r.dsn, sessionlog.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(log.Close)
-	if _, err := log.Migrate(r.ctx); err != nil {
-		t.Fatal(err)
-	}
 	r.log = log
 	r.model = startMockModel(t, r.dir)
 	token := r.file("model-token", "e2e\n")
@@ -610,101 +609,4 @@ func anonMemory(t *testing.T, pid int) int64 {
 	}
 	t.Fatalf("/proc/%d/status has no RssAnon line", pid)
 	return 0
-}
-
-// countingProxy is a TCP proxy to the rig's Postgres that counts the bytes the server sends
-// through it.
-type countingProxy struct {
-	dsn  string
-	sent atomic.Int64
-}
-
-func newCountingProxy(t *testing.T, dsn string) *countingProxy {
-	t.Helper()
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	upstream := parsed.Host
-	ln, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatal(err)
-	}
-	parsed.Host = ln.Addr().String()
-	p := &countingProxy{dsn: parsed.String()}
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	var conns []net.Conn
-	done := make(chan struct{})
-	t.Cleanup(func() {
-		close(done)
-		_ = ln.Close()
-		mu.Lock()
-		for _, c := range conns {
-			_ = c.Close()
-		}
-		mu.Unlock()
-		wg.Wait()
-	})
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			client, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			server, err := net.Dial("tcp", upstream)
-			if err != nil {
-				_ = client.Close()
-				continue
-			}
-			mu.Lock()
-			select {
-			case <-done:
-				mu.Unlock()
-				_ = client.Close()
-				_ = server.Close()
-				return
-			default:
-			}
-			conns = append(conns, client, server)
-			mu.Unlock()
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				_, _ = copyCounting(server, client, nil)
-				_ = server.Close()
-			}()
-			go func() {
-				defer wg.Done()
-				_, _ = copyCounting(client, server, &p.sent)
-				_ = client.Close()
-			}()
-		}
-	}()
-	return p
-}
-
-func copyCounting(dst, src net.Conn, count *atomic.Int64) (int64, error) {
-	buf := make([]byte, 64<<10)
-	var total int64
-	for {
-		n, err := src.Read(buf)
-		if n > 0 {
-			if count != nil {
-				count.Add(int64(n))
-			}
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return total, werr
-			}
-			total += int64(n)
-		}
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				return total, nil
-			}
-			return total, err
-		}
-	}
 }

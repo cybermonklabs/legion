@@ -6,6 +6,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +36,35 @@ func Delayed(t testing.TB, dsn string, delay time.Duration) string {
 		p.forward(client, func(client, server net.Conn) { p.relayDelayed(client, server, delay) }, copyToClient)
 	})
 	return through
+}
+
+// Counted is dsn reached through a TCP proxy on 127.0.0.1 that passes bytes both ways as they come
+// and counts the bytes the server sends: what the clients that connect through it read from
+// Postgres, protocol framing included. The proxy and every connection through it close when the
+// test ends, as Delayed's do; the URL it answers is listenProxy's, as Delayed's is.
+func Counted(t testing.TB, dsn string) (string, *atomic.Int64) {
+	t.Helper()
+	listener, upstream, through := listenProxy(t, dsn, "the counting Postgres proxy", false)
+	p := startProxy(t, listener, upstream)
+	sent := new(atomic.Int64)
+	p.serve(func(client net.Conn) {
+		p.forward(client, copyToServer, func(client, server net.Conn) {
+			_, _ = io.Copy(countingWriter{client, sent}, server)
+		})
+	})
+	return through, sent
+}
+
+// countingWriter adds the bytes each write passes on to n.
+type countingWriter struct {
+	w io.Writer
+	n *atomic.Int64
+}
+
+func (c countingWriter) Write(b []byte) (int, error) {
+	n, err := c.w.Write(b)
+	c.n.Add(int64(n))
+	return n, err
 }
 
 // listenProxy is a listener on 127.0.0.1 for a proxy to the server pgconn.ParseConfig reads from

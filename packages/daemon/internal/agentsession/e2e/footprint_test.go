@@ -34,9 +34,10 @@ const (
 const settleWindow = 130 * time.Second
 
 // TestDriverMemory (c-footprint): one driver serves 1,000 sessions, each left idle after a turn
-// that leaves 64 KiB of tool output in its log, then 8 turns at once, then sessions with 20, 50
-// and 200 MiB of history behind the same checkpoint. It reports each reading against its target,
-// and the bytes the driver reads from Postgres to resume each history.
+// that leaves 64 KiB of tool output in its log, then 8 turns at once held on a tool and 8 held in
+// a model call, then sessions with 20, 50 and 200 MiB of history behind the same checkpoint. It
+// reports each reading against its target, and the bytes the driver reads from Postgres to resume
+// each history.
 //
 // It fails when the idle driver's memory grows with the sessions it served (control: a driver
 // that keeps a session's history after its turn), or when the bytes a resume reads grow with the
@@ -59,11 +60,13 @@ func TestDriverMemory(t *testing.T) {
 			t.Errorf("the idle driver's memory grew by %s over 950 sessions it served and left; an idle session must cost it nothing", mib(grew))
 		}
 
-		busy := r.busyMemory(driver, 8)
-		perTurn := (busy - at1000) / 8
-		t.Logf("%s: with 8 turns running the driver held %s, %s a turn over its idle %s (target %s)", m, mib(busy), mib(perTurn), mib(at1000), mib(driverPerTurnTarget))
-		if perTurn > driverPerTurnTarget {
-			t.Logf("REPORT: over target: a running turn costs the driver %s, above %s", mib(perTurn), mib(driverPerTurnTarget))
+		for _, hold := range busyHolds {
+			busy := r.busyMemory(driver, 8, hold)
+			perTurn := (busy - at1000) / 8
+			t.Logf("%s: with 8 turns held %s the driver held %s, %s a turn over its idle %s (target %s)", m, hold.name, mib(busy), mib(perTurn), mib(at1000), mib(driverPerTurnTarget))
+			if perTurn > driverPerTurnTarget {
+				t.Logf("REPORT: over target: a turn held %s costs the driver %s, above %s", hold.name, mib(perTurn), mib(driverPerTurnTarget))
+			}
 		}
 		if m == apart {
 			exec := r.idleMemory(r.proc("executor"), 30*time.Second)
@@ -82,9 +85,9 @@ func TestDriverMemory(t *testing.T) {
 			if loaded := c.load(t, sid, r.workDir); !loaded.FromCheckpoint {
 				t.Fatalf("session/load of the %d MiB history did not start from its checkpoint: %+v", size, loaded)
 			}
-			before := r.proxy.sent.Load()
+			before := r.dbRead.Load()
 			end := c.prompt(sid, "e2e-resume: answer at once.", "").wait(t, 5*time.Minute)
-			read[size] = r.proxy.sent.Load() - before
+			read[size] = r.dbRead.Load() - before
 			if end.Code != string(event.CodeDone) {
 				t.Fatalf("the turn on the %d MiB history ended %s", size, end.Code)
 			}
@@ -97,35 +100,39 @@ func TestDriverMemory(t *testing.T) {
 	})
 }
 
-// TestStepOverhead (c-footprint), in the split mode as the check names it: 1,000 model steps of
-// one turn against a mock model that answers at once, each step calling a tool that ends at once,
-// then 50 steps on a session with 200 MiB of history. It reports the harness's time between the
-// end of one model answer and the next model request at p50 and p99, its parts, and the bytes
-// the driver reads from Postgres per step.
+// TestStepOverhead (c-footprint), in each mode, the modes one after the other so neither's timing
+// carries the other's load: 1,000 model steps of one turn against a mock model that answers at
+// once, each step calling a tool that ends at once, then 50 steps on a session with 200 MiB of
+// history. It reports the harness's time between the end of one model answer and the next model
+// request at p50 and p99, its parts, and the bytes the driver reads from Postgres per step.
 //
 // It fails when a step on the long history reads more than one on a new session, or when the
 // driver's own part of a step costs more there (control: a driver that reads the whole log at
 // each step).
 func TestStepOverhead(t *testing.T) {
-	r := newRig(t, apart)
-	r.startAll()
-	c := r.dial()
-	fresh := r.steps(c, r.session(c), "e2e-steps", "steps", 1000)
-	t.Logf("1,000 steps on a new session: %s", fresh)
-	long, _ := r.fixture(200)
-	if loaded := c.load(t, long, r.workDir); !loaded.FromCheckpoint {
-		t.Fatalf("session/load of the 200 MiB history did not start from its checkpoint: %+v", loaded)
-	}
-	deep := r.steps(c, long, "e2e-short-steps", "short-steps", 50)
-	t.Logf("50 steps on 200 MiB of history: %s", deep)
-	if fresh.p99 > stepP99Target {
-		t.Logf("REPORT: over target: p99 step overhead %s, above %s", fresh.p99, stepP99Target)
-	}
-	if deep.bytesPerStep > 2*fresh.bytesPerStep+64<<10 {
-		t.Errorf("a step on 200 MiB of history read %d bytes, against %d on a new session: a step must read no more as the history grows", deep.bytesPerStep, fresh.bytesPerStep)
-	}
-	if deep.driverP50 > 2*fresh.driverP50+10*time.Millisecond {
-		t.Errorf("the driver's part of a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.driverP50, fresh.driverP50)
+	for _, m := range modes {
+		t.Run(string(m), func(t *testing.T) {
+			r := newRig(t, m)
+			r.startAll()
+			c := r.dial()
+			fresh := r.steps(c, r.session(c), "e2e-steps", "steps", 1000)
+			t.Logf("%s: 1,000 steps on a new session: %s", m, fresh)
+			long, _ := r.fixture(200)
+			if loaded := c.load(t, long, r.workDir); !loaded.FromCheckpoint {
+				t.Fatalf("session/load of the 200 MiB history did not start from its checkpoint: %+v", loaded)
+			}
+			deep := r.steps(c, long, "e2e-short-steps", "short-steps", 50)
+			t.Logf("%s: 50 steps on 200 MiB of history: %s", m, deep)
+			if fresh.p99 > stepP99Target {
+				t.Logf("REPORT: over target: %s: p99 step overhead %s, above %s", m, fresh.p99, stepP99Target)
+			}
+			if deep.bytesPerStep > 2*fresh.bytesPerStep+64<<10 {
+				t.Errorf("a step on 200 MiB of history read %d bytes, against %d on a new session: a step must read no more as the history grows", deep.bytesPerStep, fresh.bytesPerStep)
+			}
+			if deep.driverP50 > 2*fresh.driverP50+10*time.Millisecond {
+				t.Errorf("the driver's part of a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.driverP50, fresh.driverP50)
+			}
+		})
 	}
 }
 
@@ -152,9 +159,9 @@ func (s stepStats) String() string {
 func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) stepStats {
 	t := r.t
 	t.Helper()
-	before := r.proxy.sent.Load()
+	before := r.dbRead.Load()
 	end := c.prompt(sid, prompt+": step until the scenario ends.", "").wait(t, time.Hour)
-	read := r.proxy.sent.Load() - before
+	read := r.dbRead.Load() - before
 	if end.Code != string(event.CodeDone) {
 		t.Fatalf("the steps' turn ended %s", end.Code)
 	}
@@ -278,10 +285,29 @@ func (r *rig) idleMemory(p *proc, window time.Duration) int64 {
 	return least
 }
 
-// busyMemory starts n turns at once, each holding a tool for seconds, reads the driver's anonymous
-// memory while every one of them runs (the most of a few readings over two seconds), and waits
-// for them to end.
-func (r *rig) busyMemory(p *proc, n int) int64 {
+// A turn is busy one of two ways: held on a tool (the scenario's bash call sleeps 8 s), or held in
+// a model call (the mock model holds its answer 10 s).
+type busyHold struct {
+	name, prompt string
+	// held reports whether sid's turn is in its hold, from sid's log.
+	held func(r *rig, sid uuid.UUID) bool
+}
+
+var busyHolds = []busyHold{
+	{"on a tool", "e2e-busy: hold a tool for seconds.", func(r *rig, sid uuid.UUID) bool {
+		evs := r.events(sid)
+		return len(ofKind(evs, event.KindToolStarted)) == 1 && len(ofKind(evs, event.KindToolResult)) == 0
+	}},
+	{"in a model call", "e2e-busy-model: hold the model's answer for seconds.", func(r *rig, sid uuid.UUID) bool {
+		evs := r.events(sid)
+		return len(ofKind(evs, event.KindTurnStarted)) == 1 && len(ofKind(evs, event.KindModelReply)) == 0
+	}},
+}
+
+// busyMemory starts n turns at once, each held the way hold says, reads the driver's anonymous
+// memory while every one of them is in its hold (the most of five readings over two seconds),
+// checks they all still were once the readings end, and waits for the turns to end.
+func (r *rig) busyMemory(p *proc, n int, hold busyHold) int64 {
 	t := r.t
 	t.Helper()
 	c := r.dial()
@@ -290,15 +316,20 @@ func (r *rig) busyMemory(p *proc, n int) int64 {
 	for range n {
 		sid := r.session(c)
 		sids = append(sids, sid)
-		turns = append(turns, c.prompt(sid, "e2e-busy: hold a tool for seconds.", ""))
+		turns = append(turns, c.prompt(sid, hold.prompt, ""))
 	}
 	for _, sid := range sids {
-		r.waitEvent(sid, "a busy turn's tool to start", event.KindToolStarted, nil)
+		testwait.Eventually(t, "a busy turn to be held "+hold.name, func() bool { return hold.held(r, sid) })
 	}
 	var most int64
 	for range 5 {
 		most = max(most, anonMemory(t, p.pid()))
 		time.Sleep(500 * time.Millisecond)
+	}
+	for _, sid := range sids {
+		if !hold.held(r, sid) {
+			t.Fatalf("the turn of %s left its hold %s before the readings ended: they did not read %d turns held at once", sid, hold.name, n)
+		}
 	}
 	for _, turn := range turns {
 		turn.wait(t, 2*time.Minute)
