@@ -247,6 +247,9 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 	if s.handoff, s.from, err = c.reportOf(ctx, tx, reported, o); err != nil {
 		return start{}, err
 	}
+	if s.reports, err = c.groupRowsOf(ctx, tx, on, o.GroupReports); err != nil {
+		return start{}, err
+	}
 	switch {
 	case o.Failed.Unread || len(o.Failed.Lacking) > 0:
 		s.reason = failedReason(o.Failed, reported.place.Position, "")
@@ -296,6 +299,32 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 	return c.handoffOf(ctx, tx, on, o.Report)
 }
 
+// groupRowsOf is the phases row of each member of a group whose reports the move that owes the task
+// carries (Owe.GroupReports), in place order, as the record holds them: the start's task names
+// each member's report beside the one the move carries (the engine's moveReport). A move of no
+// group carries none.
+func (c Core) groupRowsOf(ctx context.Context, tx pgx.Tx, on owed, reports []workflow.GroupReport) ([]record.PhaseRow, error) {
+	if len(reports) == 0 {
+		return nil, nil
+	}
+	rows, err := c.store.Phases(ctx, tx, on.issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]record.PhaseRow, 0, len(reports))
+	for _, g := range reports {
+		at := on.line.taskPlace(g.Place)
+		row, found := record.StepRowOf(rows, claim.Role(g.Role), on.line.task.Task, at.Position)
+		if found == record.NoRowOfTheStep {
+			return nil, fmt.Errorf("start the step after the group of task %s of %s: the record holds no row of step %d (%s)",
+				on.line.task.Task, on.issue.Key, at.Position, g.Role)
+		}
+		row.Issue, row.Role = on.issue.Key, claim.Role(g.Role)
+		out = append(out, row)
+	}
+	return out, nil
+}
+
 // failedReason is the reason of the start of a returned task, from why the core returned it (f) and,
 // for a failed attestation, the step's position and report. A task whose own head's read lacks inputs
 // (Lacking) is told the inputs not contained, as key=head in sorted order, for its implementer to
@@ -330,6 +359,7 @@ type start struct {
 	owe      workflow.Effect
 	on       owed
 	handoff  record.PhaseRow
+	reports  []record.PhaseRow
 	from     phase.Phase
 	reason   string
 	identity owedIdentity
@@ -361,7 +391,7 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	started := true
 	switch {
 	case s.enters:
-		started, err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, identity.ref, identity.generation, since)
+		started, err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, s.reports, o.MovedBack, s.reason, identity.ref, identity.generation, since)
 	case s.release:
 		err = c.flow.ReleaseHeldStep(ctx, tx, issue, o.Task, identity.ref, identity.generation, since)
 	case s.waited:
@@ -371,7 +401,7 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 			err = c.flow.StartWaitedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
 		}
 	default:
-		started, err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, identity.ref, identity.generation, since)
+		started, err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.reports, s.from, o.MovedBack, s.reason, identity.ref, identity.generation, since)
 	}
 	if err != nil || !started || s.owe.Kind == workflow.EffectAwaitAgent {
 		return err
@@ -419,7 +449,7 @@ func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s st
 		return fmt.Errorf("take the merge of %s#%d for task %s of %s: the step moved the task into its merge place in no move Save left",
 			s.owe.Merge.Repo, s.owe.Merge.Number, s.owe.Step.Task, issue.Key)
 	}
-	_, err := c.flow.EnterStep(ctx, tx, issue, s.owe.Step.Task, s.on.place, s.on.line.phases[s.owe.Step.Place-1], record.PhaseRow{}, false, "", record.ObligationRef{}, 0,
+	_, err := c.flow.EnterStep(ctx, tx, issue, s.owe.Step.Task, s.on.place, s.on.line.phases[s.owe.Step.Place-1], record.PhaseRow{}, nil, false, "", record.ObligationRef{}, 0,
 		time.Time{})
 	return err
 }
@@ -632,7 +662,7 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 			return err
 		}
 		o := r.owe.Owe
-		started, err := e.core.flow.StartStep(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason,
+		started, err := e.core.flow.StartStep(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role), s.handoff, s.reports, s.from, o.MovedBack, s.reason,
 			r.identity.ref, r.identity.generation, awaitSince(r.owe))
 		if err != nil {
 			return err
@@ -1025,7 +1055,7 @@ func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 		if err != nil {
 			return err
 		}
-		_, err = c.flow.EnterStep(ctx, tx, issue, m.line.task.Task, m.line.taskPlace(m.at), m.line.phases[m.at-1], report, m.at < m.from, "", record.ObligationRef{}, 0,
+		_, err = c.flow.EnterStep(ctx, tx, issue, m.line.task.Task, m.line.taskPlace(m.at), m.line.phases[m.at-1], report, nil, m.at < m.from, "", record.ObligationRef{}, 0,
 			time.Time{})
 		return err
 	}

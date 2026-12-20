@@ -1,41 +1,13 @@
 package plan
 
-// validate_steps.go holds the rules a plan's steps are checked by: Validate's check of the keys of
-// one join (joinKeyReasons), Supported's causes in the steps of a task (stepReasons, entered
-// through taskReasons, with the roles that read the implementer's pull request, readsPullRequest),
-// and the roles whose steps this release runs together (runsTogether, RolesThatRunTogether).
+// validate_steps.go holds the rules a plan's steps are checked by: Supported's causes in the steps of
+// a task (stepReasons, entered through taskReasons, with the roles that read the implementer's pull
+// request, readsPullRequest).
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 )
-
-// joinKeyReasons adds to found each key that two or more steps of one join of t name, the joins in
-// step order and the keys of each in the order of the step that names one a second time: the steps
-// of one key are one agent (AgentOf), and an agent does one step at a time, so no release runs
-// such steps together. A key that one step of the join names, and a step outside it names too,
-// is no cause here: the two steps run one after the other.
-func joinKeyReasons(t Task, found *reasons) {
-	for _, j := range joins(t.Steps) {
-		named := map[string]int{}
-		var duplicateKeys []string
-		for _, step := range j.steps {
-			if step.Key == "" {
-				continue
-			}
-			if named[step.Key]++; named[step.Key] == 2 {
-				duplicateKeys = append(duplicateKeys, step.Key)
-			}
-		}
-		for _, key := range duplicateKeys {
-			found.add(joinKey, t.ID, func() string {
-				return fmt.Sprintf("task %s runs the steps %s together, and %d of them name the key %s: the steps of one key are one agent, which does one step at a time.",
-					t.ID, quoted(j.word()), named[key], quoted(key))
-			})
-		}
-	}
-}
 
 // readsPullRequest is each role whose step reads the pull request of its task: the tester and the
 // reviewer judge its head, and the owner's acceptance reads the evidence of it. In a task with an
@@ -57,9 +29,10 @@ var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "accept
 // no task or that has a step of the type implementation, named by its first such step; each
 // step of a role that reads a pull request before the task's implementer step, in step order, named
 // by its word as the plan writes it; each step after the implementer's whose role defs
-// (RolesOf) gives the type implementation, in step order; and every join, named by its word as the
-// plan writes it, with another reason where a role is outside runsTogether. Public joins are staged
-// off, while the stored engine still needs that role policy. A task with no implementer that needs
+// (RolesOf) gives the type implementation, in step order; and each join that holds the owner's
+// step, named by its word as the plan writes it. Steps of any other roles may run together
+// (Step.Together), and the workflow core runs them as one group; the owner's acceptance runs
+// alone, since the owner signs off the work the steps before it passed. A task with no implementer that needs
 // other tasks and has no implementation-type step has none of the implementer causes: its steps
 // read the pull request Legion opens for it (readsPullRequest). The owner does the accepting
 // step, so a key on it but owner would name another agent.
@@ -136,32 +109,12 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 		}
 	}
 	for _, j := range joins(t.Steps) {
-		found.yet(joinOff, t.ID, func() string {
-			return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d.",
+		if !slices.ContainsFunc(j.steps, func(step Step) bool { return step.Key == "owner" }) {
+			continue
+		}
+		found.add(joinOwner, t.ID, func() string {
+			return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d, and one of them is the owner's acceptance, which runs alone: the owner signs off the work the steps before it passed.",
 				t.ID, quoted(j.word()), j.at, j.last())
 		})
-		if slices.ContainsFunc(j.steps, func(step Step) bool { return !runsTogether[step.Role] }) {
-			found.yet(joinRole, t.ID, func() string {
-				return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d, and this release runs together the steps of the tester and the reviewer alone.",
-					t.ID, quoted(j.word()), j.at, j.last())
-			})
-		}
 	}
-}
-
-// runsTogether is each role whose stored steps this release runs together with another step (Step.Together):
-// the tester and the reviewer, which each read the head of the implementer's pull request and
-// report on it, so the two read one head and the task returns once for both. A join of the
-// implementer, the planner or acceptance, or of a role the deployment or the issue's plan defines,
-// whatever its type, waits for a later release that says what such steps read and what their
-// return is.
-var runsTogether = map[string]bool{"tester": true, "reviewer": true}
-
-// RolesThatRunTogether is each role runsTogether holds, sorted: the roles whose steps this release
-// runs together with another step, so the starts of a join are exactly the starts of two of them
-// at one phase of one task, which the write of a start leaves side by side (record's
-// EnqueueStart). The answer is a fresh slice, so a caller that changes it leaves the next caller's
-// answer whole.
-func RolesThatRunTogether() []string {
-	return slices.Sorted(maps.Keys(runsTogether))
 }

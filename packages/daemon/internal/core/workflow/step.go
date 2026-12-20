@@ -37,11 +37,15 @@ func Step(s State, e Event) (State, []Effect) {
 }
 
 // stepping is one step under way: the state it writes, the effects it has emitted, each with the id
-// it minted from the state, and the time of its event.
+// it minted from the state, and the time of its event. group is the report of a member of a group
+// under way, whose moves the group takes in place of making (moveOn, returnWork); carry is the
+// report of each member of a group the move under way carries (Owe.GroupReports).
 type stepping struct {
 	s       State
 	effects []Effect
 	at      core.Time
+	group   *groupTake
+	carry   []GroupReport
 }
 
 func (st *stepping) emit(e Effect) core.EffectID {
@@ -65,8 +69,27 @@ func (st *stepping) spend(r Report) {
 	st.s.Applied = putApplied(st.s.Applied, Applied{Key: r.Key, Report: r.Body})
 }
 
+// report applies r. A report of a member of a group (reportMember) is read at the member's own
+// place (memberView), and the group takes what it came to (afterMemberReport).
 func report(s State, at core.Time, r Report) (State, []Effect) {
+	ti, member := reportMember(s, r)
+	var first int64
+	if member != 0 {
+		first = s.Tasks[ti].At
+		s.Tasks = putTask(s.Tasks, ti, memberView(s.Tasks[ti], member))
+	}
 	st := &stepping{s: s, at: at}
+	if member != 0 {
+		st.group = &groupTake{place: member}
+	}
+	st.reportOn(s, at, r)
+	if member != 0 {
+		st.afterMemberReport(ti, first)
+	}
+	return st.s, st.effects
+}
+
+func (st *stepping) reportOn(s State, at core.Time, r Report) (State, []Effect) {
 	if r.ReturnTo < 0 {
 		return st.refuse(400, "INVALID_RETURN_TO", invalidReturnToWords(r.ReturnTo))
 	}
@@ -287,6 +310,10 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 // owed to it there is mooted, no longer wanted, before the move writes it, so no obligation
 // outlives its task's standing.
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
+	if st.group != nil {
+		st.group.reported = true
+		return
+	}
 	if worked.Result == "" {
 		worked.Result = ResultPassed
 	}
@@ -325,6 +352,10 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // longer wanted; a return to its own place, the step run again, leaves nothing, and its entry
 // withdraws the start owed there as any entry does.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
+	if g := st.group; g != nil {
+		g.reported, g.failed, g.returnTo, g.reason = true, true, returnTo, reason
+		return
+	}
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.returnAttested(ti, carried) {
 		if !waited {
@@ -382,6 +413,10 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 	// result for the busy wait and the ready entry below, rather than the task the move passed in.
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	t = st.s.Tasks[ti]
+	if grouped(t) && isStepPlace(t, t.At) {
+		st.enterGroup(t, movedBack, carried, reason, ended)
+		return
+	}
 	step := t.Line[t.At-1]
 	claim := claimOf(st.s, t, t.At)
 	if step.Phase == Accepting {
@@ -394,7 +429,7 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason}, st.at)
+		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason, GroupReports: st.carry}, st.at)
 		st.tellEnded(ended)
 		return
 	}
@@ -427,12 +462,16 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		return
 	}
 	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1
-	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
+	run := Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true}
+	if grouped(t) {
+		run.StartHead = carried.Head
+	}
+	st.s.Runs = putRun(st.s.Runs, run)
 	if step.Role == Reviewer {
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
-		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent})
+		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent, GroupReports: st.carry})
 	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
 	if step.Phase == Merging && onMainByOwnPullRequest(t) {
@@ -453,9 +492,8 @@ const EffectAwaitAgent EffectKind = "await_agent"
 // agentBusyUnder says whether the step of t at its place waits for the agent identity rather than
 // starts (the engine's waitForAgent): a claim of it works the step of another task, running there
 // with no wait, or another task already waits for it. A task with no plan rows, a merge and a step
-// its owner works reserve no agent (stepAgentsAt). It reads the one step at the task's place: no
-// plan the daemon registers runs two steps together (plan.Refusals refuses every join), and the
-// pull request that turns joins back on gives this read the join's steps first.
+// its owner works reserve no agent (stepAgentsAt). The members of t's own group are not another
+// task: a member's busy read adds them (memberBusy, groupAgentRunning).
 func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agentIdentity) bool {
 	if t.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
 		return false

@@ -111,8 +111,7 @@ const (
 	noImplementer
 	readsBeforeImplementer
 	implementationAfter
-	joinOff
-	joinRole
+	joinOwner
 	noTaskBlock
 	roleName
 	roleTaken
@@ -130,7 +129,6 @@ const (
 	outsideIssueNeed
 	undefinedRole
 	longKey
-	joinKey
 	needsItself
 	causes // how many kinds there are
 )
@@ -148,8 +146,7 @@ var causeWords = [causes]string{
 	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
 	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
 	implementationAfter:    "steps of the type implementation after the step implementer",
-	joinOff:                "joins of steps",
-	joinRole:               "joins of a step of a role but the tester and the reviewer",
+	joinOwner:              "joins that hold the owner's acceptance",
 	noTaskBlock:            "plans with no task block",
 	roleName:               "roles the plan defines whose name Dispatch's step record cannot hold",
 	roleTaken:              "roles the plan defines whose name the deployment or Legion defines already",
@@ -167,7 +164,6 @@ var causeWords = [causes]string{
 	outsideIssueNeed:       "needs that name another issue",
 	undefinedRole:          "roles that neither the deployment nor the plan defines",
 	longKey:                "keys longer than an agent's name",
-	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
 }
 
@@ -241,15 +237,15 @@ func (r *reasons) refusals() []Refusal {
 // (Task.Unresolved), then each `needs` word that is a reference into another issue
 // (Task.OutsideIssue), naming that issue, each in the block's order, as FromBlocks fills them, then
 // each step whose key is longer than MostKeyBytes and each step that names a role neither d nor the
-// plan defines, refused once for each role at the first step of each task that names it, then each
-// key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
-// that need each other (cycles), named by its first task in id order with the chain from that
-// task. A type no list holds, and a role with no type or no model, are taken. It refuses no plan
-// for a step the plan lacks, and it holds a role's prompt to no bound of its own. The key of a join
-// is judged here although Supported refuses every public join in this release, so that no release
-// takes such a key. The other refusals of a plan no release carries out need an attribute or a
-// block that Supported refuses in this release, so the release that lifts that refusal adds them
-// here. Its reasons are bounded as reasons bounds each kind.
+// plan defines, refused once for each role at the first step of each task that names it; then one
+// cycle of each set of tasks that need each other (cycles), named by its first task in id order
+// with the chain from that task. A type no list holds, and a role with no type or no model, are
+// taken. It refuses no plan for a step the plan lacks, and it holds a role's prompt to no bound of
+// its own. Steps of any roles may run together, and two of them may name one key: the steps of one
+// key are one agent, which runs them in turn (the workflow core's group). The other refusals of a
+// plan no release carries out need an attribute or a block that Supported refuses in this release,
+// so the release that lifts that refusal adds them here. Its reasons are bounded as reasons bounds
+// each kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) == 0 {
@@ -324,7 +320,6 @@ func Validate(p Plan, d Deployment) []Refusal {
 				return fmt.Sprintf("step %d of task %s names the role %s, which neither the deployment nor the plan defines.", i+1, task.ID, quoted(step.Role))
 			})
 		}
-		joinKeyReasons(task, &found)
 	}
 	sets := cycles(p.Tasks)
 	for _, cycle := range sets {
@@ -814,9 +809,8 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // and bindings to another issue's workflow (Task.IssueRef), invalid owner keys, repeated roles
 // within a task, missing implementers and steps that read a pull request before their
 // implementer. It also refuses an implementation-type step after the implementer, whose agent
-// does that task's retro, and every public join of steps (Step.Together), with another reason for
-// a join that holds a role outside runsTogether. Types come from RolesOf, including roles the
-// plan defines.
+// does that task's retro. Steps of any roles may run together (Step.Together). Types come from
+// RolesOf, including roles the plan defines.
 //
 // Several tasks and their needs are supported: independent tasks run concurrently, and dependent
 // tasks start after their inputs pass their own steps, before attestation. A dependent task with

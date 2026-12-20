@@ -260,7 +260,10 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
-  groupReports : List GroupReport := []
+  /-- The places of the members whose report the group has taken (`record.PlanTask.JoinReported`). -/
+  groupTaken : List Int64 := []
+  /-- The earliest step a taken failure named to return to, 0 for none (`JoinReturnTo`). -/
+  groupReturnTo : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

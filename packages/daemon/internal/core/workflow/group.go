@@ -1,0 +1,636 @@
+package workflow
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+)
+
+// Steps a plan joins with `+` (LineStep.Together, as in `tester+reviewer`) are a group. A group is a
+// step place whose step is not joined to the one before it, and every later step place joined to
+// the one before it; the first step of a line is never joined (the store's plan_step_together
+// check). A task stands at the group's first member and its members run at once, on the head the
+// move into the group names, each at its own place as a view of the task (memberView). The report
+// of one member moves nothing: the group takes it (GroupTaken, GroupReturnTo) and moves once every
+// active member has reported on one head (settleGroup), on past its last member where each passed,
+// or back once, carrying every member's report. A task a failed member sent back into the middle of
+// a group stands at that member, and its active members are it and the joined steps after it; the
+// members before it must still hold a pass of the head the group moves on (unreadyEarlier).
+
+// groupAfter is each step place after place on t's line joined to the one before it, in order.
+func groupAfter(t Task, place int64) []int64 {
+	var places []int64
+	for p := place + 1; isStepPlace(t, p) && t.Line[p-1].Together; p++ {
+		places = append(places, p)
+	}
+	return places
+}
+
+// groupOf is the active group of t: its place, and each step place after it joined to the one
+// before it. A place that is no step place is a group of its own.
+func groupOf(t Task) []int64 {
+	if !isStepPlace(t, t.At) {
+		return []int64{t.At}
+	}
+	return append([]int64{t.At}, groupAfter(t, t.At)...)
+}
+
+// groupStart is the first member of the stored group that holds t's place: t's place, or the place
+// before each step joined to the one before it.
+func groupStart(t Task) int64 {
+	first := t.At
+	for first > 1 && isStepPlace(t, first) && isStepPlace(t, first-1) && t.Line[first-1].Together {
+		first--
+	}
+	return first
+}
+
+// wholeGroupOf is every member of the stored group that holds t's place, from its first.
+func wholeGroupOf(t Task) []int64 {
+	return groupOf(memberView(t, groupStart(t)))
+}
+
+// grouped says whether t stands in a group of more than one step.
+func grouped(t Task) bool {
+	return len(wholeGroupOf(t)) > 1
+}
+
+// memberView is t read at place, a member of its group: every per-step read of the core takes the
+// place a task stands at, and the member runs at its own.
+func memberView(t Task, place int64) Task {
+	t.At = place
+	return t
+}
+
+// groupMember is the place of the active member of t's group whose step role works, 0 for none.
+func groupMember(t Task, role string) int64 {
+	for _, p := range groupOf(t) {
+		if t.Line[p-1].Role == role {
+			return p
+		}
+	}
+	return 0
+}
+
+// groupTake is what a member's report came to under the report's group (stepping.group): whether
+// it reported at all (a pass or a fail: moveOn and returnWork take it in place of moving), whether
+// it failed, the step it named to return to and its reason.
+type groupTake struct {
+	place    int64
+	reported bool
+	failed   bool
+	returnTo int64
+	reason   string
+}
+
+// reportMember is the place of the member of a group a report is of, 0 for none: the report's role
+// works an active member of the running task the report scopes to (scopeTask), whose group holds
+// more than one step.
+func reportMember(s State, r Report) (int, int64) {
+	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
+	if !found {
+		return 0, 0
+	}
+	t := s.Tasks[ti]
+	if t.State != TaskRunning || !grouped(t) {
+		return ti, 0
+	}
+	return ti, groupMember(t, r.Role)
+}
+
+// afterMemberReport ends a member's report: the task stands at its group's first active member
+// again (first), the group takes the report where it was one, and settles.
+func (st *stepping) afterMemberReport(ti int, first int64) {
+	g := st.group
+	st.group = nil
+	t := st.s.Tasks[ti]
+	t.At = first
+	if g.reported {
+		t.GroupTaken = putPlace(t.GroupTaken, g.place)
+		if g.failed && g.returnTo > 0 && (t.GroupReturnTo == 0 || g.returnTo < t.GroupReturnTo) {
+			t.GroupReturnTo = g.returnTo
+		}
+	}
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	if g.reported {
+		st.forgetMember(t.ID, g.place)
+		st.settleGroup(ti)
+	}
+}
+
+func putPlace(places []int64, p int64) []int64 {
+	return put(places, p, cmp.Compare[int64])
+}
+
+// enterGroup starts each active member of t's group at its own place, as enter starts one step: a
+// member whose agent is busy, another task's or a member's started in this pass (memberBusy), waits
+// in the group and starts once that agent is free (startWaitingMembers). The owner is told the step
+// the move ended once.
+func (st *stepping) enterGroup(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
+	ti, _ := taskIndex(st.s.Tasks, t.ID)
+	t.GroupTaken, t.GroupReturnTo = nil, 0
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	for i, p := range groupOf(t) {
+		told := Notice{}
+		if i == 0 {
+			told = ended
+		}
+		st.enterMember(t, p, movedBack, carried, reason, told)
+	}
+}
+
+// enterMember starts t's member at place p, or leaves it waiting in the group where its agent is
+// busy: its row's last completion cleared and any start still owed for it withdrawn either way.
+func (st *stepping) enterMember(t Task, p int64, movedBack bool, carried Handoff, reason string, told Notice) {
+	view := memberView(t, p)
+	step := t.Line[p-1]
+	claim := claimOf(st.s, view, p)
+	if step.Phase == Accepting {
+		st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: p, Role: step.Role, Claim: claim})
+		st.tellEnded(told)
+		return
+	}
+	if st.memberBusy(view, step, claim) {
+		if row, stands := enteredRow(st.s, view, step); stands {
+			st.s.Rows = putRow(st.s.Rows, row)
+		}
+		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == p && o.Role == step.Role }, core.EntrySuperseded)
+		st.tellEnded(told)
+		return
+	}
+	st.enterReady(view, step, claim, movedBack, carried, reason, told, false, FailedInput{})
+}
+
+// memberBusy says whether the member of view's task at view's place waits for its agent: another
+// task holds or waits for it (agentBusy), or another member of the same group that has not
+// reported runs on it or is owed a start on it (groupAgentRunning).
+func (st *stepping) memberBusy(view Task, step LineStep, claim string) bool {
+	if view.ID == "" || claim == "" || step.Phase == Merging || step.Owner {
+		return false
+	}
+	return agentBusy(st.s, view, step, claim) || groupAgentRunning(st.s, view, view.At, agentOfStep(step, claim))
+}
+
+// groupAgentRunning says whether a member of t's group other than the one at place, whose report
+// the group has not taken, holds identity: the record's running agents where it reads them, else a
+// start owed to that member.
+func groupAgentRunning(s State, t Task, place int64, identity agentIdentity) bool {
+	members := wholeGroupOf(t)
+	if s.RunningAgentsKnown {
+		for _, o := range s.RunningAgents {
+			if o.Task == t.ID && o.Place != place && !o.ChildrenHeld && slices.Contains(members, o.Place) &&
+				!slices.Contains(t.GroupTaken, o.Place) && agentsMatch(identity, agentIdentity{planned: o.Agent, claim: o.ClaimAgent}) {
+				return true
+			}
+		}
+	}
+	for _, o := range s.Owed {
+		if o.Task != t.ID || o.Place == place || !slices.Contains(members, o.Place) || slices.Contains(t.GroupTaken, o.Place) {
+			continue
+		}
+		if other, ok := stepAt(t, o.Place); ok && agentsMatch(identity, agentOfStep(other, o.Claim)) {
+			return true
+		}
+	}
+	return false
+}
+
+// memberStarted says whether t's member at p was started in this round of its group: the group took
+// its report, a start of it is owed, or it runs, by the record's running agents where it reads
+// them and else by an open run of it.
+func memberStarted(s State, t Task, p int64) bool {
+	if slices.Contains(t.GroupTaken, p) || slices.ContainsFunc(s.Owed, func(o Owed) bool { return o.Task == t.ID && o.Place == p }) {
+		return true
+	}
+	if s.RunningAgentsKnown {
+		return slices.ContainsFunc(s.RunningAgents, func(o AgentOccupant) bool { return o.Task == t.ID && o.Place == p })
+	}
+	return slices.ContainsFunc(s.OpenRuns, func(u OpenRun) bool {
+		return u.Task == t.ID && u.Place == p && u.Generation == s.Generation
+	})
+}
+
+// startWaitingMembers starts each active member of the task at ti's group that waits in the group
+// for its agent (memberStarted false) and whose agent is now free, in place order. Its task carries
+// the report of the step whose work the group reads (workFromHandoff).
+func (st *stepping) startWaitingMembers(ti int) {
+	t := st.s.Tasks[ti]
+	if t.State != TaskRunning || !grouped(t) || st.s.Lingers {
+		return
+	}
+	for _, p := range groupOf(t) {
+		t = st.s.Tasks[ti]
+		if memberStarted(st.s, t, p) {
+			continue
+		}
+		view := memberView(t, p)
+		step := t.Line[p-1]
+		claim := claimOf(st.s, view, p)
+		if step.Phase == Accepting || st.memberBusy(view, step, claim) {
+			continue
+		}
+		st.enterReady(view, step, claim, false, workFromHandoff(st.s, t), "", Notice{}, false, FailedInput{})
+	}
+}
+
+// workFromHandoff is the report of the step whose work t's group reads: the first step before the
+// group's first member of the type implementation (returnTarget), as its row holds it.
+func workFromHandoff(s State, t Task) Handoff {
+	first := memberView(t, groupStart(t))
+	from := returnTarget(first)
+	if from == 0 {
+		return Handoff{}
+	}
+	step := t.Line[from-1]
+	return handoffOfRow(rowAt(s.Rows, t.ID, from, step.Role), step.Phase)
+}
+
+// handoffOfRow is row's report as a next task carries it, its word that of phase where row's role
+// writes it.
+func handoffOfRow(row Row, phase Phase) Handoff {
+	word, writer := handoffOf(phase)
+	if writer != row.Role {
+		word = ""
+	}
+	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
+		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
+}
+
+// forgetMember forgets that the member of task at place holds its agent: the group took its report.
+func (st *stepping) forgetMember(task string, place int64) {
+	if !st.s.RunningAgentsKnown {
+		return
+	}
+	st.s.RunningAgents = slices.DeleteFunc(slices.Clone(st.s.RunningAgents), func(o AgentOccupant) bool {
+		return o.Task == task && o.Place == place
+	})
+	if len(st.s.RunningAgents) == 0 {
+		st.s.RunningAgents = nil
+	}
+}
+
+// memberReport is one active member as the group reads it when it settles: its place, step, row and
+// run, the head its report is of, whether it passed, and for a reviewer what its round comes to now.
+type memberReport struct {
+	place       int64
+	step        LineStep
+	row         Row
+	entry       Run
+	head        string
+	passed      bool
+	reviewer    bool
+	waiting     bool
+	invalidated bool
+	onItsWay    bool
+	reason      string
+}
+
+// groupHead is the head the members of t's group report on: the head of its pull request where the
+// record holds one, else the head its runs started on; "" where neither names one.
+func groupHead(s State, t Task) string {
+	if s.PullRequest.State != "" && s.PullRequest.Head != "" {
+		return s.PullRequest.Head
+	}
+	for _, p := range groupOf(t) {
+		if run, ok := entryRun(s.Runs, t.ID, p, t.Line[p-1].Role); ok && run.StartHead != "" {
+			return run.StartHead
+		}
+	}
+	return ""
+}
+
+// readMember is the member of t at p as settleGroup reads it. A report that names no commit is of
+// the head its run started on. The reviewer's report is its round, read again now (reviewRound):
+// the head its decision read, approved or not; an approval that stands and waits only on GitHub's
+// merge state passes (waiting), and a round that no longer ends needs the reviewer again
+// (invalidated), unless a push is on its way from the approved head (onItsWay).
+func (st *stepping) readMember(t Task, p int64) memberReport {
+	step := t.Line[p-1]
+	view := memberView(t, p)
+	row := rowAt(st.s.Rows, t.ID, p, step.Role)
+	entry, _ := entryRun(st.s.Runs, t.ID, p, step.Role)
+	m := memberReport{place: p, step: step, row: row, entry: entry, head: cmp.Or(row.Commit, entry.StartHead)}
+	if step.Phase != Reviewing {
+		m.passed = row.Verdict == VerdictPass
+		return m
+	}
+	m.reviewer = true
+	r := reviewRound(st.s, view, row, st.at)
+	m.waiting, m.onItsWay = approvalWaits(st.s, view, row)
+	m.passed = r.outcome == roundApproved || m.waiting
+	m.invalidated = r.outcome != roundApproved && r.outcome != roundRejected && !m.waiting && !m.onItsWay
+	m.reason = r.body
+	switch {
+	case r.outcome == roundRejected && row.Decision.State != DecisionChangesRequested:
+		m.head = groupHead(st.s, t)
+	default:
+		m.head = row.Decision.Head
+	}
+	return m
+}
+
+// approvalWaits says, of the round of view's reviewer at its place, whether an approval stands on
+// the head of each pull request of the round that waits on GitHub's merge state (waiting) and
+// whether a push is on its way from an approved head (onItsWay): the task's own pull request, and
+// for the task that works the links each open linked one that merges in the round.
+func approvalWaits(s State, view Task, row Row) (waiting, onItsWay bool) {
+	check := func(pr PullRequest, d ReviewDecision) {
+		if d.State != DecisionApproved {
+			return
+		}
+		if codeOnItsWay(pr) {
+			onItsWay = true
+			return
+		}
+		if roundWaitsOnMergeState(d, pr) {
+			waiting = true
+		}
+	}
+	if s.PullRequest.State != "" {
+		check(s.PullRequest, row.Decision)
+	}
+	if worksLinks(view) {
+		for _, other := range s.Linked {
+			if other.State == PullRequestOpen && mergesInRound(other, false) {
+				check(other, other.Decision)
+			}
+		}
+	}
+	return waiting, onItsWay
+}
+
+// settleGroup moves the task at ti, which stands at a group, once every active member has reported
+// (GroupTaken), and does nothing before that:
+//
+//   - a push is on its way from a reviewer's approved head: every report stays, and the group waits
+//     for the head the push brings;
+//   - a member's report is of another head than the group's (groupHead), or a reviewer's round no
+//     longer ends: each such member starts again on that head, and the group waits for it
+//     (rerunMembers);
+//   - a member before the active ones holds no pass of that head: the task enters the group again
+//     from the earliest such member (unreadyEarlier);
+//   - a member failed: the task returns once, to the earliest step the failed reports name
+//     (returnGroup), carrying every member's report;
+//   - each passed, and a reviewer's approval waits only on GitHub's merge state: the group waits
+//     for GitHub's answer;
+//   - each passed on one head: the task moves on past the group's last member once (passGroup),
+//     carrying every member's report.
+func (st *stepping) settleGroup(ti int) {
+	t := st.s.Tasks[ti]
+	if t.State != TaskRunning || !grouped(t) {
+		return
+	}
+	members := groupOf(t)
+	for _, p := range members {
+		if !slices.Contains(t.GroupTaken, p) {
+			st.startWaitingMembers(ti)
+			return
+		}
+	}
+	reports := make([]memberReport, len(members))
+	for i, p := range members {
+		reports[i] = st.readMember(t, p)
+		if reports[i].onItsWay {
+			return
+		}
+	}
+	head := groupHead(st.s, t)
+	var stale []memberReport
+	for _, m := range reports {
+		if head != "" && (m.head != head || m.invalidated) {
+			stale = append(stale, m)
+		}
+	}
+	if len(stale) > 0 {
+		st.rerunMembers(ti, reports, stale, head)
+		return
+	}
+	if earliest := unreadyEarlier(st.s, t, head); earliest != 0 {
+		st.enterGroupAgain(ti, earliest)
+		return
+	}
+	failed := slices.ContainsFunc(reports, func(m memberReport) bool { return !m.passed })
+	if failed {
+		st.returnGroup(ti, reports)
+		return
+	}
+	if slices.ContainsFunc(reports, func(m memberReport) bool { return m.waiting }) {
+		return
+	}
+	st.passGroup(ti, reports)
+}
+
+// unreadyEarlier is the earliest member of t's stored group before its active ones whose row holds
+// no pass of head, 0 for none: a member that passed before the task went back into the group on
+// another head has not judged the head the group moves on.
+func unreadyEarlier(s State, t Task, head string) int64 {
+	for _, p := range wholeGroupOf(t) {
+		if p >= t.At {
+			return 0
+		}
+		step := t.Line[p-1]
+		row := rowAt(s.Rows, t.ID, p, step.Role)
+		pass := row.Verdict == VerdictPass
+		reported := row.Commit
+		if step.Phase == Reviewing {
+			pass, reported = row.Decision.State == DecisionApproved, row.Decision.Head
+		}
+		if !pass || head != "" && reported != head {
+			return p
+		}
+	}
+	return 0
+}
+
+// enterGroupAgain enters the task at ti's group again from its member at place, earlier than the one
+// it stands at: every member from there runs again on the group's head.
+func (st *stepping) enterGroupAgain(ti int, place int64) {
+	t := st.s.Tasks[ti]
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && slices.Contains(groupOf(t), o.Place) }, core.NoLongerWanted)
+	t.At = place
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	reason := fmt.Sprintf("the step at place %d of task %s of %s passed on another head than the one the steps it runs together with report on, so it runs again with them", place, t.ID, st.s.Issue)
+	st.enter(t, false, workFromHandoff(st.s, t), reason, Notice{})
+}
+
+// rerunMembers starts again each member of stale, whose report is of another head than head or
+// whose review round no longer ends, on head: the group takes its report back, its row's last
+// completion is cleared, and its task says why. A failure of a step that named a step to return to
+// among them takes the named step back too (GroupReturnTo), since the report that named it is gone.
+func (st *stepping) rerunMembers(ti int, reports, stale []memberReport, head string) {
+	t := st.s.Tasks[ti]
+	said := make([]string, len(reports))
+	for i, m := range reports {
+		said[i] = fmt.Sprintf("step %d (%s) on %s", m.place, m.step.Role, m.head)
+	}
+	reason := fmt.Sprintf("the steps that run together reported on different heads: %s, and the pull request's head is %s, so each step whose report is of another head runs again on %s; a report counts for the head its handoff record names",
+		strings.Join(said, ", "), head, head)
+	for _, m := range stale {
+		if m.invalidated {
+			reason = fmt.Sprintf("the review round no longer ends on the current pull requests, so the reviewer runs again on %s; each step's report must still decide the work it reads", head)
+			break
+		}
+	}
+	for _, m := range stale {
+		t.GroupTaken = slices.DeleteFunc(slices.Clone(t.GroupTaken), func(p int64) bool { return p == m.place })
+		if !m.reviewer && !m.passed {
+			t.GroupReturnTo = 0
+		}
+	}
+	if len(t.GroupTaken) == 0 {
+		t.GroupTaken = nil
+	}
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	for _, m := range stale {
+		st.enterMember(st.s.Tasks[ti], m.place, false, Handoff{Head: head}, reason, Notice{})
+	}
+}
+
+// memberEnding is the phase-finished notice and the end of the run of member m of t.
+func memberEnding(s State, t Task, m memberReport) (Notice, StepRecord) {
+	view := memberView(t, m.place)
+	return endingOf(s, view, m.step.Phase, m.row, m.entry)
+}
+
+// groupReportsOf is the report of each member of reports, in place order: the head its report is
+// of, its verdict, and its role's row. The move the group makes carries them (Owe.GroupReports).
+func groupReportsOf(reports []memberReport) []GroupReport {
+	out := make([]GroupReport, len(reports))
+	for i, m := range reports {
+		verdict := m.row.Verdict
+		if m.reviewer {
+			verdict = m.row.Decision.State
+		}
+		out[i] = GroupReport{Place: m.place, Head: m.head, Verdict: verdict, Report: m.row.Report, Role: m.step.Role,
+			Record: m.row.Record, Version: m.row.Version, Session: m.row.Session, Summary: m.row.Summary}
+	}
+	return out
+}
+
+// carriedOf is the report the group's move carries as its own: the reviewer's where a reviewer is a
+// member, else the first failed member's on a return and the first member's on a pass.
+func carriedOf(reports []memberReport, failed bool) memberReport {
+	if i := slices.IndexFunc(reports, func(m memberReport) bool { return m.reviewer && (!failed || !m.passed) }); i >= 0 {
+		return reports[i]
+	}
+	if failed {
+		if i := slices.IndexFunc(reports, func(m memberReport) bool { return !m.passed }); i >= 0 {
+			return reports[i]
+		}
+	}
+	return reports[0]
+}
+
+// returnGroup returns the task at ti once, every member having reported on one head and at least
+// one failed: to the earliest step a failed member names, the step GroupReturnTo holds for a
+// failed member that is no reviewer where a failure named one, and the step a failure that names
+// none returns to (returnPlace) for every other. Each member's step is told finished, and each
+// member's run ends with its own report: passed, or failed and returned to that step. The move
+// carries every member's report, and a rejected review's reason.
+func (st *stepping) returnGroup(ti int, reports []memberReport) {
+	t := st.s.Tasks[ti]
+	fallback := returnPlace(memberView(t, t.At), 0)
+	var earliest int64
+	for _, m := range reports {
+		if m.passed {
+			continue
+		}
+		named := fallback
+		if !m.reviewer && t.GroupReturnTo > 0 {
+			named = t.GroupReturnTo
+		}
+		if earliest == 0 || named < earliest {
+			earliest = named
+		}
+	}
+	carried := carriedOf(reports, true)
+	handoff := handoffOfRow(carried.row, carried.step.Phase)
+	reason := ""
+	if carried.reviewer && !carried.passed {
+		reason = carried.reason
+	}
+	var ended Notice
+	var worked StepRecord
+	for _, m := range reports {
+		notice, run := memberEnding(st.s, t, m)
+		if m.place == carried.place {
+			ended, worked = notice, run
+			continue
+		}
+		st.tellEnded(notice)
+		run.Result = ResultPassed
+		if !m.passed {
+			run.Result, run.ReturnedTo = ResultFailed, earliest
+		}
+		st.emit(Effect{Kind: EffectEndStep, Step: run})
+	}
+	t.GroupTaken, t.GroupReturnTo = nil, 0
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.carry = groupReportsOf(reports)
+	st.returnWork(ti, earliest, handoff, reason, ended, worked)
+	st.carry = nil
+}
+
+// passGroup moves the task at ti on once past its group's last member, every member having passed
+// on one head: each member's step is told finished and its run ends passed, and the move carries
+// every member's report.
+func (st *stepping) passGroup(ti int, reports []memberReport) {
+	t := st.s.Tasks[ti]
+	carried := carriedOf(reports, false)
+	handoff := handoffOfRow(carried.row, carried.step.Phase)
+	var ended Notice
+	var worked StepRecord
+	for _, m := range reports {
+		notice, run := memberEnding(st.s, t, m)
+		if m.place == carried.place {
+			ended, worked = notice, run
+			continue
+		}
+		st.tellEnded(notice)
+		run.Result = ResultPassed
+		st.emit(Effect{Kind: EffectEndStep, Step: run})
+	}
+	t.GroupTaken, t.GroupReturnTo = nil, 0
+	t.At = reports[len(reports)-1].place
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.carry = groupReportsOf(reports)
+	st.moveOn(ti, handoff, ended, worked)
+	st.carry = nil
+}
+
+// reviewGroup takes the report of each active reviewer of the task at ti's group whose round has
+// ended since (reviewRound: approved, or rejected, as the attestation of its inputs allows), and
+// settles the group: the reviewer's report is the end of its round, which a review on GitHub can
+// bring after its completion.
+func (st *stepping) reviewGroup(ti int) {
+	t := st.s.Tasks[ti]
+	if t.State != TaskRunning || !grouped(t) {
+		return
+	}
+	for _, p := range groupOf(t) {
+		step := t.Line[p-1]
+		if step.Phase != Reviewing || slices.Contains(t.GroupTaken, p) {
+			continue
+		}
+		view := memberView(t, p)
+		row := rowAt(st.s.Rows, t.ID, p, step.Role)
+		r := reviewRound(st.s, view, row, st.at)
+		take := false
+		switch r.outcome {
+		case roundApproved:
+			take = st.approveAttestation(view, row)
+		case roundRejected:
+			take = st.rejectedAttestation(view, row)
+		}
+		if take {
+			t = st.s.Tasks[ti]
+			t.GroupTaken = putPlace(t.GroupTaken, p)
+			st.s.Tasks = putTask(st.s.Tasks, ti, t)
+			st.forgetMember(t.ID, p)
+		}
+	}
+	st.settleGroup(ti)
+}
