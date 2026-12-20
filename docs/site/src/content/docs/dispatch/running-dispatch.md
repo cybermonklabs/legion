@@ -792,9 +792,12 @@ the use of the other servers or programs. A call that only the App's own credent
 the webhook redelivery sweep's, the installation list, an installation lookup or a token mint, is
 charged to no installation, so neither own count holds it: the line's `app_jwt_own` counts those
 calls instead, every one GitHub answered since the server started, by the part of Dispatch that
-made them. `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,
-under the installation `app-<id>`), a call GitHub did not answer among them, with the status class
-`error`. No count holds a call to GitHub's `GET /rate_limit` endpoint, nor an answer of
+made them. The sweep's calls count there under `webhook_redelivery`, except its request for a
+failed delivery its daily lateness check found the 30-second look-back missed, which counts under
+`webhook_redelivery_late` ([webhook redelivery](/legion/dispatch/server/webhook-redelivery/)). `/metrics` counts
+them with every other call (`envoy_dispatch_github_requests_total`, under the installation
+`app-<id>`), a call GitHub did not answer among them, with the status class `error`. No count
+holds a call to GitHub's `GET /rate_limit` endpoint, nor an answer of
 `304 Not Modified`, which GitHub does not charge. A read of a repository that is named
 `rate_limit` is counted.
 

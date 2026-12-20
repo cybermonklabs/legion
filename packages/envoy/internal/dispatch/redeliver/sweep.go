@@ -52,11 +52,12 @@ const (
 	// passes, the cursor less cursorOverlap, is the sweeper's.
 	listingLookback = 30 * time.Second
 	// latenessCheckEvery is how often a running sweep lists its newest attempts back to its cursor
-	// less cursorOverlap, as it did before listingLookback, to find a failed attempt GitHub logged
-	// more than listingLookback below the newest one the sweep before judged: it asks for each such
-	// one no sweep has read, logs it with how far below that attempt it lies, and counts its request
-	// under LateCaller. So listingLookback is a bound production measures, not one it assumes. The
-	// check costs one sweep a day about cursorOverlap's worth of listing more.
+	// less cursorOverlap, the floor every listing's time bound keeps, to find each failed attempt
+	// GitHub logged more than listingLookback below the newest one the sweep before judged and no
+	// sweep decided its delivery from: it decides that delivery as any other, logs the attempt with
+	// how far below the judged one it lies, and counts any request for it under LateCaller. So
+	// listingLookback is a bound production measures, not one it assumes. The check costs one
+	// sweep a day about cursorOverlap less listingLookback of listing more.
 	latenessCheckEvery = 24 * time.Hour
 	// firstBackoff and maxBackoff bound the pause between two redelivery requests for one
 	// delivery GitHub keeps failing, doubling from the first to the longest (requestBackoff).
@@ -182,9 +183,10 @@ type Report struct {
 	// that window cost it; a sweep given a window of its own (Options.Since) reads no index and
 	// counts none.
 	IndexEntries int
-	// LatenessCheck is the day's running sweep that listed its newest attempts back to its cursor
-	// less cursorOverlap (latenessCheckEvery), and Late counts the failed deliveries it found there
-	// that no sweep had read, each logged and asked for under LateCaller.
+	// LatenessCheck says the sweep listed its newest attempts back to its cursor less cursorOverlap
+	// for the day's lateness check (latenessCheckEvery), or took up the rest of such a listing; Late
+	// counts the failed attempts it found there that no sweep had decided their delivery from, each
+	// logged, and any request for it made under LateCaller.
 	LatenessCheck bool
 	Late          int
 	Decisions     []Decision
@@ -231,7 +233,8 @@ func (r Report) Count(outcome Outcome) int {
 type Options struct {
 	// Since lists the attempts delivered at or after it. Zero is the running sweep's window: its
 	// newest attempts back to the newest one its cursor says was judged less listingLookback (or
-	// its cursor less cursorOverlap, when the cursor names none), or the last 72 hours with no
+	// its cursor less cursorOverlap, when the cursor names none, and once a day for the lateness
+	// check, latenessCheckEvery), or the last 72 hours with no
 	// cursor, then the rest of any listing an earlier sweep left unfinished; a complete sweep
 	// advances the cursor. A sweep with Since set lists back to it, then takes up where an earlier
 	// sweep with Since set stopped at its cap (sinceProgressKey), and leaves the cursor and the
@@ -353,7 +356,8 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	defer githubreads.Finish(caller, attempt, s.GitHubReads, s.Logger)
 	report, err := s.Sweep(ctx, Options{})
 	if err != nil {
-		s.Logger.Warn("webhook redelivery sweep failed", append(append([]any{"error", err}, s.hookAttrs()...), report.costAttrs()...)...)
+		s.Logger.Warn("webhook redelivery sweep failed", append(append([]any{"error", err}, s.hookAttrs()...),
+			append(report.costAttrs(), "lateness_check", report.LatenessCheck, "late", report.Late)...)...)
 		return
 	}
 	attrs := append([]any{
@@ -432,9 +436,9 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		//
 		// Once a day the listing of the newest attempts below a judged attempt goes back to the
 		// floor instead (latenessCheckEvery), and a failed attempt past where listingLookback would
-		// have ended it that no sweep read is one the look-back missed (sweepRun.lateCheck). A
-		// cursor that names no check starts the day at this sweep, so the first check comes a day
-		// after a build with it first writes its cursor.
+		// have ended it that no sweep decided its delivery from is one the look-back missed
+		// (segment.check). A cursor that names no check starts the day at this sweep, so the first
+		// check comes a day after it.
 		run.checked = cursor.Checked
 		if run.checked.IsZero() {
 			run.checked = now
@@ -448,7 +452,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 			head.bound = later(cursor.Judged.DeliveredAt.Add(-listingLookback), floor)
 			head.judged = cursor.Judged.ID
 			if !now.Before(run.checked.Add(latenessCheckEvery)) {
-				run.lateCheck = &lateCheck{end: head, judged: cursor.Judged.DeliveredAt}
+				head.check = &lateCheck{end: segment{bound: head.bound, judged: head.judged}, judged: cursor.Judged.DeliveredAt}
 				head.bound = floor
 				run.checked = now
 				run.report.LatenessCheck = true
@@ -523,7 +527,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 			run.report.Complete = false
 			break
 		}
-		if _, limited, err := run.act(open.guid, []githubapp.Delivery{open.record.Delivery}, run.delivered[open.guid], false); limited || err != nil {
+		if _, limited, err := run.act(open.guid, []githubapp.Delivery{open.record.Delivery}, run.delivered[open.guid], nil); limited || err != nil {
 			run.keepProgress()
 			return run.report, err
 		}
@@ -619,6 +623,9 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		decision.Outcome = Closed
 		return decision, false, nil
 	}
+	// stored is the record as the bucket holds it, which a delivery that waits writes again with
+	// only its newest decided attempt moved (record.Seen).
+	stored := current
 	if current.InFlight {
 		if s.now().Before(current.claimEndsAt()) {
 			decision.Outcome = ClaimedElsewhere
@@ -638,6 +645,12 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		// itself and Delivery, so this is the record the claimant decided to ask from, and the
 		// delivery is decided, and asked for, again.
 		current.InFlight, current.ClaimedAt = false, time.Time{}
+	}
+	// The record keeps the newest failed attempt a sweep decided the delivery from (record.Seen),
+	// written with whatever this decision writes.
+	seenMoved := attempts[0].ID > current.Seen
+	if seenMoved {
+		current.Seen = attempts[0].ID
 	}
 	requests := current.Attempts + current.Refusals
 	first := firstDeliveredAt(current, attempts)
@@ -683,10 +696,17 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		}
 		if written {
 			revision = indexed
+			seenMoved = false
 		}
 	}
 	if now.Before(current.NextAttemptAt) {
 		decision.Outcome = Waiting
+		if seenMoved && revision != 0 && !dryRun {
+			stored.Seen = current.Seen
+			if _, _, err := s.writeRecord(guid, &stored, revision, now); err != nil {
+				return decision, false, err
+			}
+		}
 		return decision, false, nil
 	}
 	if dryRun {

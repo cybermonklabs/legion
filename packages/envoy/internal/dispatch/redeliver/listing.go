@@ -50,19 +50,39 @@ type listingProgress struct {
 // attempt older than Bound and, when Judged is not zero, no newer by GitHub's id than the attempt
 // it names (segment.ends). Judged is the one the head a sweep left unfinished named, so the sweep
 // that takes up the rest of that head still reads an attempt GitHub lists above it, whatever its
-// time, as the head would have.
+// time, as the head would have. Check, on the rest of the day's lateness check's head, is what
+// that check measures against, so the sweep that takes it up goes on finding what the look-back
+// missed.
 type stretch struct {
-	Next   string    `json:"next"`
-	Bound  time.Time `json:"bound"`
-	Judged int64     `json:"judged,omitempty"`
+	Next   string      `json:"next"`
+	Bound  time.Time   `json:"bound"`
+	Judged int64       `json:"judged,omitempty"`
+	Check  *checkState `json:"check,omitempty"`
+}
+
+// checkState is the day's lateness check as an owed stretch keeps it (lateCheck): where
+// listingLookback would have ended the check's head, End and EndJudged, the time GitHub gave the
+// attempt the cursor named judged, JudgedAt, and whether the check had read past that end, Past.
+type checkState struct {
+	End       time.Time `json:"end"`
+	EndJudged int64     `json:"end_judged,omitempty"`
+	JudgedAt  time.Time `json:"judged_at"`
+	Past      bool      `json:"past,omitempty"`
 }
 
 func (p listingProgress) held() bool { return !p.At.IsZero() }
 
 func (p listingProgress) same(q listingProgress) bool {
 	return p.At.Equal(q.At) && p.Judged == q.Judged && slices.EqualFunc(p.Owed, q.Owed, func(a, b stretch) bool {
-		return a.Next == b.Next && a.Bound.Equal(b.Bound) && a.Judged == b.Judged
+		return a.Next == b.Next && a.Bound.Equal(b.Bound) && a.Judged == b.Judged && sameCheck(a.Check, b.Check)
 	})
+}
+
+func sameCheck(a, b *checkState) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.End.Equal(b.End) && a.EndJudged == b.EndJudged && a.JudgedAt.Equal(b.JudgedAt) && a.Past == b.Past
 }
 
 // segment is one stretch of GitHub's listing a sweep reads: from the page link from, or from the
@@ -70,13 +90,16 @@ func (p listingProgress) same(q listingProgress) bool {
 // stretch of the newest attempts the sweep reads first; stored is one the bucket's progress named,
 // whose link an earlier sweep kept. judged is GitHub's id of the newest attempt the sweep before
 // judged (cursorRecord.Judged), on a head whose cursor names one and on the rest of such a head
-// that a later sweep takes up (stretch.Judged), and zero when there is none.
+// that a later sweep takes up (stretch.Judged), and zero when there is none. check is the day's
+// lateness check, on its head and on the rest of that head a later sweep takes up, and nil on
+// every other segment.
 type segment struct {
 	from   string
 	bound  time.Time
 	head   bool
 	stored bool
 	judged int64
+	check  *lateCheck
 }
 
 // ends reports whether attempt lies past the end of the segment: older than its bound and, on a
@@ -87,9 +110,37 @@ func (s segment) ends(attempt githubapp.Delivery) bool {
 }
 
 // owedFrom is the rest of the segment from the page link next, kept as progress: it ends where the
-// segment ends, judged attempt included, so no sweep that takes it up ends it sooner.
+// segment ends, judged attempt included, so no sweep that takes it up ends it sooner, and it keeps
+// the day's lateness check the segment carries.
 func (s segment) owedFrom(next string) stretch {
-	return stretch{Next: next, Bound: s.bound, Judged: s.judged}
+	return stretch{Next: next, Bound: s.bound, Judged: s.judged, Check: s.check.state()}
+}
+
+// lateCheck is what the day's lateness check measures its listing against (latenessCheckEvery):
+// end, where listingLookback would have ended the check's head; judged, the time GitHub gave the
+// attempt the cursor named judged, below which it measures how late a missed attempt lies; and
+// past, that the listing has read past end, after which a failed attempt no sweep read is one the
+// look-back missed (unread).
+type lateCheck struct {
+	end    segment
+	judged time.Time
+	past   bool
+}
+
+func (c *lateCheck) state() *checkState {
+	if c == nil {
+		return nil
+	}
+	return &checkState{End: c.end.bound, EndJudged: c.end.judged, JudgedAt: c.judged, Past: c.past}
+}
+
+// lateCheck is the check a stretch keeps, as far past the look-back's end as it had read when
+// keepPast, and from before that end otherwise.
+func (c *checkState) lateCheck(keepPast bool) *lateCheck {
+	if c == nil {
+		return nil
+	}
+	return &lateCheck{end: segment{bound: c.End, judged: c.EndJudged}, judged: c.JudgedAt, past: keepPast && c.Past}
 }
 
 // defaultDecisions is how many deliveries a running sweep decides, at most, before it stops at
@@ -146,20 +197,8 @@ type sweepRun struct {
 	// with its cursor, and a sweep that moves its progress past a head page with that progress.
 	judged *judgedAttempt
 	// checked is the start of the last lateness check, which a complete running sweep writes with
-	// its cursor: its own start when it is the day's check. lateCheck is the day's check, nil on
-	// any other sweep, and pastLookback that its head has read past where listingLookback would
-	// have ended it.
-	checked      time.Time
-	lateCheck    *lateCheck
-	pastLookback bool
-}
-
-// lateCheck is what the day's lateness check measures its head against (latenessCheckEvery):
-// where listingLookback would have ended it (end), and the time GitHub gave the attempt the cursor
-// named judged, below which the check measures how late each missed attempt lies.
-type lateCheck struct {
-	end    segment
-	judged time.Time
+	// its cursor: its own start when it is the day's check, or takes up the rest of one.
+	checked time.Time
 }
 
 // newRun starts a sweep. Its context observes every request the sweep's GitHub client sends
@@ -274,7 +313,10 @@ func (r *sweepRun) atDecisionCap() bool {
 // down past the end of each (segment.ends): below the oldest bound and, where a stretch names a
 // judged attempt, no newer by id than the oldest one named. That rereads what lies between them,
 // already decided, and keeps the progress to two stretches however many sweeps are cut short.
-// Nothing GitHub no longer keeps is listed.
+// Nothing GitHub no longer keeps is listed. A stretch that is the rest of the day's lateness
+// check's head makes the backlog that check's (lateCheck): taken up alone, as far past the
+// look-back's end as the check had read; read on from a newer stretch, from before that end, which
+// the backlog then reads past again.
 func (r *sweepRun) resume(held listingProgress, head segment) {
 	r.progress, r.saved, r.head = held, held, head
 	if len(held.Owed) == 0 {
@@ -282,6 +324,7 @@ func (r *sweepRun) resume(held listingProgress, head segment) {
 	}
 	r.report.Resumed = true
 	bound, judged := held.Owed[0].Bound, held.Owed[0].Judged
+	check := held.Owed[0].Check.lateCheck(true)
 	for _, owed := range held.Owed[1:] {
 		if owed.Bound.Before(bound) {
 			bound = owed.Bound
@@ -289,8 +332,15 @@ func (r *sweepRun) resume(held listingProgress, head segment) {
 		if owed.Judged != 0 && (judged == 0 || owed.Judged < judged) {
 			judged = owed.Judged
 		}
+		if check == nil {
+			check = owed.Check.lateCheck(false)
+		}
 	}
-	r.backlog = &segment{from: held.Owed[0].Next, bound: later(bound, r.now.Add(-retention)), stored: true, judged: judged}
+	r.backlog = &segment{from: held.Owed[0].Next, bound: later(bound, r.now.Add(-retention)), stored: true, judged: judged, check: check}
+	if check != nil && r.continuous {
+		r.report.LatenessCheck = true
+		r.checked = r.now
+	}
 }
 
 func later(a, b time.Time) time.Time {
@@ -376,9 +426,10 @@ func (r *sweepRun) listingFailed(seg segment, err error) error {
 // outcome recorded (finished), and whether a rate limit stopped the sweep. A delivery is decided
 // once per sweep, from the page that holds its newest failed attempt. One whose OK redelivery alone
 // the page holds is decided too when its record is open, which closes it (openRedelivered). On the
-// day's lateness check, a delivery whose newest failed attempt lies past where listingLookback
-// would have ended the head, that GitHub recorded no OK attempt for and that no sweep has read
-// (unread), is one the look-back missed: it is decided as any other, and reported late (act).
+// day's lateness check (seg.check), a delivery whose newest failed attempt lies past where
+// listingLookback would have ended the check's head, and that no sweep has decided from that
+// attempt or a newer one (unread), is one the look-back missed: it is decided as any other, and
+// reported late (act).
 func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reached, finished, limited bool, err error) {
 	failed := map[string][]githubapp.Delivery{}
 	var order []string
@@ -390,8 +441,8 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 			reached = true
 			break
 		}
-		if seg.head && r.lateCheck != nil && !r.pastLookback && r.lateCheck.end.ends(attempt) {
-			r.pastLookback = true
+		if seg.check != nil && !seg.check.past && seg.check.end.ends(attempt) {
+			seg.check.past = true
 		}
 		r.report.DeliveriesInWindow++
 		guid := attempt.GUID
@@ -406,7 +457,7 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 		r.report.Listed++
 		if _, seen := failed[guid]; !seen {
 			order = append(order, guid)
-			pastLookback[guid] = seg.head && r.pastLookback
+			pastLookback[guid] = seg.check != nil && seg.check.past
 		}
 		failed[guid] = append(failed[guid], attempt)
 	}
@@ -418,13 +469,17 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 		if r.halted() {
 			return reached, false, false, nil
 		}
-		delivered, late := okHere[guid] || r.delivered[guid], false
-		if pastLookback[guid] && !delivered {
-			if late, err = r.unread(guid); err != nil {
+		var late *lateCheck
+		if pastLookback[guid] {
+			unread, err := r.unread(guid, failed[guid][0].ID)
+			if err != nil {
 				return reached, false, false, err
 			}
+			if unread {
+				late = seg.check
+			}
 		}
-		left, limited, err := r.act(guid, failed[guid], delivered, late)
+		left, limited, err := r.act(guid, failed[guid], okHere[guid] || r.delivered[guid], late)
 		if limited || err != nil {
 			return reached, false, limited, err
 		}
@@ -444,7 +499,7 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 		if !found {
 			continue
 		}
-		left, limited, err := r.act(guid, []githubapp.Delivery{delivery}, true, false)
+		left, limited, err := r.act(guid, []githubapp.Delivery{delivery}, true, nil)
 		if limited || err != nil {
 			return reached, false, limited, err
 		}
@@ -457,8 +512,9 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 // is left to a later sweep -- a write of its state the bucket refused, or GitHub's OK attempt a live
 // claim kept this sweep from recording, which a later listing may no longer return -- and whether
 // a rate limit stopped the sweep. Either leaves the sweep incomplete. A late delivery, one the
-// look-back missed (decidePage), is asked for under LateCaller and reported (reportLate).
-func (r *sweepRun) act(guid string, attempts []githubapp.Delivery, delivered, late bool) (left, limited bool, err error) {
+// look-back missed (decidePage), is asked for under LateCaller and reported against late, the
+// check that found it (reportLate).
+func (r *sweepRun) act(guid string, attempts []githubapp.Delivery, delivered bool, late *lateCheck) (left, limited bool, err error) {
 	if refused := r.s.keyRefusal(guid, r.now); refused != nil {
 		r.s.Logger.Warn("webhook redelivery left out a delivery whose GUID the bucket cannot key",
 			"guid", githubapp.ShownBody(guid), "error", refused)
@@ -466,12 +522,12 @@ func (r *sweepRun) act(guid string, attempts []githubapp.Delivery, delivered, la
 	}
 	r.decided[guid] = true
 	ctx := r.ctx
-	if late {
+	if late != nil {
 		ctx = githubrate.WithCaller(ctx, LateCaller)
 	}
 	decision, requested, err := r.s.decide(ctx, guid, attempts, delivered, r.now, r.dryRun)
-	if late && decision.Outcome != "" {
-		r.reportLate(decision)
+	if late != nil && decision.Outcome != "" {
+		r.reportLate(decision, late)
 	}
 	if r.s.stoppedAtLimit(r.ctx, &r.report, err, r.dryRun) {
 		r.report.Decisions = append(r.report.Decisions, decision)
@@ -510,26 +566,31 @@ func (r *sweepRun) act(guid string, attempts []githubapp.Delivery, delivered, la
 	return left, false, nil
 }
 
-// unread reports whether no sweep has read a failed attempt of guid: the bucket holds no record of
-// it, since a sweep that reads one writes its record before it asks for the delivery (decide),
-// and GitHub keeps no attempt longer than the bucket keeps a record. A GUID the bucket cannot key
+// unread reports whether no sweep has decided guid's delivery from its failed attempt attempt or a
+// newer one: the bucket holds no record of the delivery, or an open record whose newest decided
+// attempt (record.Seen) is older. A sweep that decides a delivery from a failed attempt writes that
+// attempt to its record (decide), and GitHub keeps no attempt longer than the bucket keeps a
+// record. A closed record is settled, whatever attempt it missed. A GUID the bucket cannot key
 // has no record either, and act leaves it out.
-func (r *sweepRun) unread(guid string) (bool, error) {
+func (r *sweepRun) unread(guid string, attempt int64) (bool, error) {
 	if r.s.keyRefusal(guid, r.now) != nil {
 		return false, nil
 	}
-	_, revision, err := r.s.readRecord(guid)
-	return revision == 0, err
+	current, revision, err := r.s.readRecord(guid)
+	if err != nil {
+		return false, err
+	}
+	return revision == 0 || (!current.closed() && attempt > current.Seen), nil
 }
 
 // reportLate counts a delivery the look-back missed and logs it with its lateness: how far its
 // newest failed attempt lies below the attempt the cursor named judged, by GitHub's times, which
 // listingLookback would have to reach for the running sweep to read it.
-func (r *sweepRun) reportLate(decision Decision) {
+func (r *sweepRun) reportLate(decision Decision, check *lateCheck) {
 	r.report.Late++
 	r.s.Logger.Warn("webhook redelivery found a failed attempt the look-back missed",
-		append(r.s.attrs(decision), "lateness", r.lateCheck.judged.Sub(decision.DeliveredAt),
-			"judged_at", r.lateCheck.judged.Format(time.RFC3339), "lookback", listingLookback, "outcome", string(decision.Outcome))...)
+		append(r.s.attrs(decision), "lateness", check.judged.Sub(decision.DeliveredAt),
+			"judged_at", check.judged.Format(time.RFC3339), "lookback", listingLookback, "outcome", string(decision.Outcome))...)
 }
 
 // openRedelivered reads the record of a delivery whose OK redelivery the listing returned and no

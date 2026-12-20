@@ -41,6 +41,10 @@ type record struct {
 	// adds no attempt to GitHub's log, so this is how a sweep asks again for a delivery its listing
 	// no longer returns.
 	Delivery githubapp.Delivery `json:"delivery"`
+	// Seen is GitHub's id of the newest failed attempt a sweep has decided the delivery from, so
+	// the day's lateness check can tell a failed attempt of it no sweep listed (unread). A record
+	// an older build wrote holds none.
+	Seen int64 `json:"seen,omitempty"`
 	// InFlight is a claim: a sweeper is asking GitHub for the delivery and has not recorded the
 	// answer. The claim is the only write before the request, so a sweeper that dies before its
 	// outcome write leaves the record as it was but for this, ClaimedAt and Delivery.

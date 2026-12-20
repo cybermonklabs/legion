@@ -48,13 +48,16 @@
 // the first page this one did not finish.
 //
 // Once a day (latenessCheckEvery) one running sweep lists its newest attempts back to its cursor
-// less cursorOverlap, the bound before the look-back, to measure the look-back in production. Each
-// failed delivery past where listingLookback would have ended that listing, with no OK attempt and
-// no record (no sweep read it), is one the look-back missed: the sweep asks for it as any other,
-// counts its request under the caller kind webhook_redelivery_late (LateCaller) in
+// less cursorOverlap, the floor every listing's time bound keeps, to measure the look-back in
+// production. Each failed attempt past where listingLookback would have ended that listing that no
+// sweep decided its delivery from (the delivery's record holds no attempt as new, record.Seen) is
+// one the look-back missed: the sweep decides its delivery as any other, makes any request for it
+// under the caller kind webhook_redelivery_late (LateCaller) in
 // envoy_dispatch_github_requests_total, logs it at WARN with its lateness, how far below the
 // judged attempt GitHub's time puts it, and counts it in the summary line's late=, whose
-// lateness_check= says the sweep was the day's check. The cursor keeps when the last check ran.
+// lateness_check= says the sweep was the day's check or took up the rest of one. A check a cap or a
+// failure cuts short keeps that it is one with its listing's progress, so the sweep that takes it
+// up counts the rest. The cursor keeps when the last check ran.
 //
 // The running sweep reads the rest of the deliveries it must decide from an index of its records,
 // keyed by the minute each next needs a sweep (index.go), rather than from every record the bucket
@@ -131,9 +134,10 @@
 //     claim, in the record an undone first claim puts back, below, and in that record once a later
 //     sweep writes it delivered or expired) are always there; last_attempt_at, next_attempt_at,
 //     first_delivered_at and claimed_at are left out when zero, and delivered, expired,
-//     expired_reason, in_flight and pending when false or empty. A record is open while it is
-//     neither delivered nor expired and its delivery names a GUID (record.open), so a record with
-//     the zero delivery is not open, whatever else it holds.
+//     expired_reason, in_flight and pending when false or empty; seen, the id of the newest failed
+//     attempt a sweep decided the delivery from, is left out when zero, as an older build writes
+//     it. A record is open while it is neither delivered nor expired and its delivery names a GUID
+//     (record.open), so a record with the zero delivery is not open, whatever else it holds.
 //   - cursor (cursorKey): at, indexed, judged and checked (cursorRecord): at is the start of the
 //     last complete running sweep, which always writes indexed true (writeCursor); judged, left
 //     out until GitHub has listed the sweep any attempt, holds the id and delivered_at GitHub gave
@@ -150,8 +154,12 @@
 //     of the sweep that last read the newest attempts; judged, left out when zero, the id of the
 //     newest attempt that sweep judged; and owed, at most two stretches of a page link (next), the
 //     time they end at (bound) and, left out when zero, the id of the judged attempt no newer than
-//     which they end (judged), the judged attempt of the head the stretch is the rest of
-//     (stretch). A sweep that ends its listing whole deletes it as it writes the cursor.
+//     which they end (judged), the judged attempt of the head the stretch is the rest of, and,
+//     left out on every stretch but the rest of the day's lateness check, check (checkState): end
+//     and end_judged, where listingLookback would have ended that check's head, judged_at, the
+//     time of the attempt the cursor named judged, and past, left out when false, that the check
+//     had read past that end (stretch). A sweep that ends its listing whole deletes it as it
+//     writes the cursor.
 //   - since (sinceProgressKey): the same for the sweeps given a window of their own, apart from the
 //     running sweep's; such a sweep that owes nothing more deletes it.
 //

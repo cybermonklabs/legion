@@ -1,15 +1,21 @@
 kind: Added
 body: |-
   Once a day one run of Dispatch's webhook redelivery sweep lists the App webhook's newest
-  attempts back to the last sweep's start less two minutes, the bound before the 30-second
-  look-back, so the look-back is measured in production. Each failed delivery past where the 30
-  seconds would have ended its listing, with no OK attempt and no record in the redelivery bucket,
-  is asked for as any other; its request counts under `caller="webhook_redelivery_late"` in
-  `envoy_dispatch_github_requests_total`, a WARN line `webhook redelivery found a failed attempt
-  the look-back missed` names it with `lateness=`, and the sweep's summary line counts it in
-  `late=`. Every summary line now carries `lateness_check=` and `late=`. The redelivery bucket's
-  `cursor` gains `checked`, the start of the last check; the first check comes a day after a
-  build with it first writes the cursor, and an older build ignores the member.
+  attempts back to the last sweep's start less two minutes, the floor every listing's time bound
+  keeps, so the 30-second look-back is measured in production. Each failed attempt past where the
+  30 seconds would have ended its listing that no sweep decided its delivery from is one the
+  look-back missed: the sweep decides its delivery as any other, makes any request for it under
+  `caller="webhook_redelivery_late"` in `envoy_dispatch_github_requests_total`, logs a WARN line
+  `webhook redelivery found a failed attempt the look-back missed` with `lateness=`, and counts it
+  in `late=` on the summary line. The summary line and the sweep's failure line carry
+  `lateness_check=` and `late=`. A check a cap or a failure cuts short is finished, and counted,
+  by the sweep that takes up the rest of its listing.
+
+  In the redelivery bucket, the `cursor` gains `checked`, the start of the last check (a cursor
+  without it starts the day at the sweep that reads it); a record gains `seen`, the id of the
+  newest failed attempt a sweep decided the delivery from, which a sweep now also writes for a
+  delivery that waits; and an owed stretch of the `listing` progress gains `check` on the rest of
+  a check. An older build ignores all three.
 time: 2026-12-20T06:45:53Z
 custom:
   Issue: INFRA-3663
