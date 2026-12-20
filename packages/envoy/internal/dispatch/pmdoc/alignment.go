@@ -24,8 +24,8 @@ const (
 	// common subsequence.
 	pairRepeated
 	// pairChanged pairs two changed blocks of a run: of one kind, which the run rule keeps at
-	// their place, or of any kinds, which the run's second rule pairs alone, to stand in where the
-	// parents' pair stands in and else only to align their children.
+	// their place, or of any kinds, which the run's second rule pairs alone, to stand in where their
+	// parents are the two roots or a pair that stands in, and else only to align their children.
 	pairChanged
 )
 
@@ -489,9 +489,10 @@ func (a *aligner) matchedID(id string) bool {
 	return a.namers[id] == 1 && len(holders) == 1 && holders[0].Type == namer.Type && IsTypedBlock(namer.Type)
 }
 
-// pair records that next pairs with live as pair says, but standing in only where the pair is
-// unique in both whole trees or its parents' pair stands in (standing), and queues the two for
-// their children.
+// pair records that next pairs with live as pair says and queues the two for their children. The
+// pair stands in only where it is unique in both whole trees or its parents are the two roots or a
+// pair that stands in (standing): inside two blocks that do not stand for each other, another live
+// block could stand in the same place.
 func (a *aligner) pair(live, next *Node, pair alignedPair) {
 	pair.next = next
 	pair.standsIn = pair.standsIn && (pair.kind == pairUnique || a.standing)
