@@ -2726,7 +2726,9 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			if i, ran := genLatest(before.Runs, t.ID, t.At, rep.Role); ran && len(rep.Commit) == 64 &&
 				before.Runs[i].ReviewType && before.Runs[i].Given && before.Runs[i].Entry == rep.Entry &&
 				t.Line[t.At-1].Phase == workflow.StepPhase {
-				if row, ok := genRowOf(after.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: rep.Role}); ok && row.ReviewedHead == rep.Commit {
+				key := workflow.Row{Task: t.ID, Place: t.At, Role: rep.Role}
+				old, _ := genRowOf(before.Rows, key)
+				if row, ok := genRowOf(after.Rows, key); ok && old.ReviewedHead != rep.Commit && row.ReviewedHead == rep.Commit {
 					seen["review step keeps a reviewed head of 64 hex characters"] = true
 				}
 			}
