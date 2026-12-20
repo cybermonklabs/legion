@@ -16,8 +16,9 @@ import (
 // version and queues behind A.
 // A's title update must finish without waiting for embedding or coverage state B already holds.
 // The vector is of the final title and spec, so the coverage row is current only after both writes.
-// B's version leaves the issue's row at the text A's title update wrote and the issue owed the
-// final text (embeddings_issue_owed, migration 20261209213003), which the queue then writes.
+// The issue's row holds a vector, so A's title update and B's version each leave it as it was and
+// owe the issue the final text (embeddings_issue_owed, migrations 20261209213003 and
+// 20261220105300), which the queue then writes.
 func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -31,6 +32,7 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 		 embedded_hash = encode(sha256(convert_to(issue_embedding_text($5, $6), 'UTF8')), 'hex')`,
 		embed.Literal(oneVector()), configuredIdentity, title, spec)
 	fillCounts(t, database)
+	seeded, _ := issueRow(t, database, key)
 	requireMainsAnswer(t, database, "before the writes")
 
 	// Keep PostgreSQL's detail and SQL context whichever transaction it chooses as the victim.
@@ -108,9 +110,9 @@ func TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder(t *testing.T) {
 	if storedTitle != title || !searchCurrent {
 		t.Fatalf("issue holds title %q with current search %t, want %q and the final spec's vector", storedTitle, searchCurrent, title)
 	}
-	if text, pending := issueRow(t, database, key); text != title || !pending || !issueOwed(t, database, key) {
-		t.Fatalf("issue's embedding row holds %q (pending %t) and the issue is owed %t, want A's text %q pending and the issue owed the final text",
-			text, pending, issueOwed(t, database, key), title)
+	if text, _ := issueRow(t, database, key); text != seeded || !issueOwed(t, database, key) {
+		t.Fatalf("issue's embedding row holds %q and the issue is owed %t, want the row as seeded, %q, and the issue owed the final text",
+			text, issueOwed(t, database, key), seeded)
 	}
 	if stale := staleIssues(t, database.Pool); len(stale) != 0 {
 		t.Fatalf("coverage inputs are stale for %v, want none after both writes", stale)

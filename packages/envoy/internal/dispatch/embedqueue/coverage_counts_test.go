@@ -744,11 +744,13 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		}
 		return int64(succeeded)
 	})
-	requireWriteKept(t, database, "a title edit that owes an issue its text", func(tx pgx.Tx) int64 {
-		mustExec(t, tx, `update issues set title = 'An issue a primary document moved to, edited' where key = 'EVRY-2'`)
-		return 0
-	})
+	// A title write leaves a row holding a vector as it was and owes the issue
+	// (embeddings_enqueue_issue), so the step makes the row wait as embeddings_enqueue does, over a
+	// title change the issues triggers do not see.
 	requireWriteKept(t, database, "embeddings_enqueue's write that makes an issue's row wait", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `alter table issues disable trigger user`)
+		mustExec(t, tx, `update issues set title = 'An issue a primary document moved to, edited' where key = 'EVRY-2'`)
+		mustExec(t, tx, `alter table issues enable trigger user`)
 		mustExec(t, tx, `select embeddings_enqueue('issue', key, issue_embedding_text(title, issue_embedding_spec(key))) from issues where key = 'EVRY-2'`)
 		return 0
 	})

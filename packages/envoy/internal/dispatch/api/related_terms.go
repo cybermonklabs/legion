@@ -80,7 +80,7 @@ with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys
 // version carries no markdown, which document_search does not hold and the lateral read as a
 // null vector.
 const searchTermItemsSQL = `
-select issue_search_effective(i.search, s.search) from issues i left join issue_spec_search s on s.issue_key = i.key where i.project_key = {project}
+select issue_search_effective(i.search, s.search) as search from issues i left join issue_spec_search s on s.issue_key = i.key where i.project_key = {project}
 union all
 select d.search from document_search d
   join artifacts a on a.id = d.artifact_id
@@ -156,7 +156,7 @@ const searchTermQueueItemKeySQL = `coalesce(item_id::text, issue_key, artifact_i
 //
 // Parameters: $1 the project key.
 const searchTermQueuedItemSQL = `
-    select issue_search_effective(i.search, s.search), true as present from issues i left join issue_spec_search s on s.issue_key = i.key
+    select issue_search_effective(i.search, s.search) as search, true as present from issues i left join issue_spec_search s on s.issue_key = i.key
      where it.kind = 'issue' and i.key = it.issue_key and i.project_key = $1
     union all
     select d.search, true from document_search d
@@ -553,7 +553,7 @@ totals as (
   select items, refreshed_at from search_term_totals where project_key = $1
 ),
 own_items as (
-  select issue_search_effective(i.search, s.search) from issues i left join issue_spec_search s on s.issue_key = i.key cross join totals t
+  select issue_search_effective(i.search, s.search) as search from issues i left join issue_spec_search s on s.issue_key = i.key cross join totals t
    where i.key = $3 and i.project_key = $1 and i.created_at <= t.refreshed_at
   union all
   select v.search from artifacts a cross join totals t
