@@ -1759,10 +1759,11 @@ test("the editor keeps a list-bearing requirement the server sent and writes no 
 });
 
 // The backstop: the page judges each frame it sends against a copy of the document as the room
-// last had it, and on a reconnect holds its Updates and SyncStep2 until the room's SyncStep2 has
-// reached that copy. A page's manifest that reads a requirement's list-bearing shape and may not
-// create it holds such a requirement, and a deletion of it the page made offline, after which the
-// list reached the server, would delete the list for everyone.
+// last had it, and on a reconnect holds its Updates and SyncStep2 until the socket has
+// authenticated and the room's SyncStep2 has reached that copy. A page's manifest that reads a
+// requirement's list-bearing shape and may not create it holds such a requirement, and a deletion
+// of it the page made offline, after which the list reached the server, would delete the list for
+// everyone.
 
 test("a backstop trip on a reconnect stops the provider, tells the host, and writes nothing of the deletion", async () => {
   const artifact = artifactId();
@@ -1781,14 +1782,14 @@ test("a backstop trip on a reconnect stops the provider, tells the host, and wri
       // Before the room's state reaches the reconnect, the page deletes the requirement. The fake
       // socket reads as open before its `open` event, which a browser's never does, so the edit is
       // made once that event has run, as a browser's queued edit goes out at the room's first
-      // frame. The provider answers the room's SyncStep1 with a SyncStep2; the room's SyncStep2
-      // carries the list, and the socket's authentication follows it, as Dispatch's server sends
-      // them. Frame by frame: on this socket no SyncStep2 is written.
+      // frame. The provider answers the room's SyncStep1 with a SyncStep2; the socket's
+      // authentication comes before the room's SyncStep2, which carries the list, as Dispatch's
+      // server sends them. Frame by frame: on this socket no SyncStep2 is written.
       const fragment = connection.doc.getXmlFragment("prosemirror");
       fragment.delete(fragment.toArray().indexOf(requirementIn(connection.doc)), 1);
       second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
-      second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
       second.receive(authenticatedFrame("read-write", artifact));
+      second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
       await settle();
 
       expect(second.closes).toBeGreaterThan(0);
@@ -1805,7 +1806,7 @@ test("a backstop trip on a reconnect stops the provider, tells the host, and wri
   );
 });
 
-test("the backstop releases the held SyncStep2 once the room's and the socket's authentication have arrived and writes it once, and the room's answers clear the typing after it", async () => {
+test("the backstop releases the held SyncStep2 once the socket's authentication and the room's SyncStep2 have arrived and writes it once, and the room's answers clear the typing after it", async () => {
   const artifact = artifactId();
   const server = serverWithRequirement();
   Y.applyUpdate(server, listInRequirement(9321, server));
@@ -1819,14 +1820,14 @@ test("the backstop releases the held SyncStep2 once the room's and the socket's 
       const second = await socket(1);
       second.receive(syncStep1Frame(Y.encodeStateVector(server), artifact));
       expect(syncPayloads(second, artifact, 1)).toEqual([]);
-      second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
-      expect(syncPayloads(second, artifact, 1)).toEqual([]);
-      second.receive(awarenessFrame(artifact));
       second.receive(authenticatedFrame("read-write", artifact));
+      expect(syncPayloads(second, artifact, 1)).toEqual([]);
+      second.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      second.receive(awarenessFrame(artifact));
       const step2 = syncPayloads(second, artifact, 1)[0];
       if (step2 === undefined) {
         throw new Error(
-          "the page's SyncStep2 is written once the room's and the authentication arrive"
+          "the page's SyncStep2 is written once the authentication and the room's SyncStep2 arrive"
         );
       }
       // The person types in an ordinary block.

@@ -430,9 +430,9 @@ export function ProofDocument({
   const disposeRefocusRef = useRef<(() => void) | undefined>(undefined);
   /** The live editor's connection, for a reopened issue's re-admission (`readmit`). */
   const connectionRef = useRef<DocumentConnection | undefined>(undefined);
-  /** The live connection whose update the server refused, from that refusal until the teardown
-   *  after its drop: its editor takes no edit and it is not admitted again. */
-  const refusedConnectionRef = useRef<DocumentConnection | undefined>(undefined);
+  /** The live connection an update refusal or a backstop trip stopped, from the stop until the
+   *  teardown after its outcome settles: its editor takes no edit and it is not admitted again. */
+  const stoppedConnectionRef = useRef<DocumentConnection | undefined>(undefined);
   const isClosedRef = useRef(isClosed);
   /** Whether the issue was closed when the access effect last ran, so it sees a reopen. */
   const wasClosedRef = useRef(isClosed);
@@ -548,7 +548,7 @@ export function ProofDocument({
       return;
     }
     const live = connectionRef.current;
-    if (live === undefined || live === refusedConnectionRef.current) {
+    if (live === undefined || live === stoppedConnectionRef.current) {
       return;
     }
     live.readmit();
@@ -565,12 +565,12 @@ export function ProofDocument({
    *  toolbar), takes edits, and offers the repair and rebuild prompts. `surface` is fixed for
    *  the life of a mount, so every effect below lists this and none is rebuilt for it. */
   const page = surface === "page";
-  /** What the live editor of `connection` lets the reader do: nothing but read while the server
-   *  has refused an update of that connection (`refusedConnectionRef`), else as `editorAccess`
-   *  decides. Like `page`, it is fixed for the life of a mount. */
+  /** What the live editor of `connection` lets the reader do: nothing but read while an update
+   *  refusal or a backstop trip has stopped that connection (`stoppedConnectionRef`), else as
+   *  `editorAccess` decides. Like `page`, it is fixed for the life of a mount. */
   const liveAccess = useCallback(
     (connection: DocumentConnection | undefined, closed: boolean) =>
-      connection !== undefined && connection === refusedConnectionRef.current
+      connection !== undefined && connection === stoppedConnectionRef.current
         ? "read"
         : editorAccess(page, closed, schemaReadOnlyRef.current),
     [page]
@@ -1058,8 +1058,8 @@ export function ProofDocument({
       if (connectionRef.current === document) {
         connectionRef.current = undefined;
       }
-      if (refusedConnectionRef.current === document) {
-        refusedConnectionRef.current = undefined;
+      if (stoppedConnectionRef.current === document) {
+        stoppedConnectionRef.current = undefined;
       }
       // Clear the drawn mark alongside destroying the editor so a sibling or parent effect
       // reading the DOM before React commits `setEditorHandle(undefined)` does not read a
@@ -1267,7 +1267,7 @@ export function ProofDocument({
             if (!mounted || document !== connection) {
               return;
             }
-            refusedConnectionRef.current = connection;
+            stoppedConnectionRef.current = connection;
             construction?.setAccess("read");
             void outcome.then((value) => {
               if (!mounted || document !== connection) {
@@ -1364,7 +1364,7 @@ export function ProofDocument({
             },
             onSynced: () => {
               if (!mounted || currentSync !== sync) return;
-              if (refusedConnectionRef.current === connection) {
+              if (stoppedConnectionRef.current === connection) {
                 return;
               }
               sync.synced = true;

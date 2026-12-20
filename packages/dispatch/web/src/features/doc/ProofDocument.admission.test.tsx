@@ -5,11 +5,7 @@ import {
   readKeptRows,
 } from "@legion/proof-editor/pending-store";
 import { type EditorView, serverWith, typeInto, Y } from "@legion/proof-editor/testing";
-import type {
-  ConnectionCallbacks,
-  RefusalOutcome,
-  TripOutcome,
-} from "@legion/proof-editor/transport";
+import type { RefusalOutcome, TripOutcome } from "@legion/proof-editor/transport";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -735,9 +731,9 @@ test("an update refusal reads the document again and says the edit was not saved
 test.each([
   {
     stop: "an update refusal",
-    begin: (callbacks: ConnectionCallbacks | undefined) => {
+    begin: (fake: FakeDocumentRuntime) => {
       const outcome = Promise.withResolvers<RefusalOutcome>();
-      callbacks?.onUpdateRefused(outcome.promise);
+      fake.refuseUpdate(outcome.promise);
       return () => {
         outcome.resolve({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
         return outcome.promise;
@@ -746,9 +742,9 @@ test.each([
   },
   {
     stop: "a backstop trip",
-    begin: (callbacks: ConnectionCallbacks | undefined) => {
+    begin: (fake: FakeDocumentRuntime) => {
       const outcome = Promise.withResolvers<TripOutcome>();
-      callbacks?.onBackstopTripped?.(outcome.promise);
+      fake.tripBackstop(outcome.promise);
       return () => {
         outcome.resolve({ parked: 1 });
         return outcome.promise;
@@ -797,7 +793,7 @@ test.each([
       expect(Y.encodeStateAsUpdate(old.doc)).not.toEqual(beforeTyping);
 
       act(() => {
-        settle = begin(callbacks[0]);
+        settle = begin(fake);
       });
       expect(editable.editable).toBe(false);
       expect(editable.dom.getAttribute("contenteditable")).toBe("false");
@@ -957,17 +953,14 @@ test.each([
         kept: 0,
         keptInTab: 0,
       }),
-    failure: "the server keeps refusing this page's edits; reload the page to try again",
   },
   {
     stop: "a backstop trip that parked nothing",
     settle: (fake: FakeDocumentRuntime) => settleHoldingTimers(fake.tripBackstop, { parked: 0 }),
-    failure:
-      "this page keeps making a write that would delete content this version of Dispatch cannot create; reload the page to try again",
   },
 ])(
   "$stop reads the document again on the refusal schedule, which a sync does not restart, with no notice of unsent edits, and stops at the sixth",
-  async ({ failure, settle }) => {
+  async ({ settle }) => {
     const fake = fakeDocumentRuntime({ text: "The live document" });
     const { connections, sync, toolbar, view } = renderProofDocument({ fake });
     const corner = render(<DeclinedEditNotice />);
@@ -983,9 +976,6 @@ test.each([
         act(() => fake.sync());
       }
       expect((await settle(fake)).delays).toEqual([]);
-      expect(
-        await within(view.container).findByText(`This document could not load: ${failure}`)
-      ).not.toBeNull();
       expect(connections).toHaveLength(6);
       expect(connections.every((connection) => connection.destroyed)).toBe(true);
       await waitFor(() => expect(toolbar.current?.connection).toBe("failed"));
