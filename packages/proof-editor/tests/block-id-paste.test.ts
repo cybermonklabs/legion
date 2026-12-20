@@ -7,6 +7,7 @@
 // spending nothing. Every row runs the real editor (`withMarksEditor`) with the document service's
 // block schema, and asserts the blocks a paste made before it reads an id.
 import { describe, expect, test } from "bun:test";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { GapCursor } from "@milkdown/kit/prose/gapcursor";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import { EditorState, NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
@@ -15,6 +16,7 @@ import { EditorView } from "@milkdown/kit/prose/view";
 import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
 import * as Y from "yjs";
 import { createBlockIdsPlugin } from "../src/editor/schema/block-ids-plugin";
+import { afterTheComposition } from "../src/progressive-build";
 import { blocks, serverBlockSchema } from "./block-schema-fixture";
 import { markedText } from "./mark-text";
 import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
@@ -218,22 +220,14 @@ function offerToTheDomHandlers(view: EditorView, event: ClipboardEvent): void {
   });
 }
 
-/** Waits `ms` on the real clock. The editor's own waits run on page timers this harness does not
- *  replace: the capture of a paste with no clipboard data reads its hidden element 50 ms later, as
- *  prosemirror-view's `capturePaste` does, and the wait for a composition reads `composing` again
- *  every 100 ms (`afterTheComposition`), so a row waits past them on the same clock. */
-function onTheRealClock(ms: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, ms);
-  return promise;
-}
-
 /** Ends the composition as `compositionend` ends it, through the view's own handler, and waits
- *  past the editor's wait for it. */
+ *  for the paste the editor put off to land: the editor reads `composing` again on page timers
+ *  this harness does not replace (`afterTheComposition`). */
 async function endTheComposition(view: EditorView): Promise<void> {
+  const before = view.state.doc;
   view.dispatchEvent(new window.Event("compositionend"));
   inputOf(view).composing = false;
-  await onTheRealClock(250);
+  await until("the paste put off for the composition lands", () => !view.state.doc.eq(before));
 }
 
 /** A peer's update applied to the editor's `ydoc`, which the block-id plugin, reading a remote
@@ -1394,7 +1388,12 @@ describe("a paste the editor puts off", () => {
       const ids = everyBlock(view.state.doc).map((block) => block.id);
       inputOf(view).composing = true;
       view.dispatch(view.state.tr.insertText("x", beta + 5).setMeta("composition", 1));
-      await endTheComposition(view);
+      // The editor's own wait for the composition ends a task after `compositionend`, after every
+      // wait the editor began before it, so the reads below come after any work they put off.
+      const waited = afterTheComposition(view);
+      view.dispatchEvent(new window.Event("compositionend"));
+      inputOf(view).composing = false;
+      await settled("the editor's wait for the composition ends", waited);
 
       expect(everyBlock(view.state.doc).map((block) => block.id)).toEqual(ids);
       expect(markedText(view.state.doc, id)).toBe("Betax gamma.");
@@ -1444,11 +1443,12 @@ describe("a paste the editor puts off", () => {
       selectBlock(view, "Beta gamma.");
       const clipboard = cutSelection(view);
       caretAtEndOf(view, "End.");
+      const before = view.state.doc;
       view.dispatchEvent(new window.Event("paste"));
       const hidden = view.dom.parentNode?.lastElementChild as HTMLElement | null | undefined;
       expect(hidden?.tagName).toBe("DIV");
       if (hidden) hidden.innerHTML = clipboard.html;
-      await onTheRealClock(60);
+      await until("the captured paste lands", () => !view.state.doc.eq(before));
 
       expect(blocks(view.state.doc)).toEqual([
         ["paragraph", "Alpha."],
@@ -1474,7 +1474,7 @@ describe("a paste the editor puts off", () => {
       expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
       expect(idOf(view.state.doc, "Beta gamma.")).not.toBe(beta);
       if (hidden) hidden.innerHTML = closedSlice(view, [paragraph(view, "Other.")]).html;
-      await onTheRealClock(60);
+      await until("the captured paste lands", () => view.state.doc.textContent.includes("Other."));
       expect(holdersOf(view.state.doc, beta)).toEqual([]);
     });
     await withEditor("Alpha.\n\nBeta *gamma*.\n\nEnd.\n", ({ view }) => {
@@ -1493,6 +1493,7 @@ describe("a paste the editor puts off", () => {
     await withEditor(DOCUMENT, async ({ view }) => {
       caretAtEndOf(view, "End.");
       inputOf(view).shiftKey = true;
+      const before = view.state.doc;
       view.dispatchEvent(new window.Event("paste"));
       const hidden = view.dom.parentNode?.lastElementChild as
         | HTMLTextAreaElement
@@ -1500,7 +1501,7 @@ describe("a paste the editor puts off", () => {
         | undefined;
       expect(hidden?.tagName).toBe("TEXTAREA");
       if (hidden) hidden.value = DIRECTIVE;
-      await onTheRealClock(60);
+      await until("the captured paste lands", () => !view.state.doc.eq(before));
 
       expect(blocks(view.state.doc)).toEqual([...BLOCKS, ["callout", "Shifted."]]);
       expect(idOf(view.state.doc, "Shifted.")).toBe("k9");

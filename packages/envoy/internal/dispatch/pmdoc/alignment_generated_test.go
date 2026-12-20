@@ -56,8 +56,9 @@ func TestTheUploadAlignmentMatchesTheReferenceOnDrawnDocuments(t *testing.T) {
 				t.Fatalf("seed %d: render the live document: %v", seed, err)
 			}
 			check := alignGenCheck{t: t, seed: seed, live: live, liveMarkdown: rendered, tally: tally}
-			check.upload(rendered, nil)
+			check.upload(rendered, nil, live, alignGenOrigins(live, live))
 			edited := cloneNode(live)
+			origins := alignGenOrigins(live, edited)
 			edits := g.edit(edited)
 			for _, edit := range edits {
 				tally["edit: "+edit.kind]++
@@ -66,7 +67,7 @@ func TestTheUploadAlignmentMatchesTheReferenceOnDrawnDocuments(t *testing.T) {
 			if err != nil {
 				t.Fatalf("seed %d: render the edited document (%v): %v", seed, edits, err)
 			}
-			check.upload(alignGenUnnamed.ReplaceAllString(rendered, ""), edits)
+			check.upload(alignGenUnnamed.ReplaceAllString(rendered, ""), edits, edited, origins)
 		})
 		if !passed {
 			if failed++; failed == 5 {
@@ -555,6 +556,9 @@ func (g *alignGen) edit(tree *Node) []alignGenEdit {
 		{"insertCopy", g.insertCopy}, {"deleteCopy", g.deleteCopy}, {"editTyped", g.editTyped},
 		{"reorderTyped", g.reorderTyped}, {"renameTyped", g.renameTyped},
 		{"changeAttribute", g.changeAttribute}, {"editParagraph", g.editParagraph},
+		{"swapEditedContainers", g.swapEditedContainers}, {"deleteHolderOfCopy", g.deleteHolderOfCopy},
+		{"insertCopyBeside", g.insertCopyBeside}, {"insertCopyElsewhere", g.insertCopyElsewhere},
+		{"replaceWithCopy", g.replaceWithCopy},
 	}
 	var made []alignGenEdit
 	for range 1 + g.rng.IntN(2) {
@@ -779,21 +783,26 @@ func (g *alignGen) insertCopy(tree *Node) (string, bool) {
 		return "", false
 	}
 	spot := g.pick(spots)
-	block := cloneNode(spot.block())
-	alignRefWalk(block, func(node *Node) {
-		if IsTypedBlock(node.Type) {
-			node.SetID(fmt.Sprintf("unnamed-%d", g.unique()))
-		}
-	})
-	at := g.rng.IntN(len(spot.parent.Children) + 1)
-	if alignGenFirstStays(spot.parent) {
-		at = 1 + g.rng.IntN(len(spot.parent.Children))
-	}
-	if !alignGenHolds(spot.parent, block, at) {
+	block := g.copied(spot.block())
+	at, ok := g.insertSomewhere(spot.parent, block)
+	if !ok {
 		return "", false
 	}
-	spot.parent.Children = slices.Insert(spot.parent.Children, at, block)
 	return fmt.Sprintf("a copy of %s %q at %d of its %s", block.Type, alignGenText(block), at, spot.parent.Type), true
+}
+
+// insertSomewhere inserts block among parent's children at a drawn place, after the first child
+// where that one stays first, and reports where, or false where parent cannot hold it there.
+func (g *alignGen) insertSomewhere(parent, block *Node) (int, bool) {
+	at := g.rng.IntN(len(parent.Children) + 1)
+	if alignGenFirstStays(parent) {
+		at = 1 + g.rng.IntN(len(parent.Children))
+	}
+	if !alignGenHolds(parent, block, at) {
+		return 0, false
+	}
+	parent.Children = slices.Insert(parent.Children, at, block)
+	return at, true
 }
 
 // deleteCopy deletes one of two blocks of one content.
@@ -1046,6 +1055,181 @@ func (g *alignGen) editParagraph(tree *Node) (string, bool) {
 	return fmt.Sprintf("the paragraph %q", before), true
 }
 
+// swapEditedContainers swaps two sibling containers that each hold a child of one content and
+// edits another paragraph of each, so the equal children stand under two other parents.
+func (g *alignGen) swapEditedContainers(tree *Node) (string, bool) {
+	type swap struct {
+		parent *Node
+		a, b   int
+	}
+	var swaps []swap
+	for _, parent := range append([]*Node{tree}, alignGenParents(tree)...) {
+		if !alignGenReordered(parent) {
+			continue
+		}
+		for a := range parent.Children {
+			for b := a + 1; b < len(parent.Children); b++ {
+				if alignGenShared(parent.Children[a], parent.Children[b]) != nil {
+					swaps = append(swaps, swap{parent, a, b})
+				}
+			}
+		}
+	}
+	if len(swaps) == 0 {
+		return "", false
+	}
+	picked := swaps[g.rng.IntN(len(swaps))]
+	first, second := picked.parent.Children[picked.a], picked.parent.Children[picked.b]
+	shared := alignGenShared(first, second)
+	alignGenEditOther(first, shared)
+	alignGenEditOther(second, shared)
+	picked.parent.Children[picked.a], picked.parent.Children[picked.b] = second, first
+	return fmt.Sprintf("the %s %d and the %s %d of the %s, which hold %q each, swapped and edited",
+		first.Type, picked.a, second.Type, picked.b, picked.parent.Type, alignGenText(shared)), true
+}
+
+// alignGenShared is a child of a whose content a child of b holds, nil where none is.
+func alignGenShared(a, b *Node) *Node {
+	for _, child := range blockChildren(a) {
+		for _, other := range blockChildren(b) {
+			if child.Equal(other) {
+				return child
+			}
+		}
+	}
+	return nil
+}
+
+// alignGenEditOther changes the last paragraph of container that does not hold shared's content.
+func alignGenEditOther(container, shared *Node) {
+	kids := blockChildren(container)
+	for index := len(kids) - 1; index >= 0; index-- {
+		if kids[index].Type == "paragraph" && !kids[index].Equal(shared) {
+			alignGenAppend(kids[index], " Changed.")
+			return
+		}
+	}
+}
+
+// deleteHolderOfCopy deletes a container or a typed block one of whose children holds the content
+// of a block outside it.
+func (g *alignGen) deleteHolderOfCopy(tree *Node) (string, bool) {
+	spots := alignGenSpots(tree)
+	var holders []alignGenSpot
+	for _, spot := range spots {
+		holder := spot.block()
+		if !alignGenRemovable(spot.parent, spot.at) {
+			continue
+		}
+		if slices.ContainsFunc(blockChildren(holder), func(child *Node) bool {
+			return slices.ContainsFunc(spots, func(other alignGenSpot) bool {
+				return !alignGenContains(holder, other.block()) && other.block().Equal(child)
+			})
+		}) {
+			holders = append(holders, spot)
+		}
+	}
+	if len(holders) == 0 {
+		return "", false
+	}
+	spot := g.pick(holders)
+	holder := spot.block()
+	spot.parent.Children = slices.Delete(spot.parent.Children, spot.at, spot.at+1)
+	return fmt.Sprintf("the %s %q, which holds the content of a block outside it", holder.Type, alignGenText(holder)), true
+}
+
+// copied is a copy of block that a writer could paste: a typed block in it names no id, since two
+// blocks naming one id are refused.
+func (g *alignGen) copied(block *Node) *Node {
+	pasted := cloneNode(block)
+	alignRefWalk(pasted, func(node *Node) {
+		if IsTypedBlock(node.Type) {
+			node.SetID(fmt.Sprintf("unnamed-%d", g.unique()))
+		}
+	})
+	return pasted
+}
+
+// insertCopyBeside pastes a copy of one block right after it, into the same place.
+func (g *alignGen) insertCopyBeside(tree *Node) (string, bool) {
+	var spots []alignGenSpot
+	for _, spot := range alignGenSpots(tree) {
+		if spot.parent.Type != "ask" && alignGenHolds(spot.parent, spot.block(), spot.at+1) {
+			spots = append(spots, spot)
+		}
+	}
+	if len(spots) == 0 {
+		return "", false
+	}
+	spot := g.pick(spots)
+	block := g.copied(spot.block())
+	spot.parent.Children = slices.Insert(spot.parent.Children, spot.at+1, block)
+	return fmt.Sprintf("a copy of %s %q right after it in its %s", block.Type, alignGenText(block), spot.parent.Type), true
+}
+
+// insertCopyElsewhere pastes a copy of one block under another parent.
+func (g *alignGen) insertCopyElsewhere(tree *Node) (string, bool) {
+	spots := alignGenSpots(tree)
+	parents := []*Node{tree}
+	var sources []alignGenSpot
+	for _, spot := range spots {
+		switch spot.block().Type {
+		case "callout", "blockquote", "plan_task", "list_item":
+			parents = append(parents, spot.block())
+		}
+		if spot.parent.Type != "ask" {
+			sources = append(sources, spot)
+		}
+	}
+	if len(sources) == 0 {
+		return "", false
+	}
+	spot := g.pick(sources)
+	block := g.copied(spot.block())
+	var into []*Node
+	for _, parent := range parents {
+		if parent != spot.parent && !alignGenContains(spot.block(), parent) && alignGenHolds(parent, block, len(parent.Children)) {
+			into = append(into, parent)
+		}
+	}
+	if len(into) == 0 {
+		return "", false
+	}
+	parent := into[g.rng.IntN(len(into))]
+	at, ok := g.insertSomewhere(parent, block)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("a copy of %s %q from its %s into a %s at %d", block.Type, alignGenText(block), spot.parent.Type, parent.Type, at), true
+}
+
+// replaceWithCopy replaces one paragraph with a copy of a paragraph of another parent.
+func (g *alignGen) replaceWithCopy(tree *Node) (string, bool) {
+	var paragraphs []alignGenSpot
+	for _, spot := range alignGenSpots(tree) {
+		if spot.block().Type == "paragraph" {
+			paragraphs = append(paragraphs, spot)
+		}
+	}
+	if len(paragraphs) < 2 {
+		return "", false
+	}
+	target := g.pick(paragraphs)
+	var sources []*Node
+	for _, spot := range paragraphs {
+		if spot.parent != target.parent && !spot.block().Equal(target.block()) {
+			sources = append(sources, spot.block())
+		}
+	}
+	if len(sources) == 0 {
+		return "", false
+	}
+	source := sources[g.rng.IntN(len(sources))]
+	before := alignGenText(target.block())
+	target.parent.Children[target.at] = cloneNode(source)
+	return fmt.Sprintf("the paragraph %q replaced by a copy of %q from another parent", before, alignGenText(source)), true
+}
+
 func alignGenText(block *Node) string {
 	text := TextContent(block)
 	if len(text) > 32 {
@@ -1067,8 +1251,10 @@ type alignGenCheck struct {
 // upload checks one upload of the live document at three budgets: the code's own (alignBudget),
 // at which no drawn tree may fall back; zero, at which every walk falls back; and half of what the
 // code charged at its own, at which the first walks fit and a later one falls back, so the order
-// the walks are charged in is held too. edits is nil for the live document's own rendering.
-func (c alignGenCheck) upload(upload string, edits []alignGenEdit) {
+// the walks are charged in is held too. edits is nil for the live document's own rendering. tree
+// is the tree the upload was rendered from and origins the live block each of its blocks comes
+// from (alignGenOrigins), the edits' ground truth.
+func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, origins map[*Node]*Node) {
 	t := c.t
 	t.Helper()
 	compared := StripAnchorMarks(c.live)
@@ -1079,6 +1265,10 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit) {
 	written := writtenBlockIDs(next)
 	ref := newAlignRef(compared, next, written)
 	full := alignUpload(compared, next, written, alignBudget)
+	sources, known := alignGenSources(ref, c.live, tree, origins)
+	if !known {
+		t.Errorf("seed %d: the upload parses to other blocks than the tree it was rendered from, so its stand-ins cannot be held to the edits (%v)", c.seed, edits)
+	}
 	logged := false
 	for _, budget := range []struct {
 		name   string
@@ -1113,7 +1303,23 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit) {
 			}
 		}
 		c.atBudget(ref, got, budget.amount, upload, edits, written, fail)
+		if known {
+			c.heldToTheEdits(ref, got, sources, fail)
+		}
 	}
+}
+
+// alignGenDescribe names a block of ref's trees for a failure: its path, type and text.
+func alignGenDescribe(ref *alignRef, block *Node) string {
+	return fmt.Sprintf("%s %s %q", ref.path[block], block.Type, alignGenText(block))
+}
+
+// alignGenDescribePair names the uploaded block a live block pairs with for a failure, and how.
+func alignGenDescribePair(ref *alignRef, paired alignedPair, held bool) string {
+	if !held {
+		return "no pair"
+	}
+	return fmt.Sprintf("uploaded %s by rule %d, standsIn %t, carries %t", alignGenDescribe(ref, paired.next), paired.kind, paired.standsIn, paired.carries)
 }
 
 // atBudget checks one upload at one budget: got, the code's alignment within it, against the
@@ -1128,15 +1334,8 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *blockAlignment, budget int, 
 			c.tally[fmt.Sprintf("pairs of rule %d, standsIn %t, carries %t", paired.kind, paired.standsIn, paired.carries)]++
 		}
 	}
-	describe := func(block *Node) string {
-		return fmt.Sprintf("%s %s %q", ref.path[block], block.Type, alignGenText(block))
-	}
-	describePair := func(paired alignedPair, held bool) string {
-		if !held {
-			return "no pair"
-		}
-		return fmt.Sprintf("uploaded %s by rule %d, standsIn %t, carries %t", describe(paired.next), paired.kind, paired.standsIn, paired.carries)
-	}
+	describe := func(block *Node) string { return alignGenDescribe(ref, block) }
+	describePair := func(paired alignedPair, held bool) string { return alignGenDescribePair(ref, paired, held) }
 
 	// (a) The code's pairs and its charge are the reference's.
 	for _, held := range ref.liveBlocks {
@@ -1378,21 +1577,14 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *blockAlignment, budget int, 
 			break
 		}
 	}
-	// A stand-in below the roots stands under the pair of its two parents, which stands in too,
-	// but for a pair of a key unique in both whole trees, which may stand under other parents.
-	// The reference could take the same wrong turn as the code, so this holds the code to the rule.
+	// The stand-ins agree both ways with the rule read over the two trees and the code's own pairs
+	// (standIns), which calls no gap or run step. Where the pairs agree, (a) already holds this, as
+	// the reference's last pass is the same rule; where they differ, it tells a fault of the code's
+	// settling from one of its pairing.
+	rule := ref.standIns(got.pairs)
 	for _, held := range ref.liveBlocks {
-		paired, ok := got.pairs[held]
-		if !ok || !paired.standsIn || paired.kind == pairUnique {
-			continue
-		}
-		liveParent, nextParent := ref.parent[held], ref.parent[paired.next]
-		if liveParent == ref.liveRoot && nextParent == ref.nextRoot {
-			continue
-		}
-		if above, stood := got.pairs[liveParent]; !stood || !above.standsIn || above.next != nextParent {
-			fail("stand-in parents", "live %s stands in as %s, but the pair of live %s does not stand in for its parent",
-				describe(held), describePair(paired, true), describe(liveParent))
+		if paired, ok := got.pairs[held]; ok && paired.standsIn != rule[held] {
+			fail("stand-in rule", "live %s pairs as %s, and the rule says it stands in: %t", describe(held), describePair(paired, true), rule[held])
 			break
 		}
 	}

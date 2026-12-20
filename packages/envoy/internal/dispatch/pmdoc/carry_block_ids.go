@@ -8,11 +8,10 @@ import (
 
 // StandIns is the block of an upload that stands in for each block of the live document it
 // replaces, as the upload's one alignment found it (alignUpload) in the parse that carried the
-// ids (ParseWritten): the block of a key that occurs once in each tree, an id:X block, a gap
-// anchor, a block of a repeated key paired where its sub-gap holds as many blocks of that key on
-// each side, and a block changed in place where no other could stand there. An upload writes an
-// anchor's mark again only inside the block standing for the one that held it (docs'
-// ReplaceText), so a block with no stand-in leaves its anchors with no mark.
+// ids (ParseWritten): an unchanged block where the text tells it from every block of its content
+// in its place, and a block changed in place where no other could stand there (settleStandIns).
+// An upload writes an anchor's mark again only inside the block standing for the one that held it
+// (docs' ReplaceText), so a block with no stand-in leaves its anchors with no mark.
 type StandIns struct {
 	// live is the live document the parse aligned, parsed the parse's own tree, and blocks the
 	// block of parsed standing in for each block of live.
@@ -147,13 +146,39 @@ func carryID(next, live *Node, named map[string]int) {
 }
 
 // UnchangedUploadedBlock reports whether next, a block of an upload, holds the content of live -
-// the block of the live document it stands for - as it stands: a mark covering live's text at
-// one offset covers the same text at that offset in next. The anchor marks a markdown never
-// holds are left out, as are the block ids, which say what a block is and not what it holds:
-// where a block of the upload stands for a live block, a markdown that named an id named that
-// block's own (StandIns), and an id the parse minted or repaired names nothing of the content.
+// the block of the live document it stands for - as an upload can write it: a mark covering
+// live's text at one offset covers the same text at that offset in next. The anchor marks a
+// markdown never holds are left out, as are the block ids, which say what a block is and not what
+// it holds: where a block of the upload stands for a live block, a markdown that named an id named
+// that block's own (StandIns), and an id the parse minted or repaired names nothing of the
+// content. So are the attribute values outside the schema of each node and mark, which no
+// markdown writes and which move no offset, as the stand-ins leave them out (writtenKey).
 func UnchangedUploadedBlock(next, live *Node) bool {
-	return equalNode(next, StripAnchorMarks(live), unchangedContentAttrs)
+	return equalWritten(next, StripAnchorMarks(live))
+}
+
+// equalWritten is equalNode with unchangedContentAttrs over n and o as an upload writes them: the
+// attribute values outside the schema of each node and each mark left out.
+func equalWritten(n, o *Node) bool {
+	if n.Type != o.Type || n.Text != o.Text || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
+		return false
+	}
+	nAttrs, oAttrs := n.Attrs, o.Attrs
+	nAttrs.carried, oAttrs.carried = nil, nil
+	if !unchangedContentAttrs(&Node{Type: n.Type, Attrs: nAttrs}, &Node{Type: o.Type, Attrs: oAttrs}) {
+		return false
+	}
+	for at := range n.Marks {
+		if n.Marks[at].Type != o.Marks[at].Type || !markAttrsEqual(MarkAttrs{Core: n.Marks[at].Attrs.Core}, MarkAttrs{Core: o.Marks[at].Attrs.Core}) {
+			return false
+		}
+	}
+	for at := range n.Children {
+		if !equalWritten(n.Children[at], o.Children[at]) {
+			return false
+		}
+	}
+	return true
 }
 
 // blockChildren is the blocks among node's children, in document order: every child but the

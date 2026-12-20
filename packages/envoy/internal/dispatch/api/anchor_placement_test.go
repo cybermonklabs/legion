@@ -1004,6 +1004,150 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		})
 	}
 
+	// Catches: a stand-in in a place whose text cannot tell the anchored block from another block,
+	// and a refusal where it can. A place is the gap, between children paired as unique and in
+	// order, under the nearest pair that stands in.
+	for _, row := range []struct {
+		name, seed, upload, quote string
+		occurrence                int
+		// markedIn opens the uploaded block that keeps the mark; "" keeps the live id, and
+		// orphaned wants no mark at all.
+		markedIn string
+		orphaned bool
+	}{
+		{
+			name: "an unchanged paragraph in a changed list item whose sibling item is deleted",
+			seed: "Q\n\n- Q\n\n  red\n- Z\n", upload: "Q\n\n- Q\n\n  red!\n", quote: "Q", occurrence: 1,
+		},
+		{
+			name:   "an unchanged cell in a changed row whose sibling row is deleted",
+			seed:   "| k | v |\n| --- | --- |\n| a | TBD |\n| c | x |\n| d | TBD |\n",
+			upload: "| k | v |\n| --- | --- |\n| a2 | TBD |\n| d | TBD |\n", quote: "TBD",
+		},
+		{
+			name: "a quoted paragraph changed to the text of a deleted paragraph",
+			seed: "> red Q\n\nblue Q\n\nblue Q\n", upload: "> blue Q\n\nblue Q\n", quote: "Q", orphaned: true,
+		},
+		{
+			name: "a quoted paragraph changed in place beside a deleted paragraph",
+			seed: "> red Q\n\nblue Q\n", upload: "> blue Q!\n", quote: "Q", markedIn: "blue Q!",
+		},
+		{
+			name: "an unchanged paragraph of one of two equal items, a copy of it inserted above them",
+			seed: "- Q\n\n  red\n- Q\n\n  blue\n", upload: "Q\n\n- Q\n\n  blue!\n", quote: "Q", orphaned: true,
+		},
+		{
+			name: "an unchanged paragraph whose equal is deleted past a unique neighbour",
+			seed: "a\n\nQ\n\nb\n\nQ\n", upload: "a\n\nQ\n\nb\n", quote: "Q",
+		},
+		{
+			name: "a copy of an item pasted past a unique sibling",
+			seed: "- red Q\n- blue\n", upload: "- red Q\n- blue\n- red Q\n", quote: "Q",
+		},
+		{
+			name: "a copy of an item pasted beside it",
+			seed: "- red Q\n- blue\n", upload: "- red Q\n- red Q\n- blue\n", quote: "Q", orphaned: true,
+		},
+		{
+			name: "an item's paragraph beside a new item of the same paragraph",
+			seed: "- Q\n\n  blue\n", upload: "- Q\n\n  red\n- Q\n\n  blue!\n", quote: "Q", orphaned: true,
+		},
+		{
+			name:   "two items of one paragraph swapped and edited",
+			seed:   "- TBD\n\n  alpha\n- TBD\n\n  beta\n",
+			upload: "- TBD\n\n  beta!\n- TBD\n\n  alpha!\n", quote: "TBD", orphaned: true,
+		},
+		{
+			name: "an edited item beside a copy of its words",
+			seed: "- red Q\n- blue\n", upload: "- red Q!\n- red Q\n- blue\n", quote: "Q",
+		},
+		{
+			name: "a paragraph unique in both texts moved without change",
+			seed: "x\n\nunique Q\n\ny\n", upload: "unique Q\n\nx\n\ny\n", quote: "Q",
+		},
+		{
+			name:   "a typed block's paragraph whose equal is deleted with another typed block",
+			seed:   ":::callout{#x kind=\"note\"}\nTBD\n:::\n\n:::callout{#y kind=\"note\"}\nTBD\n:::\n",
+			upload: ":::callout{#x kind=\"note\"}\nTBD\n:::\n", quote: "TBD",
+		},
+		{
+			name:   "an unchanged unique row whose neighbour row moved and changed",
+			seed:   "| k | v |\n| --- | --- |\n| a | x |\n| b | y |\n",
+			upload: "| k | v |\n| --- | --- |\n| b | y! |\n| a | x |\n", quote: "x",
+		},
+		{
+			name: "a quoted paragraph changed to the text of a live item the run rule pairs as changed",
+			seed: "> red Q\n\n- blue Q\n\nblue Q\n", upload: "> blue Q\n\n- green\n\nblue Q\n", quote: "Q", orphaned: true,
+		},
+		{
+			name: "a quoted paragraph changed beside two new copies of its old words",
+			seed: "> red Q\n\nred Q\n", upload: "> blue Q!\n\nred Q\n\nred Q\n", quote: "Q", orphaned: true,
+		},
+		{
+			name: "a quoted paragraph changed to the words of a live item that stands",
+			seed: "> red Q\n\n- blue Q\n", upload: "> blue Q\n\n- blue Q\n", quote: "Q", orphaned: true,
+		},
+		{
+			name: "a paragraph changed to the words of the paragraph after it",
+			seed: "red Q\n\nblue Q\n", upload: "blue Q\n\nblue Q\n", quote: "Q", orphaned: true,
+		},
+		{
+			name: "the first of two equal paragraphs changed",
+			seed: "red Q\n\nred Q\n", upload: "blue Q\n\nred Q\n", quote: "Q", orphaned: true,
+		},
+		{
+			name: "the first of two equal paragraphs changed between unique neighbours",
+			seed: "a\n\nred Q\n\nb\n\nred Q\n", upload: "a\n\nblue Q\n\nb\n\nred Q\n", quote: "Q", markedIn: "blue Q",
+		},
+		{
+			name:   "a repeated paragraph moved past a unique block that the longest common subsequence leaves out",
+			seed:   "TBD.\n\n## Section\n\nWords five.\n\nTBD.\n\nFinal words.\n",
+			upload: "## Section\n\nWords five.\n\nTBD. Changed.\n\nFinal words.\n\nTBD.\n", quote: "TBD.", occurrence: 1, orphaned: true,
+		},
+		{
+			name: "a copy pasted before a unique block, after which the original stays",
+			seed: "Status: open.\n\nDo thing 1.\n", upload: "Do thing 1.\n\nStatus: open.\n\nDo thing 1.\n", quote: "Do thing 1.",
+		},
+		{
+			name:   "one of two equal lists in places their unique neighbours tell apart changed in place",
+			seed:   "Unique words 4.\n\n- TBD\n- Same\n\n## Notes\n\n- TBD\n- Same\n",
+			upload: "Unique words 4.\n\n- TBD\n- Same!\n\n## Notes\n\n- TBD\n- Same\n", quote: "TBD",
+		},
+		{
+			name:   "the first of two equal paragraphs either side of a unique one, the second changed",
+			seed:   "red Q\n\nUnique words.\n\nred Q\n",
+			upload: "red Q\n\nUnique words.\n\nblue Q\n", quote: "Q",
+		},
+		{
+			name:   "the second of two equal paragraphs either side of a unique one, changed",
+			seed:   "red Q\n\nUnique words.\n\nred Q\n",
+			upload: "red Q\n\nUnique words.\n\nblue Q\n", quote: "Q", occurrence: 1, markedIn: "blue Q",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newAnchorRig(t, testServerOptions{}, row.seed)
+			comment := rig.comment(t, "On "+row.quote+".", row.quote, new(row.occurrence))
+			held := *comment.Anchor.BlockID
+
+			rig.upload(t, row.upload)
+			uploaded := rig.blocks(t)
+			for _, block := range *uploaded.Blocks {
+				t.Logf("the upload's %s %s holds %q", block.Type, block.ID, uploaded.Markdown[block.From:block.To])
+			}
+
+			switch {
+			case row.orphaned:
+				rig.requireComment(t, "after the upload", comment.ID, placement{quote: row.quote, orphaned: true})
+				rig.requireCleared(t, "after the upload", "comments", comment.ID, held)
+			case row.markedIn == "":
+				rig.requireComment(t, "after the upload", comment.ID, placement{quote: row.quote, block: new(held), anchorBlock: held})
+			default:
+				marked := rig.blockID(t, row.markedIn)
+				rig.requireComment(t, "after the upload", comment.ID, placement{quote: row.quote, block: new(marked), anchorBlock: marked})
+			}
+		})
+	}
+
 	t.Run("a resolved orphan, then the upload", func(t *testing.T) {
 		rig := newAnchorRig(t, testServerOptions{}, "Q Q\n\nQ\n")
 		// The finder joins the paragraphs with a space and reads "Q Q Q", so the last Q of the

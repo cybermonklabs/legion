@@ -849,11 +849,12 @@ func blockPaths(tree *Node) map[*Node]string {
 }
 
 // An upload's block stands for a live block where no other block of the live document or of the
-// upload could stand in the same place: a written id decides first, then a block that keeps the
-// id of the one live block whose content it holds, unique in both texts, under any parent, then
-// unchanged content of which both parents hold the same count, and then one block against one
-// between two neighbours that stand for each other, or, in a longer run, a type that occurs once
-// on each side. The blocks of two that stand for each other are paired again by the same rules.
+// upload could stand in the same place, its content read as an upload writes it: a written id or
+// a content unique in both texts decides first, under any parent; then unchanged content in one
+// place, between two children unique in both texts and in order, that holds as many blocks of
+// that content on each side, in order under one pair of parents, inside no container another
+// block could be; and then a block changed in place whose old and new content no other block of
+// either text holds.
 func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -862,6 +863,9 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 		// writes: markdown of nothing parses as one empty paragraph. What the row holds is the
 		// rule a live block facing an empty run is left by.
 		noBlocks bool
+		// outside is the path of each live block given an attribute value outside the schema,
+		// which a browser's edit can write and no markdown does.
+		outside []string
 		// stands is the path of the uploaded block standing for each live block, by the live
 		// block's path (blockPathKey), and holds every pair the upload leaves.
 		stands map[string]string
@@ -962,12 +966,161 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 			upload: "Intro.\n\n" + standInCallout("c1", "Inside one.") + "\nLeaver unique words.\n\nOutro.\n",
 			stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "1/1": "2", "2": "3"},
 		},
+		{
+			name: "an unchanged paragraph in a changed list item whose sibling item is deleted",
+			live: "Q\n\n- Q\n\n  red\n- Z\n", upload: "Q\n\n- Q\n\n  red!\n",
+			stands: map[string]string{"1": "1", "1/0/0": "1/0/0"},
+		},
+		{
+			name:   "an unchanged cell in a changed row whose sibling row is deleted",
+			live:   "| k | v |\n| --- | --- |\n| a | TBD |\n| c | x |\n| d | TBD |\n",
+			upload: "| k | v |\n| --- | --- |\n| a2 | TBD |\n| d | TBD |\n",
+			stands: map[string]string{
+				"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/0/0/0": "0/0/0/0", "0/0/1": "0/0/1", "0/0/1/0": "0/0/1/0",
+				"0/1/1": "0/1/1", "0/1/1/0": "0/1/1/0",
+				"0/3": "0/2", "0/3/0": "0/2/0", "0/3/0/0": "0/2/0/0", "0/3/1": "0/2/1", "0/3/1/0": "0/2/1/0",
+			},
+		},
+		{
+			name: "a quoted paragraph changed to the text of a deleted paragraph",
+			live: "> red Q\n\nblue Q\n\nblue Q\n", upload: "> blue Q\n\nblue Q\n",
+			stands: map[string]string{"0": "0"},
+		},
+		{
+			name: "an unchanged paragraph of one of two equal items, a copy of it inserted above them",
+			live: "- Q\n\n  red\n- Q\n\n  blue\n", upload: "Q\n\n- Q\n\n  blue!\n",
+			stands: map[string]string{"0": "1"},
+		},
+		{
+			name: "an unchanged paragraph whose equal is deleted past a unique neighbour",
+			live: "a\n\nQ\n\nb\n\nQ\n", upload: "a\n\nQ\n\nb\n",
+			stands: map[string]string{"0": "0", "1": "1", "2": "2"},
+		},
+		{
+			name: "a copy of an item pasted past a unique sibling",
+			live: "- red Q\n- blue\n", upload: "- red Q\n- blue\n- red Q\n",
+			stands: map[string]string{"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/1": "0/1", "0/1/0": "0/1/0"},
+		},
+		{
+			name: "a copy of an item pasted beside it",
+			live: "- red Q\n- blue\n", upload: "- red Q\n- red Q\n- blue\n",
+			stands: map[string]string{"0": "0", "0/1": "0/2", "0/1/0": "0/2/0"},
+		},
+		{
+			name: "an item's paragraph beside a new item of the same paragraph",
+			live: "- Q\n\n  blue\n", upload: "- Q\n\n  red\n- Q\n\n  blue!\n",
+			stands: map[string]string{"0": "0"},
+		},
+		{
+			name: "two items of one paragraph swapped and edited",
+			live: "- TBD\n\n  alpha\n- TBD\n\n  beta\n", upload: "- TBD\n\n  beta!\n- TBD\n\n  alpha!\n",
+			stands: map[string]string{"0": "0"},
+		},
+		{
+			name: "an edited item beside a copy of its words",
+			live: "- red Q\n- blue\n", upload: "- red Q!\n- red Q\n- blue\n",
+			stands: map[string]string{"0": "0", "0/0": "0/1", "0/0/0": "0/1/0", "0/1": "0/2", "0/1/0": "0/2/0"},
+		},
+		{
+			name: "a paragraph unique in both texts moved without change",
+			live: "x\n\nunique Q\n\ny\n", upload: "unique Q\n\nx\n\ny\n",
+			stands: map[string]string{"0": "1", "1": "0", "2": "2"},
+		},
+		{
+			name: "a typed block's paragraph whose equal is deleted with another typed block",
+			live: standInCallout("x", "TBD") + "\n" + standInCallout("y", "TBD"), upload: standInCallout("x", "TBD"),
+			stands: map[string]string{"0": "0", "0/0": "0/0"},
+		},
+		{
+			name:   "an unchanged unique row whose neighbour row moved and changed",
+			live:   "| k | v |\n| --- | --- |\n| a | x |\n| b | y |\n",
+			upload: "| k | v |\n| --- | --- |\n| b | y! |\n| a | x |\n",
+			stands: map[string]string{
+				"0": "0", "0/0": "0/0", "0/0/0": "0/0/0", "0/0/0/0": "0/0/0/0", "0/0/1": "0/0/1", "0/0/1/0": "0/0/1/0",
+				"0/1": "0/2", "0/1/0": "0/2/0", "0/1/0/0": "0/2/0/0", "0/1/1": "0/2/1", "0/1/1/0": "0/2/1/0",
+				"0/2/0": "0/1/0", "0/2/0/0": "0/1/0/0",
+			},
+		},
+		{
+			name: "a quoted paragraph changed to the text of a live item the run rule pairs as changed",
+			live: "> red Q\n\n- blue Q\n\nblue Q\n", upload: "> blue Q\n\n- green\n\nblue Q\n",
+			stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0"},
+		},
+		{
+			name: "a quoted paragraph changed beside two new copies of its old words",
+			live: "> red Q\n\nred Q\n", upload: "> blue Q!\n\nred Q\n\nred Q\n",
+			stands: map[string]string{"0": "0"},
+		},
+		{
+			name: "a quoted paragraph changed to the words of a live item that stands",
+			live: "> red Q\n\n- blue Q\n", upload: "> blue Q\n\n- blue Q\n",
+			stands: map[string]string{"0": "0", "1": "1", "1/0": "1/0", "1/0/0": "1/0/0"},
+		},
+		{
+			name: "a paragraph changed to the words of the paragraph after it",
+			live: "red Q\n\nblue Q\n", upload: "blue Q\n\nblue Q\n",
+			stands: map[string]string{},
+		},
+		{
+			name: "the first of two equal paragraphs changed",
+			live: "red Q\n\nred Q\n", upload: "blue Q\n\nred Q\n",
+			stands: map[string]string{},
+		},
+		{
+			name: "the first of two equal paragraphs changed between unique neighbours",
+			live: "a\n\nred Q\n\nb\n\nred Q\n", upload: "a\n\nblue Q\n\nb\n\nred Q\n",
+			stands: map[string]string{"0": "0", "1": "1", "2": "2", "3": "3"},
+		},
+		{
+			name:   "a section of a heading and a repeated paragraph moved past two others",
+			live:   "## A\n\nTBD.\n\n## B\n\nTBD.\n\n## C\n\nTBD.\n",
+			upload: "## B\n\nTBD.\n\n## C\n\nTBD.\n\n## A\n\nTBD.\n",
+			stands: map[string]string{"0": "4", "2": "0", "3": "1", "4": "2"},
+		},
+		{
+			name:   "a repeated paragraph moved past a unique block that the longest common subsequence leaves out",
+			live:   "TBD.\n\n## Section\n\nWords five.\n\nTBD.\n\nFinal words.\n",
+			upload: "## Section\n\nWords five.\n\nTBD. Changed.\n\nFinal words.\n\nTBD.\n",
+			stands: map[string]string{"1": "0", "2": "1", "4": "3"},
+		},
+		{
+			name: "a copy pasted before a unique block, after which the original stays",
+			live: "Status: open.\n\nDo thing 1.\n", upload: "Do thing 1.\n\nStatus: open.\n\nDo thing 1.\n",
+			stands: map[string]string{"0": "1", "1": "2"},
+		},
+		{
+			name:   "one of two equal lists in places their unique neighbours tell apart changed in place",
+			live:   "Unique words 4.\n\n- TBD\n- Same\n\n## Notes\n\n- TBD\n- Same\n",
+			upload: "Unique words 4.\n\n- TBD\n- Same!\n\n## Notes\n\n- TBD\n- Same\n",
+			stands: map[string]string{
+				"0": "0", "1": "1", "1/0": "1/0", "1/0/0": "1/0/0", "1/1": "1/1", "1/1/0": "1/1/0",
+				"2": "2", "3": "3", "3/0": "3/0", "3/0/0": "3/0/0", "3/1": "3/1", "3/1/0": "3/1/0",
+			},
+		},
+		{
+			name:    "a table whose words another table holds but for a value no markdown writes",
+			live:    "Intro.\n\n" + standInTable("b") + "\nMiddle.\n\n" + standInTable("d"),
+			upload:  "Intro.\n\n" + standInTable("d") + "\nMiddle.\n",
+			outside: []string{"3/2/0/0"},
+			stands:  map[string]string{"0": "0", "2": "2", "3/2/1": "1/2/1", "3/2/1/0": "1/2/1/0"},
+		},
+		{
+			name:   "the second of two equal paragraphs either side of a unique one changed",
+			live:   "red Q\n\nUnique words.\n\nred Q\n",
+			upload: "red Q\n\nUnique words.\n\nblue Q\n",
+			stands: map[string]string{"0": "0", "1": "1", "2": "2"},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			live, err := Parse(test.live)
 			if err != nil {
 				t.Fatalf("parse the live document: %v", err)
+			}
+			for block, path := range blockPaths(live) {
+				if slices.Contains(test.outside, path) {
+					block.Attrs.carried = carriedAttrs{"outside": "a browser's value"}
+				}
 			}
 			// The upload's own parse, which carries and mints ids after it has recorded the ids
 			// its markdown named, and answers the stand-ins of the alignment that carried them
@@ -998,6 +1151,54 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 			}
 			if !maps.Equal(stands, test.stands) {
 				t.Errorf("the blocks standing in are %v, want %v", standInPaths(stands), standInPaths(test.stands))
+			}
+		})
+	}
+}
+
+// An uploaded block holds its live block's content, so a mark keeps its offset, where the two
+// differ only in what no markdown writes: an attribute value outside the schema, of the block or
+// of a mark, which a browser's edit can write and every upload drops. A change of the words or of
+// a mark's own attribute is a change.
+func TestAnUploadedBlockHoldsItsLiveContentButForWhatNoMarkdownWrites(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, live, upload string
+		// outside gives the live block and each of its marks an attribute value outside the schema.
+		outside   bool
+		unchanged bool
+	}{
+		{name: "the same words and link", live: "Q and [Q](https://q.example)\n", upload: "Q and [Q](https://q.example)\n", unchanged: true},
+		{name: "the same words and link, a value outside the schema on the block and the link", live: "Q and [Q](https://q.example)\n", upload: "Q and [Q](https://q.example)\n", outside: true, unchanged: true},
+		{name: "other words beside a value outside the schema", live: "Q and [Q](https://q.example)\n", upload: "Q or [Q](https://q.example)\n", outside: true},
+		{name: "a link to another place beside a value outside the schema", live: "Q and [Q](https://q.example)\n", upload: "Q and [Q](https://r.example)\n", outside: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			live, err := Parse(row.live)
+			if err != nil {
+				t.Fatalf("parse the live document: %v", err)
+			}
+			next, err := parseUnstamped(row.upload, NewWriteBudget())
+			if err != nil {
+				t.Fatalf("parse the upload: %v", err)
+			}
+			block := live.Children[0]
+			if row.outside {
+				block.Attrs.carried = carriedAttrs{"outside": "a browser's value"}
+				marks := 0
+				for _, child := range block.Children {
+					for at := range child.Marks {
+						child.Marks[at].Attrs.carried = carriedAttrs{"outside": "a browser's value"}
+						marks++
+					}
+				}
+				if marks == 0 {
+					t.Fatal("the live block holds no mark to give a value outside the schema")
+				}
+			}
+			if got := UnchangedUploadedBlock(next.Children[0], block); got != row.unchanged {
+				t.Errorf("UnchangedUploadedBlock = %t, want %t", got, row.unchanged)
 			}
 		})
 	}

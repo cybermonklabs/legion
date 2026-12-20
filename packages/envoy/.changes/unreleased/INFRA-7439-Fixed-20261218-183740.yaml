@@ -23,12 +23,15 @@ body: |-
   `orphaned_before`); a block written under the id before the refresh is not told from the block
   that stood there. So a comment whose mark lay across two paragraphs keeps its block id while
   that block stands, and a comment made beside a peer's repeated id names no block until the
-  settlement repairs it. An upload marks an anchor again
-  only in the block that stands for its own, a block it moved without change included; inside a
-  list item, a blockquote or another container, a changed block stands for its own only where
-  the two containers stand for each other too. A quote across two items of a list or two cells
-  of a table it leaves unchanged keeps its mark, but never moves onto words written anew inside
-  one of them.
+  settlement repairs it. An upload marks an anchor again only in the block that stands for its
+  own, judged by the text an upload can write: a block of content unique in both texts wherever
+  it moved; an unchanged block where the blocks unique in both texts around it leave as many
+  blocks of its content on each side, in order; and a block changed in place where no live block
+  holds its new words, no other block of its place holds its old words, and every block of the
+  upload holding its old words has a live block of those words. A copy pasted into another
+  place takes no anchor from an unchanged block, while a copy pasted beside the anchored block
+  or two equal blocks of one place one of which changed make the comment an orphan, and an
+  attribute that no markdown writes tells no block apart.
   `backfill-anchor-blocks` pins a row only to the
   block that holds its own mark. A background pass under the lease
   `anchor-artifact-spelling-fill` rewrites each anchor whose document id is spelled in a legacy

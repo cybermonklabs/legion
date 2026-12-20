@@ -24,17 +24,18 @@ const (
 	// common subsequence.
 	pairRepeated
 	// pairChanged pairs two changed blocks of a run: of one kind, which the run rule keeps at
-	// their place, or of any kinds, which the run's second rule pairs alone, to stand in where their
-	// parents are the two roots or a pair that stands in, and else only to align their children.
+	// their place, or of any kinds, which the run's second rule pairs alone as changed in place.
 	pairChanged
 )
 
-// alignedPair is the uploaded block a live block pairs with, by which rule, whether it stands in
-// for the live block in an upload's anchor rule (StandIns), and whether it carries the live
-// block's id (carryBlockIDs).
+// alignedPair is the uploaded block a live block pairs with, by which rule, whether the run rule
+// marked it as a block changed in place (inPlace), whether it stands in for the live block in an
+// upload's anchor rule (StandIns), which settleStandIns decides once all pairs are made, and
+// whether it carries the live block's id (carryBlockIDs).
 type alignedPair struct {
 	next     *Node
 	kind     pairKind
+	inPlace  bool
 	standsIn bool
 	carries  bool
 }
@@ -84,12 +85,13 @@ const alignBudget = 1 << 24
 // are anchors, and each gap between two anchors is aligned by the same step once more with
 // uniqueness counted inside the gap (alignGap), then by its common ends and the longest common
 // subsequence of its keys (alignSubGap), and last by the run rules, which keep a changed block of
-// one kind at its place as updateChildren does and stand in a block changed in place where no
-// other could stand there (runRule). Every pair's children align, so the unchanged blocks inside
-// a changed one carry their ids, but a pair below the two roots stands in only where the pair of
-// its parents stands in too: inside two blocks that do not stand for each other, another live
-// block could stand in the same place. A pair of a key that occurs once in each whole tree, an
-// id:X key's included, stands in wherever it stands, since no other block holds that key.
+// one kind at its place as updateChildren does and mark a pair changed in place by its place in
+// the run (runRule), leaving to settleStandIns whether another block could stand there. Every
+// pair's children align, so the unchanged blocks inside a changed one carry their ids.
+//
+// The stand-ins. Whether a pair stands in is decided once every pair is made, over the two whole
+// trees (settleStandIns): a rule decided inside a gap or a run misses a block that could stand in
+// the same place from outside it.
 //
 // The cost. The walks share one budget. Past it, a step pairs without a walk: the anchors of a
 // child list and of a gap are the longest increasing subsequence of its unique pairs
@@ -97,19 +99,21 @@ const alignBudget = 1 << 24
 // without the blocks of keys on both sides of it, which take fresh ids. Unique pairs need no walk.
 func alignUpload(live, next *Node, written map[string]string, budget int) *blockAlignment {
 	a := &aligner{
-		budget:  budget,
-		named:   map[*Node]string{},
-		namerOf: map[string]*Node{},
-		namers:  map[string]int{},
-		holders: map[string][]*Node{},
-		classes: map[*Node]int{},
-		classOf: map[string]int{},
-		keys:    map[*Node]blockKey{},
-		parent:  map[*Node]*Node{},
-		index:   map[*Node]int{},
-		unique:  map[*Node]*Node{},
-		pairs:   map[*Node]alignedPair{},
-		keyIDs:  map[blockKey]int{},
+		budget:    budget,
+		named:     map[*Node]string{},
+		namerOf:   map[string]*Node{},
+		namers:    map[string]int{},
+		holders:   map[string][]*Node{},
+		classes:   map[*Node]int{},
+		classOf:   map[string]int{},
+		written:   map[*Node]int{},
+		writtenOf: map[string]int{},
+		keys:      map[*Node]blockKey{},
+		parent:    map[*Node]*Node{},
+		index:     map[*Node]int{},
+		unique:    map[*Node]*Node{},
+		pairs:     map[*Node]alignedPair{},
+		keyIDs:    map[blockKey]int{},
 	}
 	a.readNamed(next, "", written)
 	a.readHolders(live)
@@ -120,9 +124,9 @@ func alignUpload(live, next *Node, written map[string]string, budget int) *block
 	for len(a.queue) > 0 {
 		pair := a.queue[0]
 		a.queue = a.queue[1:]
-		a.standing = pair.live == live || a.pairs[pair.live].standsIn
 		a.alignChildren(pair.live, pair.next)
 	}
+	a.settleStandIns(live, next)
 	return &blockAlignment{pairs: a.pairs, classes: a.classes, charged: a.charged, fellBack: a.fellBack}
 }
 
@@ -134,12 +138,15 @@ type aligner struct {
 	namerOf map[string]*Node
 	namers  map[string]int
 	holders map[string][]*Node
-	// classes is each node's content class, classOf the class of each content key, key the key
-	// being written and entries the attributes being read into it.
-	classes map[*Node]int
-	classOf map[string]int
-	key     []byte
-	entries []attrEntry
+	// classes is each node's content class, classOf the class of each content key, written and
+	// writtenOf the same for the content as an upload can write it, key the key being written and
+	// entries the attributes being read into it.
+	classes   map[*Node]int
+	classOf   map[string]int
+	written   map[*Node]int
+	writtenOf map[string]int
+	key       []byte
+	entries   []attrEntry
 	// unknown numbers each attribute value of a kind no reader of a document makes (rawKey).
 	unknown int
 	// keys is each block's key.
@@ -158,10 +165,6 @@ type aligner struct {
 	budget   int
 	charged  int
 	fellBack bool
-	// standing is whether the pair whose children align now is the two roots or stands in: a
-	// pair made among those children stands in only then, but for a unique pair of the whole
-	// trees (pairUnique).
-	standing bool
 }
 
 // queuedPair is a pair whose children are still to align.
@@ -212,29 +215,37 @@ func (a *aligner) idTerm(node *Node, live bool) string {
 	return ""
 }
 
-// classify gives node and each node under it a content class, from the leaves up: the class of
-// its content key, one map read for each node.
-func (a *aligner) classify(node *Node, live bool) int {
+// classify gives node and each node under it a content class and a written class, from the
+// leaves up: the class of its content key, and of that key without the attribute values outside
+// the schema, which no markdown writes, one map read for each.
+func (a *aligner) classify(node *Node, live bool) {
 	for _, child := range node.Children {
 		a.classify(child, live)
 	}
-	a.key = a.contentKey(a.key[:0], node, a.idTerm(node, live))
-	class, known := a.classOf[string(a.key)]
-	if !known {
-		class = len(a.classOf) + 1
-		a.classOf[string(a.key)] = class
+	term := a.idTerm(node, live)
+	for _, view := range [2]struct {
+		classes map[*Node]int
+		classOf map[string]int
+		carried bool
+	}{{a.classes, a.classOf, true}, {a.written, a.writtenOf, false}} {
+		a.key = a.contentKey(a.key[:0], node, term, view.classes, view.carried)
+		class, known := view.classOf[string(a.key)]
+		if !known {
+			class = len(view.classOf) + 1
+			view.classOf[string(a.key)] = class
+		}
+		view.classes[node] = class
 	}
-	a.classes[node] = class
-	return class
 }
 
 // contentKey appends node's content key to key: its type, its text and its id term, its
 // attributes as unchangedContentAttrs reads them, its marks as sameMark reads them, and its
-// children's classes. It holds what the node holds itself and never its children's content, so
-// the keys of a tree cost its size. Each value is written in the one form that every value the
-// comparison holds equal to it takes (coreKey, carriedKey, rawKey), so two nodes have one key
-// exactly where the comparison holds them equal.
-func (a *aligner) contentKey(key []byte, node *Node, term string) []byte {
+// children's classes, read from classes. It holds what the node holds itself and never its
+// children's content, so the keys of a tree cost its size. Each value is written in the one form
+// that every value the comparison holds equal to it takes (coreKey, carriedKey, rawKey), so two
+// nodes have one key exactly where the comparison holds them equal. Without carried it leaves out
+// the values outside the schema of the node and of its marks.
+func (a *aligner) contentKey(key []byte, node *Node, term string, classes map[*Node]int, carried bool) []byte {
 	key = appendKeyString(key, node.Type)
 	key = appendKeyString(key, node.Text)
 	key = appendKeyString(key, term)
@@ -244,8 +255,10 @@ func (a *aligner) contentKey(key []byte, node *Node, term string) []byte {
 	key = a.entriesKey(key, a.entries, nil, true)
 	a.entries = appendMapEntries(a.entries[:0], node.Attrs.Block)
 	key = a.entriesKey(key, a.entries, ignored, false)
-	a.entries = appendMapEntries(a.entries[:0], node.Attrs.carried)
-	key = a.entriesKey(key, a.entries, ignored, false)
+	if carried {
+		a.entries = appendMapEntries(a.entries[:0], node.Attrs.carried)
+		key = a.entriesKey(key, a.entries, ignored, false)
+	}
 	key = binary.AppendUvarint(key, uint64(len(node.Marks)))
 	for _, mark := range node.Marks {
 		key = appendKeyString(key, mark.Type)
@@ -256,11 +269,13 @@ func (a *aligner) contentKey(key []byte, node *Node, term string) []byte {
 			core++
 		}
 		key = a.entriesKey(key, a.entries[:core], nil, true)
-		key = a.entriesKey(key, a.entries[core:], nil, false)
+		if carried {
+			key = a.entriesKey(key, a.entries[core:], nil, false)
+		}
 	}
 	key = binary.AppendUvarint(key, uint64(len(node.Children)))
 	for _, child := range node.Children {
-		key = binary.AppendUvarint(key, uint64(a.classes[child]))
+		key = binary.AppendUvarint(key, uint64(classes[child]))
 	}
 	return key
 }
@@ -458,7 +473,7 @@ func (a *aligner) readKeys(live, next *Node) {
 			if key := a.keys[block]; counts[key] == [2]int{1, 1} {
 				held := first[key]
 				a.unique[block], a.unique[held] = held, block
-				a.pair(held, block, alignedPair{kind: pairUnique, standsIn: true, carries: true})
+				a.pair(held, block, alignedPair{kind: pairUnique, carries: true})
 			}
 			pair(block)
 		}
@@ -489,13 +504,9 @@ func (a *aligner) matchedID(id string) bool {
 	return a.namers[id] == 1 && len(holders) == 1 && holders[0].Type == namer.Type && IsTypedBlock(namer.Type)
 }
 
-// pair records that next pairs with live as pair says and queues the two for their children. The
-// pair stands in only where it is unique in both whole trees or its parents are the two roots or a
-// pair that stands in (standing): inside two blocks that do not stand for each other, another live
-// block could stand in the same place.
+// pair records that next pairs with live as pair says, and queues the two for their children.
 func (a *aligner) pair(live, next *Node, pair alignedPair) {
 	pair.next = next
-	pair.standsIn = pair.standsIn && (pair.kind == pairUnique || a.standing)
 	a.pairs[live] = pair
 	a.queue = append(a.queue, queuedPair{live: live, next: next})
 }
@@ -589,7 +600,7 @@ func (a *aligner) alignGap(liveGap, nextGap []*Node) {
 			slices.DeleteFunc(slices.Clone(liveGap[liveFrom:anchor.live]), gapUnique),
 			slices.DeleteFunc(slices.Clone(nextGap[nextFrom:anchor.next]), gapUnique),
 		)
-		a.pair(liveGap[anchor.live], nextGap[anchor.next], alignedPair{kind: pairGapUnique, standsIn: true, carries: true})
+		a.pair(liveGap[anchor.live], nextGap[anchor.next], alignedPair{kind: pairGapUnique, carries: true})
 		liveFrom, nextFrom = anchor.live+1, anchor.next+1
 	}
 	a.alignSubGap(
@@ -600,23 +611,13 @@ func (a *aligner) alignGap(liveGap, nextGap []*Node) {
 
 // alignSubGap pairs the common prefix and the common suffix of a sub-gap's keys, then the longest
 // common subsequence of what lies between them (subsequence), and passes each run between two
-// pairs to the run rule. A pair of one key stands in where the sub-gap holds as many blocks of
-// that key on one side as on the other: where it holds more on one, the text cannot tell which of
-// them is the live one. Past the budget the middle pairs nothing, and goes to the run rule without
+// pairs to the run rule. Past the budget the middle pairs nothing, and goes to the run rule without
 // the blocks of the keys it holds on both sides, which no rule may pair at their place.
 func (a *aligner) alignSubGap(liveRun, nextRun []*Node) {
 	if len(liveRun) == 0 || len(nextRun) == 0 {
 		return
 	}
 	liveKeys, nextKeys := a.keyNumbers(liveRun), a.keyNumbers(nextRun)
-	counts := make(map[int][2]int, len(liveKeys)+len(nextKeys))
-	for side, keys := range [2][]int{liveKeys, nextKeys} {
-		for _, key := range keys {
-			count := counts[key]
-			count[side]++
-			counts[key] = count
-		}
-	}
 	prefix := 0
 	for prefix < len(liveKeys) && prefix < len(nextKeys) && liveKeys[prefix] == nextKeys[prefix] {
 		prefix++
@@ -660,8 +661,7 @@ func (a *aligner) alignSubGap(liveRun, nextRun []*Node) {
 	for _, place := range pairs {
 		live, next := run(liveRun[liveFrom:place.live], nextRun[nextFrom:place.next])
 		a.runRule(live, next)
-		count := counts[liveKeys[place.live]]
-		a.pair(liveRun[place.live], nextRun[place.next], alignedPair{kind: pairRepeated, standsIn: count[0] == count[1], carries: true})
+		a.pair(liveRun[place.live], nextRun[place.next], alignedPair{kind: pairRepeated, carries: true})
 		liveFrom, nextFrom = place.live+1, place.next+1
 	}
 	live, next := run(liveRun[liveFrom:], nextRun[nextFrom:])
@@ -744,8 +744,8 @@ func (a *aligner) runRule(liveRun, nextRun []*Node) {
 
 // keep pairs two changed blocks of one kind the first rule keeps at their place, and reports
 // whether it paired them. A typed block whose markdown does not name the live block's id is
-// another block, however alike, so the rule keeps nothing of it; the second rule may still stand
-// it in.
+// another block, however alike, so the rule keeps nothing of it; the second rule may still mark
+// it in place.
 func (a *aligner) keep(live, next *Node) bool {
 	if IsTypedBlock(next.Type) {
 		return false
@@ -754,27 +754,26 @@ func (a *aligner) keep(live, next *Node) bool {
 	return true
 }
 
-// standInPlace is the run's second rule: one live block against one uploaded block stands in,
-// whatever their types, as that block changed in place; in a longer run a live block stands in
-// for the uploaded block of its type only where its type occurs once on each side of the run,
-// since a second block of that type could stand in the same place, and only where that pair
-// crosses no other such pair and no pair the first rule kept (kept, by their places in the run):
-// two blocks that changed places are not in place. A block the first rule did not keep stands in
-// alone and carries no id of its own, while the unchanged blocks the alignment pairs among its
-// children carry theirs, as they would under any other parent. Under parents that do not stand in
-// (aligner.standing) no block stands in, and a block the first rule did not keep still pairs, so
-// the unchanged blocks among its children carry their ids.
+// standInPlace is the run's second rule, which marks a pair changed in place (inPlace): one live
+// block against one uploaded block, whatever their types; in a longer run a live block against
+// the uploaded block of its type only where its type occurs once on each side of the run, since a
+// second block of that type could stand in the same place, and only where that pair crosses no
+// other such pair and no pair the first rule kept (kept, by their places in the run): two blocks
+// that changed places are not in place. A block the first rule did not keep pairs alone and
+// carries no id of its own, while the unchanged blocks the alignment pairs among its children
+// carry theirs, as they would under any other parent. A pair in place stands in only where
+// settleStandIns says so.
 func (a *aligner) standInPlace(liveRun, nextRun []*Node, kept []anchorPlace) {
 	if len(liveRun) == 0 || len(nextRun) == 0 {
 		return
 	}
 	stand := func(live, next *Node) {
 		if pair, kept := a.pairs[live]; kept && pair.next == next {
-			pair.standsIn = a.standing
+			pair.inPlace = true
 			a.pairs[live] = pair
 			return
 		}
-		a.pair(live, next, alignedPair{kind: pairChanged, standsIn: true})
+		a.pair(live, next, alignedPair{kind: pairChanged, inPlace: true})
 	}
 	if len(liveRun) == 1 && len(nextRun) == 1 {
 		stand(liveRun[0], nextRun[0])
