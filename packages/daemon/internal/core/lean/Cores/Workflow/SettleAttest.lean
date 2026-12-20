@@ -1490,13 +1490,16 @@ def MovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Pr
     (∃ l, outEffs = effs ++ l) ∧ DoneOrSame (s'.tasks.getD k default) outT
 
 /-- What the settle did by `x` to task `k` of `st` that goes back or moves on. A task goes back only where no task of
-the stepping its step began with verifies (`aTaskVerifies`, `rejoinAttester`). -/
+the stepping its step began with verifies (`aTaskVerifies`, `rejoinAttester`); where one does, it stays as it was, a
+passed one waiting for that verifying (`verifyingHeld`), or made done by a later read of the gate. -/
 def Good (st : Stepping) (k : Nat) (x : Stepping) : Prop :=
   ((RejoinsIdle st.s (st.s.tasks.getD k default) ∨ RejoinsWaiting st.s (st.s.tasks.getD k default)) →
     (stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2 = true →
-    aTaskVerifies (settleAt st k).s.tasks = false →
-    x.s.tasks.getD k default = Rejoined (st.s.tasks.getD k default) ∧
-      ∃ l, x.effects = st.effects ++ l ∧ AsksJoin (st.s.tasks.getD k default) l) ∧
+    (aTaskVerifies (settleAt st k).s.tasks = false →
+      x.s.tasks.getD k default = Rejoined (st.s.tasks.getD k default) ∧
+        ∃ l, x.effects = st.effects ++ l ∧ AsksJoin (st.s.tasks.getD k default) l) ∧
+    (aTaskVerifies (settleAt st k).s.tasks = true →
+      DoneOrSame (verifyingHeld (st.s.tasks.getD k default)) (x.s.tasks.getD k default))) ∧
   (MovesOn st.s (st.s.tasks.getD k default) →
     ((¬ GateRead (st.s.tasks.getD k default) ∨ GateOpensAt (settleAt st k) k) →
       (∃ l, x.effects = st.effects ++ l ∧ EndsStep st.s (st.s.tasks.getD k default) l) ∧
@@ -1516,8 +1519,9 @@ theorem Good.frame {st x y : Stepping} {k n : Nat} (h : Good st k x) (hF : Frame
     Good st k y := by
   obtain ⟨⟨-, -, -, l', hl'⟩, hd⟩ := hF
   have hdk := hd k hkn
-  refine ⟨fun c1 c2 c3 => ?_, fun c => ⟨fun g => ?_, fun g1 g2 => ?_⟩⟩
-  · obtain ⟨hx, l, hl, hj⟩ := h.1 c1 c2 c3
+  refine ⟨fun c1 c2 => ⟨fun c3 => ?_, fun c3 => ((h.1 c1 c2).2 c3).trans hdk⟩,
+    fun c => ⟨fun g => ?_, fun g1 g2 => ?_⟩⟩
+  · obtain ⟨hx, l, hl, hj⟩ := (h.1 c1 c2).1 c3
     refine ⟨?_, l ++ l', by rw [hl', hl, List.append_assoc], ?_⟩
     · rw [← hx]; exact (hdk.of_ne (by rw [hx]; exact running_ne_passed')).symm ▸ rfl
     · obtain ⟨f, hf, hfj⟩ := hj
@@ -2080,9 +2084,11 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   generalize hU : (finishAttested st).s.tasks.getD n default = U at hTU hUx hkeep hy
   have hGood : ∀ y, ((RejoinsIdle st.s (st.s.tasks.getD n default) ∨ RejoinsWaiting st.s (st.s.tasks.getD n default)) →
       (stepAt (st.s.tasks.getD n default) (firstAttesting (st.s.tasks.getD n default))).2 = true →
-      aTaskVerifies (settleAt st n).s.tasks = false →
-      y.s.tasks.getD n default = Rejoined (st.s.tasks.getD n default) ∧
-        ∃ l, y.effects = st.effects ++ l ∧ AsksJoin (st.s.tasks.getD n default) l) →
+      ((aTaskVerifies (settleAt st n).s.tasks = false →
+        y.s.tasks.getD n default = Rejoined (st.s.tasks.getD n default) ∧
+          ∃ l, y.effects = st.effects ++ l ∧ AsksJoin (st.s.tasks.getD n default) l) ∧
+        (aTaskVerifies (settleAt st n).s.tasks = true →
+          DoneOrSame (verifyingHeld (st.s.tasks.getD n default)) (y.s.tasks.getD n default))) →
       (MovesOn st.s (st.s.tasks.getD n default) →
         ((¬ GateRead (st.s.tasks.getD n default) ∨ GateOpensAt (settleAt st n) n) →
           (∃ l, y.effects = st.effects ++ l ∧ EndsStep st.s (st.s.tasks.getD n default) l) ∧
@@ -2870,7 +2876,8 @@ open SettleFrame SettleAttest
 doc.go lines 651-660, the settle of the attestations. On a plan that does not attest, or a tree that lingers, it is
 nothing. Else it keeps the keys, `movedAt` and every task's id, only adds effects `m`, and leaves each task as it was,
 made done, or, only where it waited for its attestation or implements nothing, waiting for its attestation, or ended
-or asked to rejoin by an effect of `m` (`settle_moves_frame`); and each task does what its rule says (`AttestRule`):
+or asked to rejoin by an effect of `m`, or, passed, waiting for a verifying (`settle_moves_frame`); and each task does
+what its rule says (`AttestRule`):
 a passed task whose attestation is complete is made done; a task that implements nothing goes back to its first
 attesting place and its join is asked where its join is no longer current and it is passed or idle, or where it waits
 at a step whose work stands and that work failed or requested changes or its join is no longer current; any other
@@ -2892,7 +2899,9 @@ theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
+           ((st.s.tasks.getD j default).state = TaskPassed ∧
+            out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
         SettleChain st out) := by
@@ -2942,7 +2951,9 @@ def MovesBody (st out : Stepping) : Prop :=
            (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+                      (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
+           ((st.s.tasks.getD j default).state = TaskPassed ∧
+            out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
         SettleChain st out)

@@ -563,9 +563,34 @@ theorem waitVerifying_aTaskVerifies (st : Stepping) (ti : Nat) :
 theorem waitVerifying_of_not_passed (st : Stepping) (ti : Nat)
     (h : (st.s.tasks.getD ti default).state ≠ TaskPassed ∨ (st.s.tasks.getD ti default).wait = WaitVerifying) :
     waitVerifying st ti = st := by
+  have hc : ((st.s.tasks.getD ti default).state != TaskPassed ||
+      (st.s.tasks.getD ti default).wait == WaitVerifying) = true := by
+    rcases h with h | h <;> simp [h]
   unfold waitVerifying
-  rw [if_pos]
-  rcases h with h | h <;> simp [h]
+  rw [if_pos hc]
+
+/-- A task as the wait for a verifying leaves it: waiting for the verifying where it passed, else as it was. -/
+def verifyingHeld (T : Task) : Task := if T.state = TaskPassed then { T with wait := WaitVerifying } else T
+
+/-- The task the wait for a verifying writes is the task it held (`verifyingHeld`). -/
+theorem waitVerifying_getD_self (st : Stepping) (ti : Nat) (hl : ti < st.s.tasks.length) :
+    (waitVerifying st ti).s.tasks.getD ti default = verifyingHeld (st.s.tasks.getD ti default) := by
+  unfold verifyingHeld
+  by_cases hp : (st.s.tasks.getD ti default).state = TaskPassed
+  · rw [if_pos hp]
+    by_cases hw : (st.s.tasks.getD ti default).wait = WaitVerifying
+    · rw [waitVerifying_of_not_passed st ti (Or.inr hw)]
+      generalize st.s.tasks.getD ti default = T at hw ⊢
+      cases T
+      simp_all
+    · have hc : ¬ ((st.s.tasks.getD ti default).state != TaskPassed ||
+          (st.s.tasks.getD ti default).wait == WaitVerifying) = true := by
+        simp [hp, hw]
+      unfold waitVerifying
+      rw [if_neg hc]
+      show (putTask st.s.tasks ti _).getD ti default = _
+      simp [putTask, List.getD_eq_getElem?_getD, hl]
+  · rw [if_neg hp, waitVerifying_of_not_passed st ti (Or.inl hp)]
 
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
 attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
