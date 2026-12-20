@@ -1767,15 +1767,20 @@ test("the Open agents sheet and its backdrop lie over the status corner below xl
     await page.setViewportSize(size);
     await trigger.click();
     await expect(sheet).toBeVisible();
-    const drawn = await page.evaluate(() => {
-      const corner = document.querySelector('[data-testid="pending-writes"]');
-      if (corner === null) return "no Pending changes drawn";
-      const box = corner.getBoundingClientRect();
-      const top = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
-      return top !== null && corner.contains(top)
-        ? "Pending changes is drawn over the sheet"
-        : null;
-    });
+    const drawn = await settledValue(`what stands over Pending changes at ${size.width}px`, () =>
+      page.evaluate(() => {
+        const corner = document.querySelector('[data-testid="pending-writes"]');
+        if (corner === null) return "no Pending changes drawn";
+        const box = corner.getBoundingClientRect();
+        const top = document.elementFromPoint(
+          (box.left + box.right) / 2,
+          (box.top + box.bottom) / 2
+        );
+        return top !== null && corner.contains(top)
+          ? "Pending changes is drawn over the sheet"
+          : null;
+      })
+    );
     if (drawn !== null) problems.push(`${size.width}x${size.height}: ${drawn}`);
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
@@ -1816,19 +1821,21 @@ test("the row in hand stands above the Open agents sheet it is dragged in, below
     try {
       await page.mouse.move(start.x, start.y - 40, { steps: 8 });
       await expect(inHand).toBeVisible();
-      const drawn = await inHand.evaluate((element) => {
-        if (!(element instanceof HTMLElement)) return "the row in hand is no element";
-        const box = element.getBoundingClientRect();
-        element.style.pointerEvents = "auto";
-        const top = document.elementFromPoint(
-          (box.left + box.right) / 2,
-          (box.top + box.bottom) / 2
-        );
-        element.style.pointerEvents = "";
-        return top !== null && element.contains(top)
-          ? null
-          : "the sheet is drawn over the row in hand";
-      });
+      const drawn = await settledValue(`what stands over the row in hand at ${size.width}px`, () =>
+        inHand.evaluate((element) => {
+          if (!(element instanceof HTMLElement)) return "the row in hand is no element";
+          const box = element.getBoundingClientRect();
+          element.style.pointerEvents = "auto";
+          const top = document.elementFromPoint(
+            (box.left + box.right) / 2,
+            (box.top + box.bottom) / 2
+          );
+          element.style.pointerEvents = "";
+          return top !== null && element.contains(top)
+            ? null
+            : "the sheet is drawn over the row in hand";
+        })
+      );
       if (drawn !== null) problems.push(`${size.width}x${size.height}: ${drawn}`);
       await page.mouse.move(start.x, start.y, { steps: 8 });
     } finally {

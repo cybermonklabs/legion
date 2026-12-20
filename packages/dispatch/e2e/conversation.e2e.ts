@@ -1195,11 +1195,13 @@ test("a drag of the margin's handle restyles the floats, not the page", async ({
     // Away from the end, so Jump to latest shows beside the status corner.
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight / 2));
     await expect(page.getByTestId("jump-to-latest")).toBeVisible();
-    const elements = await page.evaluate(() => document.querySelectorAll("*").length);
+    const elements = await settledValue("the page's element count", () =>
+      page.evaluate(() => document.querySelectorAll("*").length)
+    );
     const handle = page.getByRole("separator", { name: "Resize margin" }).first();
     const problems: string[] = [];
     for (const dx of [-200, 200]) {
-      const box = await handle.boundingBox();
+      const box = await settledValue("the margin handle's box", () => handle.boundingBox());
       if (box === null) throw new Error("no margin handle");
       const x = box.x + box.width / 2;
       const y = Math.max(box.y, 0) + 200;

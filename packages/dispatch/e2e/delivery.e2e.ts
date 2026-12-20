@@ -15,6 +15,7 @@ import { control, listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { expectColumnFills } from "./layout-check";
 import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
+import { settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
 import { pressFinger } from "./touch";
 import { asUser } from "./users";
@@ -901,21 +902,23 @@ test("end room in the Delivery section lies below its chart at the end of the se
     ]) {
       await page.setViewportSize(size);
       await openTimeline(page);
-      const reading = await page.evaluate(
-        ({ mark, property, room }) => {
-          const chart = document.querySelector("[data-testid=delivery-chart]");
-          const section = chart?.closest("section");
-          if (chart == null || section == null) return null;
-          section.setAttribute(mark, "after");
-          section.style.setProperty(property, `${room}px`);
-          section.scrollTop = section.scrollHeight;
-          const bottom = Math.round(chart.getBoundingClientRect().bottom);
-          const roomTop = Math.round(section.getBoundingClientRect().bottom - room);
-          section.removeAttribute(mark);
-          section.style.removeProperty(property);
-          return { bottom, roomTop };
-        },
-        { mark: MARK_ATTRIBUTE, property: CLEARANCE_PROPERTY, room: 140 }
+      const reading = await settledValue(`the chart's end and its room at ${size.width}px`, () =>
+        page.evaluate(
+          ({ mark, property, room }) => {
+            const chart = document.querySelector("[data-testid=delivery-chart]");
+            const section = chart?.closest("section");
+            if (chart == null || section == null) return null;
+            section.setAttribute(mark, "after");
+            section.style.setProperty(property, `${room}px`);
+            section.scrollTop = section.scrollHeight;
+            const bottom = Math.round(chart.getBoundingClientRect().bottom);
+            const roomTop = Math.round(section.getBoundingClientRect().bottom - room);
+            section.removeAttribute(mark);
+            section.style.removeProperty(property);
+            return { bottom, roomTop };
+          },
+          { mark: MARK_ATTRIBUTE, property: CLEARANCE_PROPERTY, room: 140 }
+        )
       );
       const at = `${size.width}x${size.height}`;
       if (reading === null) problems.push(`${at}: no chart in a section`);
