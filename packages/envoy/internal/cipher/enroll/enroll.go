@@ -1306,12 +1306,12 @@ const claimOwnerPrefix = "claim:"
 //     credential proved naming one machine and its key (the google provider's MachineSubject),
 //     so two machines of one fleet are two owners;
 //   - a pod that states no claim is its own pod's, machine:<service>/<pod uid>, and a slot of it
-//     is that slot's, machine:<service>/<pod uid>/<slot>. Every role process of an issue pod
-//     enrols under the pod's one uid in a slot of its own (<role>-g<generation>), so without the
-//     slot one role would read and cancel another's requests, which each slot holds alone. A slot
-//     holds no slash (record.ValidSlot), and a machine's subject holds a '#' before its key's
-//     thumbprint (the google provider's MachineSubject), which neither a pod uid nor a slot
-//     holds, so no two of these spell one owner.
+//     is that slot's, machine:<service>/<pod uid>/<slot>. Every claim's process of an issue pod
+//     enrols under the pod's one uid in a slot of its own (<agent>-g<generation>, so two claims
+//     of one role are two slots), so without the slot one claim would read and cancel another's
+//     requests, which each slot holds alone. A slot holds no slash (record.ValidSlot), and a
+//     machine's subject holds a '#' before its key's thumbprint (the google provider's
+//     MachineSubject), which neither a pod uid nor a slot holds, so no two of these spell one owner.
 //
 // Anything else, and every row from before migration 0035, records none, and a request of an
 // enrollment with no owner is that enrollment's alone. Unlike carryPrincipal, an owner needs no
@@ -1695,7 +1695,7 @@ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrol
 	// is fixed for an enrollment's life, so a retry naming another one is a second enrollment of
 	// a live runtime, and refused as one rather than answered with a list it did not ask for. The
 	// list is read here, from the row the statement above already locks, and not in that
-	// statement: Dispatch's lock guard (dispatch/api's TestNoForUpdateOnOwnerTables) refuses a
+	// statement: Dispatch's lock rule (the code-rule analyzer ownerlocks) refuses a
 	// `for update` statement that spells an owner table's name, and the column shares its name
 	// with Dispatch's projects table.
 	if err := tx.QueryRow(ctx, `select projects from enrollments where id=$1`, existing.ID).Scan(&existing.Projects); err != nil {

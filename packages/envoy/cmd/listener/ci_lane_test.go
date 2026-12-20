@@ -212,11 +212,15 @@ func startCILaneHub(t *testing.T) *ciLaneHub {
 	return &ciLaneHub{cluster: cluster, url: cluster.Servers[0].URL(), conn: conn, js: js}
 }
 
-// startCILaneListener starts the deployed listener build as machineID on url with env, logs its
-// output when the test fails, and waits for it to serve.
+// startCILaneListener starts the listener as machineID on url with env, logs its output when the
+// test fails, and waits for it to serve. Its build is aloneListenerBinary's: among its settings,
+// publishAckWaitBuild has a stored publish of the GitHub route, the CI lane's among them, wait for
+// the stream's acknowledgement until the route's own deadline rather than the bus's 2 s CI publish
+// bound (bus's ciPublishBound), which a loaded three-member hub's acknowledgement can pass. These
+// rows read what the lane stores and answers, not that bound.
 func startCILaneListener(t *testing.T, url, machineID string, provision bool, env ...string) *listenerProcess {
 	t.Helper()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := aloneListenerBinary(t)
 	start := startListenerProcessAsIs
 	if provision {
 		start = startListenerProcess

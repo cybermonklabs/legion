@@ -1,5 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
@@ -314,6 +314,13 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# The isolation test for telemetry-rig.sh (a stub go; no container and no network).
+harness_test(
+    name = "telemetry_rig_test",
+    src = "telemetry-rig.test.sh",
+    data = [":files"],
+)
+
 # Job test-x86_64: the judge and argument test for clickhouse-identity-rig.sh (recorded publisher
 # and store files; no NATS server, ClickHouse or network).
 harness_test(
@@ -534,6 +541,7 @@ filegroup(
     srcs = glob(["fixtures/github/*"]),
     visibility = [
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
     ],
 )
@@ -545,6 +553,7 @@ filegroup(
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
         "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
     ],
@@ -555,7 +564,10 @@ filegroup(
 filegroup(
     name = "files_fixtures_slack_any",
     srcs = glob(["fixtures/slack/*"]),
-    visibility = ["//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/intake/receiver:__pkg__",
+        "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
+    ],
 )
 
 # The paths the model manifest names (tools/models/internal/manifest), and the formal-model targets
@@ -784,7 +796,7 @@ go_srcs(
 # What the count-filters HTTP driver (count-filters/) reads: its files, the Dispatch stack
 # launcher of envoy-client's test support (count-filters/run.ts starts startDispatchStack), the
 # dashboard's sources whose count rules count-filters/count-filters.ts imports, with what they
-# import, and the contracts' Dispatch API modules, which GEN_API writes in the copy first.
+# import, and the contracts' Dispatch API modules, which the copy holds (API_GENERATED).
 _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
     "//packages/contracts:api_documents",
     "//packages/contracts:srcs",
@@ -799,7 +811,6 @@ _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
 # main's executor gave it (--test_timeout=900).
 bun_script_test(
     name = "count_filters_typecheck",
-    before = GEN_API,
     command = [
         "bun",
         "x",
@@ -811,6 +822,7 @@ bun_script_test(
     data = _COUNT_FILTERS_DATA,
     deadline = 900,
     directory = "",
+    overlay = API_GENERATED,
 )
 
 # Job test-arm64: the count-filters HTTP driver against a real Dispatch
@@ -824,7 +836,6 @@ bun_script_test(
 # 900-second deadline.
 bun_script_test(
     name = "count_filters",
-    before = GEN_API,
     command = [
         "bun",
         "packages/envoy/scripts/count-filters/run.ts",
@@ -836,6 +847,7 @@ bun_script_test(
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
     },
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    overlay = API_GENERATED,
     tags = [
         "no-sandbox",
         "requires-network",

@@ -262,7 +262,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	case limit == 0:
 		return w.admitAll(admissions, heads, candidates, judgement{kind: Free}, w.s.Repo+" has no queue cap")
 	case w.s.QueueUnread != "":
-		return w.admitAll(admissions, heads, candidates, judgement{kind: NotJudged, unread: []string{w.s.QueueUnread}}, "not judged: "+w.s.QueueUnread+" not read")
+		return w.admitAll(admissions, heads, candidates, judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "")}, "not judged: "+w.s.QueueUnread+" not read")
 	}
 	blocked := w.blocked(candidates, freed)
 	needed := 0
@@ -330,7 +330,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		var f facts
 		w.addUnreadRanks(&f, c.sources)
 		w.judgeFree(heads[c.head], judgement{kind: NotJudged, unread: f})
-		admissions = w.admitted(admissions, heads[c.head], c, NotJudged, "not ranked: "+strings.Join(f, "; ")+" not read")
+		admissions = w.admitted(admissions, heads[c.head], c, NotJudged, "not ranked: "+strings.Join(f.names, "; ")+" not read")
 	}
 	return admissions
 }
@@ -418,9 +418,13 @@ func (w *window) judgeFree(h headJudgement, j judgement) {
 // capOrder is candidates in the order the cap gives them places. A candidate comes after every
 // candidate that holds a layer below it (capCandidate.below), since a layer enters only after the
 // layers below it; among the others, ready ones come first; among those, a candidate comes before
-// every candidate whose effective rank its own is above (ranksAbove), and among those no candidate
-// is above, the one that became ready first comes first (readyBefore). Two projects' issues at one
-// priority have no order of rank, so readiness orders them.
+// every candidate whose rank its own is above by the total order (ranksAbove with CompareRank),
+// and among those no candidate is above, the one that became ready first comes first
+// (readyBefore). The rank is the one delivery order across every project, with no priority: board
+// rank as bytes, then creation time, then key (CompareRank), with each unfinished start
+// prerequisite at least as high as each issue it blocks, and a stack's lower layer at its ready
+// upper layer's rank where that is higher. Two different issues always have an order, so
+// readiness orders only candidates whose highest ranks are of one issue, or of no issue.
 func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 	left := slices.Clone(candidates)
 	order := make([]capCandidate, 0, len(left))
@@ -440,7 +444,7 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 		ready := slices.ContainsFunc(eligible, func(c capCandidate) bool { return c.ready })
 		next := -1
 		for k, c := range eligible {
-			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool { return o.ready == ready && w.ranksAbove(o.sources, c.sources) }) {
+			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool { return o.ready == ready && w.ranksAbove(o.sources, c.sources, CompareRank) }) {
 				continue
 			}
 			if next < 0 || readyBefore(c, eligible[next]) {

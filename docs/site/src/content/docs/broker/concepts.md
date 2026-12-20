@@ -63,7 +63,8 @@ service, and Dispatch records its writes under that account. An entry of that se
 project names its person. An entry of that setting whose fixed session is
 `legion-daemon:<its own project>` is a Legion daemon's own, and its token holds the OAuth scope
 `legion-status` too. Dispatch reads that scope as the proof of the daemon's own token for its step
-records, its plans and its role-holder publications. No other token the exchange mints holds
+records, its plans, its role-holder publications and its project's one outage issue. No other
+token the exchange mints holds
 `legion-status`, whatever session it carries. A job entry, of
 `BROKER_EXCHANGE_JOB_ACCOUNTS`, gives the pod's token its projects and no person: the token names
 the account as its service and holds no OAuth scope, so a route that needs one refuses it before
@@ -305,8 +306,13 @@ a person, which looks each second. A grant is lost, and a request cancelled, if 
 before the lease lapses. A grant with no end lasts while the sign-in is in use. The renewer
 itself registers no enrollment: a command that finds the enrollment ended registers the next
 one, as before, and keeps that one renewed. Each renewer writes to `renewer.log` in the renewal
-directory why it stopped, each renewal that failed and each trade that failed; one stopped by
-SIGTERM or SIGINT writes no line.
+directory why it stopped, each renewal that failed, each trade that failed, and a record of itself
+it could not write; one stopped by SIGTERM or SIGINT writes no line. While it runs, each renewer
+also names itself by its pid in the renewal directory's `renewers`, and removes that file as it
+exits, so the sign-in's renewers are read from that directory rather than from every process on
+the machine. A renewer killed outright leaves its file, which names a renewer no longer running,
+and whose pid the kernel can later give to another process: read `/proc/<pid>/cmdline` before you
+act on a pid from that directory.
 
 ### When no broker is serving
 
@@ -446,6 +452,18 @@ empty wins over the file.
 Where the environment gives no `HOME`, as for a system unit that names no `User=`, the file, the
 sign-ins and the machine cache are under the home the password database gives the process's user
 (`/root` for root).
+
+The Oh My Pi and Claude Code plugins' own client of the broker, which trades a session's
+Dispatch and Envoy token, reads the sign-in client from the same file, under the same rules,
+where the session's environment names none: `AGENT_SECRETS_SIGNIN_CLIENT_ID` and
+`AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE` both from the file, and `AGENT_SECRETS_SIGNIN_ISSUER`
+from the environment where it names one, else from the file. So a session renews its person's
+sign-in with the client `agent-secrets` uses in it. An environment that names one of the two
+client settings and not the other is refused as before, never completed from the file, and one
+that names both reads no file. The plugins read the broker and the machine identity from the
+environment alone, and the file only under the `HOME` the environment names. A session started
+with no sign-in client, on a machine whose file names none either, trades its person at its
+next try once the file names one, with no restart.
 
 `agent-secrets identity` answers by its exit status alone, as it always has: 0 for a launcher's
 key directory or a helper session, 1 otherwise, asking nothing of the network. `agent-secrets
@@ -1944,8 +1962,8 @@ replacement pod of the role; and the machine itself, by the subject its credenti
 machine's own session.
 Every project's daemon logs in as the same service under an account of its own, so a daemon whose
 pod states another project's claim token is another owner and takes nothing of that claim's.
-A pod that states no claim is its own pod's, and each slot of it, one role process of an issue pod,
-is its own slot's, so the roles of one pod read none of each other's requests.
+A pod that states no claim is its own pod's, and each slot of it, one claim's process of an issue
+pod, is its own slot's, so the claims of one pod read none of each other's requests.
 Any enrollment of the same owner reads the request (`agent-secrets status`) and cancels it
 (`agent-secrets cancel`), and every other one is refused `NOT_YOURS`
 (`packages/envoy/internal/cipher/requests/machine_read.go`, `OwnerAndState` and `Machine.owner`):

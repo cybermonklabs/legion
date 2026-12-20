@@ -6,6 +6,7 @@ paths:
   - packages/envoy/internal/dispatch/githubapi
   - packages/envoy/internal/dispatch/githubreads
   - packages/envoy/internal/dispatch/githubapp
+  - packages/envoy/internal/dispatch/brokertokens
   - packages/envoy/dispatchwire/github
   - packages/envoy/dispatchwire/events/github.go
 ---

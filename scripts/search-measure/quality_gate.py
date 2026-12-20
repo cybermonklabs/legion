@@ -12,13 +12,13 @@ from quality_dispatch import SetArtifacts, write_artifact
 from quality_run import RunRefused
 from quality_score import (Estimate, ScoreRefused, format_failed_counts, group_failure_counts,
                            paired_differences, print_run_details, query_half_summary, score_runs)
-from quality_set import CLASSES
+from quality_set import CLASSES, select_half
 
 GATE_RECORD = "search-gate-record.json"
 DRY_RECORD = "search-gate-dry-run.json"
 METRIC = "nDCG@10"
 AGENT_INTERVAL_FLOOR = -0.05
-MIN_HELD_OUT_CLASS_SIZE = 20
+MIN_CLASS_SIZE = 20
 NO_ESTIMATE = Estimate(0, None, None, None)
 RUN_LABEL = re.compile(r"[A-Za-z0-9_.-]+")
 
@@ -77,15 +77,25 @@ def start_check(issue, classes):
     return kept, count
 
 
-def mode_numbers(paired, aimed, class_sizes):
-    """Read the held-out verdict from the paired nDCG estimates for one mode."""
+def _confident_class_loss(size, upper):
+    """Only a class meeting the set-size minimum can have a confident loss."""
+    return size >= MIN_CLASS_SIZE and upper is not None and upper < 0
+
+
+def _part_a_class_sizes(queries):
+    """How many of queries each agent-part class holds."""
+    return Counter(query.query_class for query in queries if query.part == "a")
+
+
+def mode_numbers(paired, aimed, class_sizes, *, half="held-out"):
+    """Read the verdict from one half's paired nDCG estimates for one mode."""
     def estimate(part, query_class=None):
-        return paired.get((part, query_class, "held-out"), {}).get(METRIC, NO_ESTIMATE)
+        return paired.get((part, query_class, half), {}).get(METRIC, NO_ESTIMATE)
 
     agents = estimate("a")
     reasons = []
     if agents.mean is None:
-        reasons.append("Agent part has no paired held-out nDCG@10")
+        reasons.append(f"Agent part has no paired {half} nDCG@10")
     else:
         if agents.mean < 0:
             reasons.append("Agent mean is below 0")
@@ -96,13 +106,13 @@ def mode_numbers(paired, aimed, class_sizes):
     for name in CLASSES:
         value = estimate("a", name)
         size = class_sizes.get(name, 0)
-        if size >= MIN_HELD_OUT_CLASS_SIZE and value.hi is not None and value.hi < 0:
+        if _confident_class_loss(size, value.hi):
             reasons.append(f"Agent class {name} interval is wholly below 0")
-        agent_classes[name] = {**asdict(value), "held_out_size": size}
+        agent_classes[name] = {**asdict(value), f"{half.replace('-', '_')}_size": size}
 
     people = {}
     for part in ("b", "c"):
-        if (part, None, "held-out") in paired:
+        if (part, None, half) in paired:
             value = estimate(part)
             if value.hi is not None and value.hi < 0:
                 reasons.append(f"People's part ({part}) interval is wholly below 0")
@@ -113,6 +123,19 @@ def mode_numbers(paired, aimed, class_sizes):
             "aimed_classes": {name: agent_classes[name] for name in aimed}}
 
 
+def tuning_skipped_classes(query_set, raw_paired):
+    """Choose class skips from the raw candidate's timeout-replayed tuning estimates."""
+    sizes = _part_a_class_sizes(select_half(query_set, "tuning").queries)
+    classes = mode_numbers(raw_paired, (), sizes, half="tuning")["agent_classes"]
+    return [name for name in CLASSES if _confident_class_loss(sizes[name], classes[name]["hi"])]
+
+
+def tuning_verdict(query_set, effective_paired, aimed=()):
+    """Gate rescored tuning estimates after the caller restores skipped classes to fused order."""
+    sizes = _part_a_class_sizes(select_half(query_set, "tuning").queries)
+    return mode_numbers(effective_paired, aimed, sizes, half="tuning")
+
+
 def compare(query_set, runs, judge_id, grades, aimed, **options):
     """Score a main/build pair and report rank losses without exposing held-out IDs."""
     sides = score_runs(query_set, runs, judge_id, grades, **options)
@@ -120,7 +143,7 @@ def compare(query_set, runs, judge_id, grades, aimed, **options):
     failures = {side: query_half_summary(query_set, scored.failed_queries.keys()) for side, scored in sides.items()}
     counts = {side: group_failure_counts(query_set, scored.failed_queries) for side, scored in sides.items()}
     failed_queries = main.failed_queries.keys() | change.failed_queries.keys()
-    class_sizes = Counter(query.query_class for query in query_set.queries if query.part == "a" and query.held_out)
+    class_sizes = _part_a_class_sizes(query for query in query_set.queries if query.held_out)
     readings = {}
     for name, excluded in (("failed_as_misses", ()), ("failed_left_out", failed_queries)):
         paired = paired_differences(query_set, main, change, measures=(METRIC,), halves=(("held-out", True),),
@@ -168,8 +191,8 @@ def print_comparison(numbers):
         for name, value in reading["agent_classes"].items():
             if value["held_out_size"] or name in reading["aimed_classes"]:
                 note = " (aimed)" if name in reading["aimed_classes"] else ""
-                if value["held_out_size"] < MIN_HELD_OUT_CLASS_SIZE:
-                    note += f" (reported only: fewer than {MIN_HELD_OUT_CLASS_SIZE} held-out queries in the set version)"
+                if value["held_out_size"] < MIN_CLASS_SIZE:
+                    note += f" (reported only: fewer than {MIN_CLASS_SIZE} held-out queries in the set version)"
                 show(f"Agent class {name}{note}", value)
         for part, value in reading["people"].items():
             show(f"People's part ({part})", value)

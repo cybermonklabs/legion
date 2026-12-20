@@ -85,8 +85,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [controller-sweep-kind.sh](docs/controller-sweep-kind.md)
 
-## [controller-exchange.sh](docs/controller-exchange.md)
-
 ## [share-volumes-kind.sh](docs/share-volumes-kind.md)
 
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
@@ -235,8 +233,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [mode-switch.sh](docs/mode-switch.md)
 
-## [stalled-work.sh](docs/stalled-work.md)
-
 ## [handoff-records.sh](docs/handoff-records.md)
 
 ## [issue-branch-after-merge.sh](docs/issue-branch-after-merge.md)
@@ -258,8 +254,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ### [The base and the negative control](docs/approved-version-news.md#the-base-and-the-negative-control)
 
 ### [Part two](docs/approved-version-news.md#part-two)
-
-## [merger-queued-conflict.sh](docs/merger-queued-conflict.md)
 
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
@@ -385,6 +379,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
 
+## [lib/daemon-go-job-checkout.sh](docs/daemon-go-job.md)
+
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 
 ## [lib/rig.sh](docs/lib/rig.md)
@@ -416,6 +412,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/github-apps.sh](docs/lib/github-apps.md)
 
 ## [lib/claude-transcript.sh](docs/lib/claude-transcript.md)
+
+## [lib/kind-broker.sh](docs/lib/kind-broker.md)
 
 ## [lib/kind-sandbox.sh](docs/lib/kind-sandbox.md)
 

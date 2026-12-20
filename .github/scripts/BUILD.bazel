@@ -86,8 +86,10 @@ filegroup(
 # once it is listed.
 exports_files(
     [
+        "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
+        "ci-targets/targets.py",
         "ci-tools.sh",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
@@ -109,10 +111,10 @@ exports_files(
         "go_build_tags.py",
         "gofmt-check.sh",
         "leg_selection.py",
-        "merge-group-entries.sh",
         "postgres-service-settings.sh",
         "repo-paths.sh",
         "squawk-migrations.sh",
+        "test-intake-receiver-image.sh",
         "test-lib.sh",
         "with-legion-base.sh",
         "workflow_expressions.py",
