@@ -4744,6 +4744,16 @@ export default function routeProbe(pi) {
           PATH: "/usr/local/bin:/usr/bin:/bin",
           PI_NOTIFICATIONS: "off",
           PI_NO_TITLE: "1",
+          // The listing reads the pinned build's bundled catalog alone, on every runner. With an
+          // empty cache `omp models` fetches the models.dev catalog online (the strategy
+          // "online-if-uncached", which packages/coding-agent/src/cli/models-cli.ts:411 hard-codes
+          // at the pin, with no flag or variable that turns it off), and that adds models the
+          // bundle lacks: the GPT file 73 and its control 80 with network, 63 and 70 without, as
+          // CI's Bazel sandbox runs it (build-cluster Job builds/legion-rt-q2xwt, INFRA-9170). Bun's
+          // fetch honours HTTPS_PROXY and NO_PROXY, so every outbound request goes to a closed port
+          // and fails, and the stand-in gateway on loopback still answers.
+          HTTPS_PROXY: "http://127.0.0.1:9",
+          NO_PROXY: "127.0.0.1,localhost",
           ROUTE_PROBE_OUT: out,
           ROUTE_PROBE_PROVIDER: provider,
         },
@@ -4776,8 +4786,8 @@ export default function routeProbe(pi) {
   // (jobProfile), lists every model kind of the provider with the pinned omp, and reads each row's
   // baseUrl from the same registry (routeProbe). Its control is built first and listed beside
   // them: the GPT profile with the api moved back onto the provider and off each model, the shape
-  // scored-job.sh wrote before, which must leave rows off the gateway's root, with the same row
-  // count as the profile itself.
+  // scored-job.sh wrote before, which must leave rows off the gateway's root, and whose rows under
+  // the gateway's root are the profile's own rows.
   //
   // Catches: a provider block that leaves a model of its provider's catalog on the vendor's host
   // with the gateway key, and a listing that read nothing.
@@ -4823,7 +4833,7 @@ export default function routeProbe(pi) {
           // The probe read the registry the listing printed: each listed model is one of its rows.
           const ids = new Set(read.rows.map((row) => `${provider}/${row.id}`));
           expect(read.listed.filter((selector) => !ids.has(selector))).toEqual([]);
-          return { read, off, root, runs };
+          return { read, off, root, runs, selectors: [...ids].sort() };
         };
       };
       // Every profile is built before any listing starts: jobProfile runs the planted Job and
@@ -4845,17 +4855,36 @@ export default function routeProbe(pi) {
           for (const gateway of gateways) gateway.stop();
         }
       })();
+      // A listing that read nothing, or shrank, passes no reading: the control and the file each
+      // list exactly the rows of their registry, each once, and at least the pin's bundled count,
+      // which registryRows reads with no network on every runner: 70 for the control and 63 for
+      // the file (build-cluster Job builds/legion-rt-q2xwt). A pin that adds models passes; one
+      // that drops them updates these floors on purpose.
+      for (const [reading, floor] of [
+        [control, 70],
+        [gpt, 63],
+      ] as const) {
+        expect({
+          enough: reading.read.listed.length >= floor,
+          listed: [...reading.read.listed].sort(),
+        }).toEqual({ enough: true, listed: reading.selectors });
+      }
       expect(control.off.length).toBeGreaterThan(0);
-      // A listing that read nothing passes no reading: OpenAI's catalog at the pin is 79 models, and
-      // the control lists and holds as many as the file does.
-      expect(gpt.read.listed.length).toBeGreaterThanOrEqual(70);
+      // OpenAI's authored seed models (catalog rules.json) are offered at a gateway only when its
+      // list names them (listedOnlySeedIds, catalog discovery/own-prefix.ts at the pin), and the
+      // stand-in lists none. With the api on the provider, only the seeds of that api are held to
+      // the list and the others stay on the vendor's host; with the api on each model, as the file
+      // has it, every seed is. So the file holds exactly the control's rows under the gateway's
+      // root, and none off it.
+      const offIds = new Set(control.off.map((entry) => entry.id));
       expect({
-        listed: gpt.read.listed.length,
-        rows: gpt.read.rows.length,
+        rows: gpt.read.rows.map((entry) => entry.id).sort(),
         off: gpt.off,
       }).toEqual({
-        listed: control.read.listed.length,
-        rows: control.read.rows.length,
+        rows: control.read.rows
+          .filter((entry) => !offIds.has(entry.id))
+          .map((entry) => entry.id)
+          .sort(),
         off: [],
       });
       // The runs' model keeps the Responses API at the gateway's /v1.

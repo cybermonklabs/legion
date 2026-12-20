@@ -105,11 +105,33 @@ harness_test(
     data = [":files"],
 )
 
+# Job test-arm64: dispatch-build-prepare.sh's ref check and release-base choice in fixture checkouts
+# (CI-pinned, shallow, by-sha, stale and current), against a file:// origin (no network, no build).
+harness_test(
+    name = "dispatch_build_prepare_test",
+    src = "dispatch-build-prepare.test.sh",
+    data = [":files"],
+)
+
 # Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
 harness_test(
     name = "callout_check_test",
     src = "callout-check.test.sh",
     data = [":files"],
+    deadline = 900,
+    tags = ["x86_64"],
+)
+
+# Job test-x86_64: the time bar, UNKNOWN and grading test for card-questions.sh, over a stand-in
+# python3 server (no Dispatch server and no model). Its ask rows start a server binary as the
+# harness does, through scripts/e2e/lib's held-port.py and port-file.sh.
+harness_test(
+    name = "card_questions_test",
+    src = "card-questions.test.sh",
+    data = [
+        ":files",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -965,12 +987,16 @@ sh_binary(
     for build, inherit in [
         (
             "first-rollout",
-            ["DISPATCH_BUILD_CACHE"],
+            [
+                "DISPATCH_BUILD_CACHE",
+                "LEGION_BASE_SHA",
+            ],
         ),
         (
             "previous",
             [
                 "DISPATCH_BUILD_CACHE",
+                "LEGION_BASE_SHA",
                 "TWO_BUILDS_PREVIOUS",
             ],
         ),
