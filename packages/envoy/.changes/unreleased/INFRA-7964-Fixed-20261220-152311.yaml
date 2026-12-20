@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  A build failure whose cause is infrastructure names no member of a merge-bot
+  group. A failed CI test leg's failed-target file now gives each target that
+  failed to build Bazel's failure class and the first line of the failing
+  action's stderr, and marks the class as infrastructure where it is one of a
+  remote, environment, cache-eviction, internal, out-of-memory, timeout or
+  lost-input failure. The reader makes such a target, or one with no class or
+  log line, an unknown cause, so the group splits rather than a member leaving
+  on it. A member's own compile error still names that member, and the comment
+  on its issue prints the log line. A leg whose Bazel exit is other than 0, 1
+  or 3 is incomplete evidence, also beside a failed target.
+
+  Migration `20261220151619_merge_bot_staging_left_log` adds the log line to
+  each departure row.
+time: 2026-12-20T15:23:11Z
+custom:
+  Issue: INFRA-7964

@@ -94,7 +94,13 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     at the job's checkout: each source file of the main repository in the target's transitive closure, and
 //     the BUILD file of each rule of the main repository in it; each symlink those paths cross and
 //     the file each ends at, and each file under a directory among them; and the files and tools
-//     executed by the staging CI, since changes there change how the target runs.
+//     executed by the staging CI, since changes there change how the target runs. A target whose
+//     own build failed also has class (the category and code of Bazel's failure detail, as
+//     bazel-cache verdict writes it), infrastructure (whether the writer lists that class as a
+//     failure that does not come from the target's own action exiting with an error) and log (the
+//     first line of the failing action's stderr). The reader names no member from a
+//     FAILED_TO_BUILD target that is infrastructure or has no class or no log: its cause is
+//     unknown. A file of a writer before these fields has none, so the same holds of it.
 type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`
@@ -112,6 +118,9 @@ type FailedTarget struct {
 	Status          string   `json:"status"`
 	Inputs          []string `json:"inputs"`
 	FailedInputKeys []string `json:"failed_input_keys,omitempty"`
+	Class           string   `json:"class,omitempty"`
+	Infrastructure  bool     `json:"infrastructure,omitempty"`
+	Log             string   `json:"log,omitempty"`
 }
 
 // MemberChange is one pull request of a group and the files its change touches, as GitHub lists a
@@ -149,12 +158,13 @@ const (
 )
 
 // CauseTarget is one failed target of a run and the numbers of the group's members whose change
-// reaches it, ascending: none, one or several.
+// reaches it, ascending: none, one or several. Log is its failed build's log line, empty for none.
 type CauseTarget struct {
 	Label   string
 	Status  string
 	Members []int
 	Keys    []string
+	Log     string
 }
 
 // Cause is what the failed-target files of one failed run say of a group. Unknown says why they
@@ -177,7 +187,9 @@ type Cause struct {
 // another step or wrote no file). The cause is
 // unknown, and the group splits, when artifacts is empty (with no build graph no test has inputs to
 // read), when an entry is nil or no file this reader reads, and when the files name no failed
-// target, since the run then failed outside them.
+// target, since the run then failed outside them. It is unknown too where a target failed to build
+// for a cause of infrastructure, or with no failure class or no log line to show the failure is
+// its action's own (unknownBuildFailure): such a target names no member, so no member leaves on it.
 //
 // Unread member changes make the cause unknown. A known member's change reaches a failed
 // target when a path it touches is a global file (global_names and global_suffixes) or lies
@@ -241,11 +253,16 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 				// inputs the writer could not read: it cannot show that no member reaches it.
 				c.Complete = false
 			}
+			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys), Log: t.Log}
+			if why := unknownBuildFailure(t); why != "" {
+				c.Unknown = fmt.Sprintf("failed target %s of file %d failed to build %s, so it names no member", t.Label, i+1, why)
+				c.Targets = append(c.Targets, ct)
+				continue
+			}
 			inputs := make(map[string]bool, len(t.Inputs))
 			for _, p := range t.Inputs {
 				inputs[p] = true
 			}
-			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys)}
 			for _, m := range members {
 				if rule.reaches(m, inputs) {
 					ct.Members = append(ct.Members, m.Number)
@@ -260,6 +277,24 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 		return Cause{Unknown: "the failed-target files name no failed target, so the run failed outside them"}
 	}
 	return c
+}
+
+// unknownBuildFailure says why a target that failed to build shows no failure a member's change
+// made, empty where it shows one or did not fail to build: its class is one the writer lists as
+// infrastructure, or it has no class or no log line to show that its own action exited with an
+// error.
+func unknownBuildFailure(t FailedTarget) string {
+	switch {
+	case t.Status != "FAILED_TO_BUILD":
+		return ""
+	case t.Infrastructure:
+		return fmt.Sprintf("for a cause of infrastructure (%s)", t.Class)
+	case t.Class == "":
+		return "with no failure class"
+	case t.Log == "":
+		return fmt.Sprintf("with no log (%s)", t.Class)
+	}
+	return ""
 }
 
 // Verdict is what the group does by the cause, and the members that leave it, ascending. An
