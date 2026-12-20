@@ -222,8 +222,6 @@ func (c *watchedConn) endSpan(at time.Time, end, failure string) {
 		switch {
 		case length >= c.watch.spansAfter:
 			c.writeSpanOpen()
-		case c.watch.spanRoundTrips > 0 && trips >= c.watch.spanRoundTrips:
-			c.cand.spanID = c.newSpanID()
 		default:
 			return
 		}
