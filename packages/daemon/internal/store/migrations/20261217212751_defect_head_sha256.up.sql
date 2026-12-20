@@ -8,16 +8,20 @@
 -- EXCLUSIVE on defects lasts for the catalog write alone.
 --
 -- The way back is the one transaction that closes this header, its last paragraph
--- (migrations.WayBack). It narrows nothing: the widened check admits every row the preceding
--- daemon writes, and narrowing it again would break that daemon, which updates a defect's row when
--- it carries, merges, withdraws or closes it, so each such transaction over a defect stored at a
--- 64-digit head would fail on every try. It deletes the row schema_version records for this
--- migration, so the roll forward applies it again: 20261201223437's way back (block B) drops
--- defects, and its roll forward makes the table again with the 40-digit check, which this
--- migration then widens. Applied again over the widened check, it drops and adds the same check.
--- It runs twice with no error.
+-- (migrations.WayBack). It restores the check the release before this one holds: a validated
+-- check of a 40-digit head, as 20261201223437 created defects_check, so a rollback past this
+-- migration leaves defects the schema that release knows (the composed-core way back test). It
+-- scans the stored rows as it validates; a rollback is clean of 64-digit defect heads unless this
+-- release reported one, which the release before could neither write nor update, so the way back
+-- fails loudly there rather than leave a row no 40-digit schema admits. It also deletes the row
+-- schema_version records for this migration, so the roll forward applies it again: 20261201223437's
+-- way back (block B) drops defects, and its roll forward makes the table again with the 40-digit
+-- check, which this migration then widens. It runs twice with no error on a store clean of 64-digit
+-- defect heads.
 --
 -- begin;
+-- alter table defects drop constraint defects_check,
+--   add constraint defects_check check (kind <> 'defect' or head ~ '^[0-9a-f]{40}$');
 -- delete from schema_version where version = 20261217212751;
 -- commit;
 alter table defects

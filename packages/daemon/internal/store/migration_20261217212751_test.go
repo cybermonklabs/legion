@@ -24,9 +24,9 @@ func defectsCheck(t *testing.T, store *Store) string {
 // A rollback past 20261201223437 runs the way back of every migration above it, 20261217212751's
 // included, and then that migration's block B, which drops defects. The roll forward makes defects
 // again with 20261201223437's check, a head of 40 digits alone, so it must apply 20261217212751
-// again: its way back deletes the row schema_version records for it, and widens nothing back,
-// since the release before writes only heads the widened check admits. After the roll forward the
-// migration is recorded once and defects takes a defect at a 64-digit head.
+// again: its way back deletes the row schema_version records for it and narrows the check back to
+// 40, which the block B below then drops with the table. After the roll forward the migration is
+// recorded once and defects takes a defect at a 64-digit head.
 //
 // The fault it catches is a migration that says it carries no way back: WaysBackAbove skips it, it
 // stays recorded through the rollback, the roll forward never applies it again, and defects_check
@@ -60,10 +60,10 @@ func TestTheDefectHeadCheckComesBackAfterARollbackPastTheDefectsTable(t *testing
 	}
 }
 
-// The way back runs with no error a second time before a roll forward, and leaves defects_check
-// as this release's: it narrows nothing, so the release before, which updates a defect's row when
-// it carries, merges, withdraws or closes it, never meets a check its stored rows fail.
-func TestTheDefectHeadWayBackNarrowsNothingAndRunsTwice(t *testing.T) {
+// The way back restores the validated 40-digit check 20261201223437 created, so a rollback past this
+// migration leaves defects the schema the release before knows (the composed-core way back test),
+// and runs twice with no error on a store clean of 64-digit defect heads.
+func TestTheDefectHeadWayBackRestoresThe40DigitCheck(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
 	wayBack := wayBackOf(t, defectHeadSHA256Version, "the release that takes a SHA-256 defect head")
@@ -76,7 +76,7 @@ func TestTheDefectHeadWayBackNarrowsNothingAndRunsTwice(t *testing.T) {
 	if got := timesRecorded(t, store, defectHeadSHA256Version); got != 0 {
 		t.Fatalf("after the way back %d is recorded %d times, want 0", defectHeadSHA256Version, got)
 	}
-	if check := defectsCheck(t, store); !strings.Contains(check, "{64}") {
-		t.Fatalf("defects_check after the way back = %s, want the 40-or-64 head left in place", check)
+	if check := defectsCheck(t, store); strings.Contains(check, "{64}") || !strings.Contains(check, "{40}") {
+		t.Fatalf("defects_check after the way back = %s, want the validated 40-digit check 20261201223437 holds", check)
 	}
 }
