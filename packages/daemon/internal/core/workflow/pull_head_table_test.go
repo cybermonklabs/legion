@@ -35,6 +35,18 @@ func pullHeadMoved() State {
 		Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true, Phase: Implementing}}}
 }
 
+// pullHeadMovedUnready is pullHeadMoved where a also needs n, which implements and runs again: a's join is not ready, so
+// a read or a start of a would read an input that has not passed (LEGION 2026-12-20 01:54:16Z).
+func pullHeadMovedUnready() State {
+	s := pullHeadMoved()
+	s.Tasks[0].Needs = []string{"n"}
+	s.Tasks[0].JoinedInputs = []Input{{Key: "head:a", Head: "h1"}, {Key: "n", Head: "hn"}}
+	s.Tasks = append([]Task{{ID: "n", Line: []LineStep{pullHeadImpl()}, At: 1, State: TaskRunning, Pass: 1,
+		PassedHead: "hn", JoinedHead: "hn"}}, s.Tasks...)
+	s.Runs = append(s.Runs, Run{Task: "n", Place: 1, Role: Implementer, Claim: "i-n", Entry: 2, Given: true, Phase: Implementing})
+	return s
+}
+
 // pullHeadBehind is the sheet's approvalBehind: m needs d and waits at its gate at its review, approved at h1, while
 // its own pull request stands at h2.
 func pullHeadBehind() State {
@@ -122,6 +134,33 @@ func TestPullHeadTable(t *testing.T) {
 			}
 			if !found {
 				t.Errorf("the settle emitted no owe_task for a: %+v", effects)
+			}
+		}},
+		{name: "pullMovedUnready_waitsForJoin", start: pullHeadMovedUnready(), check: func(t *testing.T, s State, effects []Effect) {
+			a := s.Tasks[1]
+			if a.State != TaskRunning || a.At != 1 || a.Pass != 1 || a.Wait != WaitJoin || a.JoinAttempt != 1 {
+				t.Errorf("the settle left a %s at %d, pass %d, wait %q, join attempt %d; want it returned to 1, pass 1, "+
+					"waiting for its join at attempt 1", a.State, a.At, a.Pass, a.Wait, a.JoinAttempt)
+			}
+			if pullHeadOwes(s, "a", 1, Implementer) {
+				t.Errorf("the settle owes an implementer's start of a while its input n runs: %+v", s.Owed)
+			}
+			for _, e := range effects {
+				if (e.Kind == EffectOweTask || e.Kind == EffectAwaitAgent) && e.Owe.Task == "a" {
+					t.Errorf("the settle emitted %s for a while its input n runs; want its start to wait for the join", e.Kind)
+				}
+			}
+			joined := false
+			for _, e := range effects {
+				if e.Kind == EffectJoin && e.Join.Task == "a" {
+					joined = true
+					if e.Join.Attempt != 1 || e.Join.Place != 1 || e.Join.Role != Implementer || e.Join.Reason != movedHeadJoinReason {
+						t.Errorf("the join of a is %+v; want attempt 1 at place 1 for the implementer, with the moved-head reason", e.Join)
+					}
+				}
+			}
+			if !joined {
+				t.Errorf("the settle asked no join of a: %v", kindsOf(effects))
 			}
 		}},
 		{name: "approvalBehind_moves", start: pullHeadBehind(), check: func(t *testing.T, s State, _ []Effect) {

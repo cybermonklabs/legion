@@ -85,14 +85,18 @@ func lackingWhy(s State, t, u Task) FailedInput {
 // Pass raised, and its start, the ordinary start of that step, is owed or held carrying its own head as
 // the one that failed, so its implementer brings the input in, or makes the head the current
 // generation can read; a task that merges reaches the merge's gate again only through a read of its
-// new head. Each task it rejoins (rejoinsUnread) goes back to its first attesting place through
-// rejoinAttester: a new join is asked, and its own step runs again. A task whose own pull request
-// merged to main stays: it stands as on main and holds no task, or stands as merged at the merge's
-// gate.
+// new head. A task returned whose join is not ready (only a task whose pull request moved after its
+// pass can be: the other cases read a standing read or need a ready join) goes back through a join wait
+// instead (returnToJoin): its start waits for the join, which waits for its inputs to pass, so the
+// return starts no work on an input that has not passed (LEGION 2026-12-20 01:54:16Z). Each task it
+// rejoins (rejoinsUnread) goes back to its first attesting place through rejoinAttester: a new join is
+// asked, and its own step runs again. A task whose own pull request merged to main stays: it stands as
+// on main and holds no task, or stands as merged at the merge's gate.
 //
 // Obligations (C5): it opens what each return's entry opens (the step obligation of the task it
 // owes, or the start obligation of a busy agent's held start) and withdraws what that entry
-// supersedes; a rejoin withdraws the task's owed tasks as entry superseded and opens nothing.
+// supersedes; a return through a join wait and a rejoin withdraw the task's owed tasks as entry
+// superseded and open nothing.
 func (st *stepping) returnLacking() {
 	if !st.s.Attests || st.s.Lingers {
 		return
@@ -105,7 +109,11 @@ func (st *stepping) returnLacking() {
 		}
 		u := st.s.Tasks[ii]
 		if place := lastImplementation(u); returnsLacking(s0, t) && place != 0 {
-			st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
+			if _, ready := readInputs(s0, t); ready {
+				st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
+			} else {
+				st.returnToJoin(ii, place)
+			}
 		} else if rejoinsUnread(s0, t) {
 			st.rejoinAttester(ii)
 		}

@@ -4207,6 +4207,21 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			name: "pull_moved_unready_waits_for_join", start: pullMovedUnreadyHead(), events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a := states[0].Tasks[1]; a.State != workflow.TaskRunning || a.Wait != workflow.WaitJoin || a.Pass != 1 ||
+					a.JoinAttempt != 1 {
+					t.Fatalf("the settle left a %s, wait %q, Pass %d, attempt %d; want it returned to wait for its join, attempt 1",
+						a.State, a.Wait, a.Pass, a.JoinAttempt)
+				}
+				for _, f := range effects[0] {
+					if (f.Kind == workflow.EffectOweTask || f.Kind == workflow.EffectAwaitAgent) && f.Owe.Task == "a" {
+						t.Fatalf("the settle emitted %s for a while its input n runs", f.Kind)
+					}
+				}
+			},
+		},
 	}
 }
 
@@ -4218,6 +4233,20 @@ func pullMovedHead() workflow.State {
 			ReadComparedKnown: true, PullState: workflow.PullRequestOpen, PullHead: "h2"}},
 		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true,
 			Phase: workflow.Implementing}}}
+}
+
+// pullMovedUnreadyHead is pullMovedHead where a also needs n, which implements and runs again: a's join is not ready
+// (the core table's pullHeadMovedUnready, the copy's Faults/MovedStartsUnready.unreadyCase).
+func pullMovedUnreadyHead() workflow.State {
+	s := pullMovedHead()
+	impl := s.Tasks[0].Line[0]
+	s.Tasks[0].Needs = []string{"n"}
+	s.Tasks[0].JoinedInputs = []workflow.Input{{Key: "head:a", Head: "h1"}, {Key: "n", Head: "hn"}}
+	s.Tasks = append([]workflow.Task{{ID: "n", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskRunning, Pass: 1,
+		PassedHead: "hn", JoinedHead: "hn"}}, s.Tasks...)
+	s.Runs = append(s.Runs, workflow.Run{Task: "n", Place: 1, Role: workflow.Implementer, Claim: "i-n", Entry: 2, Given: true,
+		Phase: workflow.Implementing})
+	return s
 }
 
 func approvalBehindHead() workflow.State {

@@ -814,8 +814,13 @@
 //     request holds another head. In the second case its start carries its PassedHead,
 //     Unread, which the runner words as a step with no run in this generation; in the third,
 //     its PassedHead, MovedHead, which the runner words as the pull request's head having moved
-//     after the task passed. Task and Place are
-//     its own, Input its id. Each task of that state that implements nothing, passed or waiting for
+//     after the task passed. Task and Place are its own, Input its id. A task of the third case
+//     whose join is not ready (an input it reads, directly or through a task that implements
+//     nothing, has not passed) is returned instead through a join wait (returnToJoin): at its last
+//     implementation step, running, its Pass and JoinAttempt raised, its Wait join, its owed tasks
+//     withdrawn as entry superseded, and the join of its needs asked with the moved-head reason;
+//     nothing is owed, so its start waits for the join, which waits for its inputs to pass. Each
+//     task of that state that implements nothing, passed or waiting for
 //     attestation at the merge's gate, whose work is not on main and that cannot be read or whose
 //     pull request holds another head than its covered joined head, is rejoined as the attestation
 //     settle rejoins a task (rejoinAttester: back at its first attesting place, its owed tasks

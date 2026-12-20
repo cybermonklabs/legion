@@ -1174,6 +1174,27 @@ func (st *stepping) rejoinAttester(ti int) {
 		From: from, Reason: rejoinReason}})
 }
 
+// returnToJoin returns the task at index ii, which implements, to place, its last implementation
+// step, where its join is not ready: a pass is counted, the task's owed tasks are withdrawn, and the
+// step's start waits for the join of its needs at the next attempt rather than being owed now. The
+// join is made only once every input has passed at a recorded head (the outbox's taskBranch waits for
+// that), so the start reads no input that has not passed (#9982's join-ready check; LEGION
+// 2026-12-20 01:54:16Z). The step's row is left: no move reads it while the task waits for its join,
+// and the start after the join enters the step.
+func (st *stepping) returnToJoin(ii int, place int64) {
+	t := st.s.Tasks[ii]
+	step, ok := stepAt(t, place)
+	if !ok {
+		return
+	}
+	from := standing(t)
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
+	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
+	st.s.Tasks = putTask(st.s.Tasks, ii, t)
+	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,
+		From: from, Reason: movedHeadJoinReason}})
+}
+
 // reenterReview reruns a stale review through the ordinary entry. A person's approval on an
 // unreported row with nonzero completion survives for the new reviewer's report, as on a rejoin;
 // it decides the report where it approves the current head.
