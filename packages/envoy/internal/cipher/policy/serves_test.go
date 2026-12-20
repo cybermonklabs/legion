@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // routedReadOn is the github block of a routed App profile: the installations form, contents at
@@ -28,11 +29,13 @@ func routedToken(name, fields string) string {
 }
 
 // TestRoutedProfileRefusesValueTokenOnlyFields: a profile's serves names the repositories the
-// airlock proxy chooses it for, so ParseProfiles holds it to the profile it can route: one behind a
-// proxy kind that is no dpop capability, of no github value but the installations form, whose
-// entries are each OWNER/* or OWNER/REPO of an account its github block names, and a list that
-// names at least one. Each refusal names the profile and the field it refuses. The control row,
-// a routed App profile, loads with its entries case-folded, sorted and each once.
+// airlock proxy chooses it for, so ParseProfiles holds it to the profile it can route: one that is
+// no dpop capability, of no github value but the installations form, whose entries are each
+// OWNER/* or OWNER/REPO of an account its github block names, and a list that names at least one.
+// Each refusal names the profile and the field it refuses. The control rows, a routed App profile
+// with a proxy string and one with none, load, the first with its entries case-folded, sorted and
+// each once: ParseProfiles reads no source's proxy tag, so whether a routed profile is behind a
+// kind is the load's to refuse (TestARoutedProfileBehindNoKindIsRefusedAtTheLoad).
 //
 // The named reverts: drop any one rule, and its row loads.
 func TestRoutedProfileRefusesValueTokenOnlyFields(t *testing.T) {
@@ -47,6 +50,12 @@ func TestRoutedProfileRefusesValueTokenOnlyFields(t *testing.T) {
 			t.Errorf("GITHUB_ROUTED serves %q; want %q", got, want)
 		}
 	})
+	t.Run("the control: a routed App profile with no proxy string loads", func(t *testing.T) {
+		entry := `{"name": "GITHUB_ROUTED", "source": "APP_KEY", ` + routedReadOn + `, "requesters": ["ada@example.com"], "serves": ["acme/*"]}`
+		if _, err := policy.ParseProfiles([]byte(profilesFile(entry))); err != nil {
+			t.Fatalf("ParseProfiles of a routed App profile with no proxy string: %v", err)
+		}
+	})
 	const requesters = `, "requesters": ["ada@example.com"]`
 	for _, row := range []struct {
 		name, entry string
@@ -55,8 +64,6 @@ func TestRoutedProfileRefusesValueTokenOnlyFields(t *testing.T) {
 		// words are further words the refusal says.
 		words []string
 	}{
-		{"serves behind no proxy", `{"name": "GITHUB_ROUTED", "source": "APP_KEY", ` + routedReadOn + requesters + `, "serves": ["acme/*"]}`,
-			`profiles[0] "GITHUB_ROUTED": serves `, []string{"proxy"}},
 		{"serves on a proxy block of kind dpop", `{"name": "TEST_MINTED_TOKEN", "serves": ["acme/*"], "proxy": {"hosts": ["dispatch.example.com"], "kind": "dpop"}}`,
 			`profiles[0] "TEST_MINTED_TOKEN": serves `, []string{"dpop"}},
 		{"serves beside the value token", `{"name": "GITHUB_ROUTED", "source": "APP_KEY", "proxy": "github", "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}` + requesters + `, "serves": ["acme/*"]}`,
@@ -134,6 +141,29 @@ func TestARoutedProfileNeedsRequestersTheLoadCanSee(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestARoutedProfileBehindNoKindIsRefusedAtTheLoad: only the airlock proxy chooses a secret by the
+// repository a request names, so the policy load, which reads the source's proxy tag, refuses a
+// routed profile behind no kind (ReasonProfileSourceNotProxied), saying it is its serves, and
+// serves one behind its source's tag with no proxy string of its own, under that tag's kind.
+//
+// The named revert: hold a routed profile to no kind at the load, and the second row is served.
+func TestARoutedProfileBehindNoKindIsRefusedAtTheLoad(t *testing.T) {
+	t.Parallel()
+	routed := `{"name": "GITHUB_ROUTED", "source": "` + appSourceName + `", "requesters": ["` + appOwner + `"], ` + acmeRead + `, "serves": ["acme/*"]}`
+	t.Run("behind its source's proxy tag", func(t *testing.T) {
+		cur, _ := profiled(t, []memory.Secret{policytest.Proxied(appSource(), "github")}, routed)
+		if got := servedProfile(t, cur.Get(), "GITHUB_ROUTED"); got.Proxy != "github" || !slices.Equal(got.Profile.Serves, []string{"acme/*"}) {
+			t.Errorf("GITHUB_ROUTED is served behind %q serving %q; want behind github serving acme/*", got.Proxy, got.Profile.Serves)
+		}
+	})
+	t.Run("behind no kind", func(t *testing.T) {
+		cur, _ := profiled(t, []memory.Secret{appSource()}, routed)
+		if refusal := refusedProfile(t, cur.Get(), "GITHUB_ROUTED", policy.ReasonProfileSourceNotProxied); !strings.Contains(refusal.Detail, "serves") {
+			t.Errorf("GITHUB_ROUTED is refused with %q; want the detail to say its serves needs a kind", refusal.Detail)
+		}
+	})
 }
 
 // TestOverlappingServesWithSharedRequestersRefuseTheFile: the airlock proxy uses the one secret of
