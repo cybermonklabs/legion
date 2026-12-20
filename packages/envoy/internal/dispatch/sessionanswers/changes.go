@@ -168,6 +168,15 @@ const cursorCheckQuery = `
 // what a session the comment or the answer reached reads. Which items are the session's is the
 // render's to say (renderQuery, reachQuery).
 //
+// The session's own replies, the session $5 their actor, change items their payloads name only
+// through a row: a follow-up under a command's waiting notice decides the command's outcome, so
+// a message the session writes names its parent's in_reply_to too, read through messages; a
+// comment the session writes in an ask's thread makes the session a follower of the ask
+// (asks.PlanFollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
+// and a session's reply to a mention brings the mentioned comment into its list (the reply route
+// pins the mention's attempt to the session and marks it sent), which its comment.answered names
+// only as answers.
+//
 // The destination arm's events at or below the cursor's event whose publication was not settled
 // at the cursor's read, from their created_at $3 (Position.Unsettled; null reads none), whose
 // published_destinations now hold the session's topic $4 (destinationTest): an event the outbox
@@ -176,7 +185,7 @@ const cursorCheckQuery = `
 // than from the window's start.
 var touchedQuery = `
 	with logged as materialized (
-		select e.type, e.payload from events e where e.id > $1 and e.id <= $2
+		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
 	), named as (
 		select 'ask' as kind, payload->>'id' as id from logged
 		where type like 'ask.%' and type not in ('ask.follower_added', 'ask.follower_removed')
@@ -199,6 +208,20 @@ var touchedQuery = `
 		union all
 		select 'message', payload->>'message_id' from logged
 		where type in ('message.delivery', 'message.accepted', 'message.withdrawn')
+		union all
+		select 'message', p.in_reply_to::text
+		from logged l join messages p on p.id::text = l.payload->>'in_reply_to'
+		where l.type in ('message.created', 'message.answered')
+		  and l.actor->>'kind' = 'session' and l.actor->>'id' = $5 and p.in_reply_to is not null
+		union all
+		select 'ask', payload->>'ask_id' from logged
+		where type in ('comment.created', 'comment.answered') and actor->>'kind' = 'session' and actor->>'id' = $5
+		union all
+		select 'thread', payload->>'ask_id' from logged
+		where type in ('comment.created', 'comment.answered') and actor->>'kind' = 'session' and actor->>'id' = $5
+		union all
+		select 'comment', payload->>'answers' from logged
+		where type = 'comment.answered' and actor->>'kind' = 'session' and actor->>'id' = $5
 		union all
 		select case when e.type in ('ask.answered', 'ask.resolved') then 'ask'
 		            when e.type = 'comment.created' then 'comment' else 'message' end,
@@ -386,7 +409,7 @@ func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position,
 			unsettled = &since
 		}
 	}
-	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, unsettled, contracts.LegacyAgentSubject(session))
+	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, unsettled, contracts.LegacyAgentSubject(session), session)
 	if err != nil {
 		return touchedItems{}, fmt.Errorf("read the touched items: %w", err)
 	}

@@ -280,3 +280,105 @@ func TestAnAfterReadAtACutAnswersNoChange(t *testing.T) {
 		t.Fatalf("an after read at a cut answers %s, want no change and the cursor %q", response.Body.String(), full.Cursor)
 	}
 }
+
+// outcomeAfterFollowUp: a person's /cost command, accepted by s1, which posts the waiting notice as
+// its first reply; a full read with command outcomes, which takes a cursor; then s1's follow-up
+// under that notice, with outcome (none for the legacy classification of its body). The full read
+// then renders the command ran (the control), and the read after the cursor must name the command
+// as ran too: the follow-up's event names the follow-up and the notice alone, and the command
+// only through the notice's row (sessionanswers' touchedQuery).
+func outcomeAfterFollowUp(t *testing.T, followUp, outcome string) {
+	t.Helper()
+	f := newCommandReplyFixture(t, 1)
+	read := func(query string) *httptest.ResponseRecorder {
+		t.Helper()
+		return dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/agents/s1/answers?command_outcomes=true"+query, nil, "alice")
+	}
+	deferred := f.send("/cost", "steer", true)
+	f.body(deferred.ID, waitingForCost, "", false, http.StatusCreated)
+	response := read("")
+	if response.Code != http.StatusOK {
+		t.Fatalf("full read: status=%d body=%s", response.Code, response.Body.String())
+	}
+	full := decodeBody[model.SessionAnswersResponse](t, response)
+	requireCommandAnswer(t, full.Items, deferred, "not_known")
+	if full.Cursor == "" {
+		t.Fatalf("the full read carries no cursor: %s", response.Body.String())
+	}
+
+	f.body(deferred.ID, followUp, outcome, true, http.StatusCreated)
+	requireCommandAnswer(t, f.answers(), deferred, "ran")
+
+	response = read("&after=" + url.QueryEscape(full.Cursor))
+	if response.Code != http.StatusOK {
+		t.Fatalf("after read: status=%d body=%s", response.Code, response.Body.String())
+	}
+	requireCommandAnswer(t, decodeBody[model.SessionAnswersChanges](t, response).Changed, deferred, "ran")
+}
+
+// A follow-up that records a command's outcome is named on the read after the cursor.
+func TestAnAfterReadCarriesTheOutcomeAFollowUpRecords(t *testing.T) {
+	t.Parallel()
+	outcomeAfterFollowUp(t, "123 tokens; 0 errors.", "ran")
+}
+
+// A follow-up whose body the legacy classifier reads as ran is named on the read after the cursor.
+func TestAnAfterReadCarriesTheOutcomeALegacyFollowUpShows(t *testing.T) {
+	t.Parallel()
+	outcomeAfterFollowUp(t, "/cost ran in this session and printed nothing.", "")
+}
+
+// itemOf is the item of kind and id in items, failing unless there is one.
+func itemOf(t *testing.T, items []model.SessionAnswer, kind, id string) model.SessionAnswer {
+	t.Helper()
+	for _, item := range items {
+		if item.Kind == kind && item.ID == id {
+			return item
+		}
+	}
+	t.Fatalf("no %s %s in %+v", kind, id, items)
+	return model.SessionAnswer{}
+}
+
+// B reads by the issue's route the answer to A's ask, as answered_an_ask, and a person's reply in
+// the ask's thread, as commented_on_an_issue. B then comments in the thread, which makes B a
+// follower of the ask (asks.PlanFollowAuthor) and writes no ask.follower_added: the full read then
+// renders the answer as answered_your_ask and the reply as replied_on_your_ask (the control), and
+// the read after the earlier cursor must name both so, through B's comment's ask and its thread.
+func TestAnAfterReadCarriesTheAskACommentInItsThreadMadeTheSessionsOwn(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	f.route(t, "session:"+askSessionB)
+	askID := f.ask(t, askSessionA, "Which database backs the queue?")
+	f.answer(t, askID, []string{"Postgres"}, "Postgres, for the pool.", nil)
+	reply := f.comment(t, map[string]any{"body": "And the pool holds 40.", "ask_id": askID}, "alice")
+	f.publishOutbox(t)
+	full := f.list(t, askSessionB, "")
+	if got := itemOf(t, full.Items, model.SessionAnswerKindAnswer, askID); got.Relation != model.SessionAnswerRelationAnsweredAnAsk {
+		t.Fatalf("before its comment B reads the answer as %s, want %s", got.Relation, model.SessionAnswerRelationAnsweredAnAsk)
+	}
+	if got := itemOf(t, full.Items, model.SessionAnswerKindComment, reply); got.Relation == model.SessionAnswerRelationRepliedOnYourAsk {
+		t.Fatalf("before its comment B reads the person's reply as %s, an owner's relation", got.Relation)
+	}
+	if full.Cursor == "" {
+		t.Fatal("the full read carries no cursor")
+	}
+
+	f.comment(t, map[string]any{"body": "I will take the pool size.", "ask_id": askID}, askSessionB)
+	f.publishOutbox(t)
+	now := f.list(t, askSessionB, "").Items
+	if got := itemOf(t, now, model.SessionAnswerKindAnswer, askID); got.Relation != model.SessionAnswerRelationAnsweredYourAsk {
+		t.Fatalf("after its comment the full read renders the answer as %s, want %s", got.Relation, model.SessionAnswerRelationAnsweredYourAsk)
+	}
+	if got := itemOf(t, now, model.SessionAnswerKindComment, reply); got.Relation != model.SessionAnswerRelationRepliedOnYourAsk {
+		t.Fatalf("after its comment the full read renders the person's reply as %s, want %s", got.Relation, model.SessionAnswerRelationRepliedOnYourAsk)
+	}
+
+	changes := f.changesAfter(t, askSessionB, full.Cursor)
+	if got := itemOf(t, changes.Changed, model.SessionAnswerKindAnswer, askID); got.Relation != model.SessionAnswerRelationAnsweredYourAsk {
+		t.Fatalf("the after read names the answer as %s, want %s", got.Relation, model.SessionAnswerRelationAnsweredYourAsk)
+	}
+	if got := itemOf(t, changes.Changed, model.SessionAnswerKindComment, reply); got.Relation != model.SessionAnswerRelationRepliedOnYourAsk {
+		t.Fatalf("the after read names the person's reply as %s, want %s", got.Relation, model.SessionAnswerRelationRepliedOnYourAsk)
+	}
+}

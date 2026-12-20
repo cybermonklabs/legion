@@ -328,6 +328,44 @@ func TestAnAfterReadNamesNoAgentsWordsRemoved(t *testing.T) {
 	}
 }
 
+// A session's reply to a mention brings the mentioned comment into its list: the reply route pins
+// the mention's attempt to the session and marks it sent (api's answerCommentDelivery), and the
+// reply's comment.answered event names the reply, the mentioned comment only as its answers. A
+// person's comment that mentions the reviewer role, its attempt kept for the role with no session
+// before the cursor, is in no list of the reader's; once the reader answers it, the full read
+// renders it (the control), and the after read names it changed as the full read renders it.
+func TestAnAfterReadCarriesACommentTheSessionsMentionReplyBroughtIn(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	mentioned := f.comment(fixtureComment{issue: "AN-3", author: alice, body: "@reviewer, the pool is resized.", at: time.Now()})
+	f.commentCreated(mentioned, roleTopic)
+	f.exec(`
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at)
+		values ($1, 'role:reviewer', 1, 'steer', 'queued', $2)
+	`, mentioned.ID, mentioned.CreatedAt)
+	f.send()
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: mentioned.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("the reader's list holds the mentioned comment before the reader answered its mention")
+	}
+	cursor := f.position(t)
+	at := time.Now()
+	reader := model.Actor{Kind: "session", ID: answersReader}
+	reply := f.comment(fixtureComment{issue: "AN-3", author: reader, body: "Resized; the pool holds 40.", replyTo: mentioned, at: at})
+	f.exec(`
+		update comment_deliveries set session_id = $2, state = 'sent', reply_id = $3
+		where comment_id = $1 and target = 'role:reviewer' and attempt = 1
+	`, mentioned.ID, answersReader, reply.ID)
+	f.event(reply.owner, "comment.answered", reader, f.commentPayload(reply), at, roleTopic)
+	f.send()
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("the reader's list lacks the mentioned comment after the reader answered its mention")
+	}
+
+	change := f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, change.Changed, ref)
+}
+
 // A cursor round-trips: the cursor a position writes parses back to that position, with and
 // without an unsettled publication, and a text no position writes is refused.
 func TestACursorParsesBackToItsPosition(t *testing.T) {
