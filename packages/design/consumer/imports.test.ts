@@ -210,9 +210,9 @@ test("a path out of the package, a package the file's kind may not name, a compu
   expect(
     refusedIn(
       "planted.e2e.ts",
-      'import "../../dispatch/e2e/design-audits";\nimport { test } from "@playwright/test";\nimport "@legion/contracts";\nimport "@legion/design/checks";'
+      'import "../../dispatch/web/src/app";\nimport { test } from "@playwright/test";\nimport "@legion/contracts";\nimport "@legion/design/checks";'
     )
-  ).toEqual(["../../dispatch/e2e/design-audits", "@legion/contracts"]);
+  ).toEqual(["../../dispatch/web/src/app", "@legion/contracts"]);
   expect(
     refusedIn(
       "planted.css",
