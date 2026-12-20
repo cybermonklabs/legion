@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  Every NATS grant built on the listener grant now denies a publish on the merge bot runner's lane,
+  `notifications.legion.*.mergebot.run.>`: `natsgrant.Listener`, `ListenerHost`, `WebhookListener`,
+  `WebhookListenerHost`, `Host`, `Dispatch` and `Edge`, and so `ListenerPermissions`,
+  `ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions`,
+  `DispatchPermissions` and `EdgePermissions` and the auth service's answers of the same kinds. Only
+  the `merge-bot-runner` kind publishes there, so the merge bot reads the runner's events alone on
+  that family. A caller of a listener's `/v1/messages/publish` on the lane is answered `403`, as
+  every publish its grant denies.
+  Upgrading a `gcp:NatsHub` with a `listener`, a `machineId`, a `listenerMachineId` or a
+  `dispatchMachineId` user replaces its VM once, since its rendered users change; a hub with none
+  of them keeps its VM, and a clustered hub reloads its users. Dispatch's grant gains a deny that
+  the Dispatch grant deployed before it lacks, so the deployment's pin mover, which moves the broker
+  only to a release whose Dispatch grant still contains the grant of every Dispatch build that may
+  serve, moves the broker to this release only once Dispatch's server pin has reached it.
+time: 2026-12-20T06:27:30Z
+custom:
+  Issue: INFRA-6469

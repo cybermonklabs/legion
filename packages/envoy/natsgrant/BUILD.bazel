@@ -28,6 +28,7 @@ go_test(
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
         "lanes_test.go",
+        "merge_bot_runner_grant_test.go",
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
         "natsgrant_test.go",

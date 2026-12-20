@@ -25,6 +25,7 @@ def ci_run_targets():
         data = [
             "ci-leg.sh",
             "fetch-main-history.sh",
+            "go-tests.sh",
             "leg-evidence.sh",
             "leg-failed-targets.sh",
             "test-lib.sh",

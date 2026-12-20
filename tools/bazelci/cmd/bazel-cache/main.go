@@ -88,6 +88,6 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newRan(stdout), newVerdict(stdout), newDaily(stdout))
+	root.AddCommand(newRan(stdout), newVerdict(stdout), newDaily(stdout), newKeys(stdout))
 	return root
 }

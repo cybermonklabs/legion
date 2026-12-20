@@ -57,6 +57,11 @@ case "$cmd:$target" in
     if grep -q '^block ' "$cfg"; then echo "ERROR: Download from https://upstream.example.com/module.tar.gz failed: the downloader config blocks it" >&2; exit 1; fi
     echo '{"Files":[],"Data":[],"Tools":[]}' ;;
   run://tools/bazelci/cmd/bazel-cache)
+    case " $* " in *" keys "*)
+      echo "keys" >> "$rec/$arch.order"
+      printf '{"//a:a_test":"%s"}\n' "$(printf 'a%.0s' $(seq 64))"
+      exit 0 ;;
+    esac
     echo "verdict" >> "$rec/$arch.order"
     outcome=PASS; [ -f "$rec/fail" ] && outcome=FAIL
     printf '{"outcome":"%s","complete":true,"reasons":[],"targets":[' "$outcome"
@@ -103,7 +108,14 @@ case "$cmd:$target" in
     exit=0
     for l in $labels; do
       s=$(status "$l"); [ "$s" = PASSED ] || exit=3
-      printf '{"id":{"testResult":{"label":"%s"}},"testResult":{"status":"%s"}}\n{"id":{"testSummary":{"label":"%s"}},"testSummary":{"overallStatus":"%s"}}\n' "$l" "$s" "$l" "$s" >> "$bep"
+      # Each result's test.log and test.xml under the output base's testlogs, named by file://
+      # in the build events, as Bazel writes them with --nobuild_event_json_file_path_conversion.
+      pkg=${l#//}; pkg=${pkg%%:*}; name=${l##*:}
+      logs="$ob/execroot/_main/bazel-out/k8-fastbuild/testlogs/$pkg/$name"
+      mkdir -p "$logs"
+      echo "$l $s" > "$logs/test.log"
+      echo "<testsuites name=\"$l\"/>" > "$logs/test.xml"
+      printf '{"id":{"testResult":{"label":"%s"}},"testResult":{"status":"%s","testActionOutput":[{"name":"test.log","uri":"file://%s/test.log"},{"name":"test.xml","uri":"file://%s/test.xml"}]}}\n{"id":{"testSummary":{"label":"%s"}},"testSummary":{"overallStatus":"%s"}}\n' "$l" "$s" "$logs" "$logs" "$l" "$s" >> "$bep"
     done
     if [ -n "$patterns" ] && [ -f "$rec/hang-after-results" ]; then
       trap 'kill $! 2>/dev/null; exit 8' INT
@@ -112,6 +124,13 @@ case "$cmd:$target" in
       wait
     fi
     exit $exit ;;
+  query:)
+    # go-tests.sh's query: each label of its set, as a go_test rule.
+    qf=; for a; do case "$a" in --query_file=*) qf=${a#*=} ;; esac; done
+    echo "go-tests" >> "$rec/$arch.order"
+    for l in $(grep -o '"//[^"]*"' "$qf" | tr -d '"'); do
+      printf '{"type":"RULE","rule":{"name":"%s","ruleClass":"go_test","attribute":[]}}\n' "$l"
+    done ;;
   *)
     echo "fake bazel: no case for $cmd $target" >&2
     exit 2 ;;
@@ -166,6 +185,7 @@ func newRunFixture(t *testing.T) runFixture {
 	o := newOrigin(t, map[string]string{
 		".github/scripts/edited-migrations-base.sh": script(t, ".github/scripts/edited-migrations-base.sh"),
 		downloaderScript:                        script(t, downloaderScript),
+		".github/scripts/go-tests.sh":           script(t, ".github/scripts/go-tests.sh"),
 		".github/scripts/ci-targets/targets.py": fill(fakeTargets, "targets.py"),
 		".github/scripts/leg-evidence.sh":       fill(fakeScript, "leg-evidence"),
 		".github/scripts/leg-failed-targets.sh": fill(fakeFailedTargets, "failed-targets"),
@@ -301,8 +321,8 @@ func TestEachArchitectureRunsItsPartInOrderOnOneWarmServer(t *testing.T) {
 		}
 	}
 	for arch, want := range map[string][]string{
-		"arm64":  {"ci-executed", "targets.py", "test", "test", "leg-evidence", "tests", "beside", "leg-evidence", "verdict", "graph-checks"},
-		"x86_64": {"ci-executed", "targets.py", "test", "leg-evidence", "tests", "beside", "leg-evidence", "verdict", "bun"},
+		"arm64":  {"ci-executed", "targets.py", "test", "test", "go-tests", "leg-evidence", "tests", "beside", "leg-evidence", "verdict", "keys", "graph-checks"},
+		"x86_64": {"ci-executed", "targets.py", "test", "go-tests", "leg-evidence", "tests", "beside", "leg-evidence", "verdict", "keys", "bun"},
 	} {
 		if got := f.steps(t, arch); !slices.Equal(got, want) {
 			t.Errorf("%s ran %q, want %q; its checks: %+v", arch, got, want, results[arch].Checks)
@@ -355,7 +375,7 @@ func TestAFailedTestRunsTheEvidenceStepsInOrder(t *testing.T) {
 	main := f.origin.tip(t, "main")
 	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
 	result := start(t, r, testRequest("red", "automation/merge-bot-run", stagingA, 1, staged, main))
-	if want := []string{"ci-executed", "targets.py", "test", "test", "leg-evidence", "tests", "leg-evidence", "verdict", "failed-targets", "graph-checks", "untouched"}; !slices.Equal(f.steps(t, "arm64"), want) {
+	if want := []string{"ci-executed", "targets.py", "test", "test", "go-tests", "leg-evidence", "tests", "leg-evidence", "verdict", "keys", "failed-targets", "graph-checks", "untouched"}; !slices.Equal(f.steps(t, "arm64"), want) {
 		t.Errorf("arm64 ran %q, want %q", f.steps(t, "arm64"), want)
 	}
 	if result.Verdict != Red || result.Reason != "verdict" || result.ExitCodes["arm64/tests"] != 3 {
@@ -564,5 +584,39 @@ func TestCloseEndsTheRunInFlightAsLost(t *testing.T) {
 	var refusal *APIError
 	if _, _, err := r.Start(testRequest("after", "automation/merge-bot-run", stagingA, 1, staged, main)); !errors.As(err, &refusal) || refusal.Code != CodeStopping {
 		t.Fatalf("a start after Close answered %v, want %s", err, CodeStopping)
+	}
+}
+
+// A cancel interrupts Bazel's client and every process it started: a child that holds the
+// command's output open ends with it, so the run ends at once, not when the child would.
+func TestACancelInterruptsBazelsWholeProcessGroup(t *testing.T) {
+	f := newRunFixture(t)
+	if err := os.WriteFile(filepath.Join(f.rec, "test-sleep"), []byte("60"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	req := testRequest("grouped", "automation/merge-bot-run", stagingA, 1, staged, main)
+	if _, _, err := r.Start(req); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Minute)
+	for !slices.Contains(f.steps(t, "arm64"), "tests") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the run reached no test command: %q", f.steps(t, "arm64"))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancelled := time.Now()
+	if _, err := r.Cancel(req.Run); err != nil {
+		t.Fatal(err)
+	}
+	r.wait(req.Run)
+	if took := time.Since(cancelled); took > 10*time.Second {
+		t.Fatalf("the cancelled run ended %s after its cancel, want within 10s: the test command's child kept it waiting", took)
+	}
+	if result, _ := r.Result(req.Run); result.Verdict != Unavailable || result.Reason != "cancelled" {
+		t.Fatalf("the run is %s %q, want unavailable cancelled", result.Verdict, result.Reason)
 	}
 }

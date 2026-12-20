@@ -107,7 +107,7 @@ head_sha=0123456789abcdef0123456789abcdef01234567
 base_sha=89abcdef0123456789abcdef0123456789abcdef
 root="$work/root"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/tools" "$root/packages/envoy"
-cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" "$root/.github/scripts/"
+cp "$script_dir/ci-leg.sh" "$script_dir/go-tests.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" "$root/.github/scripts/"
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 printf 'images: {}\n' > "$root/.github/ci-images.yaml"
 printf 'tools: {}\n' > "$root/.github/ci-tools.yaml"
@@ -864,7 +864,7 @@ real_checkout() {
   rgit -C "$dir" fetch -q --depth=1 --no-tags origin "$group_ref"
   rgit -C "$dir" checkout -q --detach FETCH_HEAD
   mkdir -p "$dir/.github/scripts"
-  cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" \
+  cp "$script_dir/ci-leg.sh" "$script_dir/go-tests.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" \
     "$script_dir/fetch-main-history.sh" "$dir/.github/scripts/"
   if [ "${1:-}" = history ]; then
     (cd "$dir" && PATH="$real_stubs:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \

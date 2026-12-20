@@ -362,10 +362,14 @@ func runnerServiceSettings(r RunnerEvidence) Outcome {
 }
 
 // runnerPrepare: a test left out by MERGE_BOT_RUNNER_EXCLUDE_TAGS is a preparation the runner has
-// not taken over, so the run owes it and has no result.
+// not taken over, so the run owes it and has no result; a preparation the run recorded (its query
+// of the part's Go tests) stands as recorded.
 func runnerPrepare(r RunnerEvidence) Outcome {
 	if len(r.ExcludedTags) > 0 {
 		return Missing
+	}
+	if outcome, ok := r.Checks["prepare"]; ok {
+		return outcome
 	}
 	return Passed
 }

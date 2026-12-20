@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +48,14 @@ type Settings struct {
 	Bazel string
 	// Path is the PATH the runner's commands run with, after the directory of its Bazel wrapper.
 	Path string
+	// URLKey signs the public archive listener's URLs: at least 32 bytes.
+	URLKey []byte
+	// PublicURL is the base URL the deployment routes to the public archive listener.
+	PublicURL string
+	// SpoolLimit is the size of the spool above which the runner refuses new runs, spool_full.
+	SpoolLimit int64
+	// Events publishes the runner's events; nil keeps them recorded and publishes none.
+	Events Publisher
 }
 
 // Runner is one architecture's runner. It tests one staging push at a time, in one warm checkout
@@ -63,12 +72,19 @@ type Runner struct {
 	active *record
 	// closed refuses every start once Close has begun.
 	closed bool
+	// pending is each run whose record holds an event the stream has not stored; wake starts a
+	// pass of the publisher, stopPublish ends it, and published closes when it has ended.
+	pending     map[string]bool
+	wake        chan struct{}
+	stopPublish context.CancelFunc
+	published   chan struct{}
 }
 
 // record is a run as the volume holds it; access never reaches the volume.
 type record struct {
-	Request Request `json:"request"`
-	Result  Result  `json:"result"`
+	Request Request        `json:"request"`
+	Result  Result         `json:"result"`
+	Events  []pendingEvent `json:"events,omitempty"`
 	access  StageAccess
 	cancel  context.CancelCauseFunc
 	done    chan struct{}
@@ -103,20 +119,27 @@ func Open(s Settings) (*Runner, error) {
 		return nil, fmt.Errorf("the Bazel client %q is not an absolute path without a quote", s.Bazel)
 	case strings.ContainsRune(s.Bazelrc, '\''):
 		return nil, fmt.Errorf("the operator's file %q holds a quote", s.Bazelrc)
+	case len(s.URLKey) < 32:
+		return nil, errors.New("the archive URL key holds fewer than 32 bytes")
+	case s.SpoolLimit <= 0:
+		return nil, errors.New("the spool limit is not positive")
+	}
+	if u, err := url.Parse(s.PublicURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || strings.Trim(u.Path, "/") != "" {
+		return nil, fmt.Errorf("the public URL %q is no http(s) origin: the public listener serves /a/{digest} at its root", s.PublicURL)
 	}
 	if f, err := os.Open(s.Bazelrc); err != nil {
 		return nil, fmt.Errorf("the operator's file cannot be read: %w", err)
 	} else {
 		_ = f.Close()
 	}
-	r := &Runner{s: s, now: time.Now, runs: map[string]Request{}}
+	r := &Runner{s: s, now: time.Now, runs: map[string]Request{}, pending: map[string]bool{}, wake: make(chan struct{}, 1), published: make(chan struct{})}
 	r.execute = r.run
 	if line, err := RemoteExecutorIn(r.checkoutDir()); err != nil {
 		return nil, err
 	} else if line != "" {
 		return nil, fmt.Errorf("the checkout's .bazelrc names a remote executor (%s): the operator's file names the executor, and the repository none", line)
 	}
-	for _, dir := range []string{r.recordsDir(), r.archDir("bin"), r.archDir("home"), r.archDir("work")} {
+	for _, dir := range []string{r.recordsDir(), r.spoolDir(), r.archDir("bin"), r.archDir("home"), r.archDir("work")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
@@ -140,20 +163,45 @@ func Open(s Settings) (*Runner, error) {
 		}
 		if rec.Result.State == StateRunning {
 			rec.Result.State, rec.Result.Verdict, rec.Result.Reason, rec.Result.EndedAt = StateFinished, Unavailable, "runner_lost", r.now()
-			if err := r.save(rec); err != nil {
-				return nil, err
-			}
+			r.runs[name] = rec.Request
+			r.emitLocked(rec, Event{Kind: EventUnavailable, Reason: "runner_lost", Detail: "the runner stopped during the run"})
 			slog.Warn("merge bot runner: a run this runner held when it stopped ended unavailable", "run", name, "reason", "runner_lost")
 		}
-		if !rec.Result.EndedAt.IsZero() && r.now().Sub(rec.Result.EndedAt) > recordsKept {
+		// A record stays while the stream owes one of its events or the spool holds its archive.
+		owed := slices.ContainsFunc(rec.Events, func(p pendingEvent) bool { return !p.Published })
+		if !owed && !r.archived(rec) && !rec.Result.EndedAt.IsZero() && r.now().Sub(rec.Result.EndedAt) > recordsKept {
 			if err := os.Remove(r.recordPath(name)); err != nil {
 				return nil, err
 			}
 			continue
 		}
 		r.runs[name] = rec.Request
+		if owed {
+			r.pending[name] = true
+		}
+	}
+	if s.Events != nil {
+		ctx, stop := context.WithCancel(context.Background())
+		r.stopPublish = stop
+		go r.publishLoop(ctx)
+		select {
+		case r.wake <- struct{}{}:
+		default:
+		}
+	} else {
+		close(r.published)
 	}
 	return r, nil
+}
+
+// archived says the spool still holds the run's archive.
+func (r *Runner) archived(rec *record) bool {
+	digest, _, _ := strings.Cut(rec.Result.Outputs.Digests[ArchiveName], "/")
+	if digest == "" {
+		return false
+	}
+	_, err := os.Stat(r.archivePath(digest))
+	return err == nil
 }
 
 func quoteAll(args []string) []string {
@@ -238,6 +286,13 @@ func (r *Runner) Start(req Request) (Result, bool, error) {
 	if r.closed {
 		return Result{}, false, &APIError{Status: http.StatusServiceUnavailable, Code: CodeStopping, Message: "the runner is stopping"}
 	}
+	if held, err := r.spoolBytes(); err != nil || held > r.s.SpoolLimit {
+		detail := fmt.Sprintf("the spool holds %d bytes, above its limit of %d, until the bot acknowledges its archives", held, r.s.SpoolLimit)
+		if err != nil {
+			detail = "the spool cannot be read: " + err.Error()
+		}
+		return Result{}, false, &APIError{Status: http.StatusServiceUnavailable, Code: CodeSpoolFull, Message: detail}
+	}
 	if r.active != nil {
 		return Result{}, false, &APIError{Status: http.StatusConflict, Code: CodeInFlight, Message: "run " + strconv.Quote(r.active.Request.Run) + " of staging " + r.active.Request.Staging + " is in flight"}
 	}
@@ -308,7 +363,8 @@ func (r *Runner) Health(ctx context.Context) Health {
 
 // Close stops the run in flight, which ends unavailable: runner_lost, as a run this runner held
 // when its process stopped ends at its next start, refuses every later start, and returns once
-// the run has ended and its record is written.
+// the run has ended, its record is written, and the publisher has had closeDrain to publish the
+// events the stream still owes, which a later start publishes otherwise.
 func (r *Runner) Close() {
 	r.mu.Lock()
 	r.closed = true
@@ -318,6 +374,30 @@ func (r *Runner) Close() {
 		active.cancel(errStopped)
 		<-active.done
 	}
+	if r.stopPublish == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), closeDrain)
+	defer cancel()
+	for r.owes() && ctx.Err() == nil {
+		if !r.publishPending(ctx) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+	}
+	r.stopPublish()
+	<-r.published
+}
+
+// closeDrain bounds how long Close tries the events the stream still owes.
+const closeDrain = 10 * time.Second
+
+func (r *Runner) owes() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.pending) > 0
 }
 
 // wait blocks until the run of that name, started by this process, has ended.
@@ -394,6 +474,16 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 	verdict, reason := verdictOf(verdictInput{Arches: []string{r.s.Arch}, Evidence: evidence, ExitCodes: p.exits,
 		Elapsed: r.now().Sub(started), Bound: r.s.RunBound, Unavailable: p.reason})
 	evidence.Verdict = verdict
+	end := p.endEvent(verdict, reason)
+	digests, err := p.outputs()
+	if err != nil {
+		slog.Error("merge bot runner: a run's archive cannot be written", "run", rec.Request.Run, "error", err)
+		if verdict != Unavailable {
+			p.reasonDetail = "the run's archive cannot be written: " + err.Error()
+			verdict, reason = Unavailable, "runner_setup"
+			end = Event{Kind: EventUnavailable, Reason: reason, Detail: p.reasonDetail}
+		}
+	}
 	r.finish(rec, func(res *Result) {
 		res.Verdict, res.Reason = verdict, reason
 		res.ExitCodes = p.exits
@@ -403,16 +493,23 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 		if p.reasonDetail != "" {
 			res.Checks = append(res.Checks, CheckResult{ID: "runner", Outcome: Missing, Detail: p.reasonDetail})
 		}
-	})
+		if digests != nil {
+			res.Outputs.Digests = digests
+		}
+	}, end)
 	slog.Info("merge bot runner: a run ended", "run", rec.Request.Run, "verdict", verdict, "reason", reason, "seconds", r.now().Sub(started).Seconds())
 }
 
-// finish records the run's end, as set sets it, and frees the runner for the next run.
-func (r *Runner) finish(rec *record, set func(*Result)) {
+// finish records the run's end, as set sets it, with the events it owes, and frees the runner for
+// the next run.
+func (r *Runner) finish(rec *record, set func(*Result), events ...Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	set(&rec.Result)
 	rec.Result.State, rec.Result.EndedAt = StateFinished, r.now()
+	for _, e := range events {
+		r.emitLocked(rec, e)
+	}
 	if err := r.save(rec); err != nil {
 		slog.Error("merge bot runner: a run's end cannot be recorded", "run", rec.Request.Run, "error", err)
 	}
@@ -452,12 +549,14 @@ type pass struct {
 	// ends the run with the start signal's cause.
 	requestedAt time.Time
 	stopRun     context.CancelCauseFunc
+	// rec is the run's record, which its events go to.
+	rec *record
 }
 
 func (r *Runner) newPass(rec *record) *pass {
 	temp := filepath.Join(r.archDir("work"), rec.Request.Run)
 	return &pass{
-		r: r, req: rec.Request, job: "test-" + r.s.Arch, temp: temp,
+		r: r, req: rec.Request, rec: rec, job: "test-" + r.s.Arch, temp: temp,
 		checkout: &checkout{dir: r.checkoutDir(), home: r.archDir("home"), url: strings.TrimRight(r.s.Origin, "/") + "/" + r.s.Repo + ".git", access: rec.access, path: r.s.Path},
 		checks:   map[string]Outcome{}, details: map[string]string{}, targets: []TargetResult{}, exits: map[string]int{},
 		requestedAt: rec.Result.RequestedAt,
@@ -497,6 +596,7 @@ func (p *pass) execute(ctx context.Context) {
 	if !p.downloader(ctx) || !p.choose(ctx) {
 		return
 	}
+	p.emitStarted()
 	for _, step := range []func(context.Context){p.ciStep, p.serviceSettings, p.validate, p.service, p.tests, p.evidence, p.judge, p.failedTargets, p.graphChecks, p.browserRows, p.untouched} {
 		if ctx.Err() != nil {
 			return
@@ -573,7 +673,10 @@ func (p *pass) command(ctx context.Context, step, dir string, extra []string, ar
 		}
 		cmd.Path, cmd.Err = found, nil
 	}
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGINT) }
+	// Bazel's client and every process it started form one group, which an interrupt reaches
+	// whole, as a terminal's interrupt does; WaitDelay bounds a child that ignores it.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGINT) }
 	cmd.WaitDelay = time.Minute
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = io.MultiWriter(&stdout, log)
@@ -865,6 +968,19 @@ func (p *pass) tests(ctx context.Context) {
 		p.unavailable("runner_setup", err.Error())
 		return
 	}
+	// The part's Go tests, by the query ci-leg.sh's prepare uses, so the evidence step converts
+	// their executed results to test2json events as a leg's does. A failed query fails the
+	// preparation, as it fails a leg's prepare step.
+	exit, goTests, detail := p.command(ctx, "prepare", p.checkout.dir, nil, "bash", ".github/scripts/go-tests.sh", p.partFile(), filepath.Join(p.temp, "go-tests.query"))
+	if exit == 0 {
+		if err := os.WriteFile(filepath.Join(p.temp, "leg", "go-tests"), goTests, 0o600); err != nil {
+			p.unavailable("runner_setup", err.Error())
+			return
+		}
+	} else {
+		p.record("prepare", Failed, fmt.Sprintf("go-tests.sh exited %d: %s", exit, detail))
+		return
+	}
 	if exit, _, detail := p.command(ctx, "evidence", p.checkout.dir, nil, "bash", ".github/scripts/leg-evidence.sh", "ledger", p.job, "1", "ordinary", p.partFile()); exit != 0 {
 		p.details["evidence"] = fmt.Sprintf("leg-evidence.sh ledger exited %d: %s", exit, detail)
 	}
@@ -872,6 +988,9 @@ func (p *pass) tests(ctx context.Context) {
 		"--experimental_remote_cache_eviction_retries=0",
 		"--build_event_json_file="+p.bep(),
 		"--nozip_undeclared_test_outputs",
+		// Each test's test.xml and test.log reach the volume, a cached test's too, for the run's
+		// archive; every other output stays in the cache.
+		`--remote_download_regex=.*/testlogs/.*/test\.(xml|log)$`,
 		"--execution_log_compact_file="+filepath.Join(p.temp, "leg", "ordinary", "exec.log.zst"),
 		"--target_pattern_file="+p.partFile())
 	if len(p.r.s.ExcludeTags) > 0 {
@@ -881,7 +1000,7 @@ func (p *pass) tests(ctx context.Context) {
 		}
 		args = append(args, "--test_tag_filters="+strings.Join(excluded, ","))
 	}
-	exit, _, detail := p.bazel(ctx, "tests", args...)
+	exit, _, detail = p.bazel(ctx, "tests", args...)
 	p.ran = true
 	if ctx.Err() != nil {
 		p.record("tests", Failed, fmt.Sprintf("bazel test was cut (%s) and exited %d", context.Cause(ctx), exit))
@@ -955,6 +1074,7 @@ func (p *pass) judge(ctx context.Context) {
 		}
 	}
 	p.keepResults(p.bep(), wanted, statuses)
+	p.readKeys(ctx)
 	if report.Outcome != "PASS" || !report.Complete || len(faults) > 0 {
 		faults = append([]string{fmt.Sprintf("the run is %s, complete %t (%s)", report.Outcome, report.Complete, strings.Join(report.Reasons, "; "))}, faults...)
 		p.record("verdict", Failed, strings.Join(faults, "; "))

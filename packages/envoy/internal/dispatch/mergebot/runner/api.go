@@ -118,6 +118,10 @@ const (
 	CodeRunConflict = "run_conflict"
 	CodeUnknownRun  = "unknown_run"
 	CodeStopping    = "runner_stopping"
+	// CodeSpoolFull refuses a run while the spool holds more than its limit; the bot reads it as
+	// unavailable: spool_full.
+	CodeSpoolFull      = "spool_full"
+	CodeUnknownArchive = "unknown_archive"
 )
 
 // APIError is a refusal of the runner's API: its status and the code of its body.
@@ -193,6 +197,8 @@ func (r *Runner) API() http.Handler {
 	mux.HandleFunc("GET /v1/runs/{run}", r.serveResult)
 	mux.HandleFunc("POST /v1/runs/{run}/cancel", r.serveCancel)
 	mux.HandleFunc("GET /v1/health", r.serveHealth)
+	mux.HandleFunc("POST /v1/archives/{digest}/url", r.serveArchiveURL)
+	mux.HandleFunc("DELETE /v1/archives/{digest}", r.serveDropArchive)
 	return mux
 }
 
@@ -236,6 +242,29 @@ func (r *Runner) serveCancel(w http.ResponseWriter, req *http.Request) {
 
 func (r *Runner) serveHealth(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, r.Health(req.Context()))
+}
+
+// ArchiveURL is a signed URL of the public archive listener and its expiry.
+type ArchiveURL struct {
+	URL     string    `json:"url"`
+	Expires time.Time `json:"expires"`
+}
+
+func (r *Runner) serveArchiveURL(w http.ResponseWriter, req *http.Request) {
+	signed, expires, err := r.SignedURL(req.PathValue("digest"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ArchiveURL{URL: signed, Expires: expires})
+}
+
+func (r *Runner) serveDropArchive(w http.ResponseWriter, req *http.Request) {
+	if err := r.DropArchive(req.PathValue("digest")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // jsonFault names what was wrong with a body without echoing any of it.

@@ -144,8 +144,12 @@ func testSettings(t *testing.T, o origin, bazel string) Settings {
 	if err := os.WriteFile(rc, []byte("build:remote --remote_executor=grpc://executor.internal.example:8980\ntest:remote --test_env=LEGION_RUNNER_TOOLS=tools-1 --test_env=LEGION_SERVICE_IMAGES=images-1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return Settings{Repo: o.repo, Origin: o.url(), Workdir: t.TempDir(), Bazelrc: rc, Arch: hostArch(), RunBound: time.Hour, DetectBound: 2 * time.Minute, Bazel: bazel, Path: os.Getenv("PATH")}
+	return Settings{Repo: o.repo, Origin: o.url(), Workdir: t.TempDir(), Bazelrc: rc, Arch: hostArch(), RunBound: time.Hour, DetectBound: 2 * time.Minute, Bazel: bazel, Path: os.Getenv("PATH"),
+		URLKey: []byte(testURLKey), PublicURL: "https://" + strings.ReplaceAll(hostArch(), "_", "-") + ".archives.example.invalid", SpoolLimit: 1 << 30}
 }
+
+// testURLKey signs the test runners' archive URLs.
+const testURLKey = "0123456789abcdef0123456789abcdef"
 
 // testRequest asks for the push n of staging at sha on ref's shape, with base its request base.
 func testRequest(run, refPrefix, staging string, push int, sha, base string) Request {

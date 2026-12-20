@@ -11,13 +11,22 @@
 //	MERGE_BOT_RUNNER_RUN_BOUND     the time a run may take (60m)
 //	MERGE_BOT_RUNNER_DETECT_BOUND  the time from a run's request in which its executor must start
 //	                               its work (120s)
-//	MERGE_BOT_RUNNER_LISTEN        the address of its API (:8790)
+//	MERGE_BOT_RUNNER_LISTEN        the address of its API, which only the bot reaches (:8790)
+//	MERGE_BOT_RUNNER_PUBLIC_LISTEN the address of its public archive listener (:8791)
+//	MERGE_BOT_RUNNER_PUBLIC_URL    the base URL the deployment routes to that listener (required)
+//	MERGE_BOT_RUNNER_URL_KEY_FILE  the key that signs its archive URLs, 32 bytes or more (required)
+//	MERGE_BOT_RUNNER_SPOOL_LIMIT_GIB  the spool's size above which it refuses runs (100)
 //
-// It refuses to start without a readable operator's file, with an architecture that is not the
-// host's, and with a checkout whose .bazelrc names a remote executor.
+//	NATS_URLS                         the bus's servers, comma-separated (required)
+//	MERGE_BOT_RUNNER_NATS_TOKEN_FILE  the runner's projected service token (required)
+//	MERGE_BOT_RUNNER_PROJECT_TOKEN    the Legion project token of its event subjects (required)
+//
+// It refuses to start without a readable operator's file or URL key, with an architecture that is
+// not the host's, and with a checkout whose .bazelrc names a remote executor.
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -28,6 +37,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -44,8 +54,12 @@ func main() {
 	}
 }
 
+// addresses are the runner's two listeners: the private API and the public archive listener.
+type addresses struct{ api, public string }
+
 // settings reads the runner's settings from getenv, and the host's architecture from uname.
-func settings(getenv func(string) string) (runner.Settings, string, error) {
+func settings(getenv func(string) string) (runner.Settings, addresses, error) {
+	var none addresses
 	s := runner.Settings{
 		Repo:    getenv("MERGE_BOT_RUNNER_REPO"),
 		Origin:  cmp.Or(getenv("MERGE_BOT_RUNNER_ORIGIN"), "https://github.com"),
@@ -57,17 +71,33 @@ func settings(getenv func(string) string) (runner.Settings, string, error) {
 	for _, required := range []struct{ name, value string }{
 		{"MERGE_BOT_RUNNER_REPO", s.Repo}, {"MERGE_BOT_RUNNER_WORKDIR", s.Workdir},
 		{"MERGE_BOT_RUNNER_BAZELRC", s.Bazelrc}, {"MERGE_BOT_RUNNER_ARCH", s.Arch},
+		{"MERGE_BOT_RUNNER_PUBLIC_URL", getenv("MERGE_BOT_RUNNER_PUBLIC_URL")}, {"MERGE_BOT_RUNNER_URL_KEY_FILE", getenv("MERGE_BOT_RUNNER_URL_KEY_FILE")},
 	} {
 		if required.value == "" {
-			return s, "", fmt.Errorf("%s is required", required.name)
+			return s, none, fmt.Errorf("%s is required", required.name)
 		}
 	}
+	s.PublicURL = getenv("MERGE_BOT_RUNNER_PUBLIC_URL")
+	key, err := os.ReadFile(getenv("MERGE_BOT_RUNNER_URL_KEY_FILE"))
+	if err != nil {
+		return s, none, fmt.Errorf("MERGE_BOT_RUNNER_URL_KEY_FILE cannot be read: %w", err)
+	}
+	if s.URLKey = bytes.TrimSpace(key); len(s.URLKey) < 32 {
+		return s, none, fmt.Errorf("MERGE_BOT_RUNNER_URL_KEY_FILE holds %d bytes, fewer than 32", len(s.URLKey))
+	}
+	gib := int64(100)
+	if value := getenv("MERGE_BOT_RUNNER_SPOOL_LIMIT_GIB"); value != "" {
+		if gib, err = strconv.ParseInt(value, 10, 64); err != nil || gib <= 0 || gib > 1<<20 {
+			return s, none, fmt.Errorf("MERGE_BOT_RUNNER_SPOOL_LIMIT_GIB must be a positive whole number of GiB, got %q", value)
+		}
+	}
+	s.SpoolLimit = gib << 30
 	host, err := hostArch()
 	if err != nil {
-		return s, "", err
+		return s, none, err
 	}
 	if s.Arch != host {
-		return s, "", fmt.Errorf("MERGE_BOT_RUNNER_ARCH is %q, and this host is %s (uname -m): a runner runs its architecture's tests on a host of that architecture", s.Arch, host)
+		return s, none, fmt.Errorf("MERGE_BOT_RUNNER_ARCH is %q, and this host is %s (uname -m): a runner runs its architecture's tests on a host of that architecture", s.Arch, host)
 	}
 	for tag := range strings.SplitSeq(getenv("MERGE_BOT_RUNNER_EXCLUDE_TAGS"), ",") {
 		if tag = strings.TrimSpace(tag); tag != "" {
@@ -82,16 +112,16 @@ func settings(getenv func(string) string) (runner.Settings, string, error) {
 		*bound.value = bound.fall
 		if value := getenv(bound.name); value != "" {
 			if *bound.value, err = time.ParseDuration(value); err != nil || *bound.value <= 0 {
-				return s, "", fmt.Errorf("%s must be a positive duration, got %q", bound.name, value)
+				return s, none, fmt.Errorf("%s must be a positive duration, got %q", bound.name, value)
 			}
 		}
 	}
 	bazel, err := exec.LookPath("bazel")
 	if err != nil {
-		return s, "", fmt.Errorf("no bazel on PATH: %w", err)
+		return s, none, fmt.Errorf("no bazel on PATH: %w", err)
 	}
 	s.Bazel = bazel
-	return s, cmp.Or(getenv("MERGE_BOT_RUNNER_LISTEN"), ":8790"), nil
+	return s, addresses{api: cmp.Or(getenv("MERGE_BOT_RUNNER_LISTEN"), ":8790"), public: cmp.Or(getenv("MERGE_BOT_RUNNER_PUBLIC_LISTEN"), ":8791")}, nil
 }
 
 // hostArch is the host's architecture as uname -m names it, in the runner's words.
@@ -111,38 +141,65 @@ func hostArch() (string, error) {
 }
 
 func run() error {
-	s, addr, err := settings(os.Getenv)
+	s, addrs, err := settings(os.Getenv)
 	if err != nil {
 		return err
 	}
+	events, err := eventSettings(os.Getenv)
+	if err != nil {
+		return err
+	}
+	publisher, bus, err := runner.OpenPublisher(events)
+	if err != nil {
+		return err
+	}
+	defer bus.Close()
+	s.Events = publisher
 	r, err := runner.Open(s)
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Addr: addr, Handler: r.API(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	drained := make(chan struct{})
-	go func() {
-		defer close(drained)
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	// Two listeners, each with its own handler: the public one serves the archive route alone and
+	// reaches no route of the private API.
+	servers := []struct {
+		name, addr string
+		handler    http.Handler
+	}{{"api", addrs.api, r.API()}, {"public", addrs.public, r.Public()}}
+	errs := make(chan error, len(servers))
+	var running []*http.Server
+	for _, srv := range servers {
+		listener, err := net.Listen("tcp", srv.addr)
+		if err != nil {
+			stop()
+			break
+		}
+		server := &http.Server{Handler: srv.handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+		running = append(running, server)
+		slog.Info("merge bot runner: the runner serves", "listener", srv.name, "address", listener.Addr().String(), "arch", s.Arch, "repo", s.Repo, "workdir", s.Workdir, "exclude_tags", s.ExcludeTags)
+		go func() {
+			if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+				errs <- fmt.Errorf("the %s listener: %w", srv.name, err)
+			}
+		}()
+	}
+	if len(running) < len(servers) {
+		err = fmt.Errorf("listen on %s: %w", servers[len(running)].addr, err)
+	} else {
+		select {
+		case <-ctx.Done():
+		case err = <-errs:
+		}
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, server := range running {
 		if err := server.Shutdown(shutdown); err != nil {
 			slog.Warn("merge bot runner: requests were still in flight when the drain's time was up", "error", err)
 		}
-	}()
-	slog.Info("merge bot runner: the runner serves", "address", listener.Addr().String(), "arch", s.Arch, "repo", s.Repo, "workdir", s.Workdir, "exclude_tags", s.ExcludeTags)
-	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
-		return err
 	}
-	<-drained
 	// A run in flight ends now as runner_lost, its Bazel interrupted, rather than at the next start.
 	r.Close()
-	return nil
+	return err
 }

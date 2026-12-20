@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The NATS auth service admits a merge bot runner: a `BROKER_NATS_SERVICES` entry of the new kind
+  `merge-bot-runner` (`merge-bot-runner/-/*=<account>[=<issuer name>[,<issuer name>…]]`, one for
+  each architecture's runner, with no machine id and the whole grant; a machine id or `-` is
+  refused) connects as user `service` with a platform token for the broker's NATS audience and is
+  answered as `merge-bot-runner/<account>` with `natsgrant.MergeBotRunner`: publish
+  `notifications.legion.*.mergebot.run.*`, the events of its runs for every Legion project token
+  (`contracts.MergeBotRunSubject`), and subscribe its inbox prefix `_INBOX_envoy._merge_bot_runner.>`
+  (`natsgrant.MergeBotRunnerInbox`) alone. A broker of an earlier release refuses the start with a
+  `merge-bot-runner` entry, as an entry of an unknown kind, so upgrade the broker before adding one.
+  The legacy-subjects gate's list of callout kinds
+  (`scripts/lib/legacy-subjects-gate-callout-publishers.json`) counts the kind as a publisher of
+  notification subjects.
+time: 2026-12-20T06:27:30Z
+custom:
+  Issue: INFRA-6469

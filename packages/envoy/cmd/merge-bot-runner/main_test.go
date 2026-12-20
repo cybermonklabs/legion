@@ -47,13 +47,25 @@ func environment(t *testing.T) (env map[string]string, workdir string) {
 		t.Fatal(err)
 	}
 	workdir = t.TempDir()
+	key := filepath.Join(t.TempDir(), "url.key")
+	if err := os.WriteFile(key, []byte("0123456789abcdef0123456789abcdef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	return map[string]string{
-		"PATH":                     bin + ":" + os.Getenv("PATH"),
-		"MERGE_BOT_RUNNER_REPO":    "owner/name",
-		"MERGE_BOT_RUNNER_WORKDIR": workdir,
-		"MERGE_BOT_RUNNER_BAZELRC": rc,
-		"MERGE_BOT_RUNNER_ARCH":    arch(false),
-		"MERGE_BOT_RUNNER_LISTEN":  "127.0.0.1:0",
+		"PATH":                           bin + ":" + os.Getenv("PATH"),
+		"MERGE_BOT_RUNNER_REPO":          "owner/name",
+		"MERGE_BOT_RUNNER_WORKDIR":       workdir,
+		"MERGE_BOT_RUNNER_BAZELRC":       rc,
+		"MERGE_BOT_RUNNER_ARCH":          arch(false),
+		"MERGE_BOT_RUNNER_LISTEN":        "127.0.0.1:0",
+		"MERGE_BOT_RUNNER_PUBLIC_LISTEN": "127.0.0.1:0",
+		"MERGE_BOT_RUNNER_PUBLIC_URL":    "https://archives.example.invalid",
+		"MERGE_BOT_RUNNER_URL_KEY_FILE":  key,
+		// The bus the runner publishes its events to: the publisher connects in the background,
+		// so these tests need no server, and a missing one is its own case below.
+		"NATS_URLS":                        "nats://bus.example.invalid:4222",
+		"MERGE_BOT_RUNNER_NATS_TOKEN_FILE": key,
+		"MERGE_BOT_RUNNER_PROJECT_TOKEN":   "infra",
 	}, workdir
 }
 
@@ -65,8 +77,8 @@ func command(binary string, env map[string]string) *exec.Cmd {
 	return cmd
 }
 
-// The runner refuses to start without a readable operator's file, with an architecture that is
-// not the host's, and with a checkout whose .bazelrc names a remote executor.
+// The runner refuses to start without a readable operator's file or URL key, with an architecture
+// that is not the host's, and with a checkout whose .bazelrc names a remote executor.
 func TestTheRunnerRefusesToStart(t *testing.T) {
 	binary := cmdtest.Build(t, "merge-bot-runner")
 	for name, tc := range map[string]struct {
@@ -78,6 +90,19 @@ func TestTheRunnerRefusesToStart(t *testing.T) {
 			env["MERGE_BOT_RUNNER_BAZELRC"] = filepath.Join(workdir, "missing.bazelrc")
 		}, "the operator's file cannot be read"},
 		"with another architecture than the host's": {func(env map[string]string, _ string) { env["MERGE_BOT_RUNNER_ARCH"] = arch(true) }, "uname -m"},
+		"without a URL key":                         {func(env map[string]string, _ string) { delete(env, "MERGE_BOT_RUNNER_URL_KEY_FILE") }, "MERGE_BOT_RUNNER_URL_KEY_FILE is required"},
+		"with a short URL key": {func(env map[string]string, workdir string) {
+			short := filepath.Join(workdir, "short.key")
+			if err := os.WriteFile(short, []byte("too short"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env["MERGE_BOT_RUNNER_URL_KEY_FILE"] = short
+		}, "MERGE_BOT_RUNNER_URL_KEY_FILE holds 9 bytes, fewer than 32"},
+		"without the bus":         {func(env map[string]string, _ string) { delete(env, "NATS_URLS") }, "NATS_URLS is required"},
+		"without a project token": {func(env map[string]string, _ string) { delete(env, "MERGE_BOT_RUNNER_PROJECT_TOKEN") }, "MERGE_BOT_RUNNER_PROJECT_TOKEN is required"},
+		"with a project token that is no one subject token": {func(env map[string]string, _ string) {
+			env["MERGE_BOT_RUNNER_PROJECT_TOKEN"] = "infra.legion"
+		}, "is not 1 to 64 letters"},
 		"with a checkout that names a remote executor": {func(_ map[string]string, workdir string) {
 			checkout := filepath.Join(workdir, arch(false), "checkout")
 			if err := os.MkdirAll(checkout, 0o700); err != nil {
@@ -108,27 +133,29 @@ func TestTheRunnerRefusesToStart(t *testing.T) {
 	}
 }
 
-// A runner with its settings serves its API on the address it reports.
+// A runner with its settings serves its API and its public archive listener, each on the address
+// it reports; the public listener answers none of the API's routes.
 func TestTheRunnerServesItsAPI(t *testing.T) {
 	binary := cmdtest.Build(t, "merge-bot-runner")
 	env, _ := environment(t)
 	env["MERGE_BOT_RUNNER_EXCLUDE_TAGS"] = "external, browser"
 	process := cmdtest.Start(t, "merge bot runner", command(binary, env))
-	var address string
-	testwait.Until(t, "the runner's listening address", func() (string, bool) {
+	addresses := map[string]string{}
+	testwait.Until(t, "the runner's two listening addresses", func() (string, bool) {
 		for line := range strings.SplitSeq(process.Output.String(), "\n") {
-			var entry struct{ Message, Address string }
+			var entry struct{ Message, Listener, Address string }
 			if json.Unmarshal([]byte(line), &entry) == nil && entry.Message == "merge bot runner: the runner serves" {
-				address = entry.Address
-				return line, true
+				addresses[entry.Listener] = entry.Address
 			}
 		}
-		return process.Output.String(), false
+		return process.Output.String(), addresses["api"] != "" && addresses["public"] != ""
 	})
-	if _, port, err := net.SplitHostPort(address); err != nil || port == "0" {
-		t.Fatalf("the runner reported %q, want its bound port: %v", address, err)
+	for name, address := range addresses {
+		if _, port, err := net.SplitHostPort(address); err != nil || port == "0" {
+			t.Fatalf("the runner reported %q for its %s listener, want its bound port: %v", address, name, err)
+		}
 	}
-	resp, err := http.Get("http://" + address + "/v1/health")
+	resp, err := http.Get("http://" + addresses["api"] + "/v1/health")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +166,14 @@ func TestTheRunnerServesItsAPI(t *testing.T) {
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil || health.Arch != arch(false) || strings.Join(health.ExcludeTags, ",") != "external,browser" {
 		t.Fatalf("health is %+v (%v), want %s with external,browser", health, err, arch(false))
+	}
+	public, err := http.Get("http://" + addresses["public"] + "/v1/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = public.Body.Close()
+	if public.StatusCode != http.StatusNotFound {
+		t.Fatalf("the public listener answered /v1/health with %d, want 404", public.StatusCode)
 	}
 	process.Terminate(t)
 	process.WaitExit(t, "SIGTERM")

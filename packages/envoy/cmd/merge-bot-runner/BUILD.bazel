@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "merge-bot-runner_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "events.go",
+        "main.go",
+    ],
     importpath = "github.com/sjawhar/envoy/cmd/merge-bot-runner",
     visibility = ["//visibility:private"],
     deps = [
@@ -19,7 +22,10 @@ go_binary(
 
 go_test(
     name = "merge-bot-runner_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "events_test.go",
+        "main_test.go",
+    ],
     data = [":merge-bot-runner"],  # keep
     embed = [":merge-bot-runner_lib"],
     # The test starts the command Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.

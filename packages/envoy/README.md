@@ -309,6 +309,12 @@ Its API, which the deployment admits Dispatch's pods alone to:
 - `GET /v1/runs/{run}` answers the run, or `404 unknown_run` for a run this runner does not hold: a runner on a new volume holds none, and the bot then reads the run's results from its GitHub artifact.
 - `POST /v1/runs/{run}/cancel` stops a run in flight, which ends `unavailable: cancelled`.
 - `GET /v1/health` answers the runner's architecture, the tags it leaves out, and, for each property set its checkout owes, the state of one probe after at most 20 seconds: `executing`, `executed`, `queued`, `refused`, `failed`, `auth_failed` or `unreachable`.
+- `POST /v1/archives/{digest}/url` answers a URL of the public archive listener for that archive, signed with the runner's URL key over its digest and an expiry 30 minutes ahead.
+- `DELETE /v1/archives/{digest}` drops an archive the bot has acknowledged; nothing else drops one, whatever its age.
+- A start answers `503 spool_full` while the spool holds more than its limit; the bot reads it as `unavailable: spool_full`.
+
+The public archive listener, on its own port, serves `GET /a/{digest}?expires=<unix time>&sig=<HMAC>` and nothing else: an unsigned request, a missing field, an expired URL, or a changed digest or expiry answers `403`; every other method and path, each route of the API included, answers `404` or `405`.
+A download that names its workflow run and artifact outside the signature (`&run=<GITHUB_RUN_ID>&artifact=<name>`), served whole, records the run's `published` event; the bot checks both against GitHub's own event.
 
 A run's verdict is `green` only when every check the runner owes for the push (`RequiredChecks`, held to `ci.yaml`'s group route by `checks_inventory_test`) passed and the verdict reader judged every requested label PASS and complete; a missing result is never green.
 It is `red` naming the first owed check, in the table's order, that failed (`<id>`) or left no result (`missing_check:<id>`), or `tests` for a test command that did not exit 0.
@@ -326,7 +332,9 @@ The checkout is a partial clone of the whole history, never a shallow one: each 
 The request's token reaches git only through its environment, so no file of the volume holds it.
 A run then runs the steps of the inventory's table in its order, the repository's own scripts in its checkout, as a group run's jobs run them: `edited-migrations-base.sh` for the base (held to the request's base: the request's base an ancestor of the commit, and the script's base that base or an ancestor of it), setup-bazel's own `home-rc.sh` for the `~/.bazelrc` and downloader config that every Bazel command of the run reads (its rewrites, and any allow or block rule, hold the runner's fetches as they hold a GitHub job's), `ci-executed` and `targets.py select --route group` for the selection, the test Docker's canary and the Postgres contract where the selection owes them, one `bazel test --config=ci --config=remote` of the architecture's part with `--test_env=LEGION_BASE_SHA` and the exclude tags as `--test_tag_filters`, `leg-evidence.sh`, `bazel-cache verdict`, `leg-failed-targets.sh` and `merge-bot-check untouched` after a failed verdict, `graph-checks.sh` on arm64, and the browser row reader on x86_64.
 Every Bazel command of a run, and each one its scripts run through the runner's `bazel` wrapper, takes the same startup options, so the server stays warm from one run to the next.
-The runner keeps each run's record on its volume for 30 days.
+The runner keeps each run's record on its volume for 30 days, and longer while the stream owes one of its events or the spool holds its archive.
+At the end of each run it writes one archive (`tar.zst`) of the run's whole output to the spool on its volume: a header (`run.json`, the run's identity and architecture), its working directory (the step logs, the selection, the leg's build events, compact execution log, evidence files and `leg/go-tests`, the failed-target file), and each `test.xml` and `test.log` its build events name, cached tests included (`--remote_download_regex` brings them).
+The result names the archive by its SHA-256 and size, and the build events, the execution log, the failed-target file and the selection by their REAPI digests; each target's `key` is the input key of its test spawns, which `bazel-cache keys` reads from the compact execution log.
 
 | Setting | Default |
 | --- | --- |
@@ -339,6 +347,10 @@ The runner keeps each run's record on its volume for 30 days.
 | `MERGE_BOT_RUNNER_RUN_BOUND` | `60m` |
 | `MERGE_BOT_RUNNER_DETECT_BOUND`, how long after a run's request its executor service must show a start of its work | `120s` |
 | `MERGE_BOT_RUNNER_LISTEN`, the API's address | `:8790` |
+| `MERGE_BOT_RUNNER_PUBLIC_LISTEN`, the public archive listener's address | `:8791` |
+| `MERGE_BOT_RUNNER_PUBLIC_URL`, the https origin the deployment routes to that listener | required |
+| `MERGE_BOT_RUNNER_URL_KEY_FILE`, the key that signs archive URLs, 32 bytes or more | required |
+| `MERGE_BOT_RUNNER_SPOOL_LIMIT_GIB`, the spool's size above which a start answers `spool_full` | `100` |
 
 Startup also refuses a checkout whose `.bazelrc`, or a file of the checkout it imports, names a remote executor, and so does each run's `validate` check for the tree it tests.
 
