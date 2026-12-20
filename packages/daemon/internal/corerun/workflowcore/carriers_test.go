@@ -278,6 +278,10 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 		{name: "no read can serve it", failed: workflow.FailedInput{Task: "default", Place: 1, Input: "default", Head: "h1", Unread: true},
 			says: "task default head h1 cannot be read for its inputs: its step has no run in this generation of the issue. " +
 				"Make sure the task's branch contains every input it needs, keep your own commits, and hand off again."},
+		{name: "a pull request moved after the pass", failed: workflow.FailedInput{Task: "default", Place: 1, Input: "default", Head: "h1", MovedHead: true},
+			says: "task default head h1: the pull request's head moved after the task passed, so the step " +
+				"runs again at the new head. Keep your own commits and hand off again.",
+			not: "no run in this generation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

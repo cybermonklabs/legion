@@ -10,6 +10,8 @@ const (
 	inputRunningWords        = "An implementation input has not passed at a recorded head. Nothing was recorded."
 	staleReadWords           = "the ancestry read belongs to another entry, attempt or source head; nothing was recorded"
 	rejoinReason             = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
+	movedHeadJoinReason      = "Your pull request's head moved after the task passed, so this step runs again at the new head once its " +
+		"inputs pass. Fetch the task branch, keep your own commits, and hand off again."
 )
 
 func failedTaskInvalidWords(id, task string) string {

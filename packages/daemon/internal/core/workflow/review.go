@@ -737,6 +737,24 @@ func rejoinedRow(row Row) Row {
 	return out
 }
 
+// keepHeldApproval preserves the person's unreported approval across review re-entry, so the new
+// report can be decided by it. Other decisions stay cleared by the entry.
+func keepHeldApproval(held Row, rows []Row) []Row {
+	if !unreported(held) || held.Decision.State != DecisionApproved {
+		return rows
+	}
+	out, cloned := rows, false
+	for i, row := range rows {
+		if row.Task == held.Task && row.Place == held.Place && row.Role == held.Role {
+			if !cloned {
+				out, cloned = slices.Clone(rows), true
+			}
+			out[i].Decision = held.Decision
+		}
+	}
+	return out
+}
+
 // unreported says whether row, a reviewer's row, holds only the completion a rejoin kept (rejoinedRow):
 // a completion and no report (no Commit and no Record), and no reviewer's own approval to decide its
 // round. A person's approval on it waits for a report on the current join. Another role's row is
