@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -10,9 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var backgroundStart = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
@@ -569,6 +572,119 @@ func TestAPhaseTaskDoesNotWaitOnBackgroundWorkOfAProcessFoundGone(t *testing.T) 
 			rig.deliverTesterTask()
 			rig.requireTesterSent("once the implementer's process was found gone")
 		})
+	}
+}
+
+// A review role — the reviewer, or a review role the deployment defines — works in the issue's one
+// workspace, as every role does, so its turn and its background job each hold a writer's adoption
+// of that working copy alone, whatever launch it records (supervise.Claim.ReviewLaunchGeneration).
+// While the review role is in a turn and no claim of the issue has sent an activity report, the
+// tester's phase task waits, across a wake a minute later. Each launch= case is a review claim
+// restored working at that launch: it reports a job running and ends its turn, and a minute on,
+// past the grace a turn's end gets (turnEndReportGrace), the job alone still holds the task, until
+// a later report says nothing runs and the next wake sends it. Each started-turn case is a review
+// claim walked to ready that starts a turn: the turn's end goes through the daemon's feed, and the
+// daemon's own wake of the issue's other claims at that end (wakeIssue) sends the task, with no
+// wake from the test.
+func TestReviewProcessesProtectTheSharedCheckout(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	type reviewShape struct {
+		name    string
+		started bool
+		launch  uint64
+	}
+	shapes := []reviewShape{{name: "launch=0"}, {name: "launch=1", launch: 1}, {name: "launch=2", launch: 2},
+		{name: "started-turn", started: true}}
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic"} {
+		for _, shape := range shapes {
+			t.Run(fmt.Sprintf("%s/%s", role, shape.name), func(t *testing.T) {
+				t.Parallel()
+				rig := newBackgroundRig(t)
+				deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
+				deployment.Roles[string(role)] = stepplan.RoleDef{Name: string(role), Type: stepplan.TypeReview}
+				rig.sup.deps.RoleCommits = deployment.CommitsOf(nil)
+				var token claim.Token
+				var holder *supervise.Machine
+				if shape.started {
+					token, holder = rig.ready(role, fake.NewConn())
+					if err := holder.Handle(rig.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+						t.Fatalf("the start of the %s's turn: %v", role, err)
+					}
+					holder.Wait()
+				} else {
+					var err error
+					token, err = claim.NewToken(rig.project, issue, role)
+					if err != nil {
+						t.Fatal(err)
+					}
+					c := liveClaim(2, token, rig.sup.deps.PluginContract)
+					c.Token, c.Project, c.Tree, c.Issue, c.Role = token, rig.project, "LEGION-208", issue, role
+					c.Generation, c.ReviewLaunchGeneration = 2, shape.launch
+					c.ReviewLaunchHead = "the-review-head"
+					if holder, _, err = rig.sup.Create(rig.ctx, c, ""); err != nil {
+						t.Fatal(err)
+					}
+					rig.conns.Register(token, fake.NewConn())
+				}
+				generation := holder.Claim().Generation
+				adoption := supervise.AdoptionCopy{Issue: issue, Branch: claim.IssueBranch(issue), Claim: rig.tester}
+
+				// No claim has sent an activity report, so only the review role's turn can hold
+				// the tester's task.
+				if v := holder.View(); v.State != supervise.StateWorking || v.Role != role {
+					t.Fatalf("the review claim is %s as %s, want the %s working", v.State, v.Role, role)
+				}
+				if got, err := rig.sup.claimBackgroundWork(rig.ctx, adoption); err != nil || got.Holder != "" {
+					t.Fatalf("background holder = %+v, %v with no activity report, want none", got, err)
+				}
+				// An error, not a stop, so a rule that misses the review turn still reaches the
+				// hold below.
+				if got, holds := rig.sup.claimInTurn(adoption); !holds || got != token {
+					t.Errorf("turn holder = %s, %t, want the %s %s", got, holds, role, token)
+				}
+				rig.deliverTesterTask()
+				rig.requireHeld(fmt.Sprintf("the %s was in a turn, with no activity report", role))
+				rig.clock.advance(time.Minute)
+				rig.wake()
+				rig.requireHeld(fmt.Sprintf("the %s was still in its turn a minute later, after a wake", role))
+
+				if shape.started {
+					// A report read at the turn's end says nothing runs, so the end's grace holds
+					// nothing. The end is posted to the review claim's feed, as the daemon's stream
+					// posts it, and that feed wakes the issue's other claims once the review claim
+					// has recorded it (wakeIssue); the test wakes no claim itself.
+					rig.reports.put(token, generation, supervise.ActivityReport{At: rig.clock.Now()})
+					if !rig.sup.post(token, supervise.StreamTurnEnd{Claim: token}) {
+						t.Fatalf("the daemon took no end of the %s's turn", role)
+					}
+					testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond,
+						fmt.Sprintf("the tester's task, sent by the daemon's own wake at the %s's turn end", role),
+						func() bool { return len(rig.testerConn.Prompts()) == 1 })
+					rig.requireTesterSent(fmt.Sprintf("once the daemon woke the issue at the %s's turn end", role))
+					return
+				}
+
+				// The job alone: the review role reports a job running and ends its turn, and a
+				// minute on, past turnEndReportGrace, the hold is the job's, not the grace's. An
+				// error, not a stop, so a rule that drops the job's hold still reaches the hold.
+				rig.reports.put(token, generation, supervise.ActivityReport{At: rig.clock.Now(), Background: true, Kinds: []string{"async-job"}})
+				if err := holder.Handle(rig.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
+					t.Fatalf("the end of the %s's turn: %v", role, err)
+				}
+				holder.Wait()
+				rig.clock.advance(time.Minute)
+				if got, err := rig.sup.claimBackgroundWork(rig.ctx, adoption); err != nil || got.Holder != token || got.AwaitingReport {
+					t.Errorf("background holder = %+v, %v a minute after the %s's turn ended, want its job's hold, awaiting no report", got, err, role)
+				}
+				rig.wake()
+				rig.requireHeld(fmt.Sprintf("the %s's turn ended a minute ago but its background job still ran", role))
+				rig.clock.advance(time.Minute)
+				rig.reports.put(token, generation, supervise.ActivityReport{At: rig.clock.Now()})
+				rig.wake()
+				rig.requireTesterSent(fmt.Sprintf("after the %s ended its turn and reported no background work", role))
+			})
+		}
 	}
 }
 

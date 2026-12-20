@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    The daemon's adoption and refresh-gate tests read as on main again. Two reverts in the
+    workflow core's release brought those tests back at an older text, so it lost
+    `TestReviewProcessesProtectTheSharedCheckout`, the parallel runs of nine supervise test
+    files, the test groups of sixteen daemon tests, and the troubleshooting guide's text on
+    branch starts and review claims, which wait for and hold an adoption. Each comes back as main
+    had it, and the code they describe is unchanged.
+time: 2026-12-20T04:03:28Z
+custom:
+    Issue: INFRA-3570

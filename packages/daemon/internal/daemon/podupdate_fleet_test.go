@@ -152,10 +152,11 @@ func adoptingWithNoBackgroundRead(sup *supervisor) {
 	sup.deps.IssueInTurn = sup.claimInTurn
 }
 
-// adoptingAsTheDaemonDoes wires all three as daemon.go does: adoptingWithNoBackgroundRead's two,
-// and the background read (claimBackgroundWork) over each launch's report in the store the
-// supervisor was built over (Deps.ClaimActivity, store.Store.ClaimActivity). A restart's wiring
-// reads the store of the supervisor that restart builds.
+// adoptingAsTheDaemonDoes wires all three as daemon_supervision.go does:
+// adoptingWithNoBackgroundRead's two, and the background read (claimBackgroundWork) over each
+// launch's report in the store the supervisor was built over (Deps.ClaimActivity,
+// store.Store.ClaimActivity). A restart's wiring reads the store of the supervisor that restart
+// builds.
 func adoptingAsTheDaemonDoes(sup *supervisor) {
 	adoptingWithNoBackgroundRead(sup)
 	sup.deps.ClaimActivity = sup.store.ClaimActivity
