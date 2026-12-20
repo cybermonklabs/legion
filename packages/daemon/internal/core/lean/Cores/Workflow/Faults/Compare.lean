@@ -37,7 +37,7 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   if t.state == TaskPassed then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
   let stands := standing t
-  let place := rolePlace t r.role
+  let place := reportPlace s t r
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
@@ -70,9 +70,11 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
         st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
+  let ofStanding := place == rolePlace t r.role
+  let current := ofStanding && reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE"
+      (if ofStanding then notCurrentPhaseWords r.role stands s.issue else leftStepWords r.role place t.id s.issue t.«at»)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
@@ -419,7 +421,7 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   if t.state == TaskPassed then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
   let stands := standing t
-  let place := rolePlace t r.role
+  let place := reportPlace s t r
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
@@ -452,9 +454,11 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
         st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
+  let ofStanding := place == rolePlace t r.role
+  let current := ofStanding && reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE"
+      (if ofStanding then notCurrentPhaseWords r.role stands s.issue else leftStepWords r.role place t.id s.issue t.«at»)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then

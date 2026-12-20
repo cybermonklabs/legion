@@ -33,7 +33,9 @@ namespace Case
 abbrev index (s : State) (r : Report) : Nat := (taskIndex s.tasks (scopeTask s r)).1
 abbrev task (s : State) (r : Report) : Task := s.tasks.getD (index s r) default
 abbrev stands (s : State) (r : Report) : Phase := standing (task s r)
-abbrev place (s : State) (r : Report) : Int64 := rolePlace (task s r) r.role
+/-- `place`: where the report is judged on its task, the place of its run at its entry where that run is of the task at
+another place of the report's role, else `rolePlace` (`reportPlace`). -/
+abbrev place (s : State) (r : Report) : Int64 := reportPlace s (task s r) r
 /-- `entry`: the role's run at the task's place, or where the role runs no place of the task
 (`place` is 0), its run of the highest entry on the issue. -/
 abbrev entryAt (s : State) (r : Report) : Run × Bool := entryRun s.runs (task s r).id (place s r) r.role
@@ -54,9 +56,11 @@ def worker (s : State) (r : Report) : String :=
 
 abbrev reported (s : State) (r : Report) : Phase := reportedPhase s r (stands s r)
 
-/-- `current` (doc.go rule 9), as the copy tests it. -/
+/-- `current` (doc.go rule 9), as the copy tests it: the report is of the step its task stands at (`place` is
+`rolePlace`), its phase is the task's, and at step its role runs there. -/
 abbrev current (s : State) (r : Report) : Bool :=
-  reported s r == stands s r && (stands s r != StepPhase || runsAt s StepPhase r.role)
+  place s r == rolePlace (task s r) r.role && reported s r == stands s r &&
+    (stands s r != StepPhase || runsAt s StepPhase r.role)
 
 /-- `lateReview` (doc.go rule 14b), as the copy tests it. -/
 abbrev late (s : State) (r : Report) : Bool := current s r && lateReviewReport s (task s r) (row s r) (entry s r) r

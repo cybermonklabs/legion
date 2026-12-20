@@ -32,6 +32,11 @@ def notTheStepsWorkerWords (claim role issue worker : String) : String :=
 def notCurrentPhaseWords (role : String) (p : Phase) (issue : String) : String :=
   s!"the {role} does not run phase {p} of {issue}; this completion changed nothing"
 
+/-- Go's `leftStepWords`: a report of the role's step at `place` of `task`, which stands at step `at`, judged at the step
+of its own run (`reportPlace`), a step its task left. -/
+def leftStepWords (role : String) (place : Int64) (task issue : String) («at» : Int64) : String :=
+  s!"the {role}'s completion is of step {place} of task {task} of {issue}, and the task stands at step {«at»}; this completion changed nothing"
+
 def unraisedEntryWords (issue role : String) (p : Phase) (current serving : Int64) : String :=
   s!"this completion is of entry {serving} of phase {p} of {issue}, and the {role}'s phases row is on entry {current}: the daemon raises that entry in the transaction that composes the entry's task, so no task it hands out carries an entry above it. Nothing was recorded; end this turn without completing and tell the architect"
 

@@ -9698,18 +9698,19 @@ def task : Task := (taskNamed s.tasks (scopeId s r)).getD (s.tasks.getD 0 defaul
 /-- phase(T) (doc.go:411-413). -/
 def stands : Phase := phaseOf (task s r)
 
-/-- rolePlace(T, r.Role) (doc.go:416-417). -/
-def place : Int64 := rolePlaceOf (task s r) r.role
+/-- place (doc.go:442-451): the place of r's run at its entry where that run is of T at another place of r.Role, else
+rolePlace(T, r.Role) (`CaseRules.reportPlaceOf`). -/
+def place : Int64 := reportPlaceOf s (task s r) r
 
-/-- entry (doc.go:418-422): the run of r.Role at rolePlace(T, r.Role) with the highest Entry, or where that place is 0,
-r.Role's run of its highest entry on the issue; the zero run where none is. -/
-def entry : Run := (entryOf s (task s r) r.role).getD default
+/-- entry (doc.go:442-451): the run of r.Role at place with the highest Entry, or where place is 0, r.Role's run of its
+highest entry on the issue; the zero run where none is. -/
+def entry : Run := (entryOf s (task s r) (place s r) r.role).getD default
 
-/-- row (doc.go:418-422). -/
-def row : Row := rowOn s (task s r) r.role
+/-- row (doc.go:442-451). -/
+def row : Row := rowOn s (task s r) (place s r) r.role
 
-/-- The step's worker (doc.go rule 7, 446-450). -/
-def worker : String := workerOf s (task s r) r.role
+/-- The step's worker (doc.go rule 7). -/
+def worker : String := workerOf s (task s r) (place s r) r.role
 
 /-- reported (doc.go rule 9, 460-463). -/
 def reported : Phase := reportedOf s r (stands s r)
@@ -9762,18 +9763,18 @@ theorem stands_eq : stands s r = Case.stands s r := by
   rw [stands, task_eq, Case.stands, standing_rule]
 
 theorem place_eq : place s r = Case.place s r := by
-  rw [place, task_eq, Case.place, rolePlace_rule]
+  rw [place, task_eq, Case.place, reportPlace_rule]
 
 theorem entry_eq : entry s r = Case.entry s r := by
-  have h := entry_rule s (Case.task s r) r.role
-  rw [entry, task_eq]
+  have h := entry_rule s (Case.task s r) (Case.place s r) r.role
+  rw [entry, place_eq, task_eq]
   exact (congrArg Prod.fst h).symm
 
 theorem row_eq : row s r = Case.row s r := by
-  rw [row, task_eq, ← row_rule]
+  rw [row, place_eq, task_eq, ← row_rule]
 
 theorem worker_eq : worker s r = Case.worker s r := by
-  rw [worker, task_eq, ← worker_rule]
+  rw [worker, place_eq, task_eq, ← worker_rule]
   rfl
 
 theorem reported_eq : reported s r = Case.reported s r := by
