@@ -59,8 +59,8 @@ jobs:
     name: build linux-x64
     needs: mode
     runs-on: ubuntu-24.04
-    # 360 and the build step's 330 are the hosted maximum until the first measured build binds them.
-    timeout-minutes: 360
+    # Longer than the build step's, so that the steps after a timed-out build still keep its log.
+    timeout-minutes: 65
     permissions:
       contents: read
     outputs:
@@ -72,6 +72,10 @@ jobs:
       OMP_TARGET: --os=linux --arch=x64 --abi=gnu
       OMP_MODE: ${{ needs.mode.outputs.mode }}
       OMP_TREE_SHA: ${{ needs.mode.outputs.tree }}
+      # The measured build on this runner; omp-ci/README.md, "Measurements", gives the bounds the runner check takes.
+      OMP_MEASURED_CPUS: 4
+      OMP_MEASURED_PEAK_MEMORY_MIB: 8680
+      OMP_MEASURED_BUILD_DISK_MIB: 3379
       # Set on the builds Job route alone: the public zip the Job built, which this job takes in place of a build.
       OMP_ASSET_NAME: ${{ needs.mode.outputs.asset-name }}
       OMP_ASSET_URL: ${{ needs.mode.outputs.asset-url }}
@@ -119,9 +123,48 @@ jobs:
           } >>"$GITHUB_ENV"
       - name: Install the toolchain that tree/ pins
         run: tool/omp-ci/setup-toolchain.sh build tree
+      - name: Check the runner against the measured build's bounds
+        run: |
+          # The CPU count as build.sh reads it, and the memory as measure.sh does.
+          if [ "$(uname -s)" = Darwin ]; then
+            counted_by="sysctl -n hw.ncpu"
+            cpus=$(sysctl -n hw.ncpu)
+            memory_mib=$(($(sysctl -n hw.memsize) / 1048576))
+          else
+            counted_by=nproc
+            cpus=$(nproc)
+            memory_mib=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+          fi
+          cpu_max=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null) || cpu_max=""
+          disk_mib=$(($(df -Pk . | awk 'NR == 2 { print $4 }') / 1024))
+          echo "$counted_by reads $cpus CPUs, cpu.max holds \"$cpu_max\"; $memory_mib MiB of memory, $disk_mib MiB of free disk"
+          memory_bound=$((OMP_MEASURED_PEAK_MEMORY_MIB * 5 / 4))
+          disk_bound=$((OMP_MEASURED_BUILD_DISK_MIB * 2))
+          fault=0
+          if [ "$cpus" -lt "$OMP_MEASURED_CPUS" ]; then
+            echo "the runner has $cpus CPUs, below the bound of $OMP_MEASURED_CPUS, the measured build's" >&2
+            fault=1
+          fi
+          # ninja's default follows the CPU count, and build.sh passes a -j where a CPU quota, rounded up to whole CPUs,
+          # is below it: either way the build would run another number of jobs than the measured one.
+          read -r quota period <<<"$cpu_max"
+          if [ "$cpus" -gt "$OMP_MEASURED_CPUS" ] ||
+            { [ -n "$quota" ] && [ "$quota" != max ] && [ $(((quota + period - 1) / period)) -lt "$cpus" ]; }; then
+            echo "the build would not run the measured parallelism, ninja's default on $OMP_MEASURED_CPUS CPUs with no CPU quota" >&2
+            fault=1
+          fi
+          if [ "$memory_mib" -lt "$memory_bound" ]; then
+            echo "the runner has $memory_mib MiB of memory, below the bound of $memory_bound MiB, a quarter above the measured build's peak of $OMP_MEASURED_PEAK_MEMORY_MIB MiB" >&2
+            fault=1
+          fi
+          if [ "$disk_mib" -lt "$disk_bound" ]; then
+            echo "the runner has $disk_mib MiB of free disk, below the bound of $disk_bound MiB, twice the $OMP_MEASURED_BUILD_DISK_MIB MiB the measured build used" >&2
+            fault=1
+          fi
+          exit "$fault"
       - name: Build
         id: build
-        timeout-minutes: 330
+        timeout-minutes: 50
         run: |
           tool/omp-ci/measure.sh mark "before the build"
           # OMP_TARGET holds several of build.ts's flags.
@@ -163,8 +206,8 @@ jobs:
     name: build darwin-arm64
     needs: [mode, build-linux]
     runs-on: macos-15
-    # 360 and the build step's 330 are the hosted maximum until the first measured build binds them.
-    timeout-minutes: 360
+    # Longer than the build step's, so that the steps after a timed-out build still keep its log.
+    timeout-minutes: 55
     permissions:
       contents: read
     outputs:
@@ -176,6 +219,10 @@ jobs:
       OMP_TARGET: --os=darwin --arch=aarch64
       OMP_MODE: ${{ needs.mode.outputs.mode }}
       OMP_TREE_SHA: ${{ needs.mode.outputs.tree }}
+      # The measured build on this runner; omp-ci/README.md, "Measurements", gives the bounds the runner check takes.
+      OMP_MEASURED_CPUS: 3
+      OMP_MEASURED_PEAK_MEMORY_MIB: 5471
+      OMP_MEASURED_BUILD_DISK_MIB: 4710
     steps: *build-steps
 
   test-linux:

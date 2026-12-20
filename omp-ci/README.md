@@ -77,7 +77,9 @@ The jobs run one at a time: mode, Linux build, Darwin build, Linux tests, then D
   source build. Stub mode then downloads BUN-REL's pinned ZIP for the host; the Job route downloads the target's public
   Linux ZIP. Both use the same download, archive-name, SHA-256 and `Bun.revision` checks. A downloaded primary ZIP is
   kept byte for byte. Linux also packs the same binary as `bun-linux-x64-baseline.zip`, as the source-build route does.
-  The job timeout is 360 minutes and the build step's is 330 until measured bounds replace them.
+  Right before the build, a step checks the runner against the measured build's bounds (see "Measurements"), in every
+  mode, and stops the job, naming the bound, when the runner falls short of one or the build would run with another
+  parallelism than the measured one.
   Artifact `bun-<platform>` holds every archive, baseline included, and `build-info.txt`: per-name archive SHA-256,
   Bun commit, mode, run identity, versions, WebKit identity, command and parallelism.
 - `test linux-x64` and `test darwin-arm64` check out and verify the same Bun commit, verify the downloaded ZIP against
@@ -189,6 +191,20 @@ artifact `build-log-<platform>-attempt-<n>` with ninja's log, the build timings 
 statistics and `build-info.txt`. That step runs even when the build fails or runs out of time, so a build that does not
 fit its runner still leaves its progress and measurements.
 
+The build jobs bind what the first source build, run 50651561659 of BUN-REL's own commit, measured on each standard
+runner. On `ubuntu-24.04` (4 CPUs, 15.6 GiB, 110.2 GiB free before the build) it peaked at 8680 MiB of memory and used
+3.3 GiB of disk; on `macos-15` (3 CPUs, 7.0 GiB, 61.5 GiB free) it peaked at 5471 MiB and used 4.6 GiB. Each job's
+`OMP_MEASURED_*` variables hold those values. Right before the build, a step stops the job unless the runner has:
+
+- the measured CPU count, as `build.sh` reads it, and no CPU quota that `build.sh` would turn into a `-j`: ninja's
+  default follows the CPU count, so any other count or a quota gives another parallelism than the one measured;
+- total memory at least a quarter above the measured peak (10850 MiB on Linux, 6838 MiB on macOS);
+- free disk at least twice what the build used (6758 MiB on Linux, 9420 MiB on macOS).
+
+The build step's timeout is 50 minutes, twice the longer measured build step (22m40s, macOS; Linux took 20m28s).
+Each build job's timeout is that plus twice the measured time of its other steps, rounded up to 5 minutes: 65 minutes
+for Linux (6m36s of other steps) and 55 for macOS (2m14s), so the steps after a timed-out build still keep its log.
+
 ## Checks before a push
 
 Use a checkout of the exact commit to be pushed. Save the reading before any job starts:
@@ -243,10 +259,11 @@ Step summaries contain what `measure.sh` and `compare.ts` also print in logs and
 
 ## Publishing by hand
 
-Use the scripts from the reviewed run's branch commit. Read all test-attempt verdicts, not only the latest.
+Use the scripts from the reviewed run's branch commit, or from a later commit of this branch whose stub run passed.
+Read all test-attempt verdicts, not only the latest.
 `publish.sh prepare` downloads the run again with the role's own `gh`, refuses non-green or port runs, verifies that the
-completed output scan covers every archive and nested member, checks build-info and archive hashes, and writes
-`SHASUMS256.txt`. It makes no GitHub write.
+completed output scan covers every archive and nested member, checks build-info and archive hashes, writes
+`SHASUMS256.txt`, and records the release's kind in `prepared.txt`. It makes no GitHub write.
 
 ```sh
 omp-ci/publish.sh prepare "$run" "$work/output-scan.json" "$work/publish"
@@ -267,7 +284,9 @@ agent-secrets "$profile" --target cybermonklabs/bun --reason "<why>" -- \
 `identify` reads the authenticated identity from GitHub and refuses any other identity. It writes
 `token-record.txt` before a release exists: profile, identity, grant id, session and issue time, never the token.
 The operator records that file on the work issue before publication. It also writes `body.md` and
-`release-preview.json`. Scan the preview with the normal trusted text scanner, which writes a digest-bound receipt:
+`release-preview.json`. Every body says, in one line, that `omp-bun.yml` links its builds without Bun's symbol order
+file, with the startup cost measured on its build of BUN-REL's own commit. Scan the preview with the normal trusted
+text scanner, which writes a digest-bound receipt:
 
 ```sh
 agent-secrets PRIVATE_NAME_TERMS -- \
@@ -278,16 +297,21 @@ agent-secrets PRIVATE_NAME_TERMS -- \
   omp-ci/private-names-scan.sh release "$work/publish/release.json"
 ```
 
-Member mode creates `omp-bun-1.4.5-<12 hex>` at the target Bun commit. Stub mode uses the same path under
-`omp-bun-stub-<run id>-<attempt>` as a draft, reads it back and deletes it. The saved `release.json` remains available
-for the final scan after deletion.
+`prepare` takes the release's kind from the target's commit alone; no argument sets it. A member run of a member commit
+creates `omp-bun-1.4.5-<12 hex>` at that commit as a final release, not marked latest. A member run of BUN-REL's own
+commit is BUN-SRC, a control build of the official base that nothing pins, and creates the same tag as a pre-release.
+Stub mode, whose target is always BUN-REL's commit, uses the same path under `omp-bun-stub-<run id>-<attempt>` as a
+pre-release draft, reads it back and deletes it. The saved `release.json` remains available for the final scan after
+deletion.
 
 On the Job route, the existing release must be a pre-release whose body names the Job uid and full Bun commit and
 whose sole asset is the target's public Linux ZIP with its recorded SHA-256. `publish.sh` preserves that asset and its
 creation record, uploads only the other files without `--clobber`, adds the run record above the original Job body,
-and makes the release final. Any other pre-existing release is refused without overwriting assets.
+and makes the release final (a BUN-SRC release stays a pre-release). Any other pre-existing release is refused without
+overwriting assets.
 
-Read-back checks the tag and target, downloads and hashes every asset, and checks the release author and every uploader
+Read-back checks the release's kind (a draft in stub mode alone, a pre-release exactly when `prepared.txt` says so), the
+tag and target, downloads and hashes every asset, and checks the release author and every uploader
 against the token record. `publish-record.txt` combines the token record with each API `created_at`, uploader and
 downloaded digest. A missing token record, missing metadata-scan receipt or different identity fails.
 

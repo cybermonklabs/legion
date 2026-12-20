@@ -16,7 +16,10 @@
 #   - each bun-<platform> artifact's build-info.txt names this run, its commit, and the target's commit and mode, and
 #     each zip's SHA-256 is the one build-info.txt and the scan record give it;
 #   - on the builds Job route, the linux-x64 build fetched the Job's zip, whose SHA-256 the target gives.
-# It stages the zips and SHASUMS256.txt over them in <dir>/stage.
+# It stages the zips and SHASUMS256.txt over them in <dir>/stage, and writes the release's kind to <dir>/prepared.txt
+# from the target's commit alone: a pre-release when it is BUN-REL's (a member run of it is BUN-SRC; a stub run always
+# names it), final otherwise. No argument sets the kind, so a member build cannot be published as a pre-release, nor
+# BUN-SRC as final.
 #
 # identify and release run inside `agent-secrets <profile> --target cybermonklabs/bun -- …`. They read the token from
 # the variable <profile> names, hand it to gh as GH_TOKEN for cybermonklabs/bun alone, and never print it. identify
@@ -28,22 +31,26 @@
 #
 # release checks that the token still authenticates as the token record's identity and that the staged files and the
 # body are the ones identify saw, then:
-#   member: makes release omp-bun-1.4.5-<first 12 hex of the commit> at the commit, and refuses when a release of that
-#     tag exists. On the builds Job route it completes only the pre-release that names the Job's uid and the commit
-#     and holds the Job's zip with the target's SHA-256 and nothing else: it uploads the other files beside that zip,
-#     puts this run's body above the Job's, and marks the release final. Any other existing release is refused, and
-#     no asset is overwritten.
-#   stub: makes the same release as a draft, omp-bun-stub-<run id>-<attempt>, at BUN-REL's commit, after deleting the
-#     drafts an earlier publish of this run left; reads it back, deletes it, and checks that it and its tag are gone.
-# Reading back checks the tag, the target, each asset's digest and downloaded SHA-256, and that the token record's
-# identity is the release's author and each asset's uploader. <dir>/release.json keeps the release as read back, for
-# `private-names-scan.sh release`, and <dir>/publish-record.txt the token record with the release's and each asset's
-# created_at.
+#   member: makes release omp-bun-1.4.5-<first 12 hex of the commit> at the commit, final and not marked latest, or for
+#     BUN-SRC a pre-release, and refuses when a release of that tag exists. On the builds Job route it completes only
+#     the pre-release that names the Job's uid and the commit and holds the Job's zip with the target's SHA-256 and
+#     nothing else: it uploads the other files beside that zip, puts this run's body above the Job's, and marks the
+#     release final, or keeps it a pre-release for BUN-SRC. Any other existing release is refused, and no asset is
+#     overwritten.
+#   stub: makes the same release as a pre-release draft, omp-bun-stub-<run id>-<attempt>, at BUN-REL's commit, after
+#     deleting the drafts an earlier publish of this run left; reads it back, deletes it, and checks that it and its tag
+#     are gone.
+# Reading back checks that the release is a draft in stub mode alone and a pre-release exactly when prepare chose one,
+# the tag, the target, each asset's digest and downloaded SHA-256, and that the token record's identity is the
+# release's author and each asset's uploader. <dir>/release.json keeps the release as read back, for
+# `private-names-scan.sh release`, and <dir>/publish-record.txt the token record with the release's kind and the
+# release's and each asset's created_at.
 set -euo pipefail
 
 run_repo=cybermonklabs/legion
 release_repo=cybermonklabs/bun
 branch=legion/INFRA-8096-bun-build
+readonly bun_rel_commit=a7733435cf40429e3b35c36072769df2052b80f1
 here=$(cd "$(dirname "$0")" && pwd)
 
 die() {
@@ -76,9 +83,10 @@ read_record() {
   done <"$file"
 }
 
-state_keys=(run_id run_attempt run_url branch_sha tree_sha mode tag job_name job_uid job_asset_name job_asset_sha256)
+state_keys=(run_id run_attempt run_url branch_sha tree_sha mode tag prerelease job_name job_uid job_asset_name
+  job_asset_sha256)
 token_keys=(profile grant_id grant_session issued_at identity read_at body_sha256 job_release_id)
-s_run_id="" s_run_attempt="" s_run_url="" s_branch_sha="" s_tree_sha="" s_mode="" s_tag=""
+s_run_id="" s_run_attempt="" s_run_url="" s_branch_sha="" s_tree_sha="" s_mode="" s_tag="" s_prerelease=""
 s_job_name="" s_job_uid="" s_job_asset_name="" s_job_asset_sha256=""
 t_profile="" t_grant_id="" t_grant_session="" t_issued_at="" t_identity="" t_read_at="" t_body_sha256=""
 t_job_release_id=""
@@ -88,6 +96,7 @@ load_state() {
   [[ $s_run_id =~ ^[1-9][0-9]*$ && $s_run_attempt =~ ^[1-9][0-9]*$ ]] || die "prepared.txt has no run and attempt"
   [[ $s_tree_sha =~ ^[0-9a-f]{40}$ && $s_branch_sha =~ ^[0-9a-f]{40}$ ]] || die "prepared.txt has malformed commits"
   [ "$s_mode" = member ] || [ "$s_mode" = stub ] || die "prepared.txt has no publishable mode"
+  [ "$s_prerelease" = true ] || [ "$s_prerelease" = false ] || die "prepared.txt has no release kind"
 }
 
 load_token_record() {
@@ -207,8 +216,10 @@ prepare() {
   (cd "$dir/stage" && sha256sum -- *.zip >SHASUMS256.txt)
   cat "$dir/stage/SHASUMS256.txt"
 
-  local tag="omp-bun-1.4.5-${commit:0:12}"
+  local tag="omp-bun-1.4.5-${commit:0:12}" prerelease=false
   [ "$mode" = member ] || tag="omp-bun-stub-$run_id-$attempts"
+  # A build of BUN-REL's own commit is a control of the official base, which nothing pins.
+  [ "$commit" != "$bun_rel_commit" ] || prerelease=true
   {
     echo "run_id=$run_id"
     echo "run_attempt=$attempts"
@@ -217,12 +228,14 @@ prepare() {
     echo "tree_sha=$commit"
     echo "mode=$mode"
     echo "tag=$tag"
+    echo "prerelease=$prerelease"
     echo "job_name=$job_name"
     echo "job_uid=$job_uid"
     echo "job_asset_name=$asset_name"
     echo "job_asset_sha256=$asset_sha"
   } >"$dir/prepared.txt"
-  echo "publish.sh: prepared $mode run $run_id (attempt $attempts) for $tag in $dir; nothing is written to GitHub yet"
+  echo "publish.sh: prepared $mode run $run_id (attempt $attempts) for $tag (prerelease=$prerelease) in $dir;" \
+    "nothing is written to GitHub yet"
 }
 
 # Fails unless release JSON $1 is the Job's pre-release: final in nothing, naming the Job's uid and the commit, and
@@ -295,6 +308,8 @@ identify() {
     for file in "${info_files[@]}"; do
       echo "- $(info "$file" triplet): \`$(info "$file" command)\`"
     done
+    echo
+    echo "\`omp-bun.yml\` links its builds without Bun's symbol order file: on its build of official Bun 1.4.5's own commit in [run 50651561659](https://github.com/$run_repo/actions/runs/50651561659), measured in 5 alternating pairs in the builds Job infra-8096-fork-vehicle-6vhng, \`bun -e 0\` took a median 6.098 ms against official Bun 1.4.5's 5.749 ms (+0.35 ms), and a source Oh My Pi \`--smoke-test\` took the same time within the pairs' spread."
     if [ -n "$existing" ]; then
       echo
       echo "---"
@@ -321,9 +336,14 @@ identify() {
   echo "publish.sh: the token authenticates as $identity; check $dir/release-preview.json with private-names-scan.sh release, then run publish.sh release"
 }
 
-# Checks release JSON $1 against the staged files and the token record, and writes the publish record.
+# Checks release JSON $1 against the prepared kind, the staged files and the token record, and writes the publish
+# record.
 read_back() {
-  local release=$1 dir=$2 want got name id sha downloaded uploaders
+  local release=$1 dir=$2 want got name id sha downloaded uploaders draft=false kind
+  [ "$s_mode" != stub ] || draft=true
+  kind="draft=$(jq -r .draft <<<"$release") and prerelease=$(jq -r .prerelease <<<"$release")"
+  [ "$kind" = "draft=$draft and prerelease=$s_prerelease" ] ||
+    die "the release reads back with $kind, and should have draft=$draft and prerelease=$s_prerelease"
   want=$(cd "$dir/stage" && for name in *.zip SHASUMS256.txt; do echo "$name sha256:$(sha256 "$name")"; done | sort)
   got=$(jq -r '.assets[] | "\(.name) \(.digest)"' <<<"$release" | sort)
   [ "$got" = "$want" ] || die "the release holds
@@ -394,7 +414,7 @@ release() {
         die "release $s_tag exists; nothing is changed"
       fi
       bun_gh release create "$s_tag" "${files[@]}" --repo "$release_repo" --target "$s_tree_sha" --title "$s_tag" \
-        --notes-file "$dir/body.md" --latest=false
+        --notes-file "$dir/body.md" --latest=false --prerelease="$s_prerelease"
     else
       existing=$(bun_gh api "repos/$release_repo/releases/tags/$s_tag") || die "there is no pre-release $s_tag to complete"
       check_job_prerelease "$existing"
@@ -403,11 +423,10 @@ release() {
         [ "${name##*/}" = "$s_job_asset_name" ] || others+=("$name")
       done
       bun_gh release upload "$s_tag" "${others[@]}" --repo "$release_repo"
-      bun_gh release edit "$s_tag" --repo "$release_repo" --notes-file "$dir/body.md" --prerelease=false --latest=false
+      bun_gh release edit "$s_tag" --repo "$release_repo" --notes-file "$dir/body.md" --prerelease="$s_prerelease" \
+        --latest=false
     fi
     json=$(bun_gh api "repos/$release_repo/releases/tags/$s_tag")
-    [ "$(jq -r .draft <<<"$json")" = false ] && [ "$(jq -r .prerelease <<<"$json")" = false ] ||
-      die "release $s_tag is not final"
     if [ -n "$s_job_uid" ]; then
       [ "$(jq -r --arg n "$s_job_asset_name" '.assets[] | select(.name == $n) | "\(.id) \(.created_at)"' <<<"$json")" = \
         "$(jq -r --arg n "$s_job_asset_name" '.assets[] | select(.name == $n) | "\(.id) \(.created_at)"' <<<"$existing")" ] ||
@@ -425,8 +444,8 @@ release() {
       --jq ".[] | select(.draft and (.tag_name | startswith(\"omp-bun-stub-$s_run_id-\"))) | .id"); do
       bun_gh api -X DELETE "repos/$release_repo/releases/$id"
     done
-    bun_gh release create "$s_tag" "${files[@]}" --repo "$release_repo" --draft --target "$s_tree_sha" --title "$s_tag" \
-      --notes-file "$dir/body.md"
+    bun_gh release create "$s_tag" "${files[@]}" --repo "$release_repo" --draft --prerelease="$s_prerelease" \
+      --target "$s_tree_sha" --title "$s_tag" --notes-file "$dir/body.md"
     ids=$(bun_gh api "repos/$release_repo/releases" --paginate --jq ".[] | select(.draft and .tag_name == \"$s_tag\") | .id")
     [ "$(grep -c . <<<"$ids")" -eq 1 ] || die "expected one draft of $s_tag, found: $ids"
     read_back "$(bun_gh api "repos/$release_repo/releases/$ids")" "$dir"
