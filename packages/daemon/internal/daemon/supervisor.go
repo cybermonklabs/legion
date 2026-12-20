@@ -181,13 +181,14 @@ func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, 
 // would then read as free to the next claim that adopts it.
 //
 // Another claim holds, too, only while it still works the issue's current run (worksCurrentRun):
-// the architect always, and a worker while it works an open step of that run. A worker whose step
-// has ended, or that works no step of the issue's run now, is passed over, whatever its report
-// says. Its jobs are of work the issue has moved past, and a session can keep a job running for
-// as long as it lives, such as a watcher that starts the agent's next turn each time it reports
-// and is then started again. That job would hold every later phase task of the issue with no
-// end. Its turns still hold, through claimInTurn, and each turn's end lets the held task go
-// (wakeIssue).
+// the architect always, and a worker while it works an open step of that run that is not its
+// retro. A worker whose step has ended, one in its retro beside the merge or after it, and one
+// that works no step of the issue's run now are passed over, whatever their reports say. A worker
+// that handed off while a subagent or job of its own still writes in the shared copy so no longer
+// holds the next role's task: the adoption runs under it, and what it writes after the adoption
+// lands in the next role's commit. A job such as a watcher can run for as long as its session
+// lives, and its report would otherwise hold every later phase task of the issue with no end. Its
+// turns still hold, through claimInTurn, and each turn's end lets the held task go (wakeIssue).
 //
 // With no running report, the first claim still owed its last turn's report (awaitsTurnReport)
 // holds from that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace

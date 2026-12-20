@@ -298,10 +298,12 @@ func TestAPhaseTaskWaitsForBackgroundWorkAClaimOfItsIssueReported(t *testing.T) 
 		name      string
 		holder    claim.Role
 		laterTurn bool
+		over      bool
 	}{
 		{name: "the implementer's", holder: claim.RoleImplementer},
 		{name: "the implementer's, before a later turn", holder: claim.RoleImplementer, laterTurn: true},
 		{name: "the tester's own, before a later turn", holder: claim.RoleTester, laterTurn: true},
+		{name: "the tester's own, though the workflow reads its work as over", holder: claim.RoleTester, over: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -309,6 +311,9 @@ func TestAPhaseTaskWaitsForBackgroundWorkAClaimOfItsIssueReported(t *testing.T) 
 			holder, holding := rig.implementer, rig.writing
 			if tc.holder == claim.RoleTester {
 				holder, holding = rig.tester, rig.waiting
+			}
+			if tc.over {
+				rig.endWork(holder)
 			}
 			launch := holding.Claim().Generation
 			rig.clock.advance(time.Minute)
@@ -335,17 +340,21 @@ func TestAPhaseTaskWaitsForBackgroundWorkAClaimOfItsIssueReported(t *testing.T) 
 }
 
 // A turn that has just ended may have started a job its session has not reported yet: an Oh My Pi
-// pane reports a job at its next reading of its jobs, up to 5 s on. So a claim whose turn of the
-// launch it runs ended less than turnEndReportGrace ago holds a phase task's adoption until a
-// report read at or after that turn's settle comes, or the grace runs out (awaitsTurnReport). The
-// settle is the turn's end less turnEndReportBound, and no earlier than the turn's start. A report
-// read inside the turn before it, as a reminder's reading sends one, says nothing of a job the turn
-// started last, and one read before a turn shorter than that bound is no report of the turn. A
-// report read within the bound of the end is the end's own, and holds nothing.
+// pane reports a job at its next reading of its jobs, up to 5 s on. So a claim whose background
+// work holds adoption (claimBackgroundWork: the adopting claim, or another that still works the
+// issue's current run), and whose turn of the launch it runs ended less than turnEndReportGrace
+// ago, holds a phase task's adoption until a report read at or after that turn's settle comes, or
+// the grace runs out (awaitsTurnReport). The settle is the turn's end less turnEndReportBound, and
+// no earlier than the turn's start. A report read inside the turn before it, as a reminder's
+// reading sends one, says nothing of a job the turn started last, and one read before a turn
+// shorter than that bound is no report of the turn. A report read within the bound of the end is
+// the end's own, and holds nothing. A claim whose work on the issue is over owes no such report:
+// its background work holds nothing, so the task goes at once.
 //
 // In each case ahead is how long before the turn's end the implementer's session read that nothing
-// runs, and no report for zero; sent is whether the task goes at once; and reported is whether the
-// turn's own report then comes within the grace, else the grace runs out.
+// runs, and no report for zero; sent is whether the task goes at once; reported is whether the
+// turn's own report then comes within the grace, else the grace runs out; and over is whether the
+// workflow reads the implementer's work as over.
 func TestAPhaseTaskWaitsOutTheReportOfATurnThatHasJustEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -354,12 +363,14 @@ func TestAPhaseTaskWaitsOutTheReportOfATurnThatHasJustEnded(t *testing.T) {
 		ahead    time.Duration
 		sent     bool
 		reported bool
+		over     bool
 	}{
 		{name: "no report, and the grace runs out", turn: time.Minute},
 		{name: "a report from just before a turn shorter than the end's bound, and the grace runs out", turn: time.Second, ahead: 2 * time.Second},
 		{name: "a report from inside the turn, and the grace runs out", turn: time.Minute, ahead: 30 * time.Second},
 		{name: "a report within the end's bound", turn: time.Minute, ahead: 2 * time.Second, sent: true},
 		{name: "no report, and the turn's own report comes", turn: time.Minute, reported: true},
+		{name: "no report, of an implementer whose work is over", turn: time.Minute, over: true, sent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -367,6 +378,9 @@ func TestAPhaseTaskWaitsOutTheReportOfATurnThatHasJustEnded(t *testing.T) {
 			launch := rig.writing.Claim().Generation
 			rig.clock.advance(time.Minute)
 			rig.takeTurn(rig.implementer, rig.writing, tc.turn)
+			if tc.over {
+				rig.endWork(rig.implementer)
+			}
 			if tc.ahead > 0 {
 				end := rig.writing.Claim().LastTurnEnd
 				rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: end.Add(-tc.ahead)})

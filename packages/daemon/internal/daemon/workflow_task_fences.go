@@ -123,8 +123,13 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 // adoption of the issue's working copy (supervisor.claimBackgroundWork), in one read-only
 // transaction. An architect does: it owns its issue in every phase, and its background work, a
 // subagent among it, may write in the issue's copy. Any other role does while it works an open
-// step of the issue's run (openStepRun, the rule a released worker's backstop reads too). A claim
-// on an issue the daemon does not record does, as stepStands holds such a claim's task: the
+// step of the issue's run (openStepRun, the rule a released worker's backstop reads too), except
+// its retro: a worker in its retro, beside the merge or after it, has handed off its work on the
+// copy, and the retro's task names no phase and adopts no copy (workflow's handRetroTask). Its open
+// retro run would otherwise keep its jobs holding the merger's task for as long as the retro
+// stands, up to its bound; its turns still hold through claimInTurn. The backstop keeps reading
+// the retro as owed work (getsBackstop), so this exception is made here and not in openStepRun. A
+// claim on an issue the daemon does not record does, as stepStands holds such a claim's task: the
 // workflow never made it.
 func (w *workflowRuntime) worksCurrentRun(ctx context.Context, c supervise.Claim) (bool, error) {
 	if c.Role == claim.RoleArchitect {
@@ -136,7 +141,9 @@ func (w *workflowRuntime) worksCurrentRun(ctx context.Context, c supervise.Claim
 		if err != nil || issue == nil {
 			return err
 		}
-		_, _, works, err = openStepRun(ctx, w.records, tx, issue.Key, issue.Generation, c.Token)
+		var at phase.Phase
+		_, at, works, err = openStepRun(ctx, w.records, tx, issue.Key, issue.Generation, c.Token)
+		works = works && at != phase.Retro
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read whether %s's %s works the issue's current run: %w", c.Issue, c.Role, err)
