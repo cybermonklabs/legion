@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Dispatch reads GitHub's CI copies from `ENVOY_NOTIFICATIONS` through the `dispatch-ci`
+  durable and applies them in batches to its own CI record. It stores check runs, acknowledges
+  workflow jobs, and parks workflow runs, check suites and statuses until their handlers are
+  available. It records uncommitted messages that may have left the stream as gaps. Repair
+  answers use `notifications.github.<owner>.<repo>.ci.repair` and the `dispatch-repair`
+  envelope source.
+time: 2026-12-19T05:36:42Z
+custom:
+  Issue: INFRA-3663
