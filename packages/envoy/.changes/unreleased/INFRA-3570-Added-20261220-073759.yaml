@@ -18,11 +18,12 @@ body: |-
     `defc261e-1c99-5eb3-8b55-0df00d117e45` of `<issue>/<repo>/<pull_request>/<end_commit>`, so a
     retried acceptance is one record. Any other id is `400 STEP_INPUT`, so nobody can make a node
     at a run id the daemon derives. The step write takes `end_commit`, so the write that makes an
-    acceptance names the head it accepts. A person states none of the fields only the daemon
-    states (`session`, `agent`, `model`, `set_model`, `profile`, `answers`, `returned_to`,
-    `fix_check`). Another person, an issue with no assignee, a run another writer made, a run of
-    another role and a daemon's field are `403 STEP_WRITER`. The issue's claim gives no right to
-    write, and the merge bot's gate counts only a run the Legion daemon made.
+    acceptance names the head it accepts. A person states only an acceptance's fields: its task,
+    step, kind, role, generation, `started_at`, `ended_at`, `result`, `repo`, `pull_request`,
+    `start_commit` and `end_commit`. Another person, an issue with no assignee, a run another
+    writer made, a run of another role and any other field are `403 STEP_WRITER`. The issue's
+    claim gives no right to write, and the merge bot's gate counts only a run the Legion daemon
+    made.
   - A plan's task takes `attesters`, each `{task, place}`, the steps of the plan that attest its
     work: `[]` where the plan requires none, and `null` where the write named none. A write at the
     plan's version fills attesters the plan holds none of.

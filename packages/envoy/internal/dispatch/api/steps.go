@@ -456,11 +456,11 @@ const stepAssigneeText = "A credential that acts for a person, a sign-in, a pers
 	"acted through, and the person writes only a run it made. Its id is a random (version 4) uuid, or its " +
 	"acceptance id: the version 5 uuid, in the namespace defc261e-1c99-5eb3-8b55-0df00d117e45, of the name " +
 	"<issue>/<repo>/<pull_request>/<end_commit> of the record's own values, so the write that makes it names its " +
-	"repo, pull_request and end_commit; any other id is 400 STEP_INPUT. It states no session, agent, model, " +
-	"set_model, profile, answers, returned_to or fix_check. The issue's claim confers nothing, and the merge " +
-	"bot's gate counts no such run. Another person, an issue with no assignee, a run another writer made, a run " +
-	"of another role or kind, a field only the daemon states and any other route of the run are 403 STEP_WRITER, " +
-	"even where the body changes nothing the run holds. "
+	"repo, pull_request and end_commit; any other id is 400 STEP_INPUT. It states only its task, step, kind, " +
+	"role, generation, started_at, ended_at, result, repo, pull_request, start_commit and end_commit. The " +
+	"issue's claim confers nothing, and the merge bot's gate counts no such run. Another person, an issue with " +
+	"no assignee, a run another writer made, a run of another role or kind, any other field and any other " +
+	"route of the run are 403 STEP_WRITER, even where the body changes nothing the run holds. "
 
 // requireStepWriter is the prelude of the step write and the commits write. A credential that
 // holds the person scope writes as the person it acts for (actingPerson), the session it acted
