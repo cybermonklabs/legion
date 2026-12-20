@@ -43,11 +43,9 @@ func (SDK) AzureModel(baseURL, modelID, deployment string, token func(context.Co
 
 // Options puts a Final reply's schema in output_config.format rather than in a forced json tool,
 // which would override the tool choice the last call is made with. The loop's "off" is thinking
-// disabled at effort low, the lowest effort the Messages API takes (it refuses none): thinking
-// disabled alone still let claude-opus-5-5 stream a thinking block before its text through the
-// operator's gateway, where the same call at effort low streamed none. Define's call went from
-// 129-313 thinking tokens and its first text at a median of 2.7 s to 0 and 1.0 s, and Rewrite's
-// from 451-476 and 5.9 s to 0 and 1.5 s (INFRA-1588).
+// disabled at effort low, the lowest effort the Messages API takes (it refuses none): with thinking
+// disabled alone, claude-opus-5-5 still streamed a thinking block before its text. Effort applies
+// to the reply's text too, so an "off" reply is also written at low.
 func (SDK) Options(effort string) provider.ProviderOption {
 	options := anthropic.AnthropicOptions{StructuredOutputMode: anthropic.StructuredOutputFormat}
 	if effort == "off" {

@@ -201,10 +201,8 @@ func TestOpenAIChatSendsEffortOffAsNone(t *testing.T) {
 }
 
 // A model configured for no reasoning at all reaches the Messages API with its thinking disabled
-// and at the lowest effort that API takes, low: on claude-opus-5-5 through the operator's gateway
-// a call with thinking disabled alone still streamed a thinking block first (Define's call 129-313
-// thinking tokens, its first text 2.7 s in), and the same call with effort low as well streamed
-// none (0 thinking tokens, its first text 1.0 s in; INFRA-1588). The API refuses an effort of none.
+// and at the lowest effort that API takes, low: with thinking disabled alone, claude-opus-5-5 still
+// streamed a thinking block before its text. The API refuses an effort of none.
 func TestAnthropicSendsEffortOffAsThinkingDisabledAtEffortLow(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
