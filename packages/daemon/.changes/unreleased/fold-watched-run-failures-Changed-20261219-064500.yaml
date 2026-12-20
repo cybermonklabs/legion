@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The failed runs of one workflow of `projects.<KEY>.watched_workflows` that end within 15
+  minutes of the first share one alert, keyed by the first run
+  (`run/<owner>/<repo>/<run id>/<attempt>`), so an outage that fails every run of a workflow, as
+  hosted runners that cannot reach GitHub do, posts one line in the alert channel rather than one
+  for each run. Each failed run is still delivered and logged as its own `legion alert` line; from
+  the second run on, its text names and links that run, counts the failed runs that share the
+  alert since the first ended and names the newest, whose link the alert carries. A run delivered
+  again keeps the alert it shared. A failed run 15 minutes or more after the first opens a new
+  alert, and so does the first failed run that ends after a successful run of the workflow. The
+  daemon keeps these alerts in memory, so after a restart a workflow's next failed run opens a new
+  alert.
+time: 2026-12-19T06:45:00Z
+custom:
+  Issue: fold-watched-run-failures
