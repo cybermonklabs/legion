@@ -391,6 +391,7 @@ test("on a phone, the Spec panel's no-requirement line does not move when the sp
       (url) => url.pathname === `/api/v1/artifacts/${coverage.spec_artifact_id}/text`,
       async (route) => {
         heldTextReads += 1;
+        // Long enough that the coverage read answers first, which is the order the race needs.
         await sleep(300);
         await route.continue();
       }
