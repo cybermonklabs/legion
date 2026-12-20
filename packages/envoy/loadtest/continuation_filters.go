@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -237,6 +238,16 @@ func runContinuationFilters(args []string) error {
 		g := filterGroup{Name: p.name, Target: p.target, Start: pages, StartedAt: time.Now().UTC(), Statuses: map[string]int{}}
 		for range *requests {
 			page, err := client.get(ctx, p.target, p.name)
+			// A first page past the client's 2 minutes is recorded, and a group stops at its second.
+			var timeout net.Error
+			if errors.As(err, &timeout) && timeout.Timeout() {
+				g.Sent++
+				g.Statuses["timeout"]++
+				if g.Statuses["timeout"] == 2 {
+					break
+				}
+				continue
+			}
 			if err != nil {
 				return err
 			}
