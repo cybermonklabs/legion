@@ -8,13 +8,15 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"gopkg.in/yaml.v3"
 )
 
 // TestTheModelTableReadsEachModelsEntry reads the model table under testdata, in the form a
 // deployment's configuration writes it, by its path. Every key of a model reaches its entry, a key
 // the table omits leaves its default (an unknown window, no remote compaction), and each role
 // resolves, in order and at its effort, to models the table lists. A copy with a misspelled key, an
-// api agentloop does not call, or a provider with no api is refused when it is read.
+// api agentloop does not call, or a provider with no api is refused when it is read; the last two
+// are refused too when the table is decoded inside another configuration, as harness.models is.
 func TestTheModelTableReadsEachModelsEntry(t *testing.T) {
 	t.Parallel()
 	fixture := filepath.Join("testdata", "models.yml")
@@ -22,7 +24,10 @@ func TestTheModelTableReadsEachModelsEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := mt.Deployment()
+	d, err := mt.Deployment()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if p := d.Providers["anthropic"]; p.API != agentloop.AnthropicMessages || p.Account != "legion" || p.APIVersion != "2023-06-01" ||
 		p.TokenFile != "/run/legion/anthropic-token" || p.BaseURL != "http://127.0.0.1:1" {
 		t.Errorf("anthropic's provider %+v", p)
@@ -59,10 +64,13 @@ func TestTheModelTableReadsEachModelsEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, old, new, refusal string }{
-		{"a misspelled key", "context_window: 922000", "context_windw: 922000", "context_windw"},
-		{"an api agentloop does not call", "api: openai-responses", "api: openai-respones", "openai-respones"},
-		{"a provider with no api", "    api: openai-responses\n", "", "openai-codex names no api"},
+	for _, tc := range []struct {
+		name, old, new, refusal string
+		inConfig                bool
+	}{
+		{"a misspelled key", "context_window: 922000", "context_windw: 922000", "context_windw", false},
+		{"an api agentloop does not call", "api: openai-responses", "api: openai-respones", "openai-respones", true},
+		{"a provider with no api", "    api: openai-responses\n", "", "openai-codex names no api", true},
 	} {
 		changed := strings.Replace(string(text), tc.old, tc.new, 1)
 		if changed == string(text) {
@@ -74,6 +82,23 @@ func TestTheModelTableReadsEachModelsEntry(t *testing.T) {
 		}
 		if _, err := ReadModelTable(path); err == nil || !strings.Contains(err.Error(), tc.refusal) {
 			t.Errorf("%s reads as %v; want a refusal naming %q", tc.name, err, tc.refusal)
+		}
+		if !tc.inConfig {
+			continue
+		}
+		var config struct {
+			Models *ModelTable `yaml:"models"`
+		}
+		nested := "models:\n  " + strings.ReplaceAll(strings.TrimSuffix(changed, "\n"), "\n", "\n  ") + "\n"
+		err := yaml.Unmarshal([]byte(nested), &config)
+		if err == nil {
+			if config.Models == nil {
+				t.Fatalf("%s: the configuration decoded no model table", tc.name)
+			}
+			_, err = config.Models.Deployment()
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+			t.Errorf("%s inside a configuration gives %v; want a refusal naming %q", tc.name, err, tc.refusal)
 		}
 	}
 }

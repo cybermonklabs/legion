@@ -3,6 +3,7 @@ package agentdef
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 
@@ -62,8 +63,8 @@ type TableModel struct {
 	ContextWindow    int  `yaml:"context_window"`
 }
 
-// ReadModelTable reads the model table at path, refusing a key it does not know, a provider that
-// names no api, and an api agentloop.Call does not call.
+// ReadModelTable reads the model table at path, refusing a key it does not know, an api
+// agentloop.Call does not call, and a table Validate refuses.
 func ReadModelTable(path string) (ModelTable, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -75,16 +76,29 @@ func ReadModelTable(path string) (ModelTable, error) {
 	if err := dec.Decode(&t); err != nil {
 		return ModelTable{}, fmt.Errorf("model table %s: %w", path, err)
 	}
-	for name, p := range t.Providers {
-		if p.API == "" {
-			return ModelTable{}, fmt.Errorf("model table %s: provider %s names no api, one of %q", path, name, callableAPIs)
-		}
+	if err := t.Validate(); err != nil {
+		return ModelTable{}, fmt.Errorf("model table %s: %w", path, err)
 	}
 	return t, nil
 }
 
-// Deployment is the table as the deployment it describes.
-func (t ModelTable) Deployment() Deployment {
+// Validate refuses a table with a provider that names no api. Decoding already refuses an api
+// agentloop.Call does not call (API); an absent key leaves it empty, which only this sees.
+func (t ModelTable) Validate() error {
+	for _, name := range slices.Sorted(maps.Keys(t.Providers)) {
+		if t.Providers[name].API == "" {
+			return fmt.Errorf("provider %s names no api, one of %q", name, callableAPIs)
+		}
+	}
+	return nil
+}
+
+// Deployment is the table as the deployment it describes, once Validate accepts it, so a table
+// decoded inside another configuration, without ReadModelTable, is checked too.
+func (t ModelTable) Deployment() (Deployment, error) {
+	if err := t.Validate(); err != nil {
+		return Deployment{}, fmt.Errorf("model table: %w", err)
+	}
 	d := Deployment{Roles: t.Roles, Providers: make(map[string]Provider, len(t.Providers))}
 	for name, p := range t.Providers {
 		provider := Provider{API: agentloop.Kind(p.API), BaseURL: p.BaseURL, TokenFile: p.TokenFile, Account: p.Account,
@@ -97,5 +111,5 @@ func (t ModelTable) Deployment() Deployment {
 		}
 		d.Providers[name] = provider
 	}
-	return d
+	return d, nil
 }
