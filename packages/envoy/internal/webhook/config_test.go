@@ -423,6 +423,7 @@ func TestLoadWebhookConfigReadsTheBodyBudget(t *testing.T) {
 		want        int64
 		refused     bool
 	}{
+		{name: "blank", value: " \t", set: true, want: bodybudget.DefaultBodyBudget},
 		{name: "a whole number of bytes", value: " 1048576 ", set: true, want: 1 << 20},
 		{name: "zero", value: "0", set: true, refused: true},
 		{name: "negative", value: "-1", set: true, refused: true},

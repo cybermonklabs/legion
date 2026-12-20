@@ -487,11 +487,8 @@ func requireDeliveredOnce(t *testing.T, consumers *SessionConsumers, sessionID s
 	}
 }
 
-// A consumer as Ensure creates it carries the session consumer settings, its reduced filters, and
-// replicas left to the stream's. The row's SessionConsumers is its own, connected beside the
-// helper's (which owns the stream) with the ack wait ConnectSessionConsumers gives
-// (SessionConsumerAckWait), in place of the helpers' past the test binary's deadline, so the ack
-// wait it reads back is the one a deployment runs with.
+// A consumer as Ensure creates it carries the session's durable name, acknowledgement and
+// delivery policies, and reduced filters. Ensuring it again keeps its original start.
 func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	t.Parallel()
 	sessionConsumersOnStream(t)
