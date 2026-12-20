@@ -60,6 +60,7 @@ import (
 // which the script gives both builds), never a query's words, an item's text, a statement or a
 // plan, so its output is safe to carry out of a copy of production.
 func TestSearchReadsOnCorpus(t *testing.T) {
+	t.Parallel()
 	databaseURL := os.Getenv("DISPATCH_BENCH_DATABASE_URL")
 	if databaseURL == "" {
 		t.Skip("DISPATCH_BENCH_DATABASE_URL must point at a restored corpus copy")
