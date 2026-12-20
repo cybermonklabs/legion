@@ -8,6 +8,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -509,8 +510,28 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 			}
 		}
 	}
+	explaining := explainWanted(test)
+	if explaining {
+		n, starting, work := 0, 0, false
+		for _, use := range uses {
+			if use.sig == nil || use.sig.Params().Len() != 0 || use.sig.Results().Len() != 0 {
+				continue
+			}
+			n++
+			if s.startsBubble(use) {
+				starting++
+				explainLog("USE side=%q test=%s starting=%s", explainSide, test.decl.Name.Name, use.describe(fset))
+			}
+			work = work || strings.Contains(use.describe(fset), "cmSearch.work")
+		}
+		explainLog("USES side=%q test=%s func()-uses=%d starting=%d cmSearch.work=%v unresolved=%d", explainSide, test.decl.Name.Name, n, starting, work, len(unresolved))
+	}
 	for _, u := range unresolved {
+		explainSite := explaining && strings.Contains(fset.Position(u.site.call.Pos()).Filename, os.Getenv("ROLE_PROOF_EXPLAIN_FILE"))
 		if inBubble[u.site.holder] != nil {
+			if explainSite {
+				explainLog("UNRES side=%q test=%s site=%s why=%s: held in a bubble", explainSide, test.decl.Name.Name, fset.Position(u.site.call.Pos()), u.why)
+			}
 			continue
 		}
 		c := ""
@@ -518,6 +539,12 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 			c = hiddenBySig(r.sigs, u.site)
 		} else {
 			c = s.hiddenBubble(u.site, uses, starts)
+			if explainSite {
+				explainLog("UNRES side=%q test=%s site=%s why=%s hidden=%q", explainSide, test.decl.Name.Name, fset.Position(u.site.call.Pos()), u.why, c)
+			}
+			if c != "" && explainSite {
+				s.explainUnresolved(test.decl.Name.Name, u.site, uses)
+			}
 		}
 		if c != "" {
 			reason := fmt.Sprintf("%s; %s, a function used as a value with this call's signature, reaches testing/synctest's Test or Run, so the call may start a bubble the walk cannot see", u.why, c)
@@ -545,6 +572,14 @@ func (r *reader) reachOf(test *funcNode, bodies []*funcNode) reached {
 	}
 	keyedByTest := func(holder *funcNode) bool {
 		return own[holder] || (seed != s && !seed.reached(holder))
+	}
+	if explaining {
+		for _, h := range items {
+			if h.it.kind != kindClockUnresolved || !strings.Contains(fset.Position(h.it.site).Filename, os.Getenv("ROLE_PROOF_EXPLAIN_FILE")) {
+				continue
+			}
+			explainLog("KEYED side=%q test=%s site=%s holder=%s own=%v seedIsState=%v seedReached=%v inBubble=%v", explainSide, test.decl.Name.Name, fset.Position(h.it.site), holderName(h.holder), own[h.holder], seed == s, seed.reached(h.holder), inBubble[h.holder] != nil)
+		}
 	}
 	record := func(list, text string, it item, holder *funcNode, bubbles []bubbleRef) {
 		e := found.ev[list][text]
