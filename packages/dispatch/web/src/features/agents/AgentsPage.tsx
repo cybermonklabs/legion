@@ -1056,7 +1056,6 @@ function AgentFilterBar({
           </>
         ),
         count: chosen.length,
-        label: "Filter",
         onOpenChange: setFilterOpen,
         open: filterOpen,
         stacked: true,
@@ -1402,7 +1401,7 @@ function useGroupingHold(out: boolean): boolean {
 /**
  * The Agents page. Its groups, top to bottom, each on a line of its own: Header (the heading,
  * then one line of the description, Broadcasts and Machines, which wraps one item at a time), the
- * list's state (refilling, or a refresh that failed), Filters (`AgentFilterBar`), Selection
+ * list's state (refilling, or a refresh that failed), Filter (`AgentFilterBar`), Selection
  * (`SelectionHeader`), the list (one `AgentRow` per session, in its groups, drawn in a window),
  * Foot (the sends, then the composer, `BroadcastComposer`) and the ended agents with replies.
  * Each lays out its own entries; the Foot sticks to the bottom of the screen. Which rows the
@@ -1526,7 +1525,7 @@ export function AgentsPage(): ReactNode {
    *  list drew, until the render that moves it. A pin no longer moves a row out of its group
    *  (D3), but it does move it within one - pinned rows come first - and React moves its node,
    *  which can drop focus to the document. Focus follows the row to where it lands, or to its
-   *  group's heading when the row is hidden there, as `IssueBoard`'s `focusAfterMove` lands on a
+   *  group's heading when the row is hidden there, as `IssueBoard`'s `moveFocus` lands on a
    *  collapsed rail, so the next `j`/`k` go on from the reader's place rather than from the top
    *  (`useAgentsKeymap` steps from a heading too). The place is the one the row after it moves
    *  into, which takes the focus where the moved row's own control ends out of the reader's
