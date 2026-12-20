@@ -3,8 +3,9 @@ body: |-
   A profile's `serves` (`OWNER/*` or `OWNER/REPO`) names the GitHub repositories the airlock proxy
   chooses that secret for. The profiles load refuses `serves` beside `github.value` token or app,
   an entry of another shape or of an account `github.accounts` does not name, an empty list, a
-  routed profile whose requesters the file does not name, and two routed profiles that serve one
+  routed profile with no `requesters` of its own, and two routed profiles that serve one
   repository for a requester they share; the policy load refuses a routed profile behind no kind.
+  A profile with no `serves` is held to none of these, so a file that declares none loads as before.
   An airlock release of a routed App profile takes each account's token from that account's scope
   token, shared with value-token releases of the same scope, and the proxy's values name each
   slot's installation (`GitHubScopes`) and the repositories the grant's target reaches (`Serves`).
