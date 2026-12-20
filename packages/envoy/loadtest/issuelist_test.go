@@ -350,9 +350,6 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 	{"parent", "parent={il_parent_20}"},
 	{"label", "label=bug"},
 	{"priority", "priority=0"},
-	{"priority-all", issueListPriorityAll},
-	{"priority-levels", issueListPriorityLevels},
-	{"priority-3", "priority=3"},
 	{"advances", "advances={il_largest_priority}"},
 	{"advances-own", "advances={il_largest_priority}&own=true"},
 	{"open", "open=true"},
@@ -369,22 +366,18 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 
 // issueListV2ThreeReaderFilters are the filters whose forms c-v2-tenfold runs as each of its three
 // readers (v2Reader), by their names in issueListV2TenfoldFilters.
-var issueListV2ThreeReaderFilters = []string{"priority", "priority-all", "priority-levels", "priority-3", "advances", "advances-own", "changed-after"}
+var issueListV2ThreeReaderFilters = []string{"priority", "advances", "advances-own", "changed-after"}
 
 // TestTheV2TenfoldMixNamesEveryFormAtOneASecond holds routes-INFRA-7548-v2-tenfold.txt to
 // c-v2-tenfold's forms: GET /api/v2/issues and GET /api/v2/projects/{il_big_project}/issues, each
 // with no filter and with each filter c-v2-tenfold names (issueListV2TenfoldFilters), each at
 // limit=250 and 1 a second, in identity encoding with no trees header, read as the reader who sees
 // every project but the private one (v2OutsideReader, a person's token) but for the pinned forms,
-// which read as the corpus's pinner (person:person-0); the changed_after, priority, every priority
-// level, four-level, priority=3, advances and advances with own forms
-// (issueListV2ThreeReaderFilters) twice more, each at 1 a second too: as the reader who sees every
-// project (v2EveryProjectReader, person:person-7) on both routes, and as the reader who sees one
-// small project (v2RestrictedReader, person:person-10) on GET /api/v2/issues and on that project's
-// GET /api/v2/projects/{il_restricted_project}/issues; and the priority=none, four-level and
-// priority=3 forms on both routes as the walk reader (v2WalkReader, person:person-11), who sees
-// the largest project alone; each reader's forms named with its mark after the route's
-// prefix. Each form pages through its whole answer, by offset= ({il_page_offset}, a pager from
+// which read as the corpus's pinner (person:person-0); the changed_after, priority, advances and
+// advances with own forms twice more as the every-project and restricted readers. Priority and
+// advances also run as the walk reader on both routes. Each aggregate form keeps one rate and
+// each cycled value keeps its own pager.
+// Each form pages through its own answer, by offset= ({il_page_offset}, a pager from
 // offset 0) and the changed_after forms by their cursor ({il_page_cursor}, a pager from the
 // corpus's cursor); the mix holds nothing else, and every issue-list mix's checks hold it
 // (checkIssueListMix).
@@ -420,13 +413,13 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 			want["v2-project-"+reader.mark+f.name] = line{"/api/v2/projects/" + project + "/issues?" + query, reader}
 		}
 	}
-	for name, query := range map[string]string{"priority-none": "priority=none", "priority-levels": issueListPriorityLevels, "priority-3": "priority=3"} {
+	for name, query := range map[string]string{"priority": "priority=0", "advances": "advances={il_largest_priority}"} {
 		query += "&limit=250&offset={il_page_offset}"
 		want["v2-"+v2WalkReader.mark+name] = line{"/api/v2/issues?" + query, v2WalkReader}
 		want["v2-project-"+v2WalkReader.mark+name] = line{"/api/v2/projects/{il_big_project}/issues?" + query, v2WalkReader}
 	}
-	if len(want) != 73 {
-		t.Fatalf("c-v2-tenfold names %d forms, want 39 of the reader who sees every project but the private one, 14 of each of the two other readers and 6 of the walk reader", len(want))
+	if len(want) != 53 {
+		t.Fatalf("c-v2-tenfold names %d forms, want 33 token/pinned forms, 8 of each other reader and 4 walk-reader forms", len(want))
 	}
 	corpus := testIssueListCorpus()
 	for _, rt := range mix.Routes {
@@ -446,8 +439,14 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 		if strings.HasSuffix(rt.Caller, "-changed-after") {
 			key, start = "changed_after", corpus.ChangedAfter
 		}
-		if rt.form == nil || rt.form.pager == nil || !rt.form.keep || rt.form.pager.key != key || rt.form.pager.start != start || rt.cursor != nil {
-			t.Errorf("%s pages with %+v, want a pager of %s from %d that keeps its pages and no follower's cursor", rt.Caller, rt.form, key, start)
+		requests := []route{rt}
+		if rt.cycle != nil {
+			requests = rt.cycle.routes
+		}
+		for _, request := range requests {
+			if request.form == nil || request.form.pager == nil || !request.form.keep || request.form.pager.key != key || request.form.pager.start != start || request.cursor != nil {
+				t.Errorf("%s pages with %+v, want a pager of %s from %d that keeps its pages and no follower's cursor", request.Caller, request.form, key, start)
+			}
 		}
 	}
 	for name := range want {
@@ -465,9 +464,8 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 // project's route, {il_restricted_project}, as c-v2-tenfold's mix reads it, since the largest
 // project's answers it 404) and as the walk reader (v2WalkReader); each reader's forms named with
 // its mark after the route's prefix and priority-none, priority-all, priority-levels, priority-3 or
-// advances-none, each paging by offset from 0. A form that c-v2-tenfold's mix names too is the
-// same line there, so v2-explain reads it once; the advances=none forms are the gate's alone; and
-// every issue-list mix's checks hold it (checkIssueListMix).
+// advances-none, each paging by offset from 0. Concrete values enumerated from the load mix
+// match these gate paths, which v2-explain reads once.
 func TestTheV2PriorityGateMixNamesEachReaderOnBothRoutes(t *testing.T) {
 	mix := checkIssueListMix(t, issueListV2PriorityGateMixName)
 	type line struct {
@@ -513,8 +511,8 @@ func TestTheV2PriorityGateMixNamesEachReaderOnBothRoutes(t *testing.T) {
 	for name := range want {
 		t.Errorf("the mix holds no line of the form %s", name)
 	}
-	if shared != 24 {
-		t.Errorf("c-v2-tenfold's mix names %d of the gate's forms, want the 6 every priority level forms of its three readers, the 16 four-level and priority=3 forms of its four readers and the walk reader's 2 priority=none forms", shared)
+	if shared != 0 {
+		t.Errorf("gate-only concrete paths unexpectedly became %d scheduled aggregate forms", shared)
 	}
 }
 
@@ -815,10 +813,6 @@ var v2TenfoldCountChecks = []string{"check:private-projects", "check:token-reade
 // of the project's route held to its project, the largest for every reader but the restricted
 // reader, who reads its one project, which no form of GET /api/v2/issues is.
 func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
-	mix, err := loadRouteMix(issueListV2TenfoldMixName)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const (
 		outsideRule    = "select p.key from projects p where p.visibility = 'public'"
 		bigProject     = "i.project_key = :'big_project'"
@@ -882,11 +876,17 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 			}
 		}
 	}
-	for _, rt := range mix.Routes {
-		if forms[rt.Caller] != 1 {
-			t.Errorf("%s holds %d statements of the form %s, want one", v2TenfoldCountsName, forms[rt.Caller], rt.Caller)
+	corpusPath := filepath.Join(t.TempDir(), "corpus.json")
+	writeFixtureJSON(t, corpusPath, testIssueListCorpus())
+	rendered, err := issueListFormLines(issueListV2TenfoldMixName, corpusPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range concreteIssueListForms(rendered) {
+		if forms[f.Form] != 1 {
+			t.Errorf("%s holds %d statements of %s, want one", v2TenfoldCountsName, forms[f.Form], f.Form)
 		}
-		delete(forms, rt.Caller)
+		delete(forms, f.Form)
 	}
 	for name := range forms {
 		t.Errorf("%s counts %s, which is no form of %s", v2TenfoldCountsName, name, issueListV2TenfoldMixName)
@@ -1170,25 +1170,31 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rt := range mix.Routes {
-		if strings.HasSuffix(rt.Caller, "-changed-after") || strings.Contains(rt.Template, "route_status=") {
-			continue
+	for _, aggregate := range mix.Routes {
+		requests := []route{aggregate}
+		if aggregate.cycle != nil {
+			requests = aggregate.cycle.routes
 		}
-		as := who{person: rt.person}
-		if rt.Identity == identityToken {
-			as = who{token: tokens[issuelistseed.Login(0)]}
-		}
-		path := rt.render(seedIssue{}, "", "")
-		res := a.callForm(ctx, path, as, rt.form)
-		var page struct {
-			Total *int64 `json:"total"`
-		}
-		if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &page) != nil || page.Total == nil {
-			t.Errorf("%s: GET %s answered %d with no total (%v): %s", rt.Caller, path, res.status, res.err, trunc(res.body))
-			continue
-		}
-		if want := count(rt.Caller); *page.Total != want {
-			t.Errorf("%s: GET %s as %s answered the total %d, and its count by SQL is %d", rt.Caller, path, rt.Identity, *page.Total, want)
+		for _, rt := range requests {
+			if strings.HasSuffix(rt.Caller, "-changed-after") || strings.Contains(rt.Template, "route_status=") {
+				continue
+			}
+			as := who{person: rt.person}
+			if rt.Identity == identityToken {
+				as = who{token: tokens[issuelistseed.Login(0)]}
+			}
+			path := rt.render(seedIssue{}, "", "")
+			res := a.callForm(ctx, path, as, rt.form)
+			var page struct {
+				Total *int64 `json:"total"`
+			}
+			if res.err != nil || res.status != http.StatusOK || json.Unmarshal(res.body, &page) != nil || page.Total == nil {
+				t.Errorf("%s: GET %s answered %d with no total (%v): %s", rt.Caller, path, res.status, res.err, trunc(res.body))
+				continue
+			}
+			if want := count(rt.Caller); *page.Total != want {
+				t.Errorf("%s: GET %s as %s answered the total %d, and its count by SQL is %d", rt.Caller, path, rt.Identity, *page.Total, want)
+			}
 		}
 	}
 }
@@ -1210,6 +1216,8 @@ func TestTheIssueListMixRefusesAWrongWordByItsLine(t *testing.T) {
 		"a malformed login":        "1 v1-x person:Person-0 GET /api/v1/issues?pinned=true gzip trees",
 		"a login with no number":   "1 v1-x person:person- GET /api/v1/issues?pinned=true gzip trees",
 		"a token of a fixed login": "1 v1-x token:person-0 GET /api/v1/issues identity",
+		"a cycle without offset":   "1 v2-x token GET /api/v2/issues?priority=0 identity cycle-priority",
+		"a cycle with own":         "1 v2-x token GET /api/v2/issues?advances={il_largest_priority}&own=true&offset={il_page_offset} identity cycle-advances",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := parseRouteMix("test", "# header\n1 other agent GET /api/v1/projects\n"+line+"\n")
@@ -2121,4 +2129,342 @@ func TestTheV2TotalsCompareEachPagesTotalWithItsFormsCount(t *testing.T) {
 			t.Errorf("the table lacks %q:\n%s", want, table)
 		}
 	})
+}
+
+func TestTheV2FilterCyclesKeepOriginalValuesAndIndependentPages(t *testing.T) {
+	for _, tc := range []struct {
+		cycle, query string
+		want         []string
+	}{
+		{"cycle-priority", "priority=0", []string{"0", "none", "0", "0,1,2,3,none", "0", "0,1,2,3", "0", "3"}},
+		{"cycle-advances", "advances={il_largest_priority}", []string{"priority-01", "none"}},
+	} {
+		t.Run(tc.cycle, func(t *testing.T) {
+			mix := mustMix(t, "1 v2-cycle token GET /api/v2/issues?"+tc.query+"&limit=2&offset={il_page_offset} identity "+tc.cycle)
+			if err := bindIssueList(testIssueListCorpus(), "test", mix); err != nil {
+				t.Fatal(err)
+			}
+			var seen []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				value := strings.Join(q["priority"], ",")
+				if value == "" {
+					value = q.Get("advances")
+				}
+				seen = append(seen, value+"@"+q.Get("offset"))
+				if !strings.HasPrefix(r.UserAgent(), "loadgen-issue-list/v2-cycle/") || strings.Contains(r.UserAgent(), "priority-01") {
+					t.Errorf("request evidence is %q, want a value label without the priority ID", r.UserAgent())
+				}
+				total := 5
+				if value == "none" {
+					total = 1
+				}
+				offset, _ := strconv.Atoi(q.Get("offset"))
+				n := max(0, min(2, total-offset))
+				fmt.Fprintf(w, `{"items":[%s],"total":%d,"limit":2}`, strings.TrimSuffix(strings.Repeat("{},", n), ","), total)
+			}))
+			defer srv.Close()
+			a := newAPI(srv.URL, "token", 4)
+			var recs []reqRec
+			for range len(tc.want) * 2 {
+				rt := mix.Routes[0].nextRequest()
+				res, outcome := rt.send(context.Background(), a, rt.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+				recs = append(recs, requestRecord(rt, res, outcome))
+			}
+			var want []string
+			offsets := map[string]int{}
+			for range 2 {
+				for _, value := range tc.want {
+					offset := offsets[value]
+					want = append(want, value+"@"+strconv.Itoa(offset))
+					if value == "none" || offset == 4 {
+						offsets[value] = 0
+					} else {
+						offsets[value] += 2
+					}
+				}
+			}
+			if !slices.Equal(seen, want) {
+				t.Fatalf("sent %v, want %v", seen, want)
+			}
+			sum := summarizeRequests(recs, 0, nil, 1, 10)
+			if sum.Sent != len(want) || len(sum.Routes) != 1 || sum.Routes[mix.Routes[0].Name].Count != len(want) {
+				t.Fatalf("cycle changed the aggregate request count or name: %+v", sum)
+			}
+		})
+	}
+}
+
+func TestTheV2FilterCycleLateResponsesUpdateOnlyTheirOwnPager(t *testing.T) {
+	mix := mustMix(t, "1 v2-priority token GET /api/v2/issues?priority=0&limit=2&offset={il_page_offset} identity cycle-priority")
+	if err := bindIssueList(testIssueListCorpus(), "test", mix); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("priority") == "0" {
+			close(started)
+			<-release
+			io.WriteString(w, `{"items":[{},{}],"total":5,"limit":2}`)
+			return
+		}
+		io.WriteString(w, `{"items":[{}],"total":1,"limit":2}`)
+	}))
+	defer srv.Close()
+	a := newAPI(srv.URL, "token", 4)
+	first := mix.Routes[0].nextRequest()
+	path := first.render(seedIssue{}, "", "")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		first.send(context.Background(), a, path, who{token: "dsp_token_of_person-0"})
+	}()
+	<-started
+	second := mix.Routes[0].nextRequest()
+	second.send(context.Background(), a, second.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+	for range 6 {
+		mix.Routes[0].nextRequest()
+	}
+	close(release)
+	<-done
+	if next := mix.Routes[0].nextRequest().render(seedIssue{}, "", ""); !strings.Contains(next, "priority=0&") || !strings.HasSuffix(next, "offset=2") {
+		t.Fatalf("late original response left its next request at %s, want priority=0 offset=2", next)
+	}
+	if next := mix.Routes[0].nextRequest().render(seedIssue{}, "", ""); !strings.Contains(next, "priority=none&") || !strings.HasSuffix(next, "offset=0") {
+		t.Fatalf("original response changed the none pager: %s", next)
+	}
+}
+
+func TestTheV2FilterCyclesPreserveTheAggregateSchedule(t *testing.T) {
+	draw := func(cycle bool) (arrivals, values []string) {
+		line := "1 v2-priority agent GET /api/v2/issues?priority=0&limit=2&offset={il_page_offset} identity"
+		if cycle {
+			line += " cycle-priority"
+		}
+		mix := mustMix(t, line+"\n1 v2-open agent GET /api/v2/issues?open=true&limit=2&offset={il_page_offset} identity")
+		if err := bindIssueList(testIssueListCorpus(), "test", mix); err != nil {
+			t.Fatal(err)
+		}
+		st := newStep(runConfig{sessions: 1, requests: 2, duration: time.Minute, routes: mix, rngSeed: 41}, planFixtureSeed(1), log.New(io.Discard, "", 0), 0)
+		st.openWindow(time.Time{})
+		openLoopPlan(41, requestStream, st.ratePlan(2), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, _ bool) bool {
+			rt, _ := st.requestPath(st.pops[0], r)
+			_ = st.cfg.requestIdentity(rt, r)
+			arrivals = append(arrivals, fmt.Sprintf("%d %s", at.UnixNano(), rt.Name))
+			if strings.HasPrefix(rt.Name, "v2-priority ") {
+				values = append(values, rt.value)
+			}
+			return true
+		})
+		return arrivals, values
+	}
+	plain, _ := draw(false)
+	cycled, values := draw(true)
+	if len(plain) == 0 || !slices.Equal(plain, cycled) {
+		t.Fatalf("cycling changed aggregate arrivals:\nplain %v\ncycle %v", plain, cycled)
+	}
+	order := []string{"0", "none", "0", "all", "0", "levels", "0", "3"}
+	if len(values) < len(order) {
+		t.Fatalf("the scheduler sent %d requests of the cycled form, want at least one whole cycle of %d", len(values), len(order))
+	}
+	for i, value := range values {
+		if value != order[i%len(order)] {
+			t.Fatalf("the scheduler sent value %q as the cycled form's request %d, want %q: %v", value, i, order[i%len(order)], values)
+		}
+	}
+}
+
+func TestTheV2FormsEnumerateConcreteValuesWithoutSchedulingThem(t *testing.T) {
+	corpusPath := filepath.Join(t.TempDir(), "corpus.json")
+	writeFixtureJSON(t, corpusPath, testIssueListCorpus())
+	forms, err := issueListFormLines(issueListV2TenfoldMixName, corpusPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0.0
+	for _, form := range forms {
+		total += form.Rate
+	}
+	concrete := concreteIssueListForms(forms)
+	if len(forms) != 53 || total != 53 || len(concrete) != 93 {
+		t.Fatalf("scheduled %d forms at %g/s and enumerated %d value paths, want 53 at 53/s and 93 paths", len(forms), total, len(concrete))
+	}
+	paths := map[string]string{}
+	for _, f := range concrete {
+		paths[f.Form] = f.Path
+	}
+	for name, want := range map[string]string{
+		"v2-priority":           "/api/v2/issues?priority=0&limit=250&offset=0",
+		"v2-priority-none":      "/api/v2/issues?priority=none&limit=250&offset=0",
+		"v2-priority-all":       "/api/v2/issues?priority=0&priority=1&priority=2&priority=3&priority=none&limit=250&offset=0",
+		"v2-priority-levels":    "/api/v2/issues?priority=0&priority=1&priority=2&priority=3&limit=250&offset=0",
+		"v2-priority-3":         "/api/v2/issues?priority=3&limit=250&offset=0",
+		"v2-walk-advances":      "/api/v2/issues?advances=priority-01&limit=250&offset=0",
+		"v2-walk-advances-none": "/api/v2/issues?advances=none&limit=250&offset=0",
+	} {
+		if paths[name] != want {
+			t.Errorf("%s enumerated %q, want %q", name, paths[name], want)
+		}
+	}
+}
+
+func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
+	source, err := os.ReadFile(heapOnlyScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions, _, found := strings.Cut(string(source), "# ---- main ")
+	if !found {
+		t.Fatal("cannot load the harness functions")
+	}
+	for _, tc := range []struct {
+		name, output string
+		status       int
+	}{
+		{"set aside", "probe: PASS\nIS SET ASIDE\nstep issue-lists done in 1s", 0},
+		{"step command failed", "probe: PASS\nruntime failed", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			script := definitions + `
+mode=v2-tenfold
+work=$TEST_WORK
+out=$work/out
+bucket=gs://fixture/run
+LOADTEST_ROOT=$work/root
+lt=$work/runtime
+events=1 sessions=1 requests=1 warmup=0 duration=0 mix=fixture
+mkdir -p "$out" "$lt" "$LOADTEST_ROOT/runs/issue-lists" "$work/upload/visibility"
+gcloud() {
+  local destination=${@: -1} source=${@: -2:1}
+  destination=${destination#gs://fixture/run/}
+  mkdir -p "$work/upload/$(dirname "$destination")"
+  cp "$source" "$work/upload/$destination"
+}
+disk_watch_start() { :; }
+disk_watch_stop() { :; }
+cgroup_reading() { echo fixture; }
+cat >"$lt/run-step.sh" <<'RUNTIME'
+#!/bin/bash
+dir=$LOADTEST_ROOT/runs/issue-lists
+printf '%s\n' '{"skipped":false,"reading":{"reading":"after the updates","at":"2026-12-20T12:00:00Z","relpages":1000,"relallvisible":400,"autovacuum_count":3}}' >"$dir/start-state.json"
+printf '%s\n' '{"reading":"after the updates","at":"2026-12-20T12:00:00Z","relpages":1000,"relallvisible":400,"autovacuum_count":3}' >"$dir/visibility-start.jsonl"
+mkdir -p "$TEST_WORK/out/visibility"
+printf '%s\n' '{"reading":"window start","at":"2026-12-20T12:05:00Z","relpages":1000,"relallvisible":388,"autovacuum_count":3}' '{"reading":"window end","at":"2026-12-20T12:35:00Z","relpages":1000,"relallvisible":500,"autovacuum_count":3}' >"$TEST_WORK/out/visibility/window.jsonl"
+printf '%s\n' "$TEST_OUTPUT"
+exit "$TEST_STATUS"
+RUNTIME
+chmod +x "$lt/run-step.sh"
+export LOADTEST_ROOT
+load_step
+`
+			scriptPath := filepath.Join(work, "run.sh")
+			if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", scriptPath)
+			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_OUTPUT="+tc.output, "TEST_STATUS="+strconv.Itoa(tc.status))
+			output, runErr := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(runErr, &exit) || exit.ExitCode() != 4 {
+				t.Fatalf("harness status %v, want infrastructure refusal 4:\n%s", runErr, output)
+			}
+			if _, err := os.Stat(filepath.Join(work, "upload", "start-state.json")); err != nil {
+				t.Fatalf("start state was lost on %s: %v\n%s", tc.name, err, output)
+			}
+			var rep issueListReport
+			if err := rep.withVisibility(filepath.Join(work, "upload", "visibility", "readings.jsonl")); err != nil {
+				t.Fatalf("retained readings cannot be judged: %v\n%s", err, output)
+			}
+			if pass, why := rep.recovery(); pass || !strings.Contains(why, "38.80%") {
+				t.Fatalf("retained control recovery = %t (%s), want the original 38.80%% failure", pass, why)
+			}
+		})
+	}
+}
+
+func TestTheV2AddedValueStrideSpansTheAnswerAndShiftsItsStart(t *testing.T) {
+	p := newFormPager(pageOffsetHole, 0)
+	p.stride = true
+	var sent []int64
+	for range 36 {
+		offset := p.next.Load()
+		sent = append(sent, offset)
+		items := min(int64(250), 163710-offset)
+		body := fmt.Appendf(nil, `{"items":[%s],"total":163710,"limit":250}`, strings.TrimSuffix(strings.Repeat("{},", int(items)), ","))
+		p.observe("/api/v2/issues?offset="+strconv.FormatInt(offset, 10), callResult{status: 200, body: body})
+	}
+	if sent[0] != 0 || sent[1] != 5250 || sent[32] != 163500 || sent[33] != 0 || sent[34] != 250 {
+		t.Fatalf("stride did not span 655 pages in 33 turns then shift: %v", sent)
+	}
+}
+
+func TestTheV2CycleWindowResetIsolatesWarmupResponses(t *testing.T) {
+	mix := mustMix(t, "1 v2-priority agent GET /api/v2/issues?priority=0&limit=2&offset={il_page_offset} identity cycle-priority")
+	if err := bindIssueList(testIssueListCorpus(), "test", mix); err != nil {
+		t.Fatal(err)
+	}
+	old := mix.Routes[0].nextRequest()
+	old.form.pager.next.Store(4)
+	resetIssueListCycles(mix)
+	old.form.pager.observe("/api/v2/issues?offset=4", callResult{status: 200, body: []byte(`{"items":[{},{}],"total":20,"limit":2}`)})
+	next := mix.Routes[0].nextRequest()
+	if next.value != "0" || next.form.pager.next.Load() != 0 {
+		t.Fatalf("warm-up reply moved the window's first request: value %s offset %d", next.value, next.form.pager.next.Load())
+	}
+}
+
+func TestTheV2OriginalValuePagesInOrderWithinItsWeightedSlots(t *testing.T) {
+	mix := mustMix(t, "1 v2-priority token GET /api/v2/issues?priority=0&limit=250&offset={il_page_offset} identity cycle-priority")
+	if err := bindIssueList(testIssueListCorpus(), "test", mix); err != nil {
+		t.Fatal(err)
+	}
+	own := 0
+	for range 16 {
+		request := mix.Routes[0].nextRequest()
+		if request.value != "0" {
+			continue
+		}
+		path := request.render(seedIssue{}, "", "")
+		u, err := url.Parse(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := u.Query().Get("offset"); got != strconv.Itoa(own*250) {
+			t.Fatalf("original turn %d read offset %s, want %d rather than a stride", own, got, own*250)
+		}
+		body := fmt.Appendf(nil, `{"items":[%s],"total":163710,"limit":250}`, strings.TrimSuffix(strings.Repeat("{},", 250), ","))
+		request.form.pager.observe(path, callResult{status: 200, body: body})
+		own++
+	}
+	if own != 8 {
+		t.Fatalf("original received %d of 16 slots, want 8", own)
+	}
+}
+
+func TestTheV2TotalsRequirePastEndForEveryCycledValue(t *testing.T) {
+	dir := t.TempDir()
+	forms, pages := filepath.Join(dir, "forms.jsonl"), filepath.Join(dir, "pages.jsonl")
+	if err := os.WriteFile(forms, []byte(`{"form":"v2-advances","values":[{"form":"v2-advances","value":"id","path":"/api/v2/issues?advances=fixture"},{"form":"v2-advances-none","value":"none","path":"/api/v2/issues?advances=none"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	control := `{"form":"v2-advances","page":0,"past_end":true,"status":200,"count":1,"has_total":true,"total":1}
+{"form":"v2-advances-none","page":0,"past_end":true,"status":200,"count":7,"has_total":true,"total":7}
+`
+	for _, missing := range []bool{false, true} {
+		body := control
+		if missing {
+			body = strings.Replace(body, `"form":"v2-advances-none","page":0,"past_end":true`, `"form":"v2-advances-none","page":0,"past_end":false`, 1)
+		}
+		if err := os.WriteFile(pages, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		totals, err := issueListTotals(forms, pages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(totals) != 2 || !totals[0].Pass || totals[1].Pass == missing || totals[1].Count == nil || *totals[1].Count != 7 {
+			t.Fatalf("missing value past-end %t: totals %+v, want original pass and independent none verdict", missing, totals)
+		}
+	}
 }

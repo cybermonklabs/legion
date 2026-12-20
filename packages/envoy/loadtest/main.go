@@ -42,8 +42,8 @@ commands:
                    or more and the 5xx count (status 500 or more, or aborted=true) from Dispatch's
                    access log, or under -issue-list or a mix of its forms the issue list's report;
                    -judge holds each to the read limits and exits 1 on a route that fails
-  issue-list-forms each form of a route mix as the load client sends it over the issue list's
-                   corpus, one JSON line a form: rate, rendered path, identity, encoding and trees
+  issue-list-forms each scheduled form with nested value paths over the issue-list corpus;
+                   -concrete-values lists each value path separately for counts and EXPLAIN
   issue-list-totals
                    c-v2-tenfold's totals after the window: each page's total beside its form's
                    count by SQL, each form's verdict into -json and their table on stdout

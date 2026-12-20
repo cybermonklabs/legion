@@ -896,6 +896,13 @@ func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 				n -= len(ms) + faults
 			}
 			lines = append(lines, slices.Repeat([]accessLine{lineOf(rt, 40, http.StatusOK)}, n)...)
+			if rt.cycle != nil {
+				for _, request := range rt.cycle.routes {
+					line := lineOf(rt, 40, http.StatusOK)
+					line.UserAgent += "/" + request.value + "/0/1/250"
+					lines = append(lines, slices.Repeat([]accessLine{line}, 100)...)
+				}
+			}
 		}
 		return lines
 	}
@@ -949,7 +956,7 @@ func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 			if strings.Contains(text, "size classes of GET /api/v1/issues") {
 				t.Errorf("the report gives the size classes' shares:\n%s", text)
 			}
-			rows := len(rep.Routes) + len(rep.Forms)
+			rows := rep.rows()
 			if c.fail == "" {
 				if want := fmt.Sprintf("PASS: every one of %d rows of the /api/v2 issue list meets the read limits", rows); verdict != nil || !strings.Contains(text, want) {
 					t.Fatalf("the control's verdict is %v, want %q:\n%s", verdict, want, text)
@@ -1012,6 +1019,13 @@ func TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone(t *testing.T) {
 					fields["route"], fields["path"] = "/api/v2/projects/{key}/issues", "/api/v2/projects/P01/issues"
 				}
 				text = append(text, withFields(v2, fields))
+				if rt.cycle != nil {
+					for _, request := range rt.cycle.routes {
+						valueFields := maps.Clone(fields)
+						valueFields["user_agent"] += "/" + request.value + "/0/1/250"
+						text = append(text, withFields(v2, valueFields))
+					}
+				}
 			}
 		}
 		return linesOf(t, text...)
@@ -1090,7 +1104,7 @@ func TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone(t *testing.T) {
 			if !strings.Contains(row, " | "+verdictCell(c.whole)+" | ") || !strings.HasSuffix(row, " | "+verdictCell(c.last)+" |") {
 				t.Errorf("the form %s's line is %q, want its whole window's verdict %q and then its last 5 minutes' %q", c.form, row, verdictCell(c.whole), verdictCell(c.last))
 			}
-			rows := len(rep.Routes) + len(rep.Forms)
+			rows := rep.rows()
 			if c.verdict == "" {
 				if want := fmt.Sprintf("PASS: every one of %d rows of the /api/v2 issue list meets the read limits over the whole window, and over %s, judged alone", rows, spanWords); verdict != nil || !strings.Contains(text, want) {
 					t.Fatalf("the control's verdict is %v, want %q:\n%s", verdict, want, text)
@@ -1207,6 +1221,13 @@ func v2FormLines(t *testing.T, mix routeMix, n int) []accessLine {
 			fields["route"], fields["path"] = "/api/v2/projects/{key}/issues", "/api/v2/projects/P01/issues"
 		}
 		text = append(text, slices.Repeat([]string{withFields(v2, fields)}, n)...)
+		if rt.cycle != nil {
+			for _, request := range rt.cycle.routes {
+				valueFields := maps.Clone(fields)
+				valueFields["user_agent"] += "/" + request.value + "/0/1/250"
+				text = append(text, slices.Repeat([]string{withFields(v2, valueFields)}, n)...)
+			}
+		}
 	}
 	return linesOf(t, text...)
 }
@@ -1353,7 +1374,17 @@ func TestTheV2FormsJudgeFailsAFormWhosePagerReachedNoLastPage(t *testing.T) {
 		case "v2-status":
 			cursor = `, "cursor": {"pages": 96, "refusals": 0, "faults": 3, "last_pages": 1}`
 		}
-		routes[rt.Name] = `{"count": 100` + cursor + `}`
+		values := ""
+		count := 100
+		if rt.cycle != nil {
+			var entries []string
+			for _, request := range rt.cycle.routes {
+				entries = append(entries, strconv.Quote(request.value)+`: {"count":100,"cursor":{"pages":99,"last_pages":1}}`)
+			}
+			values = `, "values": {` + strings.Join(entries, ",") + `}`
+			count *= len(rt.cycle.routes) + 1
+		}
+		routes[rt.Name] = fmt.Sprintf(`{"count": %d`, count) + cursor + values + `}`
 	}
 	var entries []string
 	for name, route := range routes {
@@ -1412,5 +1443,146 @@ func TestTheV2FormsJudgeFailsAFormWhosePagerReachedNoLastPage(t *testing.T) {
 	out.Reset()
 	if err := issueListVerdict(&out, &plain, true, true, true); err != nil || strings.Contains(out.String(), "pager") {
 		t.Fatalf("with no pager known the verdict is %v, want a pass that names no pager:\n%s", err, out.String())
+	}
+}
+
+func TestTheV2FormsJudgeSeparatesValueLatencyAndMissingValues(t *testing.T) {
+	mix := mustMix(t, "1 v2-priority token GET /api/v2/issues?priority=0&limit=250&offset={il_page_offset} identity cycle-priority")
+	end := time.Date(2026, 12, 20, 12, 30, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, want string
+		slow, gone bool
+	}{
+		{"all values measured", "", false, false},
+		{"slow value hidden by fast siblings", "p95 400 ms is over 300 ms", true, false},
+		{"required value unmeasured", unmeasured, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var lines []accessLine
+			for _, value := range []string{"0", "none", "all", "levels", "3"} {
+				if tc.gone && value == "none" {
+					continue
+				}
+				for i := range 100 {
+					ms := int64(40)
+					if tc.slow && value == "none" && i < 6 {
+						ms = 400
+					}
+					lines = append(lines, accessLine{At: end.Add(-time.Minute), Method: "GET", Route: "/api/v2/issues",
+						UserAgent: "loadgen-issue-list/v2-priority/" + value, Status: 200, ElapsedMs: ms})
+				}
+			}
+			rep := reportOf(t, lines, &mix, nil)
+			if err := rep.keepV2Forms(&mix); err != nil {
+				t.Fatal(err)
+			}
+			if err := rep.withLastSpan(lines, &mix, end); err != nil {
+				t.Fatal(err)
+			}
+			rep.judgeRows(true)
+			rep.Last.judgeRows(true)
+			if aggregate := rowNamed(t, rep.Forms, "v2-priority"); aggregate.P95Ms != 40 || len(aggregate.Failures) != 0 {
+				t.Fatalf("aggregate should pass while siblings hide the defect: %+v", aggregate)
+			}
+			for _, rows := range [][]issueListRow{rep.Values, rep.Last.Values} {
+				value := rowNamed(t, rows, "v2-priority/none")
+				if got := strings.Join(value.Failures, "; "); (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) {
+					t.Fatalf("none value failures %q, want %q", got, tc.want)
+				}
+				if !tc.gone && (value.Completed != 100 || value.P50Ms != 40) {
+					t.Fatalf("none value did not retain its own count/percentiles: %+v", value)
+				}
+			}
+			var out strings.Builder
+			_ = issueListVerdict(&out, &rep, true, true, false)
+			if !strings.Contains(out.String(), "| `v2-priority/none` |") {
+				t.Fatalf("report omitted consumer-visible value row:\n%s", out.String())
+			}
+		})
+	}
+}
+
+func TestTheV2ValueCoverageRejectsMissingPagesAndReportsOffsetQuarters(t *testing.T) {
+	mix := mustMix(t, "1 v2-priority token GET /api/v2/issues?priority=0&limit=250&offset={il_page_offset} identity cycle-priority")
+	for _, tc := range []struct {
+		name, fail string
+		drop       int64
+		lastPages  int
+	}{
+		{"ordered original and strided siblings", "", -1, 1},
+		{"original missing an interior page", "did not read every ordered page", 250, 1},
+		{"a sibling never reached its last page", "value pager reached no last page", -1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var lines []accessLine
+			pagers := map[string]*cursorSummary{mix.Routes[0].Name: {Pages: 4, LastPages: 1}}
+			for _, value := range []string{"0", "none", "all", "levels", "3"} {
+				lastPages := 1
+				if value == "none" {
+					lastPages = tc.lastPages
+				}
+				pagers[mix.Routes[0].Name+"/"+value] = &cursorSummary{Pages: 3, LastPages: lastPages}
+				for _, offset := range []int64{0, 250, 500, 750} {
+					if value == "0" && offset == tc.drop {
+						continue
+					}
+					ms := int64(40)
+					if offset == 750 {
+						ms = 90
+					}
+					lines = append(lines, accessLine{Method: "GET", Route: "/api/v2/issues", Status: 200, ElapsedMs: ms,
+						UserAgent: fmt.Sprintf("loadgen-issue-list/v2-priority/%s/%d/1000/250", value, offset)})
+				}
+			}
+			rep := reportOf(t, lines, &mix, nil)
+			if err := rep.keepV2Forms(&mix); err != nil {
+				t.Fatal(err)
+			}
+			rep.withPagers(&mix, pagers)
+			failed := rep.judgePagers()
+			var out strings.Builder
+			_ = issueListVerdict(&out, &rep, false, true, true)
+			failures := ""
+			for _, row := range rep.Values {
+				failures += strings.Join(row.Failures, "; ")
+			}
+			if (len(failed) == 0) != (tc.fail == "") || tc.fail != "" && !strings.Contains(failures, tc.fail) {
+				t.Fatalf("coverage failures %v (%s), want %q:\n%s", failed, failures, tc.fail, out.String())
+			}
+			value := rowNamed(t, rep.Values, "v2-priority/levels")
+			if value.PageCount != 4 || value.LastOffset != 750 || value.FirstQuarterMs.P95 != 40 || value.LastQuarterMs.P95 != 90 {
+				t.Fatalf("offset evidence lost its first/last quarter: %+v", value)
+			}
+			if !strings.Contains(out.String(), "| v2-priority/levels | 4 | 750 | 40 | 90 |") {
+				t.Fatalf("report omitted offset coverage:\n%s", out.String())
+			}
+		})
+	}
+}
+
+func TestTheV2SummaryKeepsValueOffersAndPagerOutcomes(t *testing.T) {
+	mix := mustMix(t, "1 v2-advances token GET /api/v2/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity cycle-advances")
+	if err := bindIssueList(testIssueListCorpus(), "test", mix); err != nil {
+		t.Fatal(err)
+	}
+	var records []reqRec
+	for _, outcome := range []string{cursorPage, cursorLast, cursorLast, cursorFault} {
+		request := mix.Routes[0].nextRequest()
+		records = append(records, requestRecord(request, callResult{status: 200}, outcome))
+	}
+	summary := summarizeRequests(records, 0, nil, 1, 4)
+	path := filepath.Join(t.TempDir(), "summary.json")
+	writeFixtureJSON(t, path, struct {
+		Requests requestsSummary `json:"requests"`
+	}{summary})
+	offers, pagers, err := summaryOffered(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := mix.Routes[0].Name
+	if offers[name] != 4 || offers[name+"/id"] != 2 || offers[name+"/none"] != 2 ||
+		pagers[name+"/id"] == nil || pagers[name+"/id"].LastPages != 1 ||
+		pagers[name+"/none"] == nil || pagers[name+"/none"].Faults != 1 {
+		t.Fatalf("value offers/outcomes differ from aggregate records: offers=%v pagers=%v", offers, pagers)
 	}
 }

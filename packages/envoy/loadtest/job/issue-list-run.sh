@@ -164,7 +164,7 @@
 #   v2-tenfold    c-v2-tenfold, R7's run of the /api/v2 list at ten times the data, at
 #                 ISSUE_LIST_SIDE's commit in load's Job shape: v2-explain's setup and seed
 #                 (routes-INFRA-7548-v2-tenfold.txt over the Tenfold corpus), no EXPLAIN, and
-#                 load's step at the mix's 73 requests a second (each form at 1 a second, the plain
+#                 load's step at the mix's 53 requests a second (each form at 1 a second, the plain
 #                 forms too, as the mix's header says), load's sessions, writes and 5-minute
 #                 warm-up, and a 30-minute window. Each form pages through its whole answer at
 #                 limit 250, a page a request in its own slots, and then from its first page again
@@ -172,13 +172,14 @@
 #                 and the changed_after forms by changed_through to changed_complete. Every form
 #                 reads with a person's token, the reader who sees every project but the seed's
 #                 private one (a token sees the public projects alone), but the pinned forms, as
-#                 person-0, who owns every project; the changed_after, priority=0, every priority
-#                 level, four-level, priority=3, advances and advances with own forms read twice
-#                 more, as person-7, on the private project's list, who sees every project, and as
-#                 person-10, whom the seed lists on one small project alone; and the priority=none,
-#                 four-level and priority=3 forms as person-11, the walk reader, whom the seed
-#                 lists on the largest project alone (loadtest/issuelist.go, v2Reader). The step's
-#                 --before-window script, job/v2-tenfold-start-state.sh, makes the start state of
+#                 person-0, who owns every project; the changed_after, priority, advances and
+#                 advances with own forms read twice more, as person-7, on the private project's
+#                 list, who sees every project, and as person-10, whom the seed lists on one small
+#                 project alone. The priority and advances forms also read as person-11, who sees
+#                 the largest project alone. Priority values rotate [0,none,0,all,0,levels,0,3];
+#                 advances values rotate [id,none], with independent pagers. Original values page
+#                 in order and added values stride over their offsets, first and last included.
+#                 The step's --before-window script, job/v2-tenfold-start-state.sh, makes the start state of
 #                 issues after the step's reset and before its probe and warm-up (v2-start-state,
 #                 below): at least 50% of its heap pages not all-visible, read right after its
 #                 updates, before any autovacuum, and each build's own settings of issues back;
@@ -544,10 +545,10 @@ render_mode() {
       # 73 forms of both mixes they read and their last pages with the fills done about 6.5 min,
       # and the gate's 24 forms with them not done and the report about 6 min. The base side
       # (v2-explain-before-gate1, 07:04Z to 08:34Z): the same seed, and an EXPLAIN whose 28 plans
-      # each ran to explain_statement_timeout. [placeholder] Both mixes name 89 forms (73 of the v2
-      # mix and the gate's 16 more), the gate 40: at the head's rates, about 1.5 min more of the
-      # EXPLAIN and 4 min more of the pass with the fills not done; a base side's plans of the 16
-      # forms more are not measured, and each that runs to explain_statement_timeout adds 1 min.
+      # each ran to explain_statement_timeout. [placeholder] The mix enumerates 93 concrete paths,
+      # including all 40 gate paths: at the head's rates, about 2 min more of the EXPLAIN and
+      # 4 min more of the pass with the fills not done. A base-side plan that reaches its timeout
+      # adds 1 min.
       # 4.5 h holds two base runs, the first and one rerun, with the node's start and the clone,
       # under the class's 43,200 s.
       # cpu: load's, since R7 measures in c-limits' Job shape: a CPU request equal to its limit of
@@ -570,7 +571,7 @@ render_mode() {
       # reset's clone of a template ten times as large; the judge and its uploads, [measured] 32 s
       # in load-head-3 (step.log to report.md); and the totals, [placeholder] about 30 min: a
       # second reset, the counts by SQL (a few seconds over Production's corpus, in
-      # TestTheV2TenfoldCountsCountWhatTheFormsKeep), and 67 forms' 20 pages and the page past
+      # TestTheV2TenfoldCountsCountWhatTheFormsKeep), and 87 concrete offset paths' 20 pages and the page past
       # each one's end, and the six changed_after chains (at most a few hundred pages each, the
       # restricted reader's two a page or two) and the page past each one's end, read one at a
       # time, each in about 1 s at most (the base's plain list's p95 was 1,081 ms in INFRA-7641's
@@ -585,8 +586,8 @@ render_mode() {
       class=build-nosandbox disk=local-ssd deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     check-stream)
-      # class: Spot: the run is cheap to rerun, and one pod of it ends inside the 4 h the Spot
-      # class's use rule gives a pod that cannot resume.
+      # class: native Spot, so handler and PostgreSQL schedstat measure CPU rather than skip.
+      # One pod ends inside the Spot class's four-hour use rule.
       # deadline: [measured] 2 h 44 min (9,840 s) with the base in the run check-stream-3, from its
       # pod's start to its end (03:33Z to 06:17Z on 2026-12-04): one D/api test binary at the head
       # and one at the base, each a few minutes, and the Scale(7558) and Scale(75580) corpora
@@ -599,12 +600,13 @@ render_mode() {
       # the run) left the rerun too little time: [measured] the run check-stream-5's first pod was
       # reclaimed at 1 h 51 min (its node's shutdown), and the Job failed with DeadlineExceeded at
       # 4 h.
-      # cpu: [placeholder] 4 requested and 8 at most: the compile of the D/api package and its
-      # dependencies, then one test at a time (the scale tests run alone) and the Job's Postgres.
+      # cpu: all eight CPUs requested and limited for reproducible scheduler CPU accounting.
+      # One compile or test runs at a time beside the Job's Postgres.
       # memory: [placeholder] the D/api test binary's compile (about 2.5 GiB at -N -l in the issue
       # pod, more optimized and with parallel packages), the heap test's process with the 75,580
-      # listing buffered by its control, and Postgres with gVisor's page cache of the corpora.
-      class=spot deadline=21600 cpu_request=4 cpu_limit=8 memory=16Gi timed=false
+      # listing buffered by its control, and PostgreSQL's page cache of the corpora.
+      # Native schedstat is required for the handler and PostgreSQL CPU bounds.
+      class=build-nosandbox-spot deadline=21600 cpu_request=8 cpu_limit=8 memory=16Gi timed=true
       ;;
     v1-same)
       # class: Spot, as check-stream: one pod of it ends inside the 4 h the Spot class's use rule
@@ -731,11 +733,32 @@ render() {
 finished=false
 err_line="" err_cmd=""
 
+v2_retain_visibility() {
+  [ "${mode:-}" = v2-tenfold ] && [ -n "${LOADTEST_ROOT:-}" ] || return 0
+  local dir=$LOADTEST_ROOT/runs/issue-lists file
+  mkdir -p -- "$out/visibility" || return
+  if [ -f "$dir/start-state.json" ]; then
+    cp -- "$dir/start-state.json" "$out/start-state.json" || return
+    gcloud storage cp --quiet "$out/start-state.json" "$bucket/start-state.json" >/dev/null ||
+      note "could not retain start-state.json"
+  fi
+  local -a readings=()
+  for file in "$dir/visibility-start.jsonl" "$out/visibility/window.jsonl"; do
+    [ ! -f "$file" ] || readings+=("$file")
+  done
+  if ((${#readings[@]} > 0)); then
+    cat -- "${readings[@]}" >"$out/visibility/readings.jsonl" || return
+    gcloud storage cp --quiet "$out/visibility/readings.jsonl" "$bucket/visibility/readings.jsonl" >/dev/null ||
+      note "could not retain visibility/readings.jsonl"
+  fi
+}
+
 # copy_logs: every log the run has written so far (this script's, the stack's and the Job's
 # Postgres's) to the run's prefix as logs.tgz, so the run's own words outlive the pod, whose disk
 # goes with it. A copy that fails is said and changes nothing else.
 copy_logs() {
   [ -n "${bucket:-}" ] && [ -d "${work:-}" ] || return 0
+  v2_retain_visibility
   local dirs=() d
   for d in out root/logs root/pg/log testpg; do [ ! -d "$work/$d" ] || dirs+=("$d"); done
   ((${#dirs[@]} > 0)) || return 0
@@ -1745,8 +1768,12 @@ load_setup() {
   # The step's request rate is the mix's rates summed (each form's weight is its rate a second),
   # which its header names as --requests, both to two decimals.
   forms=$out/issue-list-forms.jsonl
-  mix_forms "$mix" "$forms"
-  requests=$(jq -r .rate "$forms" | awk '{ s += $1 } END { printf "%.2f", s }')
+  scheduled_forms=$out/issue-list-scheduled-forms.jsonl
+  mix_forms "$mix" "$scheduled_forms"
+  "$lt/stack.sh" loadgen issue-list-forms -mix "$mix" -issue-list-corpus "$LOADTEST_ROOT/issue-list-corpus.json" -concrete-values >"$forms" ||
+    fail "could not enumerate the mix's concrete value paths"
+  upload "$forms"
+  requests=$(jq -r .rate "$scheduled_forms" | awk '{ s += $1 } END { printf "%.2f", s }')
   named=$(grep -oE -- '--requests [0-9.]+' "$mix" | awk '{ printf "%.2f", $2; exit }')
   [ "$requests" = "$named" ] || fail "the mix's rates sum to $requests a second, and its header names --requests $named"
 }
@@ -2642,9 +2669,7 @@ run_v2_tenfold() {
   reader=$!
   load_step "$lt/job/v2-tenfold-start-state.sh"
   wait "$reader" || fail "the reader of the all-visible share of issues at the window's start and end did not take both readings (visibility/reader.log in logs.tgz)"
-  cat -- "$step/visibility-start.jsonl" "$out/visibility/window.jsonl" >"$out/visibility/readings.jsonl"
-  cp -- "$step/start-state.json" "$out/start-state.json"
-  upload "$out/start-state.json"
+  v2_retain_visibility
   from=$(jq -er .window_start "$step/meta.json") || fail "the step's meta.json names no window_start"
   to=$(jq -er .window_end "$step/meta.json") || fail "the step's meta.json names no window_end"
   judge=(-log "$step/dispatch.log" -from "$from" -to "$to" -mix "$mix" -summary "$step/summary.json" -samples "$step/samples.json"
@@ -2682,7 +2707,8 @@ run_v2_tenfold() {
     {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, base_commit: $base, postgres: $postgres, locale: $locale, mix: $mix,
      corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues, private_project}),
      window: {from: $from, to: $to}, start_state: $start[0], visibility: $visibility,
-     judge: {command: $command, verdict: $judged, rows: ($report | judge_rows)},
+     judge: {command: $command, verdict: $judged, rows: ($report | judge_rows),
+       value_paging_report: ($report | split("\n") | map(select(startswith("| v2-") or startswith("### Value paging") or startswith("### Last five minutes: value paging"))))},
      totals: {how: $how, verdict: (if all($totals[0][]; .pass) then "pass" else "fail" end), forms: [$totals[0][] | .pages |= ((. // []) | map(del(.form)))]}}' \
     >"$out/v2-tenfold.json" || fail "could not write v2-tenfold.json (report.log, totals.json, visibility/readings.jsonl, start-state.json)"
   cp -- "$out/totals/pages.jsonl" "$out/totals-pages.jsonl"

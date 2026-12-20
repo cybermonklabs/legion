@@ -52,6 +52,8 @@ type route struct {
 	// them from the issue list's corpus, and both are nil on a route that uses none.
 	issueList map[string]string
 	cursor    *changedAfterLine
+	cycle     *formCycle
+	value     string
 }
 
 // identity is who a route's request is sent as. A person's request names one of the people
@@ -200,8 +202,8 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) < 5 || len(f) > 7 {
-			return fail("has %d fields, want 5 to 7: <weight> <caller> <person|person:<login>|agent|token> GET <path template> [identity|gzip [trees]]", len(f))
+		if len(f) < 5 || len(f) > 8 {
+			return fail("has %d fields, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> GET <path template> [identity|gzip [trees] [cycle-priority|cycle-advances]]", len(f))
 		}
 		w, err := strconv.ParseFloat(f[0], 64)
 		if err != nil || !finite(w) || w <= 0 {
@@ -236,6 +238,9 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		}
 		r := route{Name: f[1] + " GET " + f[4], Weight: w, Caller: f[1], Identity: ident, person: person,
 			Template: f[4], holes: holes, lits: lits, need: need, form: form}
+		if err := r.initCycle(); err != nil {
+			return fail("%v", err)
+		}
 		if first, dup := seen[r.Name]; dup {
 			return fail("repeats route %q of line %d", r.Name, first)
 		}

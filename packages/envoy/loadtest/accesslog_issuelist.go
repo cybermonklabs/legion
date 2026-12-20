@@ -250,11 +250,19 @@ func (p percentiles) cell() string {
 // its pager over the window (withPagers), nil where not known or where summary.json holds none.
 type issueListRow struct {
 	routeReport
-	FirstByteMs percentiles
-	ElapsedMs   percentiles
-	DBMs        percentiles
-	Streamed    bool
-	Pager       *cursorSummary
+	FirstByteMs     percentiles
+	ElapsedMs       percentiles
+	DBMs            percentiles
+	Streamed        bool
+	Pager           *cursorSummary
+	PageCount       int
+	LastOffset      int64
+	FirstOffset     bool
+	EndOffset       bool
+	FirstQuarterMs  percentiles
+	LastQuarterMs   percentiles
+	OffsetsRead     int
+	RequiredOffsets int
 }
 
 // issueListRowOf is the row named name of its lines, offered what the generator offered it (-1
@@ -389,6 +397,7 @@ type issueListReport struct {
 	Routes       []issueListRow
 	Classes      []issueListRow
 	Forms        []issueListRow
+	Values       []issueListRow
 	Holds        streamHolds
 	Cores        *postgresCores
 	CoresWhy     string
@@ -418,6 +427,8 @@ type issueListReport struct {
 func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int) (issueListReport, error) {
 	forms := map[string]listForm{}
 	var formOrder []string
+	var valueOrder []string
+	valueOffers := map[string]int{}
 	offers, formOffers := map[string]float64{}, map[string]float64{}
 	if mix != nil {
 		for _, rt := range mix.Routes {
@@ -442,9 +453,17 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 			forms[rt.Caller] = f
 			formOrder = append(formOrder, rt.Caller)
 			formOffers[rt.Caller] += o
+			if rt.cycle != nil {
+				for _, request := range rt.cycle.routes {
+					name := rt.Caller + "/" + request.value
+					valueOrder = append(valueOrder, name)
+					valueOffers[name] = offered[rt.Name+"/"+request.value]
+				}
+			}
 		}
 	}
 	byRow, byForm := map[string][]accessLine{}, map[string][]accessLine{}
+	byValue := map[string][]accessLine{}
 	byClass := make([][]accessLine, len(answerClasses))
 	formClasses := map[string][]int{}
 	for _, l := range lines {
@@ -453,11 +472,25 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 			continue
 		}
 		name, tagged := strings.CutPrefix(l.UserAgent, issueListUserAgent)
+		parts := strings.Split(name, "/")
+		name = parts[0]
 		mf, isForm := forms[name]
 		isForm = isForm && tagged
 		if isForm {
 			f.filters, f.onePriority, f.priorityPage = mf.filters, mf.onePriority, mf.priorityPage
 			byForm[name] = append(byForm[name], l)
+			if len(parts) >= 2 {
+				valueName := name + "/" + parts[1]
+				if slices.Contains(valueOrder, valueName) {
+					if len(parts) == 5 {
+						l.PageOffset, _ = strconv.ParseInt(parts[2], 10, 64)
+						l.PageTotal, _ = strconv.ParseInt(parts[3], 10, 64)
+						l.PageLimit, _ = strconv.ParseInt(parts[4], 10, 64)
+						l.PageKnown = l.PageLimit > 0
+					}
+					byValue[valueName] = append(byValue[valueName], l)
+				}
+			}
 		}
 		byRow[f.route] = append(byRow[f.route], l)
 		for _, filter := range f.filters {
@@ -509,6 +542,37 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 	}
 	for _, name := range formOrder {
 		rep.Forms = append(rep.Forms, issueListRowOf(name, byForm[name], offer(formOffers[name])))
+	}
+	for _, name := range valueOrder {
+		row := issueListRowOf(name, byValue[name], offer(float64(valueOffers[name])))
+		row.LastOffset = -1
+		var first, last []int64
+		offsets := map[int64]bool{}
+		for _, line := range byValue[name] {
+			if !line.PageKnown || line.Status != 200 || line.fault() {
+				continue
+			}
+			row.PageCount++
+			row.LastOffset = max(row.LastOffset, line.PageOffset)
+			row.FirstOffset = row.FirstOffset || line.PageOffset == 0
+			offsets[line.PageOffset] = true
+			if line.PageTotal >= 0 {
+				row.RequiredOffsets = max(row.RequiredOffsets, int(max(int64(1), (line.PageTotal+line.PageLimit-1)/line.PageLimit)))
+			}
+			end := max(int64(0), (line.PageTotal-1)/line.PageLimit*line.PageLimit)
+			row.EndOffset = row.EndOffset || line.PageTotal >= 0 && line.PageOffset == end
+			if line.PageTotal >= 0 {
+				if line.PageOffset*4 <= end {
+					first = append(first, line.judgedMs())
+				}
+				if line.PageOffset*4 >= end*3 {
+					last = append(last, line.judgedMs())
+				}
+			}
+		}
+		row.FirstQuarterMs, row.LastQuarterMs = percentilesOf(first), percentilesOf(last)
+		row.OffsetsRead = len(offsets)
+		rep.Values = append(rep.Values, row)
 	}
 	return rep, nil
 }
@@ -648,10 +712,18 @@ func (rep *issueListReport) withPagers(mix *routeMix, pagers map[string]*cursorS
 	for _, rt := range mix.Routes {
 		if rt.form != nil {
 			byForm[rt.Caller] = pagers[rt.Name]
+			if rt.cycle != nil {
+				for _, request := range rt.cycle.routes {
+					byForm[rt.Caller+"/"+request.value] = pagers[rt.Name+"/"+request.value]
+				}
+			}
 		}
 	}
 	for i := range rep.Forms {
 		rep.Forms[i].Pager = byForm[rep.Forms[i].Route]
+	}
+	for i := range rep.Values {
+		rep.Values[i].Pager = byForm[rep.Values[i].Route]
 	}
 	rep.PagersKnown = true
 }
@@ -671,6 +743,26 @@ func (rep *issueListReport) judgePagers() []string {
 			r.Failures = append(r.Failures, fmt.Sprintf("its pager reached no last page in the window: %d pages and 0 last pages", r.Pager.Pages))
 		default:
 			continue
+		}
+		unpaged = append(unpaged, r.Route)
+	}
+	for i := range rep.Values {
+		r := &rep.Values[i]
+		own := strings.HasSuffix(r.Route, "/0") || strings.HasSuffix(r.Route, "/id")
+		switch {
+		case own && (r.RequiredOffsets == 0 || r.OffsetsRead < r.RequiredOffsets):
+			r.Failures = append(r.Failures, "the original value did not read every ordered page in the window")
+		case r.Pager == nil || r.Pager.LastPages == 0:
+			r.Failures = append(r.Failures, "its value pager reached no last page in the window")
+		case !r.FirstOffset || !r.EndOffset:
+			r.Failures = append(r.Failures, "its value pages did not span first through last offset in the window")
+		case r.FirstQuarterMs.N == 0 || r.LastQuarterMs.N == 0:
+			r.Failures = append(r.Failures, "its first or last quarter of offsets was unmeasured")
+		default:
+			continue
+		}
+		if own {
+			r.Failures = append(r.Failures, "the original value did not complete its ordered pass")
 		}
 		unpaged = append(unpaged, r.Route)
 	}
@@ -786,7 +878,13 @@ func (rep *issueListReport) judgeRows(head bool) int {
 			r.Failures = append(r.Failures, fmt.Sprintf("%d answers of a streamed form were 499 at the head, where no client of the run closes a request", r.Left))
 		}
 	}
-	for _, rows := range [][]issueListRow{rep.Routes, rep.Classes, rep.Forms} {
+	for i := range rep.Values {
+		rep.Values[i].Failures = nil
+		if rep.V2Forms {
+			rep.Values[i].judge()
+		}
+	}
+	for _, rows := range [][]issueListRow{rep.Routes, rep.Classes, rep.Forms, rep.Values} {
 		for i := range rows {
 			if rows[i].Completed == 0 {
 				rows[i].Failures = []string{unmeasured}
@@ -800,7 +898,9 @@ func (rep *issueListReport) judgeRows(head bool) int {
 }
 
 // rows counts the report's rows.
-func (rep *issueListReport) rows() int { return len(rep.Routes) + len(rep.Classes) + len(rep.Forms) }
+func (rep *issueListReport) rows() int {
+	return len(rep.Routes) + len(rep.Classes) + len(rep.Forms) + len(rep.Values)
+}
 
 // writeShares writes the table of the run's shares of the size classes' requests of
 // GET /api/v1/issues in each size class, each beside production's share and its tolerance.
@@ -940,6 +1040,25 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 			pagers = " `pages`, `last pages` and `pager faults` are what the form's answers did to its pager over the whole window (summary.json's cursor of its line): the pages it read on from, the last pages, after each of which it read its answer from its first page again, and its faults; a form whose pager reached no last page in the window fails, and its faults are not judged here, since the 5xx limit judges them."
 		}
 		writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, judged on the read limits as a route is: p95 at most 300 ms and p99 at most 1,000 ms of its judged time, at most one 5xx in 1,000, no 4xx, and at least 95% of what it was offered served."+pagers+span, rep.Forms, lastForms, judge, rep.PagersKnown)
+		var lastValues []issueListRow
+		if rep.Last != nil {
+			lastValues = rep.Last.Values
+		}
+		if len(rep.Values) > 0 {
+			writeIssueListRows(&md, "The value sets", "Each fixed-cycle value has its own count and read-limit verdict; no query values or priority IDs identify these rows."+span, rep.Values, lastValues, judge, rep.PagersKnown)
+			md.line("\n### Value paging coverage\n")
+			md.header("value", "pages read", "last page offset read", "first quarter offset p95 ms", "last quarter offset p95 ms")
+			for _, r := range rep.Values {
+				md.row(r.Route, strconv.Itoa(r.PageCount), strconv.FormatInt(r.LastOffset, 10), percentileP95(r.FirstQuarterMs), percentileP95(r.LastQuarterMs))
+			}
+		}
+		if rep.Last != nil && len(rep.Values) > 0 {
+			md.line("\n### Last five minutes: value paging coverage\n")
+			md.header("value", "pages read", "last page offset read", "first quarter offset p95 ms", "last quarter offset p95 ms")
+			for _, r := range rep.Last.Values {
+				md.row(r.Route, strconv.Itoa(r.PageCount), strconv.FormatInt(r.LastOffset, 10), percentileP95(r.FirstQuarterMs), percentileP95(r.LastQuarterMs))
+			}
+		}
 	} else {
 		writeIssueListRows(&md, "The issue list's routes and filters", "Each route of the issue list; the list of one priority, `GET /api/v1/issues` whose advances filter names one priority id (a form of the mix by its template, any other line by `advances_form=one`); and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, nil, judge, false)
 		writeIssueListRows(&md, "The size classes", "Each size class of `GET /api/v1/issues` by its lines' `bytes`, judged on the read limits as a route is, each line to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise, so a class of streamed answers is judged to its first byte; its offered count is each form's offered count spread over the classes of that form's lines.", rep.Classes, nil, judge, false)
@@ -1003,4 +1122,11 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 	}
 	_, err := io.WriteString(w, md.String())
 	return errors.Join(verdict, err)
+}
+
+func percentileP95(p percentiles) string {
+	if p.N == 0 {
+		return "-"
+	}
+	return strconv.FormatInt(p.P95, 10)
 }
