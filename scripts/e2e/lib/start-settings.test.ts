@@ -2654,11 +2654,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   });
 
   // The scan cannot read these lines:
-  // plan-pointer-drive.sh evals a stand-in's recorded runtime argv.
+  // plan-pointer-drive.sh evals arg.txt, the composer's whole --append-system-prompt argument
+  // as shell text, to split it into words.
   // host-tools.sh's host_tool runs "$program" only after host_tool_end answers a path whose last
   // component is mise, so it names neither `source` nor `.` and asks mise which program a shim names.
   // dispatch-spec-job-container.sh is the Job's `bash -c` body, run from the checked-out tree's root.
-  // Its relative ci-tools.sh path belongs to that working directory, and the body has no file there.
+  // Its relative ci-tools.sh path belongs to that working directory, with no script file of its own
+  // there to name that path by.
   test("every library a script of scripts/e2e sources can be read, but for the sources named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
