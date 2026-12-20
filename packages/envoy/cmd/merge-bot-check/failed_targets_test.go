@@ -313,7 +313,8 @@ func TestFailedTargetsKeepsOnlyTargetsThatFailed(t *testing.T) {
 			t.Parallel()
 			w := newLegWorkspace(t)
 			rewrite(t, w.in.verdict, passed, tc.b)
-			rewrite(t, w.in.verdict, `"status":"FAILED"`, `"status":"FAILED_TO_BUILD"`)
+			// //a:a_test failed to build on a compile error: its class and log line name the member.
+			rewrite(t, w.in.verdict, `"status":"FAILED"`, `"status":"FAILED_TO_BUILD","failure":{"class":"spawn.NON_ZERO_EXIT","log":"a/a_test.sh:1: syntax error"}`)
 			if err := os.WriteFile(filepath.Join(w.in.inputs, "2.txt"), []byte("//b:b_test\n//b:BUILD.bazel\n//b:real.txt\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -474,5 +475,64 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 	}
 	if cause := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, []mergebot.MemberChange{{Number: 1, Files: []string{"a/BUILD.bazel"}}}); cause.Unknown != "" {
 		t.Fatalf("the reader does not read the file: %s", cause.Unknown)
+	}
+}
+
+// A target that failed to build carries the verdict's failure class and log line into the file,
+// with whether its class is one failed-targets lists as infrastructure (infrastructureClasses), such
+// as those of Bazel's exits 34, 36 and 39 and the out-of-memory and lost-input failures. A test that
+// failed carries none. The reader names the member a compile error reaches, and none for an
+// infrastructure failure.
+func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
+	t.Parallel()
+	const line = "a/a_test.sh:1: syntax error"
+	built := func(t *testing.T, class string) mergebot.FailedTargetsFile {
+		t.Helper()
+		w := newLegWorkspace(t)
+		rewrite(t, w.in.verdict, `"reasons":["TestSummary reports FAILED"],"status":"FAILED"`,
+			fmt.Sprintf(`"reasons":["TargetCompleted aspect \"\" reports a failed target build"],"status":"FAILED_TO_BUILD","failure":{"class":%q,"log":%q}`, class, line))
+		file := failedTargetsFile(w.in)
+		if !file.Complete || len(file.Targets) != 1 || file.Targets[0].Status != "FAILED_TO_BUILD" {
+			t.Fatalf("file %+v, want one target that failed to build, complete", file)
+		}
+		return file
+	}
+	cause := func(t *testing.T, file mergebot.FailedTargetsFile) mergebot.Cause {
+		t.Helper()
+		b, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, []mergebot.MemberChange{{Number: 7, Files: []string{"a/a_test.sh"}}, {Number: 8, Files: []string{"c/c.go"}}})
+	}
+	own := built(t, "spawn.NON_ZERO_EXIT")
+	if target := own.Targets[0]; target.Class != "spawn.NON_ZERO_EXIT" || target.Log != line || target.Infrastructure {
+		t.Fatalf("target %+v, want class spawn.NON_ZERO_EXIT and its log line, not infrastructure", target)
+	}
+	if verdict, leave := cause(t, own).Verdict(); verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{7}) {
+		t.Fatalf("a compile error: %s leaving %v, want #7 to leave", verdict, leave)
+	}
+	for _, class := range []string{"spawn.EXECUTION_FAILED", "spawn.REMOTE_CACHE_FAILED", "spawn.EXEC_IO_EXCEPTION", "spawn.REMOTE_CACHE_EVICTED",
+		"spawn.OUT_OF_MEMORY", "filesystem.REMOTE_FILE_EVICTED", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES", "remoteExecution.TOPLEVEL_OUTPUTS_DOWNLOAD_FAILURE"} {
+		if !slices.Contains(infrastructureClasses, class) {
+			t.Errorf("infrastructure classes %q omit %s", infrastructureClasses, class)
+		}
+	}
+	if slices.Contains(infrastructureClasses, "spawn.NON_ZERO_EXIT") {
+		t.Fatal("infrastructure classes hold spawn.NON_ZERO_EXIT, an action's own exit with an error")
+	}
+	for _, class := range []string{"spawn.REMOTE_CACHE_EVICTED", "execution.ACTION_INPUT_READ_IO_EXCEPTION"} {
+		infra := built(t, class)
+		if target := infra.Targets[0]; target.Class != class || target.Log != line || !target.Infrastructure {
+			t.Fatalf("target %+v, want class %s, its log line and infrastructure", target, class)
+		}
+		c := cause(t, infra)
+		if verdict, leave := c.Verdict(); c.Unknown == "" || verdict != mergebot.CauseSplits || len(leave) != 0 {
+			t.Fatalf("%s: %s leaving %v (unknown %q), want an unknown cause that splits", class, verdict, leave, c.Unknown)
+		}
+	}
+	file := failedTargetsFile(newLegWorkspace(t).in)
+	if target := file.Targets[0]; target.Class != "" || target.Log != "" || target.Infrastructure {
+		t.Fatalf("a failed test %+v carries a build failure's class or log line", target)
 	}
 }

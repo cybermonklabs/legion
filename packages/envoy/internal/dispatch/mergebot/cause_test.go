@@ -195,12 +195,13 @@ func TestMergeBotRedGroupReadsAVersionOneFileAsIncomplete(t *testing.T) {
 
 // A target whose status says it did not fail (a test that never ran has none) is no failed target:
 // a member its inputs reach caused nothing the file shows, so it names no member, and the file
-// reads as incomplete. A file whose targets all did not fail names no cause.
+// reads as incomplete. A file whose targets all did not fail names no cause. //a:a_test failed to
+// build on a compile error, with its class and log line, so it names the member that reaches it.
 func TestMergeBotRedGroupATargetThatDidNotFailNamesNoMember(t *testing.T) {
 	t.Parallel()
 	file := func(status string) []byte {
 		return []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[],"packages":["","a","b"],"targets":[` +
-			`{"label":"//a:a_test","status":"FAILED_TO_BUILD","inputs":["a/BUILD.bazel","a/a.go"]},` +
+			`{"label":"//a:a_test","status":"FAILED_TO_BUILD","inputs":["a/BUILD.bazel","a/a.go"],"class":"spawn.NON_ZERO_EXIT","log":"a/a.go:1:1: syntax error"},` +
 			`{"label":"//b:b_test","status":"` + status + `","inputs":["b/BUILD.bazel","b/b.go"]}]}`)
 	}
 	members := []mergebot.MemberChange{change(1, "a/a.go"), change(2, "b/b.go")}
@@ -346,4 +347,116 @@ func TestMergeBotRedGroupReadsTheFileTheStepWrites(t *testing.T) {
 			t.Errorf("a change to %s: verdict %q leaving %v, want #3 to leave (cause %+v)", path, got, leave, c)
 		}
 	}
+}
+
+// buildFailure is a complete failed-target file whose one target, //a:a_test, failed to build with
+// the failure class, the infrastructure mark and the log line given, as failed-targets writes them.
+func buildFailure(t *testing.T, class string, infrastructure bool, log string) []byte {
+	t.Helper()
+	var file mergebot.FailedTargetsFile
+	if err := json.Unmarshal(failedTargets(t, true, aTest), &file); err != nil {
+		t.Fatal(err)
+	}
+	file.Targets[0].Status, file.Targets[0].Class, file.Targets[0].Infrastructure, file.Targets[0].Log = "FAILED_TO_BUILD", class, infrastructure, log
+	data, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// A target that failed to build for a cause of infrastructure (the class failed-targets lists, such
+// as a remote cache's eviction), or with no log line or failure class to show the failure is its
+// action's own, names no member, even one whose change alone reaches it: the cause is unknown, and
+// the group splits rather than a member leaving, whatever the other failed targets say. A member's
+// own compile error still names that member, with its log line, and a failed test needs no log line.
+// On a staging, the infrastructure failure leaves no departure, and the compile error's departure
+// keeps its log line for R8's comment.
+func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing.T) {
+	t.Parallel()
+	const line = "a/a.go:3:2: undefined: b"
+	members := []mergebot.MemberChange{change(1, "b/b.go"), change(2, "a/a.go")}
+	for _, tc := range []struct {
+		name, class string
+		infra       bool
+		log, reason string
+	}{
+		{"an infrastructure class", "spawn.REMOTE_CACHE_EVICTED", true, line, "spawn.REMOTE_CACHE_EVICTED"},
+		{"no log line", "spawn.NON_ZERO_EXIT", false, "", "no log"},
+		{"no failure class", "", false, line, "no failure class"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := mergebot.FindCause(failureEntries(buildFailure(t, tc.class, tc.infra, tc.log)), members)
+			if !strings.Contains(c.Unknown, "//a:a_test") || !strings.Contains(c.Unknown, tc.reason) {
+				t.Fatalf("cause %+v, want an unknown cause naming //a:a_test and %q", c, tc.reason)
+			}
+			wantVerdict(t, c, mergebot.CauseSplits, nil)
+			beside := failedTargets(t, true, map[string][]string{"//b:b_test": {"b/BUILD.bazel", "b/b.go"}})
+			c = mergebot.FindCause(failureEntries(beside, buildFailure(t, tc.class, tc.infra, tc.log)), members)
+			wantVerdict(t, c, mergebot.CauseSplits, nil)
+		})
+	}
+	t.Run("a member's compile error", func(t *testing.T) {
+		t.Parallel()
+		c := mergebot.FindCause(failureEntries(buildFailure(t, "spawn.NON_ZERO_EXIT", false, line)), members)
+		if c.Unknown != "" || len(c.Targets) != 1 || !slices.Equal(c.Targets[0].Members, []int{2}) || c.Targets[0].Log != line {
+			t.Fatalf("cause %+v, want //a:a_test reached by #2 alone with its log line", c)
+		}
+		wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
+	})
+	t.Run("a failed test with no log line", func(t *testing.T) {
+		t.Parallel()
+		wantVerdict(t, mergebot.FindCause(failureEntries(failedTargets(t, true, aTest)), members), mergebot.CauseLeaves, []int{2})
+	})
+	staging := func(t *testing.T, class string, infra bool) (*stagingRig, []mergebot.StagingLeft) {
+		t.Helper()
+		var file mergebot.FailedTargetsFile
+		if err := json.Unmarshal(stagingFile(t, "staging-failed-targets.json"), &file); err != nil {
+			t.Fatal(err)
+		}
+		file.Targets[0].Status, file.Targets[0].Class, file.Targets[0].Infrastructure, file.Targets[0].Log = "FAILED_TO_BUILD", class, infra, "pkg/x.go:7:1: syntax error"
+		file.Targets[0].FailedInputKeys = nil
+		data, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, d := pushStagingRig(t)
+		d.ended = map[int64]string{100: "failure"}
+		r.g.jobs[100] = pushRedJobs()
+		r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(data)}
+		r.step(t)
+		rows, err := r.p.Query(t.Context(), `select number,reason,test,log from merge_bot_staging_left order by number`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var left []mergebot.StagingLeft
+		for rows.Next() {
+			var l mergebot.StagingLeft
+			if err := rows.Scan(&l.Number, &l.Reason, &l.Test, &l.Log); err != nil {
+				t.Fatal(err)
+			}
+			left = append(left, l)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return r, left
+	}
+	t.Run("a staging's infrastructure failure", func(t *testing.T) {
+		t.Parallel()
+		r, left := staging(t, "spawn.EXEC_IO_EXCEPTION", true)
+		if s := r.first(t); s.Verdict != mergebot.StagingSplits || len(left) != 0 {
+			t.Fatalf("verdict %s, departures %+v; want a split and no departure; %s", s.Verdict, left, r.logs.String())
+		}
+	})
+	t.Run("a staging's compile error", func(t *testing.T) {
+		t.Parallel()
+		r, left := staging(t, "spawn.NON_ZERO_EXIT", false)
+		if s := r.first(t); s.Verdict != mergebot.StagingLeaves || len(left) != 1 || left[0].Number != 2 || left[0].Reason != mergebot.LeftOwnFailure ||
+			left[0].Test != "//pkg:x_test" || left[0].Log != "pkg/x.go:7:1: syntax error" {
+			t.Fatalf("verdict %s, departures %+v; want #2 to leave with its log line; %s", s.Verdict, left, r.logs.String())
+		}
+	})
 }
