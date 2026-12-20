@@ -258,9 +258,13 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 		}
 		return err
 	}
+	search := s.goingSearch(origin, request.Project, request.Author, caller)
+	if s.deps.GoingFrozenSearch != nil {
+		search = s.goingFrozenSeed(request.ID, request.Project, request.Words, search)
+	}
 	err := s.deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
-		Search: s.goingSearch(origin, request.Project, request.Author, caller),
+		Search: search,
 		Bodies: s.goingBodies(request.ID),
 		OnUsage: func(used agentloop.Usage) {
 			record.InputTokens, record.OutputTokens = used.Input, used.Output
@@ -308,12 +312,17 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return nil, err
 		}
-		hits := make([]going.Hit, 0, len(found.Results))
-		for _, result := range found.Results {
-			hits = append(hits, going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href})
-		}
-		return hits, nil
+		return goingHits(found), nil
 	}
+}
+
+// goingHits is a search answer's hits as the answerer is given them.
+func goingHits(found displaymodel.SearchResponse) []going.Hit {
+	hits := make([]going.Hit, 0, len(found.Results))
+	for _, result := range found.Results {
+		hits = append(hits, going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href})
+	}
+	return hits
 }
 
 // goingHitTitle names one hit to the model and to the reader: an issue's own title for a hit the

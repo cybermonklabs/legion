@@ -306,6 +306,7 @@ go_test(
         "untracked_pool_test.go",
         "user_agent_read_test.go",
         "user_threads_migrations_test.go",
+        "vector_update_migration_test.go",
         "version_count_migrations_test.go",
         "version_count_test.go",
         "word_questions_test.go",
