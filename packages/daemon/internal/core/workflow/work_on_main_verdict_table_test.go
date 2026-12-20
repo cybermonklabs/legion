@@ -519,3 +519,32 @@ func TestTheSettleMovesAReviewOfWorkOnMainWithARequestForChanges(t *testing.T) {
 		t.Fatalf("the settle left the attester c at %+v with effects %+v; want it moved on, not stalled on the request", x, effects)
 	}
 }
+
+// The off-main counterpart of the state above, which lane B's ProgressCloseSettle proof surfaced: a
+// task whose own work is NOT on main, waiting at its gate with a completed reviewer row that carries
+// verdict fail but holds no GitHub decision. Off main the reviewer's verdict is read as none
+// (verdictOf; LEGION 2026-12-20: off main the round stays GitHub's, INFRA-3570 plan task
+// p-mc-review-pass widens that later), so the settle's `rejected` is false and the review-stall holds
+// the task: it WAITS for GitHub to decide, the same wait a reviewer with no verdict always had. This
+// state was unreachable before this PR, because a reviewer could send no verdict. It is not a
+// deadlock from this PR; the task waits for the GitHub decision the round still needs. The copy's
+// ProgressCloseSettle must characterize this as the GitHub-wait stall, which is an owner decision, so
+// this witness records the Go behavior (a stall) for that decision, it does not assert a fix.
+func TestTheSettleWaitsForGitHubOnAReviewerFailOffMain(t *testing.T) {
+	t.Parallel()
+	stalled := func(s State, effects []Effect, task string) bool {
+		x, _ := taskOf(s.Tasks, task)
+		ended := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectEndStep && f.Step.Task == task })
+		joined := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectJoin })
+		return !ended && !joined && x.Wait == WaitAttestation
+	}
+	c := with(msIntegration(PullRequestOpen, ReviewDecision{}, nil), func(s *State) {
+		s.Tasks[0].State = TaskDone
+		s.Tasks[1].Wait = WaitAttestation
+		s.Rows[0].Commit, s.Rows[0].Record, s.Rows[0].Completed, s.Rows[0].Verdict = "c1", "rec-rev", 250, VerdictFail
+	})
+	if got, effects := Step(onMainFact(c, false, "c"), NewSettle(300)); !stalled(got, effects, "c") {
+		x, _ := taskOf(got.Tasks, "c")
+		t.Fatalf("off main, the settle left the attester c at %+v with effects %+v; the witness records whether Go stalls (waits for GitHub) or moves it", x, effects)
+	}
+}
