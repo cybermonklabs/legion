@@ -1,4 +1,5 @@
 -- 20261218084108_merge_bot_groups_waits.up.sql
+-- replaces: 20261218084108_merge_bot_groups_waits.up.sql sha256:3417ee70f1e191abc250753086993f65158afe4f38747cf9be087599b661a818
 --
 -- waits: why a land-mode group (mergebot.Group.Waits), once its staging passes, does not land yet,
 -- a code and never free text; '' where nothing holds it back. ruleset_not_cut_over is a group
@@ -8,5 +9,5 @@
 -- A column with a constant default, added with no check: Postgres stores the default in the
 -- catalog, so no row is read or rewritten, and every group recorded before reads ''. The release
 -- before this one neither reads nor writes it, and its inserts take the default, so it rolls
--- beside this one (cmd/dispatch/README.md, "Database migrations").
+-- beside this one (internal/dispatch/store/README.md, "Rolling releases").
 alter table merge_bot_groups add column waits text not null default '';
