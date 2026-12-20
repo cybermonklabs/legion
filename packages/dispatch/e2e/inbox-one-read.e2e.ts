@@ -49,6 +49,13 @@ const REPLACED = [
 ];
 const ONE_READ = /\/api\/v2\/me\/inbox(\?|$)/;
 
+/** The shell's two polls, which tick on their own 15 s clock whatever a row does: the agent
+ *  registry's states of the sessions drawn and the credential requests. They are no read of the
+ *  surface a row opens (`ask-body-today.e2e.ts` lists both among the shell's own reads, and
+ *  `refetch-budget.e2e.ts` tags their ticks), and a window waited out to the page going quiet is
+ *  long enough to hold a tick. */
+const SHELL_POLLS = [/^\/api\/v1\/agents\/states(\?|$)/, /^\/api\/v1\/credential-requests(\?|$)/];
+
 interface Seeded {
   readonly question: string;
   readonly questionReply: string;
@@ -213,6 +220,10 @@ test("the drawer opened on an issue page reads the list once and draws its numbe
   try {
     const page = await context.newPage();
     await page.setViewportSize({ height: 950, width: 1440 });
+    // The drawer draws each thread whole, and a thread on screen for a second is marked read, an
+    // event of the reader's own that reads the list again; the row counts the reads the drawer's
+    // opening sends, so no mark is written (`holdReadMarks`), as in the cold load's row.
+    await holdReadMarks(page);
     await page.goto(`/issues/${seeded.otherIssue}`);
     await expect.poll(() => railNumber(page)).not.toBeUndefined();
     const traffic = watchTraffic(page);
@@ -367,9 +378,12 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
     const card = page.getByTestId(`ask-${seeded.question}`);
     await expect(card.getByText("Which rollout flag?")).toBeVisible();
     await expect(card.getByText(seeded.questionReply)).toBeVisible();
-    // Opening the ask has settled: every read it set off has gone out, and none did.
+    // Opening the ask has settled: every read it set off has gone out, and none did. A tick of
+    // the shell's polls that falls in the window is no read of the ask's (`SHELL_POLLS`).
     await expectLoadSettled(traffic);
-    expect(traffic.gets).toEqual([]);
+    expect(traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)))).toEqual(
+      []
+    );
   } finally {
     await context.close();
   }
