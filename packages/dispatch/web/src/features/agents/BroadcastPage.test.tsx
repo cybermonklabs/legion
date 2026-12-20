@@ -95,10 +95,11 @@ function renderBroadcast(
   read: BroadcastRead,
   state?: { excluded: readonly BroadcastExclusion[] },
   agentState: UserAgentStates = {},
-  markRefused = false
+  markRefused = false,
+  listed: Agent[] = agents
 ) {
   const getBroadcast = spyOn(api, "getBroadcast").mockResolvedValue(read);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue(agents);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue(listed);
   const createMessageDelivery = spyOn(api, "createMessageDelivery").mockResolvedValue(
     attempt({ attempt: 2, state: "sent" })
   );
@@ -348,6 +349,26 @@ test("a failed attempt offers the same-mode retry and the mode changes", async (
       .getAllByRole("button")
       .map((button) => button.textContent);
     expect(buttons).toEqual(["Retry", "Use BTW instead"]);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// The retry row judges the recipient's modes by what its session advertises now, from the page's
+// agent list: a mode it does not take is held, with the reason beside the button.
+test("a failed attempt's retry row holds a mode the recipient does not take, and says why", async () => {
+  const failed = attempt({ error: NO_LIVE_SESSION, state: "failed" });
+  const page = renderBroadcast(broadcast([failed]), undefined, {}, false, [
+    { ...(agents[0] as Agent), capabilities: ["aside", "steer"] },
+  ]);
+  try {
+    const row = await screen.findByRole("article", { name: "Planner" });
+    await waitFor(() =>
+      expect(within(row).getByRole("button", { name: "Use BTW instead" })).toBeDisabled()
+    );
+    expect(within(row).getByText(wholeText("Planner does not support BTW."))).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeEnabled();
   } finally {
     page.view.unmount();
     page.restore();
