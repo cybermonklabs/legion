@@ -623,6 +623,14 @@ func TestTheNewestSuiteAndTheLatestRunOfOneWorkflowDecideWhereTheyAgree(t *testi
 			want: answerWant{runs: []int64{20}, conclusion: "success"},
 		},
 		{
+			name: "a newest suite that holds the latest run and is ambiguous itself gives its own detail",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
+				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
+			}, ran(10, selectName, 100, "success", 1), ran(20, selectName, 200, "failure", 6), ran(21, selectName, 200, "success", 7)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{"distinct names"}, saysNot: []string{"two outcomes"}},
+		},
+		{
 			name: "a newer workflow_dispatch suite of the file is no newest suite",
 			head: openHead(t, "", map[int64]Suite{
 				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
@@ -666,6 +674,22 @@ func TestTwoSuitesOfOneWorkflowWhoseReadingsDisagreeAreAmbiguous(t *testing.T) {
 				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
 			}, ran(20, selectName, 200, "failure", 6), ran(21, selectName, 200, "success", 7), ran(30, selectName, 100, "success", 8)),
 			want: answerWant{ciCase: CaseAmbiguous, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "check run 30 (success", recovery}},
+		},
+		{
+			name: "a newest suite whose runs no recorded attempt places, beside the latest run's pass",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0)),
+				200: facts(ciWorkflow, "pull_request", 2002, attempt(2, 10)),
+			}, ran(20, selectName, 200, "failure", 11), ran(21, selectName, 200, "success", 12), ran(30, selectName, 100, "success", 13)),
+			want: answerWant{ciCase: CaseAmbiguous, unrecorded: true, says: []string{"workflow run 2002 (check suite 200), which reads ambiguous", "check run 30 (success", recovery}},
+		},
+		{
+			name: "the latest run's suite whose runs no recorded attempt places, beside the newest suite's pass",
+			head: openHead(t, "", map[int64]Suite{
+				100: facts(ciWorkflow, "pull_request", 1001, attempt(2, 10)),
+				200: facts(ciWorkflow, "pull_request", 2002, attempt(1, 5)),
+			}, ran(20, selectName, 200, "success", 6), ran(30, selectName, 100, "failure", 11), ran(31, selectName, 100, "success", 12)),
+			want: answerWant{ciCase: CaseAmbiguous, unrecorded: true, says: []string{"check run 20 (success", "workflow run 1001 (check suite 100), which reads ambiguous", recovery}},
 		},
 		{
 			name: "two suites that are each ambiguous themselves",
@@ -927,6 +951,35 @@ func TestTheLatestRunOfASuiteOfAnotherAppDecides(t *testing.T) {
 			name: "a run not completed beside its pass names the App",
 			head: openHead(t, ossMap, nil, byApp(ossApp, ossSlug, ran(10, selectName, 900, "success", 0)), byApp(ossApp, ossSlug, running(11, selectName, 901, 5))),
 			want: answerWant{ciCase: CaseNotCompleted, says: []string{"check run 11 by App 5447700 (oss-ci), in_progress since"}},
+		},
+	})
+}
+
+// Rule 5's two readings are GitHub Actions' alone: suites of another App, which hold no workflow
+// run, are decided by the name's latest counting run across them, whichever suite is the newest.
+func TestSuitesOfAnotherAppAreDecidedByTheirLatestRun(t *testing.T) {
+	t.Parallel()
+	ossMap := "apps:\n  test: 5447700\n"
+	checkRows(t, []selectRow{
+		{
+			name: "a fail in one suite followed by a pass in a newer one passes",
+			head: openHead(t, ossMap, nil, byApp(ossApp, ossSlug, ran(10, selectName, 900, "failure", 0)), byApp(ossApp, ossSlug, ran(11, selectName, 901, "success", 5))),
+			want: answerWant{runs: []int64{11}, conclusion: "success"},
+		},
+		{
+			name: "the newer suite's fail before the older suite's later pass passes",
+			head: openHead(t, ossMap, nil, byApp(ossApp, ossSlug, ran(10, selectName, 901, "failure", 0)), byApp(ossApp, ossSlug, ran(11, selectName, 900, "success", 5))),
+			want: answerWant{runs: []int64{11}, conclusion: "success"},
+		},
+		{
+			name: "the newer suite's pass before the older suite's later fail fails",
+			head: openHead(t, ossMap, nil, byApp(ossApp, ossSlug, ran(10, selectName, 901, "success", 0)), byApp(ossApp, ossSlug, ran(11, selectName, 900, "failure", 5))),
+			want: answerWant{runs: []int64{11}, conclusion: "failure"},
+		},
+		{
+			name: "a skipped later run leaves the latest counting run deciding",
+			head: openHead(t, ossMap, nil, byApp(ossApp, ossSlug, ran(10, selectName, 901, "failure", 0)), byApp(ossApp, ossSlug, ran(11, selectName, 900, "success", 5)), byApp(ossApp, ossSlug, ran(12, selectName, 902, "skipped", 6))),
+			want: answerWant{runs: []int64{11}, conclusion: "success"},
 		},
 	})
 }

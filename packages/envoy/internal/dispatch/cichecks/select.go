@@ -312,6 +312,11 @@ func (s *selection) decide(name string, counted []Run) Answer {
 	case len(files) > 1:
 		return Answer{Case: CaseAmbiguous, Detail: s.filesDetail(name, counting, len(files))}
 	}
+	// A suite of another App has no workflow run, so rule 5's two readings are of GitHub Actions'
+	// suites alone: another App's suites are decided by the name's latest counting run.
+	if latest := counting[len(counting)-1]; latest.AppID != GitHubActionsAppID {
+		return decided(latest)
+	}
 	// Rule 5 reads two suites: the newest, whose runs GitHub's required check reads, and the suite
 	// of the latest run, a copy included, which a reader of the head's runs sees last.
 	newest := slices.MaxFunc(counting, func(a, b Run) int { return cmp.Compare(a.SuiteID, b.SuiteID) })
@@ -321,7 +326,9 @@ func (s *selection) decide(name string, counted []Run) Answer {
 		return byLatest
 	}
 	byNewest := s.suiteOutcome(name, runsOfSuite(ran, newest.SuiteID))
-	if byLatest.Case == "" && byNewest.Case == "" && byLatest.Conclusion == byNewest.Conclusion {
+	// A reading that decided carries its run's conclusion and an ambiguous one carries none, so a
+	// decided byLatest whose conclusion byNewest shares means both decided alike.
+	if byLatest.Case == "" && byLatest.Conclusion == byNewest.Conclusion {
 		return byLatest
 	}
 	return Answer{Case: CaseAmbiguous, Detail: s.readingsDetail(name, newest, byNewest, latest, byLatest),
