@@ -722,9 +722,9 @@ export async function runDispatchCli(
     cwd: io.cwd,
     command: commandName(parsed.tool),
   });
-  // A call whose whole output is one JSON object (`printsJson`) prints the CLI's own lines on
-  // standard error, so its standard output is the object alone. `dispatch api`'s are held until
-  // its answer is known (`held`).
+  // A call whose whole output is one JSON object (`printsJson`, or `dispatch delivery-rank`, which
+  // always prints its answer as JSON) prints the CLI's own lines on standard error, so its
+  // standard output is the object alone. `dispatch api`'s are held until its answer is known (`held`).
   const wholeJson = parsed.tool === "dispatch_delivery_rank" || printsJson(parsed.args);
   const note = (line: string): void => {
     if (wholeJson) io.stderr(`${line}\n`);
@@ -756,7 +756,7 @@ export async function runDispatchCli(
   });
 
   // A `dispatch result` record's dry run (`dryRunAsksDispatch`) prints the JSON, then the
-  // pull-request body line the record would print, which Dispatch writes and records nothing
+  // result line the record would print, which Dispatch writes and records nothing
   // for. It needs what the record needs and is refused as the record is, so it runs here, after
   // the same configuration, and through the record's own command. Like every dry run that
   // passed, it leaves no entry in this session's ledger.

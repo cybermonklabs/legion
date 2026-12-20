@@ -1,0 +1,10 @@
+broker	envoy-broker	envoy-broker-5d8c9-zt2wq/1	2026-12-18 06:00:00.000000000	app	5341305	[391]	1
+broker	envoy-broker	envoy-broker-5d8c9-zt2wq/1	2026-12-18 06:00:00.000000000	installation	171974194	[391]	1
+broker	envoy-broker	envoy-broker-5d8c9-zt2wq/1	2026-12-18 06:00:00.000000000	none	broker	[271]	1
+dispatch	dispatch-60a4923	dispatch-60a4923-7d9f8c6b5-x2x9q/1	2026-12-19 01:02:03.456000000	installation	171974194	[157]	1
+dispatch	dispatch	dispatch-6b9f7c-q8m3z/1	2026-12-18 09:59:10.500000000	installation	171974194	[1]	1
+dispatch	dispatch	dispatch-6b9f7c-x2k4p/1	2026-12-18 09:58:00.123456789	app	5341305	[1]	1
+dispatch	dispatch	dispatch-6b9f7c-x2k4p/1	2026-12-18 09:58:00.123456789	installation	171974194	[1,2,4]	3
+dispatch	dispatch	dispatch-6b9f7c-x2k4p/1	2026-12-18 09:58:00.123456789	none	dispatch	[1]	1
+dispatch	dispatch	dispatch-6b9f7c-x2k4p/1	2026-12-18 12:05:00.000000000	installation	171974194	[1]	1
+legion-daemon	box-lnx-7	box-lnx-7/4242	2026-12-17 08:00:00.000000000	installation	171974194	[1,2]	2
