@@ -145,7 +145,8 @@
       "Cores.Workflow.Faults.RefusingAttestation",
       "Cores.Workflow.Faults.MergedFailureRefusedPlant",
       "Cores.Workflow.Faults.HeldFailureEndsPassed",
-      "Cores.Workflow.MergedFailureStandsStep"
+      "Cores.Workflow.MergedFailureStandsStep",
+      "Cores.Workflow.Witnesses.WorkOnMainVerdict"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -8281,6 +8282,161 @@
       "name": "Workflow.Witnesses.ReachMergeMissing.control_own_head_only",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
       "test": "TestLean_Witnesses_ReachMergeMissing_control_own_head_only"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_pass_beside_own_request",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_pass_beside_own_request"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_pass_beside_own_request",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_pass_beside_own_request"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_fail_without_request_no_attest",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_fail_without_request_no_attest"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_fail_without_request_no_attest",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_fail_without_request_no_attest"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_fail_beside_approval",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_fail_beside_approval"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_fail_beside_approval",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_fail_beside_approval"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_pass_undecided",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_pass_undecided"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_pass_undecided",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_pass_undecided"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_pass_approval_other_head",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_pass_approval_other_head"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_pass_approval_other_head",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_pass_approval_other_head"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_pass_beside_linked_request",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_pass_beside_linked_request"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_pass_beside_linked_request",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_pass_beside_linked_request"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_tester_fail_tells_once",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_tester_fail_tells_once"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_tester_fail_tells_once",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_tester_fail_tells_once"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_fail_beside_own_request",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_fail_beside_own_request"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_fail_beside_own_request",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_fail_beside_own_request"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_integration_pass_beside_request",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_integration_pass_beside_request"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_integration_pass_beside_request",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_integration_pass_beside_request"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_integration_fail_beside_approval",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_integration_fail_beside_approval"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_integration_fail_beside_approval",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_integration_fail_beside_approval"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_reviewer_pass_attests",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_reviewer_pass_attests"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_reviewer_pass_attests",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_reviewer_pass_attests"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_none_beside_approval",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_none_beside_approval"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.guard_none_beside_request",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_guard_none_beside_request"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_none_undecided",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_none_undecided"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.guard_none_beside_approval_no_attest",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_guard_none_beside_approval_no_attest"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_none_integration_beside_approval",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_none_integration_beside_approval"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_review_passes_at_report_head",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_review_passes_at_report_head"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_review_passes_at_report_head",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_review_passes_at_report_head"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_fail_verdict_beside_approval_as_none",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_fail_verdict_beside_approval_as_none"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_naming_failed_beside_approval_refused",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_naming_failed_beside_approval_refused"
     }
   ],
   "faults": [

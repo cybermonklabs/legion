@@ -191,12 +191,25 @@ theorem KeepsDone.emit {a x : Stepping} {f : Effect} (h : KeepsDone a x) : Keeps
   rw [emit_eq]; exact KeepsDone.mk h rfl rfl rfl
 
 /-- The record of a defect of work on main (`recordDefect`): one emitted effect, the tasks kept. -/
-theorem DoneOnly.recordDefect_tasks (x : Stepping) (t : Task) (failed role head summary record key : String)
+theorem DoneOnly.recordDefect_tasks (x : Stepping) (t failed : Task) (role head summary record key : String)
     (allOnMain : Bool) : (recordDefect x t failed role head summary record key allOnMain).s.tasks = x.s.tasks := by
   unfold Workflow.recordDefect
   first | rfl | (split; rfl)
 
-theorem KeepsDone.recordDefect {a x : Stepping} {t : Task} {failed role head summary record key : String}
+/-- A tell once (`tellOnce`): its told record and a role message, the tasks kept. -/
+theorem DoneOnly.tellOnce_tasks (x : Stepping) (t : Task) (kind : String) (entry : Int64)
+    (pull head claim role body : String) : (tellOnce x t kind entry pull head claim role body).s.tasks = x.s.tasks := by
+  unfold Workflow.tellOnce
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals rfl
+
+theorem DoneOnly.tellFailStands_tasks (x : Stepping) (t : Task) (role head claim : String) (failed : List String) :
+    (tellFailStands x t role head claim failed).s.tasks = x.s.tasks := by
+  unfold Workflow.tellFailStands
+  exact DoneOnly.tellOnce_tasks _ _ _ _ _ _ _ _ _
+
+theorem KeepsDone.recordDefect {a x : Stepping} {t failed : Task} {role head summary record key : String}
     {allOnMain : Bool} (h : KeepsDone a x) :
     KeepsDone a (recordDefect x t failed role head summary record key allOnMain) := by
   unfold Workflow.recordDefect
@@ -614,6 +627,17 @@ theorem KeepsDone.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} {r
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' kd_step
 
+theorem KeepsDone.tellOnce {a x : Stepping} {t : Task} {kind : String} {entry : Int64}
+    {pull head claim role body : String} (h : KeepsDone a x) :
+    KeepsDone a (tellOnce x t kind entry pull head claim role body) := by
+  ok_unfold [Workflow.tellOnce]
+  repeat' kd_step
+
+theorem KeepsDone.tellFailStands {a x : Stepping} {t : Task} {role head claim : String} {failed : List String}
+    (h : KeepsDone a x) : KeepsDone a (tellFailStands x t role head claim failed) := by
+  unfold Workflow.tellFailStands
+  exact KeepsDone.tellOnce h
+
 theorem KeepsDone.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsDone a x) :
     KeepsDone a (openRound x ti w) := by
   ok_unfold [Workflow.openRound]
@@ -888,7 +912,7 @@ theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
          returnAttested_false (by simpa using ‹¬ (Workflow.returnAttested x ti c).1 = true›)
        have hon := ‹onMain ((Workflow.returnAttested x ti c).2.s.tasks.getD ti default) = true›
        rw [he] at hon
-       rw [DoneOnly.recordDefect_tasks, he]
+       rw [DoneOnly.tellFailStands_tasks, DoneOnly.recordDefect_tasks, he]
        exact hd hon)
 
 theorem KeepsDone.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsDone a x)

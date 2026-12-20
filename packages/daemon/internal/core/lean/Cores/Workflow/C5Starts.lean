@@ -833,6 +833,17 @@ theorem KeepsStarts.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} 
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' keeps_step
 
+theorem KeepsStarts.tellOnce {a x : Stepping} {t : Task} {kind : String} {entry : Int64}
+    {pull head claim role body : String} (h : KeepsStarts a x) :
+    KeepsStarts a (tellOnce x t kind entry pull head claim role body) := by
+  ok_unfold [Workflow.tellOnce]
+  repeat' keeps_step
+
+theorem KeepsStarts.tellFailStands {a x : Stepping} {t : Task} {role head claim : String} {failed : List String}
+    (h : KeepsStarts a x) : KeepsStarts a (tellFailStands x t role head claim failed) := by
+  unfold Workflow.tellFailStands
+  exact KeepsStarts.tellOnce h
+
 theorem KeepsStarts.tellReviewerOnce {a x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
     {words : String → String → String} (h : KeepsStarts a x) :
     KeepsStarts a (tellReviewerOnce x t row other kind words) := by
@@ -852,6 +863,14 @@ theorem KeepsStarts.stuckRound {a x : Stepping} {t : Task} {row : Row} {before r
 theorem KeepsStarts.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KeepsStarts a x) :
     KeepsStarts a (tellRejection x t row other) := by
   unfold Workflow.tellRejection
+  split
+  · exact KeepsStarts.tellReviewerOnce h
+  · exact h
+
+theorem KeepsStarts.tellRequestOnMain {a x : Stepping} {t : Task} {row : Row} {at' : Core.Time}
+    (h : KeepsStarts a x) : KeepsStarts a (tellRequestOnMain x t row at') := by
+  unfold Workflow.tellRequestOnMain
+  dsimp only
   split
   · exact KeepsStarts.tellReviewerOnce h
   · exact h
@@ -930,7 +949,7 @@ theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h 
   exact forIn_inv (KeepsStarts a) (KeepsStarts.waitAttestation h) fun _ _ p hp => KeepsStarts.tellInputHead hp
 
 /-- The record of a defect of work on main: one emitted effect, no held start touched. -/
-theorem KeepsStarts.recordDefect {a x : Stepping} {t : Task} {failed role head summary record key : String}
+theorem KeepsStarts.recordDefect {a x : Stepping} {t failed : Task} {role head summary record key : String}
     {allOnMain : Bool} (h : KeepsStarts a x) :
     KeepsStarts a (recordDefect x t failed role head summary record key allOnMain) := by
   ok_unfold [Workflow.recordDefect]
@@ -1005,6 +1024,7 @@ theorem pre_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepping}
   | merger _ _ ih => exact KeepsStarts.mergerCompleted (KeepsStarts.mk ih rfl rfl rfl)
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | rows _ _ ih => exact KeepsStarts.mk ih rfl rfl rfl
+  | told _ _ ih => exact KeepsStarts.mk ih rfl rfl rfl
   | lateReview _ _ _ _ _ ih => exact KeepsStarts.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact KeepsStarts.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact keeps_ite iha ihb

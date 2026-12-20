@@ -430,7 +430,7 @@ theorem KeepsMain.emit {a x : Stepping} {f : Effect} (h : KeepsMain a x) : Keeps
   rw [emit_eq]; exact KeepsMain.mk h rfl
 
 /-- The record of a defect of work on main (`recordDefect`): one emitted effect. -/
-theorem KeepsMain.recordDefect {a x : Stepping} {t : Task} {failed role head summary record key : String}
+theorem KeepsMain.recordDefect {a x : Stepping} {t failed : Task} {role head summary record key : String}
     {allOnMain : Bool} (h : KeepsMain a x) :
     KeepsMain a (recordDefect x t failed role head summary record key allOnMain) := by
   unfold Workflow.recordDefect

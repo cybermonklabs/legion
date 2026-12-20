@@ -1118,8 +1118,9 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     let row := rowAt st.s.rows t.id t.«at» step.role
     let mut head := row.commit
     -- A review passes at the head its approval names, but a review of a task whose own work is on main at the head
-    -- its report names, since that report alone decides it (spec v135, "A review round").
-    if step.phase == Reviewing && row.decision.state == DecisionApproved && !onMain t then
+    -- its report names, since that report alone decides it (spec v135, "A review round"), and at the approval's head
+    -- only where no report names one (`endingOf`).
+    if step.phase == Reviewing && row.decision.state == DecisionApproved && (!onMain t || row.commit == "") then
       head := row.decision.head
     if head == "" && t.pullState != "" then
       head := t.pullHead

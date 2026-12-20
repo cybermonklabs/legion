@@ -14,10 +14,12 @@ answers false for an empty list (`:182-188`). ClassifyC's row 5a.1 measured the 
 (`local/classify-ClassifyC.md`, row 5a.1).
 
 `attestCodeOld` is the copy's rule 14c without this change: the merged `attestCode` (with held completion's `Settled`
-handoff clause, LEGION 2026-12-18 09:36Z and 15:40Z) with only row 7's clause reverted, so its second
-FAILED_INPUTS_ON_MAIN branch reads no `late`, as at `infra-6532/cutover-copy-1-on-main` 498990ec and on the shared
-follow-up `infra-6532/row7-late-refusal`. `TakesLateReport` states the narrowed rule over any such code function. The
-copy keeps it; the old one does not, at the state ClassifyC measured.
+handoff clause, LEGION 2026-12-18 09:36Z and 15:40Z, and spec v135's `GitHubDecides`) with only row 7's clause reverted,
+so its second FAILED_INPUTS_ON_MAIN branch reads no `late`, as at `infra-6532/cutover-copy-1-on-main` 498990ec and on
+the shared follow-up `infra-6532/row7-late-refusal`. `TakesLateReport` states the narrowed rule over any such code
+function. The copy keeps it; the old one does not, at the state ClassifyC measured, with the reviewer's report naming
+`a`: since spec v135 ("A review round") a request for changes on GitHub fails no work on main, so only a report that
+names `a` fails it.
 -/
 
 namespace Workflow.Faults.LateReportTaken
@@ -32,10 +34,11 @@ def attestCodeOld (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     "HANDOFF_NO_PULL_REQUEST"
   else if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) then
     if r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED" else ""
-  else if namedCode (attestedInputs s t t.«at») row r ≠ "" then namedCode (attestedInputs s t t.«at») row r
-  else if r.role = Reviewer ∧ FailedHolds (attestedInputs s t t.«at») row r ∧
-      row.decision.state = DecisionApproved then "FAILED_TASKS_NEED_REJECTION"
-  else if AllOnMain s (Names (attestedInputs s t t.«at») row r) then "FAILED_INPUTS_ON_MAIN"
+  else if namedCode s t (attestedInputs s t t.«at») row r ≠ "" then namedCode s t (attestedInputs s t t.«at») row r
+  else if r.role = Reviewer ∧ FailedHolds s t (attestedInputs s t t.«at») row r ∧
+      row.decision.state = DecisionApproved ∧ GitHubDecides s t (Names s t (attestedInputs s t t.«at») row r) then
+    "FAILED_TASKS_NEED_REJECTION"
+  else if AllOnMain s (Names s t (attestedInputs s t t.«at») row r) then "FAILED_INPUTS_ON_MAIN"
   else if attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true then ""
   else if t.wait ≠ "" then "ATTESTATION_WAITING"
   else if (completionInputs s t t.«at»).2 = false then "ATTESTATION_INPUT_RUNNING"
@@ -50,8 +53,8 @@ def TakesLateReport (code : State → Task → Row → Run → Report → Bool �
   ∀ s t row entry r current, ¬ OwnOnMain t row r → code s t row entry r current true ≠ "FAILED_INPUTS_ON_MAIN"
 
 /-- `namedCode` never answers FAILED_INPUTS_ON_MAIN: it has four codes of its own. -/
-theorem namedCode_ne_onMain (inputs : List String) (row : Row) (r : Report) :
-    namedCode inputs row r ≠ "FAILED_INPUTS_ON_MAIN" := by
+theorem namedCode_ne_onMain (s : State) (t : Task) (inputs : List String) (row : Row) (r : Report) :
+    namedCode s t inputs row r ≠ "FAILED_INPUTS_ON_MAIN" := by
   unfold namedCode
   repeat' split
   all_goals decide
@@ -63,7 +66,7 @@ theorem attestCode_takes_late : TakesLateReport attestCode := by
   repeat' split
   all_goals first
     | rfl
-    | exact namedCode_ne_onMain _ _ _
+    | exact namedCode_ne_onMain _ _ _ _ _
     | (rename_i h; exact absurd h.2 hown)
     | (rename_i h; exact absurd h.1 (by decide))
     | (intro h; exact absurd h (by decide))
@@ -114,12 +117,15 @@ def lateState : State :=
                    task := "a", attester := "c", position := 1, entry := 1, attempt := 1, sourceHead := "a1",
                    readHead := "c1", verdict := VerdictFail }] }
 
-/-- The reviewer's report of that review, at `c1`. -/
+/-- The reviewer's report of that review, at `c1`, naming no task. -/
 def lateReport : Report :=
   { (default : Report) with
     key := "rev-late", claim := "v", role := Reviewer, task := "c", generation := 3, serving := 3, entry := 1,
     commit := "c1", summary := "review", body := "{\"review\":1}", record := "rec-rev",
     version := 1, session := "s-rev" }
+
+/-- The same report naming `a`, the one input `c` attests, failed. -/
+def lateNamed : Report := { lateReport with failedTasks := ["a"] }
 
 /-- The control: the same state with the row completed, so the report is not late. -/
 def currentState : State :=
@@ -130,38 +136,43 @@ def currentState : State :=
 /-! ## The facts, the controls and the refutation -/
 
 theorem facts :
-    lateReviewReport lateState cTask reviewerRow reviewerRun lateReport = true ∧
+    lateReviewReport lateState cTask reviewerRow reviewerRun lateNamed = true ∧
     lateReviewReport currentState { cTask with wait := "" } { reviewerRow with completed := 50 } reviewerRun
-      lateReport = false ∧
-    (¬ OwnOnMain cTask reviewerRow lateReport) ∧
-    attestCodeOld lateState cTask reviewerRow reviewerRun lateReport true true = "FAILED_INPUTS_ON_MAIN" ∧
-    attestCode lateState cTask reviewerRow reviewerRun lateReport true true = "" := by
+      lateNamed = false ∧
+    (¬ OwnOnMain cTask reviewerRow lateNamed) ∧
+    attestCodeOld lateState cTask reviewerRow reviewerRun lateNamed true true = "FAILED_INPUTS_ON_MAIN" ∧
+    attestCode lateState cTask reviewerRow reviewerRun lateNamed true true = "" := by
   decide +kernel
 
 
-/-- The copy takes the late report; its current counterpart also stands and records the defect of `a`.
-With `a`'s pull request open the late report is taken by both the copy and the old rule. -/
+/-- The copy takes the late report, naming `a` or not; its current counterpart naming `a` also stands and records the
+defect of `a`, and the current one naming nothing records none, since the request for changes on GitHub fails no work on
+main (spec v135, "A review round"). With `a`'s pull request open the late report is taken by both the copy and the old
+rule. -/
 theorem controls :
     ((step lateState (NewReport 200 lateReport)).2.map (·.kind)) =
       [EffectReportStep, EffectReadInputs, EffectJoin] ∧
-    (((step currentState (NewReport 200 lateReport)).2.filter (fun f => f.kind == EffectRecordDefect)).map
+    ((step lateState (NewReport 200 lateNamed)).2.map (·.kind)) =
+      [EffectReportStep, EffectReadInputs, EffectJoin] ∧
+    (((step currentState (NewReport 200 lateNamed)).2.filter (fun f => f.kind == EffectRecordDefect)).map
       (fun f => f.defect.task)) = ["a"] ∧
-    (rowAt (step currentState (NewReport 200 lateReport)).1.rows "c" 1 Reviewer).decision.state =
+    (step currentState (NewReport 200 lateReport)).2.all (fun f => f.kind != EffectRecordDefect) = true ∧
+    (rowAt (step currentState (NewReport 200 lateNamed)).1.rows "c" 1 Reviewer).decision.state =
       DecisionChangesRequested ∧
-    attestCode currentState { cTask with wait := "" } { reviewerRow with completed := 50 } reviewerRun lateReport
+    attestCode currentState { cTask with wait := "" } { reviewerRow with completed := 50 } reviewerRun lateNamed
       true false = "" ∧
-    attestCodeOld currentState { cTask with wait := "" } { reviewerRow with completed := 50 } reviewerRun lateReport
+    attestCodeOld currentState { cTask with wait := "" } { reviewerRow with completed := 50 } reviewerRun lateNamed
       true false = "FAILED_INPUTS_ON_MAIN" ∧
     attestCode { lateState with tasks := [{ aTask with pullState := PullRequestOpen }, cTask] } cTask reviewerRow
-      reviewerRun lateReport true true = "" ∧
+      reviewerRun lateNamed true true = "" ∧
     attestCodeOld { lateState with tasks := [{ aTask with pullState := PullRequestOpen }, cTask] } cTask reviewerRow
-      reviewerRun lateReport true true = "" := by
+      reviewerRun lateNamed true true = "" := by
   decide +kernel
 
 /-- The rule 14c of 498990ec refuses the late report that main takes. -/
 theorem refutes : ¬ TakesLateReport attestCodeOld := by
   intro h
-  exact h lateState cTask reviewerRow reviewerRun lateReport true facts.2.2.1 facts.2.2.2.1
+  exact h lateState cTask reviewerRow reviewerRun lateNamed true facts.2.2.1 facts.2.2.2.1
 
 /-- info: 'Workflow.Faults.LateReportTaken.attestCode_takes_late' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms attestCode_takes_late

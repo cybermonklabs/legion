@@ -957,7 +957,7 @@ theorem returnWork_zero {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
   rfl
 
 /-- The record of a defect of work on main only adds an effect. -/
-theorem grows_recordDefect (st : Stepping) (t : Task) (failed role head summary record key : String)
+theorem grows_recordDefect (st : Stepping) (t failed : Task) (role head summary record key : String)
     (allOnMain : Bool) : Grows st (recordDefect st t failed role head summary record key allOnMain) := by
   unfold recordDefect
   split

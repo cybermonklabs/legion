@@ -110,10 +110,9 @@ theorem told_emit (X : Stepping) (f : Effect) : (emit X f).2.s.told = X.s.told :
 
 theorem mem_putTold_self (l : List Told) (v : Told) : v ∈ putTold l v := mem_put_self _ _ _
 
-theorem tellReviewerOnce_told (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
-    (words : String → String → String) :
-    ∃ m ∈ (tellReviewerOnce st t row other kind words).s.told, m.kind = kind := by
-  unfold tellReviewerOnce
+theorem tellOnce_told (st : Stepping) (t : Task) (kind : String) (entry : Int64) (pull head claim role body : String) :
+    ∃ m ∈ (tellOnce st t kind entry pull head claim role body).s.told, m.kind = kind := by
+  unfold tellOnce
   dsimp only [Id.run, pure, bind]
   split
   · rename_i hc
@@ -122,6 +121,12 @@ theorem tellReviewerOnce_told (st : Stepping) (t : Task) (row : Row) (other : Na
     · rw [told_emit]
       exact ⟨_, mem_putTold_self _ _, rfl⟩
     · exact ⟨_, mem_putTold_self _ _, rfl⟩
+
+theorem tellReviewerOnce_told (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
+    (words : String → String → String) :
+    ∃ m ∈ (tellReviewerOnce st t row other kind words).s.told, m.kind = kind := by
+  unfold tellReviewerOnce
+  exact tellOnce_told _ _ _ _ _ _ _ _ _
 
 theorem tellRejection_rule : TellRule tellRejection := by
   intro st t row other k hk

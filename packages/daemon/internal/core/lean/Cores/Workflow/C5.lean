@@ -1557,6 +1557,16 @@ theorem Ok.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
   repeat' ok_step
   all_goals split <;> simpa [emit] using h.lines
 
+theorem Ok.tellOnce {st : Stepping} {t : Task} {kind : String} {entry : Int64} {pull head claim role body : String}
+    (h : Ok s e A st) : Ok s e A (tellOnce st t kind entry pull head claim role body) := by
+  ok_unfold [Workflow.tellOnce]
+  repeat' ok_step
+
+theorem Ok.tellFailStands {st : Stepping} {t : Task} {role head claim : String} {failed : List String}
+    (h : Ok s e A st) : Ok s e A (tellFailStands st t role head claim failed) := by
+  unfold Workflow.tellFailStands
+  exact Ok.tellOnce h
+
 theorem Ok.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
     {words : String → String → String} (h : Ok s e A st) : Ok s e A (tellReviewerOnce st t row other kind words) := by
   ok_unfold [Workflow.tellReviewerOnce]
@@ -2498,7 +2508,7 @@ theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
        try simp only [C5Reach.mootOwed_tasks]
        exact ⟨ti, stands_put (index_kept hF.1.2.2.1 hti) rfl⟩)
 
-theorem Ok.recordDefect {st : Stepping} {task : Task} {failed role head summary record key : String} {allOnMain : Bool}
+theorem Ok.recordDefect {st : Stepping} {task failed : Task} {role head summary record key : String} {allOnMain : Bool}
     (h : Ok s e A st) : Ok s e A (Workflow.recordDefect st task failed role head summary record key allOnMain) := by
   unfold Workflow.recordDefect
   exact ok_emit h (by

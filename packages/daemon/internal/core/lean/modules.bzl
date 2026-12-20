@@ -1681,6 +1681,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
+    "Cores.Workflow.Witnesses.WorkOnMainVerdict": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.Witnesses.WorkStandsGap": [
         "Cores.Workflow.SettleAttest",
     ],
@@ -1900,6 +1903,7 @@ ENTRIES = {
             "Cores.Workflow.Witnesses.OwnMainFailure",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachMergeMissing",
+            "Cores.Workflow.Witnesses.WorkOnMainVerdict",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
     },

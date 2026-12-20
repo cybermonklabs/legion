@@ -223,17 +223,24 @@ theorem joinedCurrent_frame {a b : List Task} {j : Nat} (hR : JoinFrame a b j)
 
 /-! ## The report's input tasks and the settle's snapshot -/
 
-theorem recordDefect_tasks (x : Stepping) (T : Task) (failed role head summary record key : String) (b : Bool) :
+theorem recordDefect_tasks (x : Stepping) (T failed : Task) (role head summary record key : String) (b : Bool) :
     (recordDefect x T failed role head summary record key b).s.tasks = x.s.tasks := by
   unfold recordDefect
   first | rfl | (split; rfl)
 
+theorem tellFailStands_tasks (x : Stepping) (T : Task) (role head claim : String) (failed : List String) :
+    (tellFailStands x T role head claim failed).s.tasks = x.s.tasks := by
+  unfold Workflow.tellFailStands Workflow.tellOnce
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals rfl
+
 theorem recordMergedDefects_tasks (st : Stepping) (T : Task) (row : Row) (r : Report) :
     (recordMergedDefects st T row r).2.s.tasks = st.s.tasks := by
-  have hf : ∀ (ids : List String) (x : Stepping) (k : String) (b : Bool),
-      (ids.foldl (fun x id => recordDefect x T id r.role r.commit row.summary row.record k b) x).s.tasks =
-        x.s.tasks := by
-    intro ids
+  have hf : ∀ (tasks : List Task) (ids : List String) (x : Stepping) (k : String) (b : Bool),
+      (ids.foldl (fun x id => recordDefect x T (taskOf tasks id).1 r.role r.commit row.summary row.record k b)
+        x).s.tasks = x.s.tasks := by
+    intro tasks ids
     induction ids with
     | nil => intro x _ _; rfl
     | cons id ids ih => intro x k b; rw [List.foldl_cons, ih, recordDefect_tasks]
@@ -241,10 +248,11 @@ theorem recordMergedDefects_tasks (st : Stepping) (T : Task) (row : Row) (r : Re
   dsimp only
   generalize onMainFailure st.s (namedFailed st.s T row) = b
   generalize (namedFailed st.s T row).filter (fun id => onMain (taskOf st.s.tasks id).1) = ids
-  have hx := hf ids st (if b = true then r.key else "") b
+  have hx := hf st.s.tasks ids st (if b = true then r.key else "") b
   cases b
   · exact hx
-  · exact hx
+  · rw [tellFailStands_tasks]
+    exact hx
 
 section
 variable {s : State} {t : Core.Time} {r : Report}

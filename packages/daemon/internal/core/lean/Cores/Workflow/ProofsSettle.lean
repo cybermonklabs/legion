@@ -535,7 +535,7 @@ def passRecorded (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
+    if step.phase == Reviewing && row.decision.state == DecisionApproved && (!onMain t || row.commit == "") then
       head := row.decision.head
     if head == "" && t.pullState != "" then
       head := t.pullHead
@@ -575,7 +575,7 @@ def recordThen {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool → α)
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
+    if step.phase == Reviewing && row.decision.state == DecisionApproved && (!onMain t || row.commit == "") then
       head := row.decision.head
     if head == "" && t.pullState != "" then
       head := t.pullHead

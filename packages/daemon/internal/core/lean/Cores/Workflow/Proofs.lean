@@ -5330,7 +5330,7 @@ def passRecorded (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
+    if step.phase == Reviewing && row.decision.state == DecisionApproved && (!onMain t || row.commit == "") then
       head := row.decision.head
     if head == "" && t.pullState != "" then
       head := t.pullHead
@@ -5372,7 +5372,7 @@ def recordThen {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool → α)
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
+    if step.phase == Reviewing && row.decision.state == DecisionApproved && (!onMain t || row.commit == "") then
       head := row.decision.head
     if head == "" && t.pullState != "" then
       head := t.pullHead
@@ -6567,6 +6567,16 @@ theorem Al.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' al_step
 
+theorem Al.tellOnce {st : Stepping} {t : Task} {kind : String} {entry : Int64} {pull head claim role body : String}
+    (h : Al L st) : Al L (tellOnce st t kind entry pull head claim role body) := by
+  ok_unfold [Workflow.tellOnce]
+  repeat' al_step
+
+theorem Al.tellFailStands {st : Stepping} {t : Task} {role head claim : String} {failed : List String} (h : Al L st) :
+    Al L (tellFailStands st t role head claim failed) := by
+  unfold Workflow.tellFailStands
+  exact Al.tellOnce h
+
 theorem Al.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
     {words : String → String → String} (h : Al L st) : Al L (tellReviewerOnce st t row other kind words) := by
   ok_unfold [Workflow.tellReviewerOnce]
@@ -6584,6 +6594,14 @@ theorem Al.stuckRound {st : Stepping} {t : Task} {row : Row} {before r : Round} 
 theorem Al.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Al L st) :
     Al L (tellRejection st t row other) := by
   unfold Workflow.tellRejection
+  split
+  · exact Al.tellReviewerOnce h
+  · exact h
+
+theorem Al.tellRequestOnMain {st : Stepping} {t : Task} {row : Row} {at' : Core.Time} (h : Al L st) :
+    Al L (tellRequestOnMain st t row at') := by
+  unfold Workflow.tellRequestOnMain
+  dsimp only
   split
   · exact Al.tellReviewerOnce h
   · exact h
@@ -6659,16 +6677,17 @@ theorem Al.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
 theorem Al.goesOnFailed {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Al L st) :
     Al L (goesOnFailed st ti c n w) := Al.moveOn h
 
-theorem Al.recordDefect {st : Stepping} {t : Task} {failed role head summary record key : String} {b : Bool}
+theorem Al.recordDefect {st : Stepping} {t failed : Task} {role head summary record key : String} {b : Bool}
     (h : Al L st) : Al L (recordDefect st t failed role head summary record key b) := by
   unfold Workflow.recordDefect
   exact al_emit h
 
 theorem Al.recordMergedDefects {st : Stepping} {t : Task} {row : Row} {r : Report} (h : Al L st) :
     Al L (Workflow.recordMergedDefects st t row r).2 := by
-  have hf : ∀ (ids : List String) (x : Stepping) (k : String) (b : Bool), Al L x →
-      Al L (ids.foldl (fun x id => Workflow.recordDefect x t id r.role r.commit row.summary row.record k b) x) := by
-    intro ids
+  have hf : ∀ (tasks : List Task) (ids : List String) (x : Stepping) (k : String) (b : Bool), Al L x →
+      Al L (ids.foldl (fun x id => Workflow.recordDefect x t (taskOf tasks id).1 r.role r.commit row.summary
+        row.record k b) x) := by
+    intro tasks ids
     induction ids with
     | nil => intro x k b hx; exact hx
     | cons id ids ih => intro x k b hx; exact ih _ _ _ (Al.recordDefect hx)
@@ -6676,10 +6695,10 @@ theorem Al.recordMergedDefects {st : Stepping} {t : Task} {row : Row} {r : Repor
   dsimp only
   generalize onMainFailure st.s (namedFailed st.s t row) = b
   generalize (namedFailed st.s t row).filter (fun id => onMain (taskOf st.s.tasks id).1) = ids
-  have hx := hf ids st (if b = true then r.key else "") b h
+  have hx := hf st.s.tasks ids st (if b = true then r.key else "") b h
   cases b
   · exact hx
-  · exact al_update hx
+  · exact Al.tellFailStands (al_update hx)
 
 theorem Al.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Al L st) : Al L (leftFrom st t d) := by
   ok_unfold [Workflow.leftFrom]
