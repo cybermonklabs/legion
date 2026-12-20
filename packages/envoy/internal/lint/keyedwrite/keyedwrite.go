@@ -137,6 +137,19 @@ var Stops = []Exception{
 	// transaction, and a move that does not end is finished at the room's next load
 	// (moveHeldGuardsLater), so a repeat of the request has nothing of it to make again.
 	{Function: Function{"internal/dispatch/docs/guarded_moves.go", "Service.runGuardMoves"}, Reason: "moves a stored landing's bytes out of their guarded rows after it committed, which the room's next load finishes where this process does not"},
+	// A write past the decode cap rebuilding its document ahead of it (docs.Service.rebuildAhead,
+	// which readyRebuild runs before the write's next attempt begins): on a connection of its own it
+	// waits for the document's room lock at session level, loads the stored document and writes it
+	// as one seed row above a floor, in a transaction of its own, so a read answers the same
+	// document after it as before. A repeat of the request finds the document rebuilt and rebuilds
+	// nothing, and the write itself runs afterwards in a transaction of the shared pool with ctx's
+	// commit step.
+	{Function: Function{"internal/dispatch/docs/upload_rebuild.go", "Service.rebuildAhead"}, Reason: "rebuilds the stored document as one row before the write's transaction, which changes no document a read answers and which a repeat finds made"},
+	// The deleter of the history a rebuild superseded (docs.Service.runSupersededDeletes), which
+	// deleteSupersededLater starts once the rebuild's transaction has committed: each batch, a
+	// transaction of its own, deletes rows below a document's floor, which no read reads, and the
+	// next rebuild's pass or the compaction sweep's finishes a pass that does not end.
+	{Function: Function{"internal/dispatch/docs/history_floor.go", "Service.runSupersededDeletes"}, Reason: "deletes rows below a rebuilt document's floor after the rebuild committed, which no read reads and the next pass finishes"},
 	// The wait of a write whose try was refused (store.TryWrite, WriteBatch.QueueTry), made once
 	// that write's transaction has rolled back: it sends the refused statement again in tries it
 	// always rolls back (probeHeldInsert), so it writes nothing that stays, and the write that

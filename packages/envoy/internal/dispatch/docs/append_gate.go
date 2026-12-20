@@ -140,7 +140,7 @@ const appendGateStatement = `
 	from (
 		select coalesce(max(version), 0) as latest, coalesce(min(version), 0) as oldest,
 			(select ceiling from doc_checkpoints where artifact_id = $1) as ceiling
-		from doc_updates where artifact_id = $1 and ($2::bigint is null or version <= $2)
+		from doc_updates where artifact_id = $1 and version >= ` + historyFloor + ` and ($2::bigint is null or version <= $2)
 	) h
 	left join lateral (
 		select (extract(epoch from clock_timestamp() - i.closed_at) * 1000000)::bigint as closed_micros,
@@ -441,7 +441,7 @@ func (p *PgVersioned) heldHistoryHolds(ctx context.Context, room string, head in
 		if err := tx.QueryRow(ctx, `
 			select count(*), coalesce(sum(octet_length(update)), 0)::bigint,
 				exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= $2)
-			from doc_updates where artifact_id = $1 and version <= $2
+			from doc_updates where artifact_id = $1 and version >= `+historyFloor+` and version <= $2
 		`, room, head).Scan(&log.rows, &log.bytes, &marked); err != nil {
 			return foldLog{}, fmt.Errorf("read the document's stored updates: %w", err)
 		}

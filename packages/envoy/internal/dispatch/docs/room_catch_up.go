@@ -63,7 +63,7 @@ const catchUpBounds = `
 	with bounds as (
 		select coalesce(min(version), 0) as low,
 		       coalesce((select ceiling from doc_checkpoints where artifact_id = (select $1::uuid)), max(version), 0) as high
-		from doc_updates where artifact_id = (select $1::uuid)
+		from doc_updates where artifact_id = (select $1::uuid) and version >= ` + historyFloor + `
 	)`
 
 // catchUpRows joins the bounds to every row of room $1 past $2 up to the head, and gives the
@@ -71,7 +71,7 @@ const catchUpBounds = `
 const catchUpRows = `
 	from bounds
 	left join doc_updates stored
-		on stored.artifact_id = (select $1::uuid) and stored.version > (select $2::bigint) and stored.version <= bounds.high`
+		on stored.artifact_id = (select $1::uuid) and stored.version >= ` + historyFloor + ` and stored.version > (select $2::bigint) and stored.version <= bounds.high`
 
 // catchUpStatement reads, in one statement and so one snapshot, the bounds of room $1's stored
 // history (catchUpBounds) and every row past $2, the version the room's instance holds every
@@ -112,7 +112,7 @@ const guardedCatchUpStatement = catchUpBounds + `
 	select bounds.low, bounds.high, stored.version, stored.update,
 	       (select jsonb_agg(array[g.client, g.clock, g.length]) from doc_guarded_ranges g
 	        where g.artifact_id = (select $1::uuid) and g.version <= stored.version
-	          and g.version > coalesce((select max(p.version) from doc_updates p where p.artifact_id = (select $1::uuid) and p.version < stored.version), 0)),
+	          and g.version > coalesce((select max(p.version) from doc_updates p where p.artifact_id = (select $1::uuid) and p.version >= ` + historyFloor + ` and p.version < stored.version), 0)),
 	       exists (select 1 from doc_guarded_ranges h where h.artifact_id = (select $1::uuid))` + catchUpRows + `
 	order by stored.version`
 
@@ -360,7 +360,7 @@ func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, liv
 	through := cursor.heldThrough()
 	var low, high int64
 	if err := tx.QueryRow(ctx, `
-		select coalesce(min(version), 0), coalesce(max(version), 0) from doc_updates where artifact_id = $1
+		select coalesce(min(version), 0), coalesce(max(version), 0) from doc_updates where artifact_id = $1 and version >= `+historyFloor+`
 	`, room).Scan(&low, &high); err != nil {
 		return false, fmt.Errorf("read the document's stored bounds: %w", err)
 	}

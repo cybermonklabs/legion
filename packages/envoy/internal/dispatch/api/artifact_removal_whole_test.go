@@ -65,7 +65,10 @@ func assertRemovalRefused(t *testing.T, handler http.Handler, database *store.St
 	}
 	for _, version := range []string{"v1", "v2"} {
 		response := removalAt(t, handler, version, document.ID)
-		gotCode, gotText := refusalOf(t, response)
+		var gotCode, gotText string
+		if response.Code == status {
+			gotCode, gotText = refusalOf(t, response)
+		}
 		if response.Code != status || gotCode != code || gotText != sentence {
 			t.Fatalf("remove %s at /api/%s: status=%d body=%s, want %d %s %q", what, version, response.Code, response.Body.String(), status, code, sentence)
 		}
@@ -395,6 +398,27 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			"body": "See dispatch://" + issue.Key + "/artifact/" + cited.Slug + " for the rest.",
 		}, "alice")
 
+		// A document a rebuild left with 1,000 superseded rows standing below its floor, and its seed,
+		// a copy of its first update or an empty update, at the floor. The seed stands above the
+		// version its first version was stamped at, which is an edit that has not settled, so the
+		// removal's one delete statement only ever meets the few rows a document is made with, never
+		// a history a rebuild superseded, which the floor's deleter deletes in batches.
+		rebuilt := emptyDocument(t, handler, issue.Key, "Rebuilt notes")
+		seedExec(t, database, "a rebuilt document's superseded history", `
+			with head as (select coalesce(max(version), 0) as version from doc_updates where artifact_id = $1::uuid),
+			superseded as (
+				insert into doc_updates (artifact_id, version, update)
+				select $1::uuid, head.version + v, '\x00'::bytea from head, generate_series(1, 1000) v
+			),
+			seed as (
+				insert into doc_updates (artifact_id, version, update)
+				select $1::uuid, head.version + 1001,
+					coalesce((select u.update from doc_updates u where u.artifact_id = $1::uuid and u.version = 1), '\x0000'::bytea)
+				from head
+			)
+			insert into doc_history_floors (artifact_id, floor) select $1::uuid, head.version + 1001 from head
+		`, rebuilt.ID)
+
 		// A document whose block cites another document's, written through block_refs: the citing
 		// document's own markdown holds the reference, so the row is the one its indexing wrote.
 		blockCited := emptyDocument(t, handler, issue.Key, "Block cited notes")
@@ -449,6 +473,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			{what: "a document whose version holds words", document: written, reason: "its first version is not empty"},
 			{what: "a document that holds a named version as well", document: named, reason: "it holds more than one version"},
 			{what: "a document row that holds no version", document: versionless, reason: "it holds no version at all"},
+			{what: "a rebuilt document whose superseded history stands", document: rebuilt, reason: "an edit of it has not settled"},
 			{what: "a document whose edit has not settled", document: typed, reason: "an edit of it has not settled"},
 			{what: "a document a comment points at", document: commented, reason: "a comment points at it"},
 			{what: "a document an ask points at", document: asked, reason: "an ask points at it"},
@@ -519,7 +544,10 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			t.Fatalf("commit the append in flight: %v", err)
 		}
 		response := awaitResponse(t, removals)
-		code, text := refusalOf(t, response)
+		var code, text string
+		if response.Code == http.StatusConflict {
+			code, text = refusalOf(t, response)
+		}
 		sentence := notUntouchedSentence(document, "an edit of it has not settled")
 		if response.Code != http.StatusConflict || code != "ARTIFACT_NOT_UNTOUCHED" || text != sentence {
 			t.Fatalf("the removal after the append committed: status=%d body=%s, want 409 ARTIFACT_NOT_UNTOUCHED %q",

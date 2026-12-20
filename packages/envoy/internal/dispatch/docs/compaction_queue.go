@@ -117,8 +117,8 @@ func (s *Service) checkCompaction(ctx context.Context, room string) (compactionC
 		with later as (
 			select created_at, row_number() over (order by created_at, version) as age_rank
 			from doc_updates
-			where artifact_id = $1 and version <= `+headVersion+`
-				and version > (select min(version) from doc_updates where artifact_id = $1)
+			where artifact_id = $1 and version >= `+historyFloor+` and version <= `+headVersion+`
+				and version > (select min(version) from doc_updates where artifact_id = $1 and version >= `+historyFloor+`)
 		)
 		select count(*),
 			count(*) filter (where created_at < now() - make_interval(secs => $2)),

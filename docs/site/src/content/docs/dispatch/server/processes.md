@@ -683,6 +683,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The [spec-vector migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261202072449_search_text_versions_spec.up.sql) owns the full rollback procedure.
   A fill of a build before this release that finds the event log reset empties the keyword table and its cursor row and fills them again, and leaves the marks, which it knows nothing of; the cursor row it writes takes a new token (`search_text_versions_fill.token`), and a mark counts only while it carries the cursor row's token, so this build reads each row under such a mark whole as it stands, and deletes those marks at its pass's next hold and in the restore.
 
+- **Rebuilt documents' history floors.**
+  A rebuild of a document (a person's rebuild, and the automatic rebuild of an upload, an edit or a decisions step write past ygo's decode cap) writes its seed above every stored update and records that version as the document's floor in `doc_history_floors` (migration `20261220170000_doc_history_floors`); this build reads only a document's updates at or above its floor, and deletes the updates below it after the rebuild has committed, in batches.
+  The release before reads every stored update of a document, so no rebuild runs while a live process of another build is registered: a person's rebuild is refused with `409` and asked to run again once the deploy has ended, an upload or an edit past the decode cap is refused the same way, and the decisions step leaves its rebuild for a later tick.
+  Before a rollback to a build before this release, stop every server process and run `envoy-dispatch history-floor-drain`, which deletes every update below a floor in batches of at most 1,000 rows and 16 MiB; start the earlier release only once it exits 0.
+  A run that stops keeps every batch it committed, and the next run goes on from there.
+
 - **Board moves between equal neighbours.**
   Each process registers its board rank lock order in `server_process_rank_lock_order`, keyed by its instance (migration `20261217112819_server_process_rank_lock_order`):
   this build registers 1 (`processes.RankLockOrder`).
@@ -742,7 +748,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   That is the registry's own model: every other decision over the fleet (the signing keys, the embedder, the schema admission) counts a process silent past its live window as gone.
   A subcommand of an earlier build that an operator runs beside this one neither publishes nor registers, so it is never in the fleet.
   Of those subcommands, `rebuild-refs` takes issues' and documents' rows `for no key update` (from `legion-envoy-v30.21.1` on), and `backfill-block-ids` and `backfill-anchor-blocks` settle a document they open that owes a settlement, which takes its owner's row and appends its events: run those from a build that carries this change.
-  The others write no owner's row: `census --store` reads in a read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again, and `settings`, `routes` and `openapi` open no database.
+  The others write no owner's row: `census --store` reads in a read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `history-floor-drain` deletes only document updates below their floors, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again, and `settings`, `routes` and `openapi` open no database.
   No deployment step runs the removed migration census; no-flag `census` exits 2, while `census --store` remains the [graph-store census](/legion/dispatch/server/store-census/).
   The file-backfill Job remains separate from migration execution.
   The deployment stack's `declareFileJob` (`theorem-labs/agent-infra`, `dispatch/main.go`) starts `backfill-files` once the server has rolled out, and only when a file move or restore is set.

@@ -1,10 +1,16 @@
 kind: Changed
 body: |-
-  An upload or an edit whose document's live state would pass the decode cap asks the other
-  Dispatch processes whether they hold the document's room before its transaction begins, and no
-  longer waits up to 500 ms for their answers inside that transaction, holding the document's lock
-  every other process's append of it waits on. The write rolls its first transaction back, asks,
-  and writes again; what it rebuilds or refuses is unchanged.
+  An upload, an edit or a decisions step write whose document's live state would pass the decode cap
+  no longer rebuilds the document inside its own transaction. It rolls that transaction back, asks the
+  other Dispatch processes whether they hold the document's room with no transaction open, and, where
+  none may, rebuilds the document as it is stored before it writes again: it holds the document's lock
+  from its read of the history to its commit, so other writers wait for it outside their transactions,
+  and its transaction writes only the seed and the document's new history floor. The write then lands
+  on the rebuilt history. A rebuild no longer deletes the history it replaces in its transaction: every
+  reader reads a document's updates at or above its floor, and the updates below it are deleted after
+  the commit, in batches of at most 1,000 rows and 16 MiB. No rebuild runs while a process of another
+  build is live. Before a rollback to an earlier release, stop every process and run
+  `envoy-dispatch history-floor-drain`.
 time: 2026-12-20T16:00:00Z
 custom:
     Issue: LINUX-2878

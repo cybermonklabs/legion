@@ -180,7 +180,7 @@ type Deps struct {
 	// service that schedules compaction (ErrDryRunSchedulesCompaction). A room's close and a
 	// compaction sweep the caller runs still compact (servicePersistenceAdapter.Compact,
 	// RunCompactionSweep), so such a caller holds no room and runs no sweep: the dry run forks each
-	// document it writes from the store (coldFork).
+	// document it writes from its read of the store before each transaction (adoptPrepared).
 	// kept for one release: decisions-step
 	NoCompactionQueue bool
 }
@@ -618,17 +618,18 @@ type Service struct {
 	roomMoves    map[string][]guardMoveFind
 	moveQueue    []string
 	movers       int
-	// detachedDeletes counts the deleter of the history rebuilds detached from their documents
-	// while it runs (deleteDetachedLater), and Shutdown joins it before the store goes.
-	// detachedMu guards detachedRunning, whether it runs, and detachedAgain, whether a rebuild
-	// committed since its pass began. detachedBatchBytes is the byte bound of its batches, 0 for
-	// detachedHistoryBatchBytes; holdDetachedDeletes keeps it from starting. Only tests set either.
-	detachedDeletes     duty.Work
-	detachedMu          sync.Mutex
-	detachedRunning     bool
-	detachedAgain       bool
-	detachedBatchBytes  int64
-	holdDetachedDeletes bool
+	// supersededDeletes counts the deleter of the history rebuilds superseded while it runs
+	// (deleteSupersededLater), and Shutdown joins it before the store goes. supersededMu guards
+	// supersededRunning, whether it runs, and supersededAgain, whether a rebuild committed since its
+	// pass began. supersededBatchBytes is the byte bound of its batches, 0 for
+	// supersededHistoryBatchBytes; holdSupersededDeletes keeps it from starting. Only tests set
+	// either.
+	supersededDeletes     duty.Work
+	supersededMu          sync.Mutex
+	supersededRunning     bool
+	supersededAgain       bool
+	supersededBatchBytes  int64
+	holdSupersededDeletes bool
 	// pageApplies holds the transaction origins ygo uses for page applies now inside onPeerUpdate.
 	// The room's judged-origin predicate reads it under the document lock, so it calls nothing.
 	pageApplies sync.Map
@@ -637,10 +638,10 @@ type Service struct {
 	// afterGuardedRefusal runs after a guarded refusal's transaction; nil outside tests.
 	afterGuardedRefusal func(room string, won []crdt.ID, err error)
 	// gateMu makes the stop of admission one moment: stopAccepting stores stopping and stops
-	// settles, evictions, refusals, guarded moves and the deleter of detached history under it, and
-	// every new admission of each takes its Begin under it, so an admission comes wholly before that
-	// stop, counted, or wholly after it, refused by every group, and no admission succeeds once a
-	// reader of stopping can see it set. detachedMu is taken before it (deleteDetachedLater).
+	// settles, evictions, refusals, guarded moves and the deleter of superseded history under it,
+	// and every new admission of each takes its Begin under it, so an admission comes wholly before
+	// that stop, counted, or wholly after it, refused by every group, and no admission succeeds once
+	// a reader of stopping can see it set. supersededMu is taken before it (deleteSupersededLater).
 	//
 	// Lock order: a room's mu is taken BEFORE this - failRoomLocked and
 	// scheduleSettleAfterLocked both run under it - so nothing may take a room's mu while
@@ -1704,10 +1705,10 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	// room through the store, so it has to finish before the store can go.
 	s.waitEvictions(ctx)
 	// A guarded refusal rewrites stored blobs through the store too, and so does a landing's move;
-	// the deleter of detached history ends at its batch, the next pass deleting what it leaves.
+	// the deleter of superseded history ends at its batch, the next pass deleting what it leaves.
 	_ = s.refusals.WaitContext(ctx)
 	_ = s.guardMoves.WaitContext(ctx)
-	_ = s.detachedDeletes.WaitContext(ctx)
+	_ = s.supersededDeletes.WaitContext(ctx)
 	if err := ctx.Err(); err != nil {
 		return settlementsUnconfirmed(err, owed, rooms)
 	}
@@ -2680,7 +2681,7 @@ func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt
 func currentUpdateCursor(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
 	var cursor int64
 	if err := q.QueryRow(ctx, `
-		select coalesce(max(version), 0) from doc_updates where artifact_id = $1
+		select coalesce(max(version), 0) from doc_updates where artifact_id = $1 and version >= `+historyFloor+`
 	`, artifactID).Scan(&cursor); err != nil {
 		return 0, fmt.Errorf("read document update cursor: %w", err)
 	}
@@ -2697,7 +2698,7 @@ func currentUpdateCursor(ctx context.Context, q store.Queryer, artifactID string
 func currentHeadAndDeletes(ctx context.Context, q store.Queryer, artifactID string) (head, deletes int64, err error) {
 	if err := q.QueryRow(ctx, `
 		select coalesce(max(version), 0), (select coalesce(max(d.delete_count), 0) from artifact_deletions d where d.artifact_id = $1)
-		from doc_updates where artifact_id = $1
+		from doc_updates where artifact_id = $1 and version >= `+historyFloor+`
 	`, artifactID).Scan(&head, &deletes); err != nil {
 		return 0, 0, fmt.Errorf("read document update cursor: %w", err)
 	}
@@ -2931,7 +2932,7 @@ func (s *Service) stopAccepting() {
 	s.evictions.Stop()
 	s.refusals.Stop()
 	s.guardMoves.Stop()
-	s.detachedDeletes.Stop()
+	s.supersededDeletes.Stop()
 }
 
 // admit counts one unit of work in group under gateMu, the hold stopAccepting stops every group

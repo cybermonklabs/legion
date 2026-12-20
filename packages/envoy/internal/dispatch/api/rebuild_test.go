@@ -154,6 +154,66 @@ func TestAHistoryThatCannotLoadReadsAsDocumentUnloadable(t *testing.T) {
 	}
 }
 
+// A person's rebuild is refused while a process of another build is live: that build may be the
+// release before this one, which reads a document's stored history whatever its floor
+// (doc_history_floors). The refusal is 409 DOCUMENT_LIVE with the step that works next, and leaves
+// the document's rows and floor as they were. Once that process has gone, the same request
+// rebuilds the document above a floor.
+func TestARebuildBesideALiveProcessOfAnotherBuildIsRefusedUntilItHasGone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, broken := newBrokenTestServer(t)
+	issue := createArtifactIssue(t, handler)
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+		"name": "beside-a-deploy.md", "content": "before\n",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create document: status=%d body=%s", created.Code, created.Body.String())
+	}
+	artifact := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, created).Artifact
+	stored := func() (rows, floors int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select (select count(*) from doc_updates where artifact_id = $1), (select count(*) from doc_history_floors where artifact_id = $1)
+		`, artifact.ID).Scan(&rows, &floors); err != nil {
+			t.Fatalf("count the document's rows and floor: %v", err)
+		}
+		return rows, floors
+	}
+	rows, _ := stored()
+	var process string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, heartbeat_at, schema_version, schema_creatable, owner_lock_protocol)
+		values (gen_random_uuid(), 'an-earlier-build', '', '{fingerprint}', now(), $1, $2, $3)
+		returning instance::text`, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&process); err != nil {
+		t.Fatalf("register a live process of another build: %v", err)
+	}
+	path := "/api/v1/artifacts/" + artifact.ID + "/rebuild"
+
+	broken.failNextLoad(artifact.ID)
+	refused := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{}, "alice")
+	if body := refused.Body.String(); refused.Code != http.StatusConflict || !strings.Contains(body, `"code":"DOCUMENT_LIVE"`) || !strings.Contains(body, "Rebuild it again once the deploy has ended") {
+		t.Fatalf("rebuild beside a live process of another build: status=%d body=%s, want 409 DOCUMENT_LIVE naming the deploy's end", refused.Code, body)
+	}
+	if after, floors := stored(); after != rows || floors != 0 {
+		t.Fatalf("the refused rebuild left %d rows and %d floors, want the %d rows as stored and no floor", after, floors, rows)
+	}
+
+	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, process); err != nil {
+		t.Fatalf("end the process of another build: %v", err)
+	}
+	broken.failNextLoad(artifact.ID)
+	rebuilt := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{}, "alice")
+	if rebuilt.Code != http.StatusOK {
+		t.Fatalf("rebuild once the process of another build has gone: status=%d body=%s, want 200", rebuilt.Code, rebuilt.Body.String())
+	}
+	if _, floors := stored(); floors != 1 {
+		t.Fatalf("the rebuild left %d floors, want the document's own", floors)
+	}
+}
+
 // A caller-supplied rebuild source is a document change: it writes the next immutable version,
 // emits its artifact.version event, and moves the open approval request to that version, where it
 // waits on its agent. Omitting markdown intentionally keeps the latest-version rebuild behavior,

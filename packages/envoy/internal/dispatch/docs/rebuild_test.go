@@ -138,7 +138,7 @@ func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 		t.Fatalf("read rebuilt document: %q (%v), want latest version markdown", text, err)
 	}
 	var updates, versions int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&updates); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1 and version >= `+historyFloor, artifactID).Scan(&updates); err != nil {
 		t.Fatalf("count rebuilt updates: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from artifact_versions where artifact_id = $1`, artifactID).Scan(&versions); err != nil {
@@ -729,11 +729,11 @@ func TestTwoRebuildsOnTwoProcessesAtOnceReplaceTheHistoryOnce(t *testing.T) {
 	}
 	requireLiveRebuildRefusal(t, refusals[0], saved, "changed while it was being rebuilt", "Another rebuild may already have repaired the document: read it again, and ask a person whether to rebuild it only if it still does not load")
 	var rows int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&rows); err != nil {
-		t.Fatalf("count the rebuilt rows: %v", err)
+	if err := database.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1 and version >= `+historyFloor, artifactID).Scan(&rows); err != nil {
+		t.Fatalf("count the rows at or above the document's floor: %v", err)
 	}
 	if after := storedHead(t, database, artifactID); rows != 1 || after != head+1 {
-		t.Fatalf("after the rebuilds the history holds %d rows at head %d, want the one row a single rebuild seeds at %d", rows, after, head+1)
+		t.Fatalf("after the rebuilds the history at or above its floor holds %d rows at head %d, want the one row a single rebuild seeds at %d", rows, after, head+1)
 	}
 }
 

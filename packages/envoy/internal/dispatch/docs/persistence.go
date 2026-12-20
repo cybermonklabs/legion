@@ -519,7 +519,7 @@ func (p *PgVersioned) headAfterPrune(ctx context.Context, tx pgx.Tx, room string
 	if err := tx.QueryRow(ctx, `
 		select coalesce(max(version), 0), (select coalesce(max(d.delete_count), 0) from artifact_deletions d where d.artifact_id = $1)
 		from doc_updates
-		where artifact_id = $1 and ($2::bigint is null or version <= $2)
+		where artifact_id = $1 and version >= `+historyFloor+` and ($2::bigint is null or version <= $2)
 	`, room, recovered).Scan(&latest, &deletes); err != nil {
 		return 0, nil, fmt.Errorf("read latest document update: %w", err)
 	}
@@ -628,7 +628,7 @@ func (p *PgVersioned) ListVersions(ctx context.Context, room string) ([]persiste
 	rows, err := p.pool().Query(ctx, `
 		select version, created_at
 		from doc_updates
-		where artifact_id = $1
+		where artifact_id = $1 and version >= `+historyFloor+`
 		  and version <= `+headVersion+`
 		order by version desc
 	`, room)
@@ -661,7 +661,7 @@ func (p *PgVersioned) GetUpdate(ctx context.Context, room string, version persis
 	err := p.pool().QueryRow(ctx, `
 		select stored.update, stored.created_at, `+rowMarkersSQL+`
 		from doc_updates stored
-		where stored.artifact_id = $1
+		where stored.artifact_id = $1 and stored.version >= `+historyFloor+`
 		  and stored.version = $2
 		  and stored.version <= `+headVersion+`
 	`, room, int64(version)).Scan(&update, &updatedAt, &markers)
@@ -806,7 +806,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 			return err
 		}
 		var exists bool
-		if err := tx.QueryRow(ctx, `select exists(select 1 from doc_updates where artifact_id = $1)`, room).Scan(&exists); err != nil {
+		if err := tx.QueryRow(ctx, `select exists(select 1 from doc_updates where artifact_id = $1 and version >= `+historyFloor+`)`, room).Scan(&exists); err != nil {
 			return fmt.Errorf("check document room: %w", err)
 		}
 		if !exists && target != 0 {
@@ -861,14 +861,14 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 // under the lock, before its writes, which go through write with the seed's insert, so a joined
 // transaction runs them in its write phase.
 //
-// It detaches the replaced updates from the room rather than deleting them: it sets their
-// artifact_id to null (20261220160100_doc_updates_detached_history), which writes each row's heap
-// tuple and index entry and none of its bytes, so the transaction's cost follows the count of the
-// history's rows and not its size, which the item cap does not bound. No reader selects a null
-// artifact_id, so from the commit on every reader, of this build or an earlier one, reads the seed
-// and what follows it alone, and the deleter deletes the detached rows' bytes after the commit in
-// bounded batches (deleteDetachedHistory). Its other deletes take rows that hold no document's
-// bytes but a snapshot's, which no route of the server writes.
+// It supersedes the replaced updates rather than deleting them: it writes the seed at the version
+// after the head, above every stored one, and sets the room's floor to it (doc_history_floors), so
+// from the commit on every reader reads the seed and what follows it alone (historyFloorOf), and
+// the deleter deletes the rows below the floor after the commit in bounded batches
+// (deleteSupersededHistory). Neither write reads or writes a replaced row, so the transaction's
+// cost follows neither the count of the history's rows nor their size, which the item cap does not
+// bound. Its other deletes take rows that hold no document's bytes but a snapshot's, which no route
+// of the server writes.
 func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error) {
 	if err := validateUpdate(seed, p.maxPendingItems); err != nil {
 		return RebuildReport{}, wrapUnlessTooLarge(itemCapError(seed, p.maxPendingItems, err), "validate rebuilt document seed")
@@ -890,13 +890,12 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	if err != nil {
 		return RebuildReport{}, err
 	}
-	report, err := rebuildRemoves(ctx, tx, room, pending)
+	report, err := rebuildSupersedes(ctx, tx, room, head, pending)
 	if err != nil {
 		return RebuildReport{}, err
 	}
 	report.Head = head + 1
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue("detach the rebuilt document's history", `update doc_updates set artifact_id = null where artifact_id = $1`, room)
 		for _, deletion := range []string{
 			`delete from doc_checkpoints where artifact_id = $1`,
 			`delete from doc_snapshots where artifact_id = $1`,
@@ -910,6 +909,10 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 			insert into doc_updates (artifact_id, version, update, content_changed)
 			values ($1, $2, $3, true)
 		`, room, report.Head, seed)
+		b.Queue("raise the rebuilt document's history floor", `
+			insert into doc_history_floors (artifact_id, floor) values ($1, $2)
+			on conflict (artifact_id) do update set floor = excluded.floor
+		`, room, report.Head)
 		queueAnnounceDocumentChange(b, room, p.processID)
 		return nil
 	}); err != nil {
@@ -921,34 +924,41 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	return report, nil
 }
 
-// rebuildRemoves counts what a rebuild of room deletes from its stored history: its updates, as
-// the transaction's queued writes leave them (pending), and its snapshots. Its checkpoint, if one
-// stood, is an interrupted prune's, whose recovery (headAfterPrune) deletes it before the
-// rebuild's own delete reaches it, so the rebuild removes none.
-func rebuildRemoves(ctx context.Context, tx pgx.Tx, room string, pending *pendingRoom) (RebuildReport, error) {
+// rebuildSupersedes reports what a rebuild of room at head supersedes in its stored history: its
+// updates, as the transaction's queued writes leave them (pending), and its snapshots. The updates
+// are the versions from the lowest one standing at or above the room's floor to head, without a
+// count of their rows: every version in that range has its row, since an append writes the version
+// after the head and a compaction or a prune removes only rows below or above a version. Its
+// checkpoint, if one stood, is an interrupted prune's, whose recovery (headAfterPrune) deletes it
+// before the rebuild's own delete reaches it, so the rebuild removes none.
+func rebuildSupersedes(ctx context.Context, tx pgx.Tx, room string, head int64, pending *pendingRoom) (RebuildReport, error) {
 	var report RebuildReport
-	var ceiling *int64
-	if pending != nil {
-		ceiling = pending.recovered
-	}
+	var low int64
 	if err := tx.QueryRow(ctx, `
 		select
-			(select count(*) from doc_updates where artifact_id = $1 and ($2::bigint is null or version <= $2)),
+			coalesce((select min(version) from doc_updates where artifact_id = $1 and version >= `+historyFloor+`), 0),
 			(select count(*) from doc_snapshots where artifact_id = $1)
-	`, room, ceiling).Scan(&report.RemovedUpdates, &report.RemovedSnapshots); err != nil {
-		return RebuildReport{}, fmt.Errorf("count rebuilt document data: %w", err)
+	`, room).Scan(&low, &report.RemovedSnapshots); err != nil {
+		return RebuildReport{}, fmt.Errorf("read rebuilt document data: %w", err)
+	}
+	if low > 0 && head >= low {
+		report.RemovedUpdates = head - low + 1
 	}
 	if pending != nil {
 		if pending.rebuilt {
-			report.RemovedUpdates, report.RemovedSnapshots = 0, 0
+			report.RemovedUpdates, report.RemovedSnapshots = pending.appended, 0
+		} else if low == 0 {
+			report.RemovedUpdates = pending.appended
 		}
-		report.RemovedUpdates += pending.appended
 	}
 	return report, nil
 }
 
 // Delete removes all persisted Yjs data for a document room, and announces the change in the same
-// transaction (announceDocumentChange).
+// transaction (announceDocumentChange). No route of the server and no part of ygo's provider calls
+// it: ygo's persistence interface asks for it, and its conformance suite runs it and reads the room
+// at version 0 after it, which a floor above the deleted head would not give, so it deletes every
+// row in one statement rather than raise a floor.
 func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 	return p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
 		tx, err := conn.Begin(ctx)
@@ -965,6 +975,7 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 			`delete from doc_checkpoints where artifact_id = $1`,
 			`delete from doc_guarded_ranges where artifact_id = $1`,
 			`delete from doc_compaction_owed where artifact_id = $1`,
+			`delete from doc_history_floors where artifact_id = $1`,
 		} {
 			if _, err := tx.Exec(ctx, query, room); err != nil {
 				return fmt.Errorf("delete document data: %w", err)
@@ -986,7 +997,7 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 // GetUpdate), so what counts as the head cannot change for one of them and not the others.
 const headVersion = `coalesce(
 	(select ceiling from doc_checkpoints where artifact_id = $1),
-	(select max(version) from doc_updates where artifact_id = $1),
+	(select max(version) from doc_updates where artifact_id = $1 and version >= ` + historyFloor + `),
 	0
 )`
 

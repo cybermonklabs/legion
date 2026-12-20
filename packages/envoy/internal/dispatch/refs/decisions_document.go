@@ -40,7 +40,8 @@ const DecisionsDocumentShape = `(a.role = 'decisions' or (a.role is null and a.s
 // kept for one release: decisions-documents-fn
 const RetiredOwedAgain = `(
 	` + retiredVersionAboveMark + `
-	or exists (select 1 from doc_updates u where u.artifact_id = r.artifact_id and u.version > r.updates_through and u.content_changed)
+	or exists (select 1 from doc_updates u where u.artifact_id = r.artifact_id and u.version > r.updates_through and u.content_changed
+		and u.version >= coalesce((select f.floor from doc_history_floors f where f.artifact_id = r.artifact_id), 0))
 	or exists (select 1 from doc_checkpoints c where c.artifact_id = r.artifact_id and c.ceiling > r.updates_through)
 )`
 

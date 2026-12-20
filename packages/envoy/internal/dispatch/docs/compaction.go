@@ -41,12 +41,12 @@ func (r compactRule) foldPointSQL() (string, any) {
 	if r.keep > 0 {
 		return `select (
 			select version from doc_updates
-			where artifact_id = $1 and version <= ` + headVersion + `
+			where artifact_id = $1 and version >= ` + historyFloor + ` and version <= ` + headVersion + `
 			order by version desc offset $2 limit 1
 		)`, r.keep - 1
 	}
 	return `select max(version) from doc_updates
-		where artifact_id = $1 and version <= ` + headVersion + `
+		where artifact_id = $1 and version >= ` + historyFloor + ` and version <= ` + headVersion + `
 			and created_at < now() - make_interval(secs => $2)`, compactTail.Seconds()
 }
 
@@ -198,7 +198,7 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 		}
 		rows, err := tx.Query(ctx, `
 			select version, xmin::text, content_changed, octet_length(update)
-			from doc_updates where artifact_id = $1 and version <= $2
+			from doc_updates where artifact_id = $1 and version >= `+historyFloor+` and version <= $2
 			order by version asc
 		`, room, *point)
 		if err != nil {
@@ -294,8 +294,10 @@ func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, r
 		`, room, point.version, folded.state, contentChanged); err != nil {
 			return fmt.Errorf("fold compacted document updates: %w", err)
 		}
+		// Rows below the floor are a rebuild's superseded history, which the deleter takes in
+		// bounded batches (deleteSupersededHistory); this one statement would take all of them.
 		if _, err := tx.Exec(ctx, `
-			delete from doc_updates where artifact_id = $1 and version < $2
+			delete from doc_updates where artifact_id = $1 and version >= `+historyFloor+` and version < $2
 		`, room, point.version); err != nil {
 			return fmt.Errorf("delete compacted document updates: %w", err)
 		}
@@ -304,7 +306,7 @@ func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, r
 		// Every append that names it takes the lock this transaction holds.
 		if _, err := tx.Exec(ctx, `
 			delete from doc_compaction_owed where artifact_id = $1
-				and not exists (select 1 from doc_updates where artifact_id = $1 and version > $2)
+				and not exists (select 1 from doc_updates where artifact_id = $1 and version >= `+historyFloor+` and version > $2)
 		`, room, point.version); err != nil {
 			return fmt.Errorf("delete compacted document's compaction entry: %w", err)
 		}
@@ -328,7 +330,7 @@ func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, r
 func standingRows(ctx context.Context, tx pgx.Tx, room string, version int64) ([]rowVersion, error) {
 	rows, err := tx.Query(ctx, `
 		select version, xmin::text from doc_updates
-		where artifact_id = $1 and version <= $2
+		where artifact_id = $1 and version >= `+historyFloor+` and version <= $2
 		order by version asc
 	`, room, version)
 	if err != nil {

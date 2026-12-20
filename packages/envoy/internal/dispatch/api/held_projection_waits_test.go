@@ -49,15 +49,19 @@ type heldWaitRoute struct {
 // answered no success must have left as it was, and the owner whose lock its transaction takes
 // first, whose row a writer of a build before owner locks holds (the legacy rows below).
 // settlesPastTheRun is set where the fixture's server settles past the run, whose owed
-// settlements never run (waitOutOwedSettlements).
+// settlements never run (waitOutOwedSettlements). refusedBesideAnotherBuild is set for a person's
+// rebuild alone, which no process of this build makes while a process of another build is live
+// (docs' roomOtherBuild): it sends the call's request anew on a handler and fails t unless the
+// handler refuses it so.
 type heldWaitCall struct {
-	deps              Deps
-	database          *store.Store
-	request           func(context.Context) *http.Request
-	wrote             func(t *testing.T)
-	untouched         func(t *testing.T)
-	owner             store.Owner
-	settlesPastTheRun bool
+	deps                      Deps
+	database                  *store.Store
+	request                   func(context.Context) *http.Request
+	wrote                     func(t *testing.T)
+	untouched                 func(t *testing.T)
+	owner                     store.Owner
+	settlesPastTheRun         bool
+	refusedBesideAnotherBuild func(t *testing.T, handler http.Handler)
 }
 
 func heldWaitRoutes() []heldWaitRoute {
@@ -291,7 +295,7 @@ func readyHeldCarriedVersion(t *testing.T, operation string) heldWaitCall {
 		return count
 	}
 	before := versions(t)
-	return heldWaitCall{
+	call := heldWaitCall{
 		deps: tree.deps, database: tree.database, request: request.WithContext, owner: store.IssueOwner(issue.Key),
 		settlesPastTheRun: true,
 		wrote: func(t *testing.T) {
@@ -315,6 +319,16 @@ func readyHeldCarriedVersion(t *testing.T, operation string) heldWaitCall {
 			}
 		},
 	}
+	if operation == "rebuild" {
+		call.refusedBesideAnotherBuild = func(t *testing.T, handler http.Handler) {
+			t.Helper()
+			refused := dispatchRequest(t, handler, method, path, body, login)
+			if answer := refused.Body.String(); refused.Code != http.StatusConflict || !strings.Contains(answer, `"code":"DOCUMENT_LIVE"`) || !strings.Contains(answer, "Rebuild it again once the deploy has ended") {
+				t.Fatalf("the rebuild beside a live process of another build answered %d (%s), want 409 DOCUMENT_LIVE naming the deploy's end", refused.Code, answer)
+			}
+		}
+	}
+	return call
 }
 
 // readyHeldPriorityCreate readies POST /api/v1/priorities, which writes the priority last in the
@@ -664,7 +678,9 @@ func readyHeldProjectReplace(t *testing.T) heldWaitCall {
 // the waiting request and the write the owner's lock protects ran in different
 // virtualtransactions. The routes that write documents do so under docs.Service.WithPrepared,
 // which waits for a busy legacy row on its document service's pool, so the route's handler shares
-// its one connection with its document service (oneConnectionHandlerAndDocs).
+// its one connection with its document service (oneConnectionHandlerAndDocs). A person's rebuild
+// is refused while the earlier build's process is live, and waits for the row once that process
+// has gone (besideAnEarlierBuild).
 func TestProjectionWritesWaitForALegacyOwnerRowOutsideTheirTransactions(t *testing.T) {
 	// Not parallel: every row checks HeldWaitTransactionBound, a wall-clock bound of 2.25 s, over
 	// a hold of 5.5 s.
@@ -672,7 +688,7 @@ func TestProjectionWritesWaitForALegacyOwnerRowOutsideTheirTransactions(t *testi
 		t.Run(route.name, func(t *testing.T) {
 			call := route.ready(t)
 			handler, _, pid := oneConnectionHandlerAndDocs(t, call.deps)
-			registerEarlierBuildProcess(t, call.database)
+			besideAnEarlierBuild(t, call, handler)
 			statement := legacyOwnerRowWait(t, call.owner)
 			if !call.settlesPastTheRun {
 				waitOutOwedSettlements(t, call.database)
@@ -697,7 +713,8 @@ func TestProjectionWritesWaitForALegacyOwnerRowOutsideTheirTransactions(t *testi
 // before owner locks holds: the route answers no success, writes nothing, its backend holds no lock
 // of any kind once it has answered and its connection is back in its pool, and the row is free for
 // another session once the holder lets go. Its handler shares its one connection with its
-// document service, as TestProjectionWritesWaitForALegacyOwnerRowOutsideTheirTransactions's does.
+// document service, as TestProjectionWritesWaitForALegacyOwnerRowOutsideTheirTransactions's does,
+// and a person's rebuild waits once the earlier build's process has gone (besideAnEarlierBuild).
 func TestAProjectionWriteCancelledWhileItWaitsForALegacyOwnerRowHoldsNothing(t *testing.T) {
 	t.Parallel()
 	for _, route := range legacyRoutes() {
@@ -706,7 +723,7 @@ func TestAProjectionWriteCancelledWhileItWaitsForALegacyOwnerRowHoldsNothing(t *
 			ctx := context.Background()
 			call := route.ready(t)
 			handler, callStore, pid := oneConnectionHandlerAndDocs(t, call.deps)
-			registerEarlierBuildProcess(t, call.database)
+			besideAnEarlierBuild(t, call, handler)
 			lock := storetest.HeldOwnerRow(t, call.database, call.owner, legacyOwnerRowWait(t, call.owner))
 			holder, _ := earlierPriorityPatch(t, call.database)
 			if err := lock.Take(ctx, holder); err != nil {
@@ -753,6 +770,20 @@ func TestAProjectionWriteCancelledWhileItWaitsForALegacyOwnerRowHoldsNothing(t *
 			}
 			call.untouched(t)
 		})
+	}
+}
+
+// besideAnEarlierBuild registers a process of a build before owner locks for call
+// (registerEarlierBuildProcess). A person's rebuild is refused while a process of another build is
+// live, so for it the refusal is asserted on handler and the process deregistered: the mark its
+// registration stamped keeps that build in the owner lock's fleet (store.OwnerLockMarkWindow), so
+// the rebuild then takes the owner's row as it does beside a live one.
+func besideAnEarlierBuild(t *testing.T, call heldWaitCall, handler http.Handler) {
+	t.Helper()
+	registerEarlierBuildProcess(t, call.database)
+	if call.refusedBesideAnotherBuild != nil {
+		call.refusedBesideAnotherBuild(t, handler)
+		deregisterEarlierBuildProcess(t, call.database)
 	}
 }
 

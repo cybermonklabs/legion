@@ -51,8 +51,8 @@ func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Durat
 	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, period, duty.TickAtStart, s.compactionSweepPass)
 }
 
-// compactionSweepPass first deletes the history rebuilds left detached from their documents
-// (deleteDetachedHistory), the work of a deleter its process's end cut short, then lists the
+// compactionSweepPass first deletes the history rebuilds superseded below their documents' floors
+// (deleteSupersededHistory), the work of a deleter its process's end cut short, then lists the
 // documents with rows to fold (compactionCandidates) and tries each one's compaction as the
 // queue's check does (tryCompaction): compacted when due, under the tail rule and without waiting
 // for its lock, one at a time on the compaction pool. The list is read whole before the first
@@ -71,7 +71,7 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 		s.log().Error("dispatch: document compaction sweep", "error", err)
 		return
 	}
-	s.logDetachedDeletes(s.deleteDetachedHistory(ctx))
+	s.logSupersededDeletes(s.deleteSupersededHistory(ctx))
 	rooms, err := compactionCandidates(ctx, pool)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -150,7 +150,7 @@ func forgetCompactionCandidate(ctx context.Context, pool *pgxpool.Pool, room str
 	}
 	result, err := tx.Exec(ctx, `
 		delete from doc_compaction_owed where artifact_id = $1
-			and not exists (select 1 from doc_updates where artifact_id = $1 offset 1)
+			and not exists (select 1 from doc_updates where artifact_id = $1 and version >= `+historyFloor+` offset 1)
 	`, room)
 	if err != nil {
 		return false, fmt.Errorf("forget the document's compaction entry: %w", err)

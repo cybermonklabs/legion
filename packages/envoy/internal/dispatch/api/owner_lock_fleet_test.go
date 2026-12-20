@@ -40,6 +40,16 @@ func registerEarlierBuildProcess(t testing.TB, database *store.Store) {
 	}
 }
 
+// deregisterEarlierBuildProcess deletes what registerEarlierBuildProcess wrote. The mark that
+// registration's insert stamped (owner_lock_legacy_mark) stays, so the owner lock still counts
+// that build in the fleet for store.OwnerLockMarkWindow.
+func deregisterEarlierBuildProcess(t testing.TB, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where commit = 'earlier0build'`); err != nil {
+		t.Fatalf("deregister the process of an earlier build: %v", err)
+	}
+}
+
 // newFleetRaceFixture is newItemRowFixture's server and issue, with fleet's process of an earlier
 // build, when it has one, registered before the issue is filed. That registration's insert takes
 // the owner lock gate and waits, at most 5 s, for every transaction of this build holding it, and

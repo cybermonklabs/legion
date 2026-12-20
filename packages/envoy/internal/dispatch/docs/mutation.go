@@ -3462,7 +3462,7 @@ func contentChangedSinceVersion(ctx context.Context, tx pgx.Tx, artifactID strin
 	if err := tx.QueryRow(ctx, `
 		select exists(
 			select 1 from doc_updates
-			where artifact_id = $1 and version > $2 and content_changed
+			where artifact_id = $1 and version >= `+historyFloor+` and version > $2 and content_changed
 			  and ($3::bigint is null or version <= $3)
 		)
 	`, artifactID, cursor, ceiling).Scan(&changed); err != nil {

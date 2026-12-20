@@ -1523,7 +1523,7 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // different set. They are pinned rather than derived, because a derivation from the same
 // statement would move with it.
 //
-// Three relations are not the fork point's, and two of them are artifact_deletions, the deleted
+// Five relations are not the fork point's, and two of them are artifact_deletions, the deleted
 // mark of a document (migration 20261210055750_artifact_deletions). In the comment read, where a
 // room holds the document, the read of its anchor block reads the stored head and the document's
 // count of deletes, its row's delete_count, in one statement
@@ -1535,9 +1535,12 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // The block read also reads projects: the document check reads the project of the document its
 // path names and that project's visibility (withinSeenDocument, artifactProject), and what the
 // caller sees (access.Resolve), before the handler runs, so a hidden document answers as a missing one.
+// The last two are doc_history_floors, the floor below which a rebuild superseded its document's
+// history (migration 20261220170000_doc_history_floors): each read of a document's doc_updates rows
+// reads that floor in the same statement (docs.historyFloor), so both reads name it.
 var readRelations = map[string][]string{
-	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings", "projects"},
+	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_history_floors", "doc_updates"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_history_floors", "doc_updates", "embeddings", "projects"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

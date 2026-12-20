@@ -32,6 +32,10 @@ func (s *Service) Settle(ctx context.Context) {
 
 func (s *Service) runGuardMoves(ctx context.Context) { _ = s.pool.Begin(ctx) }
 
+func (s *Service) rebuildAhead(ctx context.Context) { _ = s.pool.Begin(ctx) }
+
+func (s *Service) runSupersededDeletes(ctx context.Context) { _ = s.pool.Begin(ctx) }
+
 // LiveWriteReservation is a live document write's slot.
 type LiveWriteReservation struct{ pool *store.Pool }
 

@@ -76,6 +76,7 @@ const landedMarkersStatement = `
 	cross join lateral (
 		select version, octet_length(update) as size from doc_updates
 		where artifact_id = listed.artifact_id and version >= listed.version
+			and version >= coalesce((select f.floor from doc_history_floors f where f.artifact_id = listed.artifact_id), 0)
 		order by version limit 1
 	) named
 	order by listed.version, listed.client, listed.clock`
@@ -205,7 +206,7 @@ func (p *PgVersioned) moveLandedBatch(ctx context.Context, conn *pgxpool.Conn, r
 // of that row, or a prune that took it and a later append at its version.
 func (move *guardMove) holderHolds(ctx context.Context, q store.Queryer, room string) (bool, error) {
 	var xmin string
-	err := q.QueryRow(ctx, `select xmin::text from doc_updates where artifact_id = $1 and version = $2`, room, move.landing.holder).Scan(&xmin)
+	err := q.QueryRow(ctx, `select xmin::text from doc_updates where artifact_id = $1 and version >= `+historyFloor+` and version = $2`, room, move.landing.holder).Scan(&xmin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -216,7 +217,7 @@ func (move *guardMove) holderHolds(ctx context.Context, q store.Queryer, room st
 		return len(move.ranges) > 0, nil
 	}
 	var update []byte
-	err = q.QueryRow(ctx, `select xmin::text, update from doc_updates where artifact_id = $1 and version = $2`, room, move.landing.holder).Scan(&xmin, &update)
+	err = q.QueryRow(ctx, `select xmin::text, update from doc_updates where artifact_id = $1 and version >= `+historyFloor+` and version = $2`, room, move.landing.holder).Scan(&xmin, &update)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -300,7 +301,7 @@ func cutLandedRows(ctx context.Context, q store.Queryer, room string, cuts map[i
 	if len(cuts) == 0 {
 		return nil, nil
 	}
-	rows, err := q.Query(ctx, `select version, update from doc_updates where artifact_id = $1 and version = any($2)`, room, slices.Collect(maps.Keys(cuts)))
+	rows, err := q.Query(ctx, `select version, update from doc_updates where artifact_id = $1 and version >= `+historyFloor+` and version = any($2)`, room, slices.Collect(maps.Keys(cuts)))
 	if err != nil {
 		return nil, fmt.Errorf("read the rows a landed guarded part moves out of: %w", err)
 	}
@@ -359,7 +360,7 @@ func (p *PgVersioned) restatingRows(ctx context.Context, room string, held []gua
 		var version int64
 		var update []byte
 		err := p.pool().QueryRow(ctx, `
-			select version, update from doc_updates where artifact_id = $1 and version > $2 order by version limit 1
+			select version, update from doc_updates where artifact_id = $1 and version >= `+historyFloor+` and version > $2 order by version limit 1
 		`, room, after).Scan(&version, &update)
 		if errors.Is(err, pgx.ErrNoRows) {
 			break

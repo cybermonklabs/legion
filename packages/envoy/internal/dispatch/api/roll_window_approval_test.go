@@ -36,6 +36,14 @@ func registerTwoBuilds(t *testing.T, database *store.Store) {
 	}
 }
 
+// deregisterTwoBuilds deletes the two processes registerTwoBuilds wrote.
+func deregisterTwoBuilds(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where commit in ('the-release-before', 'this-release')`); err != nil {
+		t.Fatalf("deregister the processes of the two builds: %v", err)
+	}
+}
+
 // whileTheReleaseBeforeServes runs write with a live process of the last build that reads ask
 // answers from markdown registered beside this build (pmdoctest.MarkdownAnswersSchemaVersion,
 // store.OwnerLockProtocol), and removes that process once write returns, leaving the fleet one

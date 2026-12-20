@@ -118,14 +118,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// the concurrent build of graph_tuples_current_in holds graph_tuples. check_states and
 	// check_state_sets, which the widening of a head's check alters, came with this change
 	// (20261206090012_check_states), and the outage's migration and the merge window's reconcile
-	// attempts migration each make two new tables and the merge window's file failures migration
-	// one, so none of those four migrations locks a relation that existed before this change. The
-	// move of vector to 0.8.7 alters the extension alone, which locks no relation. Block schema 19's
-	// restatement updates the eight supertag nodes and inserts their version tuples, ROW EXCLUSIVE on
-	// graph_nodes and graph_tuples, as the lens catalogue's migrations do. The concurrent build of
-	// doc_updates_artifact_version holds doc_updates to SHARE UPDATE EXCLUSIVE, and the move of
-	// doc_updates' key onto it takes ACCESS EXCLUSIVE on doc_updates, which is no relation of the
-	// held list, once and reading no row.
+	// attempts migration each make two new tables, and the merge window's file failures migration
+	// and the history floors migration one each, so none of those five migrations locks a relation
+	// that existed before this change. The move of vector to 0.8.7 alters the extension alone,
+	// which locks no relation. Block schema 19's restatement updates the eight supertag nodes and
+	// inserts their version tuples, ROW EXCLUSIVE on graph_nodes and graph_tuples, as the lens
+	// catalogue's migrations do.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -227,12 +225,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"graph_tuples": {"RowExclusiveLock"},
 		},
 		"20261220122548_window_file_failures": {},
-		"20261220160000_doc_updates_artifact_version": {
-			"doc_updates": {"ShareUpdateExclusiveLock"},
-		},
-		"20261220160100_doc_updates_detached_history": {
-			"doc_updates": {"AccessExclusiveLock"},
-		},
+		"20261220170000_doc_history_floors":   {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

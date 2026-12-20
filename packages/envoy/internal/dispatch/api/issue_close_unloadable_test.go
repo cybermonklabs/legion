@@ -77,7 +77,10 @@ func TestClosingAnIssueWithAnUnloadableDocumentWithdrawsItsAsksAndReopeningResto
 // on a closed issue until a reopen. The reopen then opens the block again with its ask. A block
 // holds its ask's state only while another build serves, for that build's pages (docs'
 // rollWindowAskAttributes); on a fleet of one build the text an agent reads renders the state from
-// the store. So the test registers a process of each of two builds and reads the live tree.
+// the store. So the test registers a process of each of two builds and reads the live tree. A
+// person's rebuild is refused while they serve (docs' roomOtherBuild), so the rebuild is made once
+// both have gone, when the block keeps its resolved state for the release before's readers (docs'
+// keptAskState), and the two are registered again for the reopen.
 func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlockResolved(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -106,9 +109,15 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	}
 	requireWithdrawn(t, f.handler, issue.Key, blockAsk, model.Actor{Kind: "user", ID: "alice", Proven: true})
 
-	rebuilt := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice")
+	rebuild := "/api/v1/artifacts/" + notes + "/rebuild"
+	refused := dispatchRequest(t, f.handler, http.MethodPost, rebuild, map[string]any{}, "alice")
+	if body := refused.Body.String(); refused.Code != http.StatusConflict || !strings.Contains(body, `"code":"DOCUMENT_LIVE"`) || !strings.Contains(body, "Rebuild it again once the deploy has ended") {
+		t.Fatalf("rebuild the notes while two builds serve: status=%d body=%s, want 409 DOCUMENT_LIVE naming the deploy's end", refused.Code, body)
+	}
+	deregisterTwoBuilds(t, f.database)
+	rebuilt := dispatchRequest(t, f.handler, http.MethodPost, rebuild, map[string]any{}, "alice")
 	if rebuilt.Code != http.StatusOK {
-		t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
+		t.Fatalf("rebuild the notes once one build serves: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 	}
 	live := liveTree(t, f.documents, notes)
 	if !strings.Contains(live, `#rebuilt-decision urgency="med" multiple="false" state="resolved"`) {
@@ -120,6 +129,7 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	requireLiveText(t, f.handler, notes, `#rebuilt-decision state="resolved"`)
 	requireWithdrawn(t, f.handler, issue.Key, blockAsk, model.Actor{Kind: "user", ID: "alice", Proven: true})
 
+	registerTwoBuilds(t, f.database)
 	if reopened := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
 		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
 	}
@@ -133,16 +143,13 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 // Rebuilding a closed issue's document writes the close's final sweep into the rebuilt document as
 // the fleet stands, as the close itself writes it (docs' readIssueAskStateWrites). The document
 // holds an ask block of its own, which the close withdrew, and a copy of the spec's decision,
-// which alice answered. While another build serves, each block of the rebuilt document carries
-// the attributes that build's pages read an ask's state from, each value as the asks row holds it:
-// the withdrawn block its resolved state, and the copy who answered and when, and the ask and
-// document it was copied from, without the answer's words, which the rebuild weighs no room for
-// (docs' answeredCopyWrite); the settlement the rebuild leaves owed writes them, in step with the
-// row. On a fleet of one build each block keeps what a version keeps for the release before's
-// readers (docs' keptAskState), live and in the version its settlement writes: the withdrawn
-// block its resolved state, and the copy who answered and when and its source, with none of the
-// answer's words; the asks member of the text an agent reads still holds both blocks' states
-// from the store.
+// which alice answered. While another build serves the rebuild is refused, 409 DOCUMENT_LIVE
+// naming the deploy's end (docs' roomOtherBuild): that build may be the release before, which
+// reads a document's stored history whatever its floor. On a fleet of one build each block keeps
+// what a version keeps for the release before's readers (docs' keptAskState), live and in the
+// version its settlement writes: the withdrawn block its resolved state, and the copy who answered
+// and when and its source, with none of the answer's words; the asks member of the text an agent
+// reads still holds both blocks' states from the store.
 func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t *testing.T) {
 	t.Parallel()
 	for _, twoBuilds := range []bool{false, true} {
@@ -180,30 +187,28 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t
 				t.Fatalf("close beside the unloadable notes: status=%d body=%s", closed.Code, closed.Body.String())
 			}
 			requireWithdrawn(t, f.handler, issue.Key, own, model.Actor{Kind: "user", ID: "alice", Proven: true})
-			if rebuilt := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
+			rebuilt := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice")
+			if twoBuilds {
+				if body := rebuilt.Body.String(); rebuilt.Code != http.StatusConflict || !strings.Contains(body, `"code":"DOCUMENT_LIVE"`) || !strings.Contains(body, "Rebuild it again once the deploy has ended") {
+					t.Fatalf("rebuild the notes while two builds serve: status=%d body=%s, want 409 DOCUMENT_LIVE naming the deploy's end", rebuilt.Code, body)
+				}
+				return
+			}
+			if rebuilt.Code != http.StatusOK {
 				t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 			}
 
 			live := liveTree(t, f.documents, notes)
 			ownRow, sourceRow := readBlockAsk(t, f.handler, own), readBlockAsk(t, f.handler, source)
-			if !twoBuilds {
-				requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "", false)
-				requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			} else {
-				requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "", true)
-				requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			}
+			requireAskAttributesInStep(t, live, "rebuilt-decision", ownRow, "")
+			requireAskAttributesInStep(t, live, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec")
 			if err := f.documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 				t.Fatalf("settle the rebuilt notes: %v", err)
 			}
 			awaitSettled(t, f.database, notes)
-			if !twoBuilds {
-				_, version := documentTexts(t, f.handler, notes)
-				requireAskAttributesInStep(t, version, "rebuilt-decision", ownRow, "", false)
-				requireAskAttributesInStep(t, version, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", false)
-			} else {
-				requireAskAttributesInStep(t, liveTree(t, f.documents, notes), "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec", true)
-			}
+			_, version := documentTexts(t, f.handler, notes)
+			requireAskAttributesInStep(t, version, "rebuilt-decision", ownRow, "")
+			requireAskAttributesInStep(t, version, "close-decision", sourceRow, "dispatch://"+issue.Key+"/spec")
 			requireLiveText(t, f.handler, notes,
 				`#rebuilt-decision state="resolved"`,
 				`#close-decision state="answered" answered_by="alice"`,
@@ -215,9 +220,9 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t
 // requireAskAttributesInStep fails t unless the ask block blockID of markdown, a document's
 // rendering, carries the attributes the release before's pages read the state of ask from, each
 // as ask's row holds it, and no other of the seven a version can store: its state; for an answered
-// ask, who answered it and when, and, with words, the options chosen and the words; and for a
-// copy, whose source ask is ask on the document copied, that ask and that document.
-func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask model.Ask, copied string, words bool) {
+// ask, who answered it and when; and for a copy, whose source ask is ask on the document copied,
+// that ask and that document.
+func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask model.Ask, copied string) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
@@ -237,12 +242,6 @@ func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask mode
 	if ask.State == "answered" && ask.Answer != nil {
 		want["answered_by"] = ask.Answer.User
 		want["answered_at"] = asks.AnsweredAtValue(ask.Answer.At)
-		if words {
-			want["selected"] = ask.Answer.Selected
-			if ask.Answer.Text != nil {
-				want["answer"] = *ask.Answer.Text
-			}
-		}
 	}
 	if copied != "" {
 		want["copied_from"] = ask.ID
