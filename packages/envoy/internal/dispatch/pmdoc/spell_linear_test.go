@@ -133,8 +133,8 @@ func nodesWhere(s *documentSpeller, match func(*ladderNode) bool) int {
 // block's nodes inside a loop over them runs about one statement for each pair of nodes, which is
 // less than u/2 for a unit of several characters.
 var spellNodeReadings = map[string]linearReading{
-	"a level-three heading of HTML values before a hard break/Spell": {64, countedReading{past: 6809.270089285715, most: 7141.609375, scanMost: 21.78125, pastMost: 7068.470089285715, bytesPastMost: 8205.635714285715, targetC: 0.5, bytesTargetC: 2}},
-	"a typed block of paragraphs whose code spans misread/Spell":     {32, countedReading{past: 50912.81696428572, most: 51337.5625, scanMost: 132.25, pastMost: 51042.41696428572, bytesPastMost: 65990.71428571428, targetC: 0.5, bytesTargetC: 7.5}},
+	"a level-three heading of HTML values before a hard break/Spell": {64, countedReading{past: 6357.270089285715, most: 6675.859375, scanMost: 21.78125, pastMost: 6616.4700892857145, bytesPastMost: 8171.1, targetC: 0.5, bytesTargetC: 2}},
+	"a typed block of paragraphs whose code spans misread/Spell":     {32, countedReading{past: 49492.81696428572, most: 49910.21875, scanMost: 132.25, pastMost: 49622.41696428572, bytesPastMost: 65545.71428571429, targetC: 0.5, bytesTargetC: 7.5}},
 	"titles near the bound beside a blank empty code block/Spell":    {32, countedReading{past: 51734.27678571428, most: 51557.0546875, scanMost: 363.5859375, pastMost: 51863.87678571428, bytesPastMost: 63868.52142857143, targetC: 0.5, bytesTargetC: 18}},
-	"HTML values taken out side by side/Spell":                       {64, countedReading{past: 18324.573660714286, most: 18694.71875, scanMost: 65.28515625, pastMost: 18583.773660714286, bytesPastMost: 31519.80714285714, targetC: 0.5, bytesTargetC: 1.5}},
+	"HTML values taken out side by side/Spell":                       {64, countedReading{past: 18198.350446428572, most: 18561.546875, scanMost: 65.28515625, pastMost: 18457.550446428573, bytesPastMost: 31511.84285714286, targetC: 0.5, bytesTargetC: 1.5}},
 }

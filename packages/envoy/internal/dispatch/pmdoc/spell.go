@@ -104,11 +104,7 @@ func spellWithBudget(tree *Node, room int, budget *spellBudget) (spelling Docume
 	defer recoverPanic(&spelling, &err, "spelling a document")
 	budget.waitIfSlowed()
 	if budget.bound == 0 {
-		first, err := firstChoice(tree)
-		if err != nil {
-			return DocumentSpelling{}, nil, nil, err
-		}
-		budget.bound = WorkBound(first.b.Len())
+		budget.boundFrom(tree)
 	}
 	s, err = spellWithinRoom(tree, room, budget)
 	if err == nil {
@@ -117,6 +113,9 @@ func spellWithBudget(tree *Node, room int, budget *spellBudget) (spelling Docume
 	if errors.Is(err, errHoldBound) {
 		missed = nil
 		spelling, s, err = holdSpelling(tree, room, budget)
+	}
+	if err == nil {
+		err = budget.finishBound()
 	}
 	if err != nil {
 		return DocumentSpelling{}, nil, nil, err

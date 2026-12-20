@@ -137,6 +137,44 @@ func requireTreeIsTheWriteParse(t *testing.T, name string, spelling DocumentSpel
 	}
 }
 
+// A spelling's bound is that of its first choice, which its first pass measures with no render of
+// its own wherever each block's first write is the block as the first choice writes it: on every
+// generated tree, the crafted rows and the crafted paragraph, with and without the room one byte
+// under the first choice, its Bound is WorkBound of the first choice's bytes, and a spelling whose
+// first pass measured the first choice renders it only where its work passed the bound's least
+// value before that pass ended.
+func TestASpellingsBoundIsItsFirstChoicesWithNoRenderOfItsOwn(t *testing.T) {
+	t.Parallel()
+	rows := append(seededTrees(t), manyCandidateTrees()...)
+	rows = append(rows, seededTree{name: "crafted paragraph", tree: craftedDocument()})
+	measured, spellings := 0, 0
+	for _, row := range rows {
+		EnsureBlockIDs(row.tree)
+		if !HoldsCandidate(row.tree) {
+			continue
+		}
+		first := firstChoiceSize(t, row.tree)
+		for _, room := range []int{0, max(1, first-1)} {
+			budget := newSpellBudget(nil)
+			spelling, _, _, err := spellWithBudget(row.tree, room, budget)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if spelling.Bound != WorkBound(first) {
+				t.Fatalf("%s/room=%d: Bound=%d, want %d of a first choice of %d bytes", row.name, room, spelling.Bound, WorkBound(first), first)
+			}
+			spellings++
+			if budget.measured {
+				measured++
+				if !budget.inexact && spelling.Work <= WorkBound(0) {
+					t.Fatalf("%s/room=%d: rendered its first choice with its first pass exact and Work=%d", row.name, room, spelling.Work)
+				}
+			}
+		}
+	}
+	t.Logf("%d of %d spellings rendered their first choice", measured, spellings)
+}
+
 // A crafted row the work bound stops runs past its bound to its end with no bound: the bound, not
 // the row, is what stops it.
 func TestASpellingWithNoWorkBoundRunsPastIt(t *testing.T) {
@@ -197,11 +235,12 @@ func renderedAndParsed(do func()) uint64 {
 
 // A spelling counts in its budget every byte the process's render and parse counters count while
 // it runs, its probes, its line judgements, its renders' read-backs, its empty-code decisions and
-// the base renders of its fit among them, but the first-choice render its bound is measured on,
-// which is outside the unit: so its Work, where the bound did not stop it, is those counters'
-// bytes less that render and less its blocks' first writes and first readings. It is held on the
-// crafted paragraph, the crafted rows and every generated tree, with no room and with the room one
-// byte under the first choice, in a run of its own, since the counters are the process's.
+// the base renders of its fit among them, but the first-choice render its bound is measured on
+// where it makes one (spellBudget.measured), which is outside the unit: so its Work, where the
+// bound did not stop it, is those counters' bytes less that render and less its blocks' first
+// writes and first readings. It is held on the crafted paragraph, the crafted rows and every
+// generated tree, with no room and with the room one byte under the first choice, in a run of its
+// own, since the counters are the process's.
 func TestASpellingCountsEveryByteItRendersAndParses(t *testing.T) {
 	const child = "PMDOC_SPELLING_COUNTS_ALONE"
 	if !alonetest.Child(child) {
@@ -231,6 +270,9 @@ func TestASpellingCountsEveryByteItRendersAndParses(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
+			if !budget.measured {
+				base = 0
+			}
 			if budget.work != total-base {
 				t.Fatalf("%s/room=%d: the spelling counted %d bytes, and the process's counters %d less the first choice's %d: %d uncounted",
 					row.name, room, budget.work, total, base, int64(total-base)-int64(budget.work))

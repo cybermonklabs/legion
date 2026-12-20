@@ -81,19 +81,19 @@ func (q *searcher) cut(doc *Node, spanCells int) map[string]bool {
 
 // settledWithin is doc's documentSpeller settled within place, its layout recorded: its work bound
 // is that of doc's first choice (WorkBound), and it stops there and at the place's deadline
-// (stopsAtDeadline).
+// (stopsAtDeadline). Its first pass measures the first choice only where it writes tables with as
+// many span cells as the first choice does.
 func settledWithin(place Place, doc *Node, spanCells int) (s *documentSpeller, err error) {
 	defer recoverPanic(&s, &err, "spelling a document")
-	budget := newSpellBudget(place)
+	budget := newSpellBudget(place).boundFrom(doc)
 	budget.stopsAtDeadline = true
-	first, err := firstChoice(doc)
-	if err != nil {
-		return nil, err
-	}
-	budget.bound = WorkBound(first.b.Len())
+	budget.inexact = spanCells != maxSpanCells
 	s = newDocumentSpellerIn(doc, spanCells, true, budget)
 	if err := s.settle(); err != nil {
 		return nil, err
+	}
+	if budget.err != nil {
+		return nil, budget.err
 	}
 	return s, nil
 }

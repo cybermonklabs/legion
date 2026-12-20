@@ -658,8 +658,12 @@ func (b *blockSpeller) spellAt(r *renderer, at blockPlace) error {
 	}
 	for {
 		first := b.budget.firstSeen(b.written)
+		asFirstChoice := first && b.atFirstChoice()
 		mark := b.budget.mark()
 		b.writeAt(r, at.index)
+		if first {
+			b.budget.firstWrite(r.b.Len()-at.start.length, asFirstChoice)
+		}
 		if r.err != nil || b.reading.done {
 			if first {
 				b.budget.exclude(mark)
@@ -693,6 +697,18 @@ func (b *blockSpeller) writeAt(r *renderer, index int) {
 	b.addRungs(r.rungs, index, false)
 	r.topBlock = index
 	r.topLevel(b.tree, b.want)
+}
+
+// atFirstChoice reports whether every node of the block stands at its first choice and writes it
+// as written there, a carriage return in none, where the block writes as the first choice its bound
+// is measured on writes it (firstChoice).
+func (b *blockSpeller) atFirstChoice() bool {
+	for _, n := range b.nodes {
+		if n.at != 0 {
+			return false
+		}
+	}
+	return b.unchanged()
 }
 
 // readAt reads the block back on its own (check) from the bytes r wrote for it: its first reading

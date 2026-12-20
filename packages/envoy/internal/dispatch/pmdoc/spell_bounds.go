@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"errors"
+	"math"
 	"sync/atomic"
 	"time"
 
@@ -160,6 +161,98 @@ type spellBudget struct {
 	// stop FitSearchesAfterStopForTest counts.
 	readings, searches int
 	guarded, fitting   bool
+	// tree is the document whose first choice measures the bound, while the bound is still to be
+	// measured: no check needs it while the work stands within the bound of the first choice's
+	// bytes known so far (floor), and the speller's first pass writes each block as the first choice
+	// does where every node of it starts at its first choice, so its first writes measure most
+	// documents' first choice with no render of their own. prefix is the bytes of the blocks the
+	// first pass wrote, in order, with the blank line between two, and blocks how many; inexact
+	// says a first write was not the block as the first choice writes it, or wrote it elsewhere,
+	// and firstPassDone that the first pass ended. measured says the first choice was rendered,
+	// and err is that render's refusal.
+	tree                   *Node
+	prefix                 uint64
+	blocks                 int
+	inexact, firstPassDone bool
+	measured               bool
+	err                    error
+}
+
+// boundFrom is u measuring its work bound on tree's first choice (WorkBound) once a check needs it
+// or the spelling reports it (finishBound).
+func (u *spellBudget) boundFrom(tree *Node) *spellBudget {
+	u.tree = tree
+	return u
+}
+
+// measuresFirstPass reports whether the speller's first pass, still to end, measures the first
+// choice its bound is still to be measured on.
+func (u *spellBudget) measuresFirstPass() bool {
+	return u != nil && u.tree != nil && !u.firstPassDone
+}
+
+// firstWrite records the first write of the next block of the first pass, length bytes long, and
+// whether it wrote the block as the first choice writes it.
+func (u *spellBudget) firstWrite(length int, asFirstChoice bool) {
+	if u == nil || u.tree == nil || u.firstPassDone {
+		return
+	}
+	if !asFirstChoice {
+		u.inexact = true
+	}
+	if u.blocks > 0 {
+		u.prefix += uint64(len("\n\n"))
+	}
+	u.prefix += uint64(length)
+	u.blocks++
+}
+
+// endFirstPass ends the first pass over a document of blocks blocks, which wrote each as the first
+// choice writes it in the first choice's context where exact says.
+func (u *spellBudget) endFirstPass(blocks int, exact bool) {
+	if u == nil || u.firstPassDone {
+		return
+	}
+	u.firstPassDone = true
+	if !exact || u.blocks != blocks {
+		u.inexact = true
+	}
+}
+
+// floor is a bound no greater than the work bound still to be measured: that of the first choice's
+// bytes the first pass measured so far, where its first writes measure them.
+func (u *spellBudget) floor() uint64 {
+	if u.inexact {
+		return WorkBound(0)
+	}
+	return WorkBound(int(u.prefix))
+}
+
+// measure renders tree's first choice and takes the work bound of its bytes, or keeps the render's
+// refusal, past which nothing stops the spelling, which then answers it (finishBound).
+func (u *spellBudget) measure() {
+	u.measured = true
+	first, err := firstChoice(u.tree)
+	u.tree = nil
+	if err != nil {
+		u.err, u.bound = err, math.MaxUint64
+		return
+	}
+	u.bound = WorkBound(first.b.Len())
+}
+
+// finishBound is the spelling's work bound where no check measured it: the first pass's bytes with
+// the line feed after the last block, where its first writes measure the first choice, and
+// otherwise the first choice's render. It answers that render's refusal.
+func (u *spellBudget) finishBound() error {
+	if u.tree != nil {
+		if u.firstPassDone && !u.inexact {
+			u.bound, u.tree = WorkBound(int(u.prefix)+len("\n")), nil
+		} else {
+			u.measure()
+		}
+	}
+	return u.err
 }
 
 // newSpellBudget is the budget of one spelling within place (nil for none), with no bound until
@@ -218,12 +311,20 @@ func (u *spellBudget) exclude(mark uint64) {
 }
 
 // over reports whether the work passed the bound, or, for a budget that stops at its deadline,
-// whether that deadline has passed.
+// whether that deadline has passed. A bound still to be measured is measured only where the work
+// passes the floor of the first choice's bytes known so far.
 func (u *spellBudget) over() bool {
 	if u == nil {
 		return false
 	}
-	if !u.stopped && u.bound > 0 {
+	if !u.stopped && u.tree != nil {
+		if unit := u.unit(); unit <= u.floor() {
+			u.under = unit
+		} else {
+			u.measure()
+		}
+	}
+	if !u.stopped && u.tree == nil && u.bound > 0 {
 		if unit := u.unit(); unit > u.bound {
 			u.stopped, u.atStop = true, unit
 		} else {

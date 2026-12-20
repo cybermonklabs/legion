@@ -137,6 +137,15 @@ func (s *documentSpeller) write() (*renderer, *Node, error) {
 	blank := false
 	var markers listMarkers
 	var written []*Node
+	// The first pass measures the first choice where each block stands where the first choice
+	// writes it: no block before it taken out, the same list marker, and no empty code block whose
+	// form a decision on the whole rendering takes.
+	var firstMarkers []bool
+	measuring := s.budget.measuresFirstPass()
+	if measuring {
+		firstMarkers = otherListMarkers(s.written)
+	}
+	asFirstChoice := true
 	for index := range s.doc.Children {
 		s.rendered[index] = -1
 		separator := r.mark()
@@ -146,6 +155,9 @@ func (s *documentSpeller) write() (*renderer, *Node, error) {
 		part, err := s.place(r, index, len(written), markers, false)
 		if err != nil {
 			return nil, nil, err
+		}
+		if measuring {
+			asFirstChoice = asFirstChoice && !part.removed && !part.blank && part.marker == firstMarkers[index]
 		}
 		if s.parts[index] = part; part.removed {
 			r.reset(separator)
@@ -163,6 +175,9 @@ func (s *documentSpeller) write() (*renderer, *Node, error) {
 	r.wroteBlankEmptyCode = blank
 	doc := &Node{Type: "doc", Attrs: s.doc.Attrs, Children: written}
 	r, empty := s.finish(r, doc, s.recordLayout)
+	if measuring {
+		s.budget.endFirstPass(len(s.doc.Children), asFirstChoice && !empty)
+	}
 	if empty {
 		return r, nil, nil
 	}
@@ -200,6 +215,7 @@ func (s *documentSpeller) place(r *renderer, index, rank int, before listMarkers
 		r.topLevel(s.doc.Children[index], w)
 		if first {
 			s.budget.exclude(mark)
+			s.budget.firstWrite(r.b.Len()-start.length, true)
 		}
 	} else {
 		at := blockPlace{index: rank, first: rank == 0, last: index == len(s.doc.Children)-1, notes: s.notes, start: start}

@@ -25,6 +25,7 @@ import (
 // passes took to their last rungs are named in Held with every other block whose parse differs.
 func holdSpelling(tree *Node, room int, budget *spellBudget) (DocumentSpelling, *documentSpeller, error) {
 	budget.hold, budget.unread, budget.firstChoice = true, true, true
+	budget.endFirstPass(0, false)
 	s, err := spellWithinRoom(tree, room, budget)
 	if err != nil {
 		return DocumentSpelling{}, nil, err
