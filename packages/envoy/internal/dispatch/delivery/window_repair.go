@@ -348,7 +348,7 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo,
 			select number, 0 as rank, owed_at from merge_window_repairs where repo = $1
 			union all
 			select h.number, 1, null from pull_request_heads h join pull_request_window_facts f on f.repo = $1 and f.number = h.number
-				where lower(h.repo) = lower($1) and h.state = 'open' and f.head_sha <> h.head_sha
+				where lower(h.repo) = lower($1) and h.state = 'open' and f.head_sha <> h.head_sha and false -- PLANTED FAULT: no overdue arm
 			union all
 			select h.number, 1, null from pull_request_heads h
 				where $2 and lower(h.repo) = lower($1) and h.state = 'open'
