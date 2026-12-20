@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -402,8 +403,8 @@ const specFormRestoreResolution = "resolved"
 // publishes them as Commit ends, ahead of the ones this answers.
 //
 // It answers the ask.opened and ask.resolved events, filled in once Commit has run the write phase.
-func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, issueKey string, restore restoration, actor model.Actor) ([]*model.Event, error) {
-	appended, err := s.queueRestoredAskEvents(ctx, ledger, issueOwner(issueKey), restore, actor)
+func (s *server) recordRestoredAsksTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, issueKey string, restore restoration, actor model.Actor) ([]*model.Event, error) {
+	appended, err := s.queueRestoredAskEvents(ctx, tx, ledger, issueOwner(issueKey), restore, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +422,7 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 // approval requests it left resolved, and right after it the append of what that request's
 // resolution stated on its node, under that event. The issue's reopen queues them
 // (recordRestoredAsksTx). It answers the events, filled in once Commit has run the write phase.
-func (s *server) queueRestoredAskEvents(ctx context.Context, ledger *docs.Ledger, eventOwner owner, restore restoration, actor model.Actor) ([]*model.Event, error) {
+func (s *server) queueRestoredAskEvents(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, eventOwner owner, restore restoration, actor model.Actor) ([]*model.Event, error) {
 	appended := make([]*model.Event, 0, len(restore.restored)+len(restore.leftResolved))
 	for index, restored := range restore.restored {
 		ask := restored.ask
@@ -430,7 +431,11 @@ func (s *server) queueRestoredAskEvents(ctx context.Context, ledger *docs.Ledger
 		// names what that moved and stamps the part rows the index leaves with its own id, so a
 		// ?since= read lists them. The restore holds the parts alone, so their step reconciles
 		// the question's references too (questionReconciled false).
-		changes, err := s.queueAskParts(ctx, ledger, ask, nil, restore.at, false, model.ReferenceChanges{})
+		blockHeld, err := refs.AskBlockHeld(ctx, tx, ask)
+		if err != nil {
+			return nil, err
+		}
+		changes, err := s.queueAskParts(ctx, ledger, ask, refs.AskIndexedText(ask, blockHeld), nil, restore.at, false, model.ReferenceChanges{})
 		if err != nil {
 			return nil, err
 		}

@@ -157,7 +157,7 @@ const DUTY_LEASE_NAMESPACE = 0x4c4f4f50;
  *  owner lock too; `settlementsInFlight` is read for it. */
 const OWNER_LOCK_DUTY_LEASES = [
   "block-index",
-  "refs-forms-result",
+  "refs-forms-one-source",
   "reference-excerpts",
   "edit-notices",
   "issue-ask-repair",
