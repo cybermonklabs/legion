@@ -216,7 +216,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	case open != "":
 		return refusePodUpdate(api.PodUpdatePodChanging,
 			"the update round %s of %s is over a pod its claims no longer record, and a sweep ends it once it reads the pod gone. Nothing was opened; ask again then", open, issue)
-	case s.activePodReplacements()[issue]:
+	case s.podOperationActive(issue):
 		return refusePodUpdate(api.PodUpdatePodChanging,
 			"a replacement of the pod of %s, or the finish of a record one left standing, is in flight, and a sweep reads the issue afresh once it ends. Nothing was opened; ask again then", issue)
 	case pod == "":

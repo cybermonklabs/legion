@@ -201,11 +201,12 @@ export function evaluate(input: ObjectValue): Report {
     );
     report.enqueueDuplicates += Math.max(0, enqueues.length - 1);
     const publications = list(c.publications);
-    report.publication.missing += publications.length === 0 ? 1 : 0;
-    report.publication.duplicates += Math.max(0, publications.length - 1);
-    report.publication.wrongTopic += publications.filter(
-      (p) => p.topic !== `notifications.role.${claim}` || p.round !== round
+    const delivered = publications.filter(
+      (p) => p.topic === `notifications.role.${claim}` && p.round === round
     ).length;
+    report.publication.missing += delivered === 0 ? 1 : 0;
+    report.publication.duplicates += Math.max(0, delivered - 1);
+    report.publication.wrongTopic += publications.length - delivered;
     const dueTrigger = triggered(eligibility, Math.min(deadline, bound));
     const loss = moment(c.lostEligibilityAt);
     if (loss !== undefined && loss < Math.min(deadline, bound)) {

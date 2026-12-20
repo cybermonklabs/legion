@@ -664,16 +664,36 @@ func (r *schedulingRig) checkAsk(row map[string]any, waitBy time.Time) {
 	}
 	r.require("enqueue-log/"+string(token), len(enqueues) == 1, "one matching structured production enqueue line required")
 	row["enqueues"] = enqueues
+	// A publication is this claim's ask when its key names one of the claim's ask rows, whatever
+	// its topic: every daemon this proof builds keys an ask's publication with its row's id last
+	// (record.OutboxKey or record.UpdateAskKey). So an ask sent to another topic is listed here,
+	// and the report counts it as a wrong topic.
+	asks := map[string]bool{}
+	for _, written := range rows {
+		asks[written["rowId"].(string)] = true
+	}
+	topic := notify.RoleTopicPrefix + string(token)
 	var pubs []map[string]any
+	correct := 0
 	r.mu.Lock()
 	for _, pub := range r.publications {
-		if pub["topic"] == notify.RoleTopicPrefix+string(token) && (strings.Contains(pub["message"].(string), round) || strings.Contains(pub["payload"].(string), round)) {
-			pubs = append(pubs, map[string]any{"topic": pub["topic"], "at": pub["at"], "round": round})
+		key, _ := pub["dedupeKey"].(string)
+		if !asks[key[strings.LastIndex(key, ":")+1:]] {
+			continue
 		}
+		published := ""
+		if strings.Contains(pub["message"].(string), round) || strings.Contains(pub["payload"].(string), round) {
+			published = round
+		}
+		if pub["topic"] == topic && published == round {
+			correct++
+		}
+		pubs = append(pubs, map[string]any{"topic": pub["topic"], "at": pub["at"], "round": published})
 	}
 	r.mu.Unlock()
 	row["publications"] = pubs
-	r.require("publication/"+string(token), len(pubs) == 1, "one ask publication to the correct role topic and round required")
+	r.require("publication/"+string(token), len(pubs) == 1 && correct == 1,
+		fmt.Sprintf("one ask publication, to the correct role topic and round, required; got %d, %d of them to that topic and round", len(pubs), correct))
 }
 func (r *schedulingRig) settled(issue string, round string, unanswered claim.Token) bool {
 	count := 0

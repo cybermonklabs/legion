@@ -204,27 +204,22 @@ func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T)
 	if records := rig.replacementRecords(); records != 1 {
 		t.Errorf("the store holds %d records while the Sandbox and its kept volume stand, want the launch's alone, holding the round's read", records)
 	}
-	// The launch's record, of no round, holds the issue only while its finish runs: the walk hands
-	// it to a finish, and once that finish leaves it standing, the next walk neither holds the issue
-	// nor hands the record on again.
-	held, finishing, err := rig.s.standingReplacements(rig.ctx, rig.snapshot())
+	// The launch's record, of no round, holds the issue only while its finish runs: a walk hands it
+	// to a finish, and the walk that finish asks for neither holds the issue nor hands the record on.
+	rewalk := make(chan struct{}, 1)
+	rig.s.walkAndStart(rig.ctx, rig.snapshot(), rewalk, func(op func()) { op() })
+	select {
+	case <-rewalk:
+	default:
+		t.Fatal("the finish of the launch's record asked for no walk, though that record holds no round")
+	}
+	standing, err := rig.s.standingReplacements(rig.ctx, rig.snapshot())
 	if err != nil {
 		t.Fatalf("read the standing records: %v", err)
 	}
-	if !held[podUpdateIssue] || len(finishing) != 1 || finishing[0].issue != podUpdateIssue {
-		t.Fatalf("the walk held %v and handed on %+v, want the launch's record handed to a finish of %s", held, finishing, podUpdateIssue)
-	}
-	if !rig.s.beginPodReplacement(podUpdateIssue) {
-		t.Fatalf("%s is active already", podUpdateIssue)
-	}
-	rig.s.finishStandingActive(rig.ctx, finishing[0])
-	held, finishing, err = rig.s.standingReplacements(rig.ctx, rig.snapshot())
-	if err != nil {
-		t.Fatalf("read the standing records: %v", err)
-	}
-	if held[podUpdateIssue] || len(finishing) != 0 {
-		t.Errorf("after a finish left only the launch's record standing, the next walk held the issue %t and handed on %+v, want neither: no record of the round stands",
-			held[podUpdateIssue], finishing)
+	if standing.held[podUpdateIssue] || len(standing.finishing) != 0 {
+		t.Errorf("after a finish left only the launch's record standing, the walk it asked for held the issue %t and handed on %+v, want neither: no record of the round stands",
+			standing.held[podUpdateIssue], standing.finishing)
 	}
 
 	rig.rt.ScriptSandboxGone(keptSandboxUID)

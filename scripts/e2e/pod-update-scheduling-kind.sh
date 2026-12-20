@@ -280,13 +280,16 @@ run_case partial main TestPodUpdateSchedulingLive
 run_case holdgate holding TestPodUpdateSchedulingHoldsLive
 run_case standing records TestPodUpdateSchedulingRecordsLive
 
-begin report-controls
+begin report
 if [ -f "$evidence/head-main/cohort.json" ] && [ -f "$evidence/head-holding/cohort.json" ]; then
   jq -s '.[0] as $main | $main + {claims: (.[0].claims + .[1].claims), rounds: (.[0].rounds + .[1].rounds), observedAt: .[1].observedAt}' \
     "$evidence/head-main/cohort.json" "$evidence/head-holding/cohort.json" >"$evidence/cohort.json"
-  bun "$root/scripts/e2e/pod-update-scheduling-report.ts" controls "$evidence/cohort.json" | tee "$evidence/report-controls.log" || failed=1
+  bun "$root/scripts/e2e/pod-update-scheduling-report.ts" report "$evidence/cohort.json" | tee "$evidence/report.log" ||
+    { note 'the report on the captured main and H cohort did not PASS'; failed=1; }
+  bun "$root/scripts/e2e/pod-update-scheduling-report.ts" controls "$evidence/cohort.json" | tee "$evidence/report-controls.log" ||
+    { note 'the report controls did not PASS'; failed=1; }
 else
-  note 'captured main and H cohorts are required for report controls'; failed=1
+  note 'captured main and H cohorts are required for the report and its controls'; failed=1
 fi
 begin verdict
 [ "$failed" -eq 0 ] || exit 1

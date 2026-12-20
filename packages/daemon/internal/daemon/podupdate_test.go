@@ -513,52 +513,39 @@ func (r *podUpdateRig) worker() context.Context {
 	return pg.Worker(r.ctx, pg.ClassSupervise)
 }
 
-// reconcilePodUpdates is one full update walk made synchronously, for a test: the walk
-// (walkPodUpdates), then the finish of each issue's standing replacement records it handed on and
-// each replacement it decided, one after another on the caller's goroutine, each registered active
-// around its operation (beginPodReplacement, endPodReplacement) as the scheduler registers the
-// goroutine it makes each one on (schedulePodUpdates). A finish that leaves no record of an open
-// round of its issue standing has the walk made again over the same claims, as the scheduler's
-// rewalk does.
-func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervise.Claim) {
-	for again := true; again; {
-		replacements, finishing := s.walkPodUpdates(ctx, claims)
-		again = false
-		for _, f := range finishing {
-			again = s.finishStandingActive(ctx, f) || again
+// walkNow is the scheduler's walk pass over claims (walkAndStart) with each operation it starts
+// made on the caller's goroutine, and each walk a finish asks for made at once over the same
+// claims, as the scheduler makes it (schedulePodUpdates). The walk after a finish hands that
+// finish's records on no second time, so a chain of 100 walks is a loop, which it panics on rather
+// than spinning until the test binary's deadline.
+func (s *supervision) walkNow(ctx context.Context, claims []supervise.Claim) {
+	rewalk := make(chan struct{}, 1)
+	for walks := 1; ; walks++ {
+		if walks > 100 {
+			panic("walkNow: 100 walks in a row each asked for another: a finish hands its records on at every walk")
 		}
-		for _, replace := range replacements {
-			if ctx.Err() != nil {
-				return
-			}
-			if !s.beginPodReplacement(replace.issue) {
-				continue
-			}
-			func() {
-				defer s.endPodReplacement(replace.issue)
-				s.makePodReplacement(ctx, replace)
-			}()
+		s.walkAndStart(ctx, claims, rewalk, func(op func()) { op() })
+		select {
+		case <-rewalk:
+		default:
+			return
 		}
 	}
 }
 
-// finishStandingNow is the walk's handling of the standing replacement records made synchronously,
-// for a test: their read (standingReplacements), then the finish of each issue's records it hands
-// on, each registered active around it as the walk and the scheduler register it. It marks no
-// issue for the next walk, so a test's next tick hands any record that stands on again. It answers
-// the issues that read held.
-func (s *supervision) finishStandingNow(ctx context.Context, claims []supervise.Claim) (map[string]bool, error) {
-	held, finishing, err := s.standingReplacements(ctx, claims)
+// finishNow is each finish of standing records that a walk over claims hands on, made on the
+// caller's goroutine as the scheduler makes it (runPodOperation), with no walk deciding any issue:
+// the walk's read of the records (standingReplacements), its registration of their finishes
+// (beginPodOperations), then each finish. It answers the issues that read held.
+func (s *supervision) finishNow(ctx context.Context, claims []supervise.Claim) (map[string]bool, error) {
+	standing, err := s.standingReplacements(ctx, claims)
 	if err != nil {
 		return nil, err
 	}
-	for _, f := range finishing {
-		if s.beginPodReplacement(f.issue) {
-			s.finishStanding(ctx, f)
-			s.endPodReplacement(f.issue)
-		}
+	for _, op := range s.beginPodOperations(podOperationsOf(standing, nil), standing.marked) {
+		s.runPodOperation(pg.Worker(ctx, pg.ClassSupervise), op, make(chan struct{}, 1))
 	}
-	return held, nil
+	return standing.held, nil
 }
 
 // tick is one synchronous full update walk, including the replacements it dispatches in production.
@@ -570,7 +557,7 @@ func (r *podUpdateRig) tick() {
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
+	r.s.walkNow(r.ctx, claims)
 }
 
 // claimOf is the claim as its machine holds it, which is what the next tick reads from the store.
@@ -1676,7 +1663,7 @@ func (r *podUpdateRig) tickBackIn(pod string) {
 			claims[i].Locator = podUpdateLocator(claims[i].Token, podUpdateIssue, pod)
 		}
 	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
+	r.s.walkNow(r.ctx, claims)
 }
 
 // settle waits for every send role's machine started to have had its outcome handled, so a test
@@ -1840,7 +1827,7 @@ func TestPodUpdateKeepsARoundWhoseLiveClaimStopsRecordingItsLivePod(t *testing.T
 	group := rig.snapshot()
 	rig.suspendByOperator(claim.RoleImplementer)
 
-	rig.s.reconcilePodUpdates(rig.ctx, group)
+	rig.s.walkNow(rig.ctx, group)
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times with no claim recording a process in it", len(calls))
@@ -1963,7 +1950,7 @@ func TestPodUpdateEndsTheRoundWhenTheRuntimeSaysItsUnrecordedPodIsGone(t *testin
 	rig.suspendByOperator(claim.RoleImplementer)
 	rig.s.runtime = &podGoneAfterTheDriftRead{Runtime: rig.rt}
 
-	rig.s.reconcilePodUpdates(rig.ctx, group)
+	rig.s.walkNow(rig.ctx, group)
 
 	rig.awaitClaim(claim.RoleImplementer, "its round to end with the pod that is not there",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
@@ -2577,7 +2564,7 @@ func TestPodUpdateReadsTheClaimsAgainBeforeItReplacesThePod(t *testing.T) {
 			c.State, c.UpdateSignalledAt != nil)
 	}
 
-	rig.s.reconcilePodUpdates(rig.ctx, snapshot)
+	rig.s.walkNow(rig.ctx, snapshot)
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times from a snapshot the implementer's turn has outrun", len(calls))
@@ -2768,7 +2755,7 @@ func TestPodUpdateAbortsTheReplacementForAClaimTheGroupNeverHeld(t *testing.T) {
 		rig.rt.HoldReplacePod(nil)
 		rig.startInPod(claim.RoleTester, podUpdatePod)
 	})
-	rig.s.reconcilePodUpdates(rig.ctx, group)
+	rig.s.walkNow(rig.ctx, group)
 
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times under a role the group never held", len(calls))

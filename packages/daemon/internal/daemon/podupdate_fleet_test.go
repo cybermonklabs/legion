@@ -298,7 +298,7 @@ func (r *fleetRig) tick() {
 			claims[i].Locator = nil
 		}
 	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
+	r.s.walkNow(r.ctx, claims)
 }
 
 // worker is the context of a goroutine a test starts beside the rig's own calls — a machine's

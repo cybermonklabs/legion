@@ -133,18 +133,19 @@ type supervision struct {
 	// its own.
 	podUpdateWalkOnce sync.Once
 	podUpdateWalk     chan struct{}
-	// podUpdateActive covers each scheduling replacement from dispatch through its final end
-	// posts, including time before the runtime takes the pod's launch turn, and each finish of an
-	// issue's standing replacement records (finishStanding), which the walk registers under its
-	// turn. Recovery must not mistake that interval for an abandoned act, and a controller's
-	// request opens no round over such an issue. The scheduler alone starts these operations;
-	// their goroutines remove their issue only after all record and round work returns.
+	// podUpdateActive is each issue with an operation in flight: a replacement of its pod from the
+	// walk's registration through its final end posts, including time before the runtime takes the
+	// pod's launch turn, or a finish of its standing replacement records (finishStanding). The walk
+	// registers both under its turn (beginPodOperations), and each operation's goroutine removes its
+	// issue only after all its record and round work returns (endPodOperation). Recovery must not
+	// mistake that interval for an abandoned act, and a controller's request opens no round over
+	// such an issue.
 	podUpdateActiveMu sync.Mutex
 	podUpdateActive   map[string]bool
-	// podUpdateFinished is each issue whose standing records a finish left with no record of an
-	// open round (finishStandingActive): the next walk decides it without handing its records on
-	// (standingReplacements), and takes the mark. Guarded by podUpdateActiveMu, so a walk reads an
-	// issue as active or as marked, never as neither, between a finish and its end.
+	// podUpdateFinished is each issue whose finish left no record standing that holds it
+	// (runPodOperation): the next walk decides it with its records unread (standingReplacements),
+	// and takes the mark where it commits. Guarded by podUpdateActiveMu, so a walk reads an issue as
+	// active or as marked, never as neither, between a finish and its end.
 	podUpdateFinished map[string]bool
 	// podRoundRecordBound is how long the controller's request for a pod's round waits for a claim
 	// to record the round it posted (awaitPodRoundRecorded), and at most how long it waits for the
@@ -507,6 +508,17 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
 		reviewRolePods: newReviewRolePods(rt, p.clock.Now, log),
 	}
+}
+
+// wrapRuntime decorates the runtime with wrap, a test's seam applied after the worker-image probe
+// of the concrete runtime (overrides.wrapRuntime), in both places that hold the runtime: the
+// supervision and its supervisor. A nil wrap leaves both as they are.
+func (s *supervision) wrapRuntime(wrap func(runtime.Runtime) runtime.Runtime) {
+	if wrap == nil {
+		return
+	}
+	s.runtime = wrap(s.runtime)
+	s.supervisor.deps.Runtime = s.runtime
 }
 
 // holdReviewDeliveries makes sup's machines and the outbox hold the deliveries to a review role

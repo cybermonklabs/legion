@@ -773,7 +773,7 @@ func (r *pauseDaemonRig) awaitPasses() {
 func (r *pauseDaemonRig) awaitFullSweep() {
 	r.t.Helper()
 	since := r.mark()
-	r.eventually("a full pod-update walk after this moment with no replacement in flight", func() bool {
+	r.eventually("a full pod-update walk after this moment with no operation in flight", func() bool {
 		walks := 0
 		settled := false
 		for _, line := range r.linesAfter(since, "supervise: pod update scheduling pass completed") {
@@ -781,7 +781,7 @@ func (r *pauseDaemonRig) awaitFullSweep() {
 				continue
 			}
 			walks++
-			active, ok := line["activeReplacements"].(float64)
+			active, ok := line["activeOperations"].(float64)
 			settled = ok && active == 0
 		}
 		return walks >= 2 && settled

@@ -147,7 +147,7 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		seedOtherIssue(t, rig.pool)
 		trace := &claimsTrace{}
 		rig.sup.store = tracedStore(t, rig.pool.Config().ConnString(), trace)
-		rig.s.reconcilePodUpdates(rig.ctx, snapshot)
+		rig.s.walkNow(rig.ctx, snapshot)
 		if calls := rig.replacements(); len(calls) != 1 {
 			t.Errorf("ReplacePod called %d times, want the one replacement every answer allows", len(calls))
 		}

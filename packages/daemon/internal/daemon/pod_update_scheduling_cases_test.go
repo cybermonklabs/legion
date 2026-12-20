@@ -209,7 +209,13 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 			pAnswered = true
 			x := r.stored(r.token(p, c))
 			r.require("P-answer-margin", x.UpdateSignalledAt != nil && !x.UpdateSignalledAt.After(pb.Add(-2*time.Minute)) && !x.ActivityAt.After(pb.Add(-2*time.Minute)) && !now.After(pb.Add(-2*time.Minute)), "C must answer and settle at least two minutes before P's effective bound")
-			pRow["answersSettledAt"] = now
+			if x.UpdateSignalledAt != nil {
+				settled := x.ActivityAt
+				if x.UpdateSignalledAt.After(settled) {
+					settled = *x.UpdateSignalledAt
+				}
+				pRow["answersSettledAt"] = settled
+			}
 			r.snapshot(p)
 		}
 		if qEnded && qRow["soleUnansweredSnapshotAt"] == nil && !now.After(qb) && r.settled(q, qr, r.token(q, c)) {
@@ -231,7 +237,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 			for _, line := range lines {
 				at, ok := schedulingLineTime(line, "decidedAt")
 				settled, known := pRow["answersSettledAt"].(time.Time)
-				r.require("P-decision-time", ok && known && !at.Before(settled.Add(-time.Second)) && at.Before(pb), "P decision must follow the answer/report and precede its bound")
+				r.require("P-decision-time", ok && known && at.After(settled) && at.Before(pb), "P decision must follow C's answer and settled report and precede its bound")
 			}
 			at, ok := r.decidedAt(p, pr, po)
 			r.require("decided-before-bound/"+p, ok && at.Before(pb), fmt.Sprintf("P's decision, seen as its decision line or its first runtime replacement call, must come before P's bound %s; first seen %s",
@@ -472,10 +478,11 @@ func TestPodUpdateSchedulingRecordsLive(t *testing.T) {
 			startedAt, started := schedulingLineTime(line, "startedAt")
 			completedAt, completed := schedulingLineTime(line, "completedAt")
 			seconds, timed := line["seconds"].(float64)
-			spanned = spanned || line["issue"] == issue && started && completed && timed && seconds >= 0 &&
+			spanned = spanned || line["issue"] == issue && started && completed && timed &&
+				(time.Duration(seconds*float64(time.Second))-completedAt.Sub(startedAt)).Abs() <= time.Second &&
 				startedAt.Before(qb) && !completedAt.Before(held.Add(-2*time.Second))
 		}
-		r.require("finish-duration/"+issue, spanned, "the finish of the standing issue's records must log its start, end and seconds across the held read")
+		r.require("finish-duration/"+issue, spanned, "the finish of the standing issue's records must log its start, its end, and seconds within one second of the time between them, across the held read")
 		// No decision of any round of the standing issue, and no runtime replacement call for it,
 		// after the failed call that left its record standing: every read of its act fails, so the
 		// record stands to the end of the case.
@@ -557,6 +564,14 @@ func (r *schedulingRig) checkUnanswered(line map[string]any, token claim.Token) 
 	}
 	r.require("Q-unanswered-C", found && len(rows) == 1, "C must be the only unanswered claim")
 }
+
+// schedulingPassSteps is, for each mode of a completed scheduling pass, whether the pass logs the
+// duration of each step: a pass logs its own mode's steps and none of the other mode's.
+var schedulingPassSteps = map[string]map[string]bool{
+	"walk": {"claimsSeconds": true, "walkSeconds": true, "asksSeconds": false, "dispatchSeconds": true},
+	"asks": {"claimsSeconds": true, "walkSeconds": false, "asksSeconds": true, "dispatchSeconds": false},
+}
+
 func (r *schedulingRig) checkDurations(issue string, through time.Time) {
 	orphanOK, operationOK := false, false
 	for _, call := range r.rt.observations() {
@@ -590,22 +605,29 @@ func (r *schedulingRig) checkDurations(issue string, through time.Time) {
 	r.require("orphan-step-log", sweepLogged, "completed sweep must report its at-least-20-minute orphan step")
 	schedulerLogged := false
 	for _, line := range r.logLines("supervise: pod update scheduling pass completed", "") {
-		if line["mode"] != "walk" && line["mode"] != "asks" {
+		mode, _ := line["mode"].(string)
+		steps, known := schedulingPassSteps[mode]
+		if !known {
 			r.failOnce("scheduler-mode", "scheduling pass must identify its actual walk or ask-only work")
 			continue
 		}
 		start, started := schedulingLineTime(line, "startedAt")
 		end, ended := schedulingLineTime(line, "completedAt")
 		total, totalOK := line["seconds"].(float64)
-		active, activeKnown := line["activeReplacements"].(float64)
+		active, activeKnown := line["activeOperations"].(float64)
 		valid := started && ended && totalOK && activeKnown && active >= 0 && total >= end.Sub(start).Seconds()-1
 		sum := 0.0
-		for _, field := range []string{"claimsSeconds", "walkSeconds", "asksSeconds", "dispatchSeconds"} {
-			seconds, present := line[field].(float64)
-			valid = valid && present && seconds >= 0
+		for field, logged := range steps {
+			value, carried := line[field]
+			if !logged {
+				valid = valid && !carried
+				continue
+			}
+			seconds, numeric := value.(float64)
+			valid = valid && numeric && seconds >= 0
 			sum += seconds
 		}
-		r.require("all-scheduler-step-fields", valid && sum <= total+2, "independent scheduler must log actual nonnegative step durations, not replacement time")
+		r.require("all-scheduler-step-fields", valid && sum <= total+2, "a completed scheduling pass must log a nonnegative duration for each step of its mode and none for the other mode's steps, never replacement time")
 		schedulerLogged = true
 	}
 	r.require("scheduler-pass-log", schedulerLogged, "independent scheduling pass timings are required separately from orphan work")

@@ -13,7 +13,7 @@ import (
 // schedulePodUpdates runs the pod-update passes on a goroutine of their own, so neither the
 // orphan sweep's steps nor any replacement holds them. It ticks every half sweep interval and
 // alternates two passes: the tick between two walks only asks existing, live, round-bearing
-// claims (settlePodUpdateAsks), and every second tick runs the full walk (walkPodUpdates). So the
+// claims (podUpdateAskPass), and every second tick runs the full walk (podUpdateWalkPass). So the
 // walk keeps its one-minute opening pace, the first walk comes one sweep interval after the
 // start, and no walk shares a tick with an ask-only pass. A tick that a long pass overlaps is
 // dropped, and the alternation goes on from the next tick taken, so every second pass is a walk.
@@ -22,108 +22,130 @@ import (
 // Both passes share this flow and the controller's walk turn, preserving queued-ask deduplication.
 // Each issue's standing replacement records that the walk hands on (standingReplacements), and
 // each replacement it decides, run on a goroutine of their own, registered active until they
-// return, so no read of the API server holds a pass. A finish that leaves no record of an open
-// round of its issue standing asks for a walk at once (rewalk), outside the alternation, so the
-// issue is decided right after its records are, as when the walk finished them itself before its
+// return, so no read of the API server holds a pass. A finish after which no record it left
+// standing holds its issue asks for a walk at once (rewalk), outside the alternation, so the issue
+// is decided right after its records are, as when the walk finished them itself before its
 // issues.
 func (s *supervision) schedulePodUpdates(ctx context.Context) {
 	tick := time.NewTicker(s.plan.orphanSweep / 2)
 	defer tick.Stop()
 	rewalk := make(chan struct{}, 1)
-	for full := true; ; {
+	for walk := true; ; {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			full = !full
-			s.podUpdatePass(ctx, full, rewalk)
+			if walk = !walk; walk {
+				s.podUpdateWalkPass(ctx, rewalk)
+			} else {
+				s.podUpdateAskPass(ctx)
+			}
 		case <-rewalk:
-			s.podUpdatePass(ctx, true, rewalk)
+			s.podUpdateWalkPass(ctx, rewalk)
 		}
 	}
 }
 
-// podUpdatePass is one pass of the scheduler (schedulePodUpdates): the full walk and the dispatch
-// of what it hands on where full is set, else the ask-only pass. A finish it dispatches that
-// leaves no record of an open round of its issue standing sends on rewalk.
-func (s *supervision) podUpdatePass(ctx context.Context, full bool, rewalk chan<- struct{}) {
+// podUpdateWalkPass is the scheduler's walk pass: the claims' read, the walk and the start of
+// each operation it registered (walkAndStart), each on a supervised goroutine of its own.
+func (s *supervision) podUpdateWalkPass(ctx context.Context, rewalk chan<- struct{}) {
 	started := time.Now().UTC()
+	claims, ok := s.passClaims(ctx)
+	if !ok {
+		return
+	}
+	claimsSeconds := time.Since(started).Seconds()
+	walkSeconds, dispatchSeconds := s.walkAndStart(ctx, claims, rewalk, s.goSupervised)
+	completed := time.Now().UTC()
+	s.log.Info("supervise: pod update scheduling pass completed",
+		"mode", "walk", "startedAt", started, "completedAt", completed, "seconds", completed.Sub(started).Seconds(),
+		"claimsSeconds", claimsSeconds, "walkSeconds", walkSeconds, "dispatchSeconds", dispatchSeconds,
+		"activeOperations", s.podOperationCount())
+}
+
+// podUpdateAskPass is the scheduler's ask-only pass (settlePodUpdateAsks).
+func (s *supervision) podUpdateAskPass(ctx context.Context) {
+	started := time.Now().UTC()
+	claims, ok := s.passClaims(ctx)
+	if !ok {
+		return
+	}
+	claimsSeconds := time.Since(started).Seconds()
+	step := time.Now()
+	s.settlePodUpdateAsks(ctx, claims)
+	asksSeconds := time.Since(step).Seconds()
+	completed := time.Now().UTC()
+	s.log.Info("supervise: pod update scheduling pass completed",
+		"mode", "asks", "startedAt", started, "completedAt", completed, "seconds", completed.Sub(started).Seconds(),
+		"claimsSeconds", claimsSeconds, "asksSeconds", asksSeconds, "activeOperations", s.podOperationCount())
+}
+
+// passClaims is the claims a pass reads (sweepClaims), and false where the read failed, which the
+// pass logs and ends on.
+func (s *supervision) passClaims(ctx context.Context) ([]supervise.Claim, bool) {
 	claims, err := s.sweepClaims(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read the claims for pod update scheduling", "error", err)
 		}
-		return
+		return nil, false
 	}
-	claimsSeconds := time.Since(started).Seconds()
-	step := time.Now()
-	walkSeconds, asksSeconds, dispatchSeconds := 0.0, 0.0, 0.0
-	mode := "asks"
-	if full {
-		mode = "walk"
-		replacements, finishing := s.walkPodUpdates(ctx, claims)
-		walkSeconds = time.Since(step).Seconds()
-		step = time.Now()
-		// The walk registered each of these issues active under its turn; each goroutine ends
-		// that registration, so none is skipped here, even once ctx has ended. It asks for the
-		// walk only after that end, so the walk reads the issue as no longer active.
-		for _, f := range finishing {
-			s.wg.Add(1)
-			go func(f standingRecords) {
-				defer s.wg.Done()
-				if s.finishStandingActive(pg.Worker(ctx, pg.ClassSupervise), f) {
-					select {
-					case rewalk <- struct{}{}:
-					default:
-					}
-				}
-			}(f)
-		}
-		for _, replace := range replacements {
-			if ctx.Err() != nil {
-				return
-			}
-			if !s.beginPodReplacement(replace.issue) {
-				continue
-			}
-			// This loop remains counted until it can no longer Add. stop cancels ctx and
-			// waits for it and every operation, including its completion/end posts.
-			s.wg.Add(1)
-			go func(replace podReplacement) {
-				defer s.wg.Done()
-				defer s.endPodReplacement(replace.issue)
-				s.makePodReplacement(pg.Worker(ctx, pg.ClassSupervise), replace)
-			}(replace)
-		}
-		dispatchSeconds = time.Since(step).Seconds()
-	} else {
-		s.settlePodUpdateAsks(ctx, claims)
-		asksSeconds = time.Since(step).Seconds()
-	}
-	completed := time.Now().UTC()
-	s.log.Info("supervise: pod update scheduling pass completed",
-		"mode", mode, "startedAt", started, "completedAt", completed, "seconds", completed.Sub(started).Seconds(),
-		"claimsSeconds", claimsSeconds, "walkSeconds", walkSeconds, "asksSeconds", asksSeconds,
-		"dispatchSeconds", dispatchSeconds, "activeReplacements", s.activePodReplacementCount())
+	return claims, true
 }
 
-// finishStandingActive is the finish of one issue's standing records (finishStanding) under the
-// registration the walk made for it. Where no record of an open round of the issue stands after
-// it, it marks the issue for the next walk (standingReplacements) in the same step that ends the
-// registration, so a walk reads the issue as active or as marked, never as neither, and answers
-// true.
-func (s *supervision) finishStandingActive(ctx context.Context, f standingRecords) bool {
-	decidable := s.finishStanding(ctx, f)
-	s.podUpdateActiveMu.Lock()
-	defer s.podUpdateActiveMu.Unlock()
-	delete(s.podUpdateActive, f.issue)
-	if decidable {
-		if s.podUpdateFinished == nil {
-			s.podUpdateFinished = make(map[string]bool)
-		}
-		s.podUpdateFinished[f.issue] = true
+// walkAndStart is the walk pass's work over claims: the walk (walkPodUpdates), then the start of
+// each operation it registered under its turn (runPodOperation) through start, which the scheduler
+// gives a supervised goroutine (goSupervised). Every registered operation starts, even once ctx
+// has ended, since only its operation ends its registration. It answers how long the walk and the
+// starts took.
+func (s *supervision) walkAndStart(ctx context.Context, claims []supervise.Claim, rewalk chan<- struct{}, start func(func())) (walkSeconds, dispatchSeconds float64) {
+	step := time.Now()
+	operations := s.walkPodUpdates(ctx, claims)
+	walkSeconds = time.Since(step).Seconds()
+	step = time.Now()
+	worker := pg.Worker(ctx, pg.ClassSupervise)
+	for _, op := range operations {
+		start(func() { s.runPodOperation(worker, op, rewalk) })
 	}
-	return decidable
+	return walkSeconds, time.Since(step).Seconds()
+}
+
+// goSupervised runs f on a goroutine of its own that the daemon's stop waits for.
+func (s *supervision) goSupervised(f func()) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		f()
+	}()
+}
+
+// podOperation is one operation the walk leaves to the scheduler for an issue: the finish of its
+// standing records (finish) or the replacement of its pod (replace).
+type podOperation struct {
+	issue   string
+	finish  *standingRecords
+	replace *podReplacement
+}
+
+// runPodOperation makes op, which the walk registered active (beginPodOperations), and ends that
+// registration once op has returned, its record and round-end posts included. A finish after which
+// no record it left standing holds its issue marks the issue for the next walk in the same step
+// that ends the registration (endPodOperation), so a walk reads the issue as active or as marked,
+// never as neither, and then asks for that walk at once.
+func (s *supervision) runPodOperation(ctx context.Context, op podOperation, rewalk chan<- struct{}) {
+	if op.replace != nil {
+		defer s.endPodOperation(op.issue, false)
+		s.makePodReplacement(ctx, *op.replace)
+		return
+	}
+	decidable := !s.finishStanding(ctx, *op.finish)
+	s.endPodOperation(op.issue, decidable)
+	if decidable {
+		select {
+		case rewalk <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (s *supervision) settlePodUpdateAsks(ctx context.Context, claims []supervise.Claim) {
@@ -181,50 +203,69 @@ func (s *supervision) makePodReplacement(ctx context.Context, replace podReplace
 	}
 }
 
-func (s *supervision) beginPodReplacement(issue string) bool {
+// beginPodOperations registers each of operations active, under the walk's turn, and answers the
+// ones it registered: an issue holds one operation at a time, a finish of its standing records or
+// a replacement of its pod. The walk decides nothing of an issue already active, so a registration
+// that fails is a fault, which it logs, leaving that operation to a later walk. In the same step it
+// takes the marks the walk read (marked, standingReplacements), at the walk's commit rather than
+// its start, so a walk that ends early keeps them. No finish marks an issue the walk read marked
+// before this step: only an operation this step registers can end in a new mark.
+func (s *supervision) beginPodOperations(operations []podOperation, marked map[string]bool) []podOperation {
 	s.podUpdateActiveMu.Lock()
 	defer s.podUpdateActiveMu.Unlock()
-	if s.podUpdateActive[issue] {
-		return false
+	for issue := range marked {
+		delete(s.podUpdateFinished, issue)
 	}
 	if s.podUpdateActive == nil {
 		s.podUpdateActive = make(map[string]bool)
 	}
-	s.podUpdateActive[issue] = true
-	return true
+	registered := operations[:0:0]
+	for _, op := range operations {
+		if s.podUpdateActive[op.issue] {
+			s.log.Error("supervise: an operation on this issue's pod is in flight already; the walk leaves this one to a later walk",
+				"issue", op.issue, "replacement", op.replace != nil)
+			continue
+		}
+		s.podUpdateActive[op.issue] = true
+		registered = append(registered, op)
+	}
+	return registered
 }
 
-func (s *supervision) endPodReplacement(issue string) {
+// endPodOperation ends the registration of the issue's operation (beginPodOperations), and marks
+// the issue for the next walk where mark is set (runPodOperation), in one step.
+func (s *supervision) endPodOperation(issue string, mark bool) {
 	s.podUpdateActiveMu.Lock()
 	defer s.podUpdateActiveMu.Unlock()
 	delete(s.podUpdateActive, issue)
-}
-
-func (s *supervision) activePodReplacements() map[string]bool {
-	s.podUpdateActiveMu.Lock()
-	defer s.podUpdateActiveMu.Unlock()
-	active := make(map[string]bool, len(s.podUpdateActive))
-	for issue := range s.podUpdateActive {
-		active[issue] = true
+	if mark {
+		if s.podUpdateFinished == nil {
+			s.podUpdateFinished = make(map[string]bool)
+		}
+		s.podUpdateFinished[issue] = true
 	}
-	return active
 }
 
-// takePodReplacementMarks answers, in one read, the issues with an operation in flight and the
-// issues a finish marked since the last walk (finishStandingActive), and clears the marks: each
-// mark is one walk's.
-func (s *supervision) takePodReplacementMarks() (active, finished map[string]bool) {
+// podOperationActive is whether an operation on the issue's pod is registered active.
+func (s *supervision) podOperationActive(issue string) bool {
 	s.podUpdateActiveMu.Lock()
 	defer s.podUpdateActiveMu.Unlock()
-	active, finished = maps.Clone(s.podUpdateActive), s.podUpdateFinished
-	s.podUpdateFinished = nil
+	return s.podUpdateActive[issue]
+}
+
+// podOperationMarks answers, in one read, the issues with an operation in flight and the issues a
+// finish marked since a walk last committed (endPodOperation), each a copy.
+func (s *supervision) podOperationMarks() (active, marked map[string]bool) {
+	s.podUpdateActiveMu.Lock()
+	defer s.podUpdateActiveMu.Unlock()
+	active, marked = maps.Clone(s.podUpdateActive), maps.Clone(s.podUpdateFinished)
 	if active == nil {
 		active = map[string]bool{}
 	}
-	return active, finished
+	return active, marked
 }
 
-func (s *supervision) activePodReplacementCount() int {
+func (s *supervision) podOperationCount() int {
 	s.podUpdateActiveMu.Lock()
 	defer s.podUpdateActiveMu.Unlock()
 	return len(s.podUpdateActive)

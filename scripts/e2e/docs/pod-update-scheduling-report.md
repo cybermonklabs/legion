@@ -59,6 +59,8 @@ Each `claims` element contains:
 
 - `publications`, an array with `at`, `topic` and `round`.
   The expected topic is `notifications.role.<full claim token>`.
+  The fixture lists every publication of the claim's ask rows, whatever its topic, and leaves `round` empty where the published ask does not name its round.
+  A claim with no publication to its expected topic and round counts as one publication gap, each further publication there as a duplicate, and each publication elsewhere or of another round as a wrong topic.
 
 The ask deadline is `max(openedAt, lastReady) + 2 minutes`.
 Once that deadline has passed, a missing known enqueue is a failure, including H's ready role while a different role remains suspended.
@@ -96,7 +98,7 @@ Unknown bound, hold, clock, readiness, identity or provenance evidence makes the
 ## Captured fixture controls
 
 The [kind proof](pod-update-scheduling-kind.md) writes `cohort.json` for its main case and H.
-Its runner combines those captured cohorts and runs the controls.
+Its runner combines those captured cohorts, runs `report` on them, which must PASS, and runs the controls.
 The command refuses an input that is not marked `source: fixture`, lacks H's independently selected eligible ready role, or lacks a due unheld round with decision and later completion.
 It does not generate successful evidence to make its controls run.
 

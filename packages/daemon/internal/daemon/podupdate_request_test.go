@@ -417,7 +417,7 @@ func (r *heldActRuntime) letGo() { r.letOnce.Do(func() { close(r.release) }) }
 // request opens the round.
 //
 // The negative control is the request without its refusal of an issue with an operation in flight
-// (requestPodUpdate's activePodReplacements case): it opens the round while the read still waits.
+// (requestPodUpdate's podOperationActive case): it opens the round while the read still waits.
 func TestPodUpdateTheControllerAsksForIsRefusedWhileTheIssuesStandingRecordIsFinished(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -444,7 +444,7 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhileTheIssuesStandingRecordIsFin
 
 	held.letGo()
 	testwait.Eventually(t, "the finish to forget the launch's record and end", func() bool {
-		return rig.replacementRecords() == 0 && !rig.s.activePodReplacements()[podUpdateIssue]
+		return rig.replacementRecords() == 0 && !rig.s.podOperationActive(podUpdateIssue)
 	})
 	route.answered(podUpdateIssue, requestedRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
@@ -639,7 +639,7 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 	route.answered(podUpdateIssue, api.PodUpdateResponse{Round: next, Reasons: requestedPodUpdateReasons, Opened: true})
 
 	// The walk takes the turn after the request, and decides from its own older read.
-	rig.s.reconcilePodUpdates(rig.ctx, snapshot)
+	rig.s.walkNow(rig.ctx, snapshot)
 
 	if messages := rig.messages(); len(messages) != 1 {
 		t.Fatalf("the issue was written on %d times, want once for the pod that went: the walk after the request ended again the round this daemon had ended: %q", len(messages), messages)
