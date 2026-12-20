@@ -84,7 +84,7 @@ theorem runFields_except (p : State) (runs : List OpenRun) (owed : List Owed) (l
     readsKept_same rfl rfl rfl rfl rfl
   by_cases hw : t.state = TaskRunning ∧ t.wait = WaitAgent
   · rcases h t ht hh with hr | hu
-    · exact Or.inl (Or.inl (agentBusy_of_reason hw hr))
+    · exact Or.inl (Or.inl (agentBusy_of_reason (s := p) hw hr))
     · exact absurd hu (not_unsettled_of_waiting hw)
   · rcases h t ht hh with hr | hu
     · exact Or.inl ((hk.reasons hw).1 hr)

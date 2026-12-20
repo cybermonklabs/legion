@@ -84,6 +84,8 @@ theorem CK.enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reason 
     | (tasks_norm; exact hp.shape)
     | (refine rowW_entered ?_; tasks_norm; exact hp.idle)
     | exact rowW_reset (by assumption) (and3_left (by assumption)) hp.idle
+    | (split <;> (tasks_norm; exact hp.notWaiting))
+    | fail "CK.enterReady: a side goal no alternative closes"
 
 /-- What `enter` asks of the task it enters: a task of its id, waiting for nothing where it runs. -/
 structure EnterPre (x : Stepping) (id : String) : Prop where

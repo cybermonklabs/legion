@@ -333,6 +333,10 @@ theorem pull_moveStands {s : State} {p : PullRequestEvent} (h : HoldContract s) 
   rw [hrow]
   exact hr
 
+-- Each branch of the event is closed by the lemma of its own function; a failing alternative is tried at reducible
+-- transparency, so it fails without unfolding another branch's function. The unfolding of `pullRequestEvent` needs the
+-- room the copy's other proofs over it take (`StartRunFrame.pullRequestEvent_runsKept`, `C5.good_pullRequestEvent`).
+set_option maxHeartbeats 1000000 in
 /-- A pull request event the second exclusion leaves keeps the loader's contract. -/
 theorem CK.pullRequestEvent (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : HoldContract s)
     (hx : ¬ ForeignPull s p) :
@@ -346,6 +350,17 @@ theorem CK.pullRequestEvent (s : State) (at_ : Core.Time) (p : PullRequestEvent)
   repeat' split
   all_goals (try simp only [Id.run_pure]); (try dsimp only)
   all_goals first
+    | with_reducible exact h0
+    | with_reducible exact CK.same h0 rfl rfl rfl rfl rfl rfl rfl rfl
+    | with_reducible exact CK.retime (CK.tellPullRequestAtAnotherHead (CK.same h0 rfl rfl rfl rfl rfl rfl rfl rfl))
+    | with_reducible exact CK.retime (CK.moveOn (CK.same h0 rfl rfl rfl rfl rfl rfl rfl rfl)
+        (hmove _ rfl rfl (by assumption) (by assumption) (by assumption))
+        (SettleFrame.taskIndex_bound (found_of (by assumption)).1))
+    | with_reducible exact CK.retime (CK.applyOnMain (CK.same h0 rfl rfl rfl rfl rfl rfl rfl rfl)
+        (hmove _ rfl rfl (by assumption) (by assumption) (by assumption))
+        (SettleFrame.taskIndex_bound (found_of (by assumption)).1))
+    | with_reducible exact CK.retime (CK.endHold (CK.same h0 rfl rfl rfl rfl rfl rfl rfl rfl)
+        (SettleFrame.taskIndex_bound (found_of (by assumption)).1))
     | exact h0
     | exact CK.same h0 rfl rfl rfl rfl rfl rfl rfl rfl
     | exact CK.retime (CK.tellPullRequestAtAnotherHead (CK.same h0 rfl rfl rfl rfl rfl rfl rfl rfl))

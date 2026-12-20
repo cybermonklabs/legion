@@ -125,8 +125,9 @@ starts of one task (`Twin.inv_two_held_starts`).
 Each act that writes a task, a run or other state the core loads is a `CloseAct` case citing its Go (with the engine
 writes `readyJoin`, `moved`, `clearHandoff`, `stopTask`); `CloseAct`'s docstring names the frame.
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
-until its hand-off. The stop of a lost role is a hold (`TaskHeld`, `StopLostRole`), which `AtWrites NoHolds` takes at
-every write of the fact, its acts', `mid`'s and `post`'s.
+until its hand-off. The stop of a lost role is a hold (`TaskHeld`, `StopLostRole`), which the invariant carries: its
+held task's next move is the controller's notice (M7, `NoticeOwed.stopped`). `AtWrites NoOwnerStop` takes the owner's
+stop at every write of the fact, its acts', `mid`'s and `post`'s.
 
 M2 (a task waiting for its agent on a held start) needs a blocker (`Blocked`: a running step, or an earlier held start,
 holds the agent; Main, 2026-12-19): a held start whose agent is free is no move. The close's `AgentAvailable` leaves
@@ -166,7 +167,7 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 
 | Where | Case split on | Row / after-cutover PR | Control |
 | --- | --- | --- | --- |
-| ProgressFinal `fact_keeps_progress_step` | `¬ AtWrites NoHolds`: a held task at the fact's first state or after one of its writes | the owner's stop, open until INFRA-3570 p-agents (B) / plan task t-g1-stop; the lost role's stop and a stop of unknown cause, whose proof (the controller's notice) is still to be completed | `Holds.holds_stalls` (ProgressHolds) |
+| ProgressFinal `fact_keeps_progress_step` | `¬ AtWrites NoOwnerStop`: a task the owner stopped at the fact's first state or after one of its writes | the owner's stop, open until INFRA-3570 p-agents (B) / plan task t-g1-stop. The lost role's stop and the stop of unknown cause are proved: their move is the controller's notice (`Holds.lostRole_control`, `Holds.unknown_control`; the planted fault `Holds.unknown_cx`) | `Holds.holds_stalls` (ProgressHolds) |
 | same | `¬ AtWrites OwesApart`: an owe beside an open run of its task, role and entry at another place or generation | Re-admission carrying open runs (OwesApart) / p-after-cutover's "OwesApart's owed half", with PR-9 | `ProgressEventsFindings.apart_stalls` |
 | same | `Writes.ReadmitStalls` at the fact's first state | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_start_stalls` |
 | ProgressCloseWhole `closeProgress_step` | `SettleUnfixed`: one more attestation settle pass would change a task | Settle fixpoint / settle fixpoint | `Stalls.settleFixpoint_stalls` |

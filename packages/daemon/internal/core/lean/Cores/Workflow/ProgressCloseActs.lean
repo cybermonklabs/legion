@@ -257,7 +257,7 @@ def PreActs (stepFn : State → Event → State × List Effect) (guard : State �
   | s, P, .event e :: acts => guard s (.event e) ∧ EventOK s e ∧ IdsPositive (stepFn s e).2 ∧
       PreActs stepFn guard final (stepFn s e).1 (pendAfter P e) acts
   | s, P, .write s' :: acts => guard s (.write s') ∧
-    (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧
+    (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoOwnerStop s' ∧ Occupants s' ∧
       PreActs stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
 /-- The close's contract in the order before the fix: the engine's acts before the `AgentAvailable` may leave starts

@@ -91,6 +91,8 @@ local macro "inv_decide" : tactic => `(tactic| (
   try unfold EntriesBelow
   try unfold RunsApart
   try unfold NoHolds
+  try unfold NoOwnerStop
+  try unfold MovableStop
   try unfold Ledger
   try unfold Occupants
   try unfold Readmitted
@@ -178,7 +180,7 @@ theorem stuck (reaches : Notice → Prop) :
       ¬ NextMove reaches planted (planted.tasks.getD 1 default) := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
   exact not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
 
 /-- Row 5's first rule refutes guarantee 1 (`FactKeepsProgress`, `ProgressStated.lean`): one fact from a state that
 keeps the invariant and `Kept` leaves `c` with no next move. -/

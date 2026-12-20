@@ -122,23 +122,28 @@ theorem stalls_static {s : State} {tm : Core.Time} {t : Task} (hc : factOf step 
 
 /-! ## Reading no next move -/
 
-/-- No task of `s` has a next move where no task of `s` waits for nothing, for its agent or for a join, or has its
-read due: every case but M6 needs one of these of its own task (`needsWait` and `startReady` need it unstarted, so
-idle), and M6 needs a next move of another task of `s`. By induction on `NextMove`, so a cycle of waits (M6) has no
-next move. -/
+/-- No task of `s` has a next move where no task of `s` waits for nothing, for its agent or for a join, has its
+read due, or is held for a stop the controller can move: every case but M6 needs one of these of its own task
+(`needsWait` and `startReady` need it unstarted, so idle), and M6 needs a next move of another task of `s`. By
+induction on `NextMove`, so a cycle of waits (M6) has no next move. -/
 theorem no_move_all {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
-      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x)) :
+      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧
+      ¬ (x.state = TaskHeld ∧ MovableStop x)) :
     ∀ x, NextMove reaches s x → x ∉ s.tasks := by
   intro x hx
   induction hx with
   | owed hi _ => exact fun hm => (h _ hm).1 hi
   | held _ hs hw => exact fun hm => (h _ hm).2.1 ⟨hs, hw⟩
   | report hi _ => exact fun hm => (h _ hm).1 hi
-  | read ha hr => exact fun hm => (h _ hm).2.2.2 ⟨ha, hr⟩
+  | read ha hr => exact fun hm => (h _ hm).2.2.2.1 ⟨ha, hr⟩
   | join hs hw => exact fun hm => (h _ hm).2.2.1 ⟨hs, hw⟩
   | waitsOn _ hw _ ih => exact fun _ => ih hw.mem
-  | notice _ hn _ => exact fun hm => by cases hn <;> exact (h _ hm).1 ‹Idle _›
+  | notice _ hn _ =>
+    exact fun hm => by
+      cases hn with
+      | stopped _ hh hms _ _ _ _ _ _ => exact (h _ hm).2.2.2.2 ⟨hh, hms⟩
+      | _ => exact (h _ hm).1 ‹Idle _›
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
   | startReady hu _ => exact fun hm => (h _ hm).1 hu.idle
@@ -172,6 +177,7 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | mergedIntoIssueBase _ hp => exact hM hp
     | closeHeld _ hp => exact hM hp
     | pullRequestClosed _ hp => exact hM hp
+    | stopped _ hh _ _ _ _ _ _ _ => rw [hs] at hh; exact absurd hh (by decide +kernel)
   | mergeQueued hq => exact hM hq.2.1
   | needsWait hu => exact h0 hu.2.2
   | startReady hu _ => exact h0 hu.2.2
@@ -209,17 +215,19 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | mergedIntoIssueBase _ _ hm => exact hMg hm
     | closeHeld _ _ hm => rw [hom] at hm; exact absurd hm (by decide)
     | pullRequestClosed _ _ hc => exact hCl hc
+    | stopped _ hh _ _ _ _ _ _ _ => rw [hs] at hh; exact absurd hh (by decide +kernel)
   | mergeQueued hq => exact hOp hq.2.2
   | needsWait hu => exact h0 hu.2.2
   | startReady hu _ => exact h0 hu.2.2
 
-/-- A task that is neither idle, waiting for its agent nor for a join, whose read is not due, and that waits for no
-other task (the decidable `WaitsForCases` false of every task), has no next move (`not_nextMove`, `Progress.lean`),
-whatever notices reach. -/
+/-- A task that is neither idle, waiting for its agent nor for a join, whose read is not due, that is held for no
+stop the controller can move, and that waits for no other task (the decidable `WaitsForCases` false of every task),
+has no next move (`not_nextMove`, `Progress.lean`), whatever notices reach. -/
 theorem stuck_of {s : State} {t : Task} (hI : ¬ Idle t) (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent))
-    (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin)) (hR : ¬ (Attesting t ∧ ReadDue s t))
+    (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin)) (hS : ¬ (t.state = TaskHeld ∧ MovableStop t))
+    (hR : ¬ (Attesting t ∧ ReadDue s t))
     (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) : ∀ reaches, ¬ NextMove reaches s t :=
-  fun _ => not_nextMove hI hA hJ hR hW
+  fun _ => not_nextMove hI hA hJ hS hR hW
 
 /-! ## The steps -/
 
@@ -755,7 +763,8 @@ theorem settleFixpoint_stalls :
     by decide +kernel, by decide +kernel⟩
   · simp only [settleFact, FactActs, ActsOK, CloseOK]
     decide +kernel
-  · exact stuck_of (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  · exact stuck_of (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel)
 
 /-! ## A re-admission that carries a running task (row: p-guarantee-reach PR-9) -/
 
@@ -807,7 +816,8 @@ theorem readmit_start_stalls :
     InvL readmitted ∧ Kept readmitted ∧ FactActsL step 300 [] [] readmitted [] [] ∧ Writes.ReadmitStalls readmitted ∧
     ∀ reaches, ¬ Progressing reaches (factOf step readmitted [] 300 [] []) := by
   obtain ⟨hS, -, -, hR⟩ := readmit_stalls
-  refine ⟨⟨contractL_of (by contract_dec (fun _ => 0)), fun _ => ⟨by decide +kernel, fun h => absurd hR h⟩⟩,
+  refine ⟨⟨contractL_of (by contract_dec (fun _ => 0)), by decide +kernel,
+      fun _ => ⟨by decide +kernel, fun h => absurd hR h⟩⟩,
     kept_empty rfl, ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩, hR, fun reaches hp => ?_⟩
   exact hS.stuck reaches (hp hS.wants carriedTask ⟨hS.mem, hS.unfinished⟩)
 
