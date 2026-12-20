@@ -34,10 +34,12 @@ const (
 	// clock: the pages of its list and the read that confirms its head and base. A read it cuts
 	// short records nothing, so that pull request alone keeps its code owners unread, and the reads
 	// go on to the next. On 2026-12-20 a list near 3,000 files, GitHub's most, was 30 pages of
-	// about 0.8 s each. A list that never fits, such as 300 pages of 10 files or pages GitHub
-	// answers slowly, stays unread at that head; its attempt (merge_window_file_attempts) puts it
-	// behind the pull requests not yet tried, so it costs each pass no more than one bound.
-	windowFileReadTimeout = time.Minute
+	// about 0.8 s each. It is below windowFileReadsTimeout, the least time a pass's file reads have,
+	// so the first read of every pass meets its own bound before their end: a list that never fits,
+	// such as 300 pages of 10 files or pages GitHub answers slowly, then records its failed read
+	// (merge_window_file_attempts) and goes behind the pull requests not yet tried, rather than
+	// taking the whole of the file reads' time in every pass.
+	windowFileReadTimeout = 40 * time.Second
 )
 
 // WindowCodeOwners is the reconcile's last read of a repository's code owners
