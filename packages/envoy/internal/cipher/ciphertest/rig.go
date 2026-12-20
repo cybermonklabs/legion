@@ -194,6 +194,10 @@ type Rig struct {
 	// signing key they are minted under.
 	podIssuer *oidctest.Issuer
 	podKey    *oidctest.Key
+	// secondIssuer and secondKey are WithSecondPodIssuer's second cluster and the key its tokens
+	// are minted under; nil for a Rig of one cluster.
+	secondIssuer *oidctest.Issuer
+	secondKey    *oidctest.Key
 	// serviceLogins is the broker's live BROKER_SERVICE_LOGINS: DaemonAccount, as legion-daemon,
 	// and each account WithPersonPod names, as the service it names.
 	serviceLogins map[string]enroll.ServiceLogin
@@ -212,12 +216,15 @@ type Rig struct {
 type Option func(*rigConfig)
 
 type rigConfig struct {
-	lease          time.Duration
-	maxConns       int
-	minters        map[string]requests.Minter
-	accessLifetime time.Duration
-	personPods     []personPod
-	projectAccess  *projectaccess.Client
+	lease               time.Duration
+	maxConns            int
+	minters             map[string]requests.Minter
+	accessLifetime      time.Duration
+	personPods          []personPod
+	exchangeAccounts    string
+	exchangeJobAccounts string
+	podRegistrars       api.PodRegistrars
+	projectAccess       *projectaccess.Client
 	// projectAccessNow is the clock WithDispatchAccess gives the client and the gate; nil is the
 	// wall clock.
 	projectAccessNow func() time.Time
@@ -228,6 +235,8 @@ type rigConfig struct {
 	holdRequiresDeadline bool
 	profiles             string
 	edge                 bool
+	// secondPodIssuer is WithSecondPodIssuer.
+	secondPodIssuer bool
 	// edgeDeviceLimit is the edge's bucket every caller of a device authorization shares
 	// (api.Edge.DeviceLimit); nil is api.DefaultEdgeDeviceLimit.
 	edgeDeviceLimit *ratelimit.Limit
@@ -288,6 +297,16 @@ func WithEdgeDeviceLimit(limit ratelimit.Limit) Option {
 // for a test of what the edge does with a login its pre-check refused and its login opened.
 func WithEdgeDeviceLogin(wrap func(api.DeviceLoginFunc) api.DeviceLoginFunc) Option {
 	return func(c *rigConfig) { c.edge, c.edgeDeviceLogin = true, wrap }
+}
+
+// WithSecondPodIssuer names a second cluster beside the Rig's own issuer, as a broker with
+// BROKER_K8S_OIDC_ISSUER=first=<own>,second=<second> and BROKER_EXCHANGE_K8S_ISSUER=first,second
+// does: a registration's pod token and a pod's subject token of either verify, each against the
+// issuer it names. Every exchange entry, service login and listed caller names no issuer, so each
+// takes the first alone, as the broker reads such an entry; SecondSubjectToken and a
+// DelegationSubject's SecondCluster mint the second issuer's tokens.
+func WithSecondPodIssuer() Option {
+	return func(c *rigConfig) { c.secondPodIssuer = true }
 }
 
 // ProviderOption changes the OAuth provider NewOAuthProvider constructs. It stays variadic so
@@ -583,15 +602,26 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
+	var second *oidctest.Issuer
+	var secondKey *oidctest.Key
+	// loginIssuers is what each service login and listed caller names: none beside one bare
+	// issuer URL, and the first issuer alone beside a second, as the broker reads an entry that
+	// names none.
+	var loginIssuers []string
+	if config.secondPodIssuer {
+		second = oidctest.New(t)
+		secondKey = second.PublishKey(t, "second-signing-key")
+		loginIssuers = []string{"first"}
+	}
 
-	serviceLogins := map[string]enroll.ServiceLogin{DaemonAccount: {Service: "legion-daemon"}}
+	serviceLogins := map[string]enroll.ServiceLogin{DaemonAccount: {Service: "legion-daemon", Issuers: loginIssuers}}
 	// BROKER_POD_OPERATORS: one map, empty unless WithPersonPod names an account. An empty map
 	// maps no account, as nil does, so a Rig without the option decides as a broker with the
 	// setting unset does. Each mapped account logs in with its own token as its service, as
 	// config.Load requires.
 	podOperators := map[string]string{}
 	for _, pod := range config.personPods {
-		serviceLogins[pod.account] = enroll.ServiceLogin{Service: pod.service}
+		serviceLogins[pod.account] = enroll.ServiceLogin{Service: pod.service, Issuers: loginIssuers}
 		podOperators[pod.account] = pod.person
 	}
 	// BROKER_SERVICES: the account every pod MintPodToken mints a token for runs as, bound to the
@@ -607,6 +637,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	for _, pod := range []string{WorkerAccount, ExchangeRolesAccount, ExchangeAccount} {
 		podRegistrars[api.PodRegistrar{Registrar: DaemonAccount, Pod: pod}] = struct{}{}
 	}
+	for pair := range config.podRegistrars {
+		podRegistrars[pair] = struct{}{}
+		serviceLogins[pair.Registrar] = enroll.ServiceLogin{Service: "legion-daemon", Issuers: loginIssuers}
+	}
 	// Projects is set below only when the rig holds a Dispatch client: config.projectAccess is a
 	// *projectaccess.Client, and a nil one put in the interface field is a non-nil Access that
 	// panics at its first read, so a rig with no client would ask Dispatch on every enrollment.
@@ -614,7 +648,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	booted := newIdentities(t, issuer, nil, nil)
+	booted := newIdentities(t, issuer, nil, second, map[string]string{
+		"BROKER_EXCHANGE_ACCOUNTS":     config.exchangeAccounts,
+		"BROKER_EXCHANGE_JOB_ACCOUNTS": config.exchangeJobAccounts,
+	})
 	identities := booted.Registry
 	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
@@ -685,11 +722,16 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	// The listed callers are Kubernetes service accounts, the kind of the registry's pod provider.
 	pods := identities.Pods().Kind()
+	apiCaller := func(name string) api.Account {
+		account := Caller(t, name)
+		account.Issuers = loginIssuers
+		return account
+	}
 	deps := api.Deps{
 		PublicURL: srv.URL,
 		APIAccounts: map[identity.Account]api.Account{
-			{Kind: pods, Address: APIAccount}:      Caller(t, APICaller),
-			{Kind: pods, Address: ListenerAccount}: Caller(t, ListenerCaller),
+			{Kind: pods, Address: APIAccount}:      apiCaller(APICaller),
+			{Kind: pods, Address: ListenerAccount}: apiCaller(ListenerCaller),
 		},
 		// The registry's API verifier, as the broker's own wiring has it: a pod enrolling and a
 		// listed caller present tokens of the same issuer for the same audience.
@@ -723,7 +765,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Secrets:   local,
 		Registry:  registry,
 		Policy:    cur,
-		podIssuer: issuer, podKey: podKey,
+		podIssuer: issuer, podKey: podKey, secondIssuer: second, secondKey: secondKey,
 		serviceLogins: serviceLogins, podOperators: podOperators,
 		deps: deps, providerOptions: providerOptions,
 	}
@@ -785,7 +827,7 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still
 // no sign-in domain. A second cluster issuer names the two first and second, both taken by the
 // exchange (WithSecondCluster).
-func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer) identityboot.Boot {
+func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, listings ...map[string]string) identityboot.Boot {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -797,6 +839,13 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer)
 			" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
 			" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession,
 		"BROKER_EXCHANGE_WORKFLOWS": ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
+	}
+	for _, listing := range listings {
+		for setting, value := range listing {
+			if value != "" {
+				env[setting] = value
+			}
+		}
 	}
 	if secondCluster != nil {
 		env["BROKER_K8S_OIDC_ISSUER"] = "first=" + issuer.URL() + ",second=" + secondCluster.URL()
@@ -1218,12 +1267,23 @@ func (r *Rig) MintAccountToken(t *testing.T, account string, lifetime time.Durat
 // is what lets several pods of one account hold logins at the same time.
 func (r *Rig) MintAccountPodToken(t *testing.T, account, podUID string, lifetime time.Duration) string {
 	t.Helper()
-	claims := r.podIssuer.Claims(account, podAudience)
+	return accountPodToken(t, r.podIssuer, r.podKey, account, podUID, lifetime)
+}
+
+// SecondAccountPodToken is MintAccountPodToken signed by WithSecondPodIssuer's second cluster.
+func (r *Rig) SecondAccountPodToken(t *testing.T, account, podUID string, lifetime time.Duration) string {
+	t.Helper()
+	return accountPodToken(t, r.secondCluster(t), r.secondKey, account, podUID, lifetime)
+}
+
+func accountPodToken(t *testing.T, issuer *oidctest.Issuer, key *oidctest.Key, account, podUID string, lifetime time.Duration) string {
+	t.Helper()
+	claims := issuer.Claims(account, podAudience)
 	now := time.Now()
 	claims["iat"] = now.Add(min(lifetime, 0) - 5*time.Second).Unix()
 	claims["exp"] = now.Add(lifetime).Unix()
 	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": podUID}}
-	return r.podIssuer.Mint(t, r.podKey, claims)
+	return issuer.Mint(t, key, claims)
 }
 
 // MintSubjectToken mints a pod's projected ServiceAccount token for account, bound to podUID and
@@ -1231,11 +1291,41 @@ func (r *Rig) MintAccountPodToken(t *testing.T, account, podUID string, lifetime
 // Kubernetes token type. A podUID of "" mints one bound to no pod, which the exchange refuses.
 func (r *Rig) MintSubjectToken(t *testing.T, account, podUID string) string {
 	t.Helper()
-	claims := r.podIssuer.Claims(account, ExchangeAudience)
+	return subjectToken(t, r.podIssuer, r.podKey, account, podUID)
+}
+
+// SecondSubjectToken is MintSubjectToken signed by WithSecondPodIssuer's second cluster.
+func (r *Rig) SecondSubjectToken(t *testing.T, account, podUID string) string {
+	t.Helper()
+	return subjectToken(t, r.secondCluster(t), r.secondKey, account, podUID)
+}
+
+func subjectToken(t *testing.T, issuer *oidctest.Issuer, key *oidctest.Key, account, podUID string) string {
+	t.Helper()
+	claims := issuer.Claims(account, ExchangeAudience)
 	if podUID != "" {
 		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": podUID}}
 	}
-	return r.podIssuer.Mint(t, r.podKey, claims)
+	return issuer.Mint(t, key, claims)
+}
+
+// PodIssuerURL is the URL of the issuer every token this Rig mints is signed by but the second
+// cluster's: the URL a registration of its pod token records (oauthstore.PodEvidence).
+func (r *Rig) PodIssuerURL() string { return r.podIssuer.URL() }
+
+// SecondPodIssuerURL is the URL of WithSecondPodIssuer's second cluster.
+func (r *Rig) SecondPodIssuerURL(t *testing.T) string {
+	t.Helper()
+	return r.secondCluster(t).URL()
+}
+
+// secondCluster is WithSecondPodIssuer's issuer, failing t on a Rig of one cluster.
+func (r *Rig) secondCluster(t *testing.T) *oidctest.Issuer {
+	t.Helper()
+	if r.secondIssuer == nil {
+		t.Fatal("ciphertest: this Rig names no second cluster: build it WithSecondPodIssuer")
+	}
+	return r.secondIssuer
 }
 
 // MintWorkflowToken mints a continuous-integration workflow run's token as GitHub mints one —

@@ -905,6 +905,15 @@ name keeps it. The broker logs the refusal at WARN, `broker: a pod's session reg
 refused: another registrar holds the session name`, naming the registrar, the holder, the pod and
 the session.
 
+An applied registration also records the pod token's verified account in the nullable `verified_account` column of that permanent binding, and the URL of the issuer that signed the token in its nullable `verified_issuer` column (migration 0066).
+The URL is the one `BROKER_K8S_OIDC_ISSUER` gives that issuer, as a launcher credential and an enrollment record their issuer.
+A delegation reads it back as that issuer's current name, so renaming an issuer, or moving from one bare issuer URL to named issuers, keeps the stored evidence's meaning, and a name moved to another URL takes none of it.
+The broker writes both columns in one statement of the same read-committed transaction, after the generation/key write applies.
+A token whose issuer the broker cannot name as a URL is still registered, since the pod's own trade needs the registration, but that applied write clears both columns, so no earlier pod's evidence stays with the new pod.
+Ignored lower generations and refused or failed registrations preserve the previous evidence.
+There is no guessed account or issuer backfill.
+Older broker writers omit the columns and do not erase evidence a newer writer stored.
+
 So two daemons listed for one pod account register no pod, their own or each other's, under a name
 the other holds, and the exchange admits a pod under a name only when the registrar that holds the
 name registered that pod. Of two daemons' first writes of one name at the same moment, exactly one
@@ -994,6 +1003,10 @@ that pod and name takes the registration whole: its key, its generation and its 
 write's, so a later claim may count its generations from lower. A registrar stops every write of
 the names it releases before it releases them, its renewal and any write in flight included, since
 a registration write after the release makes that registration live again.
+Release ends pod exchanges only.
+It does not remove the permanent verified account or end the daemon's registered-session
+delegation authority.
+Transient expiry and sweep preserve that evidence too.
 
 A release revokes no access token. A token minted before the release commits, or by an exchange
 that read the registration just before, lives to its own expiry, at most
@@ -1817,6 +1830,88 @@ That file is per user: change `BROKER_GOOGLE_OIDC_AUDIENCE` on a deployed broker
 with removing `agent-secrets/machine/google-exchange-audience` from each user's state directory
 (`$XDG_STATE_HOME`, else `~/.local/state`) on each machine whose `agent-secrets` has used its own
 identity.
+
+## Registered-session delegation
+
+On the in-cluster `POST /v1/oauth/token`, a daemon may request this RFC 8693 profile:
+
+| Field | Value |
+| --- | --- |
+| `grant_type` | `urn:ietf:params:oauth:grant-type:token-exchange` |
+| `client_id` | `dispatch-token-exchange` (`oauthwire.ExchangeClientID`) |
+| `subject_token` | The registered session name |
+| `subject_token_type` | `urn:envoy:params:oauth:token-type:registered-session` |
+| `actor_token` | The daemon's own live ordinary broker access token |
+| `actor_token_type` | `urn:ietf:params:oauth:token-type:access_token` |
+| `requested_token_type` | Omit, or `urn:ietf:params:oauth:token-type:access_token` |
+| `session` | Omit, or the same name as `subject_token` |
+
+Use the exchange client id `oauthwire.ExchangeClientID` from the broker's wire contract.
+The request needs a DPoP proof from the key bound to `actor_token`.
+Send each form field at most once.
+No `scope`, `projects`, `as_of`, `approve`, `launcher_credential`, audience, resource or other
+profile fields are accepted, and no `DPoP-Holder` header is accepted.
+The response contains a DPoP-bound access token, not a refresh token or launcher credential.
+Its lifetime is at most the configured access-token lifetime and at most 15 minutes.
+
+The actor's current entry must still fix `legion-daemon:<PROJECT>` for its own account and
+project.
+The permanent registration must belong to that account, and its verified pod account must have
+a current exchange entry for the same project.
+That entry must name the issuer that verified the registered pod token, as the pod's own trade requires of its token: the same account name in another cluster is another ServiceAccount.
+As for the subject pod's own trade, Dispatch must not hold the subject's person, that person must
+see the project, and a current entry that fixes a session must fix the subject's name.
+The broker claims the session name for that subject account under the ordinary reservation,
+account-pair and declared-handover rules, in the same transaction that stores the token.
+No transient registration or live pod is required.
+
+| Cause | OAuth error | Code |
+| --- | --- | --- |
+| Missing, inactive or non-daemon actor token | `invalid_grant` | `DELEGATION_ACTOR_NOT_A_DAEMON` |
+| No permanent registration by the actor's account | `invalid_grant` | `DELEGATION_SUBJECT_NOT_REGISTERED` |
+| Permanent binding has no verified pod account or no verified issuer | `invalid_grant` | `DELEGATION_SUBJECT_EVIDENCE_MISSING` |
+| Subject's current entry does not name the issuer that verified its registered pod token, or the broker no longer trusts that issuer | `invalid_grant` | `DELEGATION_SUBJECT_ISSUER_NOT_NAMED` |
+| Verified account has no current entry | `invalid_grant` | `DELEGATION_SUBJECT_ACCOUNT_UNLISTED` |
+| Subject's current project differs | `invalid_grant` | `DELEGATION_SUBJECT_PROJECT_MISMATCH` |
+| Ordinary claim refuses a held or reserved name | `invalid_grant` | `DELEGATION_SUBJECT_NAME_HELD` |
+| Dispatch holds the subject's person | `invalid_grant` | `DELEGATION_SUBJECT_HELD` |
+| Subject's person cannot see its current project | `invalid_grant` | `DELEGATION_SUBJECT_PROJECT_UNSEEN` |
+| Subject's current entry fixes another session name | `invalid_grant` | `DELEGATION_SUBJECT_SESSION_MISMATCH` |
+| Unsupported, duplicate or conflicting profile field | `invalid_request` | `DELEGATION_REQUEST_INVALID` |
+| Any grant carrying an actor token, actor token type or registered-session subject type through the edge | `unsupported_grant_type` | `EDGE_GRANT_REFUSED` |
+
+Each refusal's `error_description` names the same cause as its `code`.
+Proof/key failures retain their OAuth cause, and infrastructure failures are not recast as
+delegation authorization failures.
+The provider writes `broker: registered-session delegation refused` at WARN for each delegation it refuses.
+The line names `code`, the authenticated actor session or `unverified`, and the requested subject only when it is a valid non-daemon session name; otherwise it records `invalid`, or `unavailable` when the form names no registered-session subject.
+It never records token, proof or key bytes.
+
+The edge's gate refusals write no line ([Health and logs](#health-and-logs)), with one exception for delegation.
+A token request whose parsed form carries an actor token, an actor token type or the registered-session subject token type, on any grant, writes `broker: registered-session delegation refused at the edge` at WARN, with `code=EDGE_GRANT_REFUSED`, `actor=unverified` and the subject as above.
+Anyone on the internet can send such a request at any rate, so this line can be written at any rate.
+An edge request refused before its form parses, for its caller's address, its body's type or a form that does not parse, writes no line, whatever its body holds, and neither does a grant the edge does not take whose form carries no delegation field.
+
+On the broker's own address, the token route spends its address's bucket before it reads the body, so its `429 RATE_LIMITED` cannot tell a delegation from any other token request and writes no delegation line.
+Neither does its `400 REQUEST_INVALID` for a form that does not parse.
+Each refusal the provider makes once it has read the form writes the line above.
+
+A permanent binding written before migration 0066 has a NULL verified account and issuer.
+A binding whose account is set and whose issuer is NULL, and one whose last applied registration's issuer the broker could not name, hold no evidence either.
+`DELEGATION_SUBJECT_EVIDENCE_MISSING` tells the daemon to register the session again with a pod
+token the existing offline verifier verifies; that registration fills both columns.
+Only a successful applied registration fills that evidence; an ignored lower-generation renewal
+does not.
+Do not infer the account or the issuer from a session name, claim holder, registrar project or cluster lookup.
+A stored issuer URL that `BROKER_K8S_OIDC_ISSUER` no longer holds, or whose issuer the account's current entry does not name, is `DELEGATION_SUBJECT_ISSUER_NOT_NAMED`, not missing evidence: the evidence exists, and its issuer is not accepted, as the subject pod's own trade from that issuer is not.
+A registration that changes the stored account or issuer between the delegation's checks and its issuance makes issuance answer `503 temporarily_unavailable`, and the next trade is judged on the new evidence.
+
+The columns are additive and older writers leave them intact.
+During a mixed-version rollout an older broker can refuse the new subject type or omit the new
+introspection fields; verifiers refuse an incomplete delegation.
+An older Dispatch or listener also refuses the unknown `delegated` project scope instead of
+serving the token as ordinary authority.
+This feature requires no deployment credential or project-configuration change.
 
 ## Earlier clients' github_app field
 
@@ -3238,6 +3333,8 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `agent secret value read succeeded again name=<secret's name in the store> version=<version>` | At INFO: the first read of that secret's value that succeeds after the line above. |
 | `agent secret uses legacy classifier tag; retag it with --type name=<secret's name in the store> old_tag=kind tag=type` | At WARN, once per secret for as long as the broker process runs, the first time a load or a reread reads a secret's type from the old `kind` tag because the secret carries no `type` tag. The broker serves the secret as that type. `agent-secrets secret retag NAME --type <type>` writes `type`, after which the line is not written again for that secret. |
 | `broker: answer refused answer_id=<id> status=<status> code=<code> method=<method> route=<route> caller_class=<class> caller=<caller> secrets=[<names>] secrets_count=<n>` | At WARN, once for each refusal of the API port, of the edge and of the airlock's proxy port: every answer from 400 to 499 but a `429` and the two answers a machine gets while it polls a device login, `slow_down` and `authorization_pending`, which are counted and not logged. It is written before the answer is sent, and it names the answer id the refused caller was given ([Refusals and the answer id](#refusals-and-the-answer-id)). It lists the first secret names the request named, up to 32 KiB of names as the line writes them (JSON-escaped, each with its two quotes), counts them all in `secrets_count`, and adds `secrets_omitted=<n>` when it left names out, since Cloud Logging refuses an entry over 256 KiB. An answer Go's HTTP server writes itself before any of the broker's code runs, such as a `400` for a malformed request line, has no answer id and writes no line. The edge's lines add `port=edge`. The airlock's proxy port's lines add fields of their own ([Refusals and the answer id](#refusals-and-the-answer-id)), among them `client_address`, the address the request's connection came from, so a refusal there that names no caller still names its client. The edge writes no refusal line, and only counts, for the `404` and `405` its router answers to a path or a method it serves no route for, the `400` its router answers to a request for `*` (such as `GET * HTTP/1.1`), and the refusals its two login routes make before any bucket: a request with no one `X-Forwarded-For` line or with a body that is not a form (`REQUEST_INVALID`), a grant it does not take (`EDGE_GRANT_REFUSED`) and a device authorization naming a person of the Workspace (`EDGE_WORKSPACE_LOGIN`). Anyone on the internet can send those at any rate; `broker_answers_total` still counts each with its `code` and `port="edge"`, and each writes its `broker: edge request` line (below). A search of this line for the private ports leaves the edge out with `NOT jsonPayload.port="edge"` in Cloud Logging; the API port's and the proxy port's lines carry no `port`. |
+| `broker: registered-session delegation refused code=<code> actor=<actor session or unverified> subject=<session, invalid or unavailable>` | At WARN, once for each registered-session delegation the token exchange refuses after it has read the request's form, whatever the cause ([Registered-session delegation](#registered-session-delegation)). The token route's `429` and its refusal of a form that does not parse come before the form is read and write none. It never names token, proof or key bytes. |
+| `broker: registered-session delegation refused at the edge code=EDGE_GRANT_REFUSED actor=unverified subject=<session, invalid or unavailable>` | At WARN, once for each token request the edge refuses whose parsed form carries an actor token, an actor token type or the registered-session subject token type, on any grant: the one refusal of the edge's gate that writes a line, so that every refused delegation is logged. Anyone on the internet can send one at any rate. A request the gate refuses before its form parses, and a grant it does not take that carries no such field, write none. |
 | `broker: edge request method=<method> path=<path> protocol=<protocol> status=<status> user_agent=<User-Agent> x_forwarded_for=<X-Forwarded-For>` | At INFO, once for each request the edge answers, once its handler has returned: the edge's access log ([The edge](#the-edge-device-login-from-outside-the-private-network)). Every request writes one, the health check, a `404` or `405` of the edge's router and a refusal before any bucket among them. It names the method, the path without its query string, the protocol, the status the broker answered with, the `User-Agent` and `X-Forwarded-For`, its lines joined by `, `, and nothing else of the request: never the query string, the `Referer`, the body, the `Authorization` header, the DPoP proof or a cookie. The status is the handler's: a client the load balancer's 30-second backend timeout or the server's write timeout cut off first gets an error instead. The method, the path and the `User-Agent` keep their first 256 bytes and `X-Forwarded-For` its last 256, which hold the entries the load balancer appends after what the caller sent. A handler that panics writes it as a `500` with `aborted=true`. An answer Go's HTTP server writes itself before any of the broker's code runs writes none, and the API port and the airlock's proxy port write no such line. |
 | `broker: <operation> failed error=…` | A request failed with a 500 or 503; the line carries the cause the response does not. A token whose check reached no verdict, because the discovery document or the key set of its issuer could not be read, is one of these: the line names the check, such as `broker: verify the caller's identity token failed`, or `broker: OAuth request failed` on the token endpoint, and the route answers `503 ISSUER_UNAVAILABLE` with `Retry-After` ([What it depends on](#what-it-depends-on)). A reread whose caller went away before it finished is not one of these: it answers `503 REQUEST_ENDED`, logs nothing and is counted `cancelled`, since anyone can end a request. A reread that reached its route's 25-second bound first is one, `reread secret failed` with a `500`: the store did not answer in time ([Request bounds](#request-bounds)). One reread whose request ended only while it read the value of a `github-app`, `github-app-kms`, `github-installations`, `google-login`, `google-service-account`, `azure-login` or `anthropic-federation` secret has already put the secret's new tags in force on that pod, so it still tells the other pods to reread the secret, as a `200` does, whichever way its request ended. A held read of a request (`GET /v1/requests/{id}?wait=`) whose caller went away before its wait ran out or in the half second after it, by a Ctrl-C, a timeout of its own or a front door that cut the call, is not one of these either: it answers `503 REQUEST_ENDED`, logs nothing, and is counted `cancelled`, not `failed` ([Metrics](#metrics)). Nor is a session's release of a grant's values (`POST /v1/grants/{id}/values`), a read of the pending list (`GET /v1/pending`), a grant's revoke Dispatch relays (`POST /v1/grants/{id}/revoke-by-approver`) or an OAuth request, a token revocation (`POST /v1/oauth/revoke`) among them, whose caller went away before it finished, so that a read of the store, a mint or a token exchange's wait for its issuer's key set failed on that end: the release, the list and the revoke answer `503 REQUEST_ENDED`, an OAuth request gets the library's own answer, or `503 ISSUER_UNAVAILABLE` where its key-set wait ended, and each logs nothing, not `read grant values failed`, `list pending requests failed`, `revoke grant failed`, `OAuth request failed`, `OAuth revocation failed` or `mint failed`, and is counted `cancelled`. A release whose minter refused the stored value still writes its `mint failed` line, of class `stored-value`, whoever waits (below). One that reached its route's bound first, 25 seconds for a release, 4 for the list and the revoke and 8 for an OAuth request ([Request bounds](#request-bounds)), waited on a store or an upstream too slow to answer, which is a failure: it writes its line and is counted `failed`, so a store that stalls on every request leaves a line for each request whose caller waits out that bound. Every other read of a request that ends early is one of these, `read request failed` with a failed `503 DATABASE_UNAVAILABLE`: a read with no wait, which owes its answer at once, and a held read the database stalled until its caller gave up or the 45-second bound ended it. A held read's wait counts from when the request arrived, before its proof is checked, so a caller that goes away while its proof is still being checked leaves inside its wait; one that goes away while the broker looks its enrollment up or records its proof's jti ends that check instead, which is `verify proof failed`, a failed `503 DATABASE_UNAVAILABLE`. |
 | `broker: mint failed name=<NAME> type=<type> class=<class> attempts=<attempts> error=…` | At ERROR, for each release of a type secret its minter could not make, but one whose caller went away first and whose stored value the minter did not refuse. `class` says whose fix it is: `stored-value`, the secret's value is not a key or login the type takes, so its owner stores a new one; `binding`, a `google-service-account` or `anthropic-federation` secret the deployment binds to no account, or to an account its stored value does not name, or a `github-app-kms` secret it binds to no Cloud KMS key version, or to another than its stored value names, so the operator fixes `BROKER_SERVICE_ACCOUNT_SECRETS` or `BROKER_KMS_APP_SECRETS` — this one is not the secret's owner to fix by storing a new value, and the mint is refused before any call reaches Google; `refused`, GitHub, Google, Anthropic or the cluster's Kubernetes API answered and refused, such as a Google login that needs a new sign-in, a GitHub App with no installation on a listed account, or Anthropic's `401 authentication_error` when no federation rule admits the account's token (its Console's authentication history names why). For GitHub, Google or Anthropic, the secret's owner signs in again, fixes the App or fixes the rule. For a Kubernetes `401` or `403`, the operator checks the broker pod's ServiceAccount token and its Role in `cipher-azure`; `upstream`, GitHub, Google, Anthropic or the cluster's Kubernetes API could not be asked, did not answer before the release reached the broker's bound on it ([Request bounds](#request-bounds)), answered no usable reply or rate limited the call, or answered a narrowed GitHub token holding more than the narrowing asked, which the broker revokes at GitHub, so check the broker's egress and the upstream's status. For an `azure-login` mint, `refused` also means that the configured secret is below human tier, the stored name is no ServiceAccount name, the issuer is unset or no Kubernetes caller is configured. Check the secret's name and tier and the broker's Azure settings. An unreadable, malformed or expired projected token, an unavailable cluster address, pod token or CA, or an unusable or wrong-issuer TokenRequest token is `upstream`: check the broker's mounted files, cluster access and `BROKER_AZURE_ISSUER`. For an `anthropic-federation` mint, a failure to mint the identity token at Google is `upstream`, with Google's own reason in the error, and so is an answer from Anthropic whose token does not start `sk-ant-oat01-` or names no lifetime. For a `github-installations` secret, a token its minter stored with 20 minutes or less left is `upstream`, naming the token's `expires_at`: check the minter, whose next write serves again. `attempts` is how many times the broker sent the call the mint failed at, `1` to `3` ([the mint retry](#the-mint-retry)), and `0` for a failure that was no call's, such as a stored value the minter could not read. An `upstream` failure of a call that could be retried names fewer than `3` when the time left before the release's bound did not hold the next wait and a whole 5-second attempt after it, so the broker made no further attempt. An `anthropic-federation` exchange is sent once and never again (`attempts=1`): the identity token it carries may be good for one exchange only, so the next release mints a new one and asks again. A `stored-value` failure also refuses the secret as `value-malformed`, so its grants release nothing until a value that decodes is stored. The minter refuses the value before any call, so a `stored-value` failure writes this line and refuses the secret whoever waits: a release whose caller went away meanwhile does both. A narrowing the caller got wrong is never this line: see `broker: narrowing refused`. A mint of any other class whose release's caller went away first is never this line either: the call it cut short is counted `cancelled` in `broker_mint_attempts_total`, the release answers `503 REQUEST_ENDED` (the line above), and nothing of the secret changes. The error never holds the stored value, a token or a value from GitHub's answer. The session is answered `502 MINT_FAILED` with the same error. |
