@@ -172,7 +172,8 @@ While each pull request called the file, its builds shared one group per pull re
 number, with cancel-in-progress on pull_request, so a newer head's build cancelled an older
 head's; no pull request calls the file now.
 
-A build with `publish: false`, a probe, takes a group of its own, `worker-image-probe-${{ github.run_id }}`, with the same `cancel-in-progress: false`.
+A build with `publish: false` and no `cache_export`, a probe, takes a group of its own, `worker-image-probe-${{ github.run_id }}`, with the same `cancel-in-progress: false`.
+A cache export (`cache_export: true`, which worker-image-cache.yaml passes with `publish: false`) is not a probe: `cache_export` comes first in the expression, because the export pushes nothing, so it takes `worker-image-cache-${{ github.sha }}`.
 A probe pushes nothing and skips the kept step, so no build of its commit needs to wait for it.
 In the commit's group it would hold a release build of the same commit behind it, or take that build's pending place.
 A probe's dispatch is titled `Worker Image probe` by the workflow's `run-name`, and `.github/scripts/dispatch-worker-image.sh` leaves a run of that title out: a probe that succeeded pushed no image for the kind proof to read.
