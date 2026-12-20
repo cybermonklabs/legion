@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressCloseCx3
 import Cores.Workflow.DoneOnly
+import Cores.Workflow.Readmitted
 
 /-!
 # A passed task that implements holds its own current pass at each of its attesting places (`SelfCovered`, INFRA-6532)
@@ -252,8 +253,8 @@ inductive ModelledWrite : State → State → Prop
       GitHubWrite s pr rows tasks → ModelledWrite s { s with pullRequest := pr, linked, rows, tasks }
   | snapshot (s : State) (ra : List AgentOccupant) : SnapshotOf s ra →
       ModelledWrite s { s with runningAgents := ra }
-  | readmit (s s' : State) : Readmitted s s' → ModelledWrite s s'
-  | readmitFresh (s s' : State) : ReadmittedFresh s s' → ModelledWrite s s'
+  | readmit (s s1 : State) («at» : Core.Time) : Readmitted s s1 → ModelledWrite s (readmitted s1 «at»).1
+  | readmitFresh (s s1 : State) («at» : Core.Time) : ReadmittedFresh s s1 → ModelledWrite s (readmitted s1 «at»).1
   | firstPlan (s s' : State) : FirstPlan s s' → ModelledWrite s s'
   | runStarted (s s' : State) : RunStarted s s' → ModelledWrite s s'
   | ancestry (s : State) (tasks : List Task) : AncestryWrite s tasks → ModelledWrite s { s with tasks }
@@ -284,8 +285,8 @@ theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, E
   | runEnd r h1 h2 => exact ⟨_, _, .runEnd s r h1 h2⟩
   | gitHub pr linked rows tasks h1 => exact ⟨_, _, .gitHub s pr linked rows tasks h1⟩
   | snapshot ra h1 => exact ⟨_, _, .snapshot s ra h1⟩
-  | readmit s' h1 => exact ⟨_, _, .readmit s s' h1⟩
-  | readmitFresh s' h1 => exact ⟨_, _, .readmitFresh s s' h1⟩
+  | readmit s1 at_ h1 => exact ⟨_, _, .readmit s s1 at_ h1⟩
+  | readmitFresh s1 at_ h1 => exact ⟨_, _, .readmitFresh s s1 at_ h1⟩
   | firstPlan s' h1 => exact ⟨_, _, .firstPlan s s' h1⟩
   | runStarted s' h1 => exact ⟨_, _, .runStarted s s' h1⟩
   | ancestry tasks h1 => exact ⟨_, _, .ancestry s tasks h1⟩
@@ -321,18 +322,20 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
     rw [List.getElem_map, List.getElem_map, this]
     rfl
   | snapshot => exact h
-  | readmit s' hr =>
-    obtain ⟨-, -, hl, hk, -, he⟩ := hr
-    refine selfCovered_congr (s := s) (by rw [he]) (by rw [he]) ?_ h
+  | readmit s1 at_ hr =>
+    obtain ⟨-, hl, hk, -, -, -, -, he⟩ := hr
+    refine selfCovered_congr (s := s) (by rw [readmitted_state, he]) (by rw [readmitted_state, he]) ?_ h
+    rw [readmitted_tasks]
     refine List.ext_getElem (by simp [hl]) fun j h1 h2 => ?_
     have hj : j < s.tasks.length := by simpa using h2
     have := (hk j hj).1
     simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj,
-      List.getElem?_eq_getElem (show j < s'.tasks.length by omega), Option.getD_some] at this
+      List.getElem?_eq_getElem (show j < s1.tasks.length by omega), Option.getD_some] at this
     rw [List.getElem_map, List.getElem_map, this]
     rfl
-  | readmitFresh s' hr =>
+  | readmitFresh s1 at_ hr =>
     intro t ht _ hp
+    rw [readmitted_tasks] at ht
     rw [(hr.2.2.1 t ht).unstarted.1] at hp
     exact absurd hp (by decide)
   | firstPlan s' hr =>
@@ -373,20 +376,23 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
 
 /-- **Every engine write the copy models keeps `NoMergeWaits`** (no held start is a merge's, `Progress.lean`): each
 keeps the held starts but the re-admissions, whose held starts name the phases held starts before them named, or none
-(`WaitersReadAgain`, `Fact.lean`). #10082's review handler (`reviewWrite`) and the unmodelled writes (`unlisted`) admit
-any state; the statement reads `ContractL`, `NoMergeWaits` among it, of the state every write leaves. -/
+(`WaitersReadAgain`, `Fact.lean`), and which their openings keep. #10082's review handler (`reviewWrite`) and the
+unmodelled writes (`unlisted`) admit any state; the statement reads `Contract`, `NoMergeWaits` among it, of the state
+every write leaves. -/
 theorem write_noMergeWaits {s s' : State} (hw : ModelledWrite s s') (h : NoMergeWaits s) : NoMergeWaits s' := by
-  have hread : WaitersReadAgain s s' → NoMergeWaits s' := fun hr w hw' => by
-    rcases (hr w hw').2 with ⟨v, hv, he⟩ | he
-    · rw [← he]; exact h v hv
-    · rw [he]; decide
+  have hread : ∀ {s1 : State} (at_ : Core.Time), WaitersReadAgain s s1 → NoMergeWaits (readmitted s1 at_).1 :=
+    fun at_ hr w hw' => by
+      rw [readmitted_state] at hw'
+      rcases (hr w hw').2 with ⟨v, hv, he⟩ | he
+      · rw [← he]; exact h v hv
+      · rw [he]; decide
   cases hw
-  case readmit hr =>
-    obtain ⟨-, -, -, -, hw', -⟩ := hr
-    exact hread hw'
-  case readmitFresh hr =>
+  case readmit s1 at_ hr =>
+    obtain ⟨-, -, -, hw', -⟩ := hr
+    exact hread at_ hw'
+  case readmitFresh s1 at_ hr =>
     obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hw', -⟩ := hr
-    exact hread hw'
+    exact hread at_ hw'
   case firstPlan hr =>
     obtain ⟨-, -, he⟩ := hr
     rw [he]; exact h
@@ -520,6 +526,9 @@ def r1Pre : State :=
 
 def r1Readmitted : State := { r1Pre with generation := 4, runs := [] }
 
+/-- The re-admission's write with its opening: the opening carries `a`'s owe, whose task runs at its place. -/
+def r1Written : State := (readmitted r1Readmitted 150).1
+
 def r1Start : Owe :=
   { (default : Owe) with claim := "t", role := Tester, task := "a", place := 2, phase := Testing, entry := 2 }
 
@@ -527,7 +536,7 @@ def r1Run : OpenRun :=
   { (default : OpenRun) with generation := 4, task := "a", place := 2, role := Tester, claim := "t", entry := 2 }
 
 def r1Acts0 : List Act :=
-  [.write r1Readmitted, .event (NewAwaitAgent 150 r1Start), .write { r1Readmitted with openRuns := [r1Run] }]
+  [.write r1Written, .event (NewAwaitAgent 150 r1Start), .write { r1Written with openRuns := [r1Run] }]
 
 def r1Mid : State := factOf step r1Pre r1Acts0 160 [] []
 
@@ -535,17 +544,18 @@ def r1Acts1 : List Act := [.event (NewDelivered 200 5), .event (NewReport 210 (t
 
 def r1Out : State := factOf step r1Mid r1Acts1 300 [] []
 
-theorem r1_handOff_noop : step r1Readmitted (NewAwaitAgent 150 r1Start) = (r1Readmitted, []) := by decide +kernel
+theorem r1_handOff_noop : step r1Written (NewAwaitAgent 150 r1Start) = (r1Written, []) := by decide +kernel
 
-/-- **R1** (`ProgressCloseCx.cx_ownAttestationStale`'s route): a re-admission drops the runs; the engine opens `a`'s
-test run in the new generation with no run row; the tester's report finds no run of its place, so its pass is of
-entry 0 and `putAttestation` keeps the older pass at `h0`; `a` passes at `h1` and is stuck. -/
+/-- **R1** (`ProgressCloseCx.cx_ownAttestationStale`'s route): a re-admission drops the runs (no open run stood to
+carry), its opening carries `a`'s owe, and the hand-off of `a`'s start finds it owed; the engine opens `a`'s test run in
+the new generation with no run row; the tester's report finds no run of its place, so its pass is of entry 0 and
+`putAttestation` keeps the older pass at `h0`; `a` passes at `h1` and is stuck. -/
 theorem r1_route :
     Inv r1Pre ∧ SelfCovered r1Pre ∧ FactActs step 160 [] [] r1Pre [] r1Acts0 ∧ Inv r1Mid ∧
       FactActs step 300 [] [] r1Mid [] r1Acts1 ∧ Inv r1Out ∧ ¬ SelfCovered r1Out ∧
       ¬ Progressing (fun _ => True) r1Out := by
   refine ⟨by inv_dec rank, by decide +kernel, ?_, by inv_dec rank, ?_, by inv_dec rank, by decide +kernel, ?_⟩
-  · refine ⟨trivial, [], [], .readmit _ _ (by decide +kernel), by contract_dec rank,
+  · refine ⟨trivial, carriedStarts r1Written, [], .readmit _ _ 150 (by decide +kernel), by contract_dec rank,
       by decide +kernel, by decide +kernel, ?_⟩
     refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
     rw [r1_handOff_noop]

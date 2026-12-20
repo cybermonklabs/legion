@@ -1,4 +1,5 @@
 import Cores.Workflow.Progress
+import Cores.Workflow.Readmitted
 import Cores.Workflow.C5Frames
 import Cores.Workflow.AgentWaitRules
 
@@ -26,14 +27,13 @@ finds for each, whether the set holds the issue's close), or the write gives wha
 - the start of a run opens the run its task, running idle at that step, carries (`OpenRunAt`, `ledger_startRun`);
 - the end of a run that is over leaves its idle task owed a new start there (`RunOver`, `ledger_runEnd`);
 - an engine move to finished leaves its task verifying or done, waiting for nothing (`ledger_engineMove`);
-- a re-admission that carries the plan owes nothing on #10082 (Main 2026-12-18). Each task it carries keeps its fields
-  but its own pull request, which it merges nowhere new, so a task's merge carries, and its wait for its agent, which
-  it ends (`record/plan.go:1579-1583`), so the task stands idle at its step, which is no merge (`heldStart_phase`, from
-  the contract's `NoMergeWaits`). A running task idle at a step that carries nothing in the new generation is
-  p-guarantee-reach PR-9's stall (`ReadmitStalls`); every other re-admission keeps the ledger (`ledger_readmit`);
-- a re-admission that does not carry the plan leaves its generation's one task unstarted, and the first step's write
-  of the plan and the run's row its first start writes leave every task unstarted, at place 0 waiting for nothing,
-  which carries what it must in any state (`carried_unstarted`, `ledger_unstarted`);
+- a re-admission that carries the plan, with its opening (PR-9), keeps each task's fields but its own pull request,
+  which it merges nowhere new, so a task's merge carries, and its wait for its agent, which it ends
+  (`record/plan.go:1579-1583`). It leaves the fact each carried task that runs idle at a step to hand the core
+  (`carriedStarts`), but at an acceptance, which carries its history there (`ledger_readmit`);
+- a re-admission that does not carry the plan, with its opening, leaves its generation's one task unstarted, and the
+  first step's write of the plan and the run's row its first start writes leave every task unstarted, at place 0
+  waiting for nothing, which carries what it must in any state (`carried_unstarted`, `ledger_unstarted`);
 - the engine's ancestry read writes `passedHeadOnMain` alone, which no clause of `Carried` reads (`keeps_ancestry`);
 - no clause of `Carried` reads the running steps or the issue's place in the workflow (`Keeps`);
 - the engine's review handler (`EngineWrite.reviewWrite`, SHARED row "Review handler") and the writes no constructor
@@ -716,36 +716,39 @@ theorem carriedWait_of_ne {w : String} (h : w ≠ WaitAgent) : carriedWait w = w
 theorem carriedWait_agent : carriedWait WaitAgent = "" := by
   unfold carriedWait; exact ite_eq_left rfl
 
-/-- p-guarantee-reach PR-9's configuration after a re-admission that carries the plan (the stall list's row "A carried
-running task idle at a step with nothing owed after a re-admission"): a running task idle at a step that carries nothing
-in the new generation (no start owed, no open run of the generation, no acceptance or merge it carries,
-`IdleCarried`). On #10082 the re-admission owes nothing (Main 2026-12-18) and ends every wait for an agent
-(`Readmitted`, `record/plan.go:1579-1583`), so such a task waits for admission's next promotion pass, which the copy
-does not model. -/
-def ReadmitStalls (s' : State) : Prop :=
-  ∃ t ∈ s'.tasks, Idle t ∧ (stepAt t t.«at»).2 = true ∧ ¬ IdleCarried s' t
+/-- The state a carried re-admission's opening leaves (`EngineWrite.readmit`): the carried state with the owes the
+opening carried. -/
+theorem readmit_state {s s1 : State} {at_ : Core.Time} (h : Readmitted s s1) :
+    (readmitted s1 at_).1.tasks = s1.tasks ∧ (readmitted s1 at_).1.attests = s.attests ∧
+      (readmitted s1 at_).1.closeHeld = s.closeHeld ∧ (readmitted s1 at_).1.lingers = s1.lingers ∧
+      (readmitted s1 at_).1.openChildren = s1.openChildren := by
+  obtain ⟨-, -, -, -, -, -, -, hs1⟩ := h
+  rw [readmitted_state]
+  refine ⟨rfl, ?_, ?_, rfl, rfl⟩ <;> rw [hs1]
 
-/-- A re-admission outside PR-9's configuration keeps every task's history: each task keeps its fields but its own pull
-request, which the re-admission merges nowhere new, so a merge it carried stays held, and its wait for its agent, which
-the re-admission ends. A running task idle at a step carries its history in the new generation (`ReadmitStalls`
-false). A task that waited for its agent held a held start before the re-admission, so it stands at a step
-(`heldStart_step`) that is no merge (`heldStart_phase`: no held start is a merge's, `NoMergeWaits`), and is now idle
-there, with nothing of its merge to carry. Every other task keeps what it carried, one that has not started that. No
-task waits for its agent after the re-admission, so none needs a held start. -/
-theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.tasks.map (·.id)).Nodup)
-    (hM : NoMergeWaits s) (h : Readmitted s s') (hst : ¬ ReadmitStalls s') (hL : Ledger P s) :
-    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) s' := by
-  obtain ⟨-, -, hlen, ht, -, hs'⟩ := h
+/-- **A carried re-admission keeps every task's history** (PR-9): each task it carries keeps its fields but its own
+pull request, which it merges nowhere new, and its wait for its agent, which it ends. The write leaves the fact each
+carried task that runs idle at a step to hand the core (`carriedStarts`), but at the owner's acceptance, which carries
+its history there (`IdleCarried`). A task that waited for its agent held a held start before, so it stands at a step
+(`heldStart_step`) and now runs idle there: it is left to hand, or stands at an acceptance. Every other task keeps
+what it carried, one that has not started that. No task waits for its agent after the re-admission, so none needs a
+held start. -/
+theorem ledger_readmit {P : List (String × Int64)} {s s1 : State} {at_ : Core.Time} (hN : (s.tasks.map (·.id)).Nodup)
+    (h : Readmitted s s1) (hL : Ledger P s) (hH : NoHolds (readmitted s1 at_).1) :
+    Ledger ((P ++ carriedStarts (readmitted s1 at_).1).filter fun p => p ∉ ([] : List (String × Int64)))
+      (readmitted s1 at_).1 := by
+  obtain ⟨hts, hat, hcl, hli, hoc⟩ := readmit_state (at_ := at_) h
+  obtain ⟨-, hlen, ht, -⟩ := h
   have hpart : ∀ k, k < s.tasks.length →
-      (s'.tasks.getD k default).id = (s.tasks.getD k default).id ∧
-      (s'.tasks.getD k default).line = (s.tasks.getD k default).line ∧
-      (s'.tasks.getD k default).«at» = (s.tasks.getD k default).«at» ∧
-      (s'.tasks.getD k default).state = (s.tasks.getD k default).state ∧
-      (s'.tasks.getD k default).wait = carriedWait (s.tasks.getD k default).wait ∧
-      (s'.tasks.getD k default).ownersRetro = (s.tasks.getD k default).ownersRetro ∧
-      ((s'.tasks.getD k default).pullState = PullRequestMerged →
+      (s1.tasks.getD k default).id = (s.tasks.getD k default).id ∧
+      (s1.tasks.getD k default).line = (s.tasks.getD k default).line ∧
+      (s1.tasks.getD k default).«at» = (s.tasks.getD k default).«at» ∧
+      (s1.tasks.getD k default).state = (s.tasks.getD k default).state ∧
+      (s1.tasks.getD k default).wait = carriedWait (s.tasks.getD k default).wait ∧
+      (s1.tasks.getD k default).ownersRetro = (s.tasks.getD k default).ownersRetro ∧
+      ((s1.tasks.getD k default).pullState = PullRequestMerged →
         (s.tasks.getD k default).pullState = PullRequestMerged ∧
-          (s'.tasks.getD k default).pullMergedIntoIssueBase = (s.tasks.getD k default).pullMergedIntoIssueBase) := by
+          (s1.tasks.getD k default).pullMergedIntoIssueBase = (s.tasks.getD k default).pullMergedIntoIssueBase) := by
     intro k hk
     have he := ht k hk
     dsimp only at he
@@ -756,11 +759,19 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.task
     have h5 := congrArg Task.wait he.1
     have h6 := congrArg Task.ownersRetro he.1
     exact ⟨h1, h2, h3, h4, h5, h6, he.2⟩
-  have hat : s'.attests = s.attests := by rw [hs']
-  have hcl : s'.closeHeld = s.closeHeld := by rw [hs']
-  -- an idle task at a step of `s'` carries its history there
-  have hidleC : ∀ u ∈ s'.tasks, Idle u → (stepAt u u.«at»).2 = true → IdleCarried s' u := fun u hu hi hs =>
-    Classical.byContradiction fun hn => hst ⟨u, hu, hi, hs, hn⟩
+  -- the starts left to hand: each running task idle at a step but at an acceptance
+  have hlo : (readmitted s1 at_).1.lingers = false := hH.1
+  have hoe : (readmitted s1 at_).1.openChildren = [] := hH.2.2.2.1
+  have hcs : ∀ u ∈ s1.tasks, u.state = TaskRunning → u.wait = "" → (stepAt u u.«at»).2 = true →
+      phaseAt u ≠ Accepting → (u.id, u.«at») ∈ carriedStarts (readmitted s1 at_).1 := by
+    intro u hu hr hw hs hp
+    unfold carriedStarts
+    rw [hlo, hoe]
+    simp only [Bool.false_or, List.isEmpty_nil, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hts]
+    refine List.mem_map.2 ⟨u, List.mem_filter.2 ⟨hu, ?_⟩, rfl⟩
+    unfold phaseAt at hp
+    simp [hr, hw, hs, hp]
+  rw [hts]
   refine ledger_intro (fun u hu => ?_) (fun u hu => heldOwn_of_ne ?_) (fun u hu hnot => ?_)
   · obtain ⟨k, hk, rfl⟩ := mem_getD hu
     obtain ⟨-, hl, hpl, hstt, -, -, -⟩ := hpart k (hlen ▸ hk)
@@ -771,42 +782,45 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.task
   · obtain ⟨k, hk, rfl⟩ := mem_getD hu
     rw [(hpart k (hlen ▸ hk)).2.2.2.2.1]
     exact carriedWait_ne _
-  have hnP := (not_mem_append_filter hnot).1
+  obtain ⟨hnP, hnQ⟩ := not_mem_append_filter hnot
+  have hidleC : ∀ u ∈ s1.tasks, (u.id, u.«at») ∉ carriedStarts (readmitted s1 at_).1 → Idle u →
+      (stepAt u u.«at»).2 = true → phaseAt u = Accepting := fun u hu hn hi hs =>
+    Classical.byContradiction fun hp => hn (hcs u hu hi.1 hi.2 hs hp)
   obtain ⟨k, hk, rfl⟩ := mem_getD hu
   have hkl : k < s.tasks.length := hlen ▸ hk
   obtain ⟨hid, hl, hpl, hstt, hw, hor, hm⟩ := hpart k hkl
   rw [hid, hpl] at hnP
   have hC := Ledger.carried hL (getD_mem hkl) hnP
   by_cases hwa : (s.tasks.getD k default).wait = WaitAgent
-  · -- it waited for its agent: now idle at that step, which is no merge
+  · -- it waited for its agent: now idle at that step, which is an acceptance, since no start is left to hand it
     have hr : (s.tasks.getD k default).state = TaskRunning := by
       rcases ((carried_iff s _).1 hC).1.2.1 with h0 | ⟨hr, -⟩
       · rw [hwa] at h0; exact absurd h0 (by decide)
       · exact hr
     obtain ⟨i, hi⟩ := (Ledger.held hL (getD_mem hkl)) hr hwa
-    have hr' : (s'.tasks.getD k default).state = TaskRunning := hstt.trans hr
-    have hw' : (s'.tasks.getD k default).wait = "" := by rw [hw, hwa, carriedWait_agent]
-    have hs' : (stepAt (s'.tasks.getD k default) (s'.tasks.getD k default).«at»).2 = true := by
+    have hr' : (s1.tasks.getD k default).state = TaskRunning := hstt.trans hr
+    have hw' : (s1.tasks.getD k default).wait = "" := by rw [hw, hwa, carriedWait_agent]
+    have hs' : (stepAt (s1.tasks.getD k default) (s1.tasks.getD k default).«at»).2 = true := by
       rw [stepAt_line hl, hpl]; exact heldStart_step hN (getD_mem hkl) hi
-    have hph : phaseAt (s'.tasks.getD k default) ≠ Merging := by
-      unfold phaseAt; rw [stepAt_line hl, hpl]; exact heldStart_phase hN (getD_mem hkl) hM hi
-    refine (carried_iff s' _).2 ⟨⟨Or.inl hr', Or.inl hw', fun _ => Or.inl hs', fun h => ?_, fun h => ?_, fun h => ?_⟩,
-      fun _ hm' => absurd hm' hph, fun hi' => hidleC _ hu hi' hs', fun _ ha => absurd ha (by rw [hw']; decide)⟩
+    have hph : phaseAt (s1.tasks.getD k default) = Accepting := hidleC _ hu hnQ ⟨hr', hw'⟩ hs'
+    refine (carried_iff _ _).2 ⟨⟨Or.inl hr', Or.inl hw', fun _ => Or.inl hs', fun h => ?_, fun h => ?_, fun h => ?_⟩,
+      fun _ hm' => absurd (hph.symm.trans hm') (by decide), fun _ => Or.inr (Or.inr (Or.inl hph)),
+      fun _ ha => absurd ha (by rw [hw']; decide)⟩
     · rcases h with h | h
       · rw [hr'] at h; exact absurd h (by decide)
       · rw [hw'] at h; exact absurd h (by decide)
     · rw [hr'] at h; exact absurd h (by decide)
     · rw [hw'] at h; exact absurd h (by decide)
-  have hS : Same (s'.tasks.getD k default) (s.tasks.getD k default) :=
+  have hS : Same (s1.tasks.getD k default) (s.tasks.getD k default) :=
     ⟨hid, hl, hpl, hstt, hw.trans (carriedWait_of_ne hwa), hor⟩
-  have hLoc : Local s.attests (s'.tasks.getD k default) := ((carried_iff s _).1 hC).1.frame hS
+  have hLoc : Local s.attests (s1.tasks.getD k default) := ((carried_iff s _).1 hC).1.frame hS
   refine carried_frame (s := s) hS hat (fun _ _ hmh => ?_) (fun hi _ => ?_) (fun _ ha _ => absurd ha hwa) hC
   · intro hum
     obtain ⟨htm, hb⟩ := hm hum
     rw [hb, hcl]; exact hmh htm
   · have hi' := hS.idle.2 hi
     rcases hLoc.running hi'.1 with hs | ⟨h0, -⟩
-    · exact hidleC _ hu hi' hs
+    · exact Or.inr (Or.inr (Or.inl (hidleC _ hu hnQ hi' hs)))
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h0))))
 
 /-! ## A re-admission that does not carry the plan, and the first step's plan -/
@@ -832,10 +846,12 @@ theorem ledger_unstarted {E : List (String × Int64)} {s : State} (hU : ∀ u �
   ledger_intro (fun u hu => passedEnd_of_ne (by rw [(hU u hu).1]; decide))
     (fun u hu => heldOwn_of_ne (by rw [(hU u hu).2.1]; decide)) (fun u hu _ => carried_unstarted (hU u hu))
 
-/-- A re-admission that does not carry the plan leaves its generation's one task unstarted (`NoPlanTask`); the held
-starts of the old generations it keeps are read by no unstarted task, which waits for no agent. -/
-theorem ledger_readmitFresh {E : List (String × Int64)} {s s' : State} (h : ReadmittedFresh s s') : Ledger E s' :=
-  ledger_unstarted fun u hu => (h.2.2.1 u hu).unstarted
+/-- A re-admission that does not carry the plan, with its opening, leaves its generation's one task unstarted
+(`NoPlanTask`; the opening writes no task); the held starts of the old generations it keeps are read by no unstarted
+task, which waits for no agent. -/
+theorem ledger_readmitFresh {E : List (String × Int64)} {s s1 : State} {at_ : Core.Time} (h : ReadmittedFresh s s1) :
+    Ledger E (readmitted s1 at_).1 :=
+  ledger_unstarted fun u hu => (h.2.2.1 u (by rwa [readmitted_tasks] at hu)).unstarted
 
 /-- The first step's write of the plan leaves every task unstarted. -/
 theorem ledger_firstPlan {E : List (String × Int64)} {s s' : State} (h : FirstPlan s s') : Ledger E s' :=
@@ -915,9 +931,8 @@ end Writes
 
 /-- **Each engine write keeps the invariant within a fact** (`WriteKeeps`): from `InvAt P s`, a write `EngineWrite s s'
 Q R` after which the contract, the absence of holds and the running steps hold leaves `InvAt ((P ++ Q).filter (· ∉ R))
-s'`. Three cases rest on a `sorry`, each at a configuration of the plan's lists: a re-admission in p-guarantee-reach
-PR-9's configuration (`Writes.ReadmitStalls`), a write of #10082's engine review handler (`reviewWrite`, admitting any
-state), and a write no constructor models (`unlisted`, admitting any state). -/
+s'`. Two cases rest on a `sorry`, each a write that admits any state: a write of #10082's engine review handler
+(`reviewWrite`) and a write no constructor models (`unlisted`). -/
 theorem writeKeeps : WriteKeeps := by
   intro s s' P Q R hI hW hC' hN' hO'
   obtain ⟨hC, -, hL, -⟩ := hI
@@ -935,12 +950,8 @@ theorem writeKeeps : WriteKeeps := by
     exact Writes.ledger_mono (fun x hx => (Writes.not_mem_append_filter hx).1) (Writes.ledger_runEnd hover hL)
   | gitHub pr linked rows tasks hgh => exact Writes.ledger_gitHub hgh hL
   | snapshot ra _ => exact Writes.ledger_keeps (Writes.keeps_snapshot _ ra) hnil hL
-  | readmit s' hre =>
-    by_cases hst : Writes.ReadmitStalls s'
-    · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event). After-cutover PR: PR-9. Reached by: `Workflow.Progress.Stalls.readmit_stalls` and, for a task whose wait for its agent the re-admission ends, `Workflow.Progress.Stalls.readmit_agent_stalls` (ProgressStalls.lean)
-      sorry
-    · exact Writes.ledger_readmit hN hC.2.2.2.2.2.2.2.2.1.2 hre hst hL
-  | readmitFresh s' hre => exact Writes.ledger_readmitFresh hre
+  | readmit s1 at_ hre => exact Writes.ledger_readmit hN hre hL hN'
+  | readmitFresh s1 at_ hre => exact Writes.ledger_readmitFresh hre
   | firstPlan s' hfp => exact Writes.ledger_firstPlan hfp
   | runStarted s' hrs => exact Writes.ledger_runStarted hrs
   | ancestry tasks hanc => exact Writes.ledger_keeps (Writes.keeps_ancestry hanc) hnil hL

@@ -7,23 +7,25 @@ import Cores.Workflow.DoneKept
 # Guarantee 1 as it is stated, over a fact and over a run, and 8a whole
 
 INFRA-6532, in the owner's form of 2026-12-18 23:17Z: guarantee 1 (LEGION's progress guarantee) is stated in full, with
-no exclusion hypothesis. From a state that meets the loader's contract (`InvL`: `ContractL`; where no hold stands, the
-running steps `Occupants`; and where no hold and no PR-9 state stands, every task's history `Ledger []`) and the
-evidence's invariants (`Kept`, `ProgressKept.lean`), every fact whose acts meet the contract on acts (`FactActsL`) keeps
-both, and, where each notice the fact's result owes reaches its recipient, leaves a next move for every open task of an
-issue that wants agents (`Progressing`). The same holds at every state of a run of facts.
+no exclusion hypothesis. From a state that meets the loader's contract (`InvL`: `Contract`, and, where no hold stands,
+the running steps `Occupants` and every task's history `Ledger []`) and the evidence's invariants (`Kept`,
+`ProgressKept.lean`), every fact whose acts meet the contract on acts (`FactActsL`) keeps both, and, where each notice
+the fact's result owes reaches its recipient, leaves a next move for every open task of an issue that wants agents
+(`Progressing`). The same holds at every state of a run of facts.
 
-Each premise is a contract a Go test discharges or a named gap (INFRA-6532's assumption ledger maps them). Three
-configurations #10082's Go reaches are not excluded by any premise: a hold (`NoHolds`: the loader
-gives held task states and lists held tasks among the running steps, `corerun/workflowcore/line.go:198-222`; the plan's
-p-core-holds removes the holds after the cutover), a carried running task that carries nothing
-(`Writes.ReadmitStalls`: `record/plan.go`'s `CarryPlan`; p-guarantee-reach PR-9), and an owe beside an open run of
-another place or generation (`OwesApart`; the classification's SHARED row "Re-admission carrying open runs
-(OwesApart)"). `ContractL` is `Contract` without `OwesApart`; `InvL` reads `Occupants` only where no hold stands and
-`Ledger []` only where neither a hold nor a PR-9 state stands; the write clause of `ActsL` reads `ContractL`, and
-`Occupants` where no hold stands. `ProgressFinal.lean` splits on each of the three configurations: a hold and an
-owe beside an old run at the fact's first state and after each write of the engine, its acts' and its close's; the PR-9
-state at the fact's first state (after a write, `writeKeeps`' readmit split covers it).
+Each premise is a contract a Go test discharges or a named gap (INFRA-6532's assumption ledger maps them). The
+loader's contract `Contract` holds `OwesApart` (an owed start and an open run of the same task, role and positive entry
+are of the same place and of the issue's generation): the loader reads, for every event but the opening of a
+generation, only the owes of the issue's generation, and the opening only those of the generations the issue left
+(`corerun/workflowcore/owed.go`, `owedOn`; Go's tests `corerun/workflowcore/readmitted_test.go`
+`TestTheLoaderOwesOnlyTheIssuesGenerationButToItsOpening` and `TestALoadRefusesAnOpenStepObligationWithNoLiveProjection`),
+and a carried re-admission carries its open runs with its owes (`record.Store.CarryOpenRuns`; the write keeps it,
+`ProgressReadmit.readmit_owesApart`). One configuration #10082's Go reaches is not excluded by any premise: a hold
+(`NoHolds`: the loader gives held task states and lists held tasks among the running steps,
+`corerun/workflowcore/line.go:198-222`; the plan's p-core-holds removes the holds after the cutover). `InvL` reads
+`Occupants` and `Ledger []` only where no hold stands, and the write clause of `ActsL` reads `Contract`, and `Occupants`
+where no hold stands. `ProgressFinal.lean` splits on a hold at the fact's first state and after each write of the
+engine, its acts' and its close's.
 
 On #10082's core the statement is false where a SHARED stall stands: main has the same stall, and its fix lands after
 the cutover as its own pull request. The proof (`ProgressFact.lean`, `ProgressFinal.lean`) splits each such case on
@@ -44,29 +46,20 @@ namespace Progress
 
 /-! ## The loader's contract and the contract on acts, as the statement reads them -/
 
-/-- The loader's contract the statement reads: every part of `Contract` (`Progress.lean`) but `OwesApart`. Its part
-`NoMergeWaits` (no held start is a merge's) the loader keeps because the core's wait is the one writer of a wait for an
-agent and never waits at a merge (`Progress.lean`'s `NoMergeWaits` cites the Go); every core event keeps it
-(`ProgressEntry.waitAgent_keeps`). -/
-def ContractL (s : State) : Prop :=
-  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
-    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
-    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
-
-/-- The state the statement starts from: the loader's contract; where no hold stands, the running steps; and where no
-hold and no PR-9 state (`Writes.ReadmitStalls`) stands, every task's history. -/
+/-- The state the statement starts from: the loader's contract (`Contract`, `Progress.lean`); where no hold stands, the
+running steps and every task's history. -/
 def InvL (s : State) : Prop :=
-  ContractL s ∧ (NoHolds s → Occupants s ∧ (¬ Writes.ReadmitStalls s → Ledger [] s))
+  Contract s ∧ (NoHolds s → Occupants s ∧ Ledger [] s)
 
 /-- The contract on a list of acts as the statement reads it: `ActsOK` (`Progress.lean`) whose write clause asks of the
-state a write leaves `ContractL`, and the running steps where no hold stands; no `NoHolds` or `OwesApart`. -/
+state a write leaves `Contract`, and the running steps where no hold stands; no `NoHolds`. -/
 def ActsL (stepFn : State → Event → State × List Effect) (guard : State → Act → Prop) (final : State → Prop) :
     State → List (String × Int64) → List Act → Prop
   | s, P, [] => P = [] ∧ final s
   | s, P, .event e :: acts => guard s (.event e) ∧ EventOK s e ∧ IdsPositive (stepFn s e).2 ∧
       ActsL stepFn guard final (stepFn s e).1 (pendAfter P e) acts
   | s, P, .write s' :: acts => guard s (.write s') ∧
-    (∃ Q R, EngineWrite s s' Q R ∧ ContractL s' ∧ (NoHolds s' → Occupants s') ∧
+    (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ (NoHolds s' → Occupants s') ∧
       ActsL stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
 /-- The contract on the close of a fact as the statement reads it: `CloseOK` over `ActsL`. -/
@@ -96,25 +89,16 @@ close's, before its `AgentAvailable` and after it: the states the fact reads bef
 def AtWrites (p : State → Prop) (s : State) (acts mid post : List Act) : Prop :=
   p s ∧ ∀ s', Act.write s' ∈ acts ∨ Act.write s' ∈ mid ∨ Act.write s' ∈ post → p s'
 
-theorem contract_of_L {s : State} (h : ContractL s) (ha : OwesApart s) : Contract s := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h8, h9, h10⟩ := h
-  exact ⟨h1, h2, h3, h4, h5, h6, ha, h8, h9, h10⟩
+theorem invL_of {s : State} (h : Inv s) : InvL s := ⟨h.1, fun _ => ⟨h.2.2.2, h.2.2.1⟩⟩
 
-theorem contractL_of {s : State} (h : Contract s) : ContractL s := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, -, h8, h9, h10⟩ := h
-  exact ⟨h1, h2, h3, h4, h5, h6, h8, h9, h10⟩
+theorem inv_of_L {s : State} (h : InvL s) (hn : NoHolds s) : Inv s :=
+  ⟨h.1, hn, (h.2 hn).2, (h.2 hn).1⟩
 
-theorem invL_of {s : State} (h : Inv s) : InvL s := ⟨contractL_of h.1, fun _ => ⟨h.2.2.2, fun _ => h.2.2.1⟩⟩
-
-theorem inv_of_L {s : State} (h : InvL s) (hn : NoHolds s) (hr : ¬ Writes.ReadmitStalls s) (ha : OwesApart s) :
-    Inv s :=
-  ⟨contract_of_L h.1 ha, hn, (h.2 hn).2 hr, (h.2 hn).1⟩
-
-/-- `ActsL`, where every write leaves no hold and no owe beside a run of another place or generation, is `ActsOK`. -/
+/-- `ActsL`, where every write leaves no hold, is `ActsOK`. -/
 theorem actsOK_of_actsL {stepFn : State → Event → State × List Effect} {guard : State → Act → Prop}
     {final final' : State → Prop} (hf : ∀ x, final' x → final x) (acts : List Act) :
     ∀ (s : State) (P : List (String × Int64)), ActsL stepFn guard final' s P acts →
-      (∀ s', Act.write s' ∈ acts → NoHolds s' ∧ OwesApart s') → ActsOK stepFn guard final s P acts := by
+      (∀ s', Act.write s' ∈ acts → NoHolds s') → ActsOK stepFn guard final s P acts := by
   induction acts with
   | nil =>
     intro s P h _
@@ -132,8 +116,8 @@ theorem actsOK_of_actsL {stepFn : State → Event → State × List Effect} {gua
       simp only [ActsL] at h
       simp only [ActsOK]
       obtain ⟨hg, Q, R, hE, hC, hO, h3⟩ := h
-      obtain ⟨hn, ha⟩ := hw s' (by simp)
-      exact ⟨hg, Q, R, hE, contract_of_L hC ha, hn, hO hn, ih _ _ h3 fun s'' hs => hw s'' (by simp [hs])⟩
+      have hn := hw s' (by simp)
+      exact ⟨hg, Q, R, hE, hC, hn, hO hn, ih _ _ h3 fun s'' hs => hw s'' (by simp [hs])⟩
 
 /-- `ActsOK` is `ActsL`. -/
 theorem actsL_of_actsOK {stepFn : State → Event → State × List Effect} {guard : State → Act → Prop}
@@ -157,11 +141,11 @@ theorem actsL_of_actsOK {stepFn : State → Event → State × List Effect} {gua
       simp only [ActsOK] at h
       simp only [ActsL]
       obtain ⟨hg, Q, R, hE, hC, -, hO, h3⟩ := h
-      exact ⟨hg, Q, R, hE, contractL_of hC, fun _ => hO, ih _ _ h3⟩
+      exact ⟨hg, Q, R, hE, hC, fun _ => hO, ih _ _ h3⟩
 
 theorem closeOK_of_L {stepFn : State → Event → State × List Effect} {tm : Core.Time} {mid post : List Act} {s : State}
     (h : CloseOKL stepFn tm mid post s)
-    (hw : ∀ s', Act.write s' ∈ mid ∨ Act.write s' ∈ post → NoHolds s' ∧ OwesApart s') :
+    (hw : ∀ s', Act.write s' ∈ mid ∨ Act.write s' ∈ post → NoHolds s') :
     CloseOK stepFn tm mid post s :=
   ⟨h.1, actsOK_of_actsL
     (fun _ hx => ⟨hx.1, actsOK_of_actsL (fun _ hy => hy) post _ [] hx.2 fun s' hs => hw s' (Or.inr hs)⟩)
@@ -171,11 +155,10 @@ theorem closeOKL_of {stepFn : State → Event → State × List Effect} {tm : Co
     (h : CloseOK stepFn tm mid post s) : CloseOKL stepFn tm mid post s :=
   ⟨h.1, actsL_of_actsOK (fun _ hx => ⟨hx.1, actsL_of_actsOK (fun _ hy => hy) post _ [] hx.2⟩) mid _ [] h.2⟩
 
-/-- A fact that meets `FactActsL`, whose writes, its acts' and its close's, leave no hold and no owe beside a run of
-another place or generation, meets `FactActs`. -/
+/-- A fact that meets `FactActsL`, whose writes, its acts' and its close's, leave no hold, meets `FactActs`. -/
 theorem factActs_of_L {stepFn : State → Event → State × List Effect} {tm : Core.Time} {mid post : List Act}
     {s : State} {acts : List Act} (h : FactActsL stepFn tm mid post s [] acts)
-    (hw : ∀ s', Act.write s' ∈ acts ∨ Act.write s' ∈ mid ∨ Act.write s' ∈ post → NoHolds s' ∧ OwesApart s') :
+    (hw : ∀ s', Act.write s' ∈ acts ∨ Act.write s' ∈ mid ∨ Act.write s' ∈ post → NoHolds s') :
     FactActs stepFn tm mid post s [] acts :=
   actsOK_of_actsL (fun x hx => closeOK_of_L hx fun s' hs => hw s' (Or.inr hs)) acts s [] h
     fun s' hs => hw s' (Or.inl hs)
@@ -237,10 +220,6 @@ theorem planCarriedOut_iff (stepFn : State → Event → State × List Effect) :
 end Progress
 end Workflow
 
-/-- info: 'Workflow.Progress.contract_of_L' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.contract_of_L
-/-- info: 'Workflow.Progress.contractL_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.contractL_of
 /-- info: 'Workflow.Progress.invL_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.invL_of
 /-- info: 'Workflow.Progress.inv_of_L' depends on axioms: [propext, Classical.choice, Quot.sound] -/

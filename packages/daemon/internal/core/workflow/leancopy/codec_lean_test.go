@@ -353,10 +353,19 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.MarkOwed)},
 		{"Event", codecRoundTrip(leancopy.KindEvent, (*codecGen).event, leancopy.PutEvent, leancopy.GetEvent,
 			leancopy.MarkEvent)},
+		{"EventReadmitted", func() error {
+			return leancodec.RoundTrip(leancopy.Copy, leancopy.KindEvent, []workflow.Event{workflow.NewReadmitted(150)},
+				leancopy.PutEvent, leancopy.GetEvent, leancopy.MarkEvent)
+		}},
 		{"Report", codecRoundTrip(leancopy.KindReport, (*codecGen).report, leancopy.PutReport, leancopy.GetReport,
 			leancopy.MarkReport)},
 		{"Effect", codecRoundTrip(leancopy.KindEffect, (*codecGen).effect, leancopy.PutEffect, leancopy.GetEffect,
 			leancopy.MarkEffect)},
+		{"EffectCarryOwe", func() error {
+			return leancodec.RoundTrip(leancopy.Copy, leancopy.KindEffect, []workflow.Effect{{ID: 6, Kind: workflow.EffectCarryOwe,
+				Owe: workflow.Owe{Claim: "LEG-7/tester", Role: workflow.Tester, Task: "a", Place: 2, Entry: 1}}},
+				leancopy.PutEffect, leancopy.GetEffect, leancopy.MarkEffect)
+		}},
 		{"Owe", codecRoundTrip(leancopy.KindOwe, (*codecGen).owe, leancopy.PutOwe, leancopy.GetOwe, leancopy.MarkOwe)},
 		{"Handoff", codecRoundTrip(leancopy.KindHandoff, (*codecGen).handoff, leancopy.PutHandoff,
 			leancopy.GetHandoff, leancopy.MarkHandoff)},

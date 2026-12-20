@@ -148,6 +148,22 @@ def handOffs (s : State) : List (String × Int64) :=
   (s.tasks.filter fun t => t.state == TaskRunning && (stepAt t t.«at»).2 && (t.wait == "" || t.wait == WaitAgent)).map
     fun t => (t.id, t.«at»)
 
+/-- The starts a carried re-admission leaves its fact to hand the core (`workflow.Engine.StartCarriedSteps`,
+`workflow/effects_starts.go`, called by `admit/admit.go` `readmit` once its opening carried the owes): each carried task
+that runs at a step waiting for nothing, but at the owner's acceptance, whose step is the architect's turn and no
+worker's (Go passes over the role architect, which works only the step the key owner works, the acceptance:
+`record.PlaceRole`, `plan/validate_steps.go:79`; acceptance runs as accepting, `plan.RunsAs`). Go hands none in a tree
+that lingers (`record.TreeLingers`) and none of a start the issue's wait on its open children holds
+(`record.StartHeldByChildren`), which the re-admission holds again only on open children: the copy hands none where
+either stands (both are holds, `NoHolds`). A former wait for its agent hands its kept start, every other step its
+promotion's resume start, and the core answers the start of an owe the opening carried as owed already
+(`record.StartOwedAlready`). -/
+def carriedStarts (s : State) : List (String × Int64) :=
+  if s.lingers || !s.openChildren.isEmpty then [] else
+  (s.tasks.filter fun t =>
+    t.state == TaskRunning && t.wait == "" && (stepAt t t.«at»).2 && (stepAt t t.«at»).1.phase != Accepting).map
+    fun t => (t.id, t.«at»)
+
 /-- The merges a GitHub write leaves the fact to take: each task that runs at its merge waiting for nothing, whose own
 pull request newly merged to main (`onMainByOwnPullRequest`), while no link holds the issue's close, at that place. The
 merged handler takes the merge of the task whose own pull request merged (the take rule, LEGION 2026-12-18 01:51Z,
@@ -175,31 +191,46 @@ def WaitersReadAgain (s s' : State) : Prop :=
 
 instance (s s' : State) : Decidable (WaitersReadAgain s s') := by unfold WaitersReadAgain; infer_instance
 
-/-- A re-admission that carries the plan, an orphan's (`admit/admit.go:2242-2340` `readmit` with `carry`, its
-`CarryPlan` at `:2330-2334`; citations at #10082's head 0d2156a2), as the next load reads it
-(`corerun/workflowcore/load.go:42-163`):
-- the generation is new (`:2311`), and `State.runs` holds the current generation's runs alone
-  (`UnreadRules.lean:13-16`);
+/-- The open run `r` as a carried re-admission leaves it (`record.Store.CarryOpenRuns`, `record/run_retro.go`): an open
+run of the generation left, `g`, whose task the carried plan holds running at the run's place moves to the new
+generation, with its count of starts and the record its start wrote; every other open run stays, for the fact's
+settle to end as a run of another generation (`endOverRuns`). The record reads the open runs in the order of their
+task, kind, place and count (`record/step_starts.go`, `OpenRuns`), which no generation decides, so the move keeps their
+order. -/
+def carryRun (g : Int64) (s' : State) (r : OpenRun) : OpenRun :=
+  if r.generation == g && carries s' r.task r.place then { r with generation := s'.generation } else r
+
+/-- A re-admission that carries the plan, an orphan's (`admit/admit.go` `readmit` with `carry`, its `CarryPlan`,
+`CarryRunRetro` and `CarryOpenRuns`), as the load of its opening reads it (`corerun/workflowcore/load.go`; the opening
+itself is the core's `readmitted`, which `EngineWrite.readmit` applies):
+- the generation is new, and `State.runs` holds the new generation's runs, the rows of the open runs the carry moved
+  (`UnreadRules.lean:13-16`), each beside its carried open run;
 - `CarryPlan` with `carried` (`record/plan.go:1538-1600`) copies each task with its id, line, place, state, heads,
   joins and waits (`:1560-1575`), but ends a wait for its agent with the start it kept (`:1579-1583`): a task waiting
   for its agent is carried waiting for nothing (`carriedWait`; Go's tests `record/plan_held_test.go:316`
   `TestACarriedPlanKeepsEachTasksHoldAndNoWaitForAnAgent` and `workflow/agent_wait_stale_mark_test.go:25`
   `TestACarriedPlanKeepsNoWaitForAnAgent`); a task's own pull request merges nowhere new;
+- the open runs are the old ones, each carried to the new generation where the carried plan holds its task running at
+  its place (`carryRun`; Go's test `record/carry_open_runs_test.go`
+  `TestACarryOfOpenRunsMovesTheRunOfEachTaskItCarriesAtItsPlace`);
+- the owes are the old ones: the opening's load reads the owes of the generations the issue left
+  (`corerun/workflowcore/owed.go`, `owedOn`; Go's test `corerun/workflowcore/readmitted_test.go`
+  `TestTheLoaderOwesOnlyTheIssuesGenerationButToItsOpening`);
 - the held starts the load reads are the issue's open start obligations (`WaitersReadAgain`): each of an earlier
-  generation, naming the phase its held start named before;
+  generation, naming the phase its held start named before, left to the next `agent_available`;
 - the merger's completion owed goes with the old generation (`admit/admit.go:2318`);
 - the status becomes `todo` (`:2319`), so whether the issue is in the workflow is read from the phase its carried plan
   puts it in (`record.InWorkflow`, `record/project.go:146-148`; `load.go:86`); the issue roots its own tree (`:2273`),
   so its owner and what its tree holds of it (the linger, open children, issues beneath, resting roots and the tree's
   wait) are read anew, and so are the time of its move (`:2355`), the marks told at its generation
-  (`load.go:416-430`), its wait on its open children (cleared at `:2283-2284`, held again on its carried task at
-  `:2467-2483`) and its running steps: the copy leaves these free. It keeps each task's state and children hold as
-  carried;
+  (`load.go:416-430`), its wait on its open children (cleared at `:2283-2284`, held again on its carried task only on
+  open children, `:2467-2483`) and its running steps: the copy leaves these free. It keeps each task's state and
+  children hold as carried;
 - every other field is the old state's; whether the plan attests among them, since the run's row goes with the carried
-  run to the new generation (`admit/admit.go:2422-2426`, `record.CarryRunRetro`, `record/run_retro.go:344-364`), and
-  the loader reads it from that row (`record/plan.go:1049-1050`). -/
+  run to the new generation (`record.CarryRunRetro`, `record/run_retro.go:344-364`), and the loader reads it from that
+  row (`record/plan.go:1049-1050`). -/
 def Readmitted (s s' : State) : Prop :=
-  s'.generation ≠ s.generation ∧ s'.runs = [] ∧ s'.tasks.length = s.tasks.length ∧
+  s'.generation ≠ s.generation ∧ s'.tasks.length = s.tasks.length ∧
     (∀ k, k < s.tasks.length →
       let t := s.tasks.getD k default
       let t' := s'.tasks.getD k default
@@ -209,8 +240,12 @@ def Readmitted (s s' : State) : Prop :=
       (t'.pullState = PullRequestMerged →
         t.pullState = PullRequestMerged ∧ t'.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase)) ∧
     WaitersReadAgain s s' ∧
-    s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks, mergerOwed := false,
-                  outOfWorkflow := s'.outOfWorkflow, owner := s'.owner, lingers := s'.lingers,
+    s'.openRuns = s.openRuns.map (carryRun s.generation s') ∧
+    (∀ u ∈ s'.runs, ∃ r ∈ s'.openRuns, r.generation = s'.generation ∧ r.task = u.task ∧ r.place = u.place ∧
+      r.role = u.role ∧ r.entry = u.entry) ∧
+    (s'.openChildren = [] → s'.childrenWait = default) ∧
+    s' = { s with generation := s'.generation, runs := s'.runs, tasks := s'.tasks, openRuns := s'.openRuns,
+                  mergerOwed := false, outOfWorkflow := s'.outOfWorkflow, owner := s'.owner, lingers := s'.lingers,
                   openChildren := s'.openChildren, beneath := s'.beneath, resting := s'.resting,
                   treeWaits := s'.treeWaits, movedAt := s'.movedAt, told := s'.told,
                   childrenWait := s'.childrenWait, agentWaiters := s'.agentWaiters,
@@ -228,8 +263,9 @@ theorem NoPlanTask.unstarted {t : Task} (h : NoPlanTask t) : Unstarted t := by
   rw [h]; exact ⟨rfl, rfl, rfl⟩
 
 /-- A re-admission that does not carry the plan (`admit/admit.go:2242-2340` `readmit` but an orphan's; a child's
-re-entry, `workflow/engine_children.go:121-165`, opens its new generation the same way), as the next load reads it
-before the run's first step writes its plan (`FirstPlan`; citations at #10082's head 0d2156a2):
+re-entry, `workflow/engine_children.go:121-165`, a next change and an adoption open their new generation the same
+way), as the load of its opening reads it (the opening itself is the core's `readmitted`, which
+`EngineWrite.readmitFresh` applies; citations at #10082's head 0d2156a2):
 - the generation is new (`:2311`) and holds no plan rows (`CarryPlan` runs for an orphan alone, `:2330-2334`): the
   loader reads its one task (`NoPlanTask`, `load.go:90-100`), on a plan that does not attest and defines no role
   (`load.go:84-85`), with no run of the generation (`UnreadRules.lean:13-16`) and no attestation of it
@@ -238,11 +274,15 @@ before the run's first step writes its plan (`FirstPlan`; citations at #10082's 
   `load.go:86`), its wait on its open children cleared (`:2284`) and no merger completion owed (`:2318`); admitted is
   at no step, so no running step is read (`record/record_running.go:113-116`);
 - the held starts are the issue's open start obligations, each of an earlier generation (`WaitersReadAgain`);
-- the owes, the open runs of every generation and the roles' entries are kept (`corerun/workflowcore/owed.go`,
-  `settle_inputs.go:32-46`, `load.go:116`), and so are the last effect id and when the issue last waited on its
+- the owes are those of the generations the issue left, which the opening's load alone reads
+  (`corerun/workflowcore/owed.go`, `owedOn`); the open runs of every generation and the roles' entries are kept
+  (`settle_inputs.go:32-46`, `load.go:116`), and so are the last effect id and when the issue last waited on its
   children; everything else (its tree and what the tree holds of it, its rows, which the generation clear folds,
   `:2500`, its pull requests, the marks told, the move's time) the copy leaves free.
-The engine starts the run's tasks only after its first step writes the plan (`FirstPlan`, then `engineMove`). -/
+The fact opens the generation before it gives any start of the issue (`workflow/run_end.go` `SettleFact`, its
+`openGenerations`), and the engine starts the run's tasks only after its first step writes the plan (`FirstPlan`, then
+`engineMove`): the opening finds the one task of no plan, holds no owe's task running at its place, and withdraws every
+owe as run end (Go's test `workflow/generation_owed_opening_test.go` `TestGenerationOpeningWithdrawsOldStepOwe`). -/
 def ReadmittedFresh (s s' : State) : Prop :=
   s'.generation ≠ s.generation ∧ s'.tasks.length = 1 ∧ (∀ t ∈ s'.tasks, NoPlanTask t) ∧ s'.runs = [] ∧
     s'.evidence = [] ∧ s'.attests = false ∧ s'.planRoles = [] ∧ s'.outOfWorkflow = false ∧
@@ -471,16 +511,17 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `record/store.go:632-638`, `pods/pods.go:385-387`). -/
   | snapshot (s : State) (ra : List AgentOccupant) : SnapshotOf s ra →
       EngineWrite s { s with runningAgents := ra } [] []
-  /-- A re-admission that carries the plan (`Readmitted`, an orphan's). On #10082 it leaves no start to the fact: a
-  carried running task stays idle with nothing owed until admission's next promotion pass starts it
-  (`admit/admit.go:3452-3591`, a pass that can pass the root over), and the copy loads nothing that marks it (Main,
-  2026-12-18); a task that waited for its agent is carried waiting for nothing (`record/plan.go:1579-1583`). The step
-  of the proof that reads such a task is a `sorry` naming p-guarantee-reach's PR-9 (re-admission as a workflow-core
-  event). -/
-  | readmit (s s' : State) : Readmitted s s' → EngineWrite s s' [] []
-  /-- A re-admission that does not carry the plan (`ReadmittedFresh`): the generation holds no plan rows, and its one
-  task has not started; no start is owed to the fact. -/
-  | readmitFresh (s s' : State) : ReadmittedFresh s s' → EngineWrite s s' [] []
+  /-- A re-admission that carries the plan, an orphan's, with its opening (PR-9): `readmit`'s orphan branch carries the
+  plan, the run's record and the open runs (`Readmitted`; `admit/admit.go` `CarryPlan`, `CarryRunRetro`,
+  `CarryOpenRuns`) and opens the generation at once (`workflow.Engine.OpenGeneration`, the core's `readmitted`), so the
+  next load reads the owes the opening carried, of the issue's generation, and no owe of a generation the issue left
+  (`corerun/workflowcore/owed.go`, `owedOn`). It leaves the fact each carried running step's start to hand the core
+  (`carriedStarts`). -/
+  | readmit (s s1 : State) («at» : Core.Time) : Readmitted s s1 →
+      EngineWrite s (readmitted s1 «at»).1 (carriedStarts (readmitted s1 «at»).1) []
+  /-- A re-admission that does not carry the plan, with its opening (`ReadmittedFresh`, then the core's `readmitted`):
+  the generation holds no plan rows, and its one task has not started; no start is owed to the fact. -/
+  | readmitFresh (s s1 : State) («at» : Core.Time) : ReadmittedFresh s s1 → EngineWrite s (readmitted s1 «at»).1 [] []
   /-- The first step's write of the run's plan (`FirstPlan`): no task has started; no start is owed to the fact, and the
   engine's moves (`engineMove`) start each task whose needs are done. -/
   | firstPlan (s s' : State) : FirstPlan s s' → EngineWrite s s' [] []

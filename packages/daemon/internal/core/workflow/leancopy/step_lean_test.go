@@ -324,6 +324,9 @@ func generateSteps(seed uint64) (workflow.State, []workflow.Event) {
 	}
 	start.CloseHeld = agents.IntN(6) == 0
 	start = pullDraws(start, rand.New(rand.NewPCG(seed, 6539)))
+	// readmits draws the opening of a generation on a stream of its own too. The state keeps its
+	// generation, so the opening carries each owe whose task runs at its place and withdraws the others.
+	readmits := rand.New(rand.NewPCG(seed, 6546))
 	g.s = start
 	var events []workflow.Event
 	for most, idle, drawn := 24+g.r.IntN(41), 0, 0; drawn < most && idle < 8; drawn++ {
@@ -339,6 +342,11 @@ func generateSteps(seed uint64) (workflow.State, []workflow.Event) {
 		if extra, ok := g.agentEvent(agents); ok {
 			events = append(events, extra)
 			g.s, _ = workflow.Step(g.s, extra)
+		}
+		if readmits.IntN(64) == 0 {
+			opened := workflow.NewReadmitted(g.at)
+			events = append(events, opened)
+			g.s, _ = workflow.Step(g.s, opened)
 		}
 	}
 	return start, events
@@ -434,7 +442,9 @@ func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 // or an earlier one, of a task gone from the plan, of the retro with its retro of no phase open, of
 // a place the task left); a task still owed for a run; a tree that lingers or waits, a merge that
 // cannot land, an issue out of the workflow, and the children that hold the retro, each by chance.
-// The events are the settle and the settle before a start of task a at one of its places.
+// The events are the settle and the settle before a start of task a at one of its places, each by chance
+// after the opening of a generation (readmitted) at the same time, as the settle of its fact follows it;
+// the opening is drawn on a stream of its own, so the other draws stay as they were.
 func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6536))
 	claim := genClaim(workflow.Implementer)
@@ -533,7 +543,11 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 	}
 	at := core.Time(200)
 	var events []workflow.Event
+	readmits := rand.New(rand.NewPCG(seed, 6547))
 	for range 1 + r.IntN(2) {
+		if readmits.IntN(8) == 0 {
+			events = append(events, workflow.NewReadmitted(at))
+		}
 		switch r.IntN(4) {
 		case 0, 1:
 			events = append(events, workflow.NewSettle(at))
@@ -2214,6 +2228,7 @@ var stepRules = []string{
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
+	"effect carry_owe",
 	"notice phase-finished", "notice pull-request-missing",
 	"notice review-stuck", "notice retro-held", "notice awaiting-children",
 	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end",
@@ -2259,6 +2274,7 @@ var stepRules = []string{
 	"one run-end pass ends two runs of one place at a nonzero generation",
 	"settle before a relaunch keeps the owed start of the run it starts again",
 	"settle before a relaunch at another role withdraws the run's owed start",
+	"readmitted withdraws an owe the new generation does not carry",
 	"a failure that names only work on main is refused", "a merged input stands", "the merged gate takes the merge",
 }
 
@@ -2471,6 +2487,10 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				return w.Generation == before.Generation && w.Task == e.AgentStart.Task && w.Place == e.AgentStart.Place && w.Episode != 0
 			}) {
 				seen["hand-off the core already waits on opens nothing"] = true
+			}
+		case workflow.EventReadmitted:
+			if len(after.Owed) < len(before.Owed) {
+				seen["readmitted withdraws an owe the new generation does not carry"] = true
 			}
 		}
 		for i, t := range before.Tasks {
@@ -3116,6 +3136,32 @@ func stepCases() []stepCase {
 		return s
 	}
 	implPass := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
+
+	// INFRA-6532, readmitted_test.go's readmittedSequences: the states the opening of generation 4 starts from,
+	// and the states its table wants after each event.
+	readmitStands := readmittedStands()
+	readmitCarried := readmittedStands()
+	readmitCarried.LastEffect = 6
+	readmitMovedBack := readmittedStands()
+	readmitMovedBack.Tasks[0].At, readmitMovedBack.Runs, readmitMovedBack.OpenRuns = 1, nil, []workflow.OpenRun{readmittedRun(3)}
+	readmitMovedBackOpened := readmitMovedBack
+	readmitMovedBackOpened.Owed, readmitMovedBackOpened.LastEffect = nil, 6
+	readmitMovedBackSettled := readmitMovedBackOpened
+	readmitMovedBackSettled.OpenRuns, readmitMovedBackSettled.LastEffect = nil, 7
+	readmitPassed := readmittedStands()
+	readmitPassed.Tasks[0].State, readmitPassed.OpenRuns = workflow.TaskPassed, []workflow.OpenRun{readmittedRun(3)}
+	readmitPassedOpened := readmitPassed
+	readmitPassedOpened.Owed, readmitPassedOpened.LastEffect = nil, 6
+	readmitFresh := readmittedFresh()
+	readmitFreshOpened := readmitFresh
+	readmitFreshOpened.Owed, readmitFreshOpened.LastEffect = nil, 6
+	readmitHeld := readmittedStands()
+	readmitHeld.Tasks = append(readmitHeld.Tasks, workflow.Task{ID: "b", Line: readmittedLine(), At: 1, State: workflow.TaskRunning})
+	readmitHeld.AgentWaiters = []workflow.AgentWaiter{{Generation: 3, Task: "b", Place: 1, Role: workflow.Implementer,
+		Claim: genClaim(workflow.Implementer), Since: 50, Episode: 4, Start: workflow.Owe{Claim: genClaim(workflow.Implementer),
+			Role: workflow.Implementer, Task: "b", Place: 1, Phase: workflow.Implementing}}}
+	readmitHeldLeft := readmitHeld
+	readmitHeldLeft.LastEffect = 6
 
 	return []stepCase{
 		{
@@ -4144,6 +4190,53 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// INFRA-6532, readmitted_test.go: generation 4 holds task a running at its testing place 2, so the owe of
+			// a's tester there that generation 3 left is carried (carry_owe) and stays owed beside its carried run. A
+			// Go that withdraws it, or keeps it without the carry, answers otherwise than the table.
+			name:   "readmitted_carried_owe_stays",
+			start:  readmitStands,
+			events: []workflow.Event{workflow.NewReadmitted(150)},
+			check:  readmittedAnswers(readmittedStep{readmitCarried, []workflow.Effect{readmittedCarry(6)}}),
+		},
+		{
+			// readmitted_test.go: the carried plan stands a back at its implementation step, so the owe of place 2 is
+			// withdrawn as run end and leaves Owed, and the settle of the same fact ends, stopped, the tester's run
+			// of generation 3 the opening left open. A Go that carries an owe whose task stands at another place
+			// keeps the owe.
+			name:   "readmitted_moved_back_owe_withdrawn",
+			start:  readmitMovedBack,
+			events: []workflow.Event{workflow.NewReadmitted(150), workflow.NewSettle(160)},
+			check: readmittedAnswers(readmittedStep{readmitMovedBackOpened, []workflow.Effect{readmittedWithdrawal(6)}},
+				readmittedStep{readmitMovedBackSettled, []workflow.Effect{{ID: 7, Kind: workflow.EffectEndStep,
+					Step: workflow.StepRecord{Task: "a", Place: 2, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Entry: 1,
+						Result: workflow.ResultStopped, Generation: 3}}}}),
+		},
+		{
+			// readmitted_test.go: a passed its line at generation 3, so its owe is no start of generation 4 and is
+			// withdrawn as run end. A Go that carries an owe whose task passed keeps it.
+			name:   "readmitted_passed_task_owe_withdrawn",
+			start:  readmitPassed,
+			events: []workflow.Event{workflow.NewReadmitted(150)},
+			check:  readmittedAnswers(readmittedStep{readmitPassedOpened, []workflow.Effect{readmittedWithdrawal(6)}}),
+		},
+		{
+			// readmitted_test.go: a re-admission that carries no plan holds no task a, so the owe generation 3 left
+			// is withdrawn as run end. A Go that carries an owe into a generation with no plan keeps it.
+			name:   "readmitted_fresh_generation_carries_nothing",
+			start:  readmitFresh,
+			events: []workflow.Event{workflow.NewReadmitted(150)},
+			check:  readmittedAnswers(readmittedStep{readmitFreshOpened, []workflow.Effect{readmittedWithdrawal(6)}}),
+		},
+		{
+			// readmitted_test.go: the start of task b, held on generation 3's wait for its agent, is left to the next
+			// agent_available, which withdraws it; the opening carries a's owe and keeps b's waiter as it was. A Go
+			// whose opening withdraws the old generation's held starts drops the waiter.
+			name:   "readmitted_held_start_left",
+			start:  readmitHeld,
+			events: []workflow.Event{workflow.NewReadmitted(150)},
+			check:  readmittedAnswers(readmittedStep{readmitHeldLeft, []workflow.Effect{readmittedCarry(6)}}),
+		},
 	}
 }
 
@@ -4705,6 +4798,83 @@ func integrationFails() workflow.Report {
 		Record: "rec-t", Version: 1, Session: "s-tester", FailedTasks: []string{"a", "c"},
 		Read: workflow.AttestationRead{Task: "t", Position: 1, Entry: 1, Attempt: 1, Head: "t1",
 			Inputs: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}}}
+}
+
+// readmittedLine is the line of readmitted_test.go's plan: an implementation step, then a testing step.
+func readmittedLine() []workflow.LineStep {
+	return []workflow.LineStep{
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+		{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)},
+	}
+}
+
+// readmittedOwe is the start of task a's tester at its testing place 2 that generation 3 owed, as effect 5.
+func readmittedOwe() workflow.Owed {
+	return workflow.Owed{Effect: 5, Claim: genClaim(workflow.Tester), Task: "a", Place: 2, Role: workflow.Tester, Entry: 1}
+}
+
+// readmittedRun is the open run of readmittedOwe's start, of generation.
+func readmittedRun(generation int64) workflow.OpenRun {
+	return workflow.OpenRun{Generation: generation, Task: "a", Place: 2, Role: workflow.Tester, Claim: genClaim(workflow.Tester),
+		Entry: 1}
+}
+
+// readmittedStands is readmitted_test.go's stands: the state the loader reads for readmitted once a re-admission
+// wrote generation 4, its plan carried (a running at place 2) and the tester's open run there moved to 4, with
+// readmittedOwe, which generation 3 left.
+func readmittedStands() workflow.State {
+	return workflow.State{Issue: genIssue, Tree: genIssue, Generation: 4, Owner: genOwner, MovedAt: 100,
+		Tasks:      []workflow.Task{{ID: "a", Line: readmittedLine(), At: 2, State: workflow.TaskRunning}},
+		Runs:       []workflow.Run{caseRun("a", 2, workflow.Tester, 1)},
+		Owed:       []workflow.Owed{readmittedOwe()},
+		OpenRuns:   []workflow.OpenRun{readmittedRun(4)},
+		Entries:    []workflow.RoleEntry{{Role: workflow.Tester, Entry: 1}},
+		LastEffect: 5}
+}
+
+// readmittedFresh is readmitted_test.go's fresh: a re-admission that carries no plan reads today's line with no
+// task of a plan, at no place, beside readmittedOwe and the open run generation 3 left.
+func readmittedFresh() workflow.State {
+	return workflow.State{Issue: genIssue, Tree: genIssue, Generation: 4, Owner: genOwner, MovedAt: 100,
+		Tasks:      []workflow.Task{{Line: readmittedLine(), State: workflow.TaskRunning}},
+		Owed:       []workflow.Owed{readmittedOwe()},
+		OpenRuns:   []workflow.OpenRun{readmittedRun(3)},
+		LastEffect: 5}
+}
+
+// readmittedCarry is effect id carrying readmittedOwe to the issue's generation.
+func readmittedCarry(id core.EffectID) workflow.Effect {
+	o := readmittedOwe()
+	return workflow.Effect{ID: id, Kind: workflow.EffectCarryOwe, Owe: workflow.Owe{Claim: o.Claim, Role: o.Role, Task: o.Task,
+		Place: o.Place, Entry: o.Entry}}
+}
+
+// readmittedWithdrawal is effect id withdrawing readmittedOwe's step obligation as run end.
+func readmittedWithdrawal(id core.EffectID) workflow.Effect {
+	return workflow.Effect{ID: id, Kind: workflow.EffectMoot, Moot: core.Moot{Kind: workflow.ObligationStep,
+		Subject: genIssue + "/a/2/" + workflow.Tester + "/1", Episode: 5, By: core.RunEnd}}
+}
+
+// readmittedStep is the state and the effects readmitted_test.go's table wants after one event.
+type readmittedStep struct {
+	state   workflow.State
+	effects []workflow.Effect
+}
+
+// readmittedAnswers checks Go's answer to each event against readmitted_test.go's table, field by field as the
+// comparison reads them: the comparison with the copy alone passes where Go and the copy leave the table together.
+func readmittedAnswers(want ...readmittedStep) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+	return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+		t.Helper()
+		for i, w := range want {
+			if d, ok := firstDifference("State", reflect.ValueOf(states[i]), reflect.ValueOf(w.state)); ok {
+				t.Fatalf("after events[%d] Go's %s is %s; the table wants %s", i, d.field, d.goValue, d.leanValue)
+			}
+			if d, ok := firstDifference("effects", reflect.ValueOf(effects[i]), reflect.ValueOf(w.effects)); ok {
+				t.Fatalf("events[%d]: Go's %s is %s; the table wants %s", i, d.field, d.goValue, d.leanValue)
+			}
+		}
+	}
 }
 
 func goAnswers(start workflow.State, events []workflow.Event) ([]workflow.State, [][]workflow.Effect) {

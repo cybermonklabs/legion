@@ -383,7 +383,12 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact doneOut_agentAvailable _ _ _ _ hN
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  by_cases h10 : (e.kind == EventReadmitted) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact ⟨{ s := (readmitted s e.«at»).1, effects := [], «at» := 0 }, rfl,
+      (NoNew.same (NoNew.refl hN [] 0) (readmitted_tasks s e.«at»)
+        ((congrArg State.attests (readmitted_state s e.«at»)).trans rfl)).doneSince⟩
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
     exact doneOut_same hN []
 
 /-! ## The statement -/

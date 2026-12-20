@@ -1,6 +1,7 @@
 import Cores.Workflow.ProgressFact
 import Cores.Workflow.ProgressReport
 import Cores.Workflow.ProgressEventsWhole
+import Cores.Workflow.ProgressReadmit
 
 /-!
 # Guarantee 1 and 8a for #10082's `step`
@@ -14,13 +15,13 @@ wants agents (M1-M9). The same holds at every state of a run of facts (`fact_kee
 whole (`plan_carried_out_step`).
 
 The statements have no exclusion hypothesis. `fact_keeps_progress_step` reads the proof's invariant
-(`FactKeepsInv`, `ProgressFact.lean`) where no hold stands and no owe stands beside a run of another place or
-generation, at the fact's first state and after each write of the engine (`AtWrites`): the core's events keep both
-(`InvAt`), so these are the states a fact can bring them in. The other two branches are `sorry`s, each naming its row,
-its after-cutover pull request and the control that reaches it. Each other case a SHARED stall makes false on this
-core is a `sorry` in a branch of a case split on exactly that configuration, named by its classification row and its
-after-cutover pull request, and each step that reads an engine write no constructor models is a `sorry` named by that
-gap (`README.md` lists them), so the three theorems print `sorryAx`. The kept tasks rest on none.
+(`FactKeepsInv`, `ProgressFact.lean`) where no hold stands at the fact's first state and after each write of the engine
+(`AtWrites`): the core's events keep it (`InvAt`), so these are the states a fact can bring a hold in. The other branch
+is a `sorry`, naming its row, its after-cutover pull request and the control that reaches it. Each other case a SHARED
+stall makes false on this core is a `sorry` in a branch of a case split on exactly that configuration, named by its
+classification row and its after-cutover pull request, and each step that reads an engine write no constructor models
+is a `sorry` named by that gap (`README.md` lists them), so the three theorems print `sorryAx`. The kept tasks rest on
+none.
 -/
 
 namespace Workflow
@@ -32,26 +33,15 @@ theorem fact_keeps_inv_step : FactKeepsInv step :=
     ProgressEventsWhole.eventKeeps_pullRequest ProgressEventsWhole.eventKeeps_agentAvailable
     ProgressEventsWhole.eventKeeps_awaitAgent ProgressEventsWhole.eventKeeps_settle
     ProgressSettle.eventKeeps_settleStart ProgressEventsWhole.eventKeeps_workPoint
+    ProgressReadmit.eventKeeps_readmitted
 
 /-- **Guarantee 1 over every fact of #10082's core.** -/
 theorem fact_keeps_progress_step : FactKeepsProgress step := by
   intro reaches s acts tm mid post h hk hF hR
   by_cases hH : AtWrites NoHolds s acts mid post
-  · by_cases hA : AtWrites OwesApart s acts mid post
-    · by_cases hS : Writes.ReadmitStalls s
-      · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event): a carried running task at a
-        -- step that carries nothing in the new generation, at the fact's first state (`record/plan.go`'s `CarryPlan`
-        -- loads it; after a write, `writeKeeps`' readmit split covers it). After-cutover PR: PR-9. Reached by:
-        -- `Workflow.Progress.Stalls.readmit_start_stalls` (ProgressStalls.lean)
-        sorry
-      · obtain ⟨hI, hK, hP⟩ := fact_keeps_inv_step reaches s acts tm mid post (inv_of_L h hH.1 hS hA.1) hk
-          (factActs_of_L hF fun s' hs => ⟨hH.2 s' hs, hA.2 s' hs⟩) hR
-        exact ⟨invL_of hI, hK, hP⟩
-    · -- SHARED stall: Re-admission carrying open runs (OwesApart): an owe beside an open run of its task, role and
-      -- entry at another place or generation, at the fact's first state or after a write. After-cutover PR:
-      -- p-after-cutover's "OwesApart's owed half" with PR-9 (the re-admission as a workflow-core event). Reached by:
-      -- `Workflow.ProgressEventsFindings.apart_stalls` (ProgressEventsFindings.lean)
-      sorry
+  · obtain ⟨hI, hK, hP⟩ := fact_keeps_inv_step reaches s acts tm mid post (inv_of_L h hH.1) hk (factActs_of_L hF hH.2)
+      hR
+    exact ⟨invL_of hI, hK, hP⟩
   · -- SHARED stall: p-core-holds (the workflow core keeps no obsolete hold, guarantee 5; obsolete holds removed after
     -- the cutover): a hold at the fact's first state or after a write. After-cutover PR: p-core-holds. Reached by:
     -- `Workflow.Progress.Holds.holds_stalls` (ProgressHolds.lean)

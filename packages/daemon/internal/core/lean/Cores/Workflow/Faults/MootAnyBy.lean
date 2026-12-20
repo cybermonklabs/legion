@@ -59,7 +59,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   have hno : ∀ g ∈ (step heldAndOwed heldAgain).2,
       ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectJoin ∨
          g.kind = EffectTakeMerge) := by decide +kernel
-  obtain ⟨-, ⟨o, hoo, -, ⟨-, hcause⟩ | ⟨hb, -⟩ | ⟨hb, -⟩⟩ | ⟨hs, -⟩⟩ :=
+  obtain ⟨-, ⟨o, hoo, -, ⟨-, hcause⟩ | ⟨hb, -⟩ | ⟨hb, -⟩ | ⟨hb, -⟩⟩ | ⟨hs, -⟩⟩ :=
     h heldAndOwed heldAgain ((step heldAndOwed heldAgain).2.getD 0 default) (by decide +kernel)
       (by decide +kernel)
   · rcases hcause with ⟨g, hg, hk⟩ | ⟨⟨⟨g, hg, hk, -, -, -⟩, -⟩, -⟩ | ⟨hbase, -⟩ | ⟨hen, -⟩
@@ -71,6 +71,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
       · exact not_entered_after o hoo (hen (by unfold C5Frames.DistinctTasks; decide +kernel))
       · have hks : ∀ g ∈ (step heldAndOwed heldAgain).2, g.kind = EffectMoot := by decide +kernel
         rcases hk with hk | hk <;> rw [hks g hg] at hk <;> exact absurd hk (by decide)
+  · exact absurd hb (by decide +kernel)
   · exact absurd hb (by decide +kernel)
   · exact absurd hb (by decide +kernel)
   · exact absurd hs (by decide +kernel)

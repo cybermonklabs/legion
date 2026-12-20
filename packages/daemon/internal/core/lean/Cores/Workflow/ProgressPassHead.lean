@@ -2,6 +2,7 @@ import Cores.Workflow.Progress
 import Cores.Workflow.AwaitAgentRepeat
 import Cores.Workflow.SettleRules
 import Cores.Workflow.DoneOnly
+import Cores.Workflow.Readmitted
 
 /-!
 # Every pass in the evidence records a read head (`PassReadHead`, INFRA-6532)
@@ -1072,6 +1073,9 @@ theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassRea
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true h8)]; exact phR_agentAvailable s e.«at» s.generation (some e.point) h
   rw [ite_eq_right_of_eq_false _ _ (eq_false h8)]
+  by_cases h9 : (e.kind == EventReadmitted) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h9), readmitted_state]; exact h
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h9)]
   exact h
 
 end PassHead
@@ -1096,13 +1100,13 @@ theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : E
   | runEnd => exact h
   | gitHub => exact h
   | snapshot => exact h
-  | readmit _ hr =>
-    obtain ⟨-, -, -, -, -, he⟩ := hr
-    rw [he]
+  | readmit _ _ hr =>
+    obtain ⟨-, -, -, -, -, -, -, he⟩ := hr
+    rw [readmitted_state, he]
     exact h
-  | readmitFresh _ hr =>
+  | readmitFresh _ _ hr =>
     intro a ha
-    rw [hr.2.2.2.2.1] at ha
+    rw [readmitted_state, hr.2.2.2.2.1] at ha
     cases ha
   | firstPlan _ hr =>
     obtain ⟨-, -, he⟩ := hr

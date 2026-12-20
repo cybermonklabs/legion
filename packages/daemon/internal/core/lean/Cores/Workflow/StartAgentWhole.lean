@@ -83,6 +83,12 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) : AgentInv (step
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_keeps s e.«at» s.generation (some e.point) h
   rw [if_neg h8]
+  by_cases h9 : (e.kind == EventReadmitted) = true
+  · rw [if_pos h9]
+    refine calm_keeps (calm_of_tasks ?_ ?_ ?_ ?_ ?_) h <;> rw [readmitted_state]
+    intro o ho
+    exact (List.mem_filter.1 ho).1
+  rw [if_neg h9]
   exact h
 
 /-- At most one live start per agent after every event the copy's `step` takes from a state that meets the

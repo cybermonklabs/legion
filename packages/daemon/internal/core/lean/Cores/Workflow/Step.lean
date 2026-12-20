@@ -1094,6 +1094,37 @@ def settleStart (s : State) (at_ : Core.Time) (starting : StartPlace) : State ×
   let st := endOverRuns { s, effects := [], «at» := at_ } (some starting)
   (st.s, st.effects)
 
+/-- Go's `carries` (`settle.go`): the state holds `task` running at `place`, so an owe of an earlier generation there is
+the new generation's to keep (`readmitted`). -/
+def carries (s : State) (task : String) (place : Int64) : Bool :=
+  let (ti, ok) := taskIndex s.tasks task
+  ok && (s.tasks.getD ti default).«at» == place && (s.tasks.getD ti default).state == TaskRunning
+
+/-- Go's `readmitted` (`settle.go`), the opening of the issue's generation (`EventReadmitted`): the state holds the new
+generation, its carried plan and the open runs it carries moved to it, and `owed` holds the owes the generations the
+issue left made, which its load alone reads. Each owe whose task the new generation holds running at the owe's place is
+carried to it (`carry_owe`), keeping its episode; every other owe is withdrawn as run end. The open runs the opening
+did not carry are of the generation left, and the fact's settle ends them (`endOverRuns`); a start held on a wait of
+that generation is left to the next `agent_available`, which withdraws it as run end (`invalidAgentWait`). -/
+def readmitted (s : State) (at_ : Core.Time) : State × List Effect := Id.run do
+  let mut st : Stepping := { s, effects := [], «at» := at_ }
+  let mut kept : List Owed := []
+  for o in s.owed do
+    if !carries s o.task o.place then
+      st := (emit st { (default : Effect) with
+        kind := EffectMoot
+        moot := { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
+                  episode := o.effect, by_ := Core.RunEnd } }).2
+      continue
+    st := (emit st { (default : Effect) with
+      kind := EffectCarryOwe
+      owe := { (default : Owe) with claim := o.claim, role := o.role, task := o.task, place := o.place,
+                                    entry := o.entry } }).2
+    kept := kept ++ [o]
+  if kept.length != s.owed.length then
+    st := { st with s.owed := kept }
+  return (st.s, st.effects)
+
 /-- Go's `Step`. -/
 def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
@@ -1106,6 +1137,7 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventReadmitted then readmitted s e.«at»
   else (s, [])
 
 end Workflow

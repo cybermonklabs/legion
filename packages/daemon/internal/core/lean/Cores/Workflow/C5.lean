@@ -4,6 +4,7 @@ import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Rows.InputsOf
 import Cores.Workflow.EntryZeroRuns
+import Cores.Workflow.Readmitted
 
 /-!
 # Contract C5 over the workflow core: an obligation opened once, closed at its outcome, mooted at its withdrawal
@@ -30,8 +31,8 @@ and every event:
   subject, a start open in the input state or held earlier in the step (`NamesStart`), only at an
   agent-available fact of the state's generation or at that start's work point.
 - (c) `moot_only_at_withdrawal`: a `Moot` comes only at a withdrawing event (a report, a pull request
-  event, an agent-available fact, a held start's work point, an `AwaitAgent`,
-  a `Settle` or a `SettleStart`). A `Moot` of kind `step` names a task owed before the step or
+  event, an agent-available fact, a held start's work point, an `AwaitAgent`, a `Settle`, a `SettleStart` or the
+  opening of a generation). A `Moot` of kind `step` names a task owed before the step or
   by an owe effect in it, by `Core.EntrySuperseded` where the step owes the task's place and role again or holds
   its start (`await_agent`), each only where the event enters that task at that place (`MergeEntered`) and that
   role is the role of the input task's step there (`C5Frames.RoleNamed`); asks it to rejoin, only at an event
@@ -41,7 +42,8 @@ and every event:
   that role, or enters a merge place after the pull request merged into the issue base, each only where the
   event enters that task at that place; or by `Core.RunEnd` where a `Settle` or `SettleStart` ends its run, a
   `stopped` `end_step` of its task, role and entry above 0 (`RunEnded`; by the input rule
-  `C5Frames.RunEntryNamesRun` they name that run alone). A `Moot` of kind `start` names an open start
+  `C5Frames.RunEntryNamesRun` they name that run alone), or at the opening of a generation that does not carry its
+  owe (`OpeningWithdraws`). A `Moot` of kind `start` names an open start
   (`NamesStart`) that the event withdraws (`StartWithdrawn`), by its word: an agent-available fact of the state's
   generation that finds the start stale by that word
   (`staleWait`, the rule `AgentWaitRules` shares with `Proofs.lean`), or a new entry of its task where the event
@@ -187,13 +189,20 @@ def RunEnded (e : Event) (effs : List Effect) (o : Owed) : Prop :=
     ∃ g ∈ effs, g.kind = EffectEndStep ∧ g.step.result = ResultStopped ∧ g.step.task = o.task ∧
       g.step.role = o.role ∧ g.step.entry = o.entry
 
+/-- The opening of a generation withdraws `o` (Go's `readmitted`, `core/workflow/settle.go`): the event opens the
+issue's generation, and the state does not hold `o`'s task running at `o`'s place (`carries`), so the generation does
+not carry the owe. -/
+def OpeningWithdraws (s : State) (e : Event) (o : Owed) : Prop :=
+  e.kind = EventReadmitted ∧ carries s o.task o.place = false
+
 /-- A step moot names a task owed before the step or by an owe effect in it, by the cause of its word: an owe or a
 held start of its place and role, where the event enters that task at that place (`MergeEntered`) and that role is
 the role of the input task's step there (`C5Frames.RoleNamed`); a join of it, at an event that runs the settle pass
 (`C5Frames.JoinedByEvent`); a taken merge of its place and role at a merging step of that role, or a merge into the
 issue base of it, each where the event enters it there; its attestation wait at its place and role
-(`AttestWaitCause`); the end of its run at a settle; or, no longer wanted, its task's move off its place
-(`LeaveCause`). No step stops a task (`NoStop`). -/
+(`AttestWaitCause`); the end of its run at a settle; no longer wanted, its task's move off its place
+(`LeaveCause`); or, as run end, the opening of a generation that does not carry it (`OpeningWithdraws`). No step
+stops a task (`NoStop`). -/
 def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
   ∃ o, (o ∈ s.owed ∨ OwedBy effs o) ∧
     f.moot = { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
@@ -207,7 +216,8 @@ def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop 
         MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
         AttestWaitCause s e o) ∨
      f.moot.by_ = Core.RunEnd ∧ RunEnded e effs o ∨
-     f.moot.by_ = Core.NoLongerWanted ∧ LeaveCause s e o)
+     f.moot.by_ = Core.NoLongerWanted ∧ LeaveCause s e o ∨
+     f.moot.by_ = Core.RunEnd ∧ OpeningWithdraws s e o)
 
 def StartWithdrawalWord (w : Core.Withdrawal) : Prop :=
   w = Core.EntrySuperseded ∨ w = Core.RunEnd ∨ w = Core.TaskWithdrawn ∨ w = Core.NoLongerWanted
@@ -1694,7 +1704,7 @@ theorem ok_of_block_in {st st' : Stepping} {m : Owed → Bool} {by_ : Core.Withd
           · exact Or.inr (Or.inl ⟨⟨⟨g, hT g hg, hr⟩, hmg⟩, hen⟩)
           · exact Or.inr (Or.inr hb)
         · exact Or.inr (Or.inl ⟨h1, hev, hent, g, hT g hg, hr⟩)
-        · exact Or.inr (Or.inr hl)
+        · exact Or.inr (Or.inr (Or.inl hl))
     · exact hmt hE hT f hf' hk
   · intro o hoo
     rcases howed o hoo with hoo | ⟨g, hg, hr⟩
@@ -3920,6 +3930,33 @@ theorem endOverRuns_pass (st : Stepping) (p : Option StartPlace) : RunEndSoFar p
       · exact hb.restart (by simpa [hp] using hc)
       · exact hb.endRunNoEntry (r := r) hp
 
+theorem paired_plain {s : State} : ∀ {l : List Effect}, (∀ f ∈ l, f.kind ≠ EffectOpen ∧ expects s f = none) →
+    Paired s l
+  | [], _ => trivial
+  | f :: _, h => paired_cons_plain (h f List.mem_cons_self).1 (h f List.mem_cons_self).2
+      (paired_plain fun g hg => h g (List.mem_cons_of_mem _ hg))
+
+/-- The effects of the opening of a generation: carries and withdrawals as run end, none a trigger, an `Open` or a
+`Close`; each withdrawal names an owe of the input that the state does not carry (`OpeningWithdraws`). -/
+theorem good_readmitted {t : Core.Time} (he : e.kind = EventReadmitted) : Good s e (readmitted s t).2 := by
+  refine ⟨paired_plain fun f hf => ?_, fun f hf hk => ?_, fun f hf hk => ?_⟩
+  · rcases readmitted_kinds hf with hk | ⟨hk, -⟩ <;>
+      exact ⟨by rw [hk]; decide, expects_none (by rw [hk]; decide) (by rw [hk]; decide)⟩
+  · rcases readmitted_kinds hf with hk' | ⟨hk', -⟩ <;> exact absurd (hk'.symm.trans hk) (by decide)
+  · obtain ⟨o, ho, hfo⟩ := mem_readmitted_effects hf
+    have hfk : f.kind = (readmitOf s o).kind := (congrArg Effect.kind hfo).trans rfl
+    have hfm : f.moot = (readmitOf s o).moot := (congrArg Effect.moot hfo).trans rfl
+    cases hc : carries s o.task o.place
+    · have hr : readmitOf s o = mootOf s.issue Core.RunEnd o := by
+        unfold readmitOf
+        rw [if_neg (by rw [hc]; decide)]
+      rw [hr] at hfm
+      exact Or.inl ⟨o, Or.inl ho, by rw [hfm]; rfl, Or.inr (Or.inr (Or.inr ⟨by rw [hfm]; rfl, he, hc⟩))⟩
+    · have hck : (readmitOf s o).kind = EffectCarryOwe := by
+        unfold readmitOf
+        rw [if_pos hc]
+      exact absurd (hk.symm.trans (hfk.trans hck)) (by decide)
+
 /-- The effects of every step of the copy: each `Open` right after its trigger, each `Close` at its
 outcome, each `Moot` at its withdrawal. -/
 theorem step_good (s : State) (e : Event) : Good s e (step s e).2 := by
@@ -3961,7 +3998,10 @@ theorem step_good (s : State) (e : Event) : Good s e (step s e).2 := by
           refine good_agentAvailable hp (fun hn => absurd hn (by simp)) fun _ _ _ _ hpt => ?_
           simp only [Option.any_some, Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hpt
           exact Or.inr ⟨h6.1, h6.2, hpt.1, hpt.2⟩
-        · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+        by_cases h10 : (e.kind == EventReadmitted) = true
+        · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+          exact good_readmitted (beq_iff_eq.mp h10)
+        · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
           exact good_nil
 
 /-! ## Keys -/
@@ -4073,7 +4113,7 @@ work point withdraw nothing. -/
 def Withdrawing (e : Event) : Prop :=
   e.kind = EventReport ∨ e.kind = EventPullRequest ∨ e.kind = EventAgentAvailable ∨
     e.kind = EventWorkPoint ∧ e.point.kind = "start" ∨ e.kind = EventAwaitAgent ∨ e.kind = EventSettle ∨
-    e.kind = EventSettleStart
+    e.kind = EventSettleStart ∨ e.kind = EventReadmitted
 
 /--
 C5 (c) over a step function. A `Moot` occurs only at a `Withdrawing` event, never at a delivery or the work point of
@@ -4339,10 +4379,11 @@ theorem workflow_moot_reason (s : State) (e : Event) (f : Effect)
       (f.moot.kind = "start" → StartWithdrawalWord f.moot.by_) := by
   rcases (step_good s e).2.2 f hf hk with ⟨o, ho, hm, h⟩ | ⟨hs, _, _, hw⟩
   · refine ⟨fun _ => ?_, fun hs => ?_⟩
-    · rcases h with h | h | h
+    · rcases h with h | h | h | h
       · exact Or.inl h.1
       · exact Or.inr (Or.inl h.1)
       · exact Or.inr (Or.inr ⟨h.1, o, ho, by rw [hm], by rw [hm], h.2⟩)
+      · exact Or.inr (Or.inl h.1)
     · have hstep : f.moot.kind = ObligationStep := by rw [hm]
       rw [hstep] at hs
       exact absurd hs (by decide)
@@ -4353,7 +4394,8 @@ theorem workflow_moot_reason (s : State) (e : Event) (f : Effect)
 theorem step_rest {s : State} {e : Event} (h1 : e.kind ≠ EventReport) (h2 : e.kind ≠ EventDelivered)
     (h3 : e.kind ≠ EventPullRequest) (h4 : e.kind ≠ EventAgentAvailable)
     (h7 : e.kind ≠ EventAwaitAgent) (h8 : e.kind ≠ EventSettle) (h9 : e.kind ≠ EventSettleStart)
-    (h6 : ¬ (e.kind = EventWorkPoint ∧ e.point.kind = "start")) : step s e = (s, []) := by
+    (h6 : ¬ (e.kind = EventWorkPoint ∧ e.point.kind = "start")) (h10 : e.kind ≠ EventReadmitted) :
+    step s e = (s, []) := by
   have h6' : (e.kind == EventWorkPoint && e.point.kind == "start") = false := by
     rw [Bool.eq_false_iff]
     intro h
@@ -4361,15 +4403,15 @@ theorem step_rest {s : State} {e : Event} (h1 : e.kind ≠ EventReport) (h2 : e.
     exact h6 h
   simp only [step, beq_eq_false_iff_ne.mpr h1, beq_eq_false_iff_ne.mpr h2, beq_eq_false_iff_ne.mpr h3,
     beq_eq_false_iff_ne.mpr h4, beq_eq_false_iff_ne.mpr h7, beq_eq_false_iff_ne.mpr h8,
-    beq_eq_false_iff_ne.mpr h9, h6', Bool.false_eq_true, ↓reduceIte]
+    beq_eq_false_iff_ne.mpr h9, h6', beq_eq_false_iff_ne.mpr h10, Bool.false_eq_true, ↓reduceIte]
 
 /--
 C5 (c): a `Moot` comes only at a `Withdrawing` event. A step obligation's moot names a task owed
 before the step or in it, by `entry superseded` where the step owes that task's place and role again or holds its
 start, asks it to rejoin, takes its merge, or enters a merge place after the pull request merged into its issue
-base; or by `run end` where a settle ends its run. A held start's
-moot names a start open in the input or held earlier in the step, withdrawn by its event: an agent-available fact
-that finds it stale, or a new entry of its task.
+base; or by `run end` where a settle ends its run, or at the opening of a generation that does not carry it. A held
+start's moot names a start open in the input or held earlier in the step, withdrawn by its event: an agent-available
+fact that finds it stale, or a new entry of its task.
 -/
 theorem moot_only_at_withdrawal : MootOnlyAtWithdrawal step := by
   intro s e f hf hk
@@ -4392,9 +4434,11 @@ theorem moot_only_at_withdrawal : MootOnlyAtWithdrawal step := by
   by_cases h8 : e.kind = EventSettle
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h8)))))
   by_cases h9 : e.kind = EventSettleStart
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h9)))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h9))))))
+  by_cases h10 : e.kind = EventReadmitted
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h10))))))
   · exfalso
-    rw [step_rest h1 h2 h3 h4 h7 h8 h9 h6] at hf
+    rw [step_rest h1 h2 h3 h4 h7 h8 h9 h6 h10] at hf
     exact List.not_mem_nil hf
 
 /--
@@ -4405,7 +4449,7 @@ theorem work_point_closes_nothing : WorkPointClosesNothing step := by
   intro s e hk
   refine ⟨fun hs => step_rest (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
     (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
-    fun h => hs h.2, fun f hf hc => ?_⟩
+    (fun h => hs h.2) (by rw [hk]; decide), fun f hf hc => ?_⟩
   rcases (step_good s e).2.1 f hf hc with ⟨_, _, _, ⟨_, he, _⟩ | ⟨_, he, _⟩⟩ | ⟨hs, ho, w, hn, hat⟩
   · exact absurd (hk.symm.trans he) (by decide)
   · exact absurd (hk.symm.trans he) (by decide)

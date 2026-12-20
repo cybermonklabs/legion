@@ -571,6 +571,17 @@ def NewSettleStartAgain (at_ : Core.Time) (task : String) (place entry : Int64) 
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place, entry, role } }
 
+/-- `workflow.EventReadmitted`: the opening of the issue's generation. A re-admission, a next change, a child's
+re-entry or an adoption has written the new generation, its carried plan and the open runs it carries, and the state
+the runner loads for it holds, as `owed`, the owes the generations the issue left made, which no other event's load
+reads (`corerun/workflowcore/owed.go`, `owedOn`). -/
+def EventReadmitted : EventKind := "readmitted"
+
+/-- `workflow.NewReadmitted`. -/
+def NewReadmitted (at_ : Core.Time) : Event :=
+  { kind := EventReadmitted, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default }
+
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String
 
@@ -595,6 +606,10 @@ def EffectAwaitAgent : EffectKind := "await_agent"
 nothing, its task running at its review and owed to no one; the composed route opens an obligation to tell the reviewer,
 the architect told at its deadline. -/
 def EffectRound : EffectKind := "round"
+/-- `workflow.EffectCarryOwe`: carries the owe its `owe` names (claim, role, task, place and entry, the subject of its
+step obligation) from the generation a re-admission left to the issue's generation, keeping its episode, and so its
+deadline and its points: the runner moves the generation its live obligation and its queued start are of. -/
+def EffectCarryOwe : EffectKind := "carry_owe"
 
 structure PullRequestKey where
   repo : String

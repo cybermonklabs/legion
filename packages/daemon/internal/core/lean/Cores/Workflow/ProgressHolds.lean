@@ -425,14 +425,16 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     have he := congrArg Task.state (hg.2.2.2.2 k hk).1
     exact he
   | snapshot ra _ => exact Or.inl h
-  | readmit s' hr =>
-    refine Or.inl (unheld_pointwise h hr.2.2.1 fun k hk => ?_)
-    have he := hr.2.2.2.1 k (hr.2.2.1 ▸ hk)
+  | readmit s1 at_ hr =>
+    rw [readmitted_tasks]
+    refine Or.inl (unheld_pointwise h hr.2.1 fun k hk => ?_)
+    have he := hr.2.2.1 k (hr.2.1 ▸ hk)
     dsimp only at he
     have he' := congrArg Task.state he.1
     exact he'
-  | readmitFresh s' hr =>
+  | readmitFresh s1 at_ hr =>
     refine Or.inl fun t ht => ?_
+    rw [readmitted_tasks] at ht
     exact running_unheld (hr.2.2.1 t ht).unstarted.1
   | firstPlan s' hr =>
     refine Or.inl fun t ht => ?_
@@ -572,7 +574,7 @@ generation (`Readmitted`), so after it no task waits for its agent and no held s
 current (`HeldStart`). -/
 theorem readmit_ends_waits {s s' : State} (h : Readmitted s s') :
     (∀ t ∈ s'.tasks, t.wait ≠ WaitAgent) ∧ ∀ t i, ¬ HeldStart s' t i := by
-  obtain ⟨-, -, hlen, ht, hw, -⟩ := h
+  obtain ⟨-, hlen, ht, hw, -⟩ := h
   refine ⟨fun t htm => ?_, fun t i hh => ?_⟩
   · obtain ⟨k, hk, rfl⟩ := Writes.mem_getD htm
     have he := ht k (hlen ▸ hk)
@@ -616,7 +618,7 @@ theorem holds_stalls :
     InvL lingering ∧ Kept lingering ∧ FactActsL step 300 [] [] lingering [] plannedFact ∧ ¬ NoHolds lingering ∧
     ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
   obtain ⟨hC, hL, hO, hN, -, hF, hP⟩ := lingers_cx
-  exact ⟨⟨contractL_of hC, fun _ => ⟨hO, fun _ => hL⟩⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
+  exact ⟨⟨hC, fun _ => ⟨hO, hL⟩⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
 
 /-- The hold split's control refutes guarantee 1 for the copy's `step`. -/
 theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by

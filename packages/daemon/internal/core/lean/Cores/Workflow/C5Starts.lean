@@ -963,6 +963,10 @@ def KeptBy (s : State) (out : State × List Effect) : Prop :=
 theorem keptBy_same {s S : State} (hw : S.agentWaiters = s.agentWaiters) : KeptBy s (S, []) :=
   ⟨fun w hw' _ hmiss => (hmiss w (by rw [hw]; exact hw') (HeldAs.refl _ w)).elim, fun ho => by rw [hw]; exact ho⟩
 
+theorem keptBy_waiters {s : State} {out : State × List Effect} (hw : out.1.agentWaiters = s.agentWaiters) :
+    KeptBy s out :=
+  ⟨fun w hw' _ hmiss => (hmiss w (by rw [hw]; exact hw') (HeldAs.refl _ w)).elim, fun ho => by rw [hw]; exact ho⟩
+
 theorem keptBy_of {s : State} {a X : Stepping} (h : KeepsStarts a X) (hw : a.s.agentWaiters = s.agentWaiters)
     (hi : a.s.issue = s.issue := by rfl) : KeptBy s (X.s, X.effects) := by
   refine ⟨fun w hw' hep hmiss => ?_, fun ho => h.2.2.2 (by rw [hw]; exact ho)⟩
@@ -1119,7 +1123,10 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_agentAvailable _ _ _ _
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  by_cases h10 : (e.kind == EventReadmitted) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact keptBy_waiters (by rw [readmitted_state])
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_same rfl
 
 /-- C5 for a held start: the copy leaves no core-owned held start without its `Close` or its `Moot`. -/
