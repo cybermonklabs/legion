@@ -98,6 +98,54 @@ func TestWorkerEventQueuesOnTheProjectsOutbox(t *testing.T) {
 	}
 }
 
+// A claim the daemon of LEGION runs of another project's issue (an operator's spawn of OTHER-5)
+// publishes its launch and its prompt under that issue's project, OTHER, and its own issue's
+// events under LEGION: the event store's public view keys on the message's project, so a message
+// named LEGION would show a private project's issue, sessions and prompts to every reader of a
+// public LEGION. Every row stays on LEGION's worker lane, which publishes a project's rows in order.
+func TestAWorkerEventOfAnotherProjectsIssueNamesThatProject(t *testing.T) {
+	t.Parallel()
+	r := newStateRig(t)
+	w := &workflowRuntime{records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
+	ctx := context.Background()
+	events := []workerevent.Event{
+		{Kind: workerevent.Launch, Issue: "OTHER-5", Role: "implementer", Session: "session-5", Model: "@default", Release: "v1", Start: workerevent.StartFresh},
+		{Kind: workerevent.Prompt, Issue: "OTHER-5", Role: "implementer", Session: "session-5", Delivery: "delivery-5", Send: "delivery-5.a", Reason: "operator task"},
+		{Kind: workerevent.Launch, Issue: "LEGION-1", Role: "implementer", Session: "session-1", Model: "@default", Release: "v1", Start: workerevent.StartFresh},
+	}
+	for _, event := range events {
+		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return w.queueWorkerEvent(ctx, tx, event)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := r.pool.Query(ctx, `select issue, payload->>'project', payload->'events'->0->>'issue', payload->'events'->0->>'kind'
+		from outbox where kind = 'worker_event' order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for rows.Next() {
+		var lane, project, issue, kind string
+		if err := rows.Scan(&lane, &project, &issue, &kind); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%s lane, project %s: %s %s", lane, project, kind, issue))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"LEGION lane, project OTHER: launch OTHER-5",
+		"LEGION lane, project OTHER: prompt OTHER-5",
+		"LEGION lane, project LEGION: launch LEGION-1",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("worker rows = %q, want %q", got, want)
+	}
+}
+
 // A worker row the listener refuses however often it is sent ends, logged, and the project's next
 // worker row goes out: the lane runs a project's worker rows in their order (record's
 // outboxInOrder), so a refused row left to retry would hold every later event behind it for ever.
