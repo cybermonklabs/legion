@@ -153,9 +153,10 @@ type keptCountsStatement struct {
 // their plans in: the picks', the gate's, then the check's in the order it sends them.
 var keptCountsStatementList = []keptCountsStatement{
 	{sql: relatedTermsSQL, name: "a pick's read of its text's lexemes", variant: "relatedTermsSQL"},
+	{sql: relatedTermQueuedKeysSQL, name: "a pick's read of the queued items' keys", variant: "relatedTermQueuedKeysSQL"},
 	{sql: relatedTermCountsSQL, name: "a pick's live count, for a project on the walk's list", variant: "relatedTermCountsSQL"},
-	{sql: relatedTermKeptSQL, name: "a pick's read of the kept counts", variant: "relatedTermKeptSQL"},
-	{sql: relatedTermSetSQL, name: "a pick's set statement over the queue", variant: "relatedTermSetSQL"},
+	{sql: relatedTermQueuedRowsSQL, name: "a pick's rebuild of the queued items its process holds no row of", variant: "relatedTermQueuedRowsSQL"},
+	{sql: relatedTermSetSQL, name: "a pick's set statement over the kept counts and the queue", variant: "relatedTermSetSQL"},
 	{sql: duplicateKeyLexemesQuery, name: relatedStepGateKeys, variant: "duplicateKeyLexemesQuery", step: relatedStepGateKeys},
 	{sql: duplicateScoreQuery, name: relatedStepGateScore, variant: "duplicateScoreQuery", step: relatedStepGateScore},
 	{sql: duplicateEqualLexemesQuery, name: "the gate's equal-lexemes statement", variant: "duplicateEqualLexemesQuery", step: relatedStepGateScore},
@@ -328,7 +329,7 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 // near-copy creates of an issue the worker has not taken to the largest project through the
 // server (keptCountsLoad.nearCopies). Each step prints the queued items by project and kind
 // (logKeptCountsQueued), each project's table, and the statements each project's creates sent,
-// the pick's read of the kept counts and its set statement over the queue among them
+// the pick's read of the queued items' keys and its set statement over the kept counts among them
 // (keptCountsStatementTable); at each backlog of keptCountsBacklogExplained it prints the plans of
 // the pick's set statement, with its parts, of the gate's scoring statement and of the check's
 // keyword match (explainKeptCountsStep). It stops at the first step whose gate reads in the

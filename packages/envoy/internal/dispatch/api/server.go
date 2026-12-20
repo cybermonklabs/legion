@@ -788,6 +788,12 @@ type server struct {
 	// commentLists keeps each comment list a read built, so the next build reads only the comments
 	// written since (comment_list_rows.go).
 	commentLists *commentListCache
+	// queuedLiveRows keeps the live rows of the queued items that every pick reads
+	// (readRelatedTermCounts), so a pick rebuilds only the items whose source rows were written
+	// since a pick of this process last read them (related_terms_cache.go). Every server register
+	// mounts has one; a server a test builds directly (directServer) has none, and a pick through a
+	// nil one rebuilds every queued item of its project.
+	queuedLiveRows *queuedLiveRowCache
 	serverRouteState
 	serverSearchState
 	serverSourceMapsState
@@ -1167,6 +1173,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		deps: deps, lifetime: lifetime,
 		listAnswers:  newListAnswerCache(memorybudget.Share(memory, listAnswerCacheBytes, memorybudget.Ceiling)),
 		commentLists: newCommentListCache(memorybudget.Share(memory, commentListCacheBytes, memorybudget.Ceiling)),
+		queuedLiveRows: newQueuedLiveRowCache(
+			memorybudget.Share(memory, queuedLiveRowCacheBytes, memorybudget.Ceiling)),
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
