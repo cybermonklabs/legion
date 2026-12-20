@@ -114,6 +114,13 @@ var ErrPointNotYetDue = errors.New("the point is not yet due at the runner's tim
 // outbox runs it again on its backoff, and it is applied once the hold has ended.
 var ErrPointHeld = errors.New("the point's subject is held, and the core steps none of its events")
 
+// ErrSubjectHeld is the error of an apply whose load the core refused because it holds the subject
+// (HeldSubject): nothing applied, the key is unspent, and Result.Held carries the hold's words. A
+// caller of ApplyIn answers it rather than reading Result.Held as a success, so no work is finished
+// on an apply that did nothing (workflowcore's Events); a caller that may go on reads it with
+// errors.Is and says, where it does, why nothing of its event is lost.
+var ErrSubjectHeld = errors.New("the core holds the subject of the event and applied nothing")
+
 // HeldSubject is a Load's refusal of a subject the core holds and steps no event of (Core.Load):
 // what the load wrote stands, and Words say why it is held and what ends the hold. The apply
 // answers Result.Held with them.

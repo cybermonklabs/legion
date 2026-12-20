@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -188,7 +189,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			if err := e.giveStarts(ctx, tx, runs, key); err != nil {
 				return err
 			}
-			if err := e.coreEvents.Settle(ctx, tx, key, "settle:"+key); err != nil {
+			if err := pastTheSinksHold(e.coreEvents.Settle(ctx, tx, key, "settle:"+key)); err != nil {
 				return err
 			}
 			if err := e.changeAfterRunEnds(ctx, tx, runs, key); err != nil {
@@ -199,7 +200,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		for _, key := range own {
-			if err := e.coreEvents.AgentAvailable(ctx, tx, key, "settle:"+key); err != nil {
+			if err := pastTheSinksHold(e.coreEvents.AgentAvailable(ctx, tx, key, "settle:"+key)); err != nil {
 				return err
 			}
 		}
@@ -493,7 +494,22 @@ func (e *Engine) restEnded(ctx context.Context, ancestor string) {
 // them. key names the start, from the fact's own key and the place; the event spends no key.
 func (e *Engine) settleStart(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace, entry int64, role string) error {
 	key := fmt.Sprintf("settle_start:%s:%s:%s/%d", issue, task, place.Kind, place.Position)
-	return e.coreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role)
+	return pastTheSinksHold(e.coreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role))
+}
+
+// pastTheSinksHold is nil for the error of a core event the core refused because it holds the
+// issue for its plan's tasks that no task needs (corerun.ErrSubjectHeld, the core's Load): the
+// hold's work is that the core steps nothing of such an issue, and nothing of these events is lost
+// to it, since the record keeps what they carry and the next load reads it again — the runs the
+// settle would end, the agents it would hand on, the pull request rows the fact wrote. The fact
+// goes on, so a person's todo on a held root is taken and its hold stands (releaseHeldRoot). Every
+// other error is answered. A start the engine handed the core is not read again from the record,
+// so its hold is answered where it is made (CoreEvents.Start).
+func pastTheSinksHold(err error) error {
+	if errors.Is(err, corerun.ErrSubjectHeld) {
+		return nil
+	}
+	return err
 }
 
 // settleRuns ends each open run of keys that is over (runOver), with the end the fact named for it

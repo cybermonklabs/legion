@@ -20,6 +20,11 @@ const planSinksHeldLine = "workflow: a plan with other than one task that no tas
 // (RefusedForSinks): one for each refused call, so the release counts the calls the hold refused.
 const planSinksRefusedLine = "workflow: a completion of an issue held for its plan's tasks that no task needs is refused, and nothing of it is recorded"
 
+// planSinksTodoLine is the log line of a person's todo on a root held for the tasks of its plan
+// that no task needs (releaseHeldRoot): the todo is taken, the hold stands, nothing of the root
+// starts, and the version its architect registers is what ends it. One line for each such todo.
+const planSinksTodoLine = "workflow: a todo on a root held for its plan's tasks that no task needs keeps the hold, and starts nothing"
+
 // HoldForSinks holds issue, as the record holds it in tx, for the tasks of its plan in force at its
 // generation that no task needs (record.SinksHold, record.HoldPlanSinks), and answers the hold's
 // words (record.PlanSinksWords) and whether issue is so held. The issue is written where its rows

@@ -90,6 +90,22 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
+	if sinks, held := record.SinksHold(released, stored); held {
+		// A root held for its plan's tasks that no task needs keeps that hold: no task of such a
+		// plan merges, nothing of it starts again here, and the one thing that ends it is the
+		// version its architect registers (record.PlanSinksWords). The observation is kept, as a
+		// todo on a root held before its retro keeps it, and the record's own status goes back over
+		// the todo with those words beside it, so the person who set it reads why the board went
+		// back. No task of such a plan stands held, so its scope is none of theirs: the release
+		// below would read the task that merges, which the plan has not got.
+		if err := e.WriteIssue(ctx, tx, released); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, planSinksTodoLine, "issue", released.Key, "generation", released.Generation,
+			"version", stored.Version.Version, "sinks", sinks)
+		return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status,
+			record.PlanSinksWords(released.Key, stored, sinks)))
+	}
 	var holds []TaskScope
 	for _, s := range scopesOn(released, stored) {
 		if standsHeld(s) {
