@@ -48,6 +48,13 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
 // admissionInterval is the fixed wait between authorization refusals, not a reconnect backoff.
 const admissionInterval = 10 * time.Second
 
+// admissionTimer starts each wait between refusals. A test plants a recorder in it to judge the
+// spacing the loop chose, which the connect attempt after each wait does not change however long a
+// loaded machine takes over it. It is a function, not a clock.Clock (internal/clock): the test
+// records real waits against a real callout service and needs no fake, and Command has no struct to
+// hold a clock.
+var admissionTimer = time.NewTimer
+
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
 // exit code. It reads the consumer-name mode once through the caller's environment lookup before
 // connecting, so concurrent calls need not change the process environment.
@@ -203,7 +210,7 @@ func awaitAdmission(ctx context.Context, servers, tokenFile, seedFile string, wa
 		if remaining <= 0 {
 			return nil, ended(err)
 		}
-		timer := time.NewTimer(min(admissionInterval, remaining))
+		timer := admissionTimer(min(admissionInterval, remaining))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

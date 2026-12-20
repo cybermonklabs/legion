@@ -1615,7 +1615,7 @@ else
   note "the run's team topic is ${team_topic}; no session follows it: the Codex session gets no setup prompt"
 fi
 pi_note="This session is an automated delivery test. Do exactly what the user's first message says, using the Envoy tools it names. After that, answer every message and every Envoy card with the single word ok, and call no tools."
-cc_note="This session is an automated delivery test. Do exactly what the user's first message says, using the Envoy tools it names. After that, answer every message with exactly one line, WAITING for test events, and call no tools."
+cc_note="This session is an automated delivery test. Do exactly what the user's first message says, using the Envoy tools it names. After that, answer every message with exactly one line, standing by for test events, and call no tools."
 if [[ -n "$conversation_fixtures" ]]; then
   pi_note="CONVERSATION-SYSTEM-PROMPT-ONLY. This is a local conversation test. Follow the fixture's requests exactly, use only the specified tools, and never poll a background job."
   cc_note=$pi_note
