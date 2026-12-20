@@ -1,4 +1,5 @@
 -- 20261105070440_pull_request_heads_attribution_rule.up.sql
+-- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:7b8e00ee7b3a07f06a8b2550d4120f615f030ad8fe840161f005f6648ba6f507
 --
 -- Which attribution rule last judged a pull_request_heads row, so the reconcile can offer a
 -- merged row to a rule newer than the one that judged it, and offer it once.
@@ -8,28 +9,50 @@
 --                     before this column has, is the rule that took the first candidate the
 --                     five sources named outright, whatever repository that issue resolved to.
 --
--- A merged row is the one row nothing revisits. An open row comes round every five minutes, but
--- ListStalePullRequestHeads (delivery/pull_request_heads.go) took a merged row only while its
--- checked_at was null, a merge envelope that named a head repository stamps checked_at, and a
--- recorded result reads through only for a commit no head Dispatch knows. So a pull request
--- merged before the attribution changed keeps for ever whatever the rule of its day concluded —
--- for a title that named another repository's issue first, no issue at all, and every
--- `before_merge` result at that merged head reads `older` for ever (INFRA-1240's own witness,
--- example-org/deployment#2131 for INFRA-1219, merged at 2026-11-05T01:09:12Z, is such a row).
+-- Before this migration a merged row was the one row nothing revisited. An open row came round
+-- every five minutes, but ListStalePullRequestHeads (delivery/pull_request_heads.go) took a
+-- merged row only while its checked_at was null, a merge envelope that named a head repository
+-- stamped checked_at, and a recorded result read through only for a commit no head Dispatch
+-- knew. So a pull request merged before the attribution changed kept for ever whatever the rule
+-- of its day concluded — for a title that named another repository's issue first, no issue at
+-- all, and every `before_merge` result at that merged head read `older` for ever (INFRA-1240's
+-- own witness, example-org/deployment#2131 for INFRA-1219, merged at 2026-11-05T01:09:12Z, was
+-- such a row).
 --
--- This column is what bounds the repair. The reconcile takes a merged row credited to nobody
--- whose attribution_rule is below the rule the running build judges by, and the read stamps the
--- row at that rule whether or not it could attribute it, so every row stored before this deploy
--- is re-judged once and then left: one offer per rule version, not a merged row re-read every
--- pass for ever. A later change to the attribution reaches the merged rows already stored by
--- raising that constant by one, which is the only writer that ever revisits one.
+-- This column bounded the repair. The reconcile of this release took a merged row credited to
+-- nobody whose attribution_rule was below the rule the running build judged by, and the read
+-- stamped the row at that rule whether or not it could attribute it, so every row stored before
+-- this deploy was re-judged once and then left: one offer per rule version, not a merged row
+-- re-read every pass for ever. A later change to the attribution reaches the rows already stored
+-- by raising that constant by one (`delivery.ListStalePullRequestHeads`).
 --
 -- Adding a column with a constant default writes the catalog alone (Postgres 11 on), so the
--- statement holds pull_request_heads' ACCESS EXCLUSIVE lock for milliseconds and rewrites no
--- row, `not null` included: every stored row reads as the default. The release before this one
--- neither reads nor writes the column, and its insert names its columns
--- (UpsertPullRequestHead), so the default serves every row it writes while it still serves
--- (cmd/dispatch/README.md, "Database migrations").
+-- statement holds pull_request_heads' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row,
+-- `not null` included: every stored row reads as the default. The release before this one neither
+-- reads nor writes the column, and its insert names its columns (UpsertPullRequestHead), so the
+-- default serves every row it writes while it still serves
+-- (`internal/dispatch/store/README.md`).
+--
+-- `attribution_rule` is not null and defaults to `0`. Before
+-- `20261129203708_pull_request_heads_open_unread`, the open rows came round on successive reconcile
+-- passes of one process, each starting at most five minutes after the one before it ended.
+--
+-- The migration replaces `pull_request_heads_merged_unread` to match that release's merged arm.
+-- `20261102122300` made it partial on `state = 'merged' and issue_key is null and checked_at is
+-- null`. This migration keeps the first two tests because that arm took rows regardless of
+-- `checked_at`. The previous release's query still tests all three columns. All rows it wants are
+-- in the replacement index, with `checked_at` left to the recheck. The index changes the plan,
+-- never the answer, so a sequential scan would also answer correctly.
+--
+-- A later release, `20261111060005_pull_request_heads_merged_rule`, restored the third once the arm
+-- widened again, and gave the merged rows an older rule judged an index of their own.
+--
+-- The `ALTER` takes `ACCESS EXCLUSIVE` on `pull_request_heads` until commit. Reads and writes wait
+-- through the `drop index` and `create index` that follow. The table holds a row per pull request
+-- Dispatch has seen an event for.
+-- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:053dc3dd2f6586833dfb6c37f99d7b30de8be4fdcfcd98c09c5f7b9e71b1ee55
+-- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:0b7b47e2a0dcf958b92cf96f993433046731f1172e40489d782f4c82ed842151
+-- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:149cd3bf1a71f5ece9df7bedf2773c236b0fdbe4cabde80ca59475fdc2836dfc
 alter table pull_request_heads add column attribution_rule integer not null default 0;
 
 -- The merged arm's index follows the arm it serves. pull_request_heads_merged_unread

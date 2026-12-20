@@ -200,8 +200,9 @@ func rewrite(t *testing.T, name, old, replacement string) {
 
 // A failed test that can read a state no input shows (one that runs outside Bazel's sandbox, by the
 // no-sandbox or local tag or the rule's local = True; one tagged requires-network; one tagged
-// job-service=<service>, a server the job's tests share) keeps its target, so a member whose change
-// reaches it still leaves, but the file is not complete, so no group lands on it.
+// external, whose result its inputs do not decide; one tagged job-service=<service>, a server the
+// job's tests share) keeps its target, so a member whose change reaches it still leaves, but the
+// file is not complete, so no group lands on it.
 func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.T) {
 	t.Parallel()
 	rule := func(attributes string) string {
@@ -211,7 +212,10 @@ func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.
 		name, rules, reason string
 	}{
 		{"sandboxed", rule(`{"name":"tags","stringListValue":["block-network"]},{"name":"local","booleanValue":false}`), ""},
-		{"no-sandbox", rule(`{"name":"tags","stringListValue":["no-sandbox","external"]}`), "(no-sandbox)"},
+		{"no-sandbox", rule(`{"name":"tags","stringListValue":["no-sandbox","external"]}`), "no-sandbox"},
+		// bazel/go/services.bzl's service_test_tags takes a service owner's sandbox exits away and
+		// keeps external: its tests still read the checkout and the host's tools, which no input holds.
+		{"external", rule(`{"name":"tags","stringListValue":["block-network","deadline:65","external"]},{"name":"local","booleanValue":false}`), "(external)"},
 		{"the local tag", rule(`{"name":"tags","stringListValue":["local"]}`), "(local)"},
 		{"local = True", rule(`{"name":"tags","stringListValue":[]},{"name":"local","booleanValue":true}`), "(local = True)"},
 		{"requires-network", rule(`{"name":"tags","stringListValue":["requires-network"]}`), "(requires-network)"},
