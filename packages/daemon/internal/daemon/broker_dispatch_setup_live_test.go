@@ -30,8 +30,9 @@ type brokerDispatchSetup struct {
 // startBrokerDispatch starts the real Dispatch on a database of its own behind the recording
 // proxy, reading broker tokens back at setup.brokerURL, and answers it, the proxy, the proxy's
 // address that DISPATCH_PROOF_ORIGINS names and a second address of the proxy that no origin
-// names. The Envoy listener and GitHub are stand-ins that report no session and no App
-// installation (rigListener, rigGitHub); neither takes part in a broker token's check.
+// names. The Envoy listener and GitHub are stand-ins (rigListener, rigGitHub): the listener names
+// one role's holder, P's daemon's session for rigDaemonRole, and no other session, and GitHub
+// reports no App installation; neither takes part in a broker token's check.
 func startBrokerDispatch(t *testing.T, setup brokerDispatchSetup) (*scratchDispatch, *recordingProxy, string, string) {
 	t.Helper()
 	proxy := newRecordingProxy()

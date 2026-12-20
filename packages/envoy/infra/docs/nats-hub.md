@@ -215,8 +215,11 @@ replica count above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS
 hub's own listener sets none), and at 1 neither sends a raise.
 
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
-`envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state` and
-`envoy_dpop_proofs`, with `envoy_webhook_redelivery` for `DispatchPermissions` alone.
+`envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state`,
+`envoy_merge_state` and `envoy_dpop_proofs`, with `envoy_webhook_redelivery` for
+`DispatchPermissions` alone.
+`ListenerPermissions`, and the sets built on it, also hold `$JS.API.STREAM.PURGE.KV_envoy_merge_state`,
+which retires one merge-state key's old generation.
 Each is granted to every one of these users, and
 [Permission sets](../README.md#permission-sets) says what that lets a session on a host write.
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket

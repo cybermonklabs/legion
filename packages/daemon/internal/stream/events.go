@@ -181,6 +181,8 @@ type FinalTotals struct {
 // that replaces it.
 type Closed struct {
 	Claim claim.Token
+	// A close must identify its process so an older connection cannot close the claim's newer launch.
+	Generation uint64
 }
 
 // Drained is the mark Listener.Drain queued: every event the listener had queued when it was

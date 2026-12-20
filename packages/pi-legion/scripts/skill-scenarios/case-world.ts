@@ -330,7 +330,7 @@ async function writeCaseWorld(
   const { world, source } = caseIdentity(bundle.id);
   try {
     const { role, moment, steps, pull, anchors, github, input, evidence } = bundle.world;
-    requireCaseEvidence({ id: bundle.id, world, evidence, anchors });
+    requireCaseEvidence({ world, evidence });
     // Before anything is written: the label daemon must record a stacked case's base pull request
     // before its boot, and refuses a world.json that lacks it (caseBasePull).
     const baseProblem = pullBaseProblem(world, bundle.issue.key, pull);
