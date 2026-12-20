@@ -237,33 +237,41 @@ func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
 
 // mergeWindowAppRuns is held's runs by App with incoming's, the highest id of each name and App
 // kept, in the order of name and then App. At the same id the newer view's copy stands: incoming's
-// where incomingNewer says incoming is the newer view, held's otherwise. A run one view names with
-// no App (AppID 0) and another with its App is one run, kept once, under its App.
+// where incomingNewer says incoming is the newer view, held's otherwise. A run one report names
+// with no App (AppID 0) and another with its App is one run: each copy of it is taken as its App's,
+// so it is kept once, under its App, by the newer view's copy, also where that copy names no App.
 func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool) []cistore.CheckRunRef {
-	type key struct {
-		name string
-		app  uint64
-	}
-	runs := make(map[key]cistore.CheckRunRef, len(held)+len(incoming))
-	for _, ref := range held {
-		runs[key{ref.Name, ref.AppID}] = ref
-	}
-	for _, ref := range incoming {
-		if kept, found := runs[key{ref.Name, ref.AppID}]; !found || ref.ID > kept.ID || ref.ID == kept.ID && incomingNewer {
-			runs[key{ref.Name, ref.AppID}] = ref
-		}
-	}
 	type run struct {
 		name string
 		id   uint64
 	}
-	named := make(map[run]bool, len(runs))
-	for k, ref := range runs {
-		if k.app != 0 {
-			named[run{ref.Name, ref.ID}] = true
+	apps := make(map[run]uint64, len(held)+len(incoming))
+	for _, ref := range slices.Concat(held, incoming) {
+		if ref.AppID != 0 {
+			apps[run{ref.Name, ref.ID}] = ref.AppID
 		}
 	}
-	maps.DeleteFunc(runs, func(k key, ref cistore.CheckRunRef) bool { return k.app == 0 && named[run{ref.Name, ref.ID}] })
+	type key struct {
+		name string
+		app  uint64
+	}
+	keyOf := func(ref cistore.CheckRunRef) (key, cistore.CheckRunRef) {
+		if ref.AppID == 0 {
+			ref.AppID = apps[run{ref.Name, ref.ID}]
+		}
+		return key{ref.Name, ref.AppID}, ref
+	}
+	runs := make(map[key]cistore.CheckRunRef, len(held)+len(incoming))
+	for _, ref := range held {
+		k, ref := keyOf(ref)
+		runs[k] = ref
+	}
+	for _, ref := range incoming {
+		k, ref := keyOf(ref)
+		if kept, found := runs[k]; !found || ref.ID > kept.ID || ref.ID == kept.ID && incomingNewer {
+			runs[k] = ref
+		}
+	}
 	if len(runs) == 0 {
 		return nil
 	}
