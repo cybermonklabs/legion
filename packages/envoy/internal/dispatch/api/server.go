@@ -1404,6 +1404,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// replay would come first by itself, but a refused run would then claim its key, and
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
+		handler = s.gateDelegatedWrite(route, decoder, handler)
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,
@@ -2062,11 +2063,15 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		// actor's kind and id are left as they were, so every stored author, every event and
 		// every reader keeps the shape it has.
 		//
+		// A delegated token's actor already carries the daemon session that acted for the
+		// subject as its proven act (brokerTokenActor), which this self-act must not replace:
+		// graphstore.provedOwner gives that proven subject the same owner alias.
+		//
 		// A session named in a request body earns none of this: the branch below, which every
 		// credential that proves no session of its own takes, records the session the caller
 		// asked for, no act and no Proven mark, because an actor that merely claims a session
 		// proves nothing about whose it is (R14).
-		if actor.Owner != nil && *actor.Owner != "" && authenticated.Credential != nil &&
+		if actor.Act == nil && actor.Owner != nil && *actor.Owner != "" && authenticated.Credential != nil &&
 			authenticated.Credential.Session == authenticated.ID {
 			actor.Act = &model.ActorAct{
 				Session:       authenticated.ID,
@@ -2282,6 +2287,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	noPastAnswer := "; " + name + " holds no past answer"
 	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
 	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
+	delegationAdmitted := delegationAdmits(route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.resolvePersonalToken(r)
 		if introspection {
@@ -2294,6 +2300,10 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 		}
 		if !approveOnly && approveOnlyRequest(r) {
 			writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
+			return
+		}
+		if delegatedRequest(r) && !delegationAdmitted {
+			s.writeHandlerError(w, r, delegationRefusal("this route is not a session read or a permitted text answer operation"))
 			return
 		}
 		if createsCredential && signInApproveRequest(r) {
