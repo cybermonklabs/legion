@@ -23,7 +23,7 @@
 #   - the service step's runtime.bazelrc: its lines, its further lines and their refusals, its
 #     freeze and its recorded SHA-256; in a test-browser leg whose entry says playwright, the two
 #     identities of `runtime-inputs browser <lane>` (the lane pull-request on a pull request, full
-#     on a group), built and run from the checkout's root with the container's image and options,
+#     on a group), built and run as the step's own child with the container's image and options,
 #     and refused with no output, one assignment or a failed run; a non-browser leg identifies no
 #     service, and a browser leg with no Playwright target identifies its container's image and
 #     options, and fails without BROWSER_IMAGE;
@@ -386,7 +386,7 @@ set -euo pipefail
 printf 'runtime-inputs %s in %s BROWSER_IMAGE=%s BROWSER_CONTAINER_OPTIONS=%s\n' "$*" "$PWD" \
   "${BROWSER_IMAGE-unset}" "${BROWSER_CONTAINER_OPTIONS-unset}" >> "$STUB_LOG"
 if [ -n "${STUB_BROWSER_EXIT:-}" ]; then
-  echo "runtime-inputs: browser runtime input is missing or empty: packages/contracts/dist" >&2
+  echo "runtime-inputs: browser runtime tool is missing: weed" >&2
   exit "$STUB_BROWSER_EXIT"
 fi
 printf '%s' "${STUB_BROWSER_OUTPUT-$(printf 'LEGION_SERVICE_IMAGES=v1:sha256:%064d\nLEGION_SERVICE_SETTINGS=v1:sha256:%064d\n' 3 4)}"
@@ -1024,7 +1024,7 @@ check "the job's services are no input: runtime-inputs reads no --services-json"
   "$(is "$(count "$calls" "--services-json")" 0)"
 
 # A test-browser leg whose entry says playwright takes its two service identities from
-# `runtime-inputs browser <lane>`, run from the checkout's root with the container's image and
+# `runtime-inputs browser <lane>`, run as the step's own child with the container's image and
 # options, so the browser bytes enter the shards' keys; other legs take `runtime-inputs services`.
 browser_image=ghcr.io/cybermonklabs/legion/ci@sha256:$(printf '%064d' 9)
 browser_options='--user 1001 --ipc=host'
@@ -1039,9 +1039,9 @@ for route in pull_request group; do
   export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
   leg service test-browser 1
   check "exits 0" "$(is "$status" 0)"
-  check "runs the built runtime-inputs over the lane from the checkout's root, with the container's image and options" \
+  check "runs the built runtime-inputs over the lane, with the container's image and options" \
     "$(has "$calls" "runtime-inputs browser $lane in $root BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options")"
-  check "builds it rather than running it under bazel run, whose directory is its runfiles" \
+  check "builds it and runs it as the step's child, with the leg's own PATH" \
     "$(has "$calls" "build --config=ci //tools/bazelci/cmd/runtime-inputs")"
   check "the frozen runtime.bazelrc holds the browser identities and nothing else" "$(is "$(cat "$temp/runtime.bazelrc")" "$browser_rc")"
   check "runs no runtime-inputs services" "$(is "$(count "$calls" "runtime-inputs -- services")" 0)"
@@ -1102,7 +1102,7 @@ for refusal in missing partial failed; do
     failed)
       export STUB_BROWSER_EXIT=1
       browser_refused "a failed run" "runtime-inputs browser pull-request failed (its error is above)"
-      check "a failed run: keeps the program's own error" "$(contains "$err" "browser runtime input is missing or empty: packages/contracts/dist")"
+      check "a failed run: keeps the program's own error" "$(contains "$err" "browser runtime tool is missing: weed")"
       ;;
   esac
 done
@@ -2205,7 +2205,7 @@ check "the ordinary run's environment holds the binary, for the tests that inher
   "$(is "$(grep '^omp ' <<<"$calls")" "omp LEGION_TEST_OMP=$temp/$omp_dir/bin/omp")"
 check "the leg built the tool once in all, in prepare" "$(is "$(count "$calls" "build --config=ci //bazel/tools:omp")" 1)"
 
-new_case "a test-arm64 or test-browser leg lays out no Oh My Pi, which has a linux-x64 build alone, even where its env_inherit holds the variable"
+new_case "a test-arm64 or test-browser leg lays out no Oh My Pi, whose only Linux build is linux-x64, even where its env_inherit holds the variable"
 for job in test-arm64 test-browser; do
   select_leg "$job" 1 "[\"$omp_test\"]" '[]' "$(with_omp "$job")"
   export STUB_INHERITS=$inherits_all

@@ -682,7 +682,7 @@ filegroup(
 # What every Dispatch Playwright target reads, whatever it runs: the group inputs, the workspace's
 # install inputs and the API documents and harness fixtures of contracts. The test legs of ci.yaml
 # read a test that reaches this label as a Playwright target (.github/scripts/ci-targets/targets.py,
-# PLAYWRIGHT_DATA), and build the contracts bundle and declare the browser runtime for its leg.
+# PLAYWRIGHT_DATA), and install the workspace's packages and declare the browser runtime for its leg.
 filegroup(
     name = "e2e_data",
     testonly = True,
@@ -720,15 +720,35 @@ filegroup(
     ],
 )
 
-# The start of each browser target's command, after any run identity reader: it exports
-# what Bazel built for the leg, from its runfiles, as the variables the harness reads
+# The start of every Playwright target's command, after any run identity reader: it puts the
+# contracts bundle and the generated API documents Bazel built (//packages/contracts:dispatch_dist,
+# :api_generated) where the checkout's @legion/contracts resolves them
+# (.github/scripts/dispatch-browser-contracts.sh), since Playwright's Node runner loads the package
+# from the checkout, so the run reads the bytes its key holds and no leg builds them.
+_CONTRACTS = [
+    "../../.github/scripts/dispatch-browser-contracts.sh",
+    "--dist",
+    "$(rlocationpath //packages/contracts:dispatch_dist)",
+    "--generated",
+    "$(rlocationpath //packages/contracts:api_generated)",
+    "--",
+]
+
+_CONTRACTS_DATA = [
+    "//.github/scripts:dispatch-browser-contracts.sh",
+    "//packages/contracts:api_generated",
+    "//packages/contracts:dispatch_dist",
+]
+
+# The rest of the start of each browser target's command that runs a stack: it exports what Bazel
+# built for the leg, from its runfiles, as the variables the harness reads
 # (.github/scripts/dispatch-browser-built-inputs.sh lists them), so no leg reads a build of the
 # job's own and no leg builds one. _FULL_BUILT adds the historical web app the full lane reads,
 # and _VERIFIED_GITHUB_BUILT the webhook listener, its fixturebuckets and the signed-IAP server
 # that :e2e_verified_github's rows run.
 # A leg names each in its own data (_BUILT_DATA, _FULL_BUILT_DATA, _VERIFIED_GITHUB_BUILT_DATA),
 # where $(rlocationpath) finds it.
-_BUILT_OPTIONS = [
+_BUILT_OPTIONS = _CONTRACTS + [
     "../../.github/scripts/dispatch-browser-built-inputs.sh",
     "--web-dist",
     "$(rlocationpath :web_dist)",
@@ -738,11 +758,15 @@ _BUILT_OPTIONS = [
 
 _BUILT = _BUILT_OPTIONS + ["--"]
 
-_BUILT_DATA = [
+# What the built-inputs options read. The host browser targets (_HOST_BROWSER_BEFORE) take it
+# without _CONTRACTS_DATA, since each builds its contracts in the copy it runs in.
+_BUILT_INPUTS_DATA = [
     ":web_dist",
     "//.github/scripts:dispatch-browser-built-inputs.sh",
     "//packages/envoy:dispatch_e2e_binaries",
 ]
+
+_BUILT_DATA = _CONTRACTS_DATA + _BUILT_INPUTS_DATA
 
 _FULL_BUILT = _BUILT_OPTIONS + [
     "--legacy-web-build",
@@ -758,7 +782,7 @@ _VERIFIED_GITHUB_BUILT = _BUILT_OPTIONS + [
     "--",
 ]
 
-_VERIFIED_GITHUB_BUILT_DATA = _BUILT_DATA + ["//packages/envoy:dispatch_e2e_verified_github_binaries"]
+_VERIFIED_GITHUB_BUILT_DATA = _BUILT_INPUTS_DATA + ["//packages/envoy:dispatch_e2e_verified_github_binaries"]
 
 # setup-bazel writes the run identity outside the test key; the wrapper reads it only on execution.
 _RUN_IDENTITY = "../../.github/scripts/dispatch-browser-run-identity.sh"
@@ -1055,7 +1079,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "packages/dispatch",
             "--",
             _RUN_IDENTITY,
-        ] + ((_FULL_BUILT if lane == "full" else _BUILT) if group["mode"] == "real" else []) + [
+        ] + ((_FULL_BUILT if lane == "full" else _BUILT) if group["mode"] == "real" else _CONTRACTS) + [
             "../../.github/scripts/dispatch-browser-shard-suite.sh",
             "--target",
             str(group["number"]),
@@ -1078,7 +1102,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
                 allow_empty = True,
             ) if group["mode"] == "stub" else []
         ) + (
-            ((_FULL_BUILT_DATA if lane == "full" else _BUILT_DATA) + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
+            ((_FULL_BUILT_DATA if lane == "full" else _BUILT_DATA) + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"] + _CONTRACTS_DATA
         ),
         env = _WITNESS_SERVER_ENV if "e2e/concurrent-witness.e2e.ts" in group["specs"] else {},
         env_inherit = _CI_IDENTITY + [
@@ -1180,10 +1204,11 @@ test_suite(
 
 # The multiprocess job (the full lane), against the harness's Postgres in Docker
 # (e2e/multiprocess-run.sh): the two-builds rows with B serving the previous release's dashboard
-# and the retention build on DISPATCH_E2E_RETENTION_BUILD; then the dashboard against two server
-# processes; then a sign-in across them. Where the multiprocess job's steps prepared the previous
-# release, the retention build and the stall directory (RUNNER_TEMP reaches the target), it reads
-# theirs; otherwise it prepares all three under its own $TEST_TMPDIR, the previous release with
+# and the retention build on DISPATCH_E2E_RETENTION_BUILD; then two concurrent, one-worker
+# dashboard shards, each against its own two-server stack; then a sign-in across them. Where the
+# job's steps prepared the previous release, retention build and stall directory (RUNNER_TEMP
+# reaches the target), it reads theirs; otherwise it prepares all three under its own $TEST_TMPDIR,
+# the previous release with
 # //packages/envoy/scripts:dispatch_build_prepare, so it needs no other test to run first.
 # leg-prepare:dispatch-host, on it and on each target below that takes its Chromium and Postgres
 # from the leg: before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this
@@ -1363,7 +1388,7 @@ bun_script_test(
         "--",
         "e2e/multiprocess-witness-run.sh",
     ],
-    data = _BUILT_DATA + [
+    data = _BUILT_INPUTS_DATA + [
         _RUN_IDENTITY_DATA,
         "e2e/concurrent-witness.multiprocess.e2e.ts",
         ":e2e_harness_data",

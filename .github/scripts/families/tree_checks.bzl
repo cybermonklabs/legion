@@ -202,8 +202,9 @@ def tree_checks_targets():
         tools = ["jq"],
     )
 
-    # Job test-arm64: the private-name check's term list, whose cases read JSON with the declared jq.
-    # Its audited-match cases copy six files of the compound-engineering package from the install
+    # Job test-arm64: the private-name check's term list and private-names.yaml's choice of the
+    # rules its text step applies (private-names-text-rules.sh); its cases read JSON with the declared
+    # jq. Its audited-match cases copy six files of the compound-engineering package from the install
     # the Bun runner puts in the target's copy (bazel/bun/runner.sh), so they read the files
     # bun.lock pins.
     bun_script_test(
@@ -218,6 +219,7 @@ def tree_checks_targets():
             "check-private-names-terms.test.sh",
             "check-private-names-test-lib.sh",
             "gh-read.sh",
+            "private-names-text-rules.sh",
             "test-lib.sh",
         ],
         directory = "",
