@@ -97,7 +97,7 @@ type backfillRead struct {
 // process's exit code: 2 where a head's installation has no reading, 1 where an installation was
 // refused or stopped or a head's read failed, else 0.
 func (r *ciBackfillRun) run(ctx context.Context) int {
-	ctx = githubrate.WithCaller(ctx, ciBackfillCaller)
+	_ = githubrate.WithCaller
 	r.started = r.pace.clock.Now().UTC()
 	heads, err := listBackfillHeads(ctx, r.pool, r.statusesOnly, r.started)
 	if err != nil {
