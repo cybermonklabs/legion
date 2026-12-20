@@ -1433,6 +1433,10 @@ def from_bep(directory, run_id, checkout, units_file):
         raise Failed(f"UNKNOWN: {error}") from error
     if older:
         print(f"coverage-list: {older}", file=sys.stderr)
+    # A pull request's run whose gate decided that it tests nothing ran no leg: it covers nothing,
+    # which is what it means, not a partial sample (leg_selection.gate_decision).
+    if not started and leg_selection.gate_decision(directory, run_id) not in (None, "test"):
+        return Listing()
     legs = []
     for where, leg in bep_legs(directory, units, started):
         bep = Path(directory) / leg.artifact / "ordinary" / "bep.json"

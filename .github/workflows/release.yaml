@@ -16,6 +16,7 @@ on:
       - "packages/claude-envoy/**"
       - "packages/proof-editor/package.json"
       - "packages/proof-editor/proof-sdk-*.tgz"
+      - "packages/design/package.json"
       - "packages/dispatch/package.json"
       - "packages/dispatch/e2e/package.json"
       - "packages/test-fixtures/package.json"
@@ -103,13 +104,13 @@ env:
   PI_LEGION_VERSION_ARGS: >-
     --first-npm @sjawhar/pi-legion-envoy
     --patch-path skills/legion-fast-feedback/ --patch-path skills/legion-plan-review/
-    --patch-path skills/legion-pr-state/ --patch-path skills/legion-stalled-work/
+    --patch-path skills/legion-stalled-work/
     --patch-path skills/legion-retro/
     --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
     --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-legion/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
-    skills/legion-fast-feedback/ skills/legion-plan-review/ skills/legion-pr-state/
+    skills/legion-fast-feedback/ skills/legion-plan-review/
     skills/legion-stalled-work/
     skills/legion-retro/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
@@ -135,7 +136,9 @@ env:
     packages/envoy/cipheraddr/ packages/envoy/cipherclient/
     packages/envoy/dispatchblocks/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
-    packages/envoy/internal/cipher/oauthwire/ packages/envoy/internal/cipherclient/
+    packages/envoy/internal/cipher/githubname/ packages/envoy/internal/cipher/oauthwire/
+    packages/envoy/internal/cipher/proof/ packages/envoy/internal/cipher/record/
+    packages/envoy/internal/cipherclient/
     packages/envoy/internal/clock/ packages/envoy/internal/contracts/ packages/envoy/internal/ctxlock/
     packages/envoy/internal/dispatch/bytelru/ packages/envoy/internal/dispatch/itemblocks/
     packages/envoy/internal/dispatch/memorybudget/ packages/envoy/internal/dispatch/model/ packages/envoy/internal/dispatch/pmdoc/

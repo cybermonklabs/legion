@@ -265,8 +265,8 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: "Check no file names the private deployment repository, company, internal host
-    # or tailnet host", over every file git tracks, with the rules the script spells alone
+    # Job test-arm64: "Check no file names the private deployment repository, company or internal
+    # host", over every file git tracks, with the rules the script spells alone
     # (PRIVATE_NAME_PUBLIC_ONLY): no test holds the deployment's term list.
     harness_test(
         name = "check_private_names",

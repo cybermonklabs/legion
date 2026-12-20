@@ -163,7 +163,7 @@ func TransferTopicKeySubject(sid, transferID, topic string) (string, error) {
 func DecodeTransferTopic(value []byte, topic string) (string, error) {
 	subject := string(value)
 	if !validFollowedSubject(subject) {
-		return "", fmt.Errorf("native: transfer topic: %q is not a subject under notifications.", subject)
+		return "", fmt.Errorf("native: transfer topic: %q is not a followed subject", subject)
 	}
 	if digest, err := TopicDigest(subject); err != nil || digest != topic {
 		return "", fmt.Errorf("native: transfer topic: the subject's topic digest is not %q", topic)

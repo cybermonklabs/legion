@@ -4,7 +4,7 @@
 # named paths such as the built site), file names, and a pull request's title, body, branch name,
 # commits (each one's message), issue comments, reviews and review comments; and
 # `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title fails, and
-# beside a check of a text that reads stdin. The deployment's own term list, the script's fifth
+# beside a check of a text that reads stdin. The deployment's own term list, the script's fourth
 # rule, has a harness of its own, check-private-names-terms.test.sh; the fixtures, the name pieces
 # and the stand-in GitHub API both read are check-private-names-test-lib.sh's.
 #
@@ -151,28 +151,11 @@ for index in "${!namespaces[@]}"; do
   check "namespace-$index passes" "$(is "$status" 0)"
 done
 
-echo "case: a Tailscale MagicDNS host is refused, whatever its case"
-# shellcheck disable=SC2034 # read by name through assert_each_refused's nameref
-tailnet_hosts=(
-  "https://nats.$tailnet_label.$tailnet_suffix:4222"
-  "https://nats.${tailnet_label^^}.$tailnet_suffix:4222"
-  "https://nats.$tailnet_label.${tailnet_suffix^^}"
-  "https://a.$tailnet_example.$tailnet_suffix and https://b.$tailnet_label.$tailnet_suffix"
-  "see _nats.$tailnet_label.${tailnet_suffix}_ in italics"
-  "NATS_$tailnet_label.$tailnet_suffix"
-)
-assert_each_refused tailnet "names a Tailscale MagicDNS host" tailnet_hosts
-
-echo "case: the reserved example tailnet passes, under any machine name, and a longer word is not" \
-  "mistaken for one"
-root=$(fixture public-tailnet)
+echo "case: a Tailscale MagicDNS host passes, since no rule reads it"
+root=$(fixture tailnet-host)
 {
-  printf 'https://nats.%s.%s:4222\n' "$tailnet_example" "$tailnet_suffix"
-  printf 'https://example-host-mx.%s.%s\n' "$tailnet_example" "$tailnet_suffix"
-  printf 'nats://<tailnet>.%s:4222\n' "$tailnet_suffix"
-  printf 'nats://<name>.<tailnet>.%s:4222\n' "$tailnet_suffix"
-  printf 'host.%s.%swork, a longer word the boundary must not mistake for one\n' \
-    "$tailnet_label" "$tailnet_suffix"
+  printf 'https://nats.%s.%s:4222\n' "$tailnet_label" "$tailnet_suffix"
+  printf 'NATS_%s.%s\n' "$tailnet_label" "$tailnet_suffix"
 } > "$root/docs/notes.md"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
@@ -470,6 +453,15 @@ check "does not print the title" "$(is "$(contains "$out" 'Keep the inbox order'
 
 run_pr_text "feat!: keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a breaking change with no scope passes" "$(is "$status" 0)"
+
+for marker in '[skip ci]' '[CI Skip]' '[no ci]' '[skip actions]' '[actions skip]'; do
+  run_pr_text "fix(dispatch): keep the inbox order $marker" "Refs LEGION-7" "fix: keep the order"
+  check "a title holding $marker fails" "$(is "$status" 1)"
+  check "  and says GitHub starts no push run of it" \
+    "$(contains "$out" '^::error::PR title holds a CI skip marker')"
+done
+run_pr_text "fix(dispatch): skip ci in the inbox order" "Refs LEGION-7" "fix: keep the order"
+check "a title that names skipping without a marker passes" "$(is "$status" 0)"
 
 echo "case: an edit after the event: the pull request's title and body as they are now are checked"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"

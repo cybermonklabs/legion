@@ -494,6 +494,10 @@ type SessionConsumerStart struct {
 	// Gap is set when StartSeq is below the stream's first sequence: messages the consumer would
 	// have delivered from StartSeq have aged out of the stream or been discarded.
 	Gap bool
+	// Clamped is set when create moved a start past the sequence after the stream's last to the
+	// stream's first sequence. It is set only once the server confirmed the create, when create
+	// writes the WARN line of that clamp.
+	Clamped bool
 	// StreamID is the stream's identity (StreamIDMetadataKey) as the call read it, when it created
 	// the consumer; "" when the stream carries none.
 	StreamID string
@@ -761,7 +765,10 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		// certain once the delete lands, so it is reported then, before the create: a create that
 		// fails leaves the next call to create the consumer at the pending start with the filter
 		// it is given, and that call reads no deleted consumer to count against.
-		passedOver = s.passedOverBy(ctx, name, info, filters, startSeq)
+		passedOver, err = s.passedOverBy(ctx, name, info, filters, startSeq)
+		if err != nil {
+			return SessionConsumerStart{}, err
+		}
 		s.setPendingStart(name, startSeq)
 		if err := s.delete(ctx, name); err != nil {
 			// A delete with no answer may have landed: it is read back, and the loss reported
@@ -1283,11 +1290,22 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 // carries and a session's resume point names, and ErrNoStreamID for a stream that carries none
 // (sessionStreamState.streamID), as Client.StreamID does.
 func (s *SessionConsumers) StreamID(ctx context.Context) (string, error) {
+	id, _, err := s.StreamIDAndLastSequence(ctx)
+	return id, err
+}
+
+// StreamIDAndLastSequence returns the stream's identity, as StreamID does, and the last sequence
+// the stream stored, both from one read of the stream's state (streamState), as
+// Client.StreamIDAndLastSequence does: a stream with no identity returns its last sequence with
+// ErrNoStreamID. A registration reads both, to judge its resume point against the stream's end
+// (cmd/listener consumerFor).
+func (s *SessionConsumers) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return state.streamID()
+	id, err := state.streamID()
+	return id, state.lastSeq, err
 }
 
 // sessionConsumerTarget names sessionID's consumer and reduces subjects to its filters
@@ -1404,7 +1422,10 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 	}
 	// nats-server goes on from the consumer's position with the new filters, so a message the
 	// consumer has not delivered on a subject they drop is never delivered.
-	passedOver := s.passedOverBy(ctx, name, info, filters, max(info.Delivered.Stream, ackFloor(info))+1)
+	passedOver, err := s.passedOverBy(ctx, name, info, filters, max(info.Delivered.Stream, ackFloor(info))+1)
+	if err != nil {
+		return false, err
+	}
 	if _, err := s.upsert(ctx, name, next, "update"); err != nil {
 		return false, err
 	}
@@ -1492,10 +1513,11 @@ func (s *SessionConsumers) reportUnansweredDelete(ctx context.Context, sessionID
 // from stream sequence from on, read on the subject itself (pendingOn), so the count is that
 // subject's own whatever the new filter adds or keeps. A subject a new one contains, as
 // notifications.team.foo replaced by notifications.team.>, passes nothing over, and a subject
-// with no message waiting on it is left out. It reads nothing when no narrowed hook is set.
-func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *jetstream.ConsumerInfo, filters []string, from uint64) map[string]uint64 {
+// with no message waiting on it is left out. A connection loss returns no counts, so the caller
+// retries before it changes the filter. It reads nothing when no narrowed hook is set.
+func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *jetstream.ConsumerInfo, filters []string, from uint64) (map[string]uint64, error) {
 	if s.narrowed == nil {
-		return nil
+		return nil, nil
 	}
 	var dropped []string
 	for _, subject := range append(slices.Clone(info.Config.FilterSubjects), info.Config.FilterSubject) {
@@ -1505,11 +1527,15 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 	}
 	passedOver := map[string]uint64{}
 	for _, subject := range dropped {
-		if pending := s.pendingOn(ctx, name, subject, from); pending > 0 {
+		pending, err := s.pendingOn(ctx, name, subject, from)
+		if err != nil {
+			return nil, err
+		}
+		if pending > 0 {
 			passedOver[subject] = pending
 		}
 	}
-	return passedOver
+	return passedOver, nil
 }
 
 // passedOverConsumerPrefix begins the name of the consumer pendingOn counts through, in place of
@@ -1519,9 +1545,10 @@ const passedOverConsumerPrefix = "p-"
 
 // pendingOn is how many messages the stream holds on subject from stream sequence from on: it
 // creates a consumer of its own on the stream, filtering on subject alone and starting at from,
-// reads the count the server answers it has to deliver (NumPending), and deletes it. A count that
-// cannot be read is logged and answered as 0, so the change of the filter it was read for goes on.
-func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, from uint64) uint64 {
+// reads the count the server answers it has to deliver (NumPending), and deletes it. A connection
+// loss is returned for the caller's unlocked retry; any other failure is logged and answered as 0,
+// so the filter change goes on.
+func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, from uint64) (uint64, error) {
 	counter := passedOverConsumerPrefix + strings.TrimPrefix(name, sessionConsumerPrefix)
 	info, err := s.upsert(ctx, counter, jetstream.ConsumerConfig{
 		Name:              counter,
@@ -1534,15 +1561,18 @@ func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, 
 		Replicas:          1,
 	}, "create")
 	if err != nil {
+		if errors.Is(err, ErrRequestLostWithConnection) {
+			return 0, err
+		}
 		s.logger.Warn("bus: the messages a session consumer's filter change passes over on a subject could not be counted",
 			slog.String("consumer", name), slog.String("subject", subject), slog.String("error", err.Error()))
-		return 0
+		return 0, nil
 	}
 	if err := s.delete(ctx, counter); err != nil {
 		s.logger.Warn("bus: the consumer that counted a subject's messages was not deleted; the server removes it once it is idle",
 			slog.String("consumer", counter), slog.String("error", err.Error()))
 	}
-	return info.NumPending
+	return info.NumPending, nil
 }
 
 // updated is the correction of current, a session consumer's configuration as the server answers
@@ -1611,9 +1641,10 @@ type consumerStart struct {
 // Whatever its source, the start is never past the sequence after the stream's last: a start past
 // the end of the read it was fixed from is held to a second read (pastStreamEnd), and is set to
 // that read's first sequence (firstStart) only when it is past that read's end too. The read
-// pastStreamEnd returns is the one the answer's Gap and StreamID come from. So a start that is not
-// past the stream's real end is never moved, and the answer's StartSeq and AckFloor are the
-// clamped start and the sequence before it.
+// pastStreamEnd returns is the one the answer's Gap and StreamID come from. A start that is not
+// past the stream's real end is never moved. A clamped create reports the moved start as StartSeq,
+// the sequence before it as AckFloor, and Clamped true, for which a registration is answered
+// gap: true (cmd/listener consumerFor).
 //
 // The clamp's target is the stream's first sequence, as Kafka's earliest reset policy starts a
 // consumer whose offset is out of range, because a client reports only sequences the server
@@ -1722,7 +1753,7 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 			slog.String("stream_id", bound.id),
 			slog.Uint64("consumer_start", startSeq))
 	}
-	return SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1}, nil
+	return SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1}, nil
 }
 
 // firstOwnMessage is the first sequence the stream holds on sessionID's own agent subject, in

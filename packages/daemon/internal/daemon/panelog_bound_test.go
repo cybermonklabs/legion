@@ -72,7 +72,7 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 		act  func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger)
 	}{
 		{"the outbox provisions a workspace", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
-			r := &outbox{stateDir: rig.stateDir, tokens: outboxTokens{}, log: log, acts: newPaneActs(pane, rig.tools, "")}
+			r := &outbox{stateDir: rig.stateDir, tokens: outboxTokens{}, log: log, acts: newPaneActs(pane, rig.tools, ""), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if err := r.provisionIn(ctx, "DEMO-1", acmeWidgets, "main", false); err != nil {
 				t.Fatalf("the provision whose helper flooded its log: %v", err)
 			}
@@ -80,7 +80,9 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 		{"the outbox prepares a reviewer's launch commits", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
 			r := &outbox{
 				stateDir: rig.stateDir, tokens: outboxTokens{}, log: log, acts: newPaneActs(pane, rig.tools, ""),
-				supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
+				supervisor:    &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+				now: time.Now,
 			}
 			base, head := strings.Repeat("b", 40), strings.Repeat("a", 40)
 			if err := r.ensureReviewObjects(ctx, "DEMO-1", acmeWidgets, rig.tools["git"], base, head); err != nil {
@@ -90,7 +92,7 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 		{"the outbox removes a workspace", func(t *testing.T, rig *paneUserRig, pane *paneuser.Deployment, log *slog.Logger) {
 			// The removal's own lines are its wait for the shared clone's lock, which a pane may
 			// hold: the outbox hands the act its logger as it does a provision's.
-			r := &outbox{stateDir: rig.stateDir, log: log, acts: newPaneActs(pane, rig.tools, "")}
+			r := &outbox{stateDir: rig.stateDir, log: log, acts: newPaneActs(pane, rig.tools, ""), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if err := r.acts.Remove(ctx, rig.workspace, nil, r.removalLines("DEMO-1")); err != nil {
 				t.Fatalf("the removal whose helper flooded its log: %v", err)
 			}
@@ -142,7 +144,7 @@ func TestAHelpersAnswerIsLoggedCutToTheBound(t *testing.T) {
 	reason := "missing " + strings.Repeat("x", paneuser.LineKept)
 	pane := paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone, Reason: reason})}})
 	var logs syncBuffer
-	r := &outbox{stateDir: rig.stateDir, tokens: outboxTokens{}, log: jsonLogger(&logs), acts: newPaneActs(pane, rig.tools, "")}
+	r := &outbox{stateDir: rig.stateDir, tokens: outboxTokens{}, log: jsonLogger(&logs), acts: newPaneActs(pane, rig.tools, ""), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 	if err := r.provisionIn(context.Background(), "DEMO-1", acmeWidgets, "main", true); err != nil {
 		t.Fatalf("the provision of a workspace the helper says is missing: %v", err)

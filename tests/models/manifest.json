@@ -270,6 +270,8 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "contextRetiredGapSeen", "kind": "witness" },
@@ -347,15 +349,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restore-direct",
+      "id": "delivery-promise-restore-streams-direct-unregistered",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores both streams or envoy_fanout, publishing a direct message alone, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores both streams, publishing a direct message alone, with the restore before N's registration, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restoreDirectRow",
+        "module": "restoreStreamsDirectUnregisteredRow",
         "tests": []
       },
       "properties": [
@@ -366,6 +368,8 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -382,14 +386,9 @@
           "violates": "deliveredOrGap"
         },
         {
-          "name": "fanout-rebuild-from-newer-position",
-          "patch": "tests/models/delivery-promise/faults/fanout-rebuild-from-newer-position.patch",
-          "violates": "deliveredOrGap"
-        },
-        {
-          "name": "activation-at-kept-marker",
-          "patch": "tests/models/delivery-promise/faults/activation-at-kept-marker.patch",
-          "violates": "deliveredOrGap"
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
@@ -406,15 +405,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restore-topic",
+      "id": "delivery-promise-restore-streams-direct-registered",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores both streams or envoy_fanout, publishing a B message alone, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores both streams, publishing a direct message alone, with the restore after N's registration, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restoreTopicRow",
+        "module": "restoreStreamsDirectRegisteredRow",
         "tests": []
       },
       "properties": [
@@ -425,6 +424,8 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -436,16 +437,21 @@
           "violates": "deliveredOrGap"
         },
         {
-          "name": "fanout-rebuild-from-newer-position",
-          "patch": "tests/models/delivery-promise/faults/fanout-rebuild-from-newer-position.patch",
+          "name": "activation-at-kept-marker",
+          "patch": "tests/models/delivery-promise/faults/activation-at-kept-marker.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "2G" }
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
@@ -455,15 +461,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-notifications-restore",
+      "id": "delivery-promise-restore-streams-topic",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores ENVOY_NOTIFICATIONS alone, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores both streams, publishing a B message alone, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "notificationsRestoreRow",
+        "module": "restoreStreamsTopicRow",
         "tests": []
       },
       "properties": [
@@ -474,6 +480,155 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "rebuild-from-newer-checkpoint",
+          "patch": "tests/models/delivery-promise/faults/rebuild-from-newer-checkpoint.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-fanout",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores envoy_fanout, publishing a direct or B message, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restoreFanoutRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "fanout-rebuild-from-newer-position",
+          "patch": "tests/models/delivery-promise/faults/fanout-rebuild-from-newer-position.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-notifications-restore-direct",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores ENVOY_NOTIFICATIONS alone, publishing a direct message alone, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "notificationsRestoreDirectRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-notifications-restore-topic",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores ENVOY_NOTIFICATIONS alone, publishing a B message alone, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "notificationsRestoreTopicRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -498,13 +653,18 @@
           "name": "affected-by-replacing-registration",
           "patch": "tests/models/delivery-promise/faults/affected-by-replacing-registration.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "2G" }
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
@@ -514,15 +674,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restart-restore-direct",
+      "id": "delivery-promise-restart-restore-direct-kept",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the fan-out owner, then restores both streams, publishing a direct message alone, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams, publishing a direct message alone, with a snapshot that keeps the owner's mailbox fence in force, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restartRestoreDirectRow",
+        "module": "restartRestoreDirectKeptRow",
         "tests": []
       },
       "properties": [
@@ -533,6 +693,156 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "restart-keeps-old-term",
+          "patch": "tests/models/delivery-promise/faults/restart-keeps-old-term.patch",
+          "violates": "rolledBackOwnerStoresNothing"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-restore-direct-older-unregistered",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams, publishing a direct message alone, with a snapshot that puts an older mailbox fence back, before N's registration, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartRestoreDirectOlderUnregisteredRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "forced-restart-keeps-pre-stop-position",
+          "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-restore-direct-older-registered-copy-lost",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams after N's registration, publishing a direct message alone, with a snapshot of ENVOY_MAILBOXES that puts an older mailbox fence back and a snapshot of ENVOY_NOTIFICATIONS that loses the restart's copy fence, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartRestoreDirectOlderRegisteredCopyLostRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-restore-direct-older-registered-copy-kept-k0",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams after N's registration, publishing a direct message alone, with a snapshot of ENVOY_MAILBOXES that puts an older mailbox fence back and keeps no message, and a snapshot of ENVOY_NOTIFICATIONS that keeps the restart's copy fence, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartRestoreDirectOlderRegisteredCopyKeptK0Row",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -558,15 +868,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restart-restore-topic",
+      "id": "delivery-promise-restart-restore-direct-older-registered-copy-kept-k1",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the fan-out owner, then restores both streams, publishing a B message alone, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams after N's registration, publishing a direct message alone, with a snapshot of ENVOY_MAILBOXES that puts an older mailbox fence back and keeps one message, and a snapshot of ENVOY_NOTIFICATIONS that keeps the restart's copy fence, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restartRestoreTopicRow",
+        "module": "restartRestoreDirectOlderRegisteredCopyKeptK1Row",
         "tests": []
       },
       "properties": [
@@ -577,6 +887,207 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "forced-restart-keeps-pre-stop-position",
+          "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams after N's registration, publishing a direct message alone, with a snapshot of ENVOY_MAILBOXES that puts an older mailbox fence back and keeps two messages or more, and a snapshot of ENVOY_NOTIFICATIONS that keeps the restart's copy fence, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartRestoreDirectOlderRegisteredCopyKeptK2UpRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "forced-restart-keeps-pre-stop-position",
+          "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-restore-topic-kept",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams, publishing a B message alone, with a snapshot that keeps the owner's mailbox fence in force, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartRestoreTopicKeptRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "restart-keeps-old-term",
+          "patch": "tests/models/delivery-promise/faults/restart-keeps-old-term.patch",
+          "violates": "rolledBackOwnerStoresNothing"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-restore-topic-older-copy-lost",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams, publishing a B message alone, with a snapshot of ENVOY_MAILBOXES that puts an older mailbox fence back and a snapshot of ENVOY_NOTIFICATIONS that loses the restart's copy fence, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartRestoreTopicOlderCopyLostRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-restore-topic-older-copy-kept-k0",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams, publishing a B message alone, with a snapshot of ENVOY_MAILBOXES that puts an older mailbox fence back and keeps no message, and a snapshot of ENVOY_NOTIFICATIONS that keeps the restart's copy fence, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartRestoreTopicOlderCopyKeptK0Row",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" },
         { "name": "storeLossGapSeen", "kind": "witness" }
@@ -592,7 +1103,7 @@
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "2G" }
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
@@ -602,15 +1113,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restart-fanout-restore",
+      "id": "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the fan-out owner, then restores envoy_fanout, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams, publishing a B message alone, with a snapshot of ENVOY_MAILBOXES that puts an older mailbox fence back and keeps one message or more, and a snapshot of ENVOY_NOTIFICATIONS that keeps the restart's copy fence, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restartFanoutRestoreRow",
+        "module": "restartRestoreTopicOlderCopyKeptK1UpRow",
         "tests": []
       },
       "properties": [
@@ -621,6 +1132,59 @@
         { "name": "formerOwnerRefused", "kind": "hold" },
         { "name": "ackAfterDurable", "kind": "hold" },
         { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "forced-restart-keeps-pre-stop-position",
+          "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-fanout-restore-direct",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores envoy_fanout, publishing a direct message alone, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartFanoutRestoreDirectRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
         { "name": "deliveredSeen", "kind": "witness" },
         { "name": "retentionGapSeen", "kind": "witness" }
       ],
@@ -629,13 +1193,68 @@
           "name": "restart-keeps-pre-restart-position",
           "patch": "tests/models/delivery-promise/faults/restart-keeps-pre-restart-position.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
         }
       ],
       "depths": {
         "ci": {
           "limit": "5m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "2G" }
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-fanout-restore-topic",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores envoy_fanout, publishing a B message alone, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartFanoutRestoreTopicRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "restart-keeps-pre-restart-position",
+          "patch": "tests/models/delivery-promise/faults/restart-keeps-pre-restart-position.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },

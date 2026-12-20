@@ -1,0 +1,26 @@
+The click helpers keep the suite's 40 s post-trial deadline whatever bounds their caller passes.
+It fails, at `fast`'s bounds, the rows of issue-details.diagnostic.stub.e2e.ts that time that
+deadline: "<helper> keeps its post-trial deadline when a held control's retry wedges the
+renderer" for both helpers, and "a held control with slow answering probes keeps the generic
+helper's post-trial deadline".
+
+--- a/packages/dispatch/e2e/settled.ts
++++ b/packages/dispatch/e2e/settled.ts
+@@ -240,7 +240,7 @@ export async function clickWithRendererDiagnosis(
+   bounds: ClickBounds = clickBounds
+ ): Promise<void> {
+   await waitBeforeClick(what, control.page(), control.click({ trial: true }), bounds);
+-  const deadline = performance.now() + bounds.postTrialTimeoutMs;
++  const deadline = performance.now() + clickBounds.postTrialTimeoutMs;
+   const clickCompletionTimeoutMs = bounds.clickActionTimeoutMs + clickWatchdogMarginMs;
+   let clickBudgetMs = remainingTime(bounds, deadline, clickCompletionTimeoutMs);
+   for (let attempt = 0; attempt < 2; attempt += 1) {
+@@ -278,7 +278,7 @@ export async function clickExpandedControl(
+ ): Promise<void> {
+   const expectedAttribute = expected === "open" ? "true" : "false";
+   await waitBeforeClick(what, control.page(), control.click({ trial: true }), bounds);
+-  const deadline = performance.now() + bounds.postTrialTimeoutMs;
++  const deadline = performance.now() + clickBounds.postTrialTimeoutMs;
+   const clickCompletionTimeoutMs = bounds.clickActionTimeoutMs + clickWatchdogMarginMs;
+   let clickBudgetMs = remainingTime(bounds, deadline, clickCompletionTimeoutMs);
+   for (let attempt = 0; attempt < 2; attempt += 1) {

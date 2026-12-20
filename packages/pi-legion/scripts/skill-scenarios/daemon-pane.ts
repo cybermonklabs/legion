@@ -19,7 +19,7 @@
  * prompt a launch of any role starts with, and `composeStepPrompt` the prompt a launch of a step
  * of a role of the rig's deployment starts with.
  */
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { LegionRole } from "@legion/contracts";
@@ -38,13 +38,41 @@ const PROGRAM = path.join(import.meta.dir, "daemon-pane.go");
 /** The test file daemon-pane.test.ts builds the program with (`goInDaemonModule`'s `test`). */
 export const PROGRAM_TEST = path.join(import.meta.dir, "testdata", "daemon-pane_test.go");
 
+/** The daemon module's table of its top-level keys, a path of the module. */
+export const KEY_TABLE = "internal/config/keytable.go";
+
+/** The one transform of a key table that drops a key's row (key-table-without.sh), which
+ * daemon-pane-build.sh builds the program against too. */
+const KEY_TABLE_WITHOUT = path.join(import.meta.dir, "key-table-without.sh");
+
+/** The key whose row daemon-pane-build.sh also builds the program without, as
+ * `daemon-pane-unkeyed`, beside the table it built it against, `keytable-without-<key>.go`. */
+const UNKEYED = "plan_guidance";
+
+/** `module`'s key table (KEY_TABLE) without the row of `key`: the daemon of a checkout before that
+ * key, read without a clone of one. A table whose row is not one brace block throws, naming why. */
+export function keyTableWithout(module: string, key: string): string {
+  const result = Bun.spawnSync(["bash", KEY_TABLE_WITHOUT, key, path.join(module, KEY_TABLE)], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `key-table-without.sh exited ${result.exitCode}: ${result.stderr.toString().trim()}`
+    );
+  }
+  return result.stdout.toString();
+}
+
 /**
  * What Bazel built of the program in this checkout's daemon module, for `command`, where the run
  * names that build (SKILL_SCENARIOS_DAEMON_PANE: //packages/pi-legion:bun_test names
  * //packages/pi-legion:daemon_pane_programs, read through `prebuiltProgram`) and the call asks for
  * that very build: `module` is this checkout's daemon module, and `files` stands the program alone
- * for a run, or the program and PROGRAM_TEST for a test. Undefined for any other call, which builds
- * its own: another checkout's module, or an overlay of another file.
+ * for a run, or the program and PROGRAM_TEST for a test, or the program and a KEY_TABLE whose bytes
+ * are the ones Bazel built `daemon-pane-unkeyed` against for a run. Undefined for any other call,
+ * which builds its own: another checkout's module, or an overlay of another file.
  */
 function prebuiltFor(
   module: string,
@@ -55,12 +83,24 @@ function prebuiltFor(
   if (programs === undefined || realpathSync(module) !== realpathSync(DAEMON_MODULE)) {
     return undefined;
   }
+  const given = Object.entries(files);
+  const unkeyedTable = path.join(programs, `keytable-without-${UNKEYED}.go`);
+  const table = files[KEY_TABLE];
+  if (
+    command === "run" &&
+    given.length === 2 &&
+    files["cmd/daemon-pane/main.go"] !== undefined &&
+    path.resolve(files["cmd/daemon-pane/main.go"]) === PROGRAM &&
+    table !== undefined &&
+    readFileSync(table).equals(readFileSync(unkeyedTable))
+  ) {
+    return path.join(programs, "daemon-pane-unkeyed");
+  }
   // `string | undefined`: a name of `files` the table does not hold reads as undefined.
   const wanted: Record<string, string | undefined> =
     command === "run"
       ? { "cmd/daemon-pane/main.go": PROGRAM }
       : { "cmd/daemon-pane/main.go": PROGRAM, "cmd/daemon-pane/main_test.go": PROGRAM_TEST };
-  const given = Object.entries(files);
   if (
     given.length !== Object.keys(wanted).length ||
     !given.every(([name, file]) => wanted[name] === path.resolve(file))

@@ -13,13 +13,13 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -208,7 +208,7 @@ func (r *Runtime) ConfirmLaunch(ctx context.Context, loc runtime.Locator) error 
 	defer cancel()
 	for read := 1; ; read++ {
 		u, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 			return fmt.Errorf("confirm %s generation %d: sandbox %s is gone: %w", loc.Claim, generation, name, runtime.ErrLaunchRecordMovedOn)
 		}
 		if err != nil {
@@ -251,7 +251,7 @@ func (r *Runtime) ConfirmLaunch(ctx context.Context, loc runtime.Locator) error 
 		}
 		_, err = r.sandboxClient().Patch(ctx, name, types.MergePatchType, body, metav1.PatchOptions{})
 		switch {
-		case apierrors.IsConflict(err) && read < confirmTries:
+		case fault.Kubernetes(fault.KubeSandboxUpdate, err).RecognizedTransient() && read < confirmTries:
 			continue
 		case err != nil:
 			return fmt.Errorf("confirm %s generation %d on sandbox %s: %w", loc.Claim, generation, name, err)
@@ -493,7 +493,7 @@ func sameTokenProjection(held, want *corev1.ServiceAccountTokenProjection) bool 
 // or does not reach the role's pod lacks nothing: a pod that still carries a token is no pod to
 // replace for a generation told of none.
 func (r *Runtime) movedExchangeIdentity(pod *corev1.Pod, role claim.Role) (movedAddress, bool) {
-	if !r.exchangeIn(podKindFor(role)) {
+	if !r.exchangeIn() {
 		return movedAddress{}, false
 	}
 	broker := r.agentSecrets

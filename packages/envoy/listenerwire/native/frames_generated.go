@@ -258,4 +258,4 @@ const (
 
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
-var streamIDPattern = regexp.MustCompile("^[A-Za-z0-9._-]{1,64}$")
+var streamIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
