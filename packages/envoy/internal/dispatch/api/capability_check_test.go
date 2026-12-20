@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -138,13 +139,16 @@ func capabilityFixture(t *testing.T) storetest.Filled {
 }
 
 // capabilityTwins is two servers on two clones of fill's template, each built with options and
-// newBrokerTokenRigOn, whose verifier takes broker, so a test can set its clock: check answers the
-// capability route and call makes the call it judges, so the call changes nothing the check reads.
+// newBrokerTokenRigOn, whose verifier serves the delegated token, as Dispatch's does
+// (cmd/dispatch's brokerTokenVerifier, serveDelegationForTest), and takes broker, so a test can set
+// its clock: check answers the capability route and call makes the call it judges, so the call
+// changes nothing the check reads.
 // Each server's browser sign-in reads the sessions of its own clone (identity.CookieIdentity). The
 // call server carries no tracer: a write takes locks and writes rows that a check must not. Each
 // rig has its own broker stub; credentialClasses says each class's answer to both.
 func capabilityTwins(t *testing.T, fill storetest.Filled, options testServerOptions, broker ...func(*ciphertoken.Options)) (check, call *brokerTokenRig) {
 	t.Helper()
+	broker = append([]func(*ciphertoken.Options){serveDelegationForTest}, broker...)
 	twin := func(options testServerOptions) *brokerTokenRig {
 		options.store = storetest.OpenFilled(t, fill)
 		options.identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(options.store.Pool)}
@@ -251,6 +255,13 @@ func credentialClasses(t *testing.T, issuer *serviceTokenIssuer, cut asof.Cut, r
 	// person but is refused that person's own decisions (personPodDecisionRefusal).
 	pod := personScopedTokenAnswer(caller.jkt)
 	pod.PersonPod = true
+	// The broker's registered-session delegation: its subject is the session it proves, and its
+	// act is the Legion daemon of the one project it names. It reads as that session and writes
+	// only text answers in that project (delegationAdmits, delegatedTargetRefusal).
+	delegated := personScopedTokenAnswer(caller.jkt)
+	delegated.Subject, delegated.Scope = brokerTestSession, ""
+	delegated.ProjectScope, delegated.Projects = ciphertoken.ProjectScopeDelegated, []string{brokerTestProject}
+	delegated.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + brokerTestProject}
 	return []credentialClass{
 		{name: "browser", request: browser},
 		{name: "person-broker", session: brokerTestSession, request: broker("person", personScopedTokenAnswer(caller.jkt))},
@@ -260,6 +271,7 @@ func credentialClasses(t *testing.T, issuer *serviceTokenIssuer, cut asof.Cut, r
 		{name: "box-sign-in", session: brokerTestSession, request: broker("box", signInApproveAnswer(caller.jkt))},
 		{name: "results-only", session: brokerTestSession, request: broker("results", resultsOnlyToken(caller.jkt, resultsTokenProject))},
 		{name: "approve-only", session: brokerTestSession, request: broker("approve", approveOnlyAnswer(caller.jkt))},
+		{name: "delegated", session: brokerTestSession, request: broker("delegated", delegated)},
 		{name: "read-only-broker", session: brokerTestSession, request: broker("reader", readOnlyToken(caller.jkt))},
 		{name: "cut", session: brokerTestSession, request: broker("cut", cutTokenAnswer(t, caller.jkt, cut))},
 		{name: "read-only-personal", acting: true, request: bearer(readOnlyPersonalToken)},

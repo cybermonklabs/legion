@@ -431,8 +431,8 @@ type resolvedCaller struct {
 // resolvedCredential is the credential of the caller ctx carries (resolvedCallerKey) where that
 // caller resolved, and nil otherwise: for a context that carries no caller, for a caller whose
 // credential did not resolve (resolvedCaller.err), and for a caller with no credential. It is the
-// one read of the caller the limited-token gate's three checks share (refuseLimitedToken):
-// readOnlyCredential, approveOnlyRequest and resultsOnlyRequest.
+// one read of the caller the limited-token gate (refuseLimitedToken), the project check
+// (withinProjectScope), readOnlyCredential, approveOnlyRequest and delegatedRequest share.
 func resolvedCredential(ctx context.Context) *model.Credential {
 	caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
 	if caller.err != nil {
@@ -746,6 +746,8 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	switch {
 	case human:
 		return model.CanonicalLogin(actor.ID)
+	case actor.Credential != nil && actor.Credential.Delegated:
+		return "delegation:" + strconv.Quote(actor.Credential.Session) + ":" + strconv.Quote(actor.Credential.ActingSession)
 	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.CI != nil:
 		return "ci-run:" + actor.Credential.CI.Repository + "#" + strconv.FormatInt(actor.Credential.CI.CheckRun, 10)
 	case actor.Owner != nil:

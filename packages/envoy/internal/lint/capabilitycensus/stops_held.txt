@@ -7,6 +7,7 @@ atcall api.blankUploadRefusal	api.blankUploadRefusal 400 ARTIFACT_INPUT	1
 atcall api.blankUploadRefusal	api.blankUploadRefusal 400 ARTIFACT_KIND_MISMATCH	1
 atcall api.blankUploadRefusal	api.blankUploadRefusal 400 ARTIFACT_ROLE_NAME	1
 atcall api.claimBlockedBy	api.claimBlockedBy 409 ISSUE_CLAIMED	2
+atcall api.delegatedReplierRefusal	api.delegatedReplierRefusal 403 DELEGATION_ONLY_TOKEN	1
 atcall api.findWrittenNode	api.blockIndexOwed 409 BLOCK_INDEX_OWED	1
 atcall api.findWrittenNode	api.findWrittenNode 409 NODE_GONE	1
 atcall api.heldProjectKeyRefusal	api.heldProjectKeyRefusal 409 PROJECT_EXISTS	2
@@ -2132,6 +2133,7 @@ walk api.decodeV2Body	api.decodeJSONValue 400 INVALID_JSON	2
 walk api.decodeV2Body	api.dependencyFaultFirst 400 INVALID_JSON	1
 walk api.decodeV2Body	api.unstorableText 400 INVALID_UTF8	1
 walk api.decodeV2Body	api.unstorableText 400 NUL_CHARACTER	1
+walk api.decodeV2Body	caller api.server.delegatedWriteRefusal	1
 walk api.decodeV2Body	caller api.server.judgeStep	2
 walk api.decodeV2Body	caller api.v2Decoder.readJSON	1
 walk api.displayTreeReader.storeOf	caller api.displayTreeReader.resolve	1

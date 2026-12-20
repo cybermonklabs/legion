@@ -419,6 +419,10 @@ func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.H
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if decoded, ok := decodedV2(r); ok && decoded.bodyRead && delegatedRequest(r) {
+			handler(w, r)
+			return
+		}
 		decoded, err := decoder.readBody(r)
 		if err != nil {
 			s.writeV2DecodeError(w, r, err)
@@ -983,11 +987,7 @@ func checkV2Body(body requestBody) error {
 // as the bytes that were read. A route whose body the decoder does not read (none, bytes the
 // handler reads itself) is answered r carrying no body.
 func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
-	decoded := &v2Request{}
-	if read, ok := decodedV2(r); ok {
-		copied := *read
-		decoded = &copied
-	}
+	decoded := heldV2Request(r)
 	body := d.route.Body
 	switch body.Kind {
 	case bodyJSON, bodyStateUnion, bodyKindUnion:
@@ -1005,20 +1005,19 @@ func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
 	return withDecodedV2(r, decoded), nil
 }
 
-// readJSON reads a JSON body, an object or a union of objects, once, into a buffer bounded by the
-// row's BodyLimit; decodes it (decodeV2Body); and puts the bytes back as r.Body for the layers
-// behind it. A member the type does not declare is ignored and logged (logUndeclaredMembers), as
-// decodeJSON does.
+// heldV2Request is a copy of what the decoder has read of r so far (decodedV2), or an empty one.
+func heldV2Request(r *http.Request) *v2Request {
+	if read, ok := decodedV2(r); ok {
+		copied := *read
+		return &copied
+	}
+	return &v2Request{}
+}
+
+// readJSON reads a JSON body (readJSONBytes), decodes it (decodeV2Body) and keeps it in decoded
+// (keepJSONBody).
 func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
-	body := d.route.Body
-	if body.Optional && r.ContentLength == 0 {
-		decoded.body = reflect.Zero(reflect.TypeOf(body.Type)).Interface()
-		return nil
-	}
-	if refusal := jsonContentTypeRefusal(r); refusal != nil {
-		return refusal
-	}
-	data, err := readBounded(r, d.route.BodyLimit)
+	data, err := d.readJSONBytes(r)
 	if err != nil {
 		return err
 	}
@@ -1026,12 +1025,46 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	if err != nil {
 		return err
 	}
+	keepJSONBody(r, decoded, read, data)
+	return nil
+}
+
+// readJSONBytes reads a JSON body, an object or a union of objects, once, into a buffer bounded by
+// the row's BodyLimit, and answers no bytes for an optional body sent empty, which it does not
+// read. A body that is no JSON text is refused, under a delegated token on a text answer operation
+// with the delegation's own refusal.
+func (d *v2Decoder) readJSONBytes(r *http.Request) ([]byte, error) {
+	if d.route.Body.Optional && r.ContentLength == 0 {
+		return nil, nil
+	}
+	if refusal := jsonContentTypeRefusal(r); refusal != nil {
+		if d.route.Delegation != "" && delegatedRequest(r) {
+			return nil, delegationRefusal("this operation accepts JSON text, not an upload or form")
+		}
+		return nil, refusal
+	}
+	return readBounded(r, d.route.BodyLimit)
+}
+
+// keepJSONBody keeps read, what decodeV2Body read of the JSON body data, in decoded, and puts data
+// back as r.Body for the layers behind it. A member the type does not declare is ignored and
+// logged (logUndeclaredMembers), as decodeJSON does.
+func keepJSONBody(r *http.Request, decoded, read *v2Request, data []byte) {
 	if read.raw != nil {
 		logUndeclaredMembers(r, read.body, data)
 		r.Body = io.NopCloser(bytes.NewReader(data))
 	}
 	decoded.body, decoded.members, decoded.raw = read.body, read.members, read.raw
-	return nil
+}
+
+// withJSONBody is r carrying read, what decodeV2Body read of the JSON body data, as readBody
+// answers a request whose body it read: the delegation's layer reads a delegated write's body
+// itself (gateDelegatedWrite).
+func withJSONBody(r *http.Request, read *v2Request, data []byte) *http.Request {
+	decoded := heldV2Request(r)
+	keepJSONBody(r, decoded, read, data)
+	decoded.bodyRead = true
+	return withDecodedV2(r, decoded)
 }
 
 // decodeV2Body decodes a JSON body's bytes into the type route's row declares, or into the arm its

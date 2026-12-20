@@ -95,7 +95,7 @@ func TestBothGuardsAreTakenOutOfTheRequesters(t *testing.T) {
 		secret("BOTH_LISTED", both), secret("NONE_LISTED", guardOwner),
 		secret("BOTH_ALONE", policy.WithGuards("", true, true)), secret("NONE_ALONE", ""),
 	))
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, policytest.KindsFile())
 	set, err := loader.Load(context.Background())
 	if err != nil {

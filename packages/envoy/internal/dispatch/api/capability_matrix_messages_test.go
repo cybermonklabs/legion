@@ -314,6 +314,16 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_message", state: "delivery-reply-to-a-missing-message",
 		targets: map[string]string{"in_reply_to": capabilityMissingID}, withheld: matrixPostBody,
 		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantDenied("REPLY_FORBIDDEN")})},
+	// Messages on capabilityTitled, an issue of brokerTestProject, the one project the delegated
+	// class's token names: the delegation admits the post, and refuses the delegated class a reply
+	// to a message of another project (delegatedTargetRefusal), which every other class meets as a
+	// reply to another issue's message.
+	{tool: "dispatch_message", state: "in-the-delegated-project",
+		targets: map[string]string{"issue": capabilityTitled}, withheld: matrixPostBody,
+		want: matrixMessagesWant(matrixIssuesGate, wantAllowed(), nil), delegated: &matrixDelegatedAllowed},
+	{tool: "dispatch_message", state: "in-the-delegated-project-replying-to-another-projects-message",
+		targets: map[string]string{"issue": capabilityTitled}, policy: map[string]any{"in_reply_to": matrixMessageID(matrixRootMessage)},
+		withheld: matrixPostBody, want: matrixMessagesWant(matrixIssuesGate, wantDenied("MESSAGE_INPUT"), nil)},
 
 	{tool: "dispatch_send_to_agent", state: "send", traced: true,
 		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw"}, withheld: matrixPostBody,

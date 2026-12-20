@@ -209,8 +209,7 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 		if err := sessionScopeRefusal(caller.session, route, step.path); err != nil {
 			return refused(err)
 		}
-		resultsOnly := caller.credential != nil && caller.credential.ResultsOnly
-		if err := s.projectScopeRefusal(ctx, q, caller.project, resultsOnly, caller.readsProjects, route, step.path); err != nil {
+		if err := s.projectScopeRefusal(ctx, q, caller.project, caller.credential, caller.readsProjects, route, step.path); err != nil {
 			return refused(err)
 		}
 	}
@@ -218,11 +217,27 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 		step.decoded = &v2Request{}
 		switch route.Body.Kind {
 		case bodyJSON, bodyStateUnion, bodyKindUnion:
-			decoded, err := decodeV2Body(route, step.path, planned.body)
-			if err != nil {
-				return inputRefused(err)
+			if caller.delegated() && route.Delegation != "" {
+				// The delegation's layer reads and decodes a delegated write's body itself, before
+				// the body layer, which then reads nothing (gateDelegatedWrite, readV2Body).
+				decoded, delivery, decodeErr, err := s.delegatedWriteRefusal(ctx, q, caller.project, caller.actor.ID, route, step.path, planned.body)
+				switch {
+				case decodeErr != nil:
+					return inputRefused(decodeErr)
+				case err != nil:
+					return refused(err)
+				case delivery != nil:
+					return atCallStep(ruleAtCallOf(apicode.DelegationOnlyToken,
+						"the delivery names another session, and only the Envoy listener says whether this subject holds the message's role or replaced that session", delegatedReplierRefusal)), nil
+				}
+				step.decoded = decoded
+			} else {
+				decoded, err := decodeV2Body(route, step.path, planned.body)
+				if err != nil {
+					return inputRefused(err)
+				}
+				step.decoded = decoded
 			}
-			step.decoded = decoded
 		}
 		if err := credentialCreationStateRefusal(caller.credential, route, step.decoded); err != nil {
 			return refused(err)

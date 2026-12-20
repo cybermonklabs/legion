@@ -182,6 +182,11 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.loadProject":            {"PROJECT_NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.server.callerReads":            {"api.viewerReads": {Count: 1, Reason: targetReason}},
 	"api.server.readsDocumentProjectOf": {"api.viewerReads": {Count: 1, Reason: targetReason}},
+	"api.v2Decoder.readJSONBytes": {"DELEGATION_ONLY_TOKEN": {Count: 1, Reason: "the refusal of a delegated text answer's body that is no JSON text: " +
+		"a step's body is JSON, json.Marshal's encoding of its planned body (goingSteps, cliBindingSteps), which judgeStep reads without a content type"}},
+	"api.readDelegatedV1Body": {"DELEGATION_ONLY_TOKEN": {Count: 1, Reason: "the refusal of a delegated /api/v1 text answer's body that is no JSON text, " +
+		"and no step is a /api/v1 route's: the census covers the going catalogue's /api/v2 bindings and the non-GET /api/v2 rows with a CLI binding alone " +
+		"(checker.rows), and a step's body is JSON, json.Marshal's encoding of its planned body (goingSteps, cliBindingSteps)"}},
 }
 
 // targetReason is why the census does not count the not-found answer of a path target, and the

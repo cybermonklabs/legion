@@ -51,14 +51,11 @@ package api
 //     every caller that exists today writes exactly what it wrote before, which is what lets this
 //     deploy before anything presents a broker token.
 //
-// A credential that names one project writes every project's objects that a credential naming
-// none may write. The one exception is a private project that the credential does not name.
-// access.CredentialCovers holds that test. A results token is held narrower than both by that same
-// test: withinProjectScope builds its credential with Restricted, since the broker minted it for
-// one CI run of one project, so it writes that project's results and nothing of any other
-// project, private or not (routeDecl.ResultsScope). Each resolver reads the visibility of the target's
-// project in the statement that reads that project, and the check passes it to the test. A
-// target of a private project that the credential does not name gets the refusal of a target
+// An ordinary credential naming one project can write other public projects. Results and
+// delegated writes are restricted to their one project through access.CredentialCovers;
+// computations retain ordinary read visibility. Each resolver reads the target's visibility
+// in the same statement as its project.
+// A target of a private project that the credential does not name gets the refusal of a target
 // that resolves to nothing: an object that the caller cannot see answers as one that does not
 // exist. A target that resolves to no project at all, or to nothing at all — no such row, or an
 // id Postgres will not read as a uuid — is refused, so the check fails closed. Each resolver sends
@@ -336,10 +333,16 @@ func (s *server) projectOfMarkedDocument(ctx context.Context, q queryer, path pa
 	return artifactProject(ctx, q, path.PathValue("id"))
 }
 
-// projectOfAsk resolves an ask's owner project and visibility through askedOfPersonJoins. An ask
-// belongs to an issue or a document, and takes that owner's project.
+// projectOfAsk resolves the project of the ask the path's {id} names (askProject).
 func (s *server) projectOfAsk(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
-	id, ok := postgresUUID(path.PathValue("id"))
+	return askProject(ctx, q, path.PathValue("id"))
+}
+
+// askProject resolves an ask's owner project and visibility through askedOfPersonJoins. An ask
+// belongs to an issue or a document, and takes that owner's project. An id Postgres reads as no
+// uuid (postgresUUID) is no ask's, so it resolves to no project and reads nothing.
+func askProject(ctx context.Context, q queryer, id string) (string, bool, error) {
+	id, ok := postgresUUID(id)
 	if !ok {
 		return "", false, nil
 	}
@@ -350,10 +353,16 @@ func (s *server) projectOfAsk(ctx context.Context, q queryer, path pathValues) (
 	`, id))
 }
 
-// projectOfComment is one hop to the comment's issue or document, since the comments table holds
-// no project of its own (store/migrations/0001_init.up.sql, 0009_project_artifacts.up.sql).
+// projectOfComment resolves the project of the comment the path's {id} names (commentProject).
 func (s *server) projectOfComment(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
-	id, ok := postgresUUID(path.PathValue("id"))
+	return commentProject(ctx, q, path.PathValue("id"))
+}
+
+// commentProject is one hop to the comment's issue or document, since the comments table holds
+// no project of its own (store/migrations/0001_init.up.sql, 0009_project_artifacts.up.sql). An id
+// Postgres reads as no uuid (postgresUUID) resolves to no project and reads nothing.
+func commentProject(ctx context.Context, q queryer, id string) (string, bool, error) {
+	id, ok := postgresUUID(id)
 	if !ok {
 		return "", false, nil
 	}
@@ -366,12 +375,18 @@ func (s *server) projectOfComment(ctx context.Context, q queryer, path pathValue
 	`, id))
 }
 
-// projectOfMessage is the same one hop for a message, which hangs from an issue or from nothing
-// at all: a direct message between a person and a session belongs to no project, so it resolves
-// to none here, and the two routes a session answers its own delivery on are classed
-// scopeSession rather than this.
+// projectOfMessage resolves the project of the message the path's {id} names (messageProject).
 func (s *server) projectOfMessage(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
-	id, ok := postgresUUID(path.PathValue("id"))
+	return messageProject(ctx, q, path.PathValue("id"))
+}
+
+// messageProject is the same one hop for a message, which hangs from an issue or from nothing at
+// all: a direct message between a person and a session belongs to no project, so it resolves to
+// none here, and the two routes a session answers its own delivery on are classed scopeSession
+// rather than this. An id Postgres reads as no uuid (postgresUUID) resolves to no project and
+// reads nothing.
+func messageProject(ctx context.Context, q queryer, id string) (string, bool, error) {
+	id, ok := postgresUUID(id)
 	if !ok {
 		return "", false, nil
 	}
@@ -491,7 +506,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			r = requestWithViewer(r, caller)
 			return s.requestViewer(r.Context())
 		}
-		if err := s.projectScopeRefusal(r.Context(), s.deps.Store.Pool, covers, resultsOnlyRequest(r), viewer, &mounted, r); err != nil {
+		if err := s.projectScopeRefusal(r.Context(), s.deps.Store.Pool, covers, resolvedCredential(r.Context()), viewer, &mounted, r); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -500,21 +515,24 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 }
 
 // projectScopeRefusal is the project check of a write to route at path by a caller whose
-// credential names the one project callerProject, read on q, and nil for a caller whose
+// credential, token, names the one project callerProject, read on q, and nil for a caller whose
 // credential names none and for a route of a class the check does not cover. It resolves the
 // target's project and that project's visibility. A target of a project that
-// access.CredentialCovers covers passes, whichever project the credential names; a results
-// token's credential (resultsOnly) is read as restricted there, so its one project narrows every
-// project it reaches: it writes the results of that project alone. A target that resolves to no
-// project or to nothing is refused, so the check fails closed, and an object of a private project
-// that the credential does not name gets that same refusal. A write whose path names a document
-// by its id is held to its caller's own projects too, as the file comment says, the one place it
-// asks viewer for them. A deployment's write is refused such a caller by name.
+// access.CredentialCovers covers passes, whichever project the credential names. A results
+// token's credential is read as restricted there, so its one project narrows every project it
+// reaches: it writes the results of that project alone. So is a delegated token's, on every write
+// but a computation the delegation admits as a read (routeDecl.DelegationRead), and a delegated
+// write that does not resolve within its project is refused as the delegation refuses
+// (outsideScopeRefusal). A target that resolves to no project or to nothing is refused, so the
+// check fails closed, and an object of a private project that the credential does not name gets
+// that same refusal. A write whose path names a document by its id is held to its caller's own
+// projects too, as the file comment says, the one place it asks viewer for them. A deployment's
+// write is refused such a caller by name.
 func (s *server) projectScopeRefusal(
 	ctx context.Context,
 	q queryer,
 	callerProject string,
-	resultsOnly bool,
+	token *model.Credential,
 	viewer func(context.Context) (model.Viewer, error),
 	route *apiRoute,
 	path pathValues,
@@ -531,20 +549,22 @@ func (s *server) projectScopeRefusal(
 	default:
 		return nil
 	}
+	delegatedWrite := token != nil && token.Delegated && !route.DelegationRead
 	resolve, addressed := s.resolverOf(route.ProjectOf)
 	if !addressed {
 		// Nothing mounts such a row: undecidableWrites names it and register refuses the table
 		// holding it. A project-scoped caller is refused it here all the same, so what stands
 		// between that caller and a write nothing judged is this check rather than a panic
 		// somewhere else.
-		return outsideProjectScopeError(callerProject)
+		return outsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	// A results token's one project narrows every project it reaches, private or not, as a
 	// restricted member's list does (access.CredentialCovers): the broker minted it for one CI run
 	// of one project, and that run writes the results of its own project alone
-	// (routeDecl.ResultsScope, spec_results.go). A named token's list narrows the private projects
-	// alone, as the file comment says.
-	credential := access.Credential{Listed: []string{callerProject}, Restricted: resultsOnly}
+	// (routeDecl.ResultsScope, spec_results.go). A delegated token's answer writes belong to its
+	// one project the same way. A named token's list narrows the private projects alone, as the
+	// file comment says.
+	credential := access.Credential{Listed: []string{callerProject}, Restricted: (token != nil && token.ResultsOnly) || delegatedWrite}
 	belongsTo, private, err := resolve(ctx, q, path)
 	if err != nil {
 		return err
@@ -555,7 +575,7 @@ func (s *server) projectScopeRefusal(
 	// id nobody holds. The check does not hide which ids exist, and it does not claim to (the file
 	// comment).
 	if belongsTo == "" || !access.CredentialCovers(credential, belongsTo, private) {
-		return outsideProjectScopeError(callerProject)
+		return outsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if private && readsDocumentByID(*route, documentPathOf(*route)) {
 		reads, err := viewer(ctx)
@@ -572,7 +592,7 @@ func (s *server) projectScopeRefusal(
 			return err
 		}
 		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) {
-			return outsideProjectScopeError(callerProject)
+			return outsideScopeRefusal(callerProject, delegatedWrite)
 		}
 	}
 	return nil

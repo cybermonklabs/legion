@@ -41,9 +41,10 @@ package api
 //     target the class may write but not read), or wantGap(reason) (no step, and no call is
 //     made). A class a layer refuses before the route's handler expects that layer's denial; the
 //     classes are capabilityMatrixClasses. The person-pod class wants person-broker's verdict but
-//     where the case gives pod, its want of a person's pod's token (matrixWantOf). The cases of one
-//     tool and class run in order on one pair of servers, so a case targets rows no other case of
-//     its tool writes.
+//     where the case gives pod, its want of a person's pod's token, and the delegated class the
+//     delegation's refusal but where the case gives delegated, or person-broker's gap where no step
+//     is planned (matrixWantOf). The cases of one tool and class run in order on one pair of
+//     servers, so a case targets rows no other case of its tool writes.
 //
 //   - The family's top-level test is TestCapabilityMatrix<Family>, whose body is
 //     runCapabilityMatrix(t, "<family>"), listed in BUILD.bazel's CAPABILITY. Its subtests are
@@ -151,23 +152,25 @@ func capabilityMatrixFixture(t *testing.T) storetest.Filled {
 // order credentialClasses gives them.
 var capabilityMatrixClasses = []string{
 	"browser", "person-broker", "person-pod", "project-scoped", "service-broker", "box-sign-in", "results-only", "approve-only",
-	"read-only-broker", "cut", "read-only-personal", "writing-personal", "shared-agent", "service-token",
+	"delegated", "read-only-broker", "cut", "read-only-personal", "writing-personal", "shared-agent", "service-token",
 }
 
 // capabilityMatrixCase is one call a family asks one tool about, on one state. traced holds the
 // check's transaction to taking no lock: no pg_advisory and no public.owner_lock statement. pod is
-// the person-pod class's want where it is not person-broker's (matrixWantOf).
+// the person-pod class's want where it is not person-broker's, and delegated the delegated class's
+// where it is not the delegation's refusal (matrixWantOf).
 type capabilityMatrixCase struct {
-	tool     string
-	state    string
-	targets  map[string]string
-	policy   map[string]any
-	added    map[string]any
-	withheld map[string]any
-	lookup   map[string]string
-	traced   bool
-	want     func(class credentialClass) matrixWant
-	pod      *matrixWant
+	tool      string
+	state     string
+	targets   map[string]string
+	policy    map[string]any
+	added     map[string]any
+	withheld  map[string]any
+	lookup    map[string]string
+	traced    bool
+	want      func(class credentialClass) matrixWant
+	pod       *matrixWant
+	delegated *matrixWant
 }
 
 // matrixWantOf is each's want of class. A person's pod's token acts for its person as the
@@ -175,16 +178,34 @@ type capabilityMatrixCase struct {
 // the case makes its person's own decision (personPodDecisionRefusal, approvalCloseRefusal) and
 // names the pod's own want. Both twins still run as the pod, so a route that answers the pod
 // otherwise than the person's broker token, where the case names no pod want, fails the case.
+//
+// A delegated token is refused 403 DELEGATION_ONLY_TOKEN on every route the delegation does not
+// admit (limitedTokenRefusal), on every write that does not resolve within its one project,
+// brokerTestProject (projectScopeRefusal), where no family writes its states, on a body member or a
+// target its text answer may not carry (delegatedBodyRefusal, delegatedTargetRefusal), and on a
+// delivery reply that names no delivery of its subject (delegatedReplyRefusal). So the delegated
+// class wants that refusal, but where no step is planned, which person-broker's want shows, its
+// credential proving the same session, and where the case names the delegated class's own want: a
+// text answer the delegation admits (matrixDelegatedAllowed).
 func matrixWantOf(each capabilityMatrixCase, class credentialClass) matrixWant {
-	if class.name != "person-pod" {
-		return each.want(class)
-	}
-	if each.pod != nil {
-		return *each.pod
-	}
 	person := class
 	person.name = "person-broker"
-	return each.want(person)
+	switch class.name {
+	case "person-pod":
+		if each.pod != nil {
+			return *each.pod
+		}
+		return each.want(person)
+	case "delegated":
+		if each.delegated != nil {
+			return *each.delegated
+		}
+		if want := each.want(person); want.gap != "" {
+			return want
+		}
+		return wantDenied("DELEGATION_ONLY_TOKEN")
+	}
+	return each.want(class)
 }
 
 // matrixWant is the verdict a case wants of one class's check: a verdict with its code and, for
@@ -202,6 +223,10 @@ func wantTargetNotReadable() matrixWant {
 	return matrixWant{verdict: "at-call", reason: "TARGET_NOT_READABLE"}
 }
 func wantGap(reason string) matrixWant { return matrixWant{gap: reason} }
+
+// matrixDelegatedAllowed is the delegated class's want of a text answer in brokerTestProject that
+// the delegation admits.
+var matrixDelegatedAllowed = wantAllowed()
 
 func (want matrixWant) String() string {
 	if want.gap != "" {

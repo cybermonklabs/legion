@@ -251,7 +251,7 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		store: database, oidc: issuer.verifier(t),
 		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool)},
-	})
+	}, serveDelegationForTest)
 	cut := asof.CutAt(databaseClock(t, database).Add(-time.Hour))
 	expected := map[string]struct {
 		refusal string
@@ -259,11 +259,13 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 	}{
 		"browser":            {want: meV2{Kind: "user", Person: new(brokerTestPerson)}},
 		"person-broker":      {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
+		"person-pod":         {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
 		"project-scoped":     {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
 		"service-broker":     {want: meV2{Kind: "agent", Service: new(brokerTestService), Session: new(brokerTestSession), SignInRequired: true}},
 		"box-sign-in":        {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Scopes: []string{"person", "approve"}}},
 		"results-only":       {refusal: "RESULTS_ONLY_TOKEN"},
 		"approve-only":       {refusal: "APPROVE_ONLY_TOKEN"},
+		"delegated":          {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
 		"read-only-broker":   {want: meV2{Kind: "agent", Service: new(brokerTestReader), Session: new(brokerTestSession), Scopes: []string{"read"}}},
 		"cut":                {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Cut: new(cutText(cut.Time())), Scopes: []string{"person", "read"}}},
 		"read-only-personal": {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"read"}}},

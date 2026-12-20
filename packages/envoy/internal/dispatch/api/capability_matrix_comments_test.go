@@ -443,6 +443,25 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_comment", state: "reply-to-an-ask-with-no-id",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}, policy: map[string]any{"reply_to_ask": "not-an-ask-id"}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantDenied("ASK_ID_INPUT"), nil)},
+	// Text answers on capabilityTitled, an issue of brokerTestProject, the one project the
+	// delegated class's token names: the delegation admits the first, and its body and target rules
+	// refuse the delegated class the others (delegatedTargetRefusal), where every other class meets
+	// the comment's own rules.
+	{tool: "dispatch_comment", state: "in-the-delegated-project",
+		targets: map[string]string{"issue": capabilityTitled}, withheld: matrixWithheldBody,
+		want: matrixIssuesWant(wantAllowed(), nil), delegated: &matrixDelegatedAllowed},
+	{tool: "dispatch_comment", state: "in-the-delegated-project-naming-a-session",
+		targets: map[string]string{"issue": capabilityTitled}, policy: map[string]any{"body": "[planner](dispatch://agent/s1) please look."},
+		want: matrixIssuesWant(wantAllowed(), nil)},
+	{tool: "dispatch_comment", state: "in-the-delegated-project-replying-to-another-projects-comment",
+		targets: map[string]string{"issue": capabilityTitled}, policy: map[string]any{"reply_to": capabilityPrivateComment}, withheld: matrixWithheldBody,
+		want: matrixIssuesWant(wantDenied("INVALID_COMMENT"), nil)},
+	{tool: "dispatch_comment", state: "in-the-delegated-project-answering-another-projects-ask",
+		targets: map[string]string{"issue": capabilityTitled}, lookup: map[string]string{"reply_to_ask": matrixPrivateAskID}, withheld: matrixWithheldBody,
+		want: matrixIssuesWant(wantDenied("INVALID_COMMENT"), nil)},
+	{tool: "dispatch_comment", state: "in-the-delegated-project-quoting-no-document",
+		targets: map[string]string{"issue": capabilityTitled}, policy: map[string]any{"quote": "A sentence no document of the issue holds."},
+		withheld: matrixWithheldBody, want: matrixIssuesWant(wantDenied("INVALID_ANCHOR"), nil)},
 
 	{tool: "dispatch_suggest", state: "a-quote-of-the-issues-document",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixAnchorIssue)}, lookup: map[string]string{"artifact": matrixIssueDocumentID},
@@ -456,6 +475,11 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixClosedCommentIssue)},
 		policy:  map[string]any{"quote": "A sentence of a closed issue.", "replace_with": "A sentence the matrix suggests."},
 		want:    matrixIssuesWant(wantDenied("ISSUE_CLOSED"), nil)},
+	// A suggestion carries a member no text answer may (delegatedBodyRefusal).
+	{tool: "dispatch_suggest", state: "in-the-delegated-project",
+		targets: map[string]string{"issue": capabilityTitled},
+		policy:  map[string]any{"quote": "A sentence no document of the issue holds.", "replace_with": "A sentence the matrix suggests."},
+		want:    matrixIssuesWant(wantDenied("INVALID_ANCHOR"), nil)},
 
 	{tool: "dispatch_edit_comment", state: "persons-comment",
 		targets: map[string]string{"comment": matrixPersonsComment}, withheld: matrixWithheldBody,
@@ -519,6 +543,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		targets: map[string]string{"comment": matrixOpenCommentForActor}, policy: map[string]any{"actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},
 		want:  matrixIssuesWant(wantAllowed(), matrixProvingSession)},
+	{tool: "dispatch_resolve_comment", state: "in-the-delegated-project",
+		targets: map[string]string{"comment": chosenID(capabilityCommentPrefix, 1)},
+		want:    matrixIssuesWant(wantAllowed(), nil), delegated: &matrixDelegatedAllowed},
 }
 
 // matrixWithProvingSession is byClass with the refusal of a body naming another session than the

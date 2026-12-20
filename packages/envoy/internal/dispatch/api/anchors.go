@@ -118,7 +118,11 @@ func (s *server) loadAnchorArtifact(ctx context.Context, q queryer, owner owner,
 	return liveArtifact(s.readAnchorArtifact(ctx, q, owner, artifactRef))
 }
 
-// readAnchorArtifact is loadAnchorArtifact's read of the document, a deleted one among them.
+// readAnchorArtifact is loadAnchorArtifact's read of the document, a deleted one among them. It
+// takes any queryer, so the delegation gate can read the document's project before the write
+// takes owner's lock: a document's owner never changes. It refuses no deleted document; the
+// write does, under that lock (lockOwnerForWrite for a project document, loadAnchorArtifact for
+// any document).
 func (s *server) readAnchorArtifact(ctx context.Context, q queryer, owner owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {
 		return docs.ScanArtifact(q.QueryRow(ctx, `

@@ -13,12 +13,14 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
 `TestCapabilityChecksLive` starts real Dispatch processes on separate databases in the loopback PostgreSQL server with pgvector that `LEGION_TEST_PG_DSN` names.
 The head's server lists no project repository reader, so it serves a service-account token on every route.
 The test signs a person in through `dev-oidc-issuer` and makes two issues of one project with the same status and priority.
-Its `verdicts` subtest takes each credential class of [`dispatch-openapi-document.sh`](./dispatch-openapi-document.md#dispatch-openapi-documentsh) and a person's broker token held to that project.
+Its `verdicts` subtest takes each credential class of [`dispatch-openapi-document.sh`](./dispatch-openapi-document.md#dispatch-openapi-documentsh): the browser sign-in, the person's broker token, a service's broker token with no person, the box sign-in's token with approve, the results-only token, the approve-only token, the read-only broker token, the token with a cut, the read-only and the writing personal tokens, the shared agent token and the service-account token.
+It takes three broker tokens beside them: a person's broker token held to that project, a token the broker minted for a person's pod, and a delegated token, whose subject is the session it proves and whose act is that project's Legion daemon.
 For each class it asks about one `dispatch_issue_update` that sets the first issue's title, then sends the same `PATCH` with that credential to the second issue, so the call changes nothing the check reads.
 A personal token, the shared agent token and a service-account token name the acting session in the check's `policy` and in the `PATCH` body.
 Each check must answer `200` with one step whose verdict and code equal the `PATCH`'s answer, and each step and its `PATCH` answer are logged.
-The browser sign-in, the person's broker token, the project-scoped token, the writing personal token, the shared agent token and the service-account token must be allowed.
+The browser sign-in, the person's broker token, the person's pod's token, the project-scoped token, the writing personal token, the shared agent token and the service-account token must be allowed.
 The results-only, approve-only and read-only tokens must be denied with their limited-token codes, the token with a cut must be denied, and a service's broker token with no person must be denied `SIGN_IN_REQUIRED`.
+The delegated token must be denied `DELEGATION_ONLY_TOKEN`, since a title change is no text answer, and the box sign-in's token is held to its `PATCH`'s answer alone.
 Its `no-credential` subtest sends the check with no credential and wants `401` with no verdict.
 Its `read-only-message` subtest sends the read-only broker and personal tokens to `POST /api/v2/issues`, `POST /api/v1/issues` and `GET /ws/live`.
 Each answer must be `403 READ_ONLY_TOKEN` with one message, which names the GET routes Dispatch classes as reads and `POST /api/v2/me/capability-checks`.

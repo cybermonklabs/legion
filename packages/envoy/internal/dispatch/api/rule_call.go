@@ -47,6 +47,12 @@ func (caller ruleCaller) personPod() bool {
 	return caller.credential != nil && caller.credential.PersonPod
 }
 
+// delegated reports whether the caller's credential is a delegated token
+// (model.Credential.Delegated), as delegatedRequest reads it for a route's layers.
+func (caller ruleCaller) delegated() bool {
+	return caller.credential != nil && caller.credential.Delegated
+}
+
 // callerOf resolves r's caller once, carrying it on the request each helper below reads, so a
 // broker-issued token's proof is presented once however many of them ask (withResolvedCaller).
 // A caller that does not resolve is its error, which the route answers as every route does.

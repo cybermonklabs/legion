@@ -1405,6 +1405,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// replay would come first by itself, but a refused run would then claim its key, and
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
+		handler = s.gateDelegatedWrite(route, decoder, handler)
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,
@@ -2078,11 +2079,15 @@ func sessionActorOf(authenticated model.Actor, supplied *model.Actor) (model.Act
 		// actor's kind and id are left as they were, so every stored author, every event and
 		// every reader keeps the shape it has.
 		//
+		// A delegated token's actor already carries the daemon session that acted for the
+		// subject as its proven act (brokerTokenActor), which this self-act must not replace:
+		// graphstore.provedOwner gives that proven subject the same owner alias.
+		//
 		// A session named in a request body earns none of this: the branch below, which every
 		// credential that proves no session of its own takes, records the session the caller
 		// asked for, no act and no Proven mark, because an actor that merely claims a session
 		// proves nothing about whose it is (R14).
-		if actor.Owner != nil && *actor.Owner != "" && authenticated.Credential != nil &&
+		if actor.Act == nil && actor.Owner != nil && *actor.Owner != "" && authenticated.Credential != nil &&
 			authenticated.Credential.Session == authenticated.ID {
 			actor.Act = &model.ActorAct{
 				Session:       authenticated.ID,
@@ -2270,7 +2275,9 @@ func routeScopeRefusal(credential *model.Credential, scopes routeScopeSet) error
 // answered 403 RESULTS_ONLY_TOKEN on every route that does not state ResultsScope
 // (apiRoute.ResultsScope), and one whose credential is approve-only, likewise a broker-issued
 // token's alone, 403 APPROVE_ONLY_TOKEN on every route the approve list does not name
-// (apiRoute.ApproveOnly), GET /ws/live among them for both, and next does not run. Then a caller
+// (apiRoute.ApproveOnly), GET /ws/live among them for both, and next does not run. One whose
+// credential is delegated is answered 403 DELEGATION_ONLY_TOKEN on every route the delegation
+// policy does not admit (delegationAdmits), GET /ws/live among them. Then a caller
 // whose credential is read-only (readOnlyCredential, which a results read reads the caller by too)
 // and carries a cut (model.Credential.Cut) is answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut
 // and the row, on GET /ws/live and on every read of kind asOfNoHistory, and next does not run:
@@ -2283,7 +2290,7 @@ func routeScopeRefusal(credential *model.Credential, scopes routeScopeSet) error
 // In each case next does not run. Other requests run next: whoami and GET /api/v2/me name the
 // token's cut, a row of kind answers answers as of it (asOfGate), and the reads of several records
 // leave each member's route to answer it. The broker's verifier marks a credential as at most one
-// of these three kinds (ciphertoken.shapeOf).
+// of these kinds (ciphertoken.shapeOf).
 //
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
@@ -2305,12 +2312,14 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 }
 
 // limitedTokenFacts are the facts of one route the limited-token gate reads, read once when the
-// route is mounted (limitedTokenFactsOf): the route's name, its read class, and whether it states
-// ResultsScope, ApproveOnly, CreatesCredential or CallerIntrospection.
+// route is mounted (limitedTokenFactsOf): the route's name, its read class, whether it states
+// ResultsScope, ApproveOnly, CreatesCredential or CallerIntrospection, and whether the delegation
+// policy admits a delegated token to it (delegationAdmits).
 type limitedTokenFacts struct {
 	name                                                        string
 	read, refusesACut, refuseReadOnly                           bool
 	resultsScope, approveOnly, createsCredential, introspection bool
+	delegationAdmitted                                          bool
 }
 
 // limitedTokenFactsOf is route's limitedTokenFacts. The socket passes the zero route
@@ -2323,6 +2332,7 @@ func limitedTokenFactsOf(route *apiRoute) limitedTokenFacts {
 		name: liveSocketRoute, read: route.Read.Writes == readWritesNothing, refuseReadOnly: route.Read.RefuseReadOnly,
 		resultsScope: route.ResultsScope, approveOnly: route.ApproveOnly,
 		createsCredential: route.CreatesCredential, introspection: route.CallerIntrospection,
+		delegationAdmitted: delegationAdmits(*route),
 	}
 	if route.Pattern != "" {
 		facts.name = route.Method + " " + route.Pattern
@@ -2356,6 +2366,9 @@ func limitedTokenRefusal(credential *model.Credential, facts limitedTokenFacts, 
 	if !facts.approveOnly && credential.ApproveOnly {
 		return &apiError{code: apicode.ApproveOnlyToken, message: messages.approve}
 	}
+	if !facts.delegationAdmitted && credential.Delegated {
+		return delegationRefusal("this route is not a session read or a permitted text answer operation")
+	}
 	if facts.createsCredential && credential.SignInApprove {
 		return credentialNeedsBrowserError()
 	}
@@ -2375,16 +2388,6 @@ func limitedTokenRefusal(credential *model.Credential, facts limitedTokenFacts, 
 func credentialNeedsBrowserError() *apiError {
 	return errorf(apicode.BrowserSignInRequired,
 		"this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route")
-}
-
-// resultsOnlyRequest reports whether decideBrokerToken resolved r's caller to a results
-// credential (model.Credential.ResultsOnly), read as approveOnlyRequest reads an approve-only
-// one. The limited-token gate admits such a caller on routes that state ResultsScope or
-// CallerIntrospection (refuseLimitedToken). On a results write, the project check holds it to
-// the one project its run writes the results of (withinProjectScope).
-func resultsOnlyRequest(r *http.Request) bool {
-	credential := resolvedCredential(r.Context())
-	return credential != nil && credential.ResultsOnly
 }
 
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:

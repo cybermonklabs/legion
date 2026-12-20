@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -39,6 +40,7 @@ var capabilityLiveWants = map[string]capabilityLiveWant{
 	"service-broker":     {"denied", "SIGN_IN_REQUIRED"},
 	"results-only":       {"denied", "RESULTS_ONLY_TOKEN"},
 	"approve-only":       {"denied", "APPROVE_ONLY_TOKEN"},
+	"delegated":          {"denied", "DELEGATION_ONLY_TOKEN"},
 	"read-only-broker":   {"denied", "READ_ONLY_TOKEN"},
 	"read-only-personal": {"denied", "READ_ONLY_TOKEN"},
 	"read-with-a-cut":    {"denied", ""},
@@ -107,7 +109,8 @@ func TestCapabilityChecksLive(t *testing.T) {
 		health := openAPILiveJSON[healthBody](t, answer)
 		return health, answer.status == http.StatusOK && health.ServiceTokens != nil && *health.ServiceTokens
 	})
-	credentials := append(openAPILiveCredentials(t, rig, server, client, signIn.cookie), capabilityLiveProjectScoped(rig), capabilityLivePersonPod(rig))
+	credentials := append(openAPILiveCredentials(t, rig, server, client, signIn.cookie),
+		capabilityLiveProjectScoped(rig), capabilityLivePersonPod(rig), capabilityLiveDelegated(rig))
 
 	t.Run("verdicts", func(t *testing.T) {
 		for _, credential := range credentials {
@@ -200,6 +203,22 @@ func capabilityLivePersonPod(rig *e2eRig) openAPILiveCredential {
 		Thumbprint: rig.agent.JKT(), PersonPod: true,
 	})
 	return openAPILiveCredential{name: "person-pod", headers: func(t *testing.T, method, path string) http.Header {
+		return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
+	}}
+}
+
+// capabilityLiveDelegated is the broker's registered-session delegation: a token whose subject is
+// the session it proves and whose act is the Legion daemon of the one project seed makes. It may
+// write only text answers in that project, so a title change is refused it.
+func capabilityLiveDelegated(rig *e2eRig) openAPILiveCredential {
+	const token, session = "capability-delegated", "capability-checks-delegated-session"
+	rig.broker.Says(token, ciphertoken.Introspection{
+		Active: true, Subject: session, Session: session, Person: e2ePerson,
+		ProjectScope: ciphertoken.ProjectScopeDelegated, Projects: []string{capabilityLiveProject},
+		Act:       &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + capabilityLiveProject},
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
+	})
+	return openAPILiveCredential{name: "delegated", headers: func(t *testing.T, method, path string) http.Header {
 		return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
 	}}
 }

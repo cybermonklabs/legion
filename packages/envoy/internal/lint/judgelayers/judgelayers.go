@@ -58,6 +58,7 @@ var LayerPredicates = map[string]LayerPredicate{
 	"writeNeedsASignedInPerson":    {Predicate: "signInRefusal"},
 	"withinSessionScope":           {Predicate: "sessionScopeRefusal"},
 	"withinProjectScope":           {Predicate: "projectScopeRefusal"},
+	"gateDelegatedWrite":           {Predicate: "delegatedWriteRefusal"},
 	"withinGoingRun":               {Stop: "a step is judged as the call made for no going run"},
 	"readV2Body":                   {Predicate: "decodeV2Body"},
 	"gateCredentialCreationStates": {Predicate: "credentialCreationStateRefusal"},
