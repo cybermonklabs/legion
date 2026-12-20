@@ -551,12 +551,9 @@ func refusalUnless(err error, refusal *intake.Refusal) *intake.Refusal {
 // it: each task of it that was stopped and that the version changes (stopped), and whether the
 // run's work started (started): a task of the version in force stood at an act of its line. A first
 // plan is taken only before the work (beforeItsWork), so without stored rows it did not.
-// closedAfterRetro is set when writeVersion ended the retro of a closed issue (one not in the
-// workflow) by moving the merge: afterVersion must not start new tasks, since the close was queued.
 type writtenVersion struct {
-	stopped          []string
-	started          bool
-	closedAfterRetro bool
+	stopped []string
+	started bool
 }
 
 // writeVersion stores fact's version as the version in force, the rows versionRefusal built and
@@ -567,8 +564,8 @@ type writtenVersion struct {
 // that task out of its merge, so the open retro beside the merge ends first, stopped by the move of
 // the merge (endRetroBesideMerge, record.RetroEndMergeMoved): its run ends at the fact's settle, and
 // no retro stays open under a task that no longer merges. Where that issue is out of the workflow,
-// the close is queued (stopIssueAfterRetro), and closedAfterRetro tells afterVersion not to start
-// new tasks.
+// the version takes it back into its work in the same fact (afterVersion's startReady), so that end
+// stops nothing of the issue (finishRetroAfterClose).
 // The version's role definitions replace the previous version's definitions.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
 	version, tasks, steps := given.version, given.tasks, given.steps
@@ -601,9 +598,6 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
 			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, record.RetroEndMergeMoved); err != nil {
 				return writtenVersion{}, err
-			}
-			if !InWorkflow(*given.issue) {
-				written.closedAfterRetro = true
 			}
 		}
 	}
@@ -725,9 +719,7 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // did it; before the work starts it waits for its first step, as a task never stopped does
 // (waitForFirstStep). Then, once the work started, each task whose needs are done starts
 // (startReady), in the version's transaction: a task the version adds, and a task left waiting
-// whose needs the version made done. Where the version moved the merge of an issue out of the
-// workflow, whose close was queued (closedAfterRetro), startReady is skipped: the issue will be
-// suspended, so starting a task would race the close.
+// whose needs the version made done.
 // Before the work starts nothing starts: the gate's opening starts each task whose needs are done
 // (gateOpened). A running task whose text alone the version changes goes on where it stands, and
 // nothing is written or sent for it: every start of it composed after the version reads the text
@@ -789,10 +781,8 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			return err
 		}
 	}
-	if !written.closedAfterRetro {
-		if err := e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version)); err != nil {
-			return err
-		}
+	if err := e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version)); err != nil {
+		return err
 	}
 	return e.coreEvents.HandBack(ctx, tx, issue.Key)
 }

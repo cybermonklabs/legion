@@ -917,9 +917,10 @@ func (e *Engine) rateRetroRun(ctx context.Context, tx pgx.Tx, issue record.Issue
 // lingering tree at its report or its bound wherever it stands: the linger spared that agent and
 // left the pod's suspension to this end (beginLinger), and no idle rule stops a claim of a tree
 // that lingers (LeftPodClose), so the claim would stand idle in its pod until the linger ends. A
-// todo and a next change take the issue into a new run, read alike here, and any other end that
-// finds the issue in the workflow finds it in one: its claims and its pod are that run's, so none
-// of them stops any of them.
+// todo and a next change take the issue into a new run, and a later version that moves the merge
+// of a closed issue takes it back into its work in the same fact (afterVersion's startReady), read
+// alike here, and any other end that finds the issue in the workflow finds it in one: its claims
+// and its pod are that run's, so none of them stops any of them.
 //
 // What the tree the retro ran in kept for its retros then stops (stopTreeAfterRetro). That tree is
 // the one the ended row names (ended.Tree), never the issue's: a re-admission moves a child into a
@@ -934,7 +935,8 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 	if root == nil {
 		return fmt.Errorf("finish the %s of %s run %d: its tree root %s is not recorded", record.RetroName(issue, ended.Generation), issue.Key, ended.Generation, ended.Tree)
 	}
-	stops := ended.EndedBy != record.RetroEndTodo && ended.EndedBy != record.RetroEndNextChange && !InWorkflow(issue)
+	stops := ended.EndedBy != record.RetroEndTodo && ended.EndedBy != record.RetroEndNextChange &&
+		ended.EndedBy != record.RetroEndMergeMoved && !InWorkflow(issue)
 	if !stops && (ended.EndedBy == record.RetroEndReport || ended.EndedBy == record.RetroEndBound) && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if stops, err = record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil {
 			return err
