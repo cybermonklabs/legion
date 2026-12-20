@@ -747,6 +747,8 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	switch {
 	case human:
 		return model.CanonicalLogin(actor.ID)
+	case actor.Credential != nil && actor.Credential.Delegated:
+		return "delegation:" + strconv.Quote(actor.Credential.Session) + ":" + strconv.Quote(actor.Credential.ActingSession)
 	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.CI != nil:
 		return ciRunLogin(actor.Credential.CI.Repository, actor.Credential.CI.CheckRun)
 	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.Actions != nil:
