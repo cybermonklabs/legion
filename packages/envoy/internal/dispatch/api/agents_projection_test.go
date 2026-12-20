@@ -1179,7 +1179,9 @@ func listThrough(t *testing.T, database *store.Store, handler http.Handler) int 
 
 // requireRosterKept holds agent_roster to the sessions of kept, the newest answered roster stored,
 // field by field (session_id, last_seen, state and the session as the row holds it), and
-// agent_roster_state to the one row naming kept's sent_at, after what.
+// agent_roster_state to the one row naming kept's sent_at and counting as many sessions as
+// agent_roster holds rows and as kept lists distinct session ids, after what. Both counts are read
+// in the statement that reads the state row, so they come from one snapshot.
 func requireRosterKept(t *testing.T, database *store.Store, kept storedRoster, what string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1209,25 +1211,48 @@ func requireRosterKept(t *testing.T, database *store.Store, kept storedRoster, w
 		t.Fatalf("after %s, agent_roster differs from the newest answered roster (sent %s) on %d sessions: %s",
 			what, kept.sentAt.UTC().Format(time.RFC3339Nano), len(differ), strings.Join(differ[:min(len(differ), 10)], "; "))
 	}
+	var listed []struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal(kept.sessions, &listed); err != nil {
+		t.Fatalf("after %s, decode the newest answered roster: %v", what, err)
+	}
+	distinct := map[string]bool{}
+	for _, session := range listed {
+		distinct[session.SessionID] = true
+	}
 	var sent []time.Time
-	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(sent_at), '{}') from agent_roster_state`).Scan(&sent); err != nil {
+	var counted []int
+	var held int
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce(array_agg(sent_at), '{}'), coalesce(array_agg(sessions), '{}'), (select count(*) from agent_roster)
+		from agent_roster_state`).Scan(&sent, &counted, &held); err != nil {
 		t.Fatalf("after %s, read agent_roster_state: %v", what, err)
 	}
 	if len(sent) != 1 || !sent[0].Equal(kept.sentAt) {
 		t.Fatalf("after %s, agent_roster_state holds %v, want one row naming the roster agent_roster holds, sent %s", what, sent, kept.sentAt.UTC().Format(time.RFC3339Nano))
 	}
-	t.Logf("after %s, agent_roster holds the %d sessions of the roster sent %s", what, len(rosterSignature(t, kept.sessions)), kept.sentAt.UTC().Format(time.RFC3339Nano))
+	if counted[0] != held || counted[0] != len(distinct) {
+		t.Fatalf("after %s, agent_roster_state counts %d sessions, want the %d rows agent_roster holds and the %d distinct sessions of the %d the roster sent %s lists",
+			what, counted[0], held, len(distinct), len(listed), kept.sentAt.UTC().Format(time.RFC3339Nano))
+	}
+	t.Logf("after %s, agent_roster holds the %d sessions of the roster sent %s", what, held, kept.sentAt.UTC().Format(time.RFC3339Nano))
 }
 
-// requireRosterEmpty holds agent_roster to no row, after what.
+// requireRosterEmpty holds agent_roster and agent_roster_state to no row, after what. With no
+// roster kept the state row is absent, never a row of no sessions: the migration creates the
+// table with no row, only a kept answer writes one, in the statement that writes the sessions
+// (agent_roster_keep), and a delete or truncate of the roster row deletes it with them
+// (agent_roster_cleared). The agents page then reads no sent_at and no total.
 func requireRosterEmpty(t *testing.T, database *store.Store, what string) {
 	t.Helper()
-	var held int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from agent_roster`).Scan(&held); err != nil {
-		t.Fatalf("after %s, count agent_roster's rows: %v", what, err)
+	var held, states int
+	if err := database.Pool.QueryRow(context.Background(), `select (select count(*) from agent_roster), (select count(*) from agent_roster_state)`).
+		Scan(&held, &states); err != nil {
+		t.Fatalf("after %s, count agent_roster's and agent_roster_state's rows: %v", what, err)
 	}
-	if held != 0 {
-		t.Fatalf("after %s, agent_roster holds %d sessions, want none: no roster is stored", what, held)
+	if held != 0 || states != 0 {
+		t.Fatalf("after %s, agent_roster holds %d sessions and agent_roster_state %d rows, want neither: no roster is kept", what, held, states)
 	}
 }
 
@@ -1240,12 +1265,14 @@ func rosterWith(roster []envoy.Session, index int, change func(*envoy.Session)) 
 
 // TestTheAgentRosterEqualsEachAnsweredRosterStored: after each store of the roster row, by the
 // processes' fetch (storeRouteRoster, through GET /api/v1/agents), by storeRouteRoster with an
-// older call's answer, by the base build's statement text and by a delete, agent_roster holds the
-// sessions of the newest answered roster stored, field by field, and agent_roster_state its sent_at;
-// a silence and a refill store no sessions and leave both as they were, and a delete of the row
-// empties agent_roster (plan task 1; task 4 builds the tables and the trigger on route_roster).
-// The steps run in turn on one database, each storing over the one before it, as one roster row
-// is stored over through a deployment's life.
+// older call's answer, by the base build's statement text, by a delete and by a truncate,
+// agent_roster holds the sessions of the newest answered roster stored, field by field, and
+// agent_roster_state its sent_at and the number of its distinct sessions, which is the number of
+// rows agent_roster holds; a silence and a refill store no sessions and leave both as they were,
+// as does the boot's fill over the silence, and a delete or a truncate of the row empties both
+// (plan task 1; task 4 builds the tables and the trigger on route_roster). The steps run in turn
+// on one database, each storing over the one before it, as one roster row is stored over through
+// a deployment's life.
 func TestTheAgentRosterEqualsEachAnsweredRosterStored(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1305,6 +1332,10 @@ func TestTheAgentRosterEqualsEachAnsweredRosterStored(t *testing.T) {
 		session.Title, session.Roles = "Retitled", []string{"role-retitled"}
 	}))
 	silent("a silence", model.RouteReasonUnreachable, first.fail)
+	t.Run("the boot's fill over the silence (store.FillAgentProjection)", func(t *testing.T) {
+		fillAgentProjection(t, database)
+		requireRosterKept(t, database, kept, "the boot's fill over a stored silence")
+	})
 	silent("a refill", model.RouteReasonRefilling, first.refill)
 	answered("the answer after a refill", first, handler, rosterWith(roster, 50, func(session *envoy.Session) {
 		session.LastSeen += 1000
@@ -1335,6 +1366,16 @@ func TestTheAgentRosterEqualsEachAnsweredRosterStored(t *testing.T) {
 		roster = listened
 		requireRosterKept(t, database, kept, "a store in the base build's statement text")
 	})
+	t.Run("a roster that lists a session twice, in the base build's statement text", func(t *testing.T) {
+		listened := append(slices.Clone(roster), roster[100])
+		var stored bool
+		if err := database.Pool.QueryRow(ctx, frozenStoreRoster, true, []byte(listenerAnswer(t, listened)), databaseNow(t, database.Pool),
+			routeRosterTTL.Seconds(), routeRosterSilenceTTL.Seconds(), "", "").Scan(&stored); err != nil || !stored {
+			t.Fatalf("store the roster in the base build's statement text: stored %t, %v", stored, err)
+		}
+		kept = requireStoredAnswer(t, database, listened, kept.sentAt)
+		requireRosterKept(t, database, kept, "a roster that lists a session twice")
+	})
 	t.Run("a delete of the roster row", func(t *testing.T) {
 		execAll(t, database.Pool, "delete the roster row", `delete from route_roster`)
 		kept = storedRoster{}
@@ -1346,4 +1387,176 @@ func TestTheAgentRosterEqualsEachAnsweredRosterStored(t *testing.T) {
 	third := newRosterListener(t)
 	newHandler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: third.url})
 	answered("a new process's first store after the delete", third, newHandler, roster)
+	t.Run("a truncate of the roster row", func(t *testing.T) {
+		// A plain truncate is refused: route_roster_session_projects references the row.
+		execAll(t, database.Pool, "truncate the roster row", `truncate route_roster cascade`)
+		requireRosterEmpty(t, database, "a truncate of the roster row")
+	})
+}
+
+// fillAgentProjection runs the boot's fill of the agents projection (store.Store.FillAgentProjection)
+// as the server's boot runs it once the migrations are done.
+func fillAgentProjection(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.FillAgentProjection(context.Background()); err != nil {
+		t.Fatalf("run the boot's fill of the agents projection: %v", err)
+	}
+}
+
+// deleteStoredRoster deletes the roster row the seed stored, which empties agent_roster and
+// agent_roster_state, as a database the migration finds with no roster row holds them.
+func deleteStoredRoster(t *testing.T, database *store.Store) {
+	t.Helper()
+	execAll(t, database.Pool, "delete the seed's roster row", `delete from route_roster`)
+	requireRosterEmpty(t, database, "a delete of the seed's roster row")
+}
+
+// storeRosterBeforeItsTrigger stores roster, or a silence where answered is false, as the
+// release before the projection stored it: in the base build's statement text, sent at the
+// database's now(), with the trigger that keeps agent_roster turned off for the one transaction,
+// so neither agent_roster nor agent_roster_state learns of it. It answers the store's sent_at.
+func storeRosterBeforeItsTrigger(t *testing.T, database *store.Store, answered bool, roster []envoy.Session) time.Time {
+	t.Helper()
+	sessions, reason := []byte("[]"), model.RouteReasonUnreachable
+	if answered {
+		sessions, reason = []byte(listenerAnswer(t, roster)), ""
+	}
+	sent := databaseNow(t, database.Pool)
+	tx := beginRowTx(t, database)
+	execAll(t, tx, "turn the roster's trigger off", `alter table route_roster disable trigger agent_roster_kept`)
+	var stored bool
+	if err := tx.QueryRow(context.Background(), frozenStoreRoster, answered, sessions, sent,
+		routeRosterTTL.Seconds(), routeRosterSilenceTTL.Seconds(), reason, "").Scan(&stored); err != nil || !stored {
+		t.Fatalf("store the roster (answered %t) with its trigger off: stored %t, %v", answered, stored, err)
+	}
+	execAll(t, tx, "turn the roster's trigger on", `alter table route_roster enable trigger agent_roster_kept`)
+	commitTx(t, tx, "the roster stored with its trigger off")
+	return sent
+}
+
+// rosterStateVersion is the version of agent_roster_state's row (its xmin), which every write of
+// the row changes, a write of the values it already held included.
+func rosterStateVersion(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var version string
+	if err := database.Pool.QueryRow(context.Background(), `select xmin::text from agent_roster_state`).Scan(&version); err != nil {
+		t.Fatalf("read agent_roster_state's row version: %v", err)
+	}
+	return version
+}
+
+// fillBehind runs the boot's fill (store.Store.FillAgentProjection) on database's pool while
+// holder's transaction is open, and waits until the session copying the roster
+// (agent_roster_fill) queues behind a lock holder holds. A fill that answers first never waited for
+// holder, so it raced nothing, and fails the test with its answer. It answers the channel the
+// fill's error arrives on, which the row reads once holder has ended. The wait's one bound is the
+// test binary's deadline (testwait.Until); the test's end rolls holder back and waits for the fill
+// to return.
+func fillBehind(t *testing.T, database *store.Store, holder pgx.Tx) <-chan error {
+	t.Helper()
+	ctx := context.Background()
+	filled := make(chan error, 1)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		_, err := database.FillAgentProjection(ctx)
+		filled <- err
+	}()
+	testcleanup.Add(t, func() {
+		_ = holder.Rollback(ctx)
+		testwait.Receive(t, "the boot's fill to return before its database goes", returned)
+	})
+	var answer error
+	answered := false
+	testwait.Until(t, "the boot's copy of the roster to queue behind the held transaction, or the fill to answer (the sessions running the copy)", func() ([]uint32, bool) {
+		select {
+		case answer = <-filled:
+			answered = true
+			return nil, true
+		default:
+		}
+		rows, err := database.Pool.Query(ctx, `select pid from pg_stat_activity where datname = current_database() and query = 'select agent_roster_fill()'`)
+		if err != nil {
+			t.Fatalf("read the sessions copying the roster: %v", err)
+		}
+		pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+		if err != nil {
+			t.Fatalf("read the sessions copying the roster: %v", err)
+		}
+		for _, pid := range pids {
+			queued, err := storetest.QueuedBehind(ctx, holder, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if queued {
+				return pids, true
+			}
+		}
+		return pids, false
+	})
+	if answered {
+		t.Fatalf("the boot's fill answered (%v) without queuing behind the held transaction: it raced nothing", answer)
+	}
+	return filled
+}
+
+// TestTheBootsFillKeepsTheRosterStoredBeforeTheTrigger: over a roster row stored before the
+// trigger on route_roster existed, the boot's fill (store.FillAgentProjection) makes agent_roster
+// that row's sessions and agent_roster_state its sent_at and the number of those sessions; over no
+// roster row, or a silence, it keeps nothing; a second run writes nothing; and when a newer store
+// holds the roster row as the fill starts, both tables hold the newer roster and its count once
+// both have ended, never the older roster the fill found (plan task 1; task 4 builds the fill).
+func TestTheBootsFillKeepsTheRosterStoredBeforeTheTrigger(t *testing.T) {
+	t.Parallel()
+	t.Run("no roster, a silence, an answer and a second run, in turn", func(t *testing.T) {
+		t.Parallel()
+		database, corpus := rosterTemplate.open(t)
+		deleteStoredRoster(t, database)
+		t.Run("no roster stored", func(t *testing.T) {
+			fillAgentProjection(t, database)
+			requireRosterEmpty(t, database, "the boot's fill over no stored roster")
+		})
+		var silenceSent time.Time
+		t.Run("a silence stored before the trigger", func(t *testing.T) {
+			silenceSent = storeRosterBeforeItsTrigger(t, database, false, nil)
+			fillAgentProjection(t, database)
+			requireRosterEmpty(t, database, "the boot's fill over a silence stored before the trigger")
+		})
+		var kept storedRoster
+		t.Run("an answer stored before the trigger", func(t *testing.T) {
+			storeRosterBeforeItsTrigger(t, database, true, corpus.Sessions)
+			kept = requireStoredAnswer(t, database, corpus.Sessions, silenceSent)
+			requireRosterEmpty(t, database, "an answer stored with the trigger off")
+			fillAgentProjection(t, database)
+			requireRosterKept(t, database, kept, "the boot's fill over an answer stored before the trigger")
+		})
+		t.Run("a second run of the fill", func(t *testing.T) {
+			before := rosterStateVersion(t, database)
+			fillAgentProjection(t, database)
+			requireRosterKept(t, database, kept, "a second run of the boot's fill")
+			if after := rosterStateVersion(t, database); after != before {
+				t.Fatalf("a second run of the boot's fill wrote agent_roster_state again (row version %s, was %s), want no write: it already holds the stored roster", after, before)
+			}
+		})
+	})
+	t.Run("a newer store holding the roster row as the fill starts", func(t *testing.T) {
+		t.Parallel()
+		database, corpus := rosterTemplate.open(t)
+		deleteStoredRoster(t, database)
+		olderSent := storeRosterBeforeItsTrigger(t, database, true, corpus.Sessions)
+		newer := changedRoster(corpus.Sessions, "newer")
+		holder := beginRowTx(t, database)
+		var stored bool
+		if err := holder.QueryRow(context.Background(), storeRouteRosterQuery, true, []byte(listenerAnswer(t, newer)), olderSent.Add(time.Second),
+			routeRosterTTL.Seconds(), routeRosterSilenceTTL.Seconds(), "", "").Scan(&stored); err != nil || !stored {
+			t.Fatalf("store the newer roster in the held transaction: stored %t, %v", stored, err)
+		}
+		filled := fillBehind(t, database, holder)
+		commitTx(t, holder, "the newer store")
+		if err := testwait.Receive(t, "the boot's fill that waited for the newer store", filled); err != nil {
+			t.Fatalf("run the boot's fill of the agents projection: %v", err)
+		}
+		kept := requireStoredAnswer(t, database, newer, olderSent)
+		requireRosterKept(t, database, kept, "the boot's fill that waited for a newer store")
+	})
 }

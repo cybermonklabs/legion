@@ -790,6 +790,124 @@ func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *t
 	}
 }
 
+// An early fetch whose call fails only after the answer it ran ahead of has expired stores no
+// silence, whether the listener failed or was refilling: stored then, the silence would answer
+// every read of every process for its whole window, past the run here, though the listener had
+// recovered. The listener holds the early fetch's call while the test moves the stored answer past
+// its expiry, as a slow listener or a slow store outlasts it, and a read that then finds the answer
+// expired joins that fetch. Once the held call has failed, that read fetches again, as the first
+// read after an expiry does, and answers the recovered listener's ses-sre, which the row then
+// holds. A failure of an ordinary fetch is still stored: once that answer has expired too and the
+// listener fails again, an agents list's fetch stores the silence, with its reason and the
+// Retry-After the listener sent, and answers it, and the next list inside the silence window
+// answers it again with no call. The server's clock stands still (clocktest.Held), so no bound ends
+// the held call.
+func TestAnEarlyFetchThatFailsAfterTheAnswerExpiredStoresNoSilence(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		fail func(http.ResponseWriter)
+		// code, reason and retryAfter are the agents list's refusal of that failure, and the
+		// reason and Retry-After its stored silence carries.
+		code, reason, retryAfter string
+	}{
+		{
+			name:   "a listener that fails",
+			fail:   func(w http.ResponseWriter) { http.Error(w, "listener restarting", http.StatusServiceUnavailable) },
+			code:   "ENVOY_UNAVAILABLE",
+			reason: model.RouteReasonUnreachable,
+		},
+		{
+			name:       "a listener that is refilling",
+			fail:       func(w http.ResponseWriter) { answerListRefilling(w, "7") },
+			code:       "ENVOY_REFILLING",
+			reason:     model.RouteReasonRefilling,
+			retryAfter: "7",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			var failing atomic.Bool
+			gate := make(chan struct{})
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/sessions" {
+					http.NotFound(w, r)
+					return
+				}
+				if calls.Add(1) == 1 {
+					<-gate
+					row.fail(w)
+					return
+				}
+				if failing.Load() {
+					row.fail(w)
+					return
+				}
+				_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
+			}))
+			var once sync.Once
+			release := func() { once.Do(func() { close(gate) }) }
+			// Release before the close, which waits for every request in flight to finish.
+			testcleanup.Add(t, listener.Close)
+			testcleanup.Add(t, release)
+			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+			served.rosters.ttl, served.rosters.silenceTTL = aheadTTL, pastTheRun
+			seedStoredAnswer(t, served, withinTheLead)
+			setLastFetch(served, aheadFetch)
+			_, answerSent := storedRosterAnswer(t, served)
+
+			if got := sreReach(readRoster(t, served, context.Background())); got != "live ses-old" {
+				t.Fatalf("the read within the lead read %s, want the stored answer's live ses-old", got)
+			}
+			awaitCalls(t, &calls, 1)
+			if early := rosterFetchInFlight(served); early == nil || !early.ahead.Equal(answerSent) {
+				t.Fatal("no early fetch for the stored answer is in flight while the listener holds a call, want the one the read within the lead started")
+			}
+			expireStoredRoster(t, served)
+			joined := make(chan routeRoster, 1)
+			go func() { joined <- readRoster(t, served, context.Background()) }()
+			awaitRosterWaits(t, served, &calls, 1)
+			release()
+			if got := sreReach(testwait.Receive(t, "the read that joined the early fetch to answer", joined)); got != "live ses-sre" {
+				t.Fatalf("the read that found the answer expired and joined the early fetch read %s once that fetch's call failed, want the recovered listener's live ses-sre", got)
+			}
+			if got := calls.Load(); got != 2 {
+				t.Fatalf("the listener saw %d calls, want the early fetch's and the joined read's own fetch's 2", got)
+			}
+			recovered, recoveredSent := storedRosterAnswer(t, served)
+			if !recovered || !recoveredSent.After(answerSent) {
+				t.Fatalf("the row holds answered=%t sent at %s, want the recovered listener's answer sent after the expired one's %s", recovered, recoveredSent, answerSent)
+			}
+
+			failing.Store(true)
+			expireStoredRoster(t, served)
+			for _, when := range []string{"once the recovered answer expired", "inside the silence window that list stored"} {
+				response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+				if body := response.Body.String(); response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"`+row.code+`"`) ||
+					(row.retryAfter != "" && response.Header().Get("Retry-After") != row.retryAfter) {
+					t.Fatalf("an agents list %s: status %d, Retry-After %q: %s, want 503 %s with Retry-After %q",
+						when, response.Code, response.Header().Get("Retry-After"), body, row.code, row.retryAfter)
+				}
+			}
+			if got := calls.Load(); got != 3 {
+				t.Fatalf("the listener saw %d calls, want 3: the first list's fetch, and none for the list inside its silence", got)
+			}
+			var answered bool
+			var reason, retryAfter string
+			var sent time.Time
+			if err := served.deps.Store.Pool.QueryRow(context.Background(), `select answered, coalesce(reason, ''), coalesce(retry_after, ''), sent_at from route_roster`).
+				Scan(&answered, &reason, &retryAfter, &sent); err != nil {
+				t.Fatalf("read the stored listener answer: %v", err)
+			}
+			if answered || reason != row.reason || retryAfter != row.retryAfter || !sent.After(recoveredSent) {
+				t.Fatalf("after the ordinary fetch failed the row holds answered=%t reason %q Retry-After %q sent at %s, want a silence naming %q with Retry-After %q sent after the recovered answer's %s",
+					answered, reason, retryAfter, sent, row.reason, row.retryAfter, recoveredSent)
+			}
+		})
+	}
+}
+
 // A read that asks the listener itself - GET /api/v2/agents in the uncached mode of an end-to-end
 // process, as during a shutdown drain - answers the listener's failure while the stored answer is
 // still inside its TTL, as it did before a silence stopped replacing such an answer
