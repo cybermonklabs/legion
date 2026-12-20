@@ -62,6 +62,7 @@ go_test(
         "suite_facts_test.go",
         "suites_helpers_test.go",
         "suites_test.go",
+        "window_listener_test.go",
         "window_test.go",
     ],
     # The recorded check_run deliveries and check suite answers its tests apply.
