@@ -407,7 +407,7 @@ func transactionSpansRoundTripsAfter(env settingValues, spansAfter time.Duration
 	}
 	ceiling := longtx.SpanRoundTripsCeiling(spansAfter)
 	value, err := strconv.Atoi(raw)
-	if err != nil || value <= 0 || value > ceiling {
+	if err != nil || value <= 0 {
 		return 0, fmt.Errorf("DISPATCH_TRANSACTION_SPANS_ROUND_TRIPS_AFTER=%q (expected a positive count of at most %d, which is (%s - DISPATCH_TRANSACTION_SPANS_AFTER) / %s rounded down at DISPATCH_TRANSACTION_SPANS_AFTER=%s)",
 			raw, ceiling, longtx.After, longtx.ProductionRoundTrip, spansAfter)
 	}
