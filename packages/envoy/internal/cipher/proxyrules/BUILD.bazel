@@ -63,7 +63,10 @@ go_test_part(
         "/tmp/proxyrules-fuzzcache",
     ],
     data = glob(["testdata/**"]) + [":airlock_model"],
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The airlock model's Lean build (`lake build`, then `test -x .lake/build/bin/airlock-model`, in
@@ -136,7 +139,10 @@ with_tools_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",

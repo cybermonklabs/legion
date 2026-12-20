@@ -2528,10 +2528,10 @@ go_test_part(
     tags = [],
 )
 
-# The rows the race build cannot judge, alone (exclusive) in the plain build: the issue-list
-# bound, its planted defects and its lock arm, and every xid window row, by its prefix, so a row
-# added later lands here. They judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres
-# server api_test's services start, in the sandbox.
+# The rows the race build cannot judge, alone (exclusive-if-local) in the plain build: the
+# issue-list bound, its planted defects and its lock arm, and every xid window row, by its prefix,
+# so a row added later lands here. They judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the
+# Postgres server api_test's services start, in the sandbox.
 # keep
 go_test_part(
     name = "api_alone_test",
@@ -2542,7 +2542,10 @@ go_test_part(
     ],
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The priorities read's bounds, on the Postgres of their own that preloads pg_stat_statements
@@ -2631,7 +2634,8 @@ go_test_part(
     ],
     deadline = 2400,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )

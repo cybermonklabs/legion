@@ -147,7 +147,7 @@ const XidFaultGap = 20 * time.Millisecond
 // run. So in CI the gap bound is judged in plain runs, and no race target runs a window test: the
 // api, delivery and docs window tests are `//go:build !race`, and each package's plain alone
 // target (api_alone_test, delivery_alone_test, docs_alone_test) runs them (shape and gaps),
-// tagged exclusive, so Bazel runs no other test beside it; refs' run plain in refs_test. Each is
+// tagged exclusive-if-local, so Bazel runs no other test beside it; refs' run plain in refs_test. Each is
 // a test target the build graph selects wherever a change reaches it, a pull request's included,
 // so the gap bound is judged before every merge that reaches a window. XidTracer.Record judges no
 // gap, so it runs in either build.

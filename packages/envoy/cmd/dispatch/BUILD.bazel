@@ -558,7 +558,7 @@ go_test(
     ],
 )
 
-# The tests of dispatch_test's //go:build memory files, in its build with that tag. exclusive:
+# The tests of dispatch_test's //go:build memory files, in its build with that tag. exclusive-if-local:
 # no other test runs beside its memory measurements. It takes dispatch_test's declared binaries (its
 # env) and the Postgres its services start, in the sandbox.
 # keep
@@ -567,7 +567,10 @@ go_tagged_test(
     of = "dispatch_test",
     deadline = 3600,
     tag = "memory",
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The tests of dispatch_test's //go:build multiprocess files, in its build with that tag. It takes
@@ -581,7 +584,7 @@ go_tagged_test(
     tag = "multiprocess",
 )
 
-# ALONE, with nothing else running beside its bounds (exclusive). It takes dispatch_test's
+# ALONE, with nothing else running beside its bounds (exclusive-if-local). It takes dispatch_test's
 # declared binaries and the Postgres its services start, in the sandbox.
 # keep
 go_test_part(
@@ -593,7 +596,10 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
     tools = ["source_tree_git"],
 )
 

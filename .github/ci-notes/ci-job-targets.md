@@ -151,13 +151,13 @@ Class selection precedes partitioning, which changes where a test runs, never wh
 One placement precedes the packing: where the selection holds a reader of the listener image, every reader goes to `test-x86_64`'s last leg, the image leg, which builds the image for them, and the class's other tests pack into the legs before it; with no reader there is no image leg ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 The selector estimates uncached time from `.github/ci/test-times.json`.
 A selected test without a row uses the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements; the selector names it in a notice.
-For packing, a test outside a known impacted set costs one cache check; an external test or a reached exclusive test costs its full estimate; other reached tests cost a quarter of their estimate for the runner's four CPUs.
+For packing, a test outside a known impacted set costs one cache check; an external test or a reached `exclusive-if-local` test costs its full estimate; other reached tests cost a quarter of their estimate for the runner's four CPUs.
 If a CI execution input changes a runtime Bazel-option or identity writer, the selector prices every selected test as reached: that change can alter cache keys beyond bazel-diff's answer.
 Comment-only changes to execution scripts do not trigger this pricing; a change to a runtime identity producer is treated conservatively.
 Where reach is unknown, execution rates measured for slow tests and browser shards are proxies for cacheable tests; the event is a proxy for the size of the change.
 A fresh or daily-pair run counts every test as uncached.
 The selector places a test whose uncached estimate exceeds its time budget first on a leg alone where possible.
-It then places exclusive work, other external work and ordinary work, longest first within each group.
+It then places `exclusive-if-local` work, other external work and ordinary work, longest first within each group.
 It preserves the full uncached sum separately for time limits.
 The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows. `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from leg artifacts (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`), and refuses a run whose `ci-targets/selection.json` is missing, incomplete or of another run, or that lacks a leg of a job the manifest's `started` names, or that leg's invocation (or, for a leg of no test, its empty-part record): its samples would be partial. It is committed deliberately; there is no scheduled writer.
 Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and tests may run in parallel, so neither number is a prediction of wall time.

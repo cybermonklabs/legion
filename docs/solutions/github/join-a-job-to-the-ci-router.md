@@ -50,7 +50,8 @@ CI by being a Bazel test target, and by nothing else.
      dispatch-two-builds tests and the worker image's build. A test that carries it needs no
      `slow`.
    - `merge-group-excluded`: left out of merge groups, authorized trains and full dispatches of main, but retained on pull requests, scheduled full and applicable named dispatches; ask-card uses this tag.
-   - `exclusive`: Bazel runs it alone on its runner.
+   - `exclusive-if-local` with `cpu:16`: Bazel runs it alone on its runner. Not `exclusive`, which
+     keeps a test off any executor (`bazel/remote/README.md`).
    - `ci-inner`: an inner test, which only its wrapper runs.
    - `release-comparison`: run on the release route, which a release dispatches.
    - `e2e-lane:<l>`, `e2e-shard:<n>` and `e2e-project:<p>`: a browser test's rows, which `ci-ok`'s
