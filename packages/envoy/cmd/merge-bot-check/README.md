@@ -118,7 +118,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   one (`GET /api/v2/issues/{key}` names none): where the issue holds other open pull requests, or
   a pull request only its links name, the journal's rows of those go unchecked. The required
   checks are those of `main`'s branch rules when the check runs, so a day before those rules
-  changed is judged by the rules of today, not by the ones the journal read that day.
+  changed is judged by the rules of today, not by the ones the journal read that day. A plan or
+  acceptance write's time comes from Dispatch's process and its row's time from the database's
+  clock, so a skew between them larger than the write itself reads as a row on another clock. The
+  design-gate and workflow reads leave out projects the caller does not see, so run the check with
+  a Dispatch token that sees every project: a narrower one reads a subset as the whole day.
 
 ## In ci.yaml: a failure the group did not cause
 

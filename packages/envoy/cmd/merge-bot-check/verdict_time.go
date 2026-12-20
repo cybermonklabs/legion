@@ -660,13 +660,7 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		p := &r.PullRequests[i]
 		pulls[p.Number], pushes[p.Number] = p, p.pushes(r.activityOf(*p))
 	}
-	events := r.githubEvents(day, end, pushes)
-	dispatch, unread := r.dispatchEvents(day, end, pulls, pushes)
-	slices.Sort(unread)
-	for _, source := range slices.Compact(unread) {
-		out.unread("%s unread", source)
-	}
-	events = append(events, dispatch...)
+	events := append(r.githubEvents(day, end, pushes), r.dispatchEvents(day, end, pulls, pushes)...)
 	if len(events) == 0 {
 		out.unread("no event on %s", r.Day)
 	}
@@ -688,13 +682,7 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		}
 		used[i] = true
 		row := r.Decisions[i]
-		// A Dispatch row takes its time from its source: the trigger copies the event's
-		// created_at, the change's changed_at, or the staging's started_at or ended_at. A
-		// workflow write's row takes the trigger's clock, a moment after the handler stamped the
-		// write, so it may lie up to lag after its source. A row timed otherwise took its time from
-		// another clock, which the failure names where it is a GitHub event's time of the same pull
-		// request.
-		if lag := row.EventAt.Sub(event.at); event.source == "dispatch" && (lag < 0 || lag > event.lag) {
+		if event.source == "dispatch" && !timedByDispatch(event, row.EventAt) {
 			out.fail("%s", clockFault(event, row, events))
 		}
 		if row.DecidedAt == nil {
@@ -713,7 +701,7 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		p95 := nearestRank(times, 0.95)
 		out.summary = append(out.summary, fmt.Sprintf("decision time of %d decided events: 50th percentile %s, 95th percentile %s, largest %s (%s)",
 			len(times), nearestRank(times, 0.50), p95, largest, slowest))
-		if p95 > verdictTimeLimit {
+		if overLimit(p95) {
 			out.fail("95th percentile decision time %s exceeds %s", p95, verdictTimeLimit)
 		}
 	}
@@ -755,7 +743,28 @@ func (r *verdictTimeRecord) unread() []string {
 			}
 		}
 	}
+	for _, issue := range r.namedIssues() {
+		if _, read := r.IssuePulls[issue]; !read {
+			unread = append(unread, "the pull request of "+issue)
+		}
+	}
 	return unread
+}
+
+// overLimit is whether a day's 95th percentile decision time is over the bound: the bound itself
+// passes.
+func overLimit(p95 time.Duration) bool {
+	return p95 > verdictTimeLimit
+}
+
+// timedByDispatch is whether a Dispatch row's time rowAt is its source's own. The trigger copies
+// the event's created_at, the change's changed_at, or the staging's started_at or ended_at; a
+// workflow write's row takes the trigger's clock, a moment after the handler stamped the write, so
+// it may lie up to event.lag after its source. A row timed otherwise took its time from another
+// clock.
+func timedByDispatch(event sourceEvent, rowAt time.Time) bool {
+	lag := rowAt.Sub(event.at)
+	return lag >= 0 && lag <= event.lag
 }
 
 // githubEvents are the day's events GitHub records: each push to main and to an open pull
@@ -815,12 +824,10 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 // dispatchEvents are the day's changes Dispatch records, each for every open pull request it
 // names, as the journal's triggers write them: a change of rank, issue link or result from the
 // event log, a result from a write of an issue's plan or acceptance run, a design-gate change, and
-// a bot group's start and end for each member. It also names each issue whose pull request the
-// record did not read.
-func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity) ([]sourceEvent, []string) {
+// a bot group's start and end for each member.
+func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity) []sourceEvent {
 	inDay := func(t time.Time) bool { return within(t, day, end) }
 	var events []sourceEvent
-	var unread []string
 	on := func(kind, id string, numbers []int, at time.Time, lag time.Duration) {
 		slices.Sort(numbers)
 		for _, number := range slices.Compact(numbers) {
@@ -832,10 +839,7 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 	pullsOf := func(issues ...string) []int {
 		var numbers []int
 		for _, issue := range issues {
-			pull, read := r.IssuePulls[issue]
-			if !read {
-				unread = append(unread, "the pull request of "+issue)
-			} else if pull != nil && strings.EqualFold(pull.Repo, r.Repo) {
+			if pull := r.IssuePulls[issue]; pull != nil && strings.EqualFold(pull.Repo, r.Repo) {
 				numbers = append(numbers, pull.Number)
 			}
 		}
@@ -879,7 +883,7 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 			group("group_ended", staging, *staging.EndedAt)
 		}
 	}
-	return events, unread
+	return events
 }
 
 // joinRow is the unused journal row of event: the one with its source_id where both carry one,
@@ -951,11 +955,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		if held {
 			write = "labeled"
 		}
-		// GitHub times an issue event to the second, so a write in the second of the decision counts as after it.
-		if !slices.ContainsFunc(p.IssueEvents, func(e issueEvent) bool {
-			return e.Event == write && e.Label != nil && e.Label.Name == heldLabel && e.App != nil && e.App.ID == labelWriterAppID &&
-				!e.CreatedAt.Before(decided.at.Truncate(time.Second))
-		}) {
+		if !p.labelWriteFollows(write, decided.at) {
 			out.fail("#%d changed to %s at %s, and no %s %s by App %d follows it in its timeline",
 				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel, write, labelWriterAppID)
 		}
@@ -973,4 +973,14 @@ func (p dayPull) labeledAt(at time.Time) bool {
 		}
 	}
 	return labeled
+}
+
+// labelWriteFollows is whether the pull request's timeline holds a write of heldLabel of kind write
+// (labeled or unlabeled) by Dispatch's App at or after decided. GitHub times an issue event to the
+// second, so a write in the second of the decision counts as after it.
+func (p dayPull) labelWriteFollows(write string, decided time.Time) bool {
+	return slices.ContainsFunc(p.IssueEvents, func(e issueEvent) bool {
+		return e.Event == write && e.Label != nil && e.Label.Name == heldLabel && e.App != nil && e.App.ID == labelWriterAppID &&
+			!e.CreatedAt.Before(decided.Truncate(time.Second))
+	})
 }
