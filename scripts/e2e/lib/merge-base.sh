@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Sourced by broker-boot-recovery.sh, cache-remake-kind.sh, claude-served-rows.sh,
-# controller-exchange.sh, dispatch-broker.sh, dispatch-openapi-document.sh, issue-create-clients.sh,
+# dispatch-broker.sh, dispatch-openapi-document.sh, issue-create-clients.sh,
 # issue-create-receiver.sh, issue-pod-start-kind.sh and upgrade-row.sh; no settings are read here.
 
 # merge_base_with_main ROOT HEAD WORK prints the merge base of commit HEAD with main, as git reads
