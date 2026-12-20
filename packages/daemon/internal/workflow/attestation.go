@@ -378,7 +378,7 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	}
 	s.plan = stored
 	task, _ := stored.TaskOf(s.walk.Task)
-	merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, stored, task)
+	merged, err := e.onMain(ctx, tx, s.issue, stored, task)
 	if err != nil {
 		return false, err
 	}
