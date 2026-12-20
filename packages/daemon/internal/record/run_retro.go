@@ -16,8 +16,8 @@ import (
 // RetroOutcome is how a retro Legion ran as a task of no phase, after its issue's close or beside
 // its merge, ended: the retro's own report took it (RetroOutcomePassed), or something other than a
 // report ended it (RetroOutcomeStopped): the 24-hour bound, a `todo` that put the issue back in
-// the workflow, the merger's return of the issue out of merging, or the start of a next change of
-// the issue. It is "" while the retro is open, and in a row that holds no retro of no phase.
+// the workflow, its task's leaving its merge, or the start of a next change of the issue. It is ""
+// while the retro is open, and in a row that holds no retro of no phase.
 type RetroOutcome string
 
 const (
@@ -138,6 +138,24 @@ func (r RunRetro) EndedHow() string {
 		return "when a next change of the issue started"
 	}
 	return "by its report"
+}
+
+// RetroTaskOf is the task the newest run of a retro of issue's run run names, as records holds it
+// in tx (Store.Runs), "" where no latest run of a place is a retro run of that generation: the task
+// the log line of a refused late report of that retro names (workflow's retroReported, and the
+// completion route's own RETRO_NOT_OPEN, internal/api's retroReport).
+func RetroTaskOf(ctx context.Context, records Store, tx pgx.Tx, issue string, run uint64) (string, error) {
+	runs, err := records.Runs(ctx, tx, []string{issue})
+	if err != nil {
+		return "", err
+	}
+	task, starts := "", int64(-1)
+	for _, latest := range runs {
+		if latest.Ref.Kind() == PlaceRetro && latest.Ref.Generation() == run && latest.Ref.Starts() > starts {
+			task, starts = latest.Ref.Task().String(), latest.Ref.Starts()
+		}
+	}
+	return task, nil
 }
 
 // runRetroColumns is every column of run_retros in the order scanRunRetro reads them.

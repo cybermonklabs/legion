@@ -1,7 +1,9 @@
 package workflow
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"strings"
 	"testing"
@@ -267,8 +269,9 @@ func runsOfEachPlace(t *testing.T, r *retroRig, key string) map[string]int64 {
 // retro's agent on another role profile (ClaimLaunched, splitAtProfile) then starts no run of a
 // retro, and the retro's report is refused RETRO_NOT_OPEN, naming cause's words
 // (record.RunRetro.EndedHow) and no merger where none sent the work back, with its key unspent,
-// and writes nothing: no end of run_retros, no step record and no run. It answers the runs the
-// relaunch started, keyed as runsOfEachPlace keys them, which a caller's control reads.
+// logs one line naming the issue, task a and the run, and writes nothing: no end of run_retros, no
+// step record and no run. It answers the runs the relaunch started, keyed as runsOfEachPlace keys
+// them, which a caller's control reads.
 func leftItsMerge(t *testing.T, r *retroRig, key string, gen uint64, cause record.RetroEndCause, what string) map[string]int64 {
 	t.Helper()
 	ended, found := runRetroOf(t, r.pool, key, gen)
@@ -313,12 +316,19 @@ func leftItsMerge(t *testing.T, r *retroRig, key string, gen uint64, cause recor
 	reported, _ := runRetroOf(t, r.pool, key, gen)
 	runs := runsOfEachPlace(t, r, key)
 	mark := lastOutboxID(t, r.pool)
+	var logged bytes.Buffer
+	r.engine.log = slog.New(slog.NewJSONHandler(&logged, nil))
 	result := r.report(t, key, gen)
 	words := record.RunRetro{EndedBy: cause}.EndedHow()
 	if refusalCode(result) != "RETRO_NOT_OPEN" || !result.Unspent || !strings.Contains(result.Refusal.Message, words) ||
 		cause != record.RetroEndReturn && strings.Contains(result.Refusal.Message, "merger") {
 		t.Errorf("the late report of %s's retro of run %d after %s = %+v (refusal %+v), want RETRO_NOT_OPEN naming its end %q and no merger, its key unspent",
 			key, gen, what, result, result.Refusal, words)
+	}
+	if lines := logLines(t, &logged, slog.LevelInfo, "a report of a retro that is not open is refused"); len(lines) != 1 ||
+		lines[0]["issue"] != key || lines[0]["task"] != "a" || lines[0]["run"] != float64(gen) || lines[0]["ended_by"] != string(cause) {
+		t.Errorf("the log lines of the refused late report after %s = %+v, want one naming %s, task a, run %d and its end %s:\n%s",
+			what, lines, key, gen, cause, logged.String())
 	}
 	if written := rowsSince(t, r.pool, key, string(record.OutboxKindStepRecord), mark); len(written) != 0 {
 		_, ends, rated := retroStepsSince(t, r.pool, key, mark)

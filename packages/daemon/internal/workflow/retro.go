@@ -661,8 +661,10 @@ func (e *Engine) retroHoldsCheck(ctx context.Context, tx pgx.Tx, issue record.Is
 // since the retro runs beside the merge or after the close (refusedLingering is a running issue's).
 // A report of a retro that is not open is refused RETRO_NOT_OPEN, naming how it ended, and one from
 // a claim other than the retro's agent RETRO_AGENT_MISMATCH; neither writes anything, and each
-// leaves its event unspent. Each text names the retro by where the issue stood at the run the
-// report names (record.RetroName), as the completion route's refusals do.
+// leaves its event unspent. A RETRO_NOT_OPEN refusal logs one line naming the issue, the task of
+// the retro's newest run (retroTaskOf) and the run, so its count after a release is read from the
+// log. Each text names the retro by where the issue stood at the run the report names
+// (record.RetroName), as the completion route's refusals do.
 func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.RetroReport) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -674,6 +676,16 @@ func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.Retro
 		return intake.Result{}, err
 	}
 	if run == nil || !run.Open() {
+		task, err := record.RetroTaskOf(ctx, e.store, tx, fact.Issue, fact.Generation)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		endedBy := record.RetroEndCause("")
+		if run != nil {
+			endedBy = run.EndedBy
+		}
+		e.logOnCommit(ctx, "workflow: a report of a retro that is not open is refused", "issue", fact.Issue, "task", task,
+			"run", fact.Generation, "ended_by", endedBy, "claim", fact.Claim, "code", "RETRO_NOT_OPEN")
 		result := refused("RETRO_NOT_OPEN", retroNotOpen(fact.Issue, fact.Generation, run, name))
 		result.Unspent = true
 		return result, nil
