@@ -403,7 +403,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"lockCursor":      {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}},
 		"lockCursorQuery": {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/workflowstore/write.go": {
-		"putNode": {{"select attributes from workflow_nodes where kind = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
+		"putNode": {{"select attributes, made_by from workflow_nodes where kind = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/pgmigrate/lock.go": {
 		"takeFirstLocks": {{"lock table , in share update exclusive mode", migrationLockWait}}},
 }
