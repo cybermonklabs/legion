@@ -20,6 +20,7 @@ import {
   yUndoPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
+import { hasUncreatableShape } from "./content-shape-entries";
 import { blockSchemaOf } from "./content-shapes";
 import {
   declinedEditOf,
@@ -28,7 +29,7 @@ import {
   reportDeclinedEdit,
 } from "./declined-edits";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
-import { heldBlockIds, losesHeldBlock } from "./held-blocks";
+import { heldBlockIds, lostHeldBlock } from "./held-blocks";
 import { captureFolds, restoreFolds } from "./outliner-folds";
 import {
   moveOutlineRange,
@@ -543,10 +544,11 @@ export class EditorUndoManager extends Y.UndoManager {
 
   /**
    * The Undo or Redo (`action`) of `item` declined, tried on a copy of the document first: the
-   * removal of a block holding a content shape the page may not create (`losesHeldBlock`). Yjs
+   * removal of a block holding a content shape the page may not create (`lostHeldBlock`). Yjs
    * deletes every child of an element it deletes, another writer's list in a block the page made
    * among them, and no deletion can be taken back once the room has it. Undefined where the item
-   * loses no such block, or the document holds none.
+   * loses no such block, or the page's manifest has no shape it may not create, or the document
+   * holds no such block.
    *
    * The trial runs Yjs's own Undo over the copy, so it removes what the live one would: the copy
    * collects nothing, as the live manager keeps what its stacks name, and holds the live
@@ -556,7 +558,7 @@ export class EditorUndoManager extends Y.UndoManager {
    */
   private heldTrial(item: UndoItem, action: "undo" | "redo"): EditDeclined | undefined {
     const blockSchema = blockSchemaOf(this.view.state.schema);
-    if (blockSchema === undefined) return undefined;
+    if (blockSchema === undefined || !hasUncreatableShape(blockSchema)) return undefined;
     const before = heldBlockIds(blockSchema, this.doc);
     if (before.size === 0) return undefined;
     const copy = new Y.Doc({ gc: false });
@@ -582,12 +584,8 @@ export class EditorUndoManager extends Y.UndoManager {
         trial.redo();
       }
       trial.destroy();
-      const after = heldBlockIds(blockSchema, copy);
-      if (!losesHeldBlock(before, after)) return undefined;
-      // The judge alone decides. The block named is the first, in document order, that `after`
-      // lacks, or the first held block where it lacks none.
-      const ids = [...before];
-      const lost = ids.find((id) => !after.has(id)) ?? ids[0];
+      const lost = lostHeldBlock(before, heldBlockIds(blockSchema, copy));
+      if (lost === undefined) return undefined;
       const node = blockTypeOf(this.fragment, lost);
       if (node === undefined) throw new Error(`the shared document holds no block ${lost}`);
       return { kind: action, node };

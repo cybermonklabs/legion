@@ -73,6 +73,15 @@ export function shapeCreatable(version: number, shape: ContentShape): boolean {
   return shape.createFrom !== null && shape.createFrom <= version;
 }
 
+/** Whether `blockSchema` declares a content shape an editor of its version may not create: only
+ *  then can a block hold one (`heldContentShape`), and only then is there a block to keep. */
+export function hasUncreatableShape(blockSchema: BlockSchema): boolean {
+  for (const shapes of contentShapes(blockSchema).values()) {
+    if (shapes.some((shape) => !shapeCreatable(blockSchema.version, shape))) return true;
+  }
+  return false;
+}
+
 /**
  * The typed blocks `schema` declares that a block of `parent` admits after its own content: each
  * type whose `parents` name it, in the schema's order (pmdoc's TypedContent). A type naming

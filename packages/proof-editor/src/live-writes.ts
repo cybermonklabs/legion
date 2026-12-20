@@ -2,7 +2,7 @@
  * Every Yjs write site of `src/`, which `scripts/check-live-writes.ts` (`bun run check:live-writes`)
  * holds to the code. A page may not create a block holding a content shape it reads
  * (`heldContentShape`), and Yjs cannot take a deletion back once it is integrated, so every local
- * write into a shared document is judged before it integrates (`losesHeldBlock`). Each site is
+ * write into a shared document is judged before it integrates (`lostHeldBlock`). Each site is
  * one of four kinds: a write on the live document, with the hook that judges it; a write on the
  * live document that no hook judges, with the reason and the row that holds it; a write on a copy,
  * which never reaches the live document; and an undo manager that writes nothing.
@@ -36,13 +36,13 @@ export type LiveWrite = Site &
   );
 
 const HOOK_U =
-  "Hook U: EditorUndoManager.pop tries the item on a copy of the document (heldTrial) before super.undo or super.redo, and declines it whole where losesHeldBlock finds a held block lost";
+  "Hook U: EditorUndoManager.pop tries the item on a copy of the document (heldTrial) before super.undo or super.redo, and declines it whole where lostHeldBlock finds a held block lost";
 
 const PROSEMIRROR_HOOK =
-  "the ProseMirror hook: the reader's transaction passed keepHeldAndAskBlocks (declinesWidenedBlockEdit, losesHeldBlock) before it applied, and updateYFragment writes the editor's document it left";
+  "the ProseMirror hook: the reader's transaction passed keepHeldAndAskBlocks (declinesWidenedBlockEdit, lostHeldBlock) before it applied, and updateYFragment writes the editor's document it left";
 
 const RESTORE_HOOK =
-  "the restore: each row is applied to the scratch copy first, and parks unapplied where losesHeldBlock finds a held block of the copy lost";
+  "the restore: each row is applied to the scratch copy first, and parks unapplied where lostHeldBlock finds a held block of the copy lost";
 
 export const LIVE_WRITES: readonly LiveWrite[] = [
   {
@@ -97,7 +97,7 @@ export const LIVE_WRITES: readonly LiveWrite[] = [
     origin: "CARRIED",
     sites: 1,
     kind: "judged",
-    hook: "Hook C: admit applies each recovery kept in this tab's memory to a scratch copy first, and applies it to the live document only where losesHeldBlock finds no held block lost; one that loses one is kept in memory as a parked row",
+    hook: "Hook C: admit applies each recovery kept in this tab's memory to a scratch copy first, and applies it to the live document only where lostHeldBlock finds no held block lost; one that loses one is kept in memory as a parked row",
   },
   {
     file: "pending-sync.ts",
@@ -123,14 +123,36 @@ export const LIVE_WRITES: readonly LiveWrite[] = [
   },
   {
     file: "pending-sync.ts",
-    declaration: "losesOnServer",
+    declaration: "judgeBase",
     form: "Y.applyUpdate",
-    target: "trial",
+    target: "copy",
     origin: "",
     sites: 2,
     kind: "copy",
     reason:
-      "a scratch copy of serverCopy that takes the outgoing updates in order, so the backstop can judge each one",
+      "a gc: false copy that takes serverCopy and the structs of this browser's edits the copy lacks, which the backstop's base is written from and which is never sent",
+  },
+  {
+    file: "pending-sync.ts",
+    declaration: "judgeBase",
+    form: "Y.applyUpdateV2",
+    target: "base",
+    origin: "",
+    sites: 1,
+    kind: "copy",
+    reason:
+      "the backstop's base, written from that copy with serverCopy's deletions, which takes the deletions serverCopy holds pending and is never sent",
+  },
+  {
+    file: "pending-sync.ts",
+    declaration: "losesOnServer",
+    form: "Y.applyUpdate",
+    target: "base",
+    origin: "",
+    sites: 2,
+    kind: "copy",
+    reason:
+      "the backstop's base (judgeBase), which takes the outgoing updates in order so the backstop can judge each one, and is never sent",
   },
   {
     file: "pending-sync.ts",

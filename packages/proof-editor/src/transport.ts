@@ -21,7 +21,7 @@ import {
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
-import { contentShapes, shapeCreatable } from "./content-shape-entries";
+import { hasUncreatableShape } from "./content-shape-entries";
 import { heldBlockIds } from "./held-blocks";
 import { openPendingEdits, type RowWriter } from "./pending-edits";
 import {
@@ -408,16 +408,16 @@ export function createDocumentConnection({
     heldBlocks: (restoring) => heldBlockIds(callbacks.blockSchema, restoring),
     // The backstop keeps off the socket a frame that would lose such a block on the server,
     // which takes every deletion: only while the manifest has a shape the page may not create.
-    ...([...contentShapes(callbacks.blockSchema).values()].some((shapes) =>
-      shapes.some((shape) => !shapeCreatable(callbacks.blockSchema.version, shape))
-    )
+    ...(hasUncreatableShape(callbacks.blockSchema)
       ? {
           backstop: {
             writeHeld: (frame: Uint8Array) => {
               const socket = websocket.webSocket;
-              if (socket instanceof WebSocketPolyfill) {
-                socket.writeHeld(frame);
+              if (!(socket instanceof WebSocketPolyfill)) {
+                return false;
               }
+              socket.writeHeld(frame);
+              return true;
             },
             tripped: () => {
               provider.disconnect();

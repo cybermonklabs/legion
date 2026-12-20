@@ -4,7 +4,7 @@
  * another writer then put a list, would go with that list once an Undo of the insertion deleted
  * it. Shared Undo and Redo try each item on a copy of the document first (`EditorUndoManager`'s
  * trial), and the editor's filter judges local history's Undo as every local transaction
- * (`declinesWidenedBlockEdit`); both answer through `losesHeldBlock`.
+ * (`declinesWidenedBlockEdit`); both answer through `lostHeldBlock`.
  */
 
 import { expect, test } from "bun:test";

@@ -2382,6 +2382,7 @@ async function writerPage(
             writeHeld(frame: Uint8Array) {
               released.push(frame);
               wire.push(frame);
+              return true;
             },
             tripped() {
               trips += 1;
@@ -3785,6 +3786,8 @@ test("the backstop keeps from the room an offline deletion of a block that gaine
 
   // The typing and the deletion are rows of their own: the typing reaches the server.
   expect(blockText(server, 2).toString()).toBe("Notes. Typed offline.");
+  expect(shown(fresh.doc)).toContain("The other writer's line.");
+  expect(shown(server)).toContain("The other writer's line.");
   expect(readerHeldBlocks(server)).toEqual(new Set(["r-held", "r-plain"]));
   expect(
     (await readKeptRows(artifact, keptWriter.login)).rows
@@ -3808,9 +3811,12 @@ test("the backstop releases unchanged the frames of a held block moved whole off
     })
   );
   expect(readerHeldBlocks(page.doc)).toEqual(new Set(["r-held"]));
-  expect((page.doc.getXmlFragment("prosemirror").get(1) as Y.XmlElement).nodeName).toBe(
-    "requirement"
-  );
+  expect(
+    page.doc
+      .getXmlFragment("prosemirror")
+      .toArray()
+      .map((block) => (block instanceof Y.XmlElement ? block.getAttribute("blockId") : undefined))
+  ).toEqual(["r-plain", "r-held", undefined]);
   const releasedAt = page.released.length;
 
   page.sync.socketOpened();
@@ -3840,6 +3846,7 @@ test("the backstop hold drops its frames when the socket closes before the room 
   const client = 9981;
   const page = await writerPage(artifact, client, server, undefined, BACKSTOPPED);
   await connected(page, server);
+  expect(readerHeldBlocks(page.doc)).toEqual(new Set(["r-held"]));
   const offline = changeOf(page.doc, (doc) => typeAt(doc, 2, " Typed offline."));
   await eventually("the offline edit counted", () => expect(page.states.at(-1)?.count).toBe(1));
   const releasedAt = page.released.length;
@@ -3870,6 +3877,7 @@ test("the backstop hold releases typing made while the SyncStep2 is held behind 
   const client = 9991;
   const page = await writerPage(artifact, client, server, undefined, BACKSTOPPED);
   await connected(page, server);
+  expect(readerHeldBlocks(page.doc)).toEqual(new Set(["r-held"]));
   const wireAt = page.wire.length;
 
   page.sync.socketOpened();
@@ -3901,6 +3909,7 @@ test("the backstop hold sends the held SyncStep2 as a SyncStep2 after the room o
   const server = await heldServer();
   const page = await writerPage(artifact, 9993, server, undefined, BACKSTOPPED);
   await connected(page, server);
+  expect(readerHeldBlocks(page.doc)).toEqual(new Set(["r-held"]));
   // The person types in the notes twice; the socket closes before the room reads the Updates.
   write(page, updateFrame(changeOf(page.doc, (doc) => typeAt(doc, 2, " Typed."))));
   write(page, updateFrame(changeOf(page.doc, (doc) => typeAt(doc, 2, " Again."))));
@@ -3932,6 +3941,297 @@ test("the backstop hold sends the held SyncStep2 as a SyncStep2 after the room o
   expect(page.released.slice(releasedAt)).toEqual([step2]);
   expect(page.wire.slice(wireAt)).toEqual([step1, step2]);
   expect(blockText(server, 2).toString()).toBe("Notes. Typed. Again.");
+});
+
+// The backstop judges a frame against the room's copy with the blocks this page's own edits put
+// there, whatever became of their answers, since another writer can put a list in such a block,
+// and it judges a deletion of a block that holds a held block as it judges one of the held block.
+
+/** The page's next socket after it was closed, frame by frame in ygo's order: its SyncStep1, then
+ *  `queued`, the Updates its provider queued meanwhile, the room's SyncStep1, its SyncStep2 and
+ *  the room's, and the room's answers to what reaches the socket. Answers the page's SyncStep2. */
+async function reconnect(
+  page: Page,
+  server: Y.Doc,
+  queued: readonly Uint8Array[]
+): Promise<Uint8Array> {
+  page.sync.socketOpened();
+  write(page, pageStep1(page));
+  for (const frame of queued) {
+    write(page, frame);
+  }
+  await fromRoom(page, roomStep1(server));
+  const step2 = pageStep2(page, server);
+  write(page, step2);
+  await fromRoom(page, roomStep2(server, page));
+  await serveWire(page, server);
+  return step2;
+}
+
+/** Appends a callout `id` that holds one paragraph and no held block. */
+function appendCallout(doc: Y.Doc, id: string): void {
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText("Inside the callout.")]);
+  const callout = new Y.XmlElement("callout");
+  callout.setAttribute("blockId", id);
+  callout.insert(0, [paragraph]);
+  const fragment = doc.getXmlFragment("prosemirror");
+  fragment.insert(fragment.length, [callout]);
+}
+
+/** Appends a requirement `id` that holds one paragraph. */
+function appendRequirement(doc: Y.Doc, id: string): void {
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText("The page's own requirement.")]);
+  const requirement = new Y.XmlElement("requirement");
+  requirement.setAttribute("blockId", id);
+  requirement.insert(0, [paragraph]);
+  const fragment = doc.getXmlFragment("prosemirror");
+  fragment.insert(fragment.length, [requirement]);
+}
+
+/** The update `writer` makes as it puts, at the end of the callout at `index`, a requirement
+ *  `r-nested` that holds a paragraph and a bullet list of one item, `line`. */
+function nestedRequirementAdded(writer: Y.Doc, index: number, line: string): Uint8Array {
+  return changeOf(writer, (doc) => {
+    const callout = doc.getXmlFragment("prosemirror").get(index);
+    if (!(callout instanceof Y.XmlElement)) {
+      throw new Error(`the document's block ${index} is a callout`);
+    }
+    const opening = new Y.XmlElement("paragraph");
+    opening.insert(0, [new Y.XmlText("A nested requirement.")]);
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText(line)]);
+    const item = new Y.XmlElement("list_item");
+    item.insert(0, [paragraph]);
+    const list = new Y.XmlElement("bullet_list");
+    list.insert(0, [item]);
+    const requirement = new Y.XmlElement("requirement");
+    requirement.setAttribute("blockId", "r-nested");
+    requirement.insert(0, [opening, list]);
+    callout.insert(callout.length, [requirement]);
+  });
+}
+
+/** The keys of the rows the store keeps parked for the rows' writer. */
+async function parkedKeys(artifact: string): Promise<PendingKey[]> {
+  return (await readKeptRows(artifact, keptWriter.login)).rows
+    .filter((row) => row.parked)
+    .map((row) => row.key);
+}
+
+/** Waits until the store holds the row `seq` of `client` parked, as a trip parks it. */
+async function parkedRow(artifact: string, client: number, seq: number): Promise<void> {
+  await eventually(`the row ${seq} of ${client} parks`, async () =>
+    expect(
+      (await storedRowsOf(artifact)).find((row) => row.seq === seq && row.clientId === client)
+        ?.parked
+    ).toBe(true)
+  );
+}
+
+test("the backstop keeps from the room an offline deletion of a callout into which the room put a requirement holding a list, and parks that row", async () => {
+  const artifact = artifactId();
+  const server = await heldServer();
+  changeOf(server, (doc) => appendCallout(doc, "c-room"));
+  const client = 9941;
+  const page = await writerPage(artifact, client, server, undefined, BACKSTOPPED);
+  await connected(page, server);
+  expect(readerHeldBlocks(page.doc)).toEqual(new Set(["r-held"]));
+  // The socket closes without a refusal. The page deletes the callout; the room, the other
+  // writer's requirement in it.
+  const deletion = changeOf(page.doc, deletesBlock(3));
+  Y.applyUpdate(
+    server,
+    nestedRequirementAdded(browserDoc(9942, server), 3, "The other writer's line.")
+  );
+  expect(readerHeldBlocks(server)).toEqual(new Set(["r-held", "r-nested"]));
+  const releasedAt = page.released.length;
+
+  await reconnect(page, server, [updateFrame(deletion)]);
+
+  expect(shown(server)).toContain("The other writer's line.");
+  expect(page.trips).toBe(1);
+  expect(page.released.slice(releasedAt)).toEqual([]);
+  await parkedRow(artifact, client, 1);
+
+  const fresh = await writerPage(artifact, 9943, server, undefined, BACKSTOPPED);
+  await connected(fresh, server);
+
+  expect(shown(fresh.doc)).toContain("The other writer's line.");
+  expect(shown(server)).toContain("The other writer's line.");
+  expect(readerHeldBlocks(server)).toEqual(new Set(["r-held", "r-nested"]));
+  expect(await parkedKeys(artifact)).toEqual([newFormKey(artifact, client, 1)]);
+});
+
+test("the backstop keeps from the room an offline deletion of the page's own requirement whose answer was lost, after the room put a list in it, and parks that row", async () => {
+  const artifact = artifactId();
+  const server = await heldServer();
+  const client = 9951;
+  const page = await writerPage(artifact, client, server, undefined, BACKSTOPPED);
+  await connected(page, server);
+  // The room takes the page's paragraph-only requirement; the socket closes before its answer.
+  const insertion = changeOf(page.doc, (doc) => appendRequirement(doc, "r-own"));
+  write(page, updateFrame(insertion));
+  Y.applyUpdate(server, insertion);
+  lose(page);
+  Y.applyUpdate(server, listAdded(browserDoc(9952, server), 3, "The other writer's line."));
+  expect(readerHeldBlocks(server)).toEqual(new Set(["r-held", "r-own"]));
+  // Offline, the person deletes the requirement.
+  const deletion = changeOf(page.doc, deletesBlock(3));
+  const releasedAt = page.released.length;
+
+  await reconnect(page, server, [updateFrame(deletion)]);
+
+  expect(shown(server)).toContain("The other writer's line.");
+  expect(page.trips).toBe(1);
+  expect(page.released.slice(releasedAt)).toEqual([]);
+  await parkedRow(artifact, client, 2);
+
+  const fresh = await writerPage(artifact, 9953, server, undefined, BACKSTOPPED);
+  await connected(fresh, server);
+
+  expect(shown(fresh.doc)).toContain("The other writer's line.");
+  expect(shown(server)).toContain("The other writer's line.");
+  expect(readerHeldBlocks(server)).toEqual(new Set(["r-held", "r-own"]));
+  expect(await parkedKeys(artifact)).toEqual([newFormKey(artifact, client, 2)]);
+});
+
+test("the backstop keeps from the room an offline deletion of the page's own callout whose answer was lost, after the room put a requirement holding a list in it, and parks that row", async () => {
+  const artifact = artifactId();
+  const server = await heldServer();
+  const client = 9961;
+  const page = await writerPage(artifact, client, server, undefined, BACKSTOPPED);
+  await connected(page, server);
+  // The room takes the page's callout; the socket closes before its answer.
+  const insertion = changeOf(page.doc, (doc) => appendCallout(doc, "c-own"));
+  write(page, updateFrame(insertion));
+  Y.applyUpdate(server, insertion);
+  lose(page);
+  Y.applyUpdate(
+    server,
+    nestedRequirementAdded(browserDoc(9962, server), 3, "The other writer's line.")
+  );
+  expect(readerHeldBlocks(server)).toEqual(new Set(["r-held", "r-nested"]));
+  // Offline, the person deletes the callout.
+  const deletion = changeOf(page.doc, deletesBlock(3));
+  const releasedAt = page.released.length;
+
+  await reconnect(page, server, [updateFrame(deletion)]);
+
+  expect(shown(server)).toContain("The other writer's line.");
+  expect(page.trips).toBe(1);
+  expect(page.released.slice(releasedAt)).toEqual([]);
+  await parkedRow(artifact, client, 2);
+
+  const fresh = await writerPage(artifact, 9963, server, undefined, BACKSTOPPED);
+  await connected(fresh, server);
+
+  expect(shown(fresh.doc)).toContain("The other writer's line.");
+  expect(shown(server)).toContain("The other writer's line.");
+  expect(readerHeldBlocks(server)).toEqual(new Set(["r-held", "r-nested"]));
+  expect(await parkedKeys(artifact)).toEqual([newFormKey(artifact, client, 2)]);
+});
+
+test("the backstop keeps from the room an offline deletion of the page's own callout whose answer was lost, though the room's Update put a requirement holding a list in it while the page's frames were held", async () => {
+  const artifact = artifactId();
+  const server = await heldServer();
+  const client = 9966;
+  const page = await writerPage(artifact, client, server, undefined, BACKSTOPPED);
+  await connected(page, server);
+  // The room takes the page's callout; the socket closes before its answer.
+  const insertion = changeOf(page.doc, (doc) => appendCallout(doc, "c-own"));
+  write(page, updateFrame(insertion));
+  Y.applyUpdate(server, insertion);
+  lose(page);
+  // Offline, the person deletes the callout.
+  const deletion = changeOf(page.doc, deletesBlock(3));
+  const releasedAt = page.released.length;
+
+  page.sync.socketOpened();
+  write(page, pageStep1(page));
+  write(page, updateFrame(deletion));
+  // Ahead of its SyncStep2 the room sends the other writer's requirement, which the page puts
+  // under the callout it deleted and collects.
+  const nested = nestedRequirementAdded(browserDoc(9967, server), 3, "The other writer's line.");
+  Y.applyUpdate(server, nested);
+  expect(readerHeldBlocks(server)).toEqual(new Set(["r-held", "r-nested"]));
+  await fromRoom(page, updateFrame(nested));
+  expect(holdsContent(server, Y.createID(9967, 0))).toBe(true);
+  expect(holdsContent(page.doc, Y.createID(9967, 0))).toBe(false);
+  await fromRoom(page, roomStep1(server));
+  write(page, pageStep2(page, server));
+  await fromRoom(page, roomStep2(server, page));
+  await serveWire(page, server);
+
+  expect(shown(server)).toContain("The other writer's line.");
+  expect(page.trips).toBe(1);
+  expect(page.released.slice(releasedAt)).toEqual([]);
+  await parkedRow(artifact, client, 2);
+
+  const fresh = await writerPage(artifact, 9968, server, undefined, BACKSTOPPED);
+  await connected(fresh, server);
+
+  expect(shown(fresh.doc)).toContain("The other writer's line.");
+  expect(shown(server)).toContain("The other writer's line.");
+  expect(readerHeldBlocks(server)).toEqual(new Set(["r-held", "r-nested"]));
+  expect(await parkedKeys(artifact)).toEqual([newFormKey(artifact, client, 2)]);
+});
+
+test("the backstop keeps from the room an offline deletion of a requirement a restored row of another client put there, whose answer was lost, after the room put a list in it, and parks only the deletion", async () => {
+  const artifact = artifactId();
+  const server = await heldServer();
+  const insertion = changeOf(browserDoc(9971, server), (doc) => appendRequirement(doc, "r-own"));
+  await storedRow(artifact, 9971, insertion);
+  const client = 9972;
+  const page = await writerPage(artifact, client, server, undefined, BACKSTOPPED);
+  await firstSync(page, server);
+  // The writable admission restores and sends the row; the room takes it, and the socket closes
+  // before its answer.
+  await admit(page.sync, false);
+  expect(page.sent).toEqual([insertion]);
+  Y.applyUpdate(server, insertion);
+  lose(page);
+  Y.applyUpdate(server, listAdded(browserDoc(9973, server), 3, "The other writer's line."));
+  expect(readerHeldBlocks(server)).toEqual(new Set(["r-held", "r-own"]));
+  // Offline, the person deletes the requirement.
+  const deletion = changeOf(page.doc, deletesBlock(3));
+  const releasedAt = page.released.length;
+
+  await reconnect(page, server, [updateFrame(deletion)]);
+
+  expect(shown(server)).toContain("The other writer's line.");
+  expect(page.trips).toBe(1);
+  expect(page.released.slice(releasedAt)).toEqual([]);
+  await parkedRow(artifact, client, 1);
+
+  const fresh = await writerPage(artifact, 9974, server, undefined, BACKSTOPPED);
+  await connected(fresh, server);
+
+  expect(shown(fresh.doc)).toContain("The other writer's line.");
+  expect(shown(server)).toContain("The other writer's line.");
+  expect(readerHeldBlocks(server)).toEqual(new Set(["r-held", "r-own"]));
+  expect(await parkedKeys(artifact)).toEqual([newFormKey(artifact, client, 1)]);
+});
+
+test("the backstop releases an offline deletion of a callout that holds no held block, on a document that holds one, and the room takes it", async () => {
+  const artifact = artifactId();
+  const server = await heldServer();
+  changeOf(server, (doc) => appendCallout(doc, "c-room"));
+  const page = await writerPage(artifact, 9981, server, undefined, BACKSTOPPED);
+  await connected(page, server);
+  expect(readerHeldBlocks(page.doc)).toEqual(new Set(["r-held"]));
+  const deletion = updateFrame(changeOf(page.doc, deletesBlock(3)));
+  const releasedAt = page.released.length;
+
+  const step2 = await reconnect(page, server, [deletion]);
+
+  expect(page.trips).toBe(0);
+  expect(page.released.slice(releasedAt)).toEqual([deletion, step2]);
+  expect(shown(server)).not.toContain("Inside the callout.");
+  expect(shown(server)).toBe(shown(page.doc));
+  expect(readerHeldBlocks(server)).toEqual(new Set(["r-held"]));
+  expect(await rowsOf(artifact)).toEqual([]);
 });
 
 // The editor's repair: y-prosemirror (`createNodeFromYElement`) deletes an element the editor's

@@ -6,7 +6,7 @@ import { ySyncPluginKey } from "y-prosemirror";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
-import { BLOCK_ID, losesHeldBlock } from "./held-blocks";
+import { deletesElement, deletesInHeld, lostHeldBlock } from "./held-blocks";
 import {
   keepInMemory,
   keepRecoveryInMemory,
@@ -81,18 +81,19 @@ export interface PendingSync {
    * made after it is still unanswered; after a refusal it never does.
    *
    * With `PendingSyncOptions.backstop`, an Update or SyncStep2 that would leave the room without a
-   * block `serverCopy` holds that this page may not create is not sent: the backstop trips. The
-   * room's server refuses insertions, never deletions, and Yjs deletes with a block every child
-   * another writer put in it, even one that reached this page after the page deleted the block.
-   * From each socket's opening until the room's SyncStep2 has reached `serverCopy`, every Update
-   * and SyncStep2 is held, in order, and judged and released then (`frameReceived`): before that,
-   * the copy may lack what the room took while the page was away. Every other frame goes as it is.
+   * block this page may not create, of the room's document as the page last had it, is not sent:
+   * the backstop trips. The room's server refuses insertions, never deletions, and Yjs deletes with
+   * a block every child another writer put in it, even one that reached this page after the page
+   * deleted the block. From each socket's opening until the room's SyncStep2 has reached the page,
+   * every Update and SyncStep2 is held, in order, and judged and released then (`frameReceived`):
+   * before that, the page's copy of the room's document may lack what the room took while the page
+   * was away. Every other frame goes as it is.
    */
   filterOutgoing(frame: Uint8Array): Uint8Array | undefined;
   /**
    * Takes a frame of the room's: with `PendingSyncOptions.backstop`, a SyncStep2 or an Update
-   * reaches `serverCopy`, and the room's SyncStep2 ends the socket's hold; and pairs a SyncStatus
-   * frame with the next counted sent frame.
+   * reaches the page's copy of the room's document, and the room's SyncStep2 ends the socket's
+   * hold; and pairs a SyncStatus frame with the next counted sent frame.
    */
   frameReceived(frame: Uint8Array): Promise<void>;
   /**
@@ -144,12 +145,6 @@ export interface PendingSync {
    */
   rebuilt(): Promise<void>;
   destroy(): void;
-  /**
-   * The document as the room last had it, with `PendingSyncOptions.backstop` (undefined without
-   * it): the room's SyncStep2 and Update frames, and this page's own frames and rows once the room
-   * answered them 1. The backstop judges the frames that leave the page against it.
-   */
-  readonly serverCopy: Y.Doc | undefined;
 }
 
 interface RecordedUpdate {
@@ -233,12 +228,12 @@ export interface PendingSyncOptions {
    * The backstop on the frames that leave the page (`PendingSync.filterOutgoing`), for a page
    * whose manifest has a content shape it may not create. `writeHeld` writes a frame the backstop
    * held, as the frame it is, on the current socket, past `filterOutgoing` and without counting it
-   * (`frameWritten`): the sync counts it itself. `tripped` says the backstop kept a frame off the
-   * socket: whoever passed it stops the connection, so nothing that builds on that frame reaches
-   * the room, and reads the document again. Without it the sync keeps no `serverCopy` and holds
-   * nothing.
+   * (`frameWritten`), and answers whether it wrote it: the sync counts a frame it wrote itself.
+   * `tripped` says the backstop kept a frame off the socket: whoever passed it stops the
+   * connection, so nothing that builds on that frame reaches the room, and reads the document
+   * again. Without it the sync keeps no copy of the room's document and holds nothing.
    */
-  backstop?: { writeHeld(frame: Uint8Array): void; tripped(): void };
+  backstop?: { writeHeld(frame: Uint8Array): boolean; tripped(): void };
 }
 
 /** The origin a recovery row is applied with: an update of this page's to send, never to record. */
@@ -322,52 +317,6 @@ function addsParking(scratch: Y.Doc, update: Uint8Array): boolean {
     (client) => !beforeMissing.has(client)
   );
   return addsMissingClient || addsPendingDeletes(beforeDeletes, scratch.store.pendingDs);
-}
-
-/**
- * Whether `update`'s delete set covers an element of `doc` that is one of the blocks `held` names
- * or inside one: the only deletions that can lose a held block, so an update that makes none, such
- * as typing, needs no copy to judge. An item `doc` lacks, or already deleted, is not counted.
- */
-function deletesInHeld(doc: Y.Doc, held: ReadonlySet<string>, update: Uint8Array): boolean {
-  const isHeld = (item: Y.Item): boolean => {
-    for (let at: Y.Item | null = item; at !== null; ) {
-      const type = at.content instanceof Y.ContentType ? at.content.type : undefined;
-      const id = type instanceof Y.XmlElement ? type.getAttribute(BLOCK_ID) : undefined;
-      if (typeof id === "string" && held.has(id)) {
-        return true;
-      }
-      at = at.parent instanceof Y.AbstractType ? at.parent._item : null;
-    }
-    return false;
-  };
-  for (const [client, ranges] of Y.decodeUpdate(update).ds.clients) {
-    const structs = doc.store.clients.get(client);
-    if (structs === undefined) {
-      continue;
-    }
-    const state = Y.getState(doc.store, client);
-    for (const { clock, len } of ranges) {
-      if (clock >= state) {
-        continue;
-      }
-      for (let index = Y.findIndexSS(structs, clock); index < structs.length; index += 1) {
-        const struct = structs[index];
-        if (struct === undefined || struct.id.clock >= clock + len) {
-          break;
-        }
-        if (
-          struct instanceof Y.Item &&
-          !struct.deleted &&
-          struct.content instanceof Y.ContentType &&
-          isHeld(struct)
-        ) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
 }
 
 /**
@@ -721,10 +670,11 @@ export function startPendingSync({
   // before this sync's, writes that update's frame before `onUpdate` keeps it.
   let repairs: KeptRepair[] = [];
   let repairing = false;
-  // The room's document as this page last knew the room to hold it (`PendingSync.serverCopy`),
-  // with Yjs's own collection of what is deleted, kept from the first sync on, since a held block
-  // can reach the room at any time; and its held blocks, read again at the first judgement after
-  // it takes an update.
+  // The room's document as this page last knew the room to hold it, with Yjs's own collection of
+  // what is deleted, kept from the first sync on, since a held block can reach the room at any
+  // time: the room's SyncStep2 and Update frames, and this page's own frames and rows once the
+  // room answered them 1. The backstop judges the frames that leave the page against it
+  // (`judgeBase`). Its held blocks are read again at the first judgement after it takes an update.
   const serverCopy = backstop === undefined ? undefined : new Y.Doc();
   let serverHeld: ReadonlySet<string> | undefined;
   // The Updates and SyncStep2 frames the backstop holds, in the order the provider wrote them,
@@ -972,7 +922,7 @@ export function startPendingSync({
   doc.on("afterTransactionCleanup", onAfterCleanup);
   doc.on("afterAllTransactions", onAfterAll);
 
-  // What the room has taken reaches its copy (`PendingSync.serverCopy`).
+  // What the room has taken reaches its copy (`serverCopy`).
   const takeIntoServerCopy = (update: Uint8Array): void => {
     if (serverCopy === undefined) {
       return;
@@ -981,38 +931,82 @@ export function startPendingSync({
     serverHeld = undefined;
   };
 
-  // Whether `updates`, sent in order, would leave the room without a block `serverCopy` holds that
-  // this page may not create. The first update whose delete set reaches such a block is tried on a
-  // copy of `serverCopy` that has taken the updates before it, and so is each update after it.
-  const losesOnServer = (updates: readonly Uint8Array[]): boolean => {
-    if (serverCopy === undefined) {
+  // The room's document a frame is judged against: `room`, its copy, with every struct the page's
+  // document holds above the copy's state vector of this tab's client and of the clients of the
+  // rows it restored, and the room's deletions alone. The room may hold such a struct though its
+  // copy does not: an edit whose answer was lost with its socket reaches the copy only at the next
+  // SyncStep2's answer, and a list another writer put in a block that edit inserted waits there
+  // for the block. The page's document keeps what an unanswered edit deleted (`mayCollect`), but
+  // collects what the room put under a block the page deleted; a struct waiting in the copy does
+  // not raise its state vector, so the structs of every other client come from the copy alone. The
+  // page's deletions only mark items of a copy that collects nothing, which is written again with
+  // the room's deletions, as `cutBack` writes one.
+  const judgeBase = (room: Y.Doc): Y.Doc => {
+    const clients = new Set([
+      doc.clientID,
+      ...restoredRows.flatMap((row) => [...Y.parseUpdateMeta(row.sent).to.keys()]),
+    ]);
+    const from = new Map<number, number>();
+    for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(doc))) {
+      from.set(client, clients.has(client) ? Y.getState(room.store, client) : clock);
+    }
+    const copy = new Y.Doc({ gc: false });
+    try {
+      Y.applyUpdate(copy, Y.encodeStateAsUpdate(room));
+      Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(from)));
+      const base = Y.createDocFromSnapshot(
+        copy,
+        Y.createSnapshot(
+          Y.createDeleteSetFromStructStore(room.store),
+          Y.decodeStateVector(Y.encodeStateVector(copy))
+        )
+      );
+      if (room.store.pendingDs !== null) {
+        Y.applyUpdateV2(base, room.store.pendingDs);
+      }
+      return base;
+    } finally {
+      copy.destroy();
+    }
+  };
+
+  // Whether `judged`, sent in order after `prior`, the frames on the socket the room has not
+  // answered, would leave the room without a held block that `prior` leave it, judged on
+  // `judgeBase`. A frame whose delete set covers no element loses none, and nor does any while the
+  // room's copy holds no held block and nothing that waits for a struct it lacks. The first frame
+  // whose deletions reach a held block of the base (`deletesInHeld`) is tried on it once `prior`
+  // and the frames before it are, and so is each frame after it.
+  const losesOnServer = (prior: readonly Uint8Array[], judged: readonly Uint8Array[]): boolean => {
+    if (
+      serverCopy === undefined ||
+      !judged.some((update) => deletesElement([serverCopy, doc], update))
+    ) {
       return false;
     }
     serverHeld ??= heldBlocks(serverCopy);
-    const before = serverHeld;
-    if (before.size === 0) {
+    if (serverHeld.size === 0 && serverCopy.store.pendingStructs === null) {
       return false;
     }
-    let trial: Y.Doc | undefined;
+    const base = judgeBase(serverCopy);
     try {
-      for (const [index, update] of updates.entries()) {
-        if (trial === undefined) {
-          if (!deletesInHeld(serverCopy, before, update)) {
-            continue;
-          }
-          trial = scratchOf(serverCopy);
-          for (const earlier of updates.slice(0, index)) {
-            Y.applyUpdate(trial, earlier);
-          }
-        }
-        Y.applyUpdate(trial, update);
-        if (losesHeldBlock(before, heldBlocks(trial))) {
+      const inBase = heldBlocks(base);
+      const first = judged.findIndex((update) => deletesInHeld(base, inBase, update));
+      if (first === -1) {
+        return false;
+      }
+      for (const update of [...prior, ...judged.slice(0, first)]) {
+        Y.applyUpdate(base, update);
+      }
+      const before = heldBlocks(base);
+      for (const update of judged.slice(first)) {
+        Y.applyUpdate(base, update);
+        if (lostHeldBlock(before, heldBlocks(base)) !== undefined) {
           return true;
         }
       }
       return false;
     } finally {
-      trial?.destroy();
+      base.destroy();
     }
   };
 
@@ -1070,15 +1064,17 @@ export function startPendingSync({
 
   // A trip keeps the frame off the socket and has the connection stopped at once, so no later
   // frame, which may continue the clock of an edit the kept one carries, reaches the room ahead of
-  // it. The unanswered edits whose delete sets reach a held block of the room's copy park.
+  // it. The unanswered edits whose delete sets reach a held block of the base the frame was judged
+  // on (`judgeBase`, `deletesInHeld`) park.
   const trip = (): void => {
     if (serverCopy === undefined || backstop === undefined) {
       return;
     }
-    serverHeld ??= heldBlocks(serverCopy);
-    const before = serverHeld;
-    const entries = recorded.filter((entry) => deletesInHeld(serverCopy, before, entry.update));
-    const rows = restoredRows.filter((row) => deletesInHeld(serverCopy, before, row.sent));
+    const base = judgeBase(serverCopy);
+    const inBase = heldBlocks(base);
+    const entries = recorded.filter((entry) => deletesInHeld(base, inBase, entry.update));
+    const rows = restoredRows.filter((row) => deletesInHeld(base, inBase, row.sent));
+    base.destroy();
     void parkCarried(entries, rows).catch((error: unknown) => {
       console.error("Could not keep the edits the backstop kept from the server", error);
     });
@@ -1114,7 +1110,12 @@ export function startPendingSync({
       held.push({ frame, sent: counted });
       return undefined;
     }
-    if (losesOnServer([counted.update])) {
+    if (
+      losesOnServer(
+        sent.map((entry) => entry.update),
+        [counted.update]
+      )
+    ) {
       trip();
       return undefined;
     }
@@ -1125,20 +1126,27 @@ export function startPendingSync({
   // frame arrives. Every held frame is judged before any is released, since a queued Update can
   // continue the clock of an edit only the held SyncStep2 carries: one that trips releases none.
   // Each goes out as the frame it is: only a SyncStep2's answer clears every row recorded through
-  // it, while an Update's clears only the row of its own bytes.
+  // it, while an Update's clears only the row of its own bytes. A frame the socket did not take is
+  // not counted, so no answer is paired with it.
   const releaseHeld = (): void => {
     const frames = held;
     held = undefined;
     if (frames === undefined || backstop === undefined) {
       return;
     }
-    if (losesOnServer(frames.map((entry) => entry.sent.update))) {
+    if (
+      losesOnServer(
+        sent.map((entry) => entry.update),
+        frames.map((entry) => entry.sent.update)
+      )
+    ) {
       trip();
       return;
     }
     for (const entry of frames) {
-      backstop.writeHeld(entry.frame);
-      sent.push(entry.sent);
+      if (backstop.writeHeld(entry.frame)) {
+        sent.push(entry.sent);
+      }
     }
   };
 
@@ -1300,7 +1308,7 @@ export function startPendingSync({
           const scratch = scratchOf(doc);
           const before = heldBlocks(scratch);
           Y.applyUpdate(scratch, update);
-          const lost = losesHeldBlock(before, heldBlocks(scratch));
+          const lost = lostHeldBlock(before, heldBlocks(scratch)) !== undefined;
           scratch.destroy();
           if (lost) {
             parkedRecoveries.push(update);
@@ -1378,7 +1386,7 @@ export function startPendingSync({
         // parking, or where it loses a held block. One that parks leaves a fresh copy behind it.
         const parks = (row: RestoredEdit, stale: boolean): boolean => {
           const after = stale || held.size === 0 ? held : heldBlocks(scratch);
-          if (!stale && !losesHeldBlock(held, after)) {
+          if (!stale && lostHeldBlock(held, after) === undefined) {
             held = after;
             return false;
           }
@@ -1532,7 +1540,6 @@ export function startPendingSync({
   };
 
   return {
-    serverCopy,
     socketOpened() {
       if (!destroyed) {
         sent = [];

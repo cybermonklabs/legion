@@ -17,7 +17,7 @@ import type { DirectEditorProps, EditorView } from "@milkdown/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 import { heldShape } from "./content-shapes";
 import { blockIdOf } from "./editor/schema/block-ids";
-import { losesHeldBlock } from "./held-blocks";
+import { lostHeldBlock } from "./held-blocks";
 import { isADocumentLoad } from "./table-editing";
 
 /** Why a local transaction is declined: it removes a held block whole (`node` is the type of the
@@ -125,7 +125,7 @@ const answers = new WeakMap<Transaction, DeclinedEdit>();
  * `setNodeMarkup` that keeps the node's type apply; every other step whose range lies inside it
  * (Enter that lifts out of a list, Backspace that joins out, Tab and Shift-Tab, a delete, cut or
  * drop across its edge, a native edit read back from the DOM) is declined as `structure`. A
- * transaction that loses a held block (`losesHeldBlock`) is declined as a `deletion` of the first
+ * transaction that loses a held block (`lostHeldBlock`) is declined as a `deletion` of the first
  * lost, in document order: a selected block's delete or cut, select-all and Delete, typing over a
  * selection that holds one, the cut half of a move, an Undo of prosemirror-history that would
  * take back an insertion another writer has since put a list in. A drop of the whole block keeps
@@ -168,21 +168,18 @@ function decline(tr: Transaction, state: EditorState): DeclinedEdit | undefined 
   const after = new Set<string>();
   for (const block of heldBlocks(tr.doc)) if (block.id !== null) after.add(block.id);
   // A held block with no id is lost once a step covers it: it gets a key no block of `after`
-  // holds. One that no step covers gets none, so typing beside it applies.
-  const keys = new Map<HeldBlock, string>();
+  // holds. One that no step covers gets none, so typing beside it applies. The keys go in document
+  // order, so the judge names the first block lost.
+  const blocks = new Map<string, HeldBlock>();
   for (const block of held) {
-    if (block.id !== null) keys.set(block, block.id);
-    else if (covered.has(block)) keys.set(block, unheldKey(after, keys.size));
+    const key = block.id ?? (covered.has(block) ? unheldKey(after, blocks.size) : undefined);
+    if (key !== undefined && !blocks.has(key)) blocks.set(key, block);
   }
-  if (!losesHeldBlock(new Set(keys.values()), after)) return undefined;
-  // The judge alone decides. The block named is the first, in document order, whose key `after`
-  // lacks, or the first held block where it lacks none.
-  const lost =
-    held.find((block) => {
-      const key = keys.get(block);
-      return key !== undefined && !after.has(key);
-    }) ?? held[0];
-  return { kind: "deletion", node: lost.node.type.name };
+  const lost = lostHeldBlock(new Set(blocks.keys()), after);
+  if (lost === undefined) return undefined;
+  const block = blocks.get(lost);
+  if (block === undefined) throw new Error(`no held block has the key ${lost}`);
+  return { kind: "deletion", node: block.node.type.name };
 }
 
 /** A key that no id of `after` is, from `seed` on. */
