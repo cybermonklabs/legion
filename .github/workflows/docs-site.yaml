@@ -87,14 +87,12 @@ jobs:
         with:
           node-version: "24"
       # docs/site/scripts/build-binaries.sh builds the Go binaries the reference generators run, and
-      # the screenshots step builds the Dispatch server; both modules name the same Go.
+      # the screenshots step builds the Dispatch server, with the host go setup-bazel puts on PATH
+      # below. This step gives the go-docs key its Go version, the one go.work names.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+        name: Read the Go version go.work names
+        run: bash .github/actions/setup-bazel/go-version.sh --output
       # go-docs is a cache family of its own. This build compiles the daemon's legion command and
       # envoy's dispatch, broker and agent-secrets commands. The go-envoy entry holds the listener
       # and natsd alone, so one key for both let whichever job saved first own
@@ -120,6 +118,7 @@ jobs:
           # The generator's builds of six Go commands are the host go's, outside the sandbox: they
           # read the go-docs entry restored above.
           export-go-env: 'true'
+          host-go: 'true'
       # The declared Bun install, which //docs/site:build names (bun_checkout) and verifies in the
       # checkout before it runs, and which the Chromium install below reads: a `bun install` of the
       # job's own would differ from it, and the target would refuse it.
