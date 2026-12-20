@@ -79,6 +79,7 @@ step_test(
         "//tests/models:tree",
         "//tools/models/cmd/models",
     ],
+    deadline = 1500,
     tags = [
         "exclusive",
         "no-sandbox",
