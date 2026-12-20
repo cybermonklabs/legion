@@ -25,14 +25,15 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 		"POST "+githubLinkStartPath, "GET "+githubLinkCallbackPath, "GET "+githubLinkCompletePath, "POST "+githubLinkCompletePath,
 		"POST "+cspReportsRoute, "/api/github/rest/", "GET /ws/live", "/", "GET /auth/_dev/signin",
 	)
-	// Which test hooks exist is api's own list: the routes they add are the difference of two mounts
-	// of every role, so this test holds where they mount, not which hooks api has.
+	// api marks each test hook on its route (routeDecl's TestHook): the routes they add are the
+	// difference of two mounts of every role, so this test holds where they mount, not which hooks
+	// api has.
 	hookPatterns := extraPatterns(mountedPatterns(t, roleTestContext(t, true), roles.All), mountedPatterns(t, roleTestContext(t, false), roles.All))
 	if len(hookPatterns) == 0 {
 		t.Fatal("turning the test hooks on mounts no route")
 	}
 	for _, pattern := range hookPatterns {
-		if !strings.Contains(pattern, "_test") {
+		if !strings.Contains(pattern, "/_test") {
 			t.Errorf("turning the test hooks on mounts %q, which is no test hook's route", pattern)
 		}
 	}

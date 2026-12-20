@@ -147,15 +147,17 @@ var jobs = [...]struct {
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile"}, []string{"merge-window-reconcile"}},
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
-	jobMergeBot:                       {"merge bot", workerRole, nil, nil}, // its landing borrows jobMergeWindow's caller, and jobMergeWindowReconcile's gate starts both: keep the three rows' roles equal
-	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},
-	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
-	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},
-	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},
-	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
-	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
-	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
-	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
+	// The merge bot's landing borrows jobMergeWindow's caller, and jobMergeWindowReconcile's gate
+	// starts both: keep the three rows' roles equal.
+	jobMergeBot:               {"merge bot", workerRole, nil, nil},
+	jobMergeGroupCancel:       {"merge-group cancel", workerRole, nil, nil},
+	jobArchitectureImport:     {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
+	jobDeliveryReconcile:      {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},
+	jobDeployFanOut:           {"deploy fan-out", workerRole, nil, nil},
+	jobDeliveryIntakes:        {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
+	jobLegionIntake:           {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
+	jobSearchCoverageCounts:   {"search coverage counts", workerRole, nil, nil},
+	jobSuggestionOutcomeSweep: {"suggestion outcome sweep", workerRole, nil, nil},
 	// Each settle takes the lease of its issue, whose name is this prefix and the issue's key.
 	jobCheckStates:      {"check states settler", workerRole, []string{"check states"}, []string{"check-states:"}},
 	jobLegionFacts:      {"Legion facts", workerRole, []string{"Legion facts"}, []string{legionfacts.Lease}},
