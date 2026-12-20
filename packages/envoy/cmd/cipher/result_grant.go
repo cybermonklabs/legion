@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -121,10 +122,29 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 			redact.OneLine(host))
 		return 1
 	}
-	if os.Getenv("GITHUB_ACTIONS") == "true" {
-		// The runner reads this from the step's output and writes *** for the placeholder in
-		// every later line of the job's log.
-		fmt.Fprintf(stdout, "::add-mask::%s\n", grant.Placeholder)
+	if os.Getenv("CI_LOG_STEP_TOKEN_FILE") != "" {
+		writer := os.Getenv("CI_LOG_STEP_WRITER")
+		info, err := os.Stat(writer)
+		if !filepath.IsAbs(writer) || err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			fmt.Fprintln(stderr, "agent-secrets result-grant: CI_LOG_STEP_WRITER must name an absolute executable file; nothing was run")
+			return 1
+		}
+		mask := exec.CommandContext(context.Background(), writer, "add-mask")
+		mask.Stdin = strings.NewReader(grant.Placeholder)
+		// A writer's diagnostics can quote its stdin, so neither output stream may reach the log.
+		if err := runChild(mask); err != nil {
+			fmt.Fprintln(stderr, "agent-secrets result-grant: CI_LOG_STEP_WRITER failed to mask the placeholder; nothing was run")
+			var exit *exec.ExitError
+			if errors.As(err, &exit) && exit.ExitCode() > 0 {
+				return exit.ExitCode()
+			}
+			return 1
+		}
+	} else if os.Getenv("GITHUB_ACTIONS") == "true" {
+		if _, err := fmt.Fprintf(stdout, "::add-mask::%s\n", grant.Placeholder); err != nil {
+			fmt.Fprintln(stderr, "agent-secrets result-grant: could not write the placeholder mask; nothing was run")
+			return 1
+		}
 	}
 	// The command gets the placeholder and no identity of the run's own: buildChildEnv drops
 	// every AGENT_SECRETS_* variable but sessionIdentityVars, AGENT_SECRETS_MACHINE_IDENTITY

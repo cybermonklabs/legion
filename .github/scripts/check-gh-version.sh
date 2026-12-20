@@ -13,19 +13,21 @@
 # //.github/scripts:check_gh_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
+ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
-python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import re
-import sys
 from pathlib import Path
+
+from ci_log_command import emit
 
 DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
 VERSION = Path("packages/daemon/cmd/legion/testdata/gh-help/VERSION")
 
 
 def fatal(path: Path, message: str) -> None:
-    print(f"::error file={path}::{message}", file=sys.stderr)
+    emit("error", message, file=str(path))
     raise SystemExit(1)
 
 

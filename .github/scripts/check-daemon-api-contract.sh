@@ -88,9 +88,10 @@
 # tests as //.github/scripts:check_daemon_api_contract_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
+ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
-python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import json
 import os
 import re
@@ -98,6 +99,8 @@ import subprocess
 import sys
 from collections import Counter
 from difflib import SequenceMatcher
+
+from ci_log_command import emit
 
 VERSION_GO = "packages/daemon/internal/api/version.go"
 WORKFLOW = ".github/workflows/ci.yaml"
@@ -151,7 +154,7 @@ def one_line(value: object) -> str:
 
 
 def fatal(path: str, message: str) -> None:
-    print(f"::error file={path}::{message}", file=sys.stderr)
+    emit("error", message, file=path)
     raise SystemExit(1)
 
 
@@ -698,7 +701,7 @@ for name in FROZEN:
 
 if refusals:
     for path, message in refusals:
-        print(f"::error file={path}::{one_line(message)}", file=sys.stderr)
+        emit("error", message, file=path)
     compared = f"with {base_is}" if base is None else f"compared with the base, {base_is}"
     print(
         f"the daemon API contract check refuses this change ({len(refusals)} refusal(s)), {compared}",

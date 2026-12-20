@@ -52,13 +52,15 @@
 # every exit after the usage is checked, and a failure to keep it exits 1. A usage it does not know
 # exits 2.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-command.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh"
 
 usage='usage: leg-evidence.sh <job> <leg> <ordinary|fresh>'
 ledger_usage='usage: leg-evidence.sh ledger <job> <leg> <ordinary|fresh> <labels file>'
 temp="${RUNNER_TEMP:?RUNNER_TEMP must name the runner temporary directory}"
 if [ "${1:-}" = ledger ]; then
   if [ "$#" -ne 5 ] || { [ "$4" != ordinary ] && [ "$4" != fresh ]; }; then
-    echo "::error::$ledger_usage" >&2
+    printf '%s' "$ledger_usage" | ci_log_command error || exit "$?"
     exit 2
   fi
   events="$temp/leg/$4/go-test-events/bazel"
@@ -69,14 +71,14 @@ if [ "${1:-}" = ledger ]; then
   exit 0
 fi
 if [ "$#" -ne 3 ]; then
-  echo "::error::$usage" >&2
+  printf '%s' "$usage" | ci_log_command error || exit "$?"
   exit 2
 fi
 job=$1 leg=$2 run=$3
 case "$run" in
   ordinary | fresh) ;;
   *)
-    echo "::error::$usage" >&2
+    printf '%s' "$usage" | ci_log_command error || exit "$?"
     exit 2
     ;;
 esac
@@ -92,7 +94,8 @@ keep_ledger() {
     return 0
   fi
   if ! cp -- "$bep" "$ledger/bep.json"; then
-    echo "::error::leg-evidence.sh: $job leg $leg: copying the $run run's BEP into $ledger failed" >&2
+    printf "leg-evidence.sh: %s leg %s: copying the %s run's BEP into %s failed" "$job" "$leg" "$run" "$ledger" |
+      ci_log_command error || return "$?"
     return 1
   fi
   if [ ! -f "$gotests" ]; then
@@ -103,11 +106,13 @@ keep_ledger() {
     ($listed | split("\n") | map(select(length > 0))) as $go |
     fromjson? | select(.id.targetConfigured) | .id.targetConfigured["label"] | ltrimstr("@@") |
     select(. as $label | any($go[]; . == $label))' "$bep"); then
-    echo "::error::leg-evidence.sh: $job leg $leg: reading the $run run's BEP $bep for its Go targets failed" >&2
+    printf "leg-evidence.sh: %s leg %s: reading the %s run's BEP %s for its Go targets failed" "$job" "$leg" "$run" "$bep" |
+      ci_log_command error || return "$?"
     return 1
   fi
   if ! { [ -z "$configured" ] || LC_ALL=C sort -u <<<"$configured"; } > "$ledger/go-targets.txt"; then
-    echo "::error::leg-evidence.sh: $job leg $leg: writing $ledger/go-targets.txt failed" >&2
+    printf 'leg-evidence.sh: %s leg %s: writing %s/go-targets.txt failed' "$job" "$leg" "$ledger" |
+      ci_log_command error || return "$?"
     return 1
   fi
   echo "leg-evidence.sh: $job leg $leg: the $run run's Go ledger names $(wc -l < "$ledger/go-targets.txt") Go target(s) in $ledger"
@@ -191,7 +196,7 @@ if [ ! -f "$gotests" ]; then
 else
   # Each executed result of a listed Go test: label, run, shard, attempt, test.log URI, its BEP
   # id and its attempt's seconds, one tab-separated line each.
-  results=$(jq -R -r --rawfile listed "$gotests" '
+  results=$(jq -R -j --rawfile listed "$gotests" '
     ($listed | split("\n") | map(select(length > 0))) as $go |
     fromjson? | select(.id.testResult) |
     select(.id.testResult.label as $label | any($go[]; . == $label)) |
@@ -205,10 +210,26 @@ else
      elif ($res.testAttemptDuration // "" | test("^[0-9]+(\\.[0-9]+)?s$")) then
        $res.testAttemptDuration | rtrimstr("s") | tonumber
      else
-       "::error::leg-evidence.sh: executed result \($id.label) (\($id.run // 1)/\($id.shard // 0)/\($id.attempt // 1)) has no testAttemptDurationMillis or testAttemptDuration\n" | halt_error(1)
+       null
      end) as $elapsed |
-    [$id.label, ($id.run // 1), ($id.shard // 0), ($id.attempt // 1), $log.uri, ($id | tojson), $elapsed] | @tsv
-  ' "$bep")
+    if $elapsed == null then
+      "error", "\u0000",
+      "leg-evidence.sh: executed result \($id.label) (\($id.run // 1)/\($id.shard // 0)/\($id.attempt // 1)) has no testAttemptDurationMillis or testAttemptDuration",
+      "\u0000", ("" | halt_error(1))
+    else
+      "result", "\u0000",
+      ([$id.label, ($id.run // 1), ($id.shard // 0), ($id.attempt // 1), $log.uri, ($id | tojson), $elapsed] | @tsv),
+      "\u0000"
+    end
+  ' "$bep" |
+    while IFS= read -r -d '' kind && IFS= read -r -d '' value; do
+      if [ "$kind" = result ]; then
+        printf '%s\n' "$value"
+      else
+        printf '%s' "$value" | ci_log_command error || exit "$?"
+        exit 1
+      fi
+    done)
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
   while IFS=$'\t' read -r label bazel_run shard attempt uri id elapsed; do
     [ -n "$label" ] || continue
@@ -226,11 +247,13 @@ else
     [ -n "$module" ] || continue
     log=${uri#file://}
     if [ "$log" = "$uri" ] || [ ! -f "$log" ]; then
-      echo "::error::leg-evidence.sh: $job leg $leg: executed result $label ($bazel_run/$shard/$attempt) has no test.log on this runner at $uri" >&2
+      printf 'leg-evidence.sh: %s leg %s: executed result %s (%s/%s/%s) has no test.log on this runner at %s' "$job" "$leg" "$label" "$bazel_run" "$shard" "$attempt" "$uri" |
+        ci_log_command error || exit "$?"
       exit 1
     fi
     if ! command -v go > /dev/null; then
-      echo "::error::leg-evidence.sh: $job leg $leg: converting $label's test.log requires go on PATH" >&2
+      printf "leg-evidence.sh: %s leg %s: converting %s's test.log requires go on PATH" "$job" "$leg" "$label" |
+        ci_log_command error || exit "$?"
       exit 1
     fi
     path=$(awk '$1 == "module" { print $2; exit }' "$root/$module/go.mod")
@@ -243,7 +266,8 @@ else
         if (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
         then .Elapsed = $elapsed else . end
       ' > "$out/go-test-events/$file"; then
-      echo "::error::leg-evidence.sh: $job leg $leg: converting $label's test.log $log to test2json events failed" >&2
+      printf "leg-evidence.sh: %s leg %s: converting %s's test.log %s to test2json events failed" "$job" "$leg" "$label" "$log" |
+        ci_log_command error || exit "$?"
       exit 1
     fi
     jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' \

@@ -39,18 +39,20 @@
 set -euo pipefail
 
 bazel=${BAZEL:-bazel}
+scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.github/scripts" && pwd)
 
 # jobs_of <verb> [<os> <arch>]: reads ci.yaml's jobs. `platforms` prints the platforms' JSON;
 # `classes` prints, one a line, the classes whose test job runs on <os>/<arch>, and fails when no
 # job restores the repository cache there; `selector` prints true where ci.yaml's targets job,
 # whose bazel-diff reads the module graph, restores it on <os>/<arch>, and false elsewhere.
 jobs_of() {
-  python3 - "$@" <<'PY'
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts${PYTHONPATH:+:$PYTHONPATH}" python3 - "$@" <<'PY'
 import json
 import re
 import sys
 
 import yaml
+from ci_log_command import emit
 
 ROOT = ".github/workflows/ci.yaml"
 SETUP = "./.github/actions/setup-bazel"
@@ -59,7 +61,7 @@ CLASSES = {"test-arm64": "arm64", "test-x86_64": "x86_64", "test-browser": "brow
 
 
 def fail(message):
-    sys.stderr.write(f"::error::cache-fill: {message}\n")
+    emit("error", f"cache-fill: {message}")
     sys.exit(1)
 
 

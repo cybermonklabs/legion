@@ -104,8 +104,8 @@ jobs:
         if: runner.arch == 'X64'
         run: |
           . ../../.github/scripts/ci-log-guard.sh
-          ci_log_guard go test -c -o /dev/null ./...
-          ci_log_guard go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
+          ci_log_guard env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER go test -c -o /dev/null ./...
+          ci_log_guard env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
         working-directory: packages/daemon
 
       # why: .github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips
@@ -267,7 +267,7 @@ jobs:
         if: runner.arch == 'X64'
         run: |
           . ../../.github/scripts/ci-log-guard.sh
-          ci_log_guard go test -count=1 -run '^$' ./...
+          ci_log_guard env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER go test -count=1 -run '^$' ./...
         working-directory: packages/envoy
 
       # arm64: every package of the module in its plain build, no test binary: the test-arm64 legs'

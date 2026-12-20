@@ -26,6 +26,8 @@
 # (check-biome-tree.test.sh) as //.github/scripts:check_biome_tree_test, each in a leg of a test
 # job of ci.yaml.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-command.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh"
 
 cd "$(dirname "$0")/../.."
 
@@ -71,28 +73,10 @@ while IFS= read -r line; do
   pending=""
 done < "$log"
 
-# escape_message <text>: text as a workflow command's message, escaped as check-workflow-files.sh's
-# escape_message does: %, CR and LF, and the `##[` a legacy runner command starts with.
-escape_message() {
-  local text=${1//'%'/%25}
-  text=${text//$'\r'/%0D}
-  text=${text//$'\n'/%0A}
-  printf '%s' "${text//'##['/%23%23%5B}"
-}
-
-# escape_property <text>: text as a workflow command's property value, as check-workflow-files.sh's
-# escape_property writes it: escaped as a message is, and its ":" and "," too, since the runner
-# ends the properties at `::` and splits them on `,`.
-escape_property() {
-  local text
-  text=$(escape_message "$1")
-  text=${text//:/%3A}
-  printf '%s' "${text//,/%2C}"
-}
-
 for i in "${!skipped[@]}"; do
   path=${skipped[$i]}
-  echo "::error file=$(escape_property "$path")::$(escape_message "$path: Biome reads none of this file and still exits 0. ${messages[$i]} Split the file, or raise files.maxSize in the Biome configuration that applies to it.")"
+  printf '%s' "$path: Biome reads none of this file and still exits 0. ${messages[$i]} Split the file, or raise files.maxSize in the Biome configuration that applies to it." |
+    ci_log_command error "file=$path" || exit "$?"
 done
 
 if [ "$biome_status" -ne 0 ]; then

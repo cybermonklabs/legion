@@ -31,18 +31,18 @@
  * lane whose shard targets all left their lists, every fault `legRowFaults` (e2e/leg-rows.ts)
  * finds: a row of the selection that no leg ran or that two ran.
  *
- * It prints one `::error::` line per fault and exits 1; with no fault, one `::notice::` line and
- * exits 0. Before either, one `::warning::` line names each shard target whose run took more than
- * GROUP_SECONDS: its target passed, and its leg runs late. It prints them on stderr, where they keep
- * their order beside the stop-commands blocks of ci-ok-browser-rows.sh's downloads, and each with
- * its `\r` and `\n` written as spaces, since a fault quotes the downloaded labels and files. Each
- * line also goes to $GITHUB_STEP_SUMMARY where the runner sets it. An argument it
- * cannot read, an expected file that is no such list, or a records directory or a results line it
- * cannot read ends it with exit 2: a reading that could not read its inputs has shown nothing.
+ * It sends one error annotation per fault and exits 1; with no fault, one notice and exit 0.
+ * Before either, one warning names each shard target whose run took more than GROUP_SECONDS:
+ * its target passed, and its leg runs late. Guarded steps receive these through their command
+ * sink; local runs print them on stderr. Each raw message also goes to $GITHUB_STEP_SUMMARY,
+ * with CR and LF written as spaces. An argument it cannot read, an expected file that is no
+ * such list, or a records directory or a results line it cannot read ends it with exit 2:
+ * a reading that could not read its inputs has shown nothing.
  */
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { type CiLogCommand, writeCiLogCommand } from "../../scripts/ci-log-command";
 import { type LegRows, legRowFaults, shownRow } from "../leg-rows";
 
 /** One browser target the run selected, with the identity its tags give it. */
@@ -59,12 +59,6 @@ export type TargetRecord = {
 
 /** An input the reading cannot read. */
 class InputError extends Error {}
-
-/** `text` on one line: a fault quotes labels and file text the test legs' artifacts hold, and a
- *  `\r` or `\n` there would end its workflow command's line and start one of the artifact's. */
-function oneLine(text: string): string {
-  return text.replace(/[\r\n]/g, " ");
-}
 
 /** The seconds of Playwright run one spec group may take: browser-groups.bzl packs each group to
  *  about 360 s, so a leg of a group and its setup ends inside the 10 minutes a test-browser leg
@@ -332,19 +326,25 @@ const usage =
   "  --records   the test-browser legs' evidence: each leg artifact's ordinary/test-results.jsonl\n" +
   "              and ordinary/testlogs/";
 
-/** The reading over `argv` (the arguments after the script): the lines it prints and its exit
- *  status, 0 with no fault, 1 with faults, 2 when an input cannot be read. */
-export function readTargetRows(argv: readonly string[]): { status: 0 | 1 | 2; lines: string[] } {
+/** The reading over `argv` (the arguments after the script): its raw annotations and exit status,
+ *  0 with no fault, 1 with faults, 2 when an input cannot be read. */
+export function readTargetRows(argv: readonly string[]): {
+  status: 0 | 1 | 2;
+  commands: CiLogCommand[];
+  diagnostic?: string;
+} {
   let expectedPath: string | undefined;
   let recordsDir: string | undefined;
   for (let index = 0; index < argv.length; index += 2) {
     const [flag, value] = [argv[index], argv[index + 1]];
-    if (value === undefined) return { status: 2, lines: [usage] };
+    if (value === undefined) return { status: 2, commands: [], diagnostic: usage };
     if (flag === "--expected") expectedPath = value;
     else if (flag === "--records") recordsDir = value;
-    else return { status: 2, lines: [usage] };
+    else return { status: 2, commands: [], diagnostic: usage };
   }
-  if (expectedPath === undefined || recordsDir === undefined) return { status: 2, lines: [usage] };
+  if (expectedPath === undefined || recordsDir === undefined) {
+    return { status: 2, commands: [], diagnostic: usage };
+  }
   let expected: ExpectedTarget[];
   let records: TargetRecord[];
   try {
@@ -355,19 +355,33 @@ export function readTargetRows(argv: readonly string[]): { status: 0 | 1 | 2; li
     if (!(error instanceof InputError)) throw error;
     return {
       status: 2,
-      lines: [`::error title=dispatch-browser target rows::${oneLine(error.message)}`],
+      commands: [
+        {
+          name: "error",
+          properties: { title: "dispatch-browser target rows" },
+          message: error.message,
+        },
+      ],
     };
   }
   const { faults, lanes, slow } = targetRowFaults(expected, records);
-  const warnings = slow.map(
-    (line) => `::warning title=dispatch-browser group time::${oneLine(line)}`
-  );
+  const warnings: CiLogCommand[] = slow.map((message) => ({
+    name: "warning",
+    properties: { title: "dispatch-browser group time" },
+    message,
+  }));
   if (faults.length > 0) {
     return {
       status: 1,
-      lines: [
+      commands: [
         ...warnings,
-        ...faults.map((fault) => `::error title=dispatch-browser target rows::${oneLine(fault)}`),
+        ...faults.map(
+          (message): CiLogCommand => ({
+            name: "error",
+            properties: { title: "dispatch-browser target rows" },
+            message,
+          })
+        ),
       ],
     };
   }
@@ -377,21 +391,27 @@ export function readTargetRows(argv: readonly string[]): { status: 0 | 1 | 2; li
       : "";
   return {
     status: 0,
-    lines: [
+    commands: [
       ...warnings,
-      `::notice title=dispatch-browser target rows::the ${expected.length} browser targets each ` +
-        `left one record with the blob report and row count it owes${accounted}`,
+      {
+        name: "notice",
+        properties: { title: "dispatch-browser target rows" },
+        message:
+          `the ${expected.length} browser targets each ` +
+          `left one record with the blob report and row count it owes${accounted}`,
+      },
     ],
   };
 }
 
 if (import.meta.main) {
-  const { status, lines: printed } = readTargetRows(process.argv.slice(2));
+  const { status, commands, diagnostic } = readTargetRows(process.argv.slice(2));
   const summary = process.env.GITHUB_STEP_SUMMARY;
-  for (const line of printed) {
-    console.error(line);
-    if (line !== usage && summary) {
-      appendFileSync(summary, `${line.replace(/^::[^:]*::/, "")}\n\n`);
+  if (diagnostic !== undefined) console.error(diagnostic);
+  for (const command of commands) {
+    writeCiLogCommand(command);
+    if (summary) {
+      appendFileSync(summary, `${command.message.replace(/[\r\n]/g, " ")}\n\n`);
     }
   }
   process.exit(status);

@@ -37,6 +37,7 @@
 # //.github/scripts:check_playwright_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
+ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
 # The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
@@ -45,14 +46,14 @@ cd "$(dirname "$0")/../.."
 # that check reads a row's repository with. PYTHONDONTWRITEBYTECODE keeps the import from
 # leaving a __pycache__ in the tree. The caller's PYTHONPATH stays after it: a Bazel target's
 # declared PyYAML is there (bazel/tools/defs.bzl).
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import re
-import sys
 from pathlib import Path
 
 import yaml
 
 from ci_images import UPSTREAM, row_kind, split_reference, upstream_parts
+from ci_log_command import emit
 
 
 class LineLoader(yaml.SafeLoader):
@@ -106,7 +107,7 @@ LOCK_ENTRY = re.compile(r'^\s*"playwright":\s*\["playwright@([^"]+)"')
 # still reads.
 TAG_RELEASE = re.compile(r"v?(\d+\.\d+\.\d+)(?:-\S+)?")
 
-problems: list[str] = []
+problems: list[tuple[str, dict[str, str | int]]] = []
 
 
 def one_line(value: object) -> str:
@@ -115,10 +116,8 @@ def one_line(value: object) -> str:
     return " ".join(str(value).split())
 
 
-def at(path: Path, line: int, message: str) -> str:
-    """A problem GitHub annotates with the file and line to edit, and that reads the same in a
-    terminal as every other check's `path:line:` does."""
-    return f"::error file={path},line={line}::{path}:{line}: {message}"
+def at(path: Path, line: int, message: str) -> tuple[str, dict[str, str | int]]:
+    return f"{path}:{line}: {message}", {"file": str(path), "line": line}
 
 
 def read_text(path: Path) -> str | None:
@@ -127,7 +126,7 @@ def read_text(path: Path) -> str | None:
     try:
         return path.read_bytes().decode("utf-8")
     except UnicodeDecodeError as error:
-        problems.append(f"::error file={path}::{path} is not readable as text: {one_line(error)}")
+        problems.append((f"{path} is not readable as text: {error}", {"file": str(path)}))
         return None
 
 
@@ -182,11 +181,12 @@ def mirror_rows() -> dict[str, Mapping]:
     this gate needs the file."""
     rows: dict[str, Mapping] = {}
     if not CI_IMAGES.is_file():
-        problems.append(
-            f"::error file={CI_IMAGES}::{CI_IMAGES} is missing: it is the one file that says "
+        problems.append((
+            f"{CI_IMAGES} is missing: it is the one file that says "
             f"which image each {MIRROR_REGISTRY} digest is a copy of, and so which Playwright "
-            f"the browser image carries"
-        )
+            f"the browser image carries",
+            {"file": str(CI_IMAGES)},
+        ))
         return rows
     content = read_text(CI_IMAGES)
     if content is None:
@@ -196,7 +196,7 @@ def mirror_rows() -> dict[str, Mapping]:
     except yaml.YAMLError as error:
         # One named line, never a traceback: this gate runs on every pull request, and a file it
         # cannot parse is that file's problem to report, not a crash for everyone.
-        problems.append(f"::error file={CI_IMAGES}::{CI_IMAGES} is not valid YAML: {one_line(error)}")
+        problems.append((f"{CI_IMAGES} is not valid YAML: {error}", {"file": str(CI_IMAGES)}))
         return rows
     listed = document.get("images") if isinstance(document, dict) else None
     for row in listed or []:
@@ -216,10 +216,10 @@ if not DOCKERFILE.is_file():
 # ---------------------------------------------------------------- what bun.lock resolves
 lock_line, lock_version = 0, ""
 if not LOCKFILE.is_file():
-    problems.append(
-        f"::error file={LOCKFILE}::{LOCKFILE} is missing: it is where the Playwright every "
-        f"browser suite drives is resolved"
-    )
+    problems.append((
+        f"{LOCKFILE} is missing: it is where the Playwright every browser suite drives is resolved",
+        {"file": str(LOCKFILE)},
+    ))
 else:
     lock_text = read_text(LOCKFILE)
     for number, text in enumerate((lock_text or "").splitlines(), start=1):
@@ -228,21 +228,23 @@ else:
             lock_line, lock_version = number, resolved.group(1)
             break
     if lock_text is not None and not lock_version:
-        problems.append(
-            f'::error file={LOCKFILE}::{LOCKFILE} resolves no playwright: the entry reads '
+        problems.append((
+            f'{LOCKFILE} resolves no playwright: the entry reads '
             f'"playwright": ["playwright@<version>", …], and without it nothing here says which '
-            f"Playwright the suites drive"
-        )
+            f"Playwright the suites drive",
+            {"file": str(LOCKFILE)},
+        ))
 
 # ---------------------------------------------------------------- what the image carries
 image_version, upstream, upstream_line, from_line = "", "", 0, 0
 dockerfile_text = read_text(DOCKERFILE)
 base = base_from(joined_lines(dockerfile_text)) if dockerfile_text is not None else None
 if dockerfile_text is not None and base is None:
-    problems.append(
-        f"::error file={DOCKERFILE}::{DOCKERFILE} holds no base FROM: every FROM in it opens a "
-        f"named build stage (AS <name>), so what the built image is based on cannot be read here"
-    )
+    problems.append((
+        f"{DOCKERFILE} holds no base FROM: every FROM in it opens a "
+        f"named build stage (AS <name>), so what the built image is based on cannot be read here",
+        {"file": str(DOCKERFILE)},
+    ))
 elif base is not None:
     from_line, image = base
     parts = split_reference(image)
@@ -307,13 +309,10 @@ if image_version and lock_version and image_version != lock_version:
         f"with a `bun install`, and that row and this base at the image's new digest",
     ))
 
-for problem in problems:
-    print(problem, file=sys.stderr)
+for message, properties in problems:
+    emit("error", message, **properties)
 if problems:
-    print(
-        f"::error::{len(problems)} place(s) disagree about which Playwright this repository runs",
-        file=sys.stderr,
-    )
+    emit("error", f"{len(problems)} place(s) disagree about which Playwright this repository runs")
     raise SystemExit(1)
 print(
     f"{LOCKFILE}:{lock_line} resolves playwright@{lock_version} and the browser image carries "

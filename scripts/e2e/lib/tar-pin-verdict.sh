@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # The verdict of scripts/e2e/tar-pin.sh: the parse of its reads, and what it prints and exits on.
-# Sourced, never run: it sources .github/scripts/ci-log-guard.sh, defines the tar_pin_ functions,
-# sets no variable, and needs nothing of its caller's. Each function is pure over its arguments and
+# Sourced, never run: it loads the CI log helpers and defines the tar_pin_ functions.
+# Each function is pure over its arguments and
 # the files they name, and runs no container and no dpkg: tar-pin.sh makes every read in its
 # containers and writes it to the run's evidence directory, and lib/tar-pin-verdict.test.ts runs
 # these functions on fixtures of those reads (lib/testdata/tar-pin/), one test for each row of the
@@ -36,16 +36,12 @@
 
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/ci-log-guard.sh"
+# shellcheck source=.github/scripts/ci-log-command.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/ci-log-command.sh"
 
-# tar_pin_error MESSAGE prints MESSAGE, which may be several lines, then the annotation
-# `::error title=tar pin::MESSAGE` on one line, escaped as a workflow command needs: % as %25, a
-# carriage return as %0D and a newline as %0A. Both go to standard error, where the annotation
-# stays in order beside a block (ci-log-guard.sh).
 tar_pin_error() {
-  local escaped=${1//%/%25}
-  escaped=${escaped//$'\r'/%0D}
-  escaped=${escaped//$'\n'/%0A}
-  printf '%s\n::error title=tar pin::%s\n' "$1" "$escaped" >&2
+  printf '%s\n' "$1" >&2 || return "$?"
+  printf '%s' "$1" | ci_log_command error 'title=tar pin'
 }
 
 # tar_pin_note MESSAGE prints a part of the verdict that holds, or a fact.

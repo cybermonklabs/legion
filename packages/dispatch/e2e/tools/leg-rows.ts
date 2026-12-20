@@ -8,14 +8,15 @@
  * check itself is `legRowFaults` (e2e/leg-rows.ts), which says why the merge job's row count
  * cannot see a row no leg ran.
  *
- * It prints one `::error::` line per fault, each naming the rows and the legs, and exits 1; a leg
- * named here whose two lists are not both in the directory is a fault too, since a leg that wrote
- * nothing has shown nothing. With no fault it prints one `::notice::` line with the count and
- * exits 0. Each line also goes to $GITHUB_STEP_SUMMARY where the runner sets it.
+ * It sends one error annotation per fault, each naming the rows and the legs, and exits 1; a
+ * leg whose two lists are not both in the directory is a fault too. With no fault it sends one
+ * notice with the count and exits 0. Guarded steps use their command sink, local runs stdout.
+ * Each raw message also goes to $GITHUB_STEP_SUMMARY, with CR and LF written as spaces.
  */
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { type CiLogCommand, writeCiLogCommand } from "../../scripts/ci-log-command";
 import { type LegRows, legRowFaults, shownRow } from "../leg-rows";
 
 const usage =
@@ -51,21 +52,26 @@ if (import.meta.main) {
   // run on no leg. So the cross-check runs only over a complete set.
   if (faults.length === 0) faults.push(...legRowFaults(legs, shownRow));
   const summary = process.env.GITHUB_STEP_SUMMARY;
-  const say = (line: string) => {
-    console.log(line);
-    if (summary) appendFileSync(summary, `${line.replace(/^::[^:]*::/, "")}\n\n`);
+  const say = (command: CiLogCommand) => {
+    writeCiLogCommand(command, "stdout");
+    if (summary) appendFileSync(summary, `${command.message.replace(/[\r\n]/g, " ")}\n\n`);
   };
   if (faults.length > 0) {
-    // A fault names rows of the downloaded row lists, and a `\r` or `\n` in a row's title would end
-    // this workflow command's line and start one of its own, so each is written as a space.
     for (const fault of faults) {
-      say(`::error title=dispatch-browser leg rows::${fault.replace(/[\r\n]/g, " ")}`);
+      say({
+        name: "error",
+        properties: { title: "dispatch-browser leg rows" },
+        message: fault,
+      });
     }
     process.exit(1);
   }
   const rows = new Set(legs.flatMap((leg) => leg.selection)).size;
-  say(
-    `::notice title=dispatch-browser leg rows::the ${legs.length} shard legs selected ${rows} rows ` +
-      "between them and ran each on exactly one leg of those that selected it"
-  );
+  say({
+    name: "notice",
+    properties: { title: "dispatch-browser leg rows" },
+    message:
+      `the ${legs.length} shard legs selected ${rows} rows ` +
+      "between them and ran each on exactly one leg of those that selected it",
+  });
 }

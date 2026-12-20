@@ -3,8 +3,7 @@
 # call with the run's token: gh_wait_reset, which every call goes through, and gh_read, a retry
 # ladder over it for transient failures.
 #
-# Sourced, never run: `source "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"`. It sources
-# ci-log-guard.sh, the file beside it, for the blocks below.
+# Sourced, never run: `source "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"`.
 #
 # gh_wait_reset [--stderr <file>] <command>...: runs the command once. When it fails on one of
 # GitHub's rate limits, it works out when GitHub will answer again and, when that falls before the
@@ -20,18 +19,9 @@
 #
 # --stderr <file> writes the stderr of the run it ended on to <file> instead of stderr, for a
 # caller that reads gh's words (a 404 told apart from a refusal); an earlier run's stderr, and
-# every line of the helper's own, still reach stderr, where the job log holds them. The file holds
-# gh's words bare, so a caller that prints them prints them inside a guard of its own.
-#
-# Every run's stderr that reaches the log goes inside a stop-commands block of its own
-# (ci-log-guard.sh): gh's and git's words carry a server's reply, and no line of that reply may
-# become a workflow command. The helper's own ::warning:: and ::error:: lines stay outside every
-# block, so each still annotates the step; the rate_limit route's words, when that read fails, are
-# quoted only as their first line inside the ::error::, each carriage return written as a space
-# (ci_log_first_line). Where the caller sent stdout to stderr (`gh_wait_reset ... >&2`, read as
-# `[ /dev/fd/1 -ef /dev/fd/2 ]`), a successful run's stdout is text for the log, and it is written
-# inside a block of its own too. Anywhere else stdout is the caller's value, and is copied plain, so
-# a caller whose call's output only goes to the log sends it to stderr.
+# every line of the helper's own, still reach stderr, where the job log holds them.
+# The step's shell blocks workflow commands in server output; this helper keeps captured output
+# bare and sends its own annotations through the step's writer.
 #
 # The two limits, told apart by the answer alone, its status and its headers, as GitHub's
 # documentation defines each (REST API, "Rate limits for the REST API", and GraphQL API, "Rate
@@ -147,13 +137,30 @@
 # Seconds the deadline must leave after the reset: the repeated call and what the step does after
 # it run in that time. A gh call takes about a second and a paginated read a few.
 GH_WAIT_MARGIN=30
-# This file's directory, which holds ci-log-guard.sh, and its absolute path, for the gh the helper
-# puts first on PATH, which sources it: a caller may change directory after sourcing it by a
-# relative path.
+# Its absolute path is for the gh the helper puts first on PATH, which sources this file:
+# a caller may change directory after sourcing it by a relative path.
 _GH_READ_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 _GH_READ_SOURCE=$_GH_READ_DIR/$(basename "${BASH_SOURCE[0]}")
-# shellcheck source=.github/scripts/ci-log-guard.sh
-. "$_GH_READ_DIR/ci-log-guard.sh"
+
+_gh_read_command() {
+  local name=$1 message=$2
+  if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
+    case ${CI_LOG_STEP_WRITER:-} in
+      /*) ;;
+      *) printf '%s\n' 'gh-read.sh: CI_LOG_STEP_WRITER must name an absolute executable' >&2; return 1 ;;
+    esac
+    if [ ! -f "$CI_LOG_STEP_WRITER" ] || [ ! -x "$CI_LOG_STEP_WRITER" ]; then
+      printf 'gh-read.sh: CI_LOG_STEP_WRITER=%s is not executable\n' "$CI_LOG_STEP_WRITER" >&2
+      return 1
+    fi
+    local -a statuses
+    printf '%s' "$message" | "$CI_LOG_STEP_WRITER" "$name" &&
+      statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
+    [ "${statuses[0]}" -eq 0 ] || return "${statuses[0]}"
+    return "${statuses[1]}"
+  fi
+  printf '::%s::%s\n' "$name" "$message" >&2
+}
 
 # Every status is taken with `|| status=$?` and every test sits in an `if`, so a caller under
 # `set -e` (and inherit_errexit) reaches the decision below rather than leaving at the first
@@ -173,7 +180,7 @@ gh_wait_reset() {
     case $kind in
       budget)
         if ! reset=$(_gh_read_reset 2> "$dir/probe"); then
-          failure="GitHub refused this call for its API rate limit, and its rate_limit route did not say when the budget resets ($(ci_log_first_line "$dir/probe"))"
+          failure="GitHub refused this call for its API rate limit, and its rate_limit route did not say when the budget resets ($(<"$dir/probe"))"
           reset=0
         fi
         ;;
@@ -204,13 +211,16 @@ gh_wait_reset() {
       fi
     fi
     if [ -z "$failure" ]; then
-      # The refused run's words stay in the log, inside a block of their own; the run below is the
-      # one the caller gets.
-      _gh_read_block "$dir/err" "the refused run's words" || true
+      # The refused run's words stay in the log; the run below is the one the caller gets.
+      cat "$dir/err" >&2
       now=$(date +%s)
       pause=$((wake > now ? wake - now : 0))
       if [ "$pause" -gt 0 ]; then
-        echo "::warning::$until; waiting $pause s for it, within this $why's limit at $(_gh_read_utc "$deadline"), then calling once more" >&2
+        _gh_read_command warning "$until; waiting $pause s for it, within this $why's limit at $(_gh_read_utc "$deadline"), then calling once more" || {
+          status=$?
+          rm -rf "$dir"
+          return "$status"
+        }
         sleep "$pause"
       fi
       status=0
@@ -229,19 +239,16 @@ gh_wait_reset() {
   fi
   if [ -n "$into" ]; then
     cat "$dir/err" > "$into"
-  elif ! _gh_read_block "$dir/err" "this call's words"; then
+  elif ! cat "$dir/err" >&2; then
     [ -n "$failure" ] || [ "$status" -ne 0 ] || status=2
   fi
   if [ -n "$failure" ]; then
-    echo "::error::$failure" >&2
-    status=75
-  elif [ "$status" -eq 0 ] && [ /dev/fd/1 -ef /dev/fd/2 ]; then
-    # Text for the log: inside a block of its own, whose markers go on stderr with it (the stream
-    # they share here).
-    _gh_read_block "$dir/out" "this call's output" || {
+    _gh_read_command error "$failure" || {
       status=$?
-      printf 'gh-read.sh: could not read the saved output of %s (exit %s)\n' "${1##*/}" "$status" >&2
+      rm -rf "$dir"
+      return "$status"
     }
+    status=75
   elif [ "$status" -eq 0 ]; then
     # A caller that checks the status in a condition disables errexit here.
     cat "$dir/out" || {
@@ -261,12 +268,7 @@ gh_read() {
   for attempt in 1 2 3; do
     if output=$(GH_READ_PERMANENT=$permanent gh_wait_reset "$@"); then
       status=0
-      if [ /dev/fd/1 -ef /dev/fd/2 ] && [ -n "$output" ]; then
-        # As gh_wait_reset writes it for such a caller: the output is text for the log.
-        _gh_read_block <(printf '%s' "$output") "this call's output" || status=$?
-      else
-        printf '%s' "$output"
-      fi
+      printf '%s' "$output" || status=$?
       break
     else
       status=$?
@@ -284,24 +286,6 @@ gh_read() {
     [ "$attempt" -eq 3 ] || sleep $((attempt * ${GH_RETRY_SECONDS:-10}))
   done
   rm -f "$permanent"
-  return "$status"
-}
-
-# _gh_read_block <file> <what>: writes the file to stderr inside a stop-commands block of its own
-# (ci-log-guard.sh), and nothing when the file is empty. When no token can be made it writes the
-# file not at all, says so naming <what>, and fails, since bare it could turn a server's line into
-# a workflow command.
-_gh_read_block() {
-  local token status=0
-  [ -s "$1" ] || [ ! -f "$1" ] || return 0
-  token=$(ci_log_token) || token=
-  if [ -z "$token" ]; then
-    echo "::error::gh-read.sh: no stop-commands token could be made, so $2 is not printed" >&2
-    return 2
-  fi
-  ci_log_block_open "$token"
-  cat "$1" >&2 || status=$?
-  ci_log_block_close "$token" || return $?
   return "$status"
 }
 

@@ -48,8 +48,28 @@
 # them again.
 set -eu
 
+# This script is also embedded and extracted alone into a SeaweedFS container.
+ci_log_error() {
+  if [ -z "${CI_LOG_STEP_TOKEN_FILE-}" ]; then
+    printf '::error::%s\n' "$1" >&"$2"
+    return "$?"
+  fi
+  case ${CI_LOG_STEP_WRITER-} in
+    /*) ;;
+    *)
+      printf '%s\n' 'one-collection.sh: CI_LOG_STEP_WRITER must name an absolute executable' >&2
+      return 1
+      ;;
+  esac
+  if [ ! -f "$CI_LOG_STEP_WRITER" ] || [ ! -x "$CI_LOG_STEP_WRITER" ]; then
+    printf 'one-collection.sh: CI_LOG_STEP_WRITER=%s is not executable\n' "$CI_LOG_STEP_WRITER" >&2
+    return 1
+  fi
+  printf '%s' "$1" | "$CI_LOG_STEP_WRITER" error
+}
+
 usage() {
-  echo "::error::usage: one-collection.sh prepare|check|check-log <collection> <server log> [<master> [<filer>]]; it was given: $*" >&2
+  ci_log_error "usage: one-collection.sh prepare|check|check-log <collection> <server log> [<master> [<filer>]]; it was given: $*" 2 || exit "$?"
   exit 1
 }
 [ $# -ge 3 ] && [ $# -le 5 ] || usage "$@"
@@ -71,7 +91,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 fail() {
-  echo "::error::$1"
+  ci_log_error "$1" 1 || exit "$?"
   shift
   for file in "$@"; do
     echo "--- $(basename "$file")"

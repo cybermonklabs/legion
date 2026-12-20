@@ -260,6 +260,7 @@
 
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
+ci_tools__scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || return 1
 
 ci_tools__error() {
   printf '::error::ci-tools: %s\n' "$*" >&2
@@ -345,11 +346,11 @@ ci_tools__row() {
     ci_tools__row_fields=${ci_tools__row_cache[$key]}
     return 0
   fi
-  ci_tools__row_fields=$(CI_TOOLS_ROW="$row" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+  ci_tools__row_fields=$(CI_TOOLS_ROW="$row" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_tools__scripts${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PY'
 import os
-import sys
 
 import yaml
+from ci_log_command import emit
 
 path = os.environ["CI_TOOLS_FILE"]
 want = os.environ["CI_TOOLS_ROW"]
@@ -357,15 +358,13 @@ try:
     with open(path) as handle:
         document = yaml.safe_load(handle) or {}
 except OSError as error:
-    sys.stderr.write(f"::error::ci-tools: {want}: this run cannot read {path} ({error})\n")
+    emit("error", f"ci-tools: {want}: this run cannot read {path} ({error})")
     raise SystemExit(1)
 rows = {row.get("name"): row for row in document.get("tools") or []}
 row = rows.get(want)
 if row is None:
     held = ", ".join(sorted(name for name in rows if name)) or "no row at all"
-    sys.stderr.write(
-        f"::error::ci-tools: {want}: {path} holds no row of that name (it holds: {held})\n"
-    )
+    emit("error", f"ci-tools: {want}: {path} holds no row of that name (it holds: {held})")
     raise SystemExit(1)
 registry = document.get("registry") or ""
 print(f"registry\t{registry}")
@@ -532,11 +531,11 @@ ci_tools_rows() {
   fi
   local manifest names
   manifest=$(ci_tools__manifest) || return 1
-  names=$(CI_TOOLS_SECOND="${1:-}" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+  names=$(CI_TOOLS_SECOND="${1:-}" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_tools__scripts${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PY'
 import os
-import sys
 
 import yaml
+from ci_log_command import emit
 
 path = os.environ["CI_TOOLS_FILE"]
 want = os.environ["CI_TOOLS_SECOND"]
@@ -544,7 +543,7 @@ try:
     with open(path) as handle:
         document = yaml.safe_load(handle) or {}
 except OSError as error:
-    sys.stderr.write(f"::error::ci-tools: this run cannot read {path} ({error})\n")
+    emit("error", f"ci-tools: this run cannot read {path} ({error})")
     raise SystemExit(1)
 for row in document.get("tools") or []:
     name = row.get("name")

@@ -128,9 +128,7 @@
 # empty, or of another shape, a checkout whose commit git cannot read, and a revision whose list it
 # cannot read (the fetch, the file at that commit, its --command, or a line of another shape) each
 # end it before it asks docker anything, with an ::error:: naming the service and the variable or
-# the revision. The one for a line of another shape shows a line break in what the copy printed
-# as `\n` or `\r`, since the runner reads each line of a step's output on its own and would
-# annotate only the line before the break.
+# the revision.
 #
 # Run from anywhere: the checkout is the git repository this file is in, found from the file's own
 # path. With no revision (neither variable set) it reads only that checkout's commit, to name it,
@@ -157,10 +155,8 @@ settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=
 shm_size=1073741824
 
 usage() {
-  echo "::error::postgres-service-settings.sh takes --command, or two arguments, the service's" \
-    "container id and its service id: .github/scripts/postgres-service-settings.sh <container id>" \
-    "<service id>, with the repository and commit of the workflow file that defines the job in" \
-    "WORKFLOW_REPOSITORY and WORKFLOW_SHA, or neither. It was given: $*" >&2
+  printf '%s' "postgres-service-settings.sh takes --command, or two arguments, the service's container id and its service id: .github/scripts/postgres-service-settings.sh <container id> <service id>, with the repository and commit of the workflow file that defines the job in WORKFLOW_REPOSITORY and WORKFLOW_SHA, or neither. It was given: $*" |
+    ci_log_command error || exit "$?"
   exit 1
 }
 
@@ -170,19 +166,20 @@ usage() {
 # value.
 revision_variable() {
   if [ -z "${!1+set}" ]; then
-    echo "::error::$label: $1 is unset while $3 is set: the read-back step's env: must set $1 to" \
-      "\${{ $2 }} beside $3" >&2
+    printf '%s' "$label: $1 is unset while $3 is set: the read-back step's env: must set $1 to \${{ $2 }} beside $3" |
+      ci_log_command error || exit "$?"
     exit 1
   fi
   if [ -z "${!1}" ]; then
-    echo "::error::$label: $1 is empty: the \${{ $2 }} the read-back step's env: sets it to evaluated empty" >&2
+    printf '%s' "$label: $1 is empty: the \${{ $2 }} the read-back step's env: sets it to evaluated empty" |
+      ci_log_command error || exit "$?"
     exit 1
   fi
 }
 
 # refuse <variable> <value> <shape>: a variable of the workflow revision that is not of its shape.
 refuse() {
-  echo "::error::$label: $1 is '$2', not $3" >&2
+  printf "%s: %s is '%s', not %s" "$label" "$1" "$2" "$3" | ci_log_command error || exit "$?"
   exit 1
 }
 
@@ -203,8 +200,7 @@ list_from() {
   settings=("${parsed[@]}")
 }
 
-if [ "${1:-}" = --command ]; then
-  [ "$#" -eq 1 ] || usage "$@"
+if [ "${1:-}" = --command ] && [ "$#" -eq 1 ]; then
   line=postgres
   for setting in "${settings[@]}"; do
     line+=" -c $setting"
@@ -213,13 +209,18 @@ if [ "${1:-}" = --command ]; then
   exit 0
 fi
 
+# A revision's standalone --command copy must need no other checkout file.
+# shellcheck source=.github/scripts/ci-log-command.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh"
+[ "${1:-}" != --command ] || usage "$@"
+
 [ "$#" -eq 2 ] || usage "$@"
 id=$1
 label=$2
 [ -n "$label" ] || usage "$@"
 if [ -z "$id" ]; then
-  echo "::error::$label: the container id is empty, which is what the runner gives a step for" \
-    "a service id the job does not declare" >&2
+  printf '%s' "$label: the container id is empty, which is what the runner gives a step for a service id the job does not declare" |
+    ci_log_command error || exit "$?"
   exit 1
 fi
 
@@ -252,8 +253,8 @@ else
     refuse WORKFLOW_SHA "$sha" "a commit's sha, 40 lowercase hex digits"
   at=$repository@$sha
   if ! head=$(git -C "$here" rev-parse HEAD); then
-    echo "::error::$label: git could not read the checked-out commit at $here, which the" \
-      "workflow revision $at is compared with" >&2
+    printf '%s' "$label: git could not read the checked-out commit at $here, which the workflow revision $at is compared with" |
+      ci_log_command error || exit "$?"
     exit 1
   fi
   if [ "$sha" = "$head" ]; then
@@ -285,30 +286,26 @@ else
       if ! fetched=$( (git init -q "$scratch" && git -C "$scratch" remote add origin "$url" &&
         git -C "$scratch" fetch --quiet --depth=1 --no-tags --filter=blob:none origin "$sha") 2>&1); then
         [ -z "$fetched" ] || ci_log_guard printf '%s\n' "$fetched"
-        echo "::error::$label: git could not fetch the workflow revision $at from $url into a" \
-          "scratch repository of its own" >&2
+        printf '%s' "$label: git could not fetch the workflow revision $at from $url into a scratch repository of its own" |
+          ci_log_command error || exit "$?"
         exit 1
       fi
     fi
     copy=$scratch/copy
     if ! ci_log_guard_stderr git -C "$from" show "$sha:$self" >"$copy"; then
-      echo "::error::$label: git could not read $self at the workflow revision $at" >&2
+      printf '%s' "$label: git could not read $self at the workflow revision $at" | ci_log_command error || exit "$?"
       exit 1
     fi
     status=0
     line=$(bash "$copy" --command </dev/null) || status=$?
     if [ "$status" -ne 0 ]; then
-      echo "::error::$label: $self --command at the workflow revision $at exited $status, so it" \
-        "gives no settings list" >&2
+      printf '%s' "$label: $self --command at the workflow revision $at exited $status, so it gives no settings list" |
+        ci_log_command error || exit "$?"
       exit 1
     fi
     if ! list_from "$line"; then
-      # The runner reads each line of a step's output on its own, and ends one at a carriage
-      # return too, so each line break of what the copy printed is shown, not written.
-      shown=${line//$'\r'/\\r}
-      shown=${shown//$'\n'/\\n}
-      echo "::error::$label: $self --command at the workflow revision $at printed '$shown', not" \
-        "postgres and one or more -c <name>=<value>" >&2
+      printf "%s: %s --command at the workflow revision %s printed '%s', not postgres and one or more -c <name>=<value>" "$label" "$self" "$at" "$line" |
+        ci_log_command error || exit "$?"
       exit 1
     fi
     relation="beside the checked-out commit $head"
@@ -324,21 +321,21 @@ for want in "${settings[@]}"; do
 done
 shows+=(-c "show shared_memory_size")
 if ! values=$(docker exec "$id" psql -U postgres -XAt -v ON_ERROR_STOP=1 "${shows[@]}"); then
-  echo "::error::$label: docker exec into $id could not read the server's settings" >&2
+  printf '%s' "$label: docker exec into $id could not read the server's settings" | ci_log_command error || exit "$?"
   exit 1
 fi
 mapfile -t read_values <<<"$values"
 if [ "${#read_values[@]}" -ne $((${#settings[@]} + 1)) ]; then
-  echo "::error::$label: the server in $id answered ${#read_values[@]} lines for" \
-    "$((${#settings[@]} + 1)) settings: $values" >&2
+  printf '%s' "$label: the server in $id answered ${#read_values[@]} lines for $((${#settings[@]} + 1)) settings: $values" |
+    ci_log_command error || exit "$?"
   exit 1
 fi
 if ! shm=$(docker inspect --format '{{.HostConfig.ShmSize}}' "$id"); then
-  echo "::error::$label: docker inspect could not read the shared memory size of $id" >&2
+  printf '%s' "$label: docker inspect could not read the shared memory size of $id" | ci_log_command error || exit "$?"
   exit 1
 fi
 if [ -n "${DATA_TMPFS:-}" ] && ! tmpfs=$(docker inspect --format '{{json .HostConfig.Tmpfs}}' "$id"); then
-  echo "::error::$label: docker inspect could not read the tmpfs mounts of $id" >&2
+  printf '%s' "$label: docker inspect could not read the tmpfs mounts of $id" | ci_log_command error || exit "$?"
   exit 1
 fi
 
@@ -350,20 +347,20 @@ for index in "${!settings[@]}"; do
   value=${read_values[$index]}
   read_back+=" $setting=$value"
   if [ "$value" != "${want#*=}" ]; then
-    echo "::error::the Postgres service $label reports $setting=$value, not ${want#*=}" >&2
+    printf '%s' "the Postgres service $label reports $setting=$value, not ${want#*=}" | ci_log_command error || exit "$?"
     failed=1
   fi
 done
 read_back+=" shm_size=$shm"
 if [ "$shm" != "$shm_size" ]; then
-  echo "::error::the Postgres service $label has a /dev/shm of $shm bytes, not $shm_size (--shm-size=1g)" >&2
+  printf '%s' "the Postgres service $label has a /dev/shm of $shm bytes, not $shm_size (--shm-size=1g)" | ci_log_command error || exit "$?"
   failed=1
 fi
 if [ -n "${DATA_TMPFS:-}" ]; then
   if [[ $tmpfs == *"\"$DATA_TMPFS\":"* ]]; then
     read_back+=" data_tmpfs=$DATA_TMPFS"
   else
-    echo "::error::the Postgres service $label has no tmpfs at $DATA_TMPFS (--tmpfs $DATA_TMPFS); docker reports $tmpfs" >&2
+    printf '%s' "the Postgres service $label has no tmpfs at $DATA_TMPFS (--tmpfs $DATA_TMPFS); docker reports $tmpfs" | ci_log_command error || exit "$?"
     failed=1
   fi
 fi

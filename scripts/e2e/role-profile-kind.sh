@@ -118,7 +118,7 @@ begin build
 (cd "$root" && bun install --frozen-lockfile) >"$evidence/bun-install.log" 2>&1 ||
   fail "bun install failed; see $evidence/bun-install.log"
 mkdir -p "$work/bin" "$work/tmp"
-CGO_ENABLED=0 ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e -o "$work/role-profile.test" ./internal/daemon ||
+CGO_ENABLED=0 ci_log_guard env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER go -C "$root/packages/daemon" test -c -tags e2e -o "$work/role-profile.test" ./internal/daemon ||
   fail "the driver did not build"
 CGO_ENABLED=0 ci_log_guard go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"

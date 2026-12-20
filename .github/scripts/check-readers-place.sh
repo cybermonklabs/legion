@@ -118,12 +118,15 @@
 # //.github/scripts:check_readers_place_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
+ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
-python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import re
 import sys
 from pathlib import Path
+
+from ci_log_command import emit
 
 ROOTS = (Path("packages/dispatch/web/src"), Path("packages/proof-editor/src"))
 # The one module a reader's place is read and written through.
@@ -203,7 +206,7 @@ if not PLACE.is_file():
     missing.append((PLACE, "file", "PLACE"))
 if missing:
     for path, kind, name in missing:
-        print(f"::error::{path}: no such {kind}, though this check names it in {name}")
+        emit("error", f"{path}: no such {kind}, though this check names it in {name}")
         print(f"{path}: no such {kind} (named in {name})", file=sys.stderr)
     print(
         "\nThis check reads every .ts and .tsx file under each root in ROOTS and holds each scroll "
@@ -241,7 +244,7 @@ for root in ROOTS:
 # Every root is there and none of them holds a file this reads: a scan of nothing is no clean
 # scan either.
 if files == 0:
-    print(f"::error::read no .ts or .tsx file under {roots}")
+    emit("error", f"read no .ts or .tsx file under {roots}")
     print(
         f"Read no .ts or .tsx file under {roots}, tests and {PLACE} aside: a scan that reads no "
         "file finds no site to refuse, so it says nothing of the tree.",
@@ -256,7 +259,7 @@ if bare:
         file=sys.stderr,
     )
     for path, line, what, text in bare:
-        print(f"::error file={path},line={line}::{path}:{line}: {what} outside {PLACE}")
+        emit("error", f"{path}:{line}: {what} outside {PLACE}", file=str(path), line=line)
         print(f"  {path}:{line} ({what})", file=sys.stderr)
         print(f"    {text}", file=sys.stderr)
     print(

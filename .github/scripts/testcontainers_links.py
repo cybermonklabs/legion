@@ -59,6 +59,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import go_build_tags
+from ci_log_command import emit
+
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_MODULES = [REPO / "packages" / "envoy", REPO / "packages" / "daemon"]
 FORBIDDEN = "github.com/testcontainers/"
@@ -301,13 +303,13 @@ def main(argv: list) -> int:
     for module in modules:
         name = os.path.relpath(module)
         if not (module / "go.mod").is_file():
-            print(f"::error::{name} is no Go module directory: it holds no go.mod")
+            emit("error", f"{name} is no Go module directory: it holds no go.mod")
             refused = True
             continue
         try:
             report = check_module(module)
         except Refusal as refusal:
-            print(f"::error::{name}: {refusal}")
+            emit("error", f"{name}: {refusal}")
             refused = True
             continue
         print(f"{name}: {len(report.self_starts)} test binaries start themselves:")
@@ -317,8 +319,8 @@ def main(argv: list) -> int:
         for main in report.exempt:
             print(f"{name}: {main} is exempt: a test binary starts it at most once (STARTED_ONCE_PER_TEST_BINARY)")
         for binary, chain in report.offenders:
-            print(f"::error::{name}: {binary.what} links testcontainers-go, and {binary.why}. "
-                  f"The import chain: {shown(chain)}")
+            emit("error", f"{name}: {binary.what} links testcontainers-go, and {binary.why}. "
+                 f"The import chain: {shown(chain)}")
         commands = len(report.binaries) - len(report.self_starts)
         print(f"{name}: {len(report.binaries) - len(report.offenders)} of {len(report.binaries)} binaries link no "
               f"testcontainers-go ({commands} commands, {len(report.self_starts)} self-starting test binaries)")

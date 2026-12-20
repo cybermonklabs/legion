@@ -304,6 +304,7 @@
 # mode as //.github/scripts:check_ci_images_package. Its tests are //.github/scripts:check_ci_images_test.
 set -euo pipefail
 
+ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
 # The mode is required, and names what it runs. A call with no mode, or with more than one word,
@@ -320,7 +321,7 @@ export CI_IMAGES_MODE="$1"
 # The reference grammar is ci_images.py's, beside this script in the repository it checks,
 # which PYTHONPATH names.
 # PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import ast
 import http.client
 import json
@@ -352,6 +353,7 @@ from ci_images import (
     split_reference,
     upstream_parts,
 )
+from ci_log_command import emit
 
 
 class LineLoader(yaml.SafeLoader):
@@ -596,7 +598,7 @@ def one_line(value: object) -> str:
 
 def fatal(message: str) -> None:
     """Nothing downstream can be judged without the rows, so stop here."""
-    print(f"::error file={CI_IMAGES}::{message}", file=sys.stderr)
+    emit("error", message, file=str(CI_IMAGES))
     raise SystemExit(1)
 
 
@@ -764,7 +766,7 @@ def verdict(what: str, summary: str) -> None:
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:
-        print(f"::error::{len(problems)} problem(s) {what}", file=sys.stderr)
+        emit("error", f"{len(problems)} problem(s) {what}")
         raise SystemExit(1)
     print(summary)
     raise SystemExit(0)

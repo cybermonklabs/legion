@@ -67,6 +67,7 @@
 # reads the package after it. Its tests are the Bazel test //.github/scripts:mirror_ci_images_test.
 set -euo pipefail
 
+scripts=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 cd "$(dirname "$0")/../.."
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . .github/scripts/ci-log-guard.sh
@@ -80,10 +81,11 @@ fi
 # it copies for, which PYTHONPATH names: the gate reads a row's upstream with the same two
 # functions, so a row it counts as the library/golang row is a row this script checks.
 # PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree.
-rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - <<'PY'
+rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$scripts${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PY'
 import yaml
 
 from ci_images import BUILT, row_kind, upstream_parts
+from ci_log_command import emit
 
 GOLANG = "library/golang"
 # Which kind a row is, is ci_images.row_kind's, the one reader of that every script of this
@@ -100,12 +102,15 @@ registry = document["registry"]
 for row in document["images"]:
     kind_and_source = row_kind(row)
     if kind_and_source is None:
-        raise SystemExit(
-            "::error file=.github/ci-images.yaml::a row of this file carries neither a "
+        emit(
+            "error",
+            "a row of this file carries neither a "
             "`upstream:` to copy from nor a `built:` this repository builds, so this copy "
             "cannot tell what to do with it. .github/scripts/check-ci-images.sh's rule 1 says "
-            "which shape it is."
+            "which shape it is.",
+            file=".github/ci-images.yaml",
         )
+        raise SystemExit(1)
     kind, source = kind_and_source
     # A row this repository builds names a Dockerfile where a copied row names an upstream, and
     # nothing here copies it: .github/workflows/ci-image-build.yaml builds and pushes it. That

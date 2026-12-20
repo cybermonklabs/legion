@@ -56,12 +56,12 @@
 # //.github/scripts:dispatch_browser_samples_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
+# shellcheck source=.github/scripts/ci-log-command.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh"
 
 usage() {
-  echo "::error::dispatch-browser-samples.sh takes a mode and its arguments:" \
-    ".github/scripts/dispatch-browser-samples.sh sample <dir>, which samples until it is" \
-    "killed, or .github/scripts/dispatch-browser-samples.sh report <dir> <title>, which prints" \
-    "the two readings. It was given: $*"
+  printf '%s' "dispatch-browser-samples.sh takes a mode and its arguments: .github/scripts/dispatch-browser-samples.sh sample <dir>, which samples until it is killed, or .github/scripts/dispatch-browser-samples.sh report <dir> <title>, which prints the two readings. It was given: $*" |
+    ci_log_command error || exit "$?"
   exit 1
 }
 
@@ -74,7 +74,7 @@ cpu="$dir/cpu-samples.txt"
 case "$mode" in
   sample)
     [ "$#" -eq 2 ] || usage "$@"
-    [ -d "$dir" ] || { echo "::error::dispatch-browser-samples.sh sample: $dir is not a directory"; exit 1; }
+    [ -d "$dir" ] || { printf 'dispatch-browser-samples.sh sample: %s is not a directory' "$dir" | ci_log_command error || exit "$?"; exit 1; }
     # Truncated, not appended to: a step that sampled before (a re-run of the script in one job)
     # would otherwise have its readings taken over two runs of the suite.
     : > "$memory"
@@ -113,22 +113,16 @@ case "$mode" in
   report)
     [ "$#" -eq 3 ] || usage "$@"
     title=$3
-    # These three are GitHub's own property escaping, applied once here rather than at each of the
-    # two `::notice` lines below. The runner reads `::<name> <k>=<v>,<k>=<v>::<data>`: it ends the
-    # command section at the next `::`, splits the properties on `,` and each pair on its first
-    # `=`, then unescapes each value (actions/runner, src/Runner.Common/ActionCommand.cs: the
-    # property table is `\r` %0D, `\n` %0A, `:` %3A, `,` %2C, `%` %25). So a `,` is what would cut
-    # a title short - an alone leg's title is its project name (the `$project` that
-    # dispatch-browser-alone-suite.sh passes to `report`), and
-    # `a,b-alone` would be read as a title of `a` and a second property - while a single `:` ends
-    # nothing, and is encoded because the table holds it. `%` is replaced first, matching the
-    # runner's unescape, which takes `%25` last; the other way round would double-encode. `\r` and
-    # `\n` are left out: a matrix value written in YAML flow form cannot hold either. No name of
-    # today's matrix holds any of them - the install step refuses an engine name a comma or a space
-    # would produce - so this keeps a title true rather than fixing a fault anyone has seen.
-    title=${title//%/%25}
-    title=${title//,/%2C}
-    title=${title//:/%3A}
+    report_reading() {
+      local name message
+      while IFS= read -r -d '' name && IFS= read -r -d '' message; do
+        if [ "$name" = notice ]; then
+          printf '%s' "$message" | ci_log_command notice "title=$title $1" || return "$?"
+        else
+          printf '%s' "$message" | ci_log_command warning || return "$?"
+        fi
+      done
+    }
     # A sampler that never started wrote no file. /dev/null gives the readings below zero
     # samples, so each says it took none rather than ending the step that called it: the step's
     # own exit is the suite's status, and a missing reading must not take that over.
@@ -136,7 +130,11 @@ case "$mode" in
     [ -f "$cpu" ] || cpu=/dev/null
     # The lowest MemAvailable of the step, over the samples that are numbers: a short write at
     # the moment the sampler was killed is not a reading of anything.
-    awk -v title="$title" '$1 ~ /^[0-9]+$/ { if (++n == 1 || $1 + 0 < low) low = $1 + 0 } END { if (n) printf "::notice title=%s MemAvailable::the lowest MemAvailable during the browser step was %d kB, over %d samples\n", title, low, n; else print "::warning::the browser step took no MemAvailable sample" }' "$memory"
+    awk '$1 ~ /^[0-9]+$/ { if (++n == 1 || $1 + 0 < low) low = $1 + 0 }
+      END {
+        if (n) printf "notice%c%s%c", 0, sprintf("the lowest MemAvailable during the browser step was %d kB, over %d samples", low, n), 0
+        else printf "warning%cthe browser step took no MemAvailable sample%c", 0, 0
+      }' "$memory" | report_reading MemAvailable || exit "$?"
     # Where the CPU went, in the groups the tick names. A tick is a `machine` line and the
     # process lines after it; the busy time between two ticks is the difference of their machine
     # totals, and a group's is the sum over its processes of the same difference. A process the
@@ -144,19 +142,19 @@ case "$mode" in
     # tick sets a baseline and adds nothing; a process a later tick first sees contributes its
     # whole reading, since it was started inside the step. A `<` difference is a pid reused by
     # another process, which contributes nothing rather than a negative.
-    awk -v title="$title" '
+    awk '
       $1 == "machine" { if (samples++) busy += $2 - was; was = $2; next }
       ($1, $3) in seen { if ($2 >= seen[$1, $3]) group[$3] += $2 - seen[$1, $3]; seen[$1, $3] = $2; next }
       { if (samples > 1) group[$3] += $2; seen[$1, $3] = $2 }
       END {
-        if (!samples) { print "::warning::the browser step took no CPU sample"; exit }
+        if (!samples) { printf "warning%cthe browser step took no CPU sample%c", 0, 0; exit }
         split("browser runner dispatch postgres bun", names, " ")
         for (i = 1; i <= 5; i++) {
           named += group[names[i]]
           split_up = split_up sprintf("%s %.0f (%.0f%%), ", names[i], group[names[i]] / 100, busy ? 100 * group[names[i]] / busy : 0)
         }
-        printf "::notice title=%s CPU::the browser step used %.0f CPU-seconds over %d samples: %severything else %.0f (%.0f%%)\n", title, busy / 100, samples, split_up, (busy - named) / 100, busy ? 100 * (busy - named) / busy : 0
-      }' "$cpu"
+        printf "notice%c%s%c", 0, sprintf("the browser step used %.0f CPU-seconds over %d samples: %severything else %.0f (%.0f%%)", busy / 100, samples, split_up, (busy - named) / 100, busy ? 100 * (busy - named) / busy : 0), 0
+      }' "$cpu" | report_reading CPU || exit "$?"
     ;;
   *)
     usage "$@"

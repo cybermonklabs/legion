@@ -94,6 +94,7 @@
 # with GOWORK=off and the sync's build cache, for the same reason.
 set -euo pipefail
 
+ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 scratch=$(mktemp -d)
@@ -153,7 +154,7 @@ image_noops=()
 # other status when it could not run. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
 # __pycache__ in the tree.
 read_status=0
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - "$dockerfile" "$image_stage" \
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 - "$dockerfile" "$image_stage" \
   > "$scratch/image-drops" 2> "$scratch/image.err" <<'PY' || read_status=$?
 import json
 import posixpath
@@ -162,6 +163,7 @@ import sys
 
 from shell_commands import command_of, commands_of
 from workflow_paths import dockerfile_instructions, read_docker_file
+from ci_log_command import emit
 
 path, stage_name = sys.argv[1], sys.argv[2]
 # Docker's own RUN flags (--mount, --network, --security, --device), before the command.
@@ -183,8 +185,7 @@ PRINTERS = {"echo", "printf"}
 
 
 def refuse(line, message):
-    where = f"file={path},line={line}" if line else f"file={path}"
-    print(f"::error {where}::{message}", file=sys.stderr)
+    emit("error", message, file=path, **({"line": line} if line else {}))
     sys.exit(3)
 
 

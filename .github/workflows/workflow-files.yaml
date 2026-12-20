@@ -37,9 +37,10 @@ jobs:
       - name: Check every workflow file with actionlint
         if: ${{ !cancelled() }}
         run: |
+          set -o pipefail
           IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
           . .github/scripts/ci-log-guard.sh
           ci_log_guard docker pull "$IMAGE"
           docker run --pull=never --rm -e SHELLCHECK_OPTS=--severity=warning -v "$PWD:/repo" -w /repo \
             "$IMAGE" \
-            -verbose -format '{{range $err := .}}::error file={{$err.Filepath}},line={{$err.Line}},col={{$err.Column}}::{{$err.Filepath}}:{{$err.Line}}:{{$err.Column}}: {{$err.Message}} [{{$err.Kind}}]\n{{end}}' >&2
+            -verbose -format '{{json .}}' | python3 .github/scripts/actionlint-annotations.py

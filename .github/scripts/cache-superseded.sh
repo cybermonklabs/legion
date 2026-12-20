@@ -53,13 +53,15 @@ set -euo pipefail
 source "$(dirname "$0")/gh-read.sh"
 # shellcheck source=.github/scripts/ci-log-guard.sh
 source "$(dirname "$0")/ci-log-guard.sh"
+# shellcheck source=.github/scripts/ci-log-command.sh
+source "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh"
 
 mode=${1:-}
 family=${2:-}
 case "$mode:$family" in
   commit:?* | hash:?* | build:) ;;
   *)
-    echo "::error::usage: cache-superseded.sh commit|hash <family>, or cache-superseded.sh build" >&2
+    printf '%s' 'usage: cache-superseded.sh commit|hash <family>, or cache-superseded.sh build' | ci_log_command error || exit "$?"
     exit 2
     ;;
 esac
@@ -70,7 +72,7 @@ esac
 delete() {
   while read -r id; do
     if ! [[ $id =~ ^[0-9]+$ ]]; then
-      echo "::error::the cache list gave an id that is not a number, so nothing more is deleted" >&2
+      printf '%s' 'the cache list gave an id that is not a number, so nothing more is deleted' | ci_log_command error || exit "$?"
       exit 1
     fi
     echo "Deleting $1 entry $id, $2"
@@ -88,7 +90,7 @@ kept() {
   elif [ "$rc" -gt 1 ]; then
     exit "$rc"
   fi
-  echo "::warning::the new $2 entry is not among this ref's entries, so none is deleted" >&2
+  printf "the new %s entry is not among this ref's entries, so none is deleted" "$2" | ci_log_command warning || exit "$?"
   return 1
 }
 
@@ -114,7 +116,7 @@ case "$mode" in
     # The readers' key: the saved one without the commit the fill put at its end.
     base=${KEEP%"-${SHA:?SHA must name the commit the fill saved under}"}
     if [ "$base-$SHA" != "$KEEP" ]; then
-      echo "::error::the $family key this leg saved does not end in this run's commit, so nothing is deleted" >&2
+      printf "the %s key this leg saved does not end in this run's commit, so nothing is deleted" "$family" | ci_log_command error || exit "$?"
       exit 1
     fi
     # Newest first, by GitHub's own creation order, so the new entry is among the entries read
@@ -137,7 +139,7 @@ case "$mode" in
     shape='^dispatch-(previous|first-rollout|base|rank-first)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
     shape+='[0-9a-f]{64}-[0-9a-f]{40}$'
     if ! [[ $KEEP =~ $shape ]]; then
-      echo "::error::the kept key does not have the shape dispatch-builds gives it, so nothing is deleted" >&2
+      printf '%s' 'the kept key does not have the shape dispatch-builds gives it, so nothing is deleted' | ci_log_command error || exit "$?"
       exit 1
     fi
     # The build, OS and architecture: the key without its script hash and commit.
@@ -152,10 +154,10 @@ case "$mode" in
     own=false
     if ! head=$(ci_log_guard_stderr git ls-remote "$remote" refs/heads/main |
       awk -F '\t' '$2 == "refs/heads/main" { print $1 }'); then
-      echo "::warning::main's head could not be read, so no entry is deleted" >&2
+      printf '%s' "main's head could not be read, so no entry is deleted" | ci_log_command warning || exit "$?"
       exit 0
     elif ! [[ $head =~ ^[0-9a-f]{40}$ ]]; then
-      echo "::warning::main's head was read as no 40-hex commit, so no entry is deleted" >&2
+      printf '%s' "main's head was read as no 40-hex commit, so no entry is deleted" | ci_log_command warning || exit "$?"
       exit 0
     elif [ "$head" != "$SHA" ]; then
       echo "main's head is $head, not this run's commit $SHA, so no entry of $REF is deleted"
@@ -241,12 +243,12 @@ case "$mode" in
           behind) echo "$id" ;;
           ahead) echo "Entry $id built a later commit than this run's build, so it is kept" >&2 ;;
           diverged)
-            echo "::warning::entry $id built a commit that diverged from this run's build," \
-              "so it is kept" >&2
+            printf "entry %s built a commit that diverged from this run's build, so it is kept" "$id" |
+              ci_log_command warning || exit "$?"
             ;;
           *)
-            echo "::warning::entry $id: the order of its build commit and this run's could not" \
-              "be read, so it is kept" >&2
+            printf "entry %s: the order of its build commit and this run's could not be read, so it is kept" "$id" |
+              ci_log_command warning || exit "$?"
             ;;
         esac
       done | delete "$prefix" "which this repository keeps no more"

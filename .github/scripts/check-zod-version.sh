@@ -20,14 +20,16 @@
 # //.github/scripts:check_zod_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
+ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
-python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import json
 import re
-import sys
 from collections import defaultdict
 from pathlib import Path
+
+from ci_log_command import emit
 
 SECTIONS = (
     "dependencies",
@@ -47,7 +49,7 @@ def one_line(value: object) -> str:
 
 
 def fatal(path: str, message: str) -> None:
-    print(f"::error file={path}::{message}", file=sys.stderr)
+    emit("error", message, file=path)
     raise SystemExit(1)
 
 
@@ -126,9 +128,9 @@ if len(declared) > 1:
 
 for problem in problems:
     path = problem.split(":", 1)[0]
-    print(f"::error file={path}::{problem}", file=sys.stderr)
+    emit("error", problem, file=path)
 if problems:
-    print(f"::error::{len(problems)} zod declaration(s) do not name the one exact zod", file=sys.stderr)
+    emit("error", f"{len(problems)} zod declaration(s) do not name the one exact zod")
     raise SystemExit(1)
 (version, sites), = declared.items()
 print(f"every zod declaration names {version} ({len(sites)} across {len(manifests)} manifests)")

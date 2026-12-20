@@ -65,15 +65,15 @@ runs:
     # input can become shell code. Their names leave out the INPUT prefix, which this repository's
     # Bun pin check reserves for an action's own inputs. AGENT_SECRETS_MACHINE_IDENTITY makes
     # agent-secrets read the job's own GitHub OIDC token, and agent-secrets gives the reporter no
-    # AGENT_SECRETS_MACHINE_IDENTITY. Under GITHUB_ACTIONS, agent-secrets first prints
-    # `::add-mask::<placeholder>` on standard output, so the runner masks the placeholder in the
-    # log: tee writes every line to the log through descriptor 3, and sed keeps the mask line out
-    # of the file, which holds one line for each check, with "[redacted]" in place of the
-    # placeholder in each line's why. GitHub runs a `shell: bash` step with `-eo pipefail`, so the
-    # step fails when the command fails, after the lines are written: ci-report exits 1 for a
-    # failed call or a line it could not write, and 2 for a tree, a report or a commit it could
-    # not read or a job input left empty, and agent-secrets exits non-zero, running nothing, when
-    # the exchange is refused.
+    # AGENT_SECRETS_MACHINE_IDENTITY. In guarded mode, agent-secrets sends its mask directly to
+    # CI_LOG_STEP_SINK through CI_LOG_STEP_WRITER before the reporter starts. The mask bypasses
+    # tee and sed; tee writes the reporter's lines to the log through descriptor 3. Without the
+    # token file, GITHUB_ACTIONS=true keeps the stdout mask, which sed removes from the file.
+    # That file holds one line for each check, with "[redacted]" in place of the placeholder in
+    # each line's why. Bash's pipefail makes the step fail after the lines are written when
+    # ci-report exits 1 for a failed call or a line it could not write, or 2 for a tree, report
+    # or commit it could not read or a job input left empty. agent-secrets runs nothing when
+    # the exchange is refused or the mask writer fails.
     - id: report
       name: Write one result for each check whose test ran
       shell: bash

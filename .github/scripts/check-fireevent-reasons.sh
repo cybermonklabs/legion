@@ -46,12 +46,15 @@
 # //.github/scripts:check_fireevent_reasons_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
+ci_log_python_path=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$(dirname "$0")/../.."
 
-python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ci_log_python_path${PYTHONPATH:+:$PYTHONPATH}" python3 <<'PY'
 import re
 import sys
 from pathlib import Path
+
+from ci_log_command import emit
 
 ROOT = Path("packages/dispatch/web/src")
 CALL = re.compile(r"\bfireEvent\b\s*[.(]")
@@ -83,7 +86,7 @@ if bare:
         file=sys.stderr,
     )
     for path, line, text in bare:
-        print(f"::error file={path},line={line}::{path}:{line}: {text}")
+        emit("error", f"{path}:{line}: {text}", file=str(path), line=line)
         print(f"  {path}:{line}", file=sys.stderr)
         print(f"    {text}", file=sys.stderr)
     print(

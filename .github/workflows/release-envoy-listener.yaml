@@ -272,7 +272,7 @@ jobs:
       - name: Container smoke test (testcontainers)
         run: |
           . ../../.github/scripts/ci-log-guard.sh
-          ci_log_guard go test -tags smoke -v -timeout 5m ./internal/smoke/
+          ci_log_guard env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER go test -tags smoke -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

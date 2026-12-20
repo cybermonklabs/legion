@@ -195,7 +195,7 @@ build_daemon_driver() {
   local ldflags=() race=()
   [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
   [ "${LEGION_E2E_RACE:-}" != 1 ] || race=(-race)
-  ci_log_guard go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
+  ci_log_guard env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 
 # require_test_pg_dsn TOOL... is the store's part of the prerequisites both runs make,
@@ -340,7 +340,7 @@ live_daemon_proof() {
   LEGION_E2E_NATS_URL="nats://$nats_host:$port_nats" \
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     TMPDIR="$work" \
-    "$driver" -test.count=1 -test.timeout="$timeout" -test.v \
+    env -u CI_LOG_STEP_TOKEN_FILE -u CI_LOG_STEP_SINK -u CI_LOG_STEP_WRITER "$driver" -test.count=1 -test.timeout="$timeout" -test.v \
     -test.run "^$test_name\$" 2>&1 | ci_log_guard tee "$evidence/proof.log" ||
     fail "the proof's driver failed; see $evidence/proof.log and $evidence/daemon.log"
   # A driver that skipped, or whose -test.run matched nothing, exits 0 having proved nothing.
