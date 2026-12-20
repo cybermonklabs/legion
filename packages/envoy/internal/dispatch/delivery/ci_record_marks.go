@@ -247,17 +247,21 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 // recordOwesMark reports whether a put of st marks the issues that hold its pull request. A
 // record the listener will not settle as it stands -- a job still running, a suite that holds, an
 // overflow, before or after a settlement (cistore.SettlementReady) -- brings no settlement, so it
-// marks. With markAll false, a settlement-ready record marks only where the listener gave up
-// verifying this very snapshot (VerifyStopped is its hash, not settled, no claim), which brings no
-// settlement either; every other ready write -- the write that makes it ready, the listener's
-// claim, MarkVerified and MarkSettled -- is the listener's settlement's to mark, through the
-// intake (handleChecksEnvelope). With markAll true no intake reads a settlement, so every ready
-// write that is not the listener's bookkeeping of the current generation marks: one not settled
-// whose claim is absent or of an older generation (a stale claim a rerun leaves, which rearm keeps
-// while it moves the generation on); a claim of the current generation, and a settled record, are
+// marks; a record held only because a GitHub Actions suite of it is not whole yet
+// (cistore.HeldOnlyForSuites) is not one of those: the listener settles it once the missing fact
+// arrives, and that settlement marks, so with markAll false it marks no more than a ready record
+// does, and Dispatch's check states say yes no sooner than the listener settles. With markAll
+// false, a settlement-ready record marks only where the listener gave up verifying this very
+// snapshot (VerifyStopped is its hash, not settled, no claim), which brings no settlement either;
+// every other ready write -- the write that makes it ready, the listener's claim, MarkVerified
+// and MarkSettled -- is the listener's settlement's to mark, through the intake
+// (handleChecksEnvelope). With markAll true no intake reads a settlement, so every ready write
+// that is not the listener's bookkeeping of the current generation marks: one not settled whose
+// claim is absent or of an older generation (a stale claim a rerun leaves, which rearm keeps while
+// it moves the generation on); a claim of the current generation, and a settled record, are
 // skipped.
 func recordOwesMark(st cistore.State, markAll bool) bool {
-	if !cistore.SettlementReady(st) {
+	if !cistore.SettlementReady(st) && !cistore.HeldOnlyForSuites(st) {
 		return true
 	}
 	if markAll {

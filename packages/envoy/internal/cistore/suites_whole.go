@@ -44,13 +44,28 @@ func SettlementReady(st State) bool {
 	return settlementReady(st, "")
 }
 
+// HeldOnlyForSuites reports whether st is ready to settle by every rule but the whole-suite one,
+// and held by that one alone (suitesWhole, read with no verdict App): every run ended, and a
+// GitHub Actions suite of the head is missing, short of its runs, or of an earlier attempt. The
+// listener settles such a record once the missing fact arrives, by GitHub's own order (a suite's
+// completed delivery comes after its last run's) or by a repair answer, so a reader that acts on
+// the listener's settlement waits for it, as it waits through the listener's quiet period. It is
+// exported for Dispatch's record watch, which marks no issue for such a write.
+func HeldOnlyForSuites(st State) bool {
+	return readyButSuites(st) && !suitesWhole(st, "")
+}
+
 // settlementReady is SettlementReady with the runs of verdictApp needing no suite (suitesWhole):
 // the store's own reading, with its WithVerdictApp.
 func settlementReady(st State, verdictApp string) bool {
-	if st.Overflowed || !terminal(st) {
-		return false
-	}
-	if !hasCheckRunID(st) {
+	return readyButSuites(st) && suitesWhole(st, verdictApp)
+}
+
+// readyButSuites is every rule of settlementReady but the whole-suite one: the record is not
+// overflowed, every check it holds is terminal, one check has a run id, and no suite holds it
+// (suiteHolds).
+func readyButSuites(st State) bool {
+	if st.Overflowed || !terminal(st) || !hasCheckRunID(st) {
 		return false
 	}
 	for _, suite := range st.Suites {
@@ -58,7 +73,7 @@ func settlementReady(st State, verdictApp string) bool {
 			return false
 		}
 	}
-	return suitesWhole(st, verdictApp)
+	return true
 }
 
 // suitesWhole reports whether every suite of st that can hold its head is whole: suiteGaps finds
