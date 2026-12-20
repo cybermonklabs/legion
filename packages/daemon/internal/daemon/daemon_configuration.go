@@ -449,6 +449,7 @@ type plan struct {
 	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
 	// tree closes.
 	stepStands           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	recordStartFailure   func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
 	waitHolds            func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
 	waitTaskCurrent      func(context.Context, supervise.Claim, string) (bool, error)
 	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
@@ -460,6 +461,11 @@ type plan struct {
 	taskText             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	workingCopy          func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable         func(ctx context.Context, c supervise.Claim) (bool, error)
+	// worksCurrentRun is the workflow's answer to whether a claim still works its issue's current
+	// run, which decides whether its background work holds another claim's adoption of the
+	// issue's working copy (supervisor.worksCurrentRun); nil without a workflow, where every claim's
+	// background work holds.
+	worksCurrentRun func(ctx context.Context, c supervise.Claim) (bool, error)
 	// phaseRole is the workflow's answer to which role works an issue's current phase, which the
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
@@ -542,9 +548,6 @@ type plan struct {
 	// planGuidance is the path of the daemon's copy of the owners' plan guidance, one of
 	// instructionsCopies, which each launch reads again first; "" when the configuration names none.
 	planGuidance string
-	// dispatchToken is the Dispatch bearer dispatch_token_file names; "" without Dispatch, and
-	// under dispatch_token_broker, whose credential is the daemon's own (dispatchCredential).
-	dispatchToken string
 	// hookPrompts are the words boot read for each hook whose `prompt_file` names a file, by
 	// hook name (readBoot): the engine is given words and never a path (engineConfig).
 	hookPrompts map[string]string
@@ -769,7 +772,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	p := plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
-		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
+		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
@@ -787,7 +790,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		p.paneActs = ownActs{}
 		err = prepareSandbox(cfg, o, reads.sandbox, &p)
 	} else {
-		err = prepareTmux(cfg, log, o, reads.dispatchToken, reads.tmux, &p)
+		err = prepareTmux(cfg, log, o, reads.paneDispatchToken, reads.tmux, &p)
 	}
 	if err != nil {
 		return plan{}, err

@@ -120,14 +120,16 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 	// and before its planner's (Engine.gateOpened). The one notice is the child-status that every
 	// child the line starts tells the architect above it (ChildStartedNotice), whether a blocker
 	// held it or its tree's gate did: the child's move out of admitted tells nobody (noticeFor).
-	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "supervise", "notice"})
+	// The planner's start is the last row: the engine hands it to the workflow core, which decides
+	// it at the fact's settle, after the move's own rows.
+	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 }
 
 // The close of the last issue a held child waited on starts it: its branch row, its own
 // architect's start behind that row, the in_progress its entry into planning writes to Dispatch,
-// its planner's start behind the branch row, and one child-status notice to the architect above it
-// (here the tree's) naming the issues it waited on and saying that the child's own architect owns
-// it while that architect holds its role.
+// one child-status notice to the architect above it (here the tree's) naming the issues it waited
+// on and saying that the child's own architect owns it while that architect holds its role, and its
+// planner's start behind the branch row, which the workflow core decides at the fact's settle.
 func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -151,7 +153,7 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 		t.Fatalf("the child = %s once every issue it waited on is done, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "supervise", "notice"})
+	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 	assertBranchRow(t, pool, "LEGION-209", 4)
 	assertPlannerStart(t, pool, "LEGION-209")
 	want := "LEGION-209 starts planning under LEGION-208: every issue it waited on (LEGION-300, LEGION-301) is done" + childStartedOwnership
@@ -251,7 +253,9 @@ func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the child that waits on nothing = %s once the line reached it, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "issue_branch", "supervise", "dispatch_status", "plan_record", "supervise", "notice"})
+	// The child's planner's start is the last row: the workflow core decides it at the fact's
+	// settle, after the move's own rows.
+	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 }
 
 // An unblocked child whose tree would not start it now is in no line either: the tree's gate is

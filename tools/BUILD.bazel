@@ -50,6 +50,9 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# go-licenses' also for @go_module_proxy_go_licenses (MODULE.bazel), the declared tree of the
+# modules it links, which //packages/envoy:merge_window_image's build reads in place of a module
+# proxy.
 # keep
 filegroup(
     name = "pinned_go_licenses",
@@ -61,6 +64,7 @@ filegroup(
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
+        "@go_module_proxy_go_licenses//:__pkg__",
     ],
 )
 
@@ -133,6 +137,7 @@ filegroup(
         "//tools/bazelci/cmd/runtime-inputs:all_files",
         "//tools/bazelci/cmd/tagged-tests:all_files",
         "//tools/bazelci/cmd/test-times:all_files",
+        "//tools/bazelci/cmd/workflow-limits:all_files",
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/github:all_files",
         "//tools/bazelci/inputidentity:all_files",

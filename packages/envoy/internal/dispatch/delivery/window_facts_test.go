@@ -641,9 +641,6 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 				t.Fatalf("ReadWindow answered no #7: %+v", read.PullRequests)
 			}
 			pr := windowPullRequest(read.PullRequests[i])
-			for j := range pr.Approvals {
-				pr.Approvals[j].Proof = mergewindow.Readiness{Ready: pr.Approvals[j].Commit == pr.Head}
-			}
 			if ready := mergewindow.Ready(pr, []string{"ci-ok"}, mergewindow.ApprovalCheck{}); ready.Ready || ready.Reason != "the required check ci-ok has no passing run at h1" {
 				t.Fatalf("Ready(#7) = %+v, want no passing ci-ok run", ready)
 			}

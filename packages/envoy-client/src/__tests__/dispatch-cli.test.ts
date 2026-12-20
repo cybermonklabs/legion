@@ -27,7 +27,7 @@ import {
   PROJECT_KEY_RULE,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
@@ -2548,9 +2548,15 @@ describe("the dispatch CLI", () => {
   // holds answers with the live token in hand once its wait ends, and the round trip still has its
   // reserve to be sent and answered. A client stopped by the dry run's deadline alone, with the
   // client's own minute as its budget, gives the credential the whole 600 ms, and the round trip
-  // then goes out on a deadline already spent.
+  // then goes out on a deadline already spent. The row runs on Bun's fake clock, which the dry
+  // run's deadline and the credential's share of it keep time by, while the broker and Dispatch
+  // answer over real sockets: the clock stands at the share until Dispatch has answered, so how
+  // long a loaded machine takes over the round trip spends none of the reserve.
   test("an upload's dry run leaves the round trip its reserve after a credential that answers only when its wait ends", async () => {
+    jest.useFakeTimers();
     let trades = 0;
+    // The broker has the renewal: from then on only the credential's share of the deadline is left.
+    let renewing = false;
     const broker = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -2559,7 +2565,10 @@ describe("the dispatch CLI", () => {
         // The first trade's token is good for 200 s, so the client renews it at its half life
         // (`renewalAt`): the test moves the clock past that before the second dry run, while the
         // token is still live; the broker holds each renewal.
-        if (trades > 1) return await new Promise<Response>(() => {});
+        if (trades > 1) {
+          renewing = true;
+          return await new Promise<Response>(() => {});
+        }
         return Response.json({
           access_token: fixtureSecret("live"),
           issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
@@ -2583,15 +2592,38 @@ describe("the dispatch CLI", () => {
       // puts the second dry run past the token's half-life renewal while it is still live.
       expect(await run([...UPLOAD, "--dry-run"], pod, NOTES)).toEqual(passed);
       setSystemTime(new Date(Date.now() + 150_000));
-      expect(await run([...UPLOAD, "--dry-run"], pod, NOTES, { dryRunDeadlineMs: 600 })).toEqual(
-        passed
+      const second = run([...UPLOAD, "--dry-run"], pod, NOTES, { dryRunDeadlineMs: 600 });
+      let answered = false;
+      second.then(
+        () => {
+          answered = true;
+        },
+        () => {
+          answered = true;
+        }
       );
+      await turnsUntil("the renewal the broker holds", () => renewing);
+      // A millisecond short of the credential's share, 300 ms of the dry run's 600, the second
+      // round trip has not gone.
+      jest.advanceTimersByTime(299);
+      await turn();
+      expect(requests).toHaveLength(1);
+      // At the share the round trip goes with the live token, and the clock stands there until
+      // Dispatch answers: a credential given the whole 600 ms sends nothing while it stands, which
+      // the wait names.
+      jest.advanceTimersByTime(1);
+      await turnsUntil(
+        "the second dry run's answer, at the credential's share of 600 ms",
+        () => answered
+      );
+      expect(await second).toEqual(passed);
       expect(trades).toBe(2);
       expect(requests).toEqual([
         { method: "POST", path: ROUND_TRIP, body: markdownBody(NOTES) },
         { method: "POST", path: ROUND_TRIP, body: markdownBody(NOTES) },
       ]);
     } finally {
+      jest.useRealTimers();
       setSystemTime();
       forgetBrokerClients();
       broker.stop(true);

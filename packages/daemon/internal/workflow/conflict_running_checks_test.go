@@ -162,7 +162,7 @@ func TestASettlementDuringTheConfirmingReadIsDecidedAgain(t *testing.T) {
 		handing := readsAfter(0)
 		handing.cfg.ReadMergeState = func(PullRequestKey) {}
 		applyRefusingNothing(t, pool, handing, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-			Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead, HandoffRecord: "review-1", HandoffVersion: 1})
+			Claim: seededClaim(t, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead, HandoffRecord: "review-1", HandoffVersion: 1})
 		return pool
 	}
 	failed := settledRunsAt(conflictHead, 1, []record.AttemptRun{{Name: "ci", ID: 1}}, "ci")

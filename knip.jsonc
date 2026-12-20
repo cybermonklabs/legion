@@ -15,50 +15,6 @@
   "workspaces": {
     ".": {
       "entry": [
-        // bun test runs each, in a Bazel target that a test leg of ci.yaml runs: scripts/*.test.ts
-        // in the bun_test_* targets of //scripts, scripts/e2e/lib in //scripts/e2e/lib:bun_test
-        // (package.json's test:e2e-lib) and :bun_test_worker_tar, and scripts/dispatch,
-        // scripts/conflicts and scripts/sessions in each directory's :bun_test.
-        "scripts/**/*.test.ts",
-        // scripts/conflicts/README.md gives its commands.
-        "scripts/conflicts/measure.ts",
-        // scripts/dispatch/README.md gives its command.
-        "scripts/dispatch/comment-delivery/report.ts",
-        // Each proof of scripts/e2e runs its client: handoff-records.sh, dispatch-broker.sh,
-        // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh,
-        // verification-results.sh and codegraph-text.sh.
-        "scripts/e2e/codegraph-text.ts",
-        "scripts/e2e/completion-head.ts",
-        "scripts/e2e/dispatch-broker-clients.ts",
-        "scripts/e2e/dispatch-claimant-delivery.ts",
-        "scripts/e2e/owner-steps-client.ts",
-        "scripts/e2e/plan-pointer-drive.ts",
-        "scripts/e2e/verification-results.ts",
-        // scripts/e2e/claude-bridge-stop.sh runs it.
-        "scripts/e2e/claude-bridge-stop.ts",
-        // scripts/e2e/claude-bridge-stop.ts runs it as the MCP server it gives Claude, and
-        // scripts/e2e/lib/live-stop-claude.ts as its tap.
-        "scripts/e2e/claude-bridge-stop-probe.ts",
-        // packages/envoy/cmd/dispatch/issue_create_receiver_e2e_test.go runs it.
-        "scripts/e2e/issue-create-receiver.ts",
-        // scripts/e2e/dispatch-session-settings.sh.
-        "scripts/e2e/lib/dispatch-session-settings.ts",
-        // packages/envoy/scripts/e2e-api.sh.
-        "scripts/e2e/lib/dispatch-live-events.ts",
-        // packages/envoy/scripts/e2e-local.sh imports it, and scripts/e2e/envoy-session-delivery.sh
-        // runs it.
-        "scripts/e2e/lib/nats-stream.ts",
-        // Each one's own test runs it as a process: dispatch-keyed-comment.test.ts,
-        // dispatch-thread-pages.test.ts and h2-settings.test.ts.
-        "scripts/e2e/lib/dispatch-keyed-comment.ts",
-        "scripts/e2e/lib/dispatch-thread-pages.ts",
-        "scripts/e2e/lib/h2-settings.ts",
-        // docs/site/src/content/docs/legion/running-legion.md gives its command.
-        "scripts/github-apps/create.ts",
-        // scripts/semantic-line-breaks.test.ts runs it as a process.
-        "scripts/semantic-line-breaks.ts",
-        // scripts/sessions/__tests__/message-wait.test.ts runs it as a process.
-        "scripts/sessions/message-wait.ts",
         // packages/daemon/docker/worker.Dockerfile runs both.
         "packages/daemon/docker/resolve-playwright-core.mjs",
         "packages/daemon/docker/webkit-launch.mjs",
@@ -81,6 +37,53 @@
         "packages/envoy/scripts/count-filters/run.ts",
         // packages/envoy/scripts/count-filters/run.ts runs it in a child process.
         "packages/envoy/scripts/count-filters/count-filters.ts"
+      ]
+    },
+    "scripts": {
+      "entry": [
+        // bun test runs each, in a Bazel target that a test leg of ci.yaml runs: *.test.ts in the
+        // bun_test_* targets of //scripts, e2e/lib in //scripts/e2e/lib:bun_test (the root
+        // package.json's test:e2e-lib) and :bun_test_worker_tar, and dispatch, conflicts and
+        // sessions in each directory's :bun_test.
+        "**/*.test.ts",
+        // conflicts/README.md gives its commands.
+        "conflicts/measure.ts",
+        // dispatch/README.md gives its command.
+        "dispatch/comment-delivery/report.ts",
+        // Each proof of e2e/ runs its client: handoff-records.sh, dispatch-broker.sh,
+        // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh,
+        // verification-results.sh and codegraph-text.sh.
+        "e2e/codegraph-text.ts",
+        "e2e/completion-head.ts",
+        "e2e/dispatch-broker-clients.ts",
+        "e2e/dispatch-claimant-delivery.ts",
+        "e2e/owner-steps-client.ts",
+        "e2e/plan-pointer-drive.ts",
+        "e2e/verification-results.ts",
+        // e2e/claude-bridge-stop.sh runs it.
+        "e2e/claude-bridge-stop.ts",
+        // e2e/claude-bridge-stop.ts runs it as the MCP server it gives Claude, and
+        // e2e/lib/live-stop-claude.ts as its tap.
+        "e2e/claude-bridge-stop-probe.ts",
+        // packages/envoy/cmd/dispatch/issue_create_receiver_e2e_test.go runs it.
+        "e2e/issue-create-receiver.ts",
+        // e2e/dispatch-session-settings.sh.
+        "e2e/lib/dispatch-session-settings.ts",
+        // packages/envoy/scripts/e2e-api.sh.
+        "e2e/lib/dispatch-live-events.ts",
+        // packages/envoy/scripts/e2e-local.sh imports it, and e2e/envoy-session-delivery.sh runs it.
+        "e2e/lib/nats-stream.ts",
+        // Each one's own test runs it as a process: dispatch-keyed-comment.test.ts,
+        // dispatch-thread-pages.test.ts and h2-settings.test.ts.
+        "e2e/lib/dispatch-keyed-comment.ts",
+        "e2e/lib/dispatch-thread-pages.ts",
+        "e2e/lib/h2-settings.ts",
+        // docs/site/src/content/docs/legion/running-legion.md gives its command.
+        "github-apps/create.ts",
+        // semantic-line-breaks.test.ts runs it as a process.
+        "semantic-line-breaks.ts",
+        // sessions/__tests__/message-wait.test.ts runs it as a process.
+        "sessions/message-wait.ts"
       ]
     },
     "docs/site": {
@@ -184,6 +187,8 @@
         "scripts/role-takeover/codex-probe.ts",
         // scripts/smoke-registration-stall.sh.
         "scripts/stall-fixture.ts",
+        // README.md ("Published package") gives its command.
+        "scripts/host-exports-probe.ts",
         // Run as processes by extensions/envoy-relay-socket.test.ts, extensions/envoy.test.ts and
         // extensions/stopping-session.test.ts.
         "test/relay-session-process.ts",

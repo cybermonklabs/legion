@@ -1517,14 +1517,18 @@ func TestExecResolvesNamesUnderTheValuesResetGives(t *testing.T) {
 // triggerMigration is a transactional migration that creates a no-op trigger on table under its
 // own lock_timeout of 500 ms, shorter than deadlock_timeout, as 0066's statements wait: create
 // trigger takes SHARE ROW EXCLUSIVE on table, which an autovacuum blocks, so the runner
-// first-locks table.
+// first-locks table. Its statements wait triggerMigrationWait, under deadlock_timeout, so a first
+// lock bounded by that wait in place of FirstLockTimeout never outlasts the deadlock detector's
+// pass (TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries reads that difference).
+const triggerMigrationWait = 500 * time.Millisecond
+
 func triggerMigration(table string) Migration {
 	return Migration{
 		Version: 1,
 		Name:    "0001_" + table + "_trigger.up.sql",
-		SQL: fmt.Sprintf(`set local lock_timeout = '500ms';
+		SQL: fmt.Sprintf(`set local lock_timeout = '%[2]dms';
 create or replace function %[1]s_noop() returns trigger language plpgsql as $$ begin return new; end $$;
-create trigger %[1]s_noop_trg after insert on %[1]s for each statement execute function %[1]s_noop();`, table),
+create trigger %[1]s_noop_trg after insert on %[1]s for each statement execute function %[1]s_noop();`, table, triggerMigrationWait.Milliseconds()),
 	}
 }
 
@@ -1563,20 +1567,36 @@ func retryExec(t testing.TB, ctx context.Context, locking Locking, runner *pgx.C
 	return done, failed
 }
 
+// retriesPastTheGiveUp is a RetryBudget no run of a test reaches: its own give-up (testwait) ends
+// the retries first. A test that advances every pause on a fake clock and ends its loop at that
+// give-up takes it, so no count of attempts bounds what the test can wait for.
+const retriesPastTheGiveUp = 1000 * time.Hour
+
 // An autovacuum-like holder (SHARE UPDATE EXCLUSIVE, the lock a routine autovacuum takes) on a
 // table a migration touches that releases within the runner's first-lock retry budget is
-// outwaited even when the migration sets its own 500 ms lock_timeout for its statements. With the
-// retry pauses advanced immediately on a fake clock, under a RetryBudget of threeAttempts, three
-// 500 ms waits (the behaviour without a first lock) end about 1.5 s of real time after the start,
-// whereas three 2 s first-lock waits run about 6 s. Holding the autovacuum-like lock for 3 s
-// therefore outlasts every attempt without a first lock (all three 500 ms attempts time out) and is
-// outwaited by the first lock during the second attempt, so the migration applies its trigger and
-// commits.
+// outwaited even when the migration sets its own 500 ms lock_timeout for its statements. The
+// holder is released once the test sees an attempt's first lock still waiting for it past
+// deadlock_timeout (SHARE UPDATE EXCLUSIVE on held, not granted, waiting longer than that
+// setting): the first lock then takes the table, and the migration applies its trigger and
+// commits. A runner without a first lock never waits in that mode, so the holder is never
+// released and every attempt's 500 ms statement wait times out; so does a first lock bounded by
+// the migration's own wait rather than FirstLockTimeout, which is why the wait must outlast
+// deadlock_timeout, the reason FirstLockTimeout is 2 s.
+//
+// The reading is of Postgres's own clock, not the test's: the wait it reads either outlasted
+// deadlock_timeout or did not, whatever the machine was doing. No verdict reads how long anything
+// took here, and no span the test chose bounds what it waits for. The window in which a reading
+// can see such a wait is FirstLockTimeout less deadlock_timeout, 1 s on a server at its defaults,
+// which a loaded machine can pass between two readings of pg_locks; the retries
+// are therefore not three but as many as the test's own give-up allows (retriesPastTheGiveUp),
+// and the loop ends at that give-up. The retry pauses are advanced on a fake clock once each
+// attempt has returned, so those attempts spend no real time beyond their waits.
 func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	url := testpg.URL(t)
 	runner := connect(t, ctx, url)
+	observer := connect(t, ctx, url)
 	if _, err := runner.Exec(ctx, "create table held (id integer)"); err != nil {
 		t.Fatal(err)
 	}
@@ -1585,43 +1605,86 @@ func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	holderReleased := make(chan struct{})
-	t.Cleanup(func() {
-		<-holderReleased
-		_ = holder.Rollback(context.Background())
-	})
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
 	if _, err := holder.Exec(ctx, "lock table held in share update exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
+	runnerPID := runner.PgConn().PID()
+	// The row reads a wait that outlasted deadlock_timeout but not FirstLockTimeout, so a server
+	// whose deadlock_timeout falls outside that range cannot answer what the row asks: it would
+	// run to its give-up, or stop catching a first lock bounded by the migration's own wait.
+	// current_setting gives the value with its unit ("1s"), which Postgres itself parses as an
+	// interval; Go's ParseDuration does not take every form of it.
+	var deadlockTimeoutMS int64
+	if err := observer.QueryRow(ctx, `select (extract(epoch from current_setting('deadlock_timeout')::interval) * 1000)::bigint`).Scan(&deadlockTimeoutMS); err != nil {
+		t.Fatal(err)
+	}
+	deadlockTimeout := time.Duration(deadlockTimeoutMS) * time.Millisecond
+	if deadlockTimeout <= triggerMigrationWait || deadlockTimeout >= FirstLockTimeout {
+		t.Fatalf("this server's deadlock_timeout is %s; this row needs one longer than the migration's own wait (%s) and shorter than FirstLockTimeout (%s), the window in which a first lock's wait can be read", deadlockTimeout, triggerMigrationWait, FirstLockTimeout)
+	}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	done, attemptEnded := retryExec(t, ctx, Locking{RetryBudget: threeAttempts, Clock: fake}, runner, triggerMigration("held"))
-	// Release the autovacuum-like holder after 3 s of real time: past three 500 ms waits (~1.5 s)
-	// and well inside three 2 s first-lock waits (~6 s).
-	go func() {
-		defer close(holderReleased)
-		time.Sleep(3 * time.Second)
-		_ = holder.Rollback(context.Background())
-	}()
-	// Advance each retry pause armed on the fake clock once its attempt has returned and its holder
-	// diagnosis has run, leaving the real Postgres lock_timeout waits as the only wall-clock time
-	// spent. Every failed attempt but the third arms its pause.
-	var runErr error
-	for n := 1; ; n++ {
-		select {
-		case runErr = <-done:
-		case <-attemptEnded:
-			if n < 3 {
-				pause := LockTimeoutRetryPause << (n - 1)
-				awaitRetryPause(t, fake, done, fmt.Sprintf("the pause after attempt %d", n), fake.Now().Add(pause))
-				fake.Advance(pause)
-				continue
+	done, attemptEnded := retryExec(t, ctx, Locking{RetryBudget: retriesPastTheGiveUp, Clock: fake}, runner, triggerMigration("held"))
+	// firstLockWaits reports whether the runner's first lock on held has waited past
+	// deadlock_timeout. pg_locks.waitstart is when the wait began, on Postgres's clock. Past the
+	// test's give-up the read itself fails, and the wait that called it gives up naming what it
+	// waited for, so the read reports no wait rather than failing the test with its own error.
+	firstLockWaits := func() bool {
+		var waiting bool
+		if err := observer.QueryRow(ctx, `select exists(select 1 from pg_locks
+			where pid = $1 and relation = 'held'::regclass and mode = 'ShareUpdateExclusiveLock'
+			and not granted and clock_timestamp() - waitstart > current_setting('deadlock_timeout')::interval)`, runnerPID).Scan(&waiting); err != nil {
+			if ctx.Err() != nil {
+				return false
 			}
-			runErr = testwait.Receive(t, "RetryLockTimeouts to return after its last attempt", done)
+			t.Fatal(err)
 		}
-		break
+		return waiting
+	}
+	released := false
+	var runErr error
+	// pause is the pause RetryLockTimeouts arms after the attempt the loop is in, stepped as it
+	// steps it (nextPause): 2 s, 4 s, 8 s, then 10 s.
+	pause := LockTimeoutRetryPause
+	for n := 1; ; n++ {
+		// Each attempt ends in one of two ways: RetryLockTimeouts returns, or the attempt fails
+		// and RetryLockTimeouts arms its pause on the fake. The holder is released once an
+		// attempt's first lock has waited past deadlock_timeout, which may be this attempt or a
+		// later one; where no attempt's wait is ever seen, this wait gives up at the test's own
+		// give-up and its last reading says so, so no count of attempts ends the loop.
+		returned := false
+		testwait.Until(t, fmt.Sprintf("attempt %d to end, or RetryLockTimeouts to return", n), func() (string, bool) {
+			select {
+			case runErr = <-done:
+				returned = true
+				return "returned", true
+			case <-attemptEnded:
+				return "ended", true
+			default:
+			}
+			if !released && firstLockWaits() {
+				released = true
+				if err := holder.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if released {
+				return "the holder released, the attempt running", false
+			}
+			return "no first lock seen waiting past deadlock_timeout", false
+		})
+		if returned {
+			break
+		}
+		awaitRetryPause(t, fake, done, fmt.Sprintf("the pause after attempt %d", n), fake.Now().Add(pause))
+		fake.Advance(pause)
+		pause = nextPause(pause)
+	}
+	if !released {
+		t.Fatalf("no attempt's first lock was seen waiting for the holder past deadlock_timeout, so the holder was never released; RetryLockTimeouts + Exec = %v", runErr)
 	}
 	if runErr != nil {
-		t.Fatalf("RetryLockTimeouts + Exec = %v, want nil once the autovacuum-like holder released at 3 s", runErr)
+		t.Fatalf("RetryLockTimeouts + Exec = %v, want nil once the autovacuum-like holder was released during an attempt's first-lock wait", runErr)
 	}
 	var triggerExists bool
 	if err := runner.QueryRow(ctx, `select exists(select 1 from pg_trigger where tgname = 'held_noop_trg' and tgrelid = 'held'::regclass)`).Scan(&triggerExists); err != nil {
@@ -3192,4 +3255,52 @@ func stringConstants(node *pg_query.Node, found *[]string) {
 		})
 	}
 	visit(node.ProtoReflect())
+}
+
+// A concurrent drop that timed out says what the next attempt does with what it left, and no
+// more: it drops the index, and nothing builds it again, since the statement that timed out was a
+// drop (a marked migration's, or ExecIndexDrop's for a retired index). A concurrent build's
+// timeout keeps its own account, which ends with the build. A drop whose caller tries it again
+// itself (CallerRetries, which ExecIndexDrop sets) is named by its own name rather than as a
+// migration, and says it is tried again later rather than that the service must start again.
+// Control: give the drop the build's text, or the retried drop a migration's ending, and a case
+// fails.
+func TestADropsLockTimeoutSaysTheNextAttemptDropsItAndNothingBuildsItAgain(t *testing.T) {
+	t.Parallel()
+	errText := func(drop, retried bool) string {
+		return (&LockTimeoutError{
+			Migration:        "index retirement public.retired",
+			NonTransactional: true,
+			Drop:             drop,
+			CallerRetries:    retried,
+			Timeout:          IndexBuildLockTimeout,
+			Err:              &pgconn.PgError{Code: lockNotAvailable},
+		}).Error()
+	}
+	drop := errText(true, false)
+	if strings.Contains(drop, "builds the index again") {
+		t.Errorf("a drop's timeout says a build follows:\n%s", drop)
+	}
+	if want := "a concurrent drop may have left the index INVALID; the next attempt drops it"; !strings.Contains(drop, want) {
+		t.Errorf("a drop's timeout does not say %q:\n%s", want, drop)
+	}
+	if want := "a build then builds the index again"; !strings.Contains(errText(false, false), want) {
+		t.Errorf("a build's timeout no longer says %q:\n%s", want, errText(false, false))
+	}
+	if want := "migration index retirement public.retired gave up"; !strings.HasPrefix(drop, want) {
+		t.Errorf("a marked migration's drop does not start %q:\n%s", want, drop)
+	}
+	if want := "then start the service again"; !strings.Contains(drop, want) {
+		t.Errorf("a marked migration's drop no longer says %q:\n%s", want, drop)
+	}
+	retried := errText(true, true)
+	if want := "index retirement public.retired gave up"; !strings.HasPrefix(retried, want) {
+		t.Errorf("a drop its caller retries does not start %q:\n%s", want, retried)
+	}
+	if strings.Contains(retried, "start the service again") {
+		t.Errorf("a drop its caller retries says the service must start again:\n%s", retried)
+	}
+	if want := "end the holder or let it finish; the drop is tried again later"; !strings.Contains(retried, want) {
+		t.Errorf("a drop its caller retries does not say %q:\n%s", want, retried)
+	}
 }
