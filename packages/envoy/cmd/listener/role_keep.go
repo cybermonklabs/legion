@@ -2044,9 +2044,9 @@ func noRecordWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 // errLateFrameUnsettled, and says so once at WARN (roleWithdrawalScanBoundLine), naming the role,
 // the frame's sequence, its event id, the bound and the sequence the next read starts at. It leaves
 // where it stopped in the configuration's withdrawalScans, as a read that fails does, so the next
-// read for the frame - the walk's next forward of the copy, the lane's next attempt, the relay's
-// next delivery of the frame - goes on from there and reaches a mark however far along the lane it
-// lies. A read that settles drops the frame's entry.
+// read for the frame - the relay's next delivery of it (relayFrameWithdrawn) - goes on from there
+// and reaches a mark however far along the lane it lies. A read that settles drops the frame's
+// entry.
 func withdrawalMarkAfter(ctx context.Context, cfg listenerDeliveryHandlerConfig, key, role string, seq uint64, keep bus.Keep, eventID string) (bool, error) {
 	msgID := takenFrameMsgID(key, role, seq)
 	lane := (keptLane{role: role, keepFor: keep.For}).subject()
