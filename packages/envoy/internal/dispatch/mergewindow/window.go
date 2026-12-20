@@ -171,8 +171,8 @@ type Evaluation struct {
 	Judgement int64
 	// PassAt is read from the database with Judgement in the same statement.
 	PassAt time.Time
-	// InputFingerprint is the evaluator's canonical input before worker carry
-	// annotations, matching merge_window_passes.pending or completed.
+	// InputFingerprint is the evaluator's canonical input, matching merge_window_passes.pending
+	// or completed.
 	InputFingerprint string
 	Heads            []HeadVerdict
 	Admissions       []Admission
@@ -274,8 +274,8 @@ func newWindow(s Snapshot) *window {
 // for the layer it selected of each head branch (delivery's windowLayers), so no loaded snapshot
 // names a branch twice; of a snapshot built otherwise, a branch that two pull requests name is
 // left out, so no chain steps onto it and its head is the head of no base. newWindow walks the
-// chains on it and the carry reads each base branch's head from it (baseHeads), so the two pair
-// the layers one way.
+// chains on it and BaseHeads reads each base branch's head from it, so the two pair the layers
+// one way.
 func layersByHeadRef(prs []PullRequest) map[string]int {
 	byHeadRef, ambiguous := map[string]int{}, map[string]bool{}
 	for i, p := range prs {

@@ -222,7 +222,7 @@ type Issue struct {
 	ChildrenWait *ChildrenWait
 	// ChildrenWaitedAt is when the parent last moved into awaiting_children, nil for a parent that
 	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
-	// completion of a phase whose entry was raised before this moment (workflow's leftItsPhase).
+	// completion of a phase whose entry was raised before this moment (the workflow core's leftItsPhase).
 	ChildrenWaitedAt *time.Time
 	// MembersOwed says that a re-admission, or the next change a request started, started this
 	// root's generation and its tree has not yet run in it, so the members left mid-phase, and the
