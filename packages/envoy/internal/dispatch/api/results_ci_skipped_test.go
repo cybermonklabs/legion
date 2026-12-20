@@ -207,22 +207,28 @@ func TestASkippedRunNeverReplacesARunOfItsName(t *testing.T) {
 // no result, for the skipped run, though the record holds the dispatched pass. Once the CI checks
 // map names ci.yaml for both names, every run of that file counts, the skipped ones count for
 // nothing, and the dispatched runs decide: dispatch-ui / dispatch-ui-share passes and lint / lint
-// fails.
+// fails. Each row reads a server of its own: the rows hold the one fixture's runs, and Dispatch's
+// CI record keys a check run by its id, as GitHub gives a run one head, so two heads of one record
+// cannot both hold them.
 func TestAHandDispatchedRunDecidesOnlyThroughAWorkflowsEntry(t *testing.T) {
 	t.Parallel()
 	ui, workflows := skippedUIRuns(t), skippedUIWorkflows(t)
-	readSkippedRows(t, "RESKD", nil, []skippedRow{
-		{name: "a hand-dispatched pass beside the pull request's skipped run", check: skippedCheck(ciSkippedShareJob), runs: ui,
-			workflows: workflows, state: model.CIStateNoResult, ciCase: "skipped"},
-		{name: "a hand-dispatched fail beside the pull request's skipped run", check: skippedCheck(ciSkippedLintJob), runs: ui,
-			workflows: workflows, state: model.CIStateNoResult, ciCase: "skipped"},
-	})
-	readSkippedRows(t, "RESKE", map[string]string{ciSkippedShareJob: ciDispatchedFile, ciSkippedLintJob: ciDispatchedFile}, []skippedRow{
-		{name: "the named workflow's dispatched pass", check: skippedCheck(ciSkippedShareJob), runs: ui,
-			workflows: workflows, run: ciFixtureRun(t, ui, ciSkippedSharePass), state: model.CIStatePass},
-		{name: "the named workflow's dispatched fail", check: skippedCheck(ciSkippedLintJob), runs: ui,
-			workflows: workflows, run: ciFixtureRun(t, ui, ciSkippedLintFail), state: model.CIStateFail},
-	})
+	mapped := map[string]string{ciSkippedShareJob: ciDispatchedFile, ciSkippedLintJob: ciDispatchedFile}
+	for _, row := range []struct {
+		workflows map[string]string
+		row       skippedRow
+	}{
+		{nil, skippedRow{name: "a hand-dispatched pass beside the pull request's skipped run", check: skippedCheck(ciSkippedShareJob), runs: ui,
+			workflows: workflows, state: model.CIStateNoResult, ciCase: "skipped"}},
+		{nil, skippedRow{name: "a hand-dispatched fail beside the pull request's skipped run", check: skippedCheck(ciSkippedLintJob), runs: ui,
+			workflows: workflows, state: model.CIStateNoResult, ciCase: "skipped"}},
+		{mapped, skippedRow{name: "the named workflow's dispatched pass", check: skippedCheck(ciSkippedShareJob), runs: ui,
+			workflows: workflows, run: ciFixtureRun(t, ui, ciSkippedSharePass), state: model.CIStatePass}},
+		{mapped, skippedRow{name: "the named workflow's dispatched fail", check: skippedCheck(ciSkippedLintJob), runs: ui,
+			workflows: workflows, run: ciFixtureRun(t, ui, ciSkippedLintFail), state: model.CIStateFail}},
+	} {
+		readSkippedRows(t, "RESKD", row.workflows, []skippedRow{row.row})
+	}
 	if run := ciFixtureRun(t, ui, ciSkippedShareLater); run["conclusion"] != "skipped" || ciSkippedShareLater < ciSkippedSharePass {
 		t.Errorf("the fixture's run %d concluded %v, want a skipped run newer than the pass %d", ciSkippedShareLater, run["conclusion"], ciSkippedSharePass)
 	}
