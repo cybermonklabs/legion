@@ -378,8 +378,7 @@ def tree_checks_targets():
     # is //:gazelle_test, the gofmt check is one target a Go module (gofmt-check.sh says which), and
     # the names census and the editor import check are targets of //packages/dispatch.
 
-    # One timeout for every check of the loop, which holds none now: moderate, as main's file and
-    # walk checks below, which ran up to 7.7 s in run 50622632621 (check_ci_tools), take short.
+    # One timeout for every check of the loop, which holds none: moderate.
     for name, command in _TREE_CHECKS.items():
         tool_harness_test(
             name = name,
@@ -414,7 +413,7 @@ def tree_checks_targets():
     for name, command in _CHECKOUT_CHECKS.items():
         harness_test(
             name = name,
-            timeout = "moderate",
+            timeout = "moderate",  # longest CI run: 52.8 s (runs 50622632621, check_ci_images_tree)
             src = command[0],
             args = command[1:],
             checkout = True,

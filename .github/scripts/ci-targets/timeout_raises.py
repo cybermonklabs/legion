@@ -129,29 +129,43 @@ def direct_timeout(lines, start):
     return start + setter_row, reason
 
 
+def frame_site(root, frame):
+    """(path, path from the root, line number) of the call a frame names, or None for a frame that is
+    no location or names a file outside the root."""
+    match = FRAME.match(frame)
+    if not match:
+        return None
+    path = Path(match["path"])
+    if not path.is_absolute():
+        path = root / path
+    try:
+        relative = path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return None
+    return path, relative, int(match["line"])
+
+
+def passes_on(path, relative):
+    """Whether the call is in a macro under bazel/, which passes a test's timeout on and sets none."""
+    return relative.parts[:1] == ("bazel",) and path.suffix == ".bzl"
+
+
 def setter(root, frames):
     """(path, line number, has reason) of the line that sets the timeout, or None."""
     seen = set()
     for frame in frames:
-        match = FRAME.match(frame)
-        if not match:
+        site = frame_site(root, frame)
+        if site is None:
             continue
-        path = Path(match["path"])
-        if not path.is_absolute():
-            path = root / path
-        try:
-            relative = path.resolve().relative_to(root.resolve())
-        except ValueError:
+        path, relative, line = site
+        if passes_on(path, relative) or (relative, line) in seen:
             continue
-        # The macros under bazel/ pass a test's timeout on; they set none of their own.
-        if (relative.parts[:1] == ("bazel",) and path.suffix == ".bzl") or (relative, match["line"]) in seen:
-            continue
-        seen.add((relative, match["line"]))
+        seen.add((relative, line))
         try:
             text = path.read_text().splitlines()
         except OSError:
             continue
-        found = direct_timeout(text, int(match["line"]) - 1)
+        found = direct_timeout(text, line - 1)
         if found is not None:
             return str(relative), found[0], found[1]
     return None

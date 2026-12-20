@@ -15,3 +15,10 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["//packages/envoy/testwait"],
 )
+
+# .github/scripts/ci-targets/timeout_regen_test.py holds timeout_regen.py's margin to Margin here.
+# keep
+exports_files(
+    ["testwait.go"],
+    visibility = ["//.github/scripts:__pkg__"],
+)

@@ -769,7 +769,7 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None, timeout = None):
         ],
     )
 
-def go_code_rules_vet(name, command, tags = []):
+def go_code_rules_vet(name, command, tags = [], timeout = None):
     """The code-rule vet of the Go module whose root is this package.
 
     The test builds the module's cmd/code-rules, the multichecker of every analyzer of
@@ -796,11 +796,12 @@ def go_code_rules_vet(name, command, tags = []):
       command: an sh_binary of bazel/sh/checkout.sh whose data are the module's tree, //:go_work
         and //:bazel_pins.
       tags: the test's tags.
+      timeout: its Bazel timeout, from its measured time (bazel/timeouts.bzl).
     """
     directory = native.package_name()
     with_tools_test(
         name = name,
-        timeout = "long",
+        timeout = timeout,
         args = ["--in", directory, "--"] + [shell.quote(word) for word in [
             "bash",
             "-c",

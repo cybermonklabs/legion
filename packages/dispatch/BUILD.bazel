@@ -1060,11 +1060,11 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             lane.replace("-", "_"),
             group["number"],
         ),
-        # The full lane's real-stack groups ran up to 845.2 s (e2e_full_shard_20) in CI's passing
-        # runs of 2026-12-13 to 18 and 531.9 s (e2e_full_shard_15) in run 50622632621, of main
-        # c2d56297, and the stub group (both lanes) up to 274.6 s there, so eternal; the split
-        # groups up to 412.8 s and 221.1 s, so long. The pull-request lane's real-stack groups keep
-        # main's long: no merge group runs them, and no run has passed the current tree.
+        # Set by hand: timeout_regen.py sets no expression. In CI runs 50601219288, 50613743207 and
+        # 50622632621 (main c2d56297) the full lane's real-stack groups ran up to 531.9 s
+        # (e2e_full_shard_15), so eternal; the stub group (both lanes) up to 274.6 s, which long would
+        # hold, stays at eternal with them; the split groups up to 221.1 s, so long. The pull-request
+        # lane's real-stack groups keep main's long: no merge group runs them.
         timeout = "long" if group["split"] else (
             "eternal" if lane == "full" or group["mode"] == "stub" else "long"
         ),
@@ -1312,9 +1312,7 @@ bun_script_test(
 [
     step_test(
         name = "e2e_cross_build_%s" % build.replace("-", "_"),
-        # Both take long: previous ran up to 168.7 s in CI's passing runs of 2026-12-13 to 18 and
-        # 144.5 s in run 50622632621, of main c2d56297; first-rollout up to 108.0 s and 105.4 s.
-        timeout = "long",
+        timeout = "long",  # longest CI run: 144.5 s (runs 50622632621, e2e_cross_build_previous)
         command = [_RUN_IDENTITY] + _BUILT + [
             "e2e/cross-build-run.sh",
             build,

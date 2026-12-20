@@ -1651,6 +1651,7 @@ with_tools_test(
 # keep
 go_code_rules_vet(
     name = "code_rules_vet",
+    timeout = "long",  # longest CI run: 328.0 s (runs 50622632621)
     command = ":go_vet_command",
     tags = ["exclusive"],
 )

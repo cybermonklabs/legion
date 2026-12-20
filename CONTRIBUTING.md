@@ -15,7 +15,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A merge group or authorized train selects every test, those tags included, less those tagged `merge-group-excluded`, and Bazel's test cache answers each cacheable test whose inputs did not change.
   Scheduled full runs every eligible test; full dispatches of `main` also exclude `merge-group-excluded`, so ask-card stays off those dispatches.
   Labels do not change what runs, but for `merge-window:held`, which the merge window writes: while it stands, a pull request's run tests nothing.
-  Each test carries its Bazel `timeout` in its BUILD call, the shortest category that holds twice its longest passing run in CI's last 7 days, and one that gives none runs under `short` (60 s), so a test past its timeout fails by name as a TIMEOUT.
+  Each test carries its Bazel `timeout` in its BUILD call, the shortest category whose seconds, less the 30 s a Go test's testwait gives up before the deadline, hold twice its longest attempt in the CI runs its line names (`.github/scripts/ci-targets/timeout_regen.py` writes those lines), and one that gives none runs under `short` (60 s), so a test past its timeout fails by name as a TIMEOUT.
   A pull request that raises a test's timeout, or gives a new test more than `short`, writes why in a comment on the line that sets it, or the `targets` job fails it by name ([test timeouts](.github/ci-notes/ci-job-targets.md#test-timeouts)).
 
 - A pull request's test jobs run only on a head that asks to merge: one where an approving review stands, as GitHub reads the ruleset's required review, and the merge window does not hold the pull request.

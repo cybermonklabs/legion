@@ -427,7 +427,7 @@ harness_test(
     name = "forced_order_test",
     # 33 s on an empty Go cache (.github/ci-notes/forced-order.md), which short's 60 s would not
     # hold twice.
-    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 21.3 s
+    timeout = "moderate",
     src = "forced-order.test.sh",
     checkout = True,
     data = [
@@ -999,9 +999,7 @@ sh_binary(
 [
     step_test(
         name = "dispatch_%s_build" % build.replace("-", "_"),
-        # Both take long: previous ran up to 397.3 s in run 50622632621, of main c2d56297, and up to
-        # 348.7 s in CI's passing runs of 2026-12-13 to 18; first-rollout up to 213.0 s and 196.0 s.
-        timeout = "long",
+        timeout = "long",  # longest CI run: 397.3 s (runs 50622632621, dispatch_previous_build)
         command = [
             "packages/envoy/scripts/dispatch-build-prepare.sh",
             "builder",

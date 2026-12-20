@@ -340,6 +340,29 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: timeout_regen.py, which sets each test's timeout from CI runs' build-event
+    # files: a cited line lowered or raised to the rule, a cited time kept as a floor, a line with no
+    # cited time or under a comment only raised, a line a loop shares set from its slowest test and
+    # kept where a test no run measured shares it, a call given a timeout after its name, twice the
+    # longest attempt inside testwait's margin (held to both testwait.go files), an expression and a
+    # shared call with no timeout reported, a second run that changes nothing, and runs or an answer
+    # it cannot read.
+    harness_test(
+        name = "timeout_regen_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts/ci-targets",
+            "timeout_regen_test",
+        ],
+        data = [
+            "ci-targets/timeout_raises.py",
+            "ci-targets/timeout_regen.py",
+            "ci-targets/timeout_regen_test.py",
+            "//packages/daemon/internal/testwait:testwait.go",
+            "//packages/envoy/internal/testwait:testwait.go",
+        ],
+    )
+
     # The pull request's gate (gate.py): each row of its decision table and of the approval's, each
     # with a planted fault its row catches; and gate.sh, pr-state.sh, cancel-runs.sh and
     # start-approved-tests.sh over a stand-in gh that counts their calls, two heads in either order

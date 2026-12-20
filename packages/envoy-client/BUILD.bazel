@@ -238,9 +238,7 @@ bun_test(
 [
     bun_test(
         name = "bun_test_" + lane,
-        # Every lane takes moderate: the lanes ran up to 37.0 s (comment_mention) in run
-        # 50622632621, of main c2d56297.
-        timeout = "moderate",
+        timeout = "moderate",  # longest CI run: 37.0 s (runs 50622632621, bun_test_comment_mention)
         srcs = [test],
         bun_args = [test],
         data = _STALL_DATA,

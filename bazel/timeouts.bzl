@@ -1,11 +1,12 @@
 """The Bazel timeout of each test the repository's test macros declare.
 
 A test that no tag manual takes out of CI runs under the timeout its BUILD call gives: the shortest
-of Bazel's categories whose seconds hold twice its longest attempt in the CI runs its line names
-(one the cache served counts, with the time of the run that stored it), and, for a test those runs
-did not measure, the timeout it had before. A test whose call gives
-neither a timeout nor a size runs under short (60 s), not Bazel's
-moderate, so a new test that runs longer fails by name as Bazel's TIMEOUT. A deadline (deadline.sh,
+of Bazel's categories whose seconds, less the 30 s a Go test's testwait gives up before the test
+binary's deadline, hold twice its longest attempt in the CI runs its line names (one the cache
+served counts, with the time of the run that stored it), and, for a test those runs did not
+measure, the timeout it had before. .github/scripts/ci-targets/timeout_regen.py writes those lines.
+A test whose call gives neither a timeout nor a size runs under short (60 s), not Bazel's moderate,
+so a new test that runs longer fails by name as Bazel's TIMEOUT. A deadline (deadline.sh,
 bazel/sh/defs.bzl) never raises the timeout: deadline.sh runs the test under the lesser of its
 deadline and its timeout's seconds, so the deadline's TERM, and a Go test's alarm that comes from
 it, never come after Bazel's own. Its deadline:<seconds> tag names the declared deadline, which a
