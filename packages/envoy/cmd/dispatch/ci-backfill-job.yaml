@@ -1,4 +1,4 @@
-# One run of `envoy-dispatch ci-backfill` (cmd/dispatch/README.md, "The CI backfill").
+# One run of `envoy-dispatch ci-backfill` (docs/site/src/content/docs/dispatch/server/ci-backfill.md).
 #
 # Kubernetes never starts it again: backoffLimit 0 makes a failed pod the Job's end, and
 # restartPolicy Never keeps the kubelet from running the container again. A second run that starts
