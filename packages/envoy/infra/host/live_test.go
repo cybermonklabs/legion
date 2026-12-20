@@ -181,6 +181,12 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionURL(t, natsURL, 1)
+	// The container renders the host role, whose listener owns no stream and ends its start on a
+	// server without one, so a client that owns the stream makes it first, as a hub's own listener
+	// does.
+	owner, err := bus.ConnectOwningStream([]string{natsURL}, bus.WithReplicas(1))
+	require.NoError(t, err, "make %s", bus.Stream)
+	owner.Close()
 	port := holdListenerPort(t)
 	name := containerName(t)
 	healthURL := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)

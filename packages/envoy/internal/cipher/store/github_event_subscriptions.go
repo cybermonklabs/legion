@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The broker keeps, in 0064's github_event_subscriptions, which secret, slot and installation made
+// The broker keeps, in 0065's github_event_subscriptions, which secret, slot and installation made
 // each GitHub Event Streams subscription whose create the airlock proxy carried, so a later call by
 // the subscription's id goes under that installation on every broker pod (the proxy's
 // chooseBySubscription).
