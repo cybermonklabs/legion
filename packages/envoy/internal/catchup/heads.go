@@ -175,13 +175,25 @@ type headRecord struct {
 }
 
 // change is the change id the record's head names, "" for a creation record or a marker. A
-// confirmation, a collection record and a loss mark repeat the change before them, so the first
-// record of an id is where that change took effect.
+// confirmation, a witness record, a collection record and a loss mark repeat the change before
+// them, so a change's own record (ownRecord) is the first record that names it.
 func (r headRecord) change() string {
 	if r.value == nil {
 		return ""
 	}
 	return r.value.Change.ID
+}
+
+// ownRecord reports whether value, held at revision, is the record at which its newest change took
+// effect, not a record that repeats it: no loss mark, which a session's change never commits over,
+// no collection record, and a change identity whose revision is null or names revision itself,
+// since every rewrite of a head carries the revision of the commit it repeats.
+func ownRecord(value *listenerwire.CatchupContextHead, revision uint64) bool {
+	if value == nil || value.Lost != "" || value.Collect != nil {
+		return false
+	}
+	named := value.Change.Identity.Revision
+	return named == nil || *named == revision
 }
 
 // sourceOrigin reads a Nats-Stream-Source header: whether it names the bucket's stream, the
@@ -264,8 +276,8 @@ func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject stri
 	}
 }
 
-// firstRecordOf is the first record of the change change on subject at or after from: the record at
-// which that change took effect, since every later record that names it repeats it.
+// firstRecordOf is the first record on subject at or after from that names the change change: its
+// own record, or a record that repeats it once the stream no longer holds that (ownRecordOf).
 func (s *Service) firstRecordOf(ctx context.Context, conn *bus.Client, subject, change string, from uint64) (headRecord, bool, error) {
 	for attempt := 0; ; attempt++ {
 		r, found, stale, err := s.indexedRecordOf(ctx, conn, subject, change, from)
@@ -273,6 +285,17 @@ func (s *Service) firstRecordOf(ctx context.Context, conn *bus.Client, subject, 
 			return r, found, err
 		}
 	}
+}
+
+// ownRecordOf is change's own record on subject at or after from (ownRecord). Its own record comes
+// before every record that repeats it, so when the first record that names change is a repeat, the
+// stream no longer holds the record at which change took effect, and change has no record.
+func (s *Service) ownRecordOf(ctx context.Context, conn *bus.Client, subject, change string, from uint64) (headRecord, bool, error) {
+	r, found, err := s.firstRecordOf(ctx, conn, subject, change, from)
+	if err != nil || !found || !ownRecord(r.value, r.revision) {
+		return headRecord{}, false, err
+	}
+	return r, true, nil
 }
 
 // indexedRecordOf is firstRecordOf through the replica's index. stale reports a hit the stream no

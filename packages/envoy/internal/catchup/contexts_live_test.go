@@ -1554,3 +1554,78 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 		}
 	})
 }
+
+// A found change answers its own record's sequence, never a later record that repeats its change id
+// (INFRA-7053 v62 [13] of "Context admission"): a collection record repeats a retirement, and a loss
+// mark repeats a follow. While the change's own record is held, the change sent again under its id
+// answers that record; once that record has left ENVOY_NOTIFICATIONS, it names no repeat's
+// sequence: the retirement is refused retired and the follow over the lost head is refused
+// unknown, and neither writes.
+func TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt(t *testing.T) {
+	// repeat commits a change of c and a later record that repeats it, and returns what the change's
+	// retry sends, its commit answer and the repeat's sequence.
+	type repeat func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient) (func() (*native.ContextCommitAnswer, *native.ContextRefusal), native.ContextCommitAnswer, uint64)
+	retirement := func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient) (func() (*native.ContextCommitAnswer, *native.ContextRefusal), native.ContextCommitAnswer, uint64) {
+		change := newChangeID()
+		result, refusal := c.retireAs(change)
+		stored(t, "the retirement", result, refusal)
+		clock.advance(73 * time.Hour)
+		if err := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx).Commit(testnats.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+		h := r.writer.Head(c.sid, c.ctx)
+		if h.Value == nil || h.Value.Collect == nil || h.Value.Change.ID != change {
+			t.Fatalf("the collection pass left the head %+v, want a collection record repeating %s", h, change)
+		}
+		return func() (*native.ContextCommitAnswer, *native.ContextRefusal) { return c.retireAs(change) }, *result, r.writer.Landed(c.sid, c.ctx, h.Revision)
+	}
+	follow := func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient) (func() (*native.ContextCommitAnswer, *native.ContextRefusal), native.ContextCommitAnswer, uint64) {
+		change := newChangeID()
+		result, refusal := c.followAs(change, betaTopic)
+		stored(t, "the follow", result, refusal)
+		h := r.writer.Head(c.sid, c.ctx)
+		lost := *h.Value
+		lost.Lost = listenerwire.CatchupLostKept
+		return func() (*native.ContextCommitAnswer, *native.ContextRefusal) { return c.followAs(change, betaTopic) }, *result, r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, lost, h.Revision))
+	}
+	for _, row := range []struct {
+		name    string
+		repeat  repeat
+		left    bool
+		refused string
+	}{
+		{"a retirement a collection record repeats", retirement, false, ""},
+		{"a retirement a collection record repeats, whose own record has left", retirement, true, native.ContextRefusalRetired},
+		{"a follow a loss mark repeats", follow, false, ""},
+		{"a follow a loss mark repeats, whose own record has left", follow, true, native.ContextRefusalUnknown},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			clock := &collectionClock{}
+			a := r.start("a", 0, replicaConfig{now: clock.now})
+			c := r.contextOf(1, rigSession, 0)
+			c.registered(alphaTopic)
+			retry, commit, repeated := row.repeat(t, r, a, clock, c)
+			if repeated <= commit.Seq {
+				t.Fatalf("the repeat landed at %d, want after the change's own record at %d", repeated, commit.Seq)
+			}
+			if row.left {
+				stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := stream.DeleteMsg(testnats.Context(t), commit.Seq); err != nil {
+					t.Fatal(err)
+				}
+			}
+			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			result, refusal := retry()
+			if row.left {
+				contextRefusedAs(t, "the retry once its own record has left", row.refused, result, refusal)
+			} else if got := stored(t, "the retry", result, refusal); got != commit.Seq || result.RegistrationSeq != commit.RegistrationSeq || result.RegistrationStream != commit.RegistrationStream {
+				t.Errorf("the retry answered %+v, want its own record's answer %+v, not the repeat at %d", *result, commit, repeated)
+			}
+			committedNothing(t, r, c, "the retry", revision, before)
+		})
+	}
+}

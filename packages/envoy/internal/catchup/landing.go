@@ -195,28 +195,27 @@ func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEp
 }
 
 // confirm writes the confirmation of h's unconfirmed registration, for a reader that did not
-// classify: at its own record's position, h's own landing where h is its commit or else its first
-// record, under the identity that first stored that sequence, with that pair as its witness; or,
-// where the stream holds no such record, at the expiry fallback's pair, the stream's first sequence
-// under its identity now, with no witness. A collection record repeats the registration without
-// taking a new cut, so its own landing is no record of the registration. A head that carries lost or
-// is a retirement is errNoRegistrationInForce, with nothing read or written.
+// classify: at its own record's position (ownRecord), h's own landing where h is that record or
+// else the registration's own record in the stream, under the identity that first stored that
+// sequence, with that pair as its witness; or, where the stream holds no such record, at the expiry
+// fallback's pair, the stream's first sequence under its identity now, with no witness. A head that
+// carries lost or is a retirement is errNoRegistrationInForce, with nothing read or written.
 func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed landing) (head, error) {
 	if !h.registered() {
 		return head{}, errNoRegistrationInForce
 	}
 	seq := landed.seq
-	if seq == 0 || h.value.Collect != nil {
+	if seq == 0 || !ownRecord(h.value, h.revision) {
 		_, subject, err := headSubjects(h.sid, h.cid)
 		if err != nil {
 			return head{}, err
 		}
-		record, found, err := s.firstRecordOf(ctx, conn, subject, h.value.Registration.ID, 1)
+		record, found, err := s.ownRecordOf(ctx, conn, subject, h.value.Registration.ID, 1)
 		if err != nil {
 			return head{}, err
 		}
 		seq = 0
-		if found && record.value.Lost == "" && record.value.Collect == nil {
+		if found {
 			seq = record.seq
 		}
 	}
