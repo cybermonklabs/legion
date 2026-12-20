@@ -59,7 +59,6 @@ instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK;
 instance (P : List (String × Int64)) (s : State) : Decidable (Ledger P s) := by unfold Ledger; infer_instance
 instance (s : State) : Decidable (Occupants s) := by unfold Occupants; infer_instance
 instance (s : State) : Decidable (NoHolds s) := by unfold NoHolds; infer_instance
-instance (s : State) : Decidable (NoOwnerStop s) := by unfold NoOwnerStop; infer_instance
 instance (s : State) (t : Task) : Decidable (OpenTask s t) := by unfold OpenTask; infer_instance
 
 instance (s : State) : Decidable (PassReadHead s) := by unfold PassReadHead; infer_instance

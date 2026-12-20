@@ -206,6 +206,7 @@ def HeldCauseKnown (s : State) : Prop :=
     t.stopCause = StopOwner ∨ t.stopCause = StopLostRole ∨ t.stopCause = StopUnknown
 
 instance (s : State) : Decidable (HeldCauseKnown s) := by unfold HeldCauseKnown; infer_instance
+instance (s : State) : Decidable (NoOwnerStop s) := by unfold NoOwnerStop; infer_instance
 
 
 /-- The notice the engine writes the controller at a stop it can move, as the copy reads it: the recipient, the kind,
