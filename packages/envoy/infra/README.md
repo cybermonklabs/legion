@@ -4160,8 +4160,10 @@ a deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<sessi
 session such a listener deregistered holds its rebuilds on a listener of this build until its next
 registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
 `<N>-handover-pending` stays raised while the handover waits: each five-minute handover pass that
-finds the mail waiting logs the line again. Find why `envoy_known_sessions` lost the replaced
-session's record.
+finds the mail waiting logs the line again, naming `role`, `previous_session_id`, `session_id` and
+`record_ends_at`, when the handover record ends. Find why `envoy_known_sessions` lost the
+replaced session's record, and write no known-session record by hand: nothing verifies that a
+written copy is the session's last registration.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged

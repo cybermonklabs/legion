@@ -201,14 +201,18 @@ func TestAHeldInterestRowSkipsNoFollowedMessageOnAnyRebuild(t *testing.T) {
 			})
 		}
 	}
-	t.Run("a role claim before any registration", func(t *testing.T) {
-		t.Parallel()
-		requireClaimLeavesTheHold(t)
-	})
+	for _, cause := range []int{0, 2} {
+		cause := missingRowCauses[cause]
+		t.Run("a role claim before any registration over a "+cause.name+" row", func(t *testing.T) {
+			t.Parallel()
+			requireClaimLeavesTheHold(t, cause.name, cause.cause, cause.lose)
+		})
+	}
 }
 
 // requireRestartHeld is a relay restart's case: no pull while held, and no followed-topic message
-// delivered until the restart after the session's next heartbeat pulls each of them in order.
+// delivered until the restart after the session's next heartbeat pulls each of them in order. That
+// restart drops the session from the held set at once, before any re-check.
 func requireRestartHeld(t *testing.T, writer heldRebuildCase, cause, sessionID string, lose func(*testing.T, *sessionConsumerRig, string)) {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
@@ -232,12 +236,15 @@ func requireRestartHeld(t *testing.T, writer heldRebuildCase, cause, sessionID s
 	requireNothingPulled(t, rig, sessionID, before)
 
 	rig.subscribe(t, heartbeat)
-	requireRowStored(t, rig, sessionID, held)
+	requireRowStoredAgain(t, rig, sessionID)
 	_, pull, outcome := rig.relays.restart(testwait.Context(t), &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)})
 	if pull == nil {
 		t.Fatalf("the restart after the heartbeat stored the row pulled nothing, outcome %v", outcome)
 	}
 	defer pull.Stop()
+	if got := held(); got != 0 {
+		t.Errorf("the restart that built its filter from the stored row left the listener serving %d sessions held, want 0 before any re-check", got)
+	}
 	for _, want := range []uint64{before, during} {
 		message, err := pull.Next(testwait.Context(t))
 		if err != nil {
@@ -276,16 +283,17 @@ func requirePullingHeld(t *testing.T, writer heldRebuildCase, cause, sessionID s
 	requireFrames(t, standIn.receive(t, 1), after)
 }
 
-// requireClaimLeavesTheHold is the case of a role claim by a session whose row the bucket lost: the
-// claim is answered 200 with an empty topic list and writes no row, since only a registration
-// creates one, so every writer after it still finds the row missing and holds. A claim that
-// stored a row of its role topic alone would end the hold, and the next relay restart would narrow
-// the filter to that row and skip every topic the session follows.
-func requireClaimLeavesTheHold(t *testing.T) {
+// requireClaimLeavesTheHold is the case of a role claim by a session whose row the bucket lost,
+// or holds in a form this build cannot decode, before any registration: the claim is answered 200
+// with an empty topic list and writes no row, since only a registration creates one or replaces
+// one this build cannot decode, so every writer after it still holds. A claim that stored a row of
+// its role topic alone would end the hold, and the next relay restart would narrow the filter to
+// that row and skip every topic the session follows.
+func requireClaimLeavesTheHold(t *testing.T, name, cause string, loseRow func(*testing.T, *sessionConsumerRig, string)) {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	counted, held := heldMetrics(t, rig.sessionConsumerRig)
-	const sessionID = "ses_held_claim_before_registration"
+	sessionID := "ses_held_claim_before_registration_" + name
 	heartbeat := consumerRegistration(sessionID, "epoch-1", heldFollowed)
 	rig.subscribe(t, heartbeat)
 	runs := make([]*relayRun, len(heldRebuildCases))
@@ -297,9 +305,9 @@ func requireClaimLeavesTheHold(t *testing.T) {
 	filter := rig.filters(t, sessionID)
 	before := rig.store(t, heldMessage)
 	rig.awaitPending(t, sessionID, 1)
-	deleted := missingRowCauses[0]
-	lose := func() { deleted.lose(t, rig.sessionConsumerRig, sessionID) }
+	lose := func() { loseRow(t, rig.sessionConsumerRig, sessionID) }
 	lose()
+	lost := storedRowBytes(t, rig.sessionConsumerRig, sessionID)
 
 	answer := rig.post(t, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"held-claim-role"}`)
 	var claimed struct {
@@ -308,18 +316,18 @@ func requireClaimLeavesTheHold(t *testing.T) {
 	if err := json.Unmarshal([]byte(answer), &claimed); err != nil || string(claimed.Topics) != "[]" {
 		t.Errorf("the claim answered %s (%v), want an empty topic list, which envoy-client's RoleSetWireSchema parses", answer, err)
 	}
-	if _, _, err := rig.harness.registry.RefreshAt(testwait.Context(t), sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("after the claim the bucket answers %v for %s's row, want none: only a registration creates a row", err, sessionID)
+	if got := storedRowBytes(t, rig.sessionConsumerRig, sessionID); got != lost {
+		t.Fatalf("after the claim the bucket holds %q under %s's key, want the %q it held before: only a registration creates a row or replaces one this build cannot decode", got, sessionID, lost)
 	}
 
 	for i, writer := range heldRebuildCases {
-		was := counted(writer.writer, deleted.cause)
+		was := counted(writer.writer, cause)
 		if pull := writer.rebuild(t, rig, sessionID, runs[i], lose); pull != nil {
 			pull.Stop()
 			t.Errorf("the %s after the claim started a pull, want none until a registration stores the row", writer.name)
 		}
-		if got := counted(writer.writer, deleted.cause); got <= was {
-			t.Errorf("the %s after the claim left the held-rebuild count for writer %q at %d, want it risen", writer.name, writer.writer, got)
+		if got := counted(writer.writer, cause); got <= was {
+			t.Errorf("the %s after the claim left the held-rebuild count for writer %q and cause %q at %d, want it risen", writer.name, writer.writer, cause, got)
 		}
 		if got := rig.filters(t, sessionID); !slices.Equal(got, filter) {
 			t.Errorf("the %s after the claim left the filter %v, want the %v it had", writer.name, got, filter)
@@ -397,14 +405,35 @@ func requireNothingPulled(t *testing.T, rig *relayRig, sessionID string, first u
 // follows and the minute's re-check after it holds the session no more.
 func requireRowStored(t *testing.T, rig *relayRig, sessionID string, held func() int64) {
 	t.Helper()
-	row, _, err := rig.harness.registry.RefreshAt(testwait.Context(t), sessionID)
-	if err != nil || !slices.Contains(row.Topics, heldFollowed) {
-		t.Fatalf("after the heartbeat the bucket answers row %+v (%v) for %s, want one holding %s", row, err, sessionID, heldFollowed)
-	}
+	requireRowStoredAgain(t, rig, sessionID)
 	recheckHeld(t, rig.sessionConsumerRig)
 	if got := held(); got != 0 {
 		t.Errorf("the re-check after the heartbeat stored the row left %d sessions held, want 0", got)
 	}
+}
+
+// requireRowStoredAgain fails the row unless the session's heartbeat stored its row with the topic
+// it follows.
+func requireRowStoredAgain(t *testing.T, rig *relayRig, sessionID string) {
+	t.Helper()
+	row, _, err := rig.harness.registry.RefreshAt(testwait.Context(t), sessionID)
+	if err != nil || !slices.Contains(row.Topics, heldFollowed) {
+		t.Fatalf("after the heartbeat the bucket answers row %+v (%v) for %s, want one holding %s", row, err, sessionID, heldFollowed)
+	}
+}
+
+// storedRowBytes is the value the interest bucket holds under sessionID's key, "" where it holds
+// none.
+func storedRowBytes(t *testing.T, rig *sessionConsumerRig, sessionID string) string {
+	t.Helper()
+	entry, err := interestBucket(t, rig).Get(sessionID)
+	if errors.Is(err, natsgo.ErrKeyNotFound) {
+		return ""
+	}
+	if err != nil {
+		t.Fatalf("read %s's interest key: %v", sessionID, err)
+	}
+	return string(entry.Value())
 }
 
 // A session that follows nothing, or that is gone, is never held. Each act that empties a live

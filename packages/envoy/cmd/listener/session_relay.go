@@ -2148,7 +2148,9 @@ func relayRestartCallBudget() time.Duration {
 // starts no pull, and retries on its backoff and at the session's next registration, which writes
 // the row (relayRetry). A row missing for a gone session is errInterestRowSessionGone, on which
 // the restart sends nothing either and the relay waits for the session's next registration
-// (relayEnded).
+// (relayEnded). A restart that builds its filter from a stored row drops the session from the set
+// of held sessions (interestRowsHeld) at once, rather than at the minute's re-check, since the
+// row it held for is there again.
 //
 // The row is read from the bucket and not from the watched cache (storedTopics): a registration
 // on another listener may have added a topic this listener's watch has not delivered
@@ -2184,6 +2186,7 @@ func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]s
 		}
 		return nil, 0, err
 	}
+	m.delivery.rowsHeld.drop(sessionID)
 	return filtered, revision, nil
 }
 

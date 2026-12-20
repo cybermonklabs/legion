@@ -256,14 +256,15 @@ var ListenerLogSignals = []LogSignal{
 			{"handover-pending-filter", `{ $.level = "ERROR" && $.msg = "listener held a handover: the replaced session has no known-session record" }`},
 		},
 		description: "An Envoy listener held a role handover (`listener held a handover: the replaced session " +
-			"has no known-session record`): a role claim replaced a session whose known-session record " +
-			"(envoy_known_sessions) is absent while that session's subject holds unread messages. Nothing " +
-			"verifies that both sessions register as one principal, so the replaced session's messages " +
-			"wait, copying nothing, until the handover record ends after the stream's retention or the " +
-			"replaced session registers again as the successor's principal; the successor was told once. " +
-			"Each five-minute handover pass that finds the mail waiting logs the line again, so the alarm " +
-			"stays raised while the handover is pending. Find why envoy_known_sessions lost the replaced " +
-			"session's record; read %s for the line's role, previous_session_id and session_id.",
+			"has no known-session record`): a role claim replaced a session with no envoy_known_sessions " +
+			"record while its subject holds unread messages. Nothing verifies that both sessions are one " +
+			"principal, so the messages wait, copying nothing, until the handover record ends after the " +
+			"stream's retention or the replaced session registers again as the successor's principal; the " +
+			"successor was told once. Each five-minute pass that finds mail waiting logs the line again, so " +
+			"the alarm stays raised while the handover is pending. Find why envoy_known_sessions lost the " +
+			"record, and write no known-session record by hand: nothing verifies that a written copy is the " +
+			"session's last registration. Read %s for the line's role, previous_session_id, session_id and " +
+			"record_ends_at (when the handover record ends).",
 	},
 }
 

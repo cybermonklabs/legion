@@ -79,7 +79,7 @@ const handoverPendingMetric = "envoy_listener_handovers_pending_total"
 // newHandoversPending registers handoverPendingMetric on met, declared at 0 so an increase() over
 // the first pending pass sees it rise rather than a series that starts at 1.
 func newHandoversPending(met *metrics.Registry) *metrics.Counter {
-	counter := met.NewCounter(handoverPendingMetric, "Handover passes that copied nothing because the replaced session's known-session record is absent while its subject holds messages past its floor, each logged at ERROR")
+	counter := met.NewCounter(handoverPendingMetric, "Handover passes that copied nothing because the replaced session's known-session record is absent while its subject holds a message a pass would copy, each logged at ERROR")
 	counter.Declare()
 	return counter
 }
@@ -447,12 +447,13 @@ func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 // cfg.publishDeadLetter) whether or not any message of previous waits, so the notice says nothing
 // of what previous was sent; the stream stores it at the first such pass and drops each later one
 // as a duplicate. Where previous's own subject holds a message the pass would copy
-// (handoverUnread), it also logs handoverPendingLine at ERROR and counts it
-// (cfg.handoversPending), at every such pass, so a claim that named a session never sent anything,
-// or an id no session had, or one whose subject holds only messages no pass copies, pages nobody.
-// at is the pass's time. A notice the stream did not store, and a read that failed, is the error,
-// for the next pass to try again; the line is logged and counted whether the notice stored or not.
-func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, successor string, at time.Time) error {
+// (handoverUnread), it also logs handoverPendingLine at ERROR, naming when the record's passes end
+// (endsAt), and counts it (cfg.handoversPending), at every such pass, so a claim that named a
+// session never sent anything, or an id no session had, or one whose subject holds only messages
+// no pass copies, pages nobody. at is the pass's time. A notice the stream did not store, and a
+// read that failed, is the error, for the next pass to try again; the line is logged and counted
+// whether the notice stored or not.
+func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, successor string, at, endsAt time.Time) error {
 	notice, msgID := handoverPendingNotice(record.Previous, successor, at)
 	var told error
 	if err := cfg.publishDeadLetter(ctx, notice.Topic, notice, msgID); err != nil {
@@ -466,7 +467,8 @@ func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, rec
 		cfg.logger.Error(handoverPendingLine,
 			slog.String("role", record.Role),
 			slog.String("previous_session_id", record.Previous),
-			slog.String("session_id", successor))
+			slog.String("session_id", successor),
+			slog.String("record_ends_at", endsAt.UTC().Format(time.RFC3339)))
 		cfg.handoversPending.Inc()
 	}
 	return told
@@ -478,8 +480,11 @@ func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, rec
 // recorded when that consumer was deleted (bus.Client.SessionReadFloor), else from the subject's
 // first message. Each message is judged as runTakeoverPass judges it: a direct message to the
 // session, or a role message stored within its keep window before the record's base time or later
-// (takenFrame, keptCopyWindow). It reads at most the configuration's scan bound (keptScanBound) of
-// messages, as a pass does, and answers false past it.
+// (takenFrame, keptCopyWindow). It reads on to the first such message or the subject's end, past
+// the scan bound a pass copies within (keptScanBound), and keeps no place between passes: mail
+// behind any number of messages no pass copies pages at every pending pass, and a read that
+// stopped at a bound would page for none of it, or, counted as mail, page for a subject that holds
+// none.
 func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) (bool, error) {
 	floor, known, err := cfg.client.SessionReadFloor(ctx, record.Previous)
 	if err != nil {
@@ -491,7 +496,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	}
 	agent := contracts.LegacyAgentSubject(record.Previous)
 	base := time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
-	for range cfg.keptScanBound() {
+	for {
 		message, err := cfg.client.NextStoredMessage(ctx, agent, next)
 		switch {
 		case errors.Is(err, nats.ErrMsgNotFound):
@@ -505,7 +510,6 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 		}
 		next = message.Sequence + 1
 	}
-	return false, nil
 }
 
 // handoverPendingNotice is the message a pending handover pass of previous to successor tells

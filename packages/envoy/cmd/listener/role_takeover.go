@@ -704,7 +704,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		var pending error
 		if verdict == passPending {
-			pending = handoverPending(ctx, cfg, record, successor, started)
+			pending = handoverPending(ctx, cfg, record, successor, started, lifeFrom.Add(life))
 		}
 		if !writes {
 			result.done = pending == nil

@@ -43,12 +43,6 @@ const (
 	rowUndecodable = "undecodable"
 )
 
-// undecodableRowHolds is whether a row this build cannot decode holds a rebuild of the session
-// consumer's filter as an absent row does (holdForMissingRow). A filter built from it keeps the
-// agent subject alone, as one built from an absent row does, and the session's next registration
-// replaces it (store.Registry.UpsertPlanned) as it writes an absent one.
-const undecodableRowHolds = true
-
 var (
 	// errInterestRowMissing is storedTopics' answer for a row it can read no topics from, which
 	// errInterestRowAbsent and errInterestRowUndecodable name.
@@ -89,10 +83,11 @@ func serveInterestRowHeld(met *metrics.Registry, delivery *sessionDelivery) {
 // holdForMissingRow judges a rebuild of sessionID's consumer filter whose read of the interest row
 // found it missing (errInterestRowMissing); writer names the rebuild, for the line and the count.
 // A removal that empties a session's row stores the row with no topics, and only the reaper deletes
-// the row of a session that is gone, so a row missing while the session is not gone is a row the
-// bucket lost - an expiry, a restore, a record nats-server reads as absent - and a filter built
-// from it would keep the agent subject alone and move the consumer past every message of the
-// topics the session follows.
+// the row of a session that is gone, save a row this build cannot decode, which a removal of every
+// topic deletes. So a row missing while the session is not gone is a row the bucket lost - an
+// expiry, a restore, a record nats-server reads as absent - or one this build could not decode,
+// which held a rebuild already, and a filter built from it would keep the agent subject alone and
+// move the consumer past every message of the topics the session follows.
 //
 // It reads the session as the reapers read it (liveSessionEntry with notGone, the leader of the
 // session bucket answering where the cache holds no record that is not gone), then the row again
@@ -133,8 +128,9 @@ func (m *sessionDelivery) sessionGone(ctx context.Context, sessions *session.Ses
 
 // missingRowFromLeader reads sessionID's interest row from the bucket's leader: its topics and
 // revision where the leader holds a row a rebuild can be built from, and otherwise the cause a hold
-// names (rowAbsent, or rowUndecodable while undecodableRowHolds). A row this build cannot decode
-// while undecodableRowHolds is off is no topics at its revision, as storedTopics answers it.
+// names: rowAbsent, or rowUndecodable for a row this build cannot decode, whose topics nothing
+// routes, so a filter built from it would keep the agent subject alone, as one built from an
+// absent row would.
 func missingRowFromLeader(ctx context.Context, registry *store.Registry, sessionID string) ([]string, uint64, string, error) {
 	row, revision, err := registry.RefreshAtLeader(ctx, sessionID)
 	switch {
@@ -142,10 +138,8 @@ func missingRowFromLeader(ctx context.Context, registry *store.Registry, session
 		return row.Topics, revision, "", nil
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return nil, 0, rowAbsent, nil
-	case errors.Is(err, store.ErrMalformedInterest) && undecodableRowHolds:
-		return nil, 0, rowUndecodable, nil
 	case errors.Is(err, store.ErrMalformedInterest):
-		return nil, revision, "", nil
+		return nil, 0, rowUndecodable, nil
 	}
 	return nil, 0, "", err
 }
@@ -154,9 +148,10 @@ func missingRowFromLeader(ctx context.Context, registry *store.Registry, session
 type heldRow struct{ writer, cause string }
 
 // interestRowsHeld is the sessions this listener holds a rebuild of the consumer filter for
-// (holdForMissingRow), which envoy_listener_interest_rows_held counts. A session leaves it only
-// at the re-check (recheckHeldRows), once its row is stored or the session is gone; a later hold
-// of a session already held keeps the first hold's writer and cause.
+// (holdForMissingRow), which envoy_listener_interest_rows_held counts. A session leaves it at the
+// re-check (recheckHeldRows), once its row is stored or the session is gone, and at a relay restart
+// that builds its filter from a stored row (sessionRelays.storedFilter); a later hold of a session
+// already held keeps the first hold's writer and cause.
 type interestRowsHeld struct {
 	mu   sync.Mutex
 	rows map[string]heldRow

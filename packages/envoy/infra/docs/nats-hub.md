@@ -2117,10 +2117,12 @@ the replaced session has no known-session record while its subject holds unread 
 messages wait until the handover record ends after the stream's retention or the replaced session
 registers again as the successor's principal, the successor was told once, and each five-minute
 pass counts it again. On a rise, find why `envoy_known_sessions` lost the replaced session's
-record. The listener logs an ERROR at each held rebuild, each minute for each session it still
-holds and at each pending pass, naming the session and the hold (`session_id`, `writer`, `cause`)
-or the handover (`role`, `previous_session_id`, `session_id`). Alert, with no hold, while any
-session is held, and on each rise of the pending count over three passes:
+record, and write no known-session record by hand: nothing verifies that a written copy is the
+session's last registration. The listener logs an ERROR at each held rebuild, each minute for each
+session it still holds and at each pending pass, naming the session and the hold (`session_id`,
+`writer`, `cause`) or the handover (`role`, `previous_session_id`, `session_id`, and
+`record_ends_at`, when the handover record ends). Alert, with no hold, while any session is held,
+and on each rise of the pending count over three passes:
 
 ```promql
 sum(envoy_listener_interest_rows_held) > 0

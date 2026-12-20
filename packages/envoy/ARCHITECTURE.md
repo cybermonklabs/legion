@@ -79,7 +79,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
 
-- A session's interest row is deleted only once the session is gone: a removal that empties it stores it with no topics.
+- A session's interest row is deleted only once the session is gone, save a row this build cannot decode, which a removal of every topic deletes: a removal that empties a row stores it with no topics.
   Every registration stores the session's own agent subject, so a row with no topics is a session that follows nothing, which every reader that decides delivery takes as no row: it names no listener that owns the session's direct messages.
   So a row missing while the session is not gone is one the bucket lost, and a rebuild of the session consumer's filter holds on it: the filter stays, no pull starts, and the hold is logged and counted until a re-check finds the row stored or the session gone.
 

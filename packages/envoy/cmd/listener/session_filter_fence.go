@@ -278,10 +278,9 @@ func rowMovedUnder(newest, wrote uint64) bool { return newest > wrote }
 // revision it was read at. A row it can read no topics from is errInterestRowMissing: a session
 // the bucket holds no row for (nats.ErrKeyNotFound) answers errInterestRowAbsent at revision 0, and
 // a row this build cannot decode (store.ErrMalformedInterest) answers errInterestRowUndecodable at
-// its own revision while undecodableRowHolds, and no topics at that revision otherwise. A rebuild
-// of the session consumer's filter judges that answer (holdForMissingRow), and the fence's read
-// after a write takes the revision it carries (fenceFilterWrite). Every other failure is the
-// caller's to answer for, and carries no revision.
+// its own revision. A rebuild of the session consumer's filter judges that answer
+// (holdForMissingRow), and the fence's read after a write takes the revision it carries
+// (fenceFilterWrite). Every other failure is the caller's to answer for, and carries no revision.
 //
 // The row is read from the bucket and never from the cache (store.Registry.RefreshAt): a caller
 // writing the session consumer's filter from what it reads must hold a registration this
@@ -292,10 +291,8 @@ func storedTopics(ctx context.Context, registry *store.Registry, sessionID strin
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return nil, revision, errInterestRowAbsent
-	case errors.Is(err, store.ErrMalformedInterest) && undecodableRowHolds:
-		return nil, revision, errInterestRowUndecodable
 	case errors.Is(err, store.ErrMalformedInterest):
-		return nil, revision, nil
+		return nil, revision, errInterestRowUndecodable
 	case err != nil:
 		return nil, 0, err
 	}
