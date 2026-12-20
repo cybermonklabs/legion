@@ -1085,6 +1085,14 @@ theorem KeepsMerged.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMerged 
   repeat' km_step
   all_goals exact TaskOK.unmerged (h.task ti) hm rfl rfl rfl
 
+/-- A return through a join wait (`returnToJoin`, LEGION 2026-12-20 01:54:16Z) of a task not on main: the rejoin's walk
+without the clear of the rejoined round. -/
+theorem KeepsMerged.returnToJoin {a x : Stepping} {ti : Nat} {place : Int64} (h : KeepsMerged a x)
+    (hm : onMain (x.s.tasks.getD ti default) = false) : KeepsMerged a (returnToJoin x ti place) := by
+  ok_unfold [Workflow.returnToJoin]
+  repeat' km_step
+  all_goals exact TaskOK.unmerged (h.task ti) hm rfl rfl rfl
+
 /-- A task of the list, read back at its own id's index. -/
 theorem MergedNeverBack.getD_index_of_mem {l : List Task} (hN : (l.map (·.id)).Nodup) {t : Task} (ht : t ∈ l) :
     l.getD (taskIndex l t.id).1 default = t := by
@@ -1105,8 +1113,9 @@ theorem MergedNeverBack.onMain_at {x p : Stepping} (hp : KeepsMerged x p) {t : T
     rw [hp.index, e, hm] at this
     exact absurd this (by decide)
 
-/-- The settle's last pass returns or rejoins only tasks not on main. The loop reads each task as `x` holds it, so a
-pass keeps both `a` and `x` as references (`km_forIn2`): a task off main in `x` is off main where the pass writes it. -/
+/-- The settle's last pass returns, returns through a join wait or rejoins only tasks not on main. The loop reads each
+task as `x` holds it, so a pass keeps both `a` and `x` as references (`km_forIn2`): a task off main in `x` is off main
+where the pass writes it. -/
 theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : KeepsMerged a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -1123,7 +1132,9 @@ theorem KeepsMerged.returnLacking {a x : Stepping} (h : KeepsMerged a x) : Keeps
         simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
         exact this.1.1.2
       have hm' := MergedNeverBack.onMain_at hq ht hm
-      exact ⟨KeepsMerged.returnMoved hp hm', KeepsMerged.returnMoved hq hm'⟩
+      split
+      · exact ⟨KeepsMerged.returnMoved hp hm', KeepsMerged.returnMoved hq hm'⟩
+      · exact ⟨KeepsMerged.returnToJoin hp hm', KeepsMerged.returnToJoin hq hm'⟩
     · split
       · rename_i _ hc
         have hm : onMain t = false := by

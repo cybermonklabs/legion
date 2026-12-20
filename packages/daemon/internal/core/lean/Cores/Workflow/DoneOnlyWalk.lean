@@ -584,6 +584,11 @@ theorem KeepsDone.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsDone a x)
   ok_unfold [Workflow.rejoinAttester]
   repeat' kd_step
 
+theorem KeepsDone.returnToJoin {a x : Stepping} {ti : Nat} {place : Int64} (h : KeepsDone a x) :
+    KeepsDone a (returnToJoin x ti place) := by
+  ok_unfold [Workflow.returnToJoin]
+  repeat' kd_step
+
 theorem KeepsDone.joinCarried {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
   repeat' kd_step
@@ -837,7 +842,9 @@ theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone
       show KeepsDone a (lackingStep x.s t p)
       unfold lackingStep
       split
-      · exact KeepsDone.returnMoved hp
+      · split
+        · exact KeepsDone.returnMoved hp
+        · exact KeepsDone.returnToJoin hp
       · split
         · exact KeepsDone.rejoinAttester hp
         · exact hp

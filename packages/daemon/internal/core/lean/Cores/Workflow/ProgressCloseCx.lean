@@ -141,7 +141,7 @@ def pullMovedUnread : State :=
 while `a`'s own pull request stands at `h2`, is outside the engine's guard (`ReadAnswerOK`, `Fact.lean`: a task with a
 pull request is read at its pull request's head, `workflow/attestation.go:669-676` at 0d2156a2), so
 `EngineWrite.readAnswer` does not take it. A read answered at `h1` before the push is a distinct case: the last pass
-returns or rejoins the task after the pull request moves.
+returns or rejoins the task after the pull request moves. -/
 theorem pullMoved_answer_refused : ¬ ReadAnswerOK pullMovedUnread 0 [{ key := "head:a", head := "h1" }] := by
   decide +kernel
 

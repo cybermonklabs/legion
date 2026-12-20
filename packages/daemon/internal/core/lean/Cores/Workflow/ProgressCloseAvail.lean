@@ -400,6 +400,11 @@ theorem Fields.rejoinAttester {st : Stepping} {ti : Nat} (h : Fields a st) : Fie
   fields_unfold [Workflow.rejoinAttester]
   repeat' fields_step
 
+theorem Fields.returnToJoin {st : Stepping} {ti : Nat} {place : Int64} (h : Fields a st) :
+    Fields a (returnToJoin st ti place) := by
+  fields_unfold [Workflow.returnToJoin]
+  repeat' fields_step
+
 theorem Fields.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Fields a st) : Fields a (takeMerge st t line claim n) := by
   fields_unfold [Workflow.takeMerge]
@@ -434,7 +439,8 @@ theorem Fields.returnLacking {st : Stepping} (h : Fields a st) : Fields a (retur
 
 /-- **What the settle's last pass keeps.** `returnLacking` writes neither Evidence, Attests, Lingers, Beneath, Resting,
 OpenChildren nor Generation, and every task and place that held a run still holds one: it steps by `returnInput`
-(an `enter`, whose runs change only by `putRun` and `awaitChildren`'s `beforeWait` mark) and by `rejoinAttester`. -/
+(an `enter`, whose runs change only by `putRun` and `awaitChildren`'s `beforeWait` mark), by `returnToJoin` (which
+writes no run) and by `rejoinAttester`. -/
 theorem returnLacking_keeps (st : Stepping) :
     let out := returnLacking st
     out.s.evidence = st.s.evidence ∧ out.s.attests = st.s.attests ∧ out.s.lingers = st.s.lingers ∧

@@ -19,7 +19,8 @@ The decided rules:
 
 - `returnsLacking` gains a third case: a task that implements, passed or waiting at the merge's gate, whose own pull
   request moved after its pass (`pullMovedAfterPass`), returns to its last implementation step through the ordinary
-  start (`moved_returns`).
+  start where its join is ready (`moved_returns`), and through a join wait where it is not (`moved_joins`, LEGION's
+  ruling of 2026-12-20 01:54:16Z: #9982's join-ready check, no work reads inputs that have not passed).
 - `rejoinsUnread` takes a task that implements nothing, passed or waiting at the merge's gate, whose own pull request
   moved after its pass: R13's stale-pass rerun, a new join asked (M5) and its own step run again
   (`moved_attester_rejoins`). The merge task at its gate is the task `rejoinsUnread` looks at since GateRules' change
@@ -48,10 +49,19 @@ and that pull request did not merge to main. -/
 def Moved (s : State) (t : Task) : Prop :=
   s.attests = true ∧ s.lingers = false ∧ pullMovedAfterPass t = true ∧ onMain t = false
 
-/-- The decided return case: `t` is `Moved`, implements, and passed or waits for attestation at the merge's gate. -/
+/-- The decided return case: `t` is `Moved`, implements, passed or waits for attestation at the merge's gate, and its
+join is ready: it returns through the ordinary start. -/
 def MovedCase (s : State) (t : Task) : Prop :=
   Moved s t ∧ implements t = true ∧
-    (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true)
+    (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true) ∧
+    (readInputs s t).2 = true
+
+/-- The return case of LEGION's ruling of 2026-12-20 01:54:16Z: `t` is `Moved`, implements, passed or waits for
+attestation at the merge's gate, and its join is not ready: it returns through a join wait (`returnToJoin`). -/
+def MovedJoinCase (s : State) (t : Task) : Prop :=
+  Moved s t ∧ implements t = true ∧
+    (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true) ∧
+    (readInputs s t).2 = false
 
 /-- The decided rejoin case: `t` is `Moved`, passed or waiting for attestation at the merge's gate, implements nothing,
 and its first attesting place is on its line (the place `rejoinAttester` sends it back to). -/
@@ -61,15 +71,33 @@ def MovedAttesterCase (s : State) (t : Task) : Prop :=
 
 instance (s : State) (t : Task) : Decidable (Moved s t) := by unfold Moved; infer_instance
 instance (s : State) (t : Task) : Decidable (MovedCase s t) := by unfold MovedCase; infer_instance
+instance (s : State) (t : Task) : Decidable (MovedJoinCase s t) := by unfold MovedJoinCase; infer_instance
 instance (s : State) (t : Task) : Decidable (MovedAttesterCase s t) := by unfold MovedAttesterCase; infer_instance
 
-/-- The copy's pass names each task of the return case. -/
-theorem returnsLacking_of_movedCase {s : State} {t : Task} (h : MovedCase s t) : returnsLacking s t = true := by
-  obtain ⟨⟨ha, hl, hp, hm⟩, hi, hs⟩ := h
+/-- The statement over a settle pass and a case: from every stepping whose tasks keep the rows' contract, each task in
+the case goes back to its last implementation step through a join wait: running, waiting for its join, its Pass and
+JoinAttempt raised, owed nothing and no start of it emitted (`JoinWaitedBy`). -/
+def JoinsIn (case : State → Task → Prop) (pass : Stepping → Stepping) : Prop :=
+  ∀ st : Stepping, Contract st.s → ∀ j < st.s.tasks.length, case st.s (st.s.tasks.getD j default) →
+    JoinWaitedBy st (pass st) (st.s.tasks.getD j default) ((pass st).s.tasks.getD j default)
+
+/-- The copy's pass names each task of a moved return case, its join ready or not. -/
+theorem returnsLacking_of_moved {s : State} {t : Task} (hM : Moved s t) (hi : implements t = true)
+    (hs : t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true) :
+    returnsLacking s t = true := by
+  obtain ⟨ha, hl, hp, hm⟩ := hM
   unfold returnsLacking
   rcases hs with hs | ⟨hr, hw, hg⟩
   · simp [ha, hl, hp, hm, hi, hs]
   · simp [ha, hl, hp, hm, hi, hr, hw, hg]
+
+/-- The copy's pass names each task of the return case. -/
+theorem returnsLacking_of_movedCase {s : State} {t : Task} (h : MovedCase s t) : returnsLacking s t = true :=
+  returnsLacking_of_moved h.1 h.2.1 h.2.2.1
+
+/-- The copy's pass names each task of the join wait's case. -/
+theorem returnsLacking_of_movedJoinCase {s : State} {t : Task} (h : MovedJoinCase s t) : returnsLacking s t = true :=
+  returnsLacking_of_moved h.1 h.2.1 h.2.2.1
 
 /-- The copy's pass rejoins each task of the rejoin case. -/
 theorem rejoinsUnread_of_movedAttesterCase {s : State} {t : Task} (h : MovedAttesterCase s t) :
@@ -81,10 +109,18 @@ theorem rejoinsUnread_of_movedAttesterCase {s : State} {t : Task} (h : MovedAtte
   · simp [ha, hl, hp, hm, hi, hr, hw, hg]
 
 /-- The copy's settle returns each task that implements, passed or at the merge's gate, whose own pull request moved
-after its pass: from every stepping whose tasks keep the rows' contract, to its last implementation step, its count of
-returns raised, entered there with its start owed or held (LEGION 2026-12-18 08:34Z). -/
+after its pass and whose join is ready: from every stepping whose tasks keep the rows' contract, to its last
+implementation step, its count of returns raised, entered there with its start owed or held (LEGION 2026-12-18
+08:34Z). -/
 theorem moved_returns : ReturnsIn MovedCase returnLacking := fun st hc j hj hu =>
-  ((returnLacking_spec st hc).2.1 j hj).1 (returnsLacking_of_movedCase hu)
+  ((returnLacking_spec st hc).2.1 j hj).1 (returnsLacking_of_movedCase hu) hu.2.2.2
+
+/-- The copy's settle returns each such task whose join is not ready through a join wait (LEGION 2026-12-20
+01:54:16Z): from every stepping whose tasks keep the rows' contract, it stands at its last implementation step, running
+and waiting for its join, its Pass and JoinAttempt raised, owed nothing and no start of it emitted, so its next start
+reads no input that has not passed. -/
+theorem moved_joins : JoinsIn MovedJoinCase returnLacking := fun st hc j hj hu =>
+  ((returnLacking_spec st hc).2.1 j hj).2.2.2.1 (returnsLacking_of_movedJoinCase hu) hu.2.2.2
 
 /-- The copy's settle rejoins each task that implements nothing, passed or at the merge's gate, whose own pull request
 moved after its pass: back at its first attesting place, running, waiting for the join of its next attempt, its Pass
@@ -92,23 +128,32 @@ and JoinAttempt raised (R13's stale-pass rerun, LEGION 2026-12-18 08:34Z). -/
 theorem moved_attester_rejoins : RejoinsIn MovedAttesterCase returnLacking := fun st hc j hj hu =>
   (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_movedAttesterCase hu)).1 hu.2.2.2
 
-/-- The return case as the copy's pass reads it (`UnreadRules.movedCase`) is the decided case. -/
-theorem movedCase_iff (s : State) (t : Task) : movedCase s t = true ↔ MovedCase s t := by
+/-- The return case as the copy's pass reads it (`UnreadRules.movedCase`) is the decided cases: the return through the
+ordinary start where the task's join is ready, the return through a join wait where it is not. -/
+theorem movedCase_iff (s : State) (t : Task) : movedCase s t = true ↔ MovedCase s t ∨ MovedJoinCase s t := by
   constructor
   · intro h
     unfold movedCase at h
     simp only [Bool.and_eq_true] at h
     obtain ⟨⟨⟨⟨⟨ha, hl⟩, hm⟩, hs⟩, hi⟩, hp⟩ := h
-    refine ⟨⟨ha, by simpa using hl, hp, by simpa using hm⟩, hi, ?_⟩
-    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hs
-    rcases hs with hs | ⟨⟨hr, hw⟩, hg⟩
-    · exact Or.inl hs
-    · exact Or.inr ⟨hr, hw, hg⟩
-  · rintro ⟨⟨ha, hl, hp, hm⟩, hi, hs⟩
-    unfold movedCase
-    rcases hs with hs | ⟨hr, hw, hg⟩
-    · simp [ha, hl, hp, hm, hi, hs]
-    · simp [ha, hl, hp, hm, hi, hr, hw, hg]
+    have hM : Moved s t := ⟨ha, by simpa using hl, hp, by simpa using hm⟩
+    have hs' : t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true := by
+      simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hs
+      rcases hs with hs | ⟨⟨hr, hw⟩, hg⟩
+      · exact Or.inl hs
+      · exact Or.inr ⟨hr, hw, hg⟩
+    cases hy : (readInputs s t).2
+    · exact Or.inr ⟨hM, hi, hs', hy⟩
+    · exact Or.inl ⟨hM, hi, hs', hy⟩
+  · rintro (⟨⟨ha, hl, hp, hm⟩, hi, hs, -⟩ | ⟨⟨ha, hl, hp, hm⟩, hi, hs, -⟩)
+    · unfold movedCase
+      rcases hs with hs | ⟨hr, hw, hg⟩
+      · simp [ha, hl, hp, hm, hi, hs]
+      · simp [ha, hl, hp, hm, hi, hr, hw, hg]
+    · unfold movedCase
+      rcases hs with hs | ⟨hr, hw, hg⟩
+      · simp [ha, hl, hp, hm, hi, hs]
+      · simp [ha, hl, hp, hm, hi, hr, hw, hg]
 
 /-- The rejoin case as the copy's pass reads it (`UnreadRules.movedRejoins`), where the task's first attesting place
 is on its line, is the decided case; elsewhere the rejoin leaves the task (`LackingRules.RejoinedBy`). -/
@@ -281,6 +326,8 @@ theorem readAnswer_not_moved {s : State} {i : Nat} {inputs : List Input} (h : Re
 #guard_msgs in #print axioms moved_returns
 /-- info: 'Workflow.PullHeadRules.moved_attester_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moved_attester_rejoins
+/-- info: 'Workflow.PullHeadRules.moved_joins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms moved_joins
 /-- info: 'Workflow.PullHeadRules.movedCase_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms movedCase_iff
 /-- info: 'Workflow.PullHeadRules.movedRejoins_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/

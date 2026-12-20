@@ -519,6 +519,8 @@ MODULES = {
         "Cores.Workflow.Faults.HandOffOpensRun",
         "Cores.Workflow.Faults.HeldForever",
         "Cores.Workflow.Faults.InferredRecorded",
+        "Cores.Workflow.Faults.JoinWaitMootDropped",
+        "Cores.Workflow.Faults.JoinWaitMootOther",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingNamesNothing",
         "Cores.Workflow.Faults.LackingWaits",
@@ -537,6 +539,7 @@ MODULES = {
         "Cores.Workflow.Faults.MergedStands",
         "Cores.Workflow.Faults.MootAnyBy",
         "Cores.Workflow.Faults.MootUnentered",
+        "Cores.Workflow.Faults.MovedStartsUnready",
         "Cores.Workflow.Faults.NoPullRefused",
         "Cores.Workflow.Faults.OnMainHeldForever",
         "Cores.Workflow.Faults.OnMainHolds",
@@ -882,6 +885,12 @@ MODULES = {
     "Cores.Workflow.Faults.InferredRecorded": [
         "Cores.Workflow.Proofs",
     ],
+    "Cores.Workflow.Faults.JoinWaitMootDropped": [
+        "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.JoinWaitMootOther": [
+        "Cores.Workflow.C5",
+    ],
     "Cores.Workflow.Faults.L15": [
         "Cores.Workflow.C5",
         "Cores.Workflow.Proofs",
@@ -945,6 +954,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.MootUnentered": [
         "Cores.Workflow.C5",
+    ],
+    "Cores.Workflow.Faults.MovedStartsUnready": [
+        "Cores.Workflow.Main9982Rules",
     ],
     "Cores.Workflow.Faults.NoPullRefused": [
         "Cores.Workflow.HeldCompletion",

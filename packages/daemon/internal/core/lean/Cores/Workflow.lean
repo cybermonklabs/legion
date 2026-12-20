@@ -32,6 +32,8 @@ import Cores.Workflow.Faults.MootAnyBy
 import Cores.Workflow.Faults.WorkPointCloses
 import Cores.Workflow.Faults.StartPointClosesOther
 import Cores.Workflow.Faults.StartMootUnwithdrawn
+import Cores.Workflow.Faults.JoinWaitMootDropped
+import Cores.Workflow.Faults.JoinWaitMootOther
 import Cores.Workflow.Faults.MootUnentered
 import Cores.Workflow.Faults.SettleStartOpens
 import Cores.Workflow.Faults.AwaitAgentAgain
@@ -109,6 +111,7 @@ import Cores.Workflow.Faults.ReadAnswersUncompared
 import Cores.Workflow.Faults.ReadDigestStale
 import Cores.Workflow.Faults.GateAttesterUnreadWaits
 import Cores.Workflow.Faults.UnreadJoinUnready
+import Cores.Workflow.Faults.MovedStartsUnready
 import Cores.Workflow.Faults.LackingNamesNothing
 import Cores.Workflow.Faults.MergedGateReads
 import Cores.Workflow.Faults.MergedInputTold

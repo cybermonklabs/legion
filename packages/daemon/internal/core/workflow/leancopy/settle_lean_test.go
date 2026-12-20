@@ -269,7 +269,38 @@ func TestLean_Faults_SettleReleaseFirst_refutes(t *testing.T) {
 
 var c5SettleRunEnd = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle",
 	"Workflow.settle_run_end_owes", "Workflow.settle_run_end_coverage", "Workflow.AddsOwes.settleAttestations",
-	"Workflow.AddsOwes.releaseHeldRetro", "Workflow.AddsOwes.joinCarried")
+	"Workflow.AddsOwes.releaseHeldRetro", "Workflow.AddsOwes.joinCarried", "Workflow.joinWait_moot_exact")
+
+func TestLean_joinWait_moot_exact(t *testing.T) {
+	c5SettleRunEnd.Check(t, "Workflow.joinWait_moot_exact")
+}
+
+var faultsJoinWaitMootDropped = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.JoinWaitMootDropped",
+	"Workflow.Faults.JoinWaitMootDropped.refutes", "Workflow.Faults.JoinWaitMootDropped.control",
+	"Workflow.Faults.JoinWaitMootDropped.control_ok")
+
+func TestLean_Faults_JoinWaitMootDropped_refutes(t *testing.T) {
+	faultsJoinWaitMootDropped.Check(t, "Workflow.Faults.JoinWaitMootDropped.refutes")
+}
+
+func TestLean_Faults_JoinWaitMootDropped_control(t *testing.T) {
+	faultsJoinWaitMootDropped.Check(t, "Workflow.Faults.JoinWaitMootDropped.control")
+}
+
+func TestLean_Faults_JoinWaitMootDropped_control_ok(t *testing.T) {
+	faultsJoinWaitMootDropped.Check(t, "Workflow.Faults.JoinWaitMootDropped.control_ok")
+}
+
+var faultsJoinWaitMootOther = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.JoinWaitMootOther",
+	"Workflow.Faults.JoinWaitMootOther.refutes", "Workflow.Faults.JoinWaitMootOther.control")
+
+func TestLean_Faults_JoinWaitMootOther_refutes(t *testing.T) {
+	faultsJoinWaitMootOther.Check(t, "Workflow.Faults.JoinWaitMootOther.refutes")
+}
+
+func TestLean_Faults_JoinWaitMootOther_control(t *testing.T) {
+	faultsJoinWaitMootOther.Check(t, "Workflow.Faults.JoinWaitMootOther.control")
+}
 
 func TestLean_settle_run_end_owes(t *testing.T) {
 	c5SettleRunEnd.Check(t, "Workflow.settle_run_end_owes")

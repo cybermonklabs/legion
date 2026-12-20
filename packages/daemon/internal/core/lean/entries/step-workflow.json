@@ -501,6 +501,16 @@
       "test": "TestLean_AddsOwes_joinCarried"
     },
     {
+      "name": "Workflow.joinWait_moot_exact",
+      "module": "Cores.Workflow.C5Settle",
+      "test": "TestLean_joinWait_moot_exact"
+    },
+    {
+      "name": "Workflow.Faults.JoinWaitMootDropped.control_ok",
+      "module": "Cores.Workflow.Faults.JoinWaitMootDropped",
+      "test": "TestLean_Faults_JoinWaitMootDropped_control_ok"
+    },
+    {
       "name": "Workflow.Faults.ReleaseKeepsOwed.refutes",
       "module": "Cores.Workflow.Faults.ReleaseKeepsOwed",
       "test": "TestLean_Faults_ReleaseKeepsOwed_refutes"
@@ -6031,6 +6041,11 @@
       "test": "TestLean_Main9982Rules_unready_cases"
     },
     {
+      "name": "Workflow.Main9982Rules.moved_waits_for_join",
+      "module": "Cores.Workflow.Main9982Rules",
+      "test": "TestLean_Main9982Rules_moved_waits_for_join"
+    },
+    {
       "name": "Workflow.Main9982Rules.lackingInputs_mem",
       "module": "Cores.Workflow.Main9982Rules",
       "test": "TestLean_Main9982Rules_lackingInputs_mem"
@@ -8720,6 +8735,26 @@
       "valid_test": "TestLean_Faults_StartMootUnwithdrawn_unchanged"
     },
     {
+      "id": "c5-join-wait-moot-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.JoinWaitMootDropped",
+      "refutes": "Workflow.moot_only_at_withdrawal",
+      "witness": "Workflow.Faults.JoinWaitMootDropped.refutes",
+      "test": "TestLean_Faults_JoinWaitMootDropped_refutes",
+      "valid": "Workflow.Faults.JoinWaitMootDropped.control",
+      "valid_test": "TestLean_Faults_JoinWaitMootDropped_control"
+    },
+    {
+      "id": "c5-join-wait-moot-other",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.JoinWaitMootOther",
+      "refutes": "Workflow.moot_only_at_withdrawal",
+      "witness": "Workflow.Faults.JoinWaitMootOther.refutes",
+      "test": "TestLean_Faults_JoinWaitMootOther_refutes",
+      "valid": "Workflow.Faults.JoinWaitMootOther.control",
+      "valid_test": "TestLean_Faults_JoinWaitMootOther_control"
+    },
+    {
       "id": "c5-start-close-unopened",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.StartMootUnwithdrawn",
@@ -10315,6 +10350,16 @@
       "test": "TestLean_Faults_UnreadJoinUnready_refutes",
       "valid": "Workflow.Faults.UnreadJoinUnready.control",
       "valid_test": "TestLean_Faults_UnreadJoinUnready_control"
+    },
+    {
+      "id": "moved-starts-unready",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MovedStartsUnready",
+      "refutes": "Workflow.Main9982Rules.moved_waits_for_join",
+      "witness": "Workflow.Faults.MovedStartsUnready.refutes",
+      "test": "TestLean_Faults_MovedStartsUnready_refutes",
+      "valid": "Workflow.Faults.MovedStartsUnready.control",
+      "valid_test": "TestLean_Faults_MovedStartsUnready_control"
     },
     {
       "id": "lacking-names-nothing",

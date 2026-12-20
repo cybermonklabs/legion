@@ -564,6 +564,11 @@ theorem KeepsPast.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsPast a x)
   ok_unfold [Workflow.rejoinAttester]
   repeat' kp_step
 
+theorem KeepsPast.returnToJoin {a x : Stepping} {ti : Nat} {place : Int64} (h : KeepsPast a x) :
+    KeepsPast a (returnToJoin x ti place) := by
+  ok_unfold [Workflow.returnToJoin]
+  repeat' kp_step
+
 theorem KeepsPast.joinCarried {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
   repeat' kp_step
@@ -743,7 +748,9 @@ theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast
       show KeepsPast a (lackingStep x.s t p)
       unfold lackingStep
       split
-      · exact KeepsPast.returnMoved hp
+      · split
+        · exact KeepsPast.returnMoved hp
+        · exact KeepsPast.returnToJoin hp
       · split
         · exact KeepsPast.rejoinAttester hp
         · exact hp

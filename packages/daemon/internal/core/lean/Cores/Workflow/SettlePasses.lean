@@ -569,10 +569,10 @@ keeping the event's time, `OpenRuns` and the settings, repeated until a pass cha
 the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false (`HeldReleased`); then each carried join
 is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input, and each
 task that implements, passed or at the merge's gate, no run of which stands at its place in the current generation
-(LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
-task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`
-states). Each pass works on the stepping the pass before it left, and the `Settle`'s state and effects are the last
-one's.
+(LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, through a join wait
+where its join is not ready (`returnToJoin`, LEGION 2026-12-20 01:54:16Z), and each such passed task that implements
+nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec` states). Each pass works on
+the stepping the pass before it left, and the `Settle`'s state and effects are the last one's.
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.
 -/

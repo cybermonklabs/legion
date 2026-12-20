@@ -24,7 +24,8 @@ that implements nothing is rejoined.
   (`UnreadRules.movedRejoins`, the same decision on `PullMovedAfterPass`, `PullHeadRules.moved_attester_rejoins`); no
   task is in the first two.
 - `returnLacking_gate_frame`: from every stepping no task of which is in a decided case, the pass is the pass before
-  the decisions (`passedRejoinPass`, the copy at e35f4e35), state and effects.
+  the decisions (`passedRejoinPass`, the copy at e35f4e35 with the return through a join wait of LEGION's ruling of
+  2026-12-20 01:54:16Z, which this decision does not touch), state and effects.
 - `merged_stays`: a task whose own pull request merged to main, a task waiting at its merge's gate among them, is
   neither returned nor rejoined by the pass: at its gate it stands as merged (`MergedGate.lean`).
 -/
@@ -110,12 +111,15 @@ theorem rejoin_cases_disjoint (s : State) (t : Task) : (passedRejoins s t && gat
 /-- One pass of the loop of the settle's last pass before the decision (`passedRejoinPass`). -/
 def passedRejoinStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
-    returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
+    if (readInputs s0 t).2 = true then returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
+    else returnToJoin p (taskIndex p.s.tasks t.id).1 (lastImplementation (lackingTask p t))
   else if passedRejoins s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
   else p
 
 /-- The settle's last pass before the decision: the copy's `returnLacking` at e35f4e35, which rejoins only a passed
-task (`passedRejoins`). -/
+task (`passedRejoins`), with the return of a task whose join is not ready through a join wait (`returnToJoin`, LEGION
+2026-12-20 01:54:16Z): the frame below isolates the decision of 2026-12-18 08:34Z, so its pass before returns as the
+copy returns now. -/
 def passedRejoinPass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -124,7 +128,10 @@ def passedRejoinPass (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
+      if (readInputs s0 t).2 then
+        st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
+      else
+        st := returnToJoin st (taskIndex st.s.tasks t.id).1 (lastImplementation u)
     else if passedRejoins s0 t then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
@@ -139,7 +146,9 @@ theorem passedRejoinPass_eq (st : Stepping) :
   · refine congrArg Id.run (forIn_congr_body _ _ fun t p => ?_)
     unfold passedRejoinStep
     split
-    · rw [← returnInput_moved]
+    · split
+      · rw [← returnInput_moved]
+      · rfl
     · split <;> rfl
 
 /-- From every stepping no task of which is in a decided case, the settle's last pass is the pass before the
@@ -171,7 +180,7 @@ theorem merged_stays (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st
     unfold rejoinsUnread
     rw [hm]
     simp
-  exact ((returnLacking_spec st hc).2.1 j hj).2.2 hr hu
+  exact ((returnLacking_spec st hc).2.1 j hj).2.2.1 hr hu
 
 /--
 info: 'Workflow.GateUnreadRules.gate_attester_unread_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]

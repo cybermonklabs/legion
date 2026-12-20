@@ -37,8 +37,10 @@ and every event:
   its start (`await_agent`), each only where the event enters that task at that place (`MergeEntered`) and that
   role is the role of the input task's step there (`C5Frames.RoleNamed`); asks it to rejoin, only at an event
   that runs the settle pass (`C5Frames.JoinedByEvent`; whom that pass rejoins, the settle statement fixes at a
-  `Settle` of a state whose task ids are distinct, and the report statement states at a report); takes its
-  merge at a merging step of
+  `Settle` of a state whose task ids are distinct, and the report statement states at a report); returns it through
+  a join wait, by a join of it with the join-wait reason at its last implementation step, only at a `Settle`
+  (`JoinWaitByEvent`, LEGION 2026-12-20 01:54:16Z; `joinWait_moot_exact`, `C5Settle.lean`: the step leaves that task
+  running and waiting for that join); takes its merge at a merging step of
   that role, or enters a merge place after the pull request merged into the issue base, each only where the
   event enters that task at that place; or by `Core.RunEnd` where a `Settle` or `SettleStart` ends its run, a
   `stopped` `end_step` of its task, role and entry above 0 (`RunEnded`; by the input rule
@@ -67,9 +69,9 @@ The proof shows that every stepping the step passes through is `Ok`: the issue, 
 keys and the generation kept, every owed task owed before the step or by an owe effect of it, every held
 start open, and the effects so far `Good`, (a) to (c) on their own. `ok_step` proves a helper keeps `Ok`
 by the head of each term of its body; the places a helper withdraws tasks (`enterReady`, a busy entry's
-`waitAgent`, `rejoinAttester`) and the one place it rewrites an emitted owe (`returnAttested`) have their own
-lemmas. An entry moots its task's held starts before it emits the owe or the `await_agent` that withdraws them:
-between the two the stepping is `Pending`, and the block's lemma checks the cause in its tail. The held start's
+`waitAgent`, `rejoinAttester`, `returnToJoin`) and the one place it rewrites an emitted owe (`returnAttested`) have
+their own lemmas. An entry moots its task's held starts before it emits the owe or the `await_agent` that withdraws
+them: between the two the stepping is `Pending`, and the block's lemma checks the cause in its tail. The held start's
 loops are proved by `forIn_inv`.
 -/
 
@@ -188,13 +190,24 @@ def RunEnded (e : Event) (effs : List Effect) (o : Owed) : Prop :=
     ∃ g ∈ effs, g.kind = EffectEndStep ∧ g.step.result = ResultStopped ∧ g.step.task = o.task ∧
       g.step.role = o.role ∧ g.step.entry = o.entry
 
+/-- The join the settle's last pass asks where it returns `task` through a join wait (`returnToJoin`, LEGION
+2026-12-20 01:54:16Z), at `place`: the obligation counterpart of the rejoin's `C5Frames.JoinedByEvent` for the join-wait
+return. The event is a `Settle` (only `settle` runs that pass) of a plan that attests and does not linger, and `task` is
+a task of the input that implements, whose last implementation step `place` is a step of its line. Whom that pass
+returns so, the settle statement `SettlePassesAt` fixes, as it fixes whom it rejoins; `joinWait_moot_exact`
+(`C5Settle.lean`) states what the step leaves of such a task. -/
+def JoinWaitByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
+  e.kind = EventSettle ∧ s.attests = true ∧ s.lingers = false ∧
+    ∃ t ∈ s.tasks, t.id = task ∧ implements t = true ∧ place = lastImplementation t ∧ (stepAt t place).2 = true
+
 /-- A step moot names a task owed before the step or by an owe effect in it, by the cause of its word: an owe or a
 held start of its place and role, where the event enters that task at that place (`MergeEntered`) and that role is
 the role of the input task's step there (`C5Frames.RoleNamed`); a join of it, at an event that runs the settle pass
-(`C5Frames.JoinedByEvent`); a taken merge of its place and role at a merging step of that role, or a merge into the
-issue base of it, each where the event enters it there; its attestation wait at its place and role
-(`AttestWaitCause`); the end of its run at a settle; or, no longer wanted, its task's move off its place
-(`LeaveCause`). No step stops a task (`NoStop`). -/
+(`C5Frames.JoinedByEvent`); a join of it with the join-wait reason (`movedHeadJoinReason`) at its last implementation
+step, at a `Settle` (`JoinWaitByEvent`: the return through a join wait, LEGION 2026-12-20 01:54:16Z); a taken merge of
+its place and role at a merging step of that role, or a merge into the issue base of it, each where the event enters
+it there; its attestation wait at its place and role (`AttestWaitCause`); the end of its run at a settle; or, no longer
+wanted, its task's move off its place (`LeaveCause`). No step stops a task (`NoStop`). -/
 def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
   ∃ o, (o ∈ s.owed ∨ OwedBy effs o) ∧
     f.moot = { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
@@ -203,7 +216,9 @@ def StepMootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop 
        ((∃ g ∈ effs, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = o.task ∧
            g.owe.place = o.place ∧ g.owe.role = o.role ∧ MergeEntered s e o.task o.place ∧
            C5Frames.RoleNamed s o.task o.place o.role ∨
-         g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task) ∨
+         g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task ∨
+         g.kind = EffectJoin ∧ g.join.task = o.task ∧ g.join.reason = movedHeadJoinReason ∧
+           JoinWaitByEvent s e o.task g.join.place) ∨
         MergeTakeCause s effs o ∧ MergeEntered s e o.task o.place ∨
         MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
         AttestWaitCause s e o) ∨
@@ -1628,7 +1643,9 @@ def Answered (s : State) (e : Event) (by_ : Core.Withdrawal) (tail : List Effect
       ((∃ g ∈ tail, (g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = o.task ∧
           g.owe.place = o.place ∧ g.owe.role = o.role ∧ MergeEntered s e o.task o.place ∧
           C5Frames.RoleNamed s o.task o.place o.role ∨
-        g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task) ∨
+        g.kind = EffectJoin ∧ g.join.task = o.task ∧ C5Frames.JoinedByEvent s e o.task ∨
+        g.kind = EffectJoin ∧ g.join.task = o.task ∧ g.join.reason = movedHeadJoinReason ∧
+          JoinWaitByEvent s e o.task g.join.place) ∨
         MergeTakeCause s tail o ∧ MergeEntered s e o.task o.place ∨
         MergeBaseCause s e o ∧ MergeEntered s e o.task o.place ∨
         AttestWaitCause s e o) ∨
@@ -2203,7 +2220,65 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
     case hw =>
       intro o _ hmo
       exact Or.inl ⟨rfl, Or.inl ⟨_, List.mem_singleton_self _,
-        Or.inr ⟨rfl, (beq_iff_eq.mp hmo).symm, by rw [beq_iff_eq.mp hmo]; exact hj⟩⟩⟩
+        Or.inr (Or.inl ⟨rfl, (beq_iff_eq.mp hmo).symm, by rw [beq_iff_eq.mp hmo]; exact hj⟩)⟩⟩
+    case hlines =>
+      simp only [emit_eq, mootOwed_eq]
+      exact C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)
+
+/-- The settle's last pass's return of a task that implements through a join wait (`returnToJoin`, LEGION
+2026-12-20 01:54:16Z), to its last implementation step `place`, at a `Settle` with attestation on (`hev`, `ha`, `hl`):
+its join, of the join-wait reason, answers for the task's withdrawn owed work (`JoinWaitByEvent`). It is the rejoin's
+proof without the clear of the rejoined round. -/
+theorem Ok.returnToJoin {st : Stepping} {ti : Nat} {place : Int64} (h : Ok s e A st)
+    (hev : e.kind = EventSettle) (ha : s.attests = true) (hl : s.lingers = false)
+    (hp : place = lastImplementation (st.s.tasks.getD ti default)) (h0 : place ≠ 0) :
+    Ok s e A (returnToJoin st ti place) := by
+  unfold Workflow.returnToJoin
+  simp only [Id.run_pure, Id.run_bind, id_pure, id_run]
+  split
+  · exact h
+  · rename_i hg
+    have hok : (stepAt (st.s.tasks.getD ti default) place).2 = true := by simpa using hg
+    have hj : JoinWaitByEvent s e (st.s.tasks.getD ti default).id place := by
+      refine ⟨hev, ha, hl, ?_⟩
+      rcases C5Frames.linked_getD h.lines ti with ⟨hnil, -⟩ | ⟨original, ho, hid, hline, -, -⟩
+      · exfalso
+        have himp : implements (st.s.tasks.getD ti default) = false := by
+          unfold implements; rw [hnil]; rfl
+        exact h0 (hp.trans (lastImplementation_of_implements himp))
+      · have hlast : lastImplementation (st.s.tasks.getD ti default) = lastImplementation original :=
+          lastImplementation_line hline.symm
+        refine ⟨original, ho, hid, ?_, hp.trans hlast, ?_⟩
+        · cases himp : implements original
+          · exact absurd (hp.trans (hlast.trans (lastImplementation_of_implements himp))) h0
+          · rfl
+        · unfold stepAt; rw [hline]; exact hok
+    refine ok_of_block (m := fun o => o.task == (st.s.tasks.getD ti default).id) (by_ := Core.EntrySuperseded)
+      (tail := [?j]) h ?hi ?ho ?ha ?heff ?howed ?hp ?hk ?hw ?hlines
+        (by simpa only [emit_eq, mootOwed_eq] using h.pull) (WaitersFrom.of_eq (by simp only [emit_eq, mootOwed_eq]))
+    case heff =>
+      simp only [emit_eq, mootOwed_eq, List.append_assoc]
+      rfl
+    case hi => simp only [emit_eq, mootOwed_eq, h.issue]
+    case ho => simp only [emit_eq, mootOwed_eq, h.owner]
+    case ha => simp only [emit_eq, mootOwed_eq, h.applied]
+    case howed =>
+      intro o hoo
+      simp only [emit_eq, mootOwed_eq, List.mem_filter] at hoo
+      exact Or.inl hoo.1
+    case hp =>
+      exact paired_cons_plain (show EffectJoin ≠ EffectOpen by decide)
+        (expects_none (show ¬ (EffectJoin = EffectOweTask ∨ EffectJoin = EffectOweEntry) by decide)
+          (show EffectJoin ≠ EffectAwaitAgent by decide)) trivial
+    case hk =>
+      intro f hf
+      simp only [List.mem_singleton] at hf
+      subst hf
+      exact ⟨show EffectJoin ≠ EffectClose by decide, show EffectJoin ≠ EffectMoot by decide⟩
+    case hw =>
+      intro o _ hmo
+      exact Or.inl ⟨rfl, Or.inl ⟨_, List.mem_singleton_self _,
+        Or.inr (Or.inr ⟨rfl, (beq_iff_eq.mp hmo).symm, rfl, by rw [beq_iff_eq.mp hmo]; exact hj⟩)⟩⟩
     case hlines =>
       simp only [emit_eq, mootOwed_eq]
       exact C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)
@@ -2289,11 +2364,16 @@ theorem MootOK.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {f :
       rcases hw with ⟨g, hg, hr⟩ | hmt | h
       · obtain ⟨g', hg', he⟩ := mem_strip hm hg
         refine Or.inl ⟨g', hg', ?_⟩
-        rcases hr with ⟨h1, h2, h3, h4, h5⟩ | ⟨h1, h2, h6⟩
+        rcases hr with ⟨h1, h2, h3, h4, h5⟩ | ⟨h1, h2, h6⟩ | ⟨h1, h2, h7, h8⟩
         · have hk : g'.kind = g.kind := congrArg (fun x => x.kind) he
           exact Or.inl ⟨hk ▸ h1, (congrArg (fun x => x.owe.task) he).trans h2,
             (congrArg (fun x => x.owe.place) he).trans h3, (congrArg (fun x => x.owe.role) he).trans h4, h5⟩
-        · exact Or.inr ⟨(congrArg (fun x => x.kind) he).trans h1, (congrArg (fun x => x.join.task) he).trans h2, h6⟩
+        · exact Or.inr (Or.inl ⟨(congrArg (fun x => x.kind) he).trans h1,
+            (congrArg (fun x => x.join.task) he).trans h2, h6⟩)
+        · have hp : g'.join.place = g.join.place := congrArg (fun x => x.join.place) he
+          exact Or.inr (Or.inr ⟨(congrArg (fun x => x.kind) he).trans h1,
+            (congrArg (fun x => x.join.task) he).trans h2, (congrArg (fun x => x.join.reason) he).trans h7,
+            by rw [hp]; exact h8⟩)
       · obtain ⟨⟨⟨g, hg, h1, h2, h3, h4⟩, hmg⟩, hen⟩ := hmt
         obtain ⟨g', hg', he⟩ := mem_strip hm hg
         exact Or.inr (Or.inl ⟨⟨⟨g', hg', (congrArg (fun x => x.kind) he).trans h1,
@@ -2621,8 +2701,9 @@ theorem Ok.returnMoved {p : Stepping} {id : String} {why : FailedInput} (h : Ok 
        exact ⟨_, stands_put' (taskIndex_self hl) rfl⟩)
     | (exfalso; simp_all)
 
-/-- A `Settle`'s last pass: each task it returns enters at its last implementation (`InputReturnEntry`), and each task
-it rejoins (LEGION's decision of 2026-12-17 08:05Z) is rejoined as the attestation settle rejoins a task. -/
+/-- A `Settle`'s last pass: each task it returns enters at its last implementation (`InputReturnEntry`), or, where its
+join is not ready, waits for its join there (`Ok.returnToJoin`, LEGION 2026-12-20 01:54:16Z), and each task it
+rejoins (LEGION's decision of 2026-12-17 08:05Z) is rejoined as the attestation settle rejoins a task. -/
 theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) :
     Ok s e A (returnLacking st) := by
   rw [returnLacking_eq]
@@ -2643,7 +2724,9 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
       have h0 : lastImplementation (lackingTask p t) ≠ 0 := by
         simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hcond
         exact hcond.2
-      exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr he, hat⟩
+      split
+      · exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr he, hat⟩
+      · exact Ok.returnToJoin hp he hat hal rfl h0
     · split
       · exact Ok.rejoinAttester hp (Or.inr he) hat hal
       · exact hp

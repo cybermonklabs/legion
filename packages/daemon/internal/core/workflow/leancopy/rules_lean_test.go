@@ -1919,6 +1919,8 @@ var main9982Rules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Main9982R
 	"Workflow.Main9982Rules.uncompared_read_due",
 	"Workflow.Main9982Rules.completion_reads_no_digest",
 	"Workflow.Main9982Rules.unread_waits_for_join",
+	"Workflow.Main9982Rules.unready_cases",
+	"Workflow.Main9982Rules.moved_waits_for_join",
 	"Workflow.Main9982Rules.lackingInputs_mem",
 	"Workflow.Main9982Rules.start_names_lacking",
 	"Workflow.Main9982Rules.merged_gate_asks_no_read",
@@ -1939,6 +1941,14 @@ func TestLean_Main9982Rules_completion_reads_no_digest(t *testing.T) {
 
 func TestLean_Main9982Rules_unread_waits_for_join(t *testing.T) {
 	main9982Rules.Check(t, "Workflow.Main9982Rules.unread_waits_for_join")
+}
+
+func TestLean_Main9982Rules_unready_cases(t *testing.T) {
+	main9982Rules.Check(t, "Workflow.Main9982Rules.unready_cases")
+}
+
+func TestLean_Main9982Rules_moved_waits_for_join(t *testing.T) {
+	main9982Rules.Check(t, "Workflow.Main9982Rules.moved_waits_for_join")
 }
 
 func TestLean_Main9982Rules_lackingInputs_mem(t *testing.T) {
@@ -2079,6 +2089,18 @@ func TestLean_Faults_UnreadJoinUnready_control(t *testing.T) {
 
 func TestLean_Faults_UnreadJoinUnready_refutes(t *testing.T) {
 	faultsUnreadJoinUnready.Check(t, "Workflow.Faults.UnreadJoinUnready.refutes")
+}
+
+var faultsMovedStartsUnready = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MovedStartsUnready",
+	"Workflow.Faults.MovedStartsUnready.control",
+	"Workflow.Faults.MovedStartsUnready.refutes")
+
+func TestLean_Faults_MovedStartsUnready_control(t *testing.T) {
+	faultsMovedStartsUnready.Check(t, "Workflow.Faults.MovedStartsUnready.control")
+}
+
+func TestLean_Faults_MovedStartsUnready_refutes(t *testing.T) {
+	faultsMovedStartsUnready.Check(t, "Workflow.Faults.MovedStartsUnready.refutes")
 }
 
 var faultsLackingNamesNothing = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LackingNamesNothing",
