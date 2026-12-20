@@ -1636,7 +1636,6 @@ func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nat
 		return err
 	}
 	js = c.readsOwnRefusals(conn, js)
-	c.createRetentionDurableFirstLogged(ctx, conn, js)
 	if err := c.ensureStream(ctx, js, defaultsAnUnsetCap, at); err != nil {
 		return err
 	}
