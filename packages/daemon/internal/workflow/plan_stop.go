@@ -400,8 +400,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // close's read returns at once (closeChecksRead reads the phase verifying), so does the judge of a
 // next change (startChangeIfDue), and a todo releases no stopped task while a task verifies
 // (releaseHeldRoot). No task of the issue runs while its merged work verifies; a version that adds a
-// task opens its next change, and one that removes the task drops it. It is the one check of that
-// rule, so a switch that only warns can make it a log line.
+// task opens its next change, and one that removes the task drops it.
 func (e *Engine) stopWhileVerifyingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (*intake.Refusal, error) {
 	if issue.OwnState != record.IssueVerifying {
 		return nil, nil
