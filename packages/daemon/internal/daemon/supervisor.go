@@ -61,6 +61,11 @@ type supervisor struct {
 	// the production bound, bootCallBound, reported to no one (a zero plan's claimCall), and
 	// openSupervision sets the plan's (plan.claimCall).
 	claimCall func(ctx context.Context, call string) (context.Context, context.CancelFunc)
+	// worksCurrentRun is the workflow's answer to whether a claim still works its issue's current
+	// run (workflowRuntime.worksCurrentRun, plan.worksCurrentRun), which claimBackgroundWork asks of
+	// every other claim whose background work would hold an adoption. nil, for a daemon with no
+	// workflow and a supervisor a test builds with none, answers that every claim does.
+	worksCurrentRun func(ctx context.Context, c supervise.Claim) (bool, error)
 	// finals is each write of a launch's final totals (supervision.keepFinal), which a fact's read
 	// of its agents' totals waits for (workflowRuntime.readTotals).
 	finals pendingFinals
@@ -175,6 +180,16 @@ func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, 
 // in the copy its agent works in, which the task's prompt would move, and the copy they run in
 // would then read as free to the next claim that adopts it.
 //
+// Another claim holds, too, only while it still works the issue's current run (worksCurrentRun):
+// the architect always, and a worker while it works an open step of that run that is not its
+// retro. A worker whose step has ended, one in its retro beside the merge or after it, and one
+// that works no step of the issue's run now are passed over, whatever their reports say. A worker
+// that handed off while a subagent or job of its own still writes in the shared copy so no longer
+// holds the next role's task: the adoption runs under it, and what it writes after the adoption
+// lands in the next role's commit. A job such as a watcher can run for as long as its session
+// lives, and its report would otherwise hold every later phase task of the issue with no end. Its
+// turns still hold, through claimInTurn, and each turn's end lets the held task go (wakeIssue).
+//
 // With no running report, the first claim still owed its last turn's report (awaitsTurnReport)
 // holds from that turn's end, marked AwaitingReport, until that end plus turnEndReportGrace
 // (RetryAt), where the waiting machine decides its adoption again (supervise's
@@ -194,13 +209,25 @@ func (s *supervisor) claimBackgroundWork(ctx context.Context, adoption supervise
 		if err != nil {
 			return supervise.AdoptionBackgroundHold{}, err
 		}
-		if held && report.Background {
+		running := held && report.Background
+		owed := !running && awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now)
+		if !running && !owed {
+			continue
+		}
+		if c.Token != adoption.Claim && s.worksCurrentRun != nil {
+			works, err := s.worksCurrentRun(ctx, c)
+			if err != nil {
+				return supervise.AdoptionBackgroundHold{}, err
+			}
+			if !works {
+				continue
+			}
+		}
+		if running {
 			return supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: report.Kinds, Since: report.At}, nil
 		}
-		if awaiting.Holder == "" && awaitsTurnReport(&c, report.At, now) {
-			awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
-				AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
-		}
+		awaiting = supervise.AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Since: c.LastTurnEnd,
+			AwaitingReport: true, RetryAt: c.LastTurnEnd.Add(turnEndReportGrace)}
 	}
 	return awaiting, nil
 }

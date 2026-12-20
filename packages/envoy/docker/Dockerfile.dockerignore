@@ -10,6 +10,13 @@
 **/dist
 **/build
 **/coverage
+# The Dispatch API aggregates that a developer's root `bun install` writes (its postinstall runs
+# packages/contracts/scripts/gen-api.ts), which no build of this image reads; the root .dockerignore
+# leaves them out too.
+packages/contracts/schemas/dispatch-openapi.json
+packages/contracts/schemas/dispatch-openapi-v2.json
+packages/contracts/src/dispatch-api.generated.ts
+packages/contracts/src/dispatch-api-v2.generated.ts
 *.log
 # An operator's untracked environment files (.env, .env.local and the like, which .gitignore
 # ignores anywhere), at the root and under every directory a COPY takes whole.
