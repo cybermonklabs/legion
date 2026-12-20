@@ -4,6 +4,7 @@ package store_test
 
 import (
 	"errors"
+	"log/slog"
 	"slices"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -147,4 +149,66 @@ func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 		"gap "+native.GapKindStreamReplaced,
 		copyAt(notifications, s2), copyAt(notifications, s3),
 		native.MarkerRebuildComplete)
+}
+
+func TestTheTakeoverListsItsStateKeysBesideTheWitnessScan(t *testing.T) {
+	w := startWorld(t)
+	conn, js, proxy := w.fanout(t, 0)
+	a, err := store.Acquire(testnats.Context(t), conn, admitted(t, js, config(0, holderA)))
+	if err != nil {
+		t.Fatalf("acquire the partition: %v", err)
+	}
+	_, witness, err := a.WitnessCheckpoint(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("witness the checkpoint: %v", err)
+	}
+	proxy.TakeSubjects(t)
+	scan := proxy.Withhold(fanouttest.MessageGet(fanouttest.StateStream),
+		fanouttest.NextRead(1, fanouttest.StateSubject(">")))
+	done := make(chan error, 1)
+	ctx := testnats.Context(t)
+	go func() {
+		_, err := store.ReadState(ctx, &bus.Client{Conn: conn}, slog.Default(), witness, "context.")
+		done <- err
+	}()
+	testwait.Receive(t, "the witness scan's first read", scan.Held())
+	fanouttest.RequireTogether(t, proxy, []string{fanouttest.StreamInfo(fanouttest.StateStream)})
+	scan.Release()
+	if err := testwait.Receive(t, "the scan and its key listing", done); err != nil {
+		t.Fatalf("read the witnessed state with its key listing: %v", err)
+	}
+}
+
+func TestTheTakeoverDoesNotReadStateWrittenAboveItsWitness(t *testing.T) {
+	w := startWorld(t)
+	conn, js, proxy := w.fanout(t, 0)
+	a, err := store.Acquire(testnats.Context(t), conn, admitted(t, js, config(0, holderA)))
+	if err != nil {
+		t.Fatalf("acquire the partition: %v", err)
+	}
+	_, witness, err := a.WitnessCheckpoint(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("witness the checkpoint: %v", err)
+	}
+	ctx := testnats.Context(t)
+	index := proxy.Withhold(fanouttest.StreamInfo(fanouttest.StateStream),
+		fanouttest.IndexRead(fanouttest.StateSubject("context.>")))
+	scan := proxy.Withhold(fanouttest.MessageGet(fanouttest.StateStream),
+		fanouttest.NextRead(1, fanouttest.StateSubject(">")))
+	done := make(chan error, 1)
+	go func() {
+		_, err := store.ReadState(ctx, &bus.Client{Conn: conn}, slog.Default(), witness, "context.")
+		done <- err
+	}()
+	testwait.Receive(t, "the state's index request", index.Held())
+	testwait.Receive(t, "the witness scan's first read", scan.Held())
+	if _, err := w.ops.Leader(fanouttest.StateStream).PublishIfLastSubjectSequence(ctx, fanouttest.StateStream,
+		bus.SubjectWrite{Subject: fanouttest.StateSubject("context.later"), Data: []byte("{}")}, "", 0); err != nil {
+		t.Fatalf("store state after the witness: %v", err)
+	}
+	index.Release()
+	scan.Release()
+	if err := testwait.Receive(t, "the state read after a key moved above its witness", done); !errors.Is(err, store.ErrUndecided) {
+		t.Fatalf("the state read answered %v, want it undecided rather than taking state above witness %d", err, witness)
+	}
 }

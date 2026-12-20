@@ -56,6 +56,13 @@ const streamSourceHeader = "Nats-Stream-Source"
 // the core applies nothing of it, and a later read of the same bytes refuses it again.
 var ErrHeadRefused = errors.New("store: a sourced head the head codec refuses")
 
+// ErrKeyUnavailable is wrapped by the error of a read of a key whose stream's per-subject index
+// (STREAM.INFO with the key's subject as its filter) counts a message, while the key's read at the
+// stream's leader and one read again both answer no message: the stream holds the key and does not
+// hand it over. The step that needs the key stops and is taken again later; nothing is decided on
+// the key being absent.
+var ErrKeyUnavailable = errors.New("store: a key the stream's index lists reads as no message")
+
 // ContextBucket reads the values of envoy_context_records, and the prefix its heads are read under.
 type ContextBucket interface {
 	// Value is key's value and true, or false where the bucket holds none: no message, or a delete

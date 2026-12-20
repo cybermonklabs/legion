@@ -68,7 +68,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
-	"math/rand/v2"
 	"slices"
 	"strconv"
 	"sync"
@@ -301,12 +300,14 @@ func (a *Arm) Counts() Counts {
 
 // Run contends for partitions, at once and each ContendEvery after, and runs each it acquires in a
 // goroutine of its own, until ctx ends; then it waits for each partition's loop to end, leaving
-// each partition it owns for Drain, and returns. A round reads the liveness bucket once, unless
-// the arm runs every partition: a partition whose liveness key holds no value has no live owner,
-// and the arm acquires it while it runs fewer partitions than its share, the partition count over
-// the replicas the bucket names live with this one, rounded up. Before each acquisition it waits a
-// random part of a round and reads the bucket again, so replicas that start together share the
-// partitions out.
+// each partition it owns for Drain, and returns. A round reads every partition's liveness key at
+// once, unless the arm runs every partition: a partition whose key holds no value has no live
+// owner, and the arm acquires every such partition at once, each acquisition in a goroutine of its
+// own, so each takeover's round trips run beside the others' rather than after them, and the round
+// ends once each acquisition has. A round starts at most one acquisition for each partition. No
+// wait comes before an acquisition's opening reads, which read the partition's key again with the
+// key's index (Acquisition.CheckLiveness): replicas that start together meet at the owner key's
+// compare-and-set, which one of them wins.
 func (a *Arm) Run(ctx context.Context) error {
 	if !a.running.CompareAndSwap(false, true) {
 		return errors.New("scan: the arm runs already")
@@ -323,7 +324,7 @@ func (a *Arm) Run(ctx context.Context) error {
 	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
 	clk := a.cfg.clock()
 	for {
-		a.contend(ctx, liveness, every)
+		a.contend(ctx, liveness)
 		select {
 		case <-ctx.Done():
 			a.runs.Wait()
@@ -334,93 +335,110 @@ func (a *Arm) Run(ctx context.Context) error {
 }
 
 // contend is one round of Run's contention.
-func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue, every time.Duration) {
+func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
 	if len(a.Owned()) == int(a.cfg.Partitions) {
 		return
 	}
 	live, ok := a.readLiveness(ctx, liveness)
+	if !ok {
+		return
+	}
+	var attempts sync.WaitGroup
 	for _, partition := range a.order() {
-		if ctx.Err() != nil || !ok {
-			return
+		if ctx.Err() != nil {
+			break
 		}
 		if !a.free(live, partition) {
 			continue
 		}
-		// A replica that started beside this one may be acquiring too: wait a random part of the
-		// round, then read again.
-		if a.cfg.clock().Sleep(ctx, rand.N(every/4+1)) != nil {
-			return
-		}
-		if live, ok = a.readLiveness(ctx, liveness); !ok || !a.free(live, partition) {
-			continue
-		}
-		p, err := Activate(ctx, a.conn, a.cfg, partition)
-		if err != nil {
-			if ctx.Err() == nil {
-				a.log.Info("the scan arm did not acquire a partition; it contends again next round",
-					"partition", partition, "holder", a.cfg.Holder, "error", err)
-			}
-			continue
-		}
-		live[partition] = a.cfg.Holder
-		a.mu.Lock()
-		a.owned[partition] = p
-		a.mu.Unlock()
-		a.runs.Add(1)
+		attempts.Add(1)
 		go func() {
-			defer a.runs.Done()
-			err := p.Run(ctx)
-			if ctx.Err() != nil {
-				// The arm is stopping: the partition stays owned, for Drain.
-				return
-			}
-			a.log.Warn("a partition's owner stopped; the replica contends for the partition again",
-				"partition", partition, "holder", a.cfg.Holder, "error", err)
-			p.Close()
-			a.mu.Lock()
-			delete(a.owned, partition)
-			a.ended.add(p.Counts())
-			a.mu.Unlock()
+			defer attempts.Done()
+			a.startPartition(ctx, partition)
 		}()
 	}
+	attempts.Wait()
 }
 
-// readLiveness is the holder of each partition whose liveness key holds a value, read from the
-// liveness bucket one key at a time, and false where a key cannot be read, so the arm acquires
-// nothing it cannot see is free.
+// startPartition acquires partition and runs its owner until it stops or ctx ends; an owner that
+// stops while the arm runs is closed, and the arm contends for the partition again.
+func (a *Arm) startPartition(ctx context.Context, partition uint32) {
+	p, err := activate(ctx, a.conn, a.cfg, partition, false, true)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.log.Info("the scan arm did not acquire a partition; it contends again next round",
+				"partition", partition, "holder", a.cfg.Holder, "error", err)
+		}
+		return
+	}
+	a.mu.Lock()
+	a.owned[partition] = p
+	a.mu.Unlock()
+	a.runs.Add(1)
+	go func() {
+		defer a.runs.Done()
+		err := p.Run(ctx)
+		if ctx.Err() != nil {
+			// The arm is stopping: the partition stays owned, for Drain.
+			return
+		}
+		a.log.Warn("a partition's owner stopped; the replica contends for the partition again",
+			"partition", partition, "holder", a.cfg.Holder, "error", err)
+		p.Close()
+		a.mu.Lock()
+		delete(a.owned, partition)
+		a.ended.add(p.Counts())
+		a.mu.Unlock()
+	}()
+}
+
+// readLiveness is the holder of each partition whose liveness key holds a value, each key read at
+// once in a goroutine of its own, and false where a key cannot be read, so the arm acquires nothing
+// it cannot see is free. A key the bucket answers not found for, as it answers a deleted key, one
+// gone with its age and a stored one a read did not load alike, the acquisition reads again
+// (Acquisition.CheckLiveness).
 func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (map[uint32]string, bool) {
-	live := map[uint32]string{}
+	type read struct {
+		holder   string
+		held, ok bool
+	}
+	reads := make([]read, a.cfg.Partitions)
+	var readers sync.WaitGroup
 	for p := range a.cfg.Partitions {
-		entry, err := liveness.Get(ctx, store.LivenessKey(p))
-		switch {
-		case errors.Is(err, jetstream.ErrKeyNotFound):
-		case err != nil:
-			return nil, false
-		default:
-			value, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](entry.Value())
-			if err != nil {
-				return nil, false
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			entry, err := liveness.Get(ctx, store.LivenessKey(p))
+			switch {
+			case errors.Is(err, jetstream.ErrKeyNotFound):
+				reads[p].ok = true
+			case err != nil:
+			default:
+				value, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](entry.Value())
+				reads[p] = read{holder: value.Holder, held: true, ok: err == nil}
 			}
-			live[p] = value.Holder
+		}()
+	}
+	readers.Wait()
+	live := map[uint32]string{}
+	for p, r := range reads {
+		if !r.ok {
+			return nil, false
+		}
+		if r.held {
+			live[uint32(p)] = r.holder
 		}
 	}
 	return live, true
 }
 
-// free reports whether partition has no live owner in live, nor is one the arm runs, while the arm
-// runs fewer partitions than its share: the partition count over the live holders live names,
-// this replica among them, rounded up.
+// free reports whether partition has no live owner in live, nor is one the arm runs.
 func (a *Arm) free(live map[uint32]string, partition uint32) bool {
-	holders := map[string]bool{a.cfg.Holder: true}
-	for _, holder := range live {
-		holders[holder] = true
-	}
-	share := (int(a.cfg.Partitions) + len(holders) - 1) / len(holders)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	_, mine := a.owned[partition]
 	_, owned := live[partition]
-	return !mine && !owned && len(a.owned) < share
+	return !mine && !owned
 }
 
 // order is every partition, starting from one the holder's name chooses, so replicas that start

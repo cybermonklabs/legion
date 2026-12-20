@@ -47,13 +47,14 @@ type saved struct {
 }
 
 // readState reads the partition's state as of rec's checkpoint, nil for none, at envoy_fanout's
-// leader, in one read of the stream that ends at the checkpoint's witness rewrite (store.ReadState,
-// rec.Witness): each context of the partition's sessions, each project's authority as the
-// partition applied it, and from the checkpoint the newest pass and the mapped cut; and answers it
-// with the keys as read. Each context's scope and its topics' texts come from envoy_context_records,
-// by the count of its authority parts and its topics' digests its stored value holds, read through
-// the head-record adapter (store.HeadRecords.Resume); a registered context whose reads the bucket
-// does not answer fails the activation, which a later one makes again.
+// leader, in one read of the stream that ends at the checkpoint's witness rewrite, checked against
+// the stream's index of the keys (store.ReadState, rec.Witness): each context of the partition's
+// sessions, each project's authority as the partition applied it, and from the checkpoint the
+// newest pass and the mapped cut; and answers it with the keys as read. Each context's scope and
+// its topics' texts come from envoy_context_records, by the count of its authority parts and its
+// topics' digests its stored value holds, read through the head-record adapter
+// (store.HeadRecords.Resume); a registered context whose reads the bucket does not answer fails
+// the activation, which a later one makes again.
 func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protocol.State, saved, error) {
 	checkpoint := rec.Checkpoint
 	state := protocol.State{
@@ -71,7 +72,7 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 		}
 	}
 	contextPrefix, authorityPrefix := "context.", authorityKey(p.partition, "")
-	keys, err := store.ReadState(ctx, p.client, rec.Witness, contextPrefix, authorityPrefix)
+	keys, err := store.ReadState(ctx, p.client, p.log, rec.Witness, contextPrefix, authorityPrefix)
 	if err != nil {
 		return protocol.State{}, saved{}, err
 	}

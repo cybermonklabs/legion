@@ -1,0 +1,50 @@
+Control wait-before-opening-reads of fanout-v-engine, case (dl21): an arm that finds a liveness key
+gone waits a random part of a quarter round before its acquisition's opening reads, in both arms,
+so the takeover pays the wait before its first round trip.
+It must fail TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/scan.go
++++ b/packages/envoy/internal/fanout/scan/scan.go
+@@ -68,6 +68,7 @@
+ 	"fmt"
+ 	"hash/fnv"
+ 	"log/slog"
++	"math/rand/v2"
+ 	"slices"
+ 	"strconv"
+ 	"sync"
+@@ -354,6 +355,11 @@
+ 		attempts.Add(1)
+ 		go func() {
+ 			defer attempts.Done()
++			// Control wait-before-opening-reads: the acquisition waits a random part of a quarter
++			// round before its opening reads.
++			if a.cfg.clock().Sleep(ctx, rand.N(cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)/4+1)) != nil {
++				return
++			}
+ 			a.startPartition(ctx, partition)
+ 		}()
+ 	}
+--- a/packages/envoy/internal/fanout/router/arm.go
++++ b/packages/envoy/internal/fanout/router/arm.go
+@@ -7,6 +7,7 @@
+ 	"fmt"
+ 	"hash/fnv"
+ 	"log/slog"
++	"math/rand/v2"
+ 	"slices"
+ 	"sync"
+ 	"sync/atomic"
+@@ -129,6 +130,11 @@
+ 		attempts.Add(1)
+ 		go func() {
+ 			defer attempts.Done()
++			// Control wait-before-opening-reads: the acquisition waits a random part of a quarter
++			// round before its opening reads.
++			if a.cfg.clock().Sleep(ctx, rand.N(cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)/4+1)) != nil {
++				return
++			}
+ 			start()
+ 		}()
+ 	}

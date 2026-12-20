@@ -192,15 +192,19 @@ func (o *owed) wait(sessions map[string]bool) {
 // Acquisition.InstallMailboxFence, Acquisition.Activate), each step of the rebuild
 // (Partition.RebuildStep), and Partition.Start.
 func Activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Partition, error) {
-	return activate(ctx, conn, cfg, partition, false)
+	return activate(ctx, conn, cfg, partition, false, false)
 }
 
 // activate is Activate, or, where routed, ActivateRouted: an owner that opens no durable and whose
-// presence and positions readers are fed.
-func activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32, routed bool) (*Partition, error) {
+// presence and positions readers are fed; ifFree, it checks the partition's liveness key again
+// with its first reads (Acquisition.CheckLiveness), as the arm's acquisition does.
+func activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32, routed, ifFree bool) (*Partition, error) {
 	a, err := contend(ctx, conn, cfg, partition, routed)
 	if err != nil {
 		return nil, err
+	}
+	if ifFree {
+		a.CheckLiveness()
 	}
 	p, err := a.activate(ctx)
 	if err != nil {
@@ -218,6 +222,8 @@ func activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32
 type Acquisition struct {
 	p         *Partition
 	contender *store.Contender
+	// ifFree has the first step check the partition's liveness key again (CheckLiveness).
+	ifFree bool
 }
 
 // Contend begins an acquisition of partition of cfg on conn, a connection as fan-out's storage
@@ -314,8 +320,21 @@ func (a *Acquisition) activate(ctx context.Context) (*Partition, error) {
 // Term is the term the acquisition took at its first step; 0 before.
 func (a *Acquisition) Term() uint64 { return a.contender.Term() }
 
-// TakeOwnerKey is the acquisition's first step (store.Contender.TakeOwnerKey).
-func (a *Acquisition) TakeOwnerKey(ctx context.Context) error { return a.contender.TakeOwnerKey(ctx) }
+// TakeOwnerKey is the acquisition's first step (store.Contender.TakeOwnerKey, or
+// store.Contender.TakeOwnerKeyIfFree after CheckLiveness).
+func (a *Acquisition) TakeOwnerKey(ctx context.Context) error {
+	if a.ifFree {
+		return a.contender.TakeOwnerKeyIfFree(ctx)
+	}
+	return a.contender.TakeOwnerKey(ctx)
+}
+
+// CheckLiveness has the acquisition's first step read the partition's liveness key again, with
+// the key's index, together with its first reads, and write nothing while a live owner holds the
+// partition (store.Contender.TakeOwnerKeyIfFree): what an arm's acquisition does once its read of
+// the key answered not found, which a deleted key, one gone with its age and a stored one a read
+// did not load all answer.
+func (a *Acquisition) CheckLiveness() { a.ifFree = true }
 
 // InstallCopyFence installs this term's copy fence (store.Contender.InstallCopyFence).
 func (a *Acquisition) InstallCopyFence(ctx context.Context) error {
