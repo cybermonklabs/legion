@@ -249,7 +249,8 @@ GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
 
 # The Go test targets CI runs: a rule of //packages/... or //tools/... whose class kind() reads as
 # GO_TEST_KIND, less the test executables of a rig_binaries collector of //packages/..., which the
-# skill-scenario rig runs with its own -test.run selection (ci-targets/targets.py).
+# skill-scenario rig runs with its own -test.run selection (ci-targets/targets.py), and less the
+# service test and runner such an executable runs under it when it is a service test.
 GO_TEST_KIND = re.compile(r"(go|sh|service|timed_service)_test rule")
 GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
 
@@ -259,7 +260,8 @@ def go_test_rules(saved=None) -> dict:
     graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved` names
     where graph-checks.sh shares one), not from a query of its own:
     kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except
-    labels(binaries, kind("^rig_binaries rule$", //packages/...))."""
+    labels(binaries, kind("^rig_binaries rule$", //packages/...)), and except the service and test
+    of each service test that leaves out, and of theirs."""
     try:
         graph = bazel_patterns.RuleGraph.load(saved)
     except bazel_patterns.QueryFailed as error:
@@ -267,6 +269,19 @@ def go_test_rules(saved=None) -> dict:
     rig = {label for name, rule in graph.rules.items()
            if rule.kind == "rig_binaries" and name.startswith(("//packages/", "//packages:"))
            for label in graph.values(name, "binaries")}
+    # A held service test's runner holds its inner and names it in no argument, so read alone it is
+    # a wrapper that hides what it passes the inner. rig_binaries refuses a service test, and only
+    # its guard's fixtures (packages/daemon/rig_binaries_test.bzl) hold one.
+    walk = list(rig)
+    while walk:
+        label = walk.pop()
+        if label in graph.rules and graph.rules[label].kind in ("service_test", "timed_service_test"):
+            package = label[2:].partition(":")[0]
+            for attr in ("service", "test"):
+                for value in graph.values(label, attr):
+                    if (part := absolute(value, package)) not in rig:
+                        rig.add(part)
+                        walk.append(part)
     return {name: {"name": name, "ruleClass": rule.kind, "attribute": list(rule.attrs.values())}
             for name, rule in graph.rules.items()
             if name.startswith(GO_TEST_ROOTS) and GO_TEST_KIND.search(f"{rule.kind} rule") and name not in rig}

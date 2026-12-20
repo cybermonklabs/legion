@@ -23,13 +23,14 @@
 # after a string that ends in an escaped backslash and a rune of an escaped quote is declared, so
 # the list that names it passes; a rig_binaries collector's test, a test outside //packages and
 # //tools and a rule whose class is no Go test class are no targets, and the rig's test is one
-# without its collector; with --rules naming a file of the graph, the check reads it and asks
-# Bazel nothing; a failed query fails the check; rule 5 fails naming a test a race part runs that
-# daemon_test's skip no longer takes, and one that two race parts both run, passes once the second
-# part runs another test, and reads a part of another build (gc_goopts, gotags, x_defs, plain) or
-# run shape (-test.count) as a run of its own, which fails again without its gc_goopts; and a race
-# build of the !race file's test runs nothing twice. go_build_tags.py lists the package's test
-# files with the go on PATH, as it does in CI.
+# without its collector; a service test a collector holds takes the runner it names out with it,
+# and a runner it does not name stays a wrapper that fails by name; with --rules naming a file of
+# the graph, the check reads it and asks Bazel nothing; a failed query fails the check; rule 5
+# fails naming a test a race part runs that daemon_test's skip no longer takes, and one that two
+# race parts both run, passes once the second part runs another test, and reads a part of another
+# build (gc_goopts, gotags, x_defs, plain) or run shape (-test.count) as a run of its own, which
+# fails again without its gc_goopts; and a race build of the !race file's test runs nothing twice.
+# go_build_tags.py lists the package's test files with the go on PATH, as it does in CI.
 #
 # Run from anywhere: .github/scripts/go-name-lists.test.sh
 set -euo pipefail
@@ -219,6 +220,29 @@ extra="$(rule "$pkg:daemon_rig_test" "${ghost[@]}")
 run_check rig_alone
 check "the rig's test without its collector is a target, which fails naming it" \
   "$(contains "$out" "^$pkg:daemon_rig_test: its -test.run names TestGhostTarget")"
+extra=
+
+echo "case: a service test a rig collector holds takes its runner out with it"
+# The shape of the rig guard's services fixture (packages/daemon/rig_binaries_test.bzl): the runner
+# holds the inner and names it in no argument and in no LEGION_WRAPPED_TEST.
+defaults
+rig_service() {
+  RULE_BINARIES="$pkg:daemon_rig_service_test" rule "$pkg:daemon_rig" rig_binaries - - -
+  RULE_TEST="$pkg:daemon_rig_service_test_run" rule "$pkg:daemon_rig_service_test" service_test - manual \
+    "$pkg:daemon_rig_service_test_inner"
+  rule "$pkg:$1" sh_test - "manual,ci-service-inner" "$pkg:daemon_rig_service_test_inner"
+  rule "$pkg:daemon_rig_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
+}
+extra="$(rig_service daemon_rig_service_test_run)"$'\n'
+run_check rig_service
+check "exits 0" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+extra="$(rig_service daemon_rig_other_run)"$'\n'
+run_check rig_service_control
+check "the control: exits 1 with a runner the held service test does not name" "$(is "$status" 1)"
+check "the control names that runner as a wrapper that hides what it passes its inner" \
+  "$(contains "$out" "^$pkg:daemon_rig_other_run: its data holds the inner test $pkg:daemon_rig_service_test_inner, and its args name it in no \$(rootpath ...) and its env in no LEGION_WRAPPED_TEST")"
+check "the control names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
 extra=
 
 echo "case: with --rules naming a file of the graph, the check asks Bazel nothing"
