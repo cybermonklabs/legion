@@ -48,15 +48,17 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`.
 The same run data, except the manifest, is copied to the bucket.
 The client prints `RESULT <name> pass|fail|skip|missing|unknown packages=<packages>` for each name and a final `VERDICT pass|fail|unknown`.
-The runner reads the top-level test events from `go test -json`.
-For each name, it reports the worst result among packages that emitted an event: fail, then skip, then pass.
+The runner reads the test events from `go test -json`, each subtest's among them.
+For each name, it reports the worst result among packages where the test itself emitted one: fail, then skip, then pass.
+Go reports a test that passed when every one of its subtests skipped; the runner counts it a skip, at every depth, so a subtest whose own subtests all skipped is a skipped subtest of its parent.
+A failing subtest still fails the test, and one passing subtest still makes it a pass.
 A name that appears in no listed package is missing.
 The package list names the packages that emitted a result for that name.
 A nonzero Go exit makes the overall verdict fail even if every named test emitted a pass.
 A `fail` or `missing` name fails the verdict.
-A `skip` name is a test that skipped itself, as the module's tests do where a prerequisite is missing (a real Oh My Pi, Docker, sudo): it is never a pass and never a failure.
-Before its `RESULT` line the client prints `<name> skipped here: <reason>`, the reason the test printed, read from its step's log.
-The verdict is `pass` when no name failed and at least one passed, and `unknown` when every name skipped.
+A `skip` name is a test that skipped itself, or whose every subtest skipped, as the module's tests do where a prerequisite is missing (a real Oh My Pi, Docker, sudo): it is never a pass and never a failure.
+Before its `RESULT` line the client prints `<name> skipped here: <lines>`: every line the test and its subtests printed in its step's log, in each package of the step, less `go test`'s own run and result lines.
+The verdict is `pass` when no name failed or is unknown and at least one passed, and `unknown` when no name failed but some are unknown or none passed.
 
 A test that reaches the NATS image helper starts a nats-server container through Docker, which the Job has none of.
 When `LEGION_TEST_NATS_IMAGE_HELPER` is unset or empty, and the step's module holds `internal/testnats/cmd/imagehelpertests`, the runner runs that command in the module over the step's packages.

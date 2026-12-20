@@ -250,11 +250,12 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
       printf '%s not run here: needs the Docker image helper; CI runs it\n' "$name"
       unknown=true
       ;;
-    # A test that skipped itself, as the module's tests do here for a prerequisite the Job lacks
-    # (a real Oh My Pi, Docker, sudo), was not verified here: it is never a pass and never a
-    # failure. It is named with the reason it printed, read from its step's log.
+    # A test that skipped itself, or whose every subtest skipped, as the module's tests do here for
+    # a prerequisite the Job lacks (a real Oh My Pi, Docker, sudo), was not verified here: it is
+    # never a pass and never a failure. It is named with every line it and its subtests printed,
+    # read from its step's log, less go test's own run and result lines.
     SKIP)
-      reason=$(jq -Rr --arg name "$name" 'fromjson? | select(type == "object" and .Test == $name and .Action == "output") | .Output | select(test("^(=== |--- )") | not) | gsub("^\\s+|\\s+$"; "") | select(length > 0)' "$out/step-$number.log" | paste -sd ' ')
+      reason=$(jq -Rr --arg name "$name" 'fromjson? | select(type == "object" and .Action == "output" and (.Test | type) == "string" and (.Test == $name or (.Test | startswith($name + "/")))) | .Output | gsub("^\\s+|\\s+$"; "") | select(length > 0 and (test("^(=== |--- )") | not))' "$out/step-$number.log" | paste -sd ' ')
       printf '%s skipped here: %s\n' "$name" "${reason:-it printed no reason}"
       ;;
     FAIL | MISSING) result=1 ;;

@@ -1127,6 +1127,175 @@ esac
   expect(() => readFileSync(join(dir, "oversized", "artifacts/evidence.txt"))).toThrow();
 });
 
+// Go reports a test that passed when every one of its subtests skipped, so a step whose tests
+// only skipped their subtests would read as a pass with nothing verified. The runner reads each
+// subtest's result too: a test that passed with every subtest skipped is a skip, at any depth. A
+// failing subtest still fails it, and one passing subtest still makes it a pass. The client names
+// the skip with every line the test and its subtests printed.
+test("a test whose every subtest skipped is a skip, and its verdict is no pass", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const ref = join(dir, "ref");
+  mkdirSync(bin);
+  mkdirSync(join(ref, "packages/daemon"), { recursive: true });
+  fakePostgres(bin);
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const pkg = "example.test/daemon/internal/intake";
+  // A test's events as go test -json writes them: each subtest's, then the test's own.
+  const test = (name: string, subtests: [string, string, string?][], action = "pass") => [
+    ...subtests.flatMap(([sub, result, said]) => [
+      { Action: "output", Package: pkg, Test: `${name}/${sub}`, Output: `=== RUN   ${name}/${sub}\n` },
+      ...(said ? [{ Action: "output", Package: pkg, Test: `${name}/${sub}`, Output: `        ${said}\n` }] : []),
+      {
+        Action: "output",
+        Package: pkg,
+        Test: `${name}/${sub}`,
+        Output: `    --- ${result.toUpperCase()}: ${name}/${sub} (0.00s)\n`,
+      },
+      { Action: result, Package: pkg, Test: `${name}/${sub}` },
+    ]),
+    { Action: "output", Package: pkg, Test: name, Output: `--- ${action.toUpperCase()}: ${name} (0.00s)\n` },
+    { Action: action, Package: pkg, Test: name },
+  ];
+  const events = [
+    ...test("TestEverySubtestSkips", [
+      ["omp", "skip", "skips_test.go:12: needs a real Oh My Pi"],
+      ["docker", "skip", "skips_test.go:20: needs Docker"],
+    ]),
+    ...test("TestOneSubtestPasses", [
+      ["omp", "skip", "skips_test.go:31: needs a real Oh My Pi"],
+      ["plain", "pass"],
+    ]),
+    ...test("TestOneSubtestFails", [
+      ["omp", "skip", "skips_test.go:41: needs a real Oh My Pi"],
+      ["plain", "fail", "skips_test.go:44: wrong"],
+    ], "fail"),
+    // Nested: a subtest that passed with its own subtests all skipped is a skip of its parent's.
+    ...test("TestNestedSkips", [
+      ["outer/first", "skip", "skips_test.go:51: needs sudo"],
+      ["outer/second", "skip", "skips_test.go:52: needs sudo"],
+      ["outer", "pass"],
+      ["last", "skip", "skips_test.go:55: needs Docker"],
+    ]),
+  ];
+  writeFileSync(join(dir, "events.jsonl"), events.map((event) => JSON.stringify(event)).join("\n") + "\n");
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+cat "$EVENTS"
+case "$*" in *TestOneSubtestFails*) exit 1;; esac
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+# The runner copies between local paths; the client uploads to gs:// (a no-op here) and downloads
+# what the runner wrote, from FIXTURE, by its file name.
+src='' last=''
+for arg; do case $arg in gs://*) src=$arg;; esac; last=$arg; done
+case "$*" in *"objects describe"*) echo 1; exit 0;; esac
+if [[ $last == gs://* ]]; then exit 0; fi
+if [ -n "$src" ]; then cp "$FIXTURE/\${src##*/}" "$last"; exit; fi
+shift 2
+if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "kubectl"),
+    `#!/bin/bash
+case "$*" in
+  *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
+  *"get job"*) printf '{"status":{"failed":0,"conditions":[{"type":"Complete","status":"True"}]}}';;
+  *) printf job;;
+esac
+`,
+    { mode: 0o755 }
+  );
+  // The runner over one step of the given tests, then the client over what the runner wrote.
+  const job = (name: string, tests: string[]) => {
+    const remote = join(dir, `remote-${name}`);
+    mkdirSync(remote);
+    const config = join(dir, `run-${name}.json`);
+    writeFileSync(
+      config,
+      JSON.stringify({
+        env: {},
+        nats: false,
+        race: false,
+        timeout: "60m",
+        steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests }],
+      })
+    );
+    const ran = Bun.spawnSync(
+      ["bash", runner, config, join(dir, `out-${name}`), remote, join(dir, `work-${name}`)],
+      {
+        cwd: ref,
+        env: { ...process.env, EVENTS: join(dir, "events.jsonl"), PATH: `${bin}:${process.env.PATH}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    expect({ name, code: ran.exitCode, stderr: ran.stderr.toString() }).toEqual({ name, code: 0, stderr: "" });
+    const reported = client(
+      checkout(join(dir, `client-${name}`)),
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        `packages/daemon:./internal/intake:${tests.join(",")}`,
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--out",
+        join(dir, `report-${name}`),
+      ],
+      {
+        LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+        FIXTURE: remote,
+        PATH: `${bin}:${process.env.PATH}`,
+      }
+    );
+    return {
+      verdict: readFileSync(join(remote, "verdict.tsv"), "utf8"),
+      code: reported.exitCode,
+      stdout: reported.stdout.toString(),
+      stderr: reported.stderr.toString(),
+    };
+  };
+
+  const skipped = job("skipped", ["TestEverySubtestSkips"]);
+  expect(skipped.stdout.trimEnd().split("\n").at(-1)).toBe("VERDICT unknown");
+  expect(skipped.verdict).toBe("1\tTestEverySubtestSkips\tSKIP\t./internal/intake\n");
+  expect(skipped.stdout).toContain(
+    "TestEverySubtestSkips skipped here: skips_test.go:12: needs a real Oh My Pi skips_test.go:20: needs Docker\n"
+  );
+  expect(skipped.stdout).toContain("RESULT TestEverySubtestSkips skip packages=./internal/intake\n");
+  expect({ code: skipped.code, stderr: skipped.stderr }).toEqual({ code: 4, stderr: "" });
+
+  const passed = job("passed", ["TestEverySubtestSkips", "TestOneSubtestPasses", "TestNestedSkips"]);
+  expect(passed.verdict).toBe(
+    "1\tTestEverySubtestSkips\tSKIP\t./internal/intake\n" +
+      "1\tTestOneSubtestPasses\tPASS\t./internal/intake\n" +
+      "1\tTestNestedSkips\tSKIP\t./internal/intake\n"
+  );
+  expect(passed.stdout).toContain(
+    "TestNestedSkips skipped here: skips_test.go:51: needs sudo skips_test.go:52: needs sudo skips_test.go:55: needs Docker\n"
+  );
+  expect(passed.stdout.trimEnd().split("\n").at(-1)).toBe("VERDICT pass");
+  expect(passed.code).toBe(0);
+
+  const failed = job("failed", ["TestEverySubtestSkips", "TestOneSubtestFails"]);
+  expect(failed.verdict).toBe(
+    "1\tTestEverySubtestSkips\tSKIP\t./internal/intake\n1\tTestOneSubtestFails\tFAIL\t./internal/intake\n"
+  );
+  expect(failed.stdout.trimEnd().split("\n").at(-1)).toBe("VERDICT fail");
+  expect(failed.code).toBe(1);
+});
+
 test("the client refuses a nonempty output directory without changing it", () => {
   const dir = scratch();
   const repo = checkout(dir);
