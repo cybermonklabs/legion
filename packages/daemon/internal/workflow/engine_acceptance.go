@@ -290,7 +290,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	}
 	view, w := s.issue, s.walk
 	issue = &view
-	place, report, err := e.acceptedReport(ctx, tx, *issue, w)
+	place, report, _, err := e.acceptedReport(ctx, tx, *issue, w)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -318,23 +318,23 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	return intake.Result{}, e.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")
 }
 
-// acceptedReport is the place of the owner's acceptance on w, the walk of issue's run, and the
-// report it accepts: the phases row of the accepted step's role (acceptedRoleOn), or, where the
-// acceptance is the task's first step, a row of no role stamped with the issue alone, so the next
-// step is told no report. A line that holds no acceptance is an error, never a first step: the
-// caller's task stands at accepting, so such a line is a broken record, and a sign-off marked at no
-// place binds no move.
-func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.TaskPlace, record.PhaseRow, error) {
+// acceptedReport is the place of the owner's acceptance on w, the walk of issue's run, the report
+// it accepts, and whether a step stands before the acceptance (acceptedRoleOn): the phases row of
+// the accepted step's role, or, where the acceptance is the task's first step, a row of no role
+// stamped with the issue alone, so the next step is told no report. A line that holds no
+// acceptance is an error, never a first step: the caller's task stands at accepting, so such a line
+// is a broken record, and a sign-off marked at no place binds no move.
+func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.TaskPlace, record.PhaseRow, bool, error) {
 	place, ok := w.PlaceOf(phase.Accepting)
 	if !ok {
-		return record.TaskPlace{}, record.PhaseRow{}, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
+		return record.TaskPlace{}, record.PhaseRow{}, false, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
 	}
 	accepted, ok := acceptedRoleOn(w, place)
 	if !ok {
-		return place, record.PhaseRow{Issue: issue.Key}, nil
+		return place, record.PhaseRow{Issue: issue.Key}, false, nil
 	}
 	report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
-	return place, report, err
+	return place, report, true, err
 }
 
 // acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w, accepts:
@@ -401,7 +401,9 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 // stands in (standingScope). A task that stands at accepting while its step waits for the join of
 // its needs (record.StepWaitJoin: the first start of an acceptance-first task, which moveTask puts
 // there, and the rejoin of a task that implements nothing after a need passed again, which the
-// workflow core's rejoinAttester puts at its first attesting place, where that is the acceptance)
+// workflow core's rejoinAttester puts at its first attesting place: the acceptance never attests
+// (record.AttestingStep), so the rejoin lands there only through firstAttesting's place 1 on a line
+// with no attesting step, where the acceptance is the first step)
 // is refused SIGNOFF_JOIN_WAITING before the holds, changing nothing and writing no sign-off mark:
 // the move would clear the wait (moveTask), so the join's row would finish without acting and the
 // merge and the retro would start on a branch that never took the needs' work. The owner signs

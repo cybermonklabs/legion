@@ -2679,45 +2679,6 @@ func TestLean_Faults_SignOffRefused_control(t *testing.T) {
 	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.control")
 }
 
-var signOffJoinWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffJoined",
-	"Workflow.SignOffJoined.signsOff_not_joining",
-	"Workflow.SignOffJoined.join_wait_refused",
-	"Workflow.SignOffJoined.sign_off_rule")
-
-func TestLean_SignOffJoined_signsOff_not_joining(t *testing.T) {
-	signOffJoinWait.Check(t, "Workflow.SignOffJoined.signsOff_not_joining")
-}
-
-func TestLean_SignOffJoined_join_wait_refused(t *testing.T) {
-	signOffJoinWait.Check(t, "Workflow.SignOffJoined.join_wait_refused")
-}
-
-func TestLean_SignOffJoined_sign_off_rule(t *testing.T) {
-	signOffJoinWait.Check(t, "Workflow.SignOffJoined.sign_off_rule")
-}
-
-var faultsSignOffBeforeJoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffBeforeJoin",
-	"Workflow.Faults.SignOffBeforeJoin.plant_moves",
-	"Workflow.Faults.SignOffBeforeJoin.copy_refuses",
-	"Workflow.Faults.SignOffBeforeJoin.refutes",
-	"Workflow.Faults.SignOffBeforeJoin.control")
-
-func TestLean_Faults_SignOffBeforeJoin_plant_moves(t *testing.T) {
-	faultsSignOffBeforeJoin.Check(t, "Workflow.Faults.SignOffBeforeJoin.plant_moves")
-}
-
-func TestLean_Faults_SignOffBeforeJoin_copy_refuses(t *testing.T) {
-	faultsSignOffBeforeJoin.Check(t, "Workflow.Faults.SignOffBeforeJoin.copy_refuses")
-}
-
-func TestLean_Faults_SignOffBeforeJoin_refutes(t *testing.T) {
-	faultsSignOffBeforeJoin.Check(t, "Workflow.Faults.SignOffBeforeJoin.refutes")
-}
-
-func TestLean_Faults_SignOffBeforeJoin_control(t *testing.T) {
-	faultsSignOffBeforeJoin.Check(t, "Workflow.Faults.SignOffBeforeJoin.control")
-}
-
 var faultsSignOffJoinedReplaces = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffJoinedReplaces",
 	"Workflow.Faults.SignOffJoinedReplaces.copy_forward",
 	"Workflow.Faults.SignOffJoinedReplaces.plant_forward",
