@@ -3,9 +3,13 @@ package api
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -13,9 +17,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The tests in this file measure the related-item check on a corpus copied from a
@@ -66,6 +75,8 @@ type recallCorpus struct {
 	project string
 	issues  map[string]recallRecord
 	pairs   []recallRecord
+	// digest is the SHA-256 of the corpus file, which a kept load records (recallLoaded).
+	digest string
 }
 
 func readRecallCorpus(t *testing.T, path string) recallCorpus {
@@ -76,7 +87,8 @@ func readRecallCorpus(t *testing.T, path string) recallCorpus {
 	}
 	defer file.Close()
 	corpus := recallCorpus{issues: map[string]recallRecord{}}
-	scanner := bufio.NewScanner(file)
+	hash := sha256.New()
+	scanner := bufio.NewScanner(io.TeeReader(file, hash))
 	scanner.Buffer(make([]byte, 0, 1<<20), 64<<20)
 	for scanner.Scan() {
 		var record recallRecord
@@ -99,6 +111,7 @@ func readRecallCorpus(t *testing.T, path string) recallCorpus {
 	if len(corpus.issues) == 0 {
 		t.Fatal("the recall corpus holds no issue")
 	}
+	corpus.digest = hex.EncodeToString(hash.Sum(nil))
 	return corpus
 }
 
@@ -242,6 +255,168 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store)
 	}
 	t.Logf("loaded %d issues, %d of them with a spec the create refused, written as markdown", len(keys), rawSpecs)
 	return srv, database
+}
+
+// recallCensus is what a load of the corpus holds: the corpus file it read, its row counts and
+// digests of every issue, version and search row. A copy of a kept load must hold the same.
+type recallCensus struct {
+	Corpus      string `json:"corpus"`
+	Issues      int    `json:"issues"`
+	Versions    int    `json:"versions"`
+	SearchItems int    `json:"search_items"`
+	Queued      int    `json:"queued"`
+	Text        string `json:"text"`
+	SearchRows  string `json:"search_rows"`
+}
+
+func recallCensusOf(t *testing.T, database *store.Store, corpus string) recallCensus {
+	t.Helper()
+	census := recallCensus{Corpus: corpus, Text: recallTextDigest(t, database)}
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from issues), (select count(*) from artifact_versions),
+		       (select count(*) from search_items), (select count(*) from search_items_queue),
+		       (select md5(coalesce(string_agg(kind || ':' || id || ':' || search::text, '|' order by kind, id), '')) from search_items)`).Scan(
+		&census.Issues, &census.Versions, &census.SearchItems, &census.Queued, &census.SearchRows); err != nil {
+		t.Fatalf("read the census of the loaded corpus: %v", err)
+	}
+	return census
+}
+
+// recallLoaded answers the loaded corpus: loadRecallCorpus's load, or, where
+// DISPATCH_RECALL_TEMPLATE names a database on the test server, a copy of a load kept under that
+// name, so a run at a later head skips the hours a load takes. A run that finds no such database
+// loads the corpus, drains the search items queue as the first search would, records the load's
+// census in it (recall_load.census) and keeps it under that name; every run then works on its own
+// copy. The copy's census, read before anything writes to it, must equal the load's, the corpus
+// file included; then this tree's migrations and search indexes go onto it.
+func recallLoaded(t *testing.T, corpus recallCorpus) (*server, *store.Store) {
+	t.Helper()
+	kept := os.Getenv("DISPATCH_RECALL_TEMPLATE")
+	if kept == "" {
+		return loadRecallCorpus(t, corpus)
+	}
+	ctx := context.Background()
+	adminURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
+	if adminURL == "" {
+		t.Fatal("DISPATCH_RECALL_TEMPLATE needs DISPATCH_TEST_DATABASE_URL, the server that holds it")
+	}
+	adminURL = testdb.WithConnectDeadline(t, adminURL)
+	server, err := url.Parse(adminURL)
+	if err != nil {
+		t.Fatal("the admin URL of the Postgres server does not parse")
+	}
+	admin, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		t.Fatalf("connect to the test server on %s: %v", server.Host, err)
+	}
+	defer admin.Close(ctx)
+	// The two corpus tests run in parallel: the first to take this session lock loads and keeps
+	// the corpus, and the other waits for it and copies it.
+	if _, err := admin.Exec(ctx, `select pg_advisory_lock(hashtext($1))`, "dispatch-recall-template:"+kept); err != nil {
+		t.Fatalf("lock %s on %s: %v", kept, server.Host, err)
+	}
+	var exists bool
+	if err := admin.QueryRow(ctx, `select exists (select from pg_database where datname = $1)`, kept).Scan(&exists); err != nil {
+		t.Fatalf("look for %s on %s: %v", kept, server.Host, err)
+	}
+	if !exists {
+		recallKeepLoad(t, admin, corpus, kept)
+	}
+
+	name, err := testdb.NewDatabaseName("dispatch_recall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{kept}.Sanitize()+" strategy file_copy"); err != nil {
+		t.Fatalf("copy %s on %s: %v", kept, server.Host, err)
+	}
+	testcleanup.Add(t, func() {
+		dropCtx, cancel := testdb.DropContext(t)
+		defer cancel()
+		drop, err := pgx.Connect(dropCtx, adminURL)
+		if err != nil {
+			t.Errorf("connect to drop %s: %v", name, err)
+			return
+		}
+		defer drop.Close(dropCtx)
+		if err := testdb.Drop(dropCtx, drop, name); err != nil {
+			t.Errorf("drop %s: %v", name, err)
+		}
+	})
+	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+		t.Fatalf("turn JIT off in %s: %v", name, err)
+	}
+	database, err := store.Open(ctx, testdb.DatabaseURL(*server, name))
+	if err != nil {
+		t.Fatalf("open %s: %v", name, err)
+	}
+	testcleanup.Add(t, func() {
+		testwait.Returns(t, "every connection of the recall copy's pool to come back, so the pool closes", database.Pool.Close)
+	})
+	var recorded []byte
+	if err := database.Pool.QueryRow(ctx, `select census from recall_load.census`).Scan(&recorded); err != nil {
+		t.Fatalf("read the census the load of %s recorded: %v", kept, err)
+	}
+	var load recallCensus
+	if err := json.Unmarshal(recorded, &load); err != nil {
+		t.Fatalf("decode the census the load of %s recorded: %v", kept, err)
+	}
+	if copied := recallCensusOf(t, database, corpus.digest); copied != load {
+		t.Fatalf("the copy of %s holds %+v, want the load's %+v", kept, copied, load)
+	}
+	t.Logf("copied the kept load %s: %+v", kept, load)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate %s: %v", name, err)
+	}
+	if _, err := database.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("build the search indexes of %s: %v", name, err)
+	}
+	_, _, deps := newTestServer(t, testServerOptions{store: database})
+	return directServer(deps), database
+}
+
+// recallKeepLoad loads the corpus, drains the search items queue, records the load's census in it
+// and keeps it on admin's server as kept. Postgres copies only a database no session is connected
+// to, so the load's own sessions are ended first, and its server is not used again.
+func recallKeepLoad(t *testing.T, admin *pgx.Conn, corpus recallCorpus, kept string) {
+	t.Helper()
+	ctx := context.Background()
+	started := time.Now()
+	srv, database := loadRecallCorpus(t, corpus)
+	if err := srv.drainSearchItemsBeforeSearch(ctx); err != nil {
+		t.Fatalf("drain the search items queue of the load: %v", err)
+	}
+	census := recallCensusOf(t, database, corpus.digest)
+	recorded, err := json.Marshal(census)
+	if err != nil {
+		t.Fatalf("encode the load's census: %v", err)
+	}
+	for _, statement := range []string{`create schema recall_load`, `create table recall_load.census (census jsonb not null)`} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("make the load's census table (%s): %v", statement, err)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into recall_load.census values ($1)`, recorded); err != nil {
+		t.Fatalf("record the load's census: %v", err)
+	}
+	var name string
+	if err := database.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
+		t.Fatalf("read the load's database name: %v", err)
+	}
+	keep := "create database " + pgx.Identifier{kept}.Sanitize() + " template " + pgx.Identifier{name}.Sanitize() + " strategy file_copy"
+	for attempt := 1; ; attempt++ {
+		if _, err := admin.Exec(ctx, `select pg_terminate_backend(pid) from pg_stat_activity where datname = $1`, name); err != nil {
+			t.Fatalf("end the load's sessions: %v", err)
+		}
+		if _, err = admin.Exec(ctx, keep); err == nil {
+			break
+		}
+		if attempt == 40 {
+			t.Fatalf("keep the load as %s: %v", kept, err)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Logf("kept the load as %s in %s: %+v", kept, time.Since(started).Round(time.Second), census)
 }
 
 // recallStagePair sets the database as it stood when a pair's query was filed, as far as the
@@ -574,6 +749,7 @@ func recallListed(ctx context.Context, srv *server, project, query string, resul
 // query lists the target for less than that share of the pairs whose target is open, and where
 // the old query lists it for no less, since the floor then tells the two queries apart on this
 // export no more and the run decides nothing.
+// DISPATCH_RECALL_TEMPLATE runs it on a copy of a load kept on the test server (recallLoaded).
 func TestRelatedRecallOnDuplicates(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv("DISPATCH_RECALL_CORPUS")
@@ -592,7 +768,7 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 	if len(corpus.pairs) == 0 {
 		t.Fatal("the recall corpus holds no pair")
 	}
-	srv, database := loadRecallCorpus(t, corpus)
+	srv, database := recallLoaded(t, corpus)
 	ctx := context.Background()
 
 	rankings := []string{"old 40-word OR query", "the check's keyword query"}
@@ -718,7 +894,7 @@ func TestRelatedCheckLatencyOnRecallCorpus(t *testing.T) {
 	if !ok {
 		t.Fatalf("the recall corpus holds no issue %s", timed)
 	}
-	srv, database := loadRecallCorpus(t, corpus)
+	srv, database := recallLoaded(t, corpus)
 	ctx := context.Background()
 
 	var refreshes []time.Duration

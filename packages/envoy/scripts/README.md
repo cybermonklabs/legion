@@ -2573,24 +2573,30 @@ DISPATCH_URL=<server> DISPATCH_TOKEN_FILE=<token file> \
 ```
 
 The file is production data: it is written with mode 600 and never committed. The test loads it
-into a fresh test database, every issue open, under its own key, with its latest title and spec.
+into a fresh test database under each issue's own key, with its latest title and spec, and closes
+each issue that is done on the server (`DISPATCH_RECALL_LOAD_OPEN=1` loads every issue open).
 For each pair it sets the target's title and spec to their text at the query's filing, takes the
-query out of the search, refreshes the term statistics, runs the check's old 40-word OR query and
-its keyword search over the query's text, then puts both issues back. It prints each pair's
-wording, direction, the target's rank in each search and whether each lists it among its three
-related items, then the counts per wording and over every pair. An idf-weighted coordination rank
-of the same terms is printed beside them as an experiment. `DISPATCH_RECALL_REQUIRE_NO_LOSS=1`
-fails it if the keyword search lists fewer targets than the old query.
+query out of the search, runs the check's old 40-word OR query and its keyword search over the
+query's text, then puts both issues back. It prints each pair's wording, direction, the target's
+rank in each search and whether each lists it among its three related items, then the counts per
+wording over the pairs whose target is open, and over every pair.
+`DISPATCH_RECALL_REQUIRE_NO_LOSS=1` fails it if the keyword search lists fewer targets than the
+old query.
 `DISPATCH_RECALL_OPEN_FLOOR`, a share such as `0.475`, fails it where the keyword search lists the
 target for less than that share of the pairs whose target is open, or where the old query lists it
 for no less, since that run would not tell the two apart.
+A load of a production export takes hours. `DISPATCH_RECALL_TEMPLATE`, a database name, keeps the
+load on the test server under that name the first time and copies it each time after: each copy's
+row counts and digests, and the export's SHA-256, must equal what the load recorded, and the copy is
+then migrated to the tree under test, so a run at a later head ranks the same rows.
 `TestRelatedCheckLatencyOnRecallCorpus` loads the same corpus and prints the keyword search's p50,
 p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSUE` names and for a
 10,000-word spec, and the refresh's duration.
 
 ```bash
 cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
-  go test ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
+  DISPATCH_RECALL_TEMPLATE=recall_load go test ./internal/dispatch/api \
+  -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 8h
 ```
 
 Both exports, this one and `near-copy-replay.sh`, read each spec version through
