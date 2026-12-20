@@ -1,3 +1,4 @@
+/** @stack real past versions read through the version routes and drawn with the server's block ids */
 import {
   createIssue,
   createNamedVersion,
@@ -117,8 +118,7 @@ async function drawnBlockIDs(
 const FIRST_VERSION = "# Release notes\n\nThe first paragraph.\n\n- One\n- Two\n\nClosing words.\n";
 
 // SLOW(>=2s): three versions of one document, each opened four times in a page of its own.
-// @pr: A past version draws with the ids the server gave its blocks, at every draw and for both answers of the version route.
-test("a past version is drawn with the server's block ids, the same at each draw @pr", async ({
+test("a past version is drawn with the server's block ids, the same at each draw", async ({
   browser,
 }) => {
   await createProject({ key: "VBID", name: "Version block ids" });

@@ -138,8 +138,7 @@ async function commentOn(page: Page, quote: string, body: string): Promise<void>
 
 // SLOW(>=2s): a comment, a copy and paste through the system clipboard and a split of the
 // commented paragraph, each a live write the server settles.
-// @pr: A copy of commented text pasted above the original leaves the comment on the original's later half after a split.
-test("a copy of commented text above the original leaves the comment on the original's later half after a split @pr", async ({
+test("a copy of commented text above the original leaves the comment on the original's later half after a split", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -203,8 +202,7 @@ test("a copy of commented text above the original leaves the comment on the orig
 
 // SLOW(>=2s): a comment, a copy through the system clipboard, a delete of the paragraph by the
 // API and a paste, each a live write the server settles.
-// @pr: A saved copy of commented words pasted after their paragraph is deleted leaves the comment orphaned.
-test("a saved copy of commented words pasted after their paragraph is deleted leaves the comment orphaned @pr", async ({
+test("a saved copy of commented words pasted after their paragraph is deleted leaves the comment orphaned", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
