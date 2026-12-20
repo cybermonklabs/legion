@@ -17,7 +17,7 @@ prepare issue_list_form as with recursive v2_cut_roots as (
 			<= coalesce(sum(p.next_number) filter (where /* project access: ProjectClause */ coalesce((coalesce(($19::jsonb->>'all')::boolean, false) or ($19::jsonb->'sees') ? (p.key)), false)), 0) from projects p) and c.project_key = any(array(select p.key from projects p where /* project access: ProjectClause */ coalesce((coalesce(($19::jsonb->>'all')::boolean, false) or ($19::jsonb->'sees') ? (p.key)), false)))
 			  and p.project_key = any(array(select p.key from projects p where not /* project access: ProjectClause */ coalesce((coalesce(($19::jsonb->>'all')::boolean, false) or ($19::jsonb->'sees') ? (p.key)), false)))
 		)) as key
-	), advances_tainted_walk as (
+	), advances_tainted as (
 		select c.key, m.priority_id as priority, 0 as depth
 		from v2_cut_roots c
 		join priority_members m on m.issue_key = c.key
@@ -26,30 +26,21 @@ prepare issue_list_form as with recursive v2_cut_roots as (
 		where m.priority_id = any(case when $12::boolean or $13::boolean then array(select p.id from priority_nodes p where p.kind = 'priority' and p.state = 'live') else $11::text[] end) and not m.own
 		union all
 		select c.key, t.priority, t.depth + 1
-		from advances_tainted_walk t cross join lateral (select * from issues c where c.parent_key = t.key offset 0) c
+		from advances_tainted t cross join lateral (select * from issues c where c.parent_key = t.key offset 0) c
 		where t.depth < 32 and c.project_key = any(array(select p.key from projects p where /* project access: ProjectClause */ coalesce((coalesce(($19::jsonb->>'all')::boolean, false) or ($19::jsonb->'sees') ? (p.key)), false)))
 		  and not exists (
 			select 1 from priority_members s
 			where s.priority_id = t.priority and s.issue_key = c.key and s.own
 		  )
-	), advances_tainted as (
-		select u.key, u.priority
-		from unnest(
-			array(select w.key from advances_tainted_walk w order by w.key, w.priority),
-			array(select w.priority from advances_tainted_walk w order by w.key, w.priority)) as u(key, priority)
 	), advancing as (
 		select m.issue_key as key, m.priority_id = any($11::text[]) as named
 		from priority_members m
-		join priority_nodes live on live.kind = 'priority' and live.id = m.priority_id
-			and live.state = 'live'
 		where /* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(($19::jsonb->>'all')::boolean, false) or ($19::jsonb->'sees') ? (every_project.key)), false)), false) and not $15::boolean and m.priority_id = any(case when $12::boolean or $13::boolean then array(select p.id from priority_nodes p where p.kind = 'priority' and p.state = 'live') else $11::text[] end)
 		union all
 		select m.issue_key, m.priority_id = any($11::text[])
 		from priority_members m
-		join priority_nodes live on live.kind = 'priority' and live.id = m.priority_id
-			and live.state = 'live'
 		where not (/* project access: EveryProjectClause */ coalesce(not exists (select from public.projects every_project where not /* project access: ProjectClause */ coalesce((coalesce(($19::jsonb->>'all')::boolean, false) or ($19::jsonb->'sees') ? (every_project.key)), false)), false)) and not $15::boolean and m.priority_id = any(case when $12::boolean or $13::boolean then array(select p.id from priority_nodes p where p.kind = 'priority' and p.state = 'live') else $11::text[] end)
-		  and not exists (select 1 from advances_tainted t where t.key = m.issue_key and t.priority = m.priority_id)
+		  and (m.issue_key, m.priority_id) not in (select t.key, t.priority from advances_tainted t)
 	), advances_originating as (
 		select m.issue_key as key, m.priority_id = any($11::text[]) as named
 		from priority_members m
