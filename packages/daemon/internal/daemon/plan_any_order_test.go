@@ -134,8 +134,11 @@ func TestDefaultJoinedStepsOverlapAndReturnOnceOnTestFailure(t *testing.T) {
 	}
 }
 
-// A join is not limited to the tester and reviewer: the planner and tester read one head, and
-// the tester's failure waits for the planner before returning to the implementer once.
+// A join is not limited to the tester and reviewer: the planner and the tester of one join read
+// one head, and the task returns once. Both work in the issue's one working copy, which the
+// supervisor gives one claim's turn at a time, so the tester's task waits for the planner's turn to
+// end: the planner reports first, the group takes its report and waits, and the tester's failure
+// then returns the task to the implementer once.
 func TestPlannerAndTesterJoinOnOneHeadAndReturnOnce(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
@@ -144,6 +147,7 @@ func TestPlannerAndTesterJoinOnOneHeadAndReturnOnce(t *testing.T) {
 	r.runStep("implementer", answerPass, phase.Planning)
 	planner := r.worker(claim.RolePlanner)
 	plannerTask := planner.take()
+	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned", Commit: stepRecordsHead}, phase.Planning)
 	tester := r.worker(claim.RoleTester)
 	testerTask := tester.take()
 	for role, prompt := range map[string]string{"planner": plannerTask.Message, "tester": testerTask.Message} {
@@ -151,8 +155,7 @@ func TestPlannerAndTesterJoinOnOneHeadAndReturnOnce(t *testing.T) {
 			t.Fatalf("%s's joined task %q does not name head %s", role, prompt, stepRecordsHead)
 		}
 	}
-	r.finish(tester, "test", api.HandoffCompleteRequest{Summary: "failed", Verdict: "fail", Commit: stepRecordsHead}, phase.Planning)
-	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned", Commit: stepRecordsHead}, phase.Implementing)
+	r.finish(tester, "test", api.HandoffCompleteRequest{Summary: "failed", Verdict: "fail", Commit: stepRecordsHead}, phase.Implementing)
 	var returns int
 	if err := r.st.Pool().QueryRow(t.Context(), `select pass from plan_tasks
 		where issue = $1 and generation = 1 and task = 'a'`, r.key).Scan(&returns); err != nil {
