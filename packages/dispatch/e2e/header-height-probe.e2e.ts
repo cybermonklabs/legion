@@ -24,6 +24,10 @@ test("measure each header child at 1280", async ({ browser }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/issues/${issue.key}`);
     await expect(page.getByTestId("issue-whose-turn")).toContainText("Waiting on you");
+    await page.getByTestId("issue-header").getByRole("button", { name: "More" }).click();
+    await page.locator("[data-issue-more-menu]").getByRole("button", { name: /Agents following/ }).click();
+    await expect(page.getByRole("region", { name: "Subscribed agents" })).toBeVisible();
+    await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1280, height: 900 });
     await expect(page.getByRole("navigation", { name: "Navigation" })).toBeVisible();
     await expect(page.getByRole("complementary", { name: "Review margin" })).toBeVisible();
