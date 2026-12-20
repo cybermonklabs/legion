@@ -457,6 +457,11 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if isStopRequest(r) {
+			var release context.CancelFunc
+			r, release = stopOutlivesItsCaller(r, auth.clk())
+			defer release()
+		}
 		r, read := auth.readForwardedCaller(w, r, proxies)
 		if !read {
 			return
@@ -807,6 +812,44 @@ func servesHost(host string, allowedHosts []string) bool {
 
 func isAPIAuthExemptPath(path string) bool {
 	return path == "/healthz" || path == "/metrics" || strings.HasPrefix(path, "/webhook/")
+}
+
+// isStopRequest reports whether r is one of the two requests a plugin sends as its process exits:
+// the hand-back of its role claims, POST /v1/interests/unsubscribe naming its process, and its
+// deregistration, DELETE /v1/sessions/<session_id> (deleteSessionHandler). Every unsubscribe is
+// one, since the request does not say whether its process is exiting.
+func isStopRequest(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodPost:
+		return r.URL.Path == "/v1/interests/unsubscribe"
+	case http.MethodDelete:
+		session, found := strings.CutPrefix(r.URL.Path, "/v1/sessions/")
+		return found && session != "" && !strings.Contains(session, "/")
+	}
+	return false
+}
+
+// stopOutlivesItsCaller is a stop request (isStopRequest) on a context its caller's going does
+// not end, and the function that releases that context's deadline. A plugin sends both as its
+// process exits and waits a bounded moment for the answers; a caller gone before the credential's
+// check or the store's write answered used to cancel both, so the stop was refused 503
+// (check_failed or unavailable), the session read live for the whole live window with nothing
+// behind it, and its role claims stood until their last renewal was as old. Nothing in a stop
+// needs its caller once the listener holds it: each removes only what its own request names, a
+// hand-back frees only the claims of the process it names, and a delete conditioned on a client
+// instance or a moment still keeps another registration (deleteSessionHandler). Every other
+// request still ends with its caller. TestAStopWhoseCallerHungUpIsStillCarriedOut holds both.
+func stopOutlivesItsCaller(r *http.Request, clk clock.Timeouts) (*http.Request, context.CancelFunc) {
+	ctx, release := clock.WithShownTimeout(clk, context.WithoutCancel(r.Context()), stopRequestBound())
+	return r.WithContext(ctx), release
+}
+
+// stopRequestBound is how long a stop request may run once its caller has gone
+// (stopOutlivesItsCaller): its calls end to end, each within a bound of its own, so this ends none
+// of them early. They are the broker's introspection (ciphertoken.IntrospectTimeout), the
+// spent-proof create (spentProofCreateBound) and the route's own work (listenerSendRequestBudget).
+func stopRequestBound() time.Duration {
+	return ciphertoken.IntrospectTimeout + spentProofCreateBound() + listenerSendRequestBudget
 }
 
 // resolveListenerOIDCConfig binds the listener's two variable names to the

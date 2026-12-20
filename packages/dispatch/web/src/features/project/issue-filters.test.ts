@@ -3,7 +3,7 @@ import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-ap
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
@@ -141,6 +141,43 @@ test("matches applies needs-you, unread and search but never status", () => {
     expect(matches({ ...match, key: "OTHER-1", title: "Quiet work" }, 3)).toBe(false);
     // The key matches the query too.
     expect(matches({ ...match, key: "SHIP-1", title: "Quiet work" }, 3)).toBe(true);
+  } finally {
+    hook.unmount();
+  }
+});
+
+test("Roots only keeps the issues with no parent and lives in the address as roots=1", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const hook = renderHook(() => ({ filters: useIssueFilters(), location: useLocation() }), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/projects/CORE?q=work&roots=1"] },
+        createElement(QueryClientProvider, { client }, children)
+      ),
+  });
+  try {
+    const root = issue({ key: "CORE-1" });
+    const child = issue({ key: "CORE-2", parent: "CORE-1" });
+    expect(hook.result.current.filters.roots).toBe(true);
+    expect(hook.result.current.filters.activeFilterCount).toBe(2);
+    expect(hook.result.current.filters.activeFilters.map((filter) => filter.label)).toEqual([
+      "Search: work",
+      "Roots only",
+    ]);
+    expect(hook.result.current.filters.matches(root, 0)).toBe(true);
+    expect(hook.result.current.filters.matches(child, 0)).toBe(false);
+    // The other narrowings still apply to a root.
+    expect(hook.result.current.filters.matches({ ...root, title: "Quiet" }, 0)).toBe(false);
+
+    act(() => hook.result.current.filters.activeFilters[1]?.remove());
+    expect(hook.result.current.filters.roots).toBe(false);
+    expect(hook.result.current.location.search).toBe("?q=work");
+    expect(hook.result.current.filters.matches(child, 0)).toBe(true);
+
+    act(() => hook.result.current.filters.setRoots(true));
+    expect(hook.result.current.location.search).toBe("?q=work&roots=1");
+    expect(hook.result.current.filters.matches(child, 0)).toBe(false);
   } finally {
     hook.unmount();
   }

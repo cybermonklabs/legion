@@ -39,7 +39,9 @@ single_version_override(
 # tag (bazel/images/tags.bzl) is the one the row of this digest gives
 # (.github/scripts/check-ci-images.sh holds both), and a pull is added with the first test that
 # starts the image. An index whose arm64 image is linux/arm64/v8 is named so: rules_oci matches the
-# platform string whole.
+# platform string whole. A new image's oci.pull also needs its per-platform repositories
+# (<name>_linux_amd64, and <name>_linux_arm64 or <name>_linux_arm64_v8) in the use_repo call
+# below, which `bazel mod tidy` adds.
 bazel_dep(name = "rules_oci", version = "2.3.5")
 
 oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
@@ -48,7 +50,7 @@ oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 # starts.
 oci.pull(
     name = "ci_pgvector_textsearch",
-    digest = "sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6",
+    digest = "sha256:62290c152baede4ad93807440b93898a358586f5bf1aec0a9e5f1927522c006a",
     image = "ghcr.io/cybermonklabs/legion/ci",
     platforms = [
         "linux/amd64",
@@ -119,11 +121,23 @@ oci.pull(
 use_repo(
     oci,
     "ci_busybox",
+    "ci_busybox_linux_amd64",
+    "ci_busybox_linux_arm64_v8",
     "ci_clickhouse_server",
+    "ci_clickhouse_server_linux_amd64",
+    "ci_clickhouse_server_linux_arm64",
     "ci_nats_2_10",
+    "ci_nats_2_10_linux_amd64",
+    "ci_nats_2_10_linux_arm64_v8",
     "ci_nats_2_15_4_alpine",
+    "ci_nats_2_15_4_alpine_linux_amd64",
+    "ci_nats_2_15_4_alpine_linux_arm64_v8",
     "ci_pgvector_textsearch",
+    "ci_pgvector_textsearch_linux_amd64",
+    "ci_pgvector_textsearch_linux_arm64",
     "ci_redpanda_connect",
+    "ci_redpanda_connect_linux_amd64",
+    "ci_redpanda_connect_linux_arm64",
 )
 
 # The tools tests run as declared inputs, one repository for each CPU type, which
