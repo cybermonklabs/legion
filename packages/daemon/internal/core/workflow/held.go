@@ -12,10 +12,19 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // or merges, into any branch, at another head, ends the hold as the refusal the completion would have
 // had then (endHold); where the task's work is on main, it ends by applying the task's step as work
 // on main instead (applyOnMain). While the tree lingers, nothing ends a hold. At a task's merge the
-// task's own pull request answers its merger instead (atMergePull).
+// task's own pull request answers its merger instead (atMergePull). A pull request that is not the
+// task's own, merged, finishes the merge of a task at its merge that has nothing else left to merge
+// (mergeFinishes): the runner raises it for a merge of a pull request the issue links.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !p.Own {
-		return s, nil
+		ti, found := taskIndex(s.Tasks, p.Task)
+		if !found || p.PullRequest.State != PullRequestMerged || !mergeFinishes(s, s.Tasks[ti]) {
+			return s, nil
+		}
+		st := &stepping{s: s, at: at}
+		st.s.MovedAt = at
+		st.finishMerge(ti, PullRequestKey{Repo: p.PullRequest.Repo, Number: p.PullRequest.Number})
+		return st.s, st.effects
 	}
 	st := &stepping{s: s, at: at}
 	st.s.PullRequest = p.PullRequest

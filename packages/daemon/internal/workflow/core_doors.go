@@ -449,6 +449,71 @@ func (e *Engine) LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record
 	return pulls.scoped, err
 }
 
+// LinkedClosed says whether a pull request issue links, other than own (nil for none), is closed
+// without merging: its link is not refused and its row is the issue's (setHolds counts a merged or
+// a closed one as holding nothing of the close). The merge of a task with no pull request of its own
+// does not finish while one is (the workflow core's mergeFinishes): its merger was told to merge it,
+// and the close is the architect's to decide (lastClosed tells it).
+func (e *Engine) LinkedClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (bool, error) {
+	links, err := e.store.PullRequestLinksOf(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
+	}
+	for _, link := range links {
+		if link.Refused != "" {
+			continue
+		}
+		row, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, link.Repo, link.Number)
+		if err != nil {
+			return false, err
+		}
+		if row == nil || row.Issue != issue.Key || row.State != record.PullRequestClosed || own != nil && e.samePullRequest(*row, *own) {
+			continue
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// FinishMerge finishes the merge of task, which stands at its merge with nothing left to merge (the
+// workflow core's finish_merge), as the merge of a task's own pull request is taken (takeMerge): the
+// task done at its merge and the issue in verifying, or done where its close waits for nothing. The
+// merge the move happens at is repo#number, the linked pull request whose merge finished it, where it
+// is a merge of the issue; else, as for the merger's report, the newest merge of the run
+// (newestMergeOfRun), none where the run made none. A run with no plan rows awaits no merge here
+// (its scope stands at admitted), as for the take of its own pull request's merge: the step runs
+// migration leaves no such run in a working phase, and the finish is logged and moves nothing.
+func (e *Engine) FinishMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task, repo string, number int) error {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	if !s.awaitsMerge() {
+		e.logOnCommit(ctx, "workflow: the finish of a merge moves nothing: the task's scope awaits no merge", "issue", issue.Key,
+			"task", task, "standsAt", s.standsAt())
+		return nil
+	}
+	var pr *record.PullRequest
+	if number > 0 {
+		if pr, err = e.store.PullRequestRowByNumber(ctx, tx, repo, number); err != nil {
+			return err
+		}
+	}
+	if !record.IssueMerged(pr) {
+		if pr, err = e.newestMergeOfRun(ctx, tx, s.issue, nil); err != nil {
+			return err
+		}
+	}
+	holds, err := e.closeMerged(ctx, tx, s, pr, pr)
+	if err != nil {
+		return err
+	}
+	if len(holds) > 0 {
+		return fmt.Errorf("finish the merge of task %s of %s: %d links of its set hold its close, which the workflow core read as free", task, issue.Key, len(holds))
+	}
+	return nil
+}
+
 // PutLinkedDecision writes decision, nil for none, as the review decision the linked pull request
 // repo#number holds of its own, as the reviewer's start clears it (clearLinkedDecisions) and a stuck
 // round's told mark writes it.

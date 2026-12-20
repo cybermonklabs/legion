@@ -14,11 +14,11 @@ import (
 // Every place of a loaded line is a step's phase, never one an issue stands at between steps
 // (admitted, held, awaiting_children, verifying, done), and every place whose phase is merging is
 // worked by the merger, on its claim: the copy's contract MergerMerges and its contract that a line
-// holds step phases alone, which rule 16a's reading of the merger alone rests on. Each shape of line
-// the loader builds is read: today's line of a run with no plan rows, a plan whose task merges after
-// its retro, a merge beside the retro, two merging tasks, and a step stored under the merger's role,
-// which loads as a step and puts no merge on the line. Each case counts its places and its merges,
-// so a case that loads none fails rather than passing over nothing.
+// holds step phases alone, which the finish of a merge at the merger's report alone rests on. Each
+// shape of line the loader builds is read: today's line of a run with no plan rows, a plan whose
+// task merges after its retro, a merge beside the retro, two merging tasks, and a step stored under
+// the merger's role, which loads as a step and puts no merge on the line. Each case counts its places
+// and its merges, so a case that loads none fails rather than passing over nothing.
 func TestPremiseEveryMergeTheLoaderGivesIsTheMergers(t *testing.T) {
 	t.Parallel()
 	pair := []string{"implementer", "reviewer"}

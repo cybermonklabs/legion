@@ -593,13 +593,17 @@ func (e *Engine) waitEntered(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // close waits for, and where the wait is read. The merge is the one the issue's merge snapshot
 // names, whose checks the close reads; applied, where not empty, is the pull request whose merge
 // made the move, another one, and the notice names it as the merge and the snapshot's as the merge
-// the checks are read at.
+// the checks are read at. A snapshot that names no merge is the finish of a merge whose run merged
+// nothing (FinishMerge), and the notice says so.
 func closeWaitsReason(issue record.Issue, applied string, wait record.CloseWait) string {
 	merge := prName(issue.Merge.Repo, issue.Merge.Number)
 	reason := fmt.Sprintf("Pull request %s of %s merged. %s now waits in verifying for the checks of its goal, with the status testing.", merge, issue.Key, issue.Key)
-	if applied != "" {
+	switch {
+	case applied != "":
 		reason = fmt.Sprintf("Pull request %s of %s merged. %s now waits in verifying for the checks of its goal at the merge of %s, the newest merge of its pull requests by GitHub's merge time, with the status testing.",
 			applied, issue.Key, issue.Key, merge)
+	case !issue.Merge.Merged():
+		reason = fmt.Sprintf("The merge of %s had nothing to merge. %s now waits in verifying for the checks of its goal, with the status testing.", issue.Key, issue.Key)
 	}
 	if len(wait.Beneath) > 0 {
 		reason += " Its close also waits for these issues beneath it:" + bulleted(wait.Beneath) + "\n"

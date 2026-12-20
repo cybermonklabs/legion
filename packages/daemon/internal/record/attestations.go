@@ -82,7 +82,10 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 }
 
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through
-// non-implementing needs. Empty heads are not usable join inputs.
+// non-implementing needs, and is ready once each has passed its steps. An input that passed at no
+// commit, such as a planner's pass with no pull request, finished with no work to join: it gives
+// no head, so the join takes the other inputs' heads, or the base where none has one. The workflow
+// core's joinInputs holds the same rule.
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -91,8 +94,11 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	inputs := make(map[string]string, len(row.Needs))
 	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
 		need, ok := p.TaskOf(id)
-		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
+		if !ok || !need.State.StepsPassed() {
 			return nil, false
+		}
+		if need.PassedHead == "" {
+			continue
 		}
 		inputs[id] = need.PassedHead
 		if slices.Contains(row.Needs, id) && need.JoinedHead != "" && need.JoinedHead != need.PassedHead {

@@ -112,7 +112,45 @@ func mergerSequences() []sequence {
 		s.Tasks[0].PullState, s.Tasks[0].PullHead = s.PullRequest.State, s.PullRequest.Head
 		s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = s.PullRequest.Repo, s.PullRequest.Number
 	})
-	const noPullWords = "the record holds no pull request of task a of LEG-7, so this completion of its merge has no merge to report: open the pull request of that work from its task's branch and complete the merge again, or, where that branch holds nothing main lacks, tell the architect; nothing was recorded"
+	// atMergeOwnClosed is atMergeOwn once a's own pull request closed without merging: a row of a's
+	// own, whose branch holds a's commits.
+	atMergeOwnClosed := with(atMergeOwn, func(s *State) { s.Tasks[0].PullState = PullRequestClosed })
+	// o/l#3 and o/l#4 are pull requests the issue links. atMergeLinked is atMergeNoPull while #4 is
+	// open, so its link holds the close; atMergeHeld while a link holds the close with no open row
+	// (its read owed), so no pull request is in Linked; atMergeLinkedClosed while a linked pull request
+	// is closed without merging; atMergeGate while a waits at its merge's gate.
+	linked3 := PullRequest{State: PullRequestMerged, Head: "l3", Repo: "o/l", Number: 3}
+	linked4 := PullRequest{State: PullRequestOpen, Head: "l4", Repo: "o/l", Number: 4}
+	atMergeLinked := with(atMergeNoPull, func(s *State) { s.Linked, s.CloseHeld = []PullRequest{linked4}, true })
+	atMergeHeld := with(atMergeNoPull, func(s *State) { s.CloseHeld = true })
+	atMergeLinkedClosed := with(atMergeNoPull, func(s *State) { s.LinkedClosed = true })
+	atMergeGate := with(atMergeNoPull, func(s *State) { s.Tasks[0].Wait = WaitAttestation })
+	// reported is start once the merger's completion at 400 is taken: its row completed and its owed
+	// task closed by effect 7.
+	reported := func(start State) State {
+		return with(start, func(s *State) {
+			s.Applied = []Applied{{Key: "merger"}, {Key: "retro"}}
+			s.Rows = append(s.Rows, Row{Task: "a", Place: 6, Role: Merger, Claim: cMerger, Commit: "m1", Summary: "merged", Completed: 400})
+			s.MovedAt = 400
+			s.Owed = nil
+			s.LastEffect = 7
+		})
+	}
+	// finishedAt is start with a's merge finished by the step's last effect, last: a verifying at its
+	// merge, the merger's completion owed where owed.
+	finishedAt := func(start State, last core.EffectID, owed bool) State {
+		return with(start, func(s *State) {
+			s.Tasks[0].State = TaskVerifying
+			s.MergerOwed = owed
+			s.LastEffect = last
+		})
+	}
+	finishMerge := func(id core.EffectID, merge PullRequestKey) Effect {
+		return Effect{ID: id, Kind: EffectKind("finish_merge"), Step: StepRecord{Task: "a", Place: 6, Role: Merger}, Merge: merge}
+	}
+	pullOf := func(pr PullRequest, own bool) Event {
+		return NewPullRequest(500, PullRequestEvent{Task: "a", PullRequest: pr, Own: own})
+	}
 
 	return []sequence{
 		{
@@ -213,36 +251,101 @@ func mergerSequences() []sequence {
 			},
 		},
 		{
-			name:    "the merger's completion at its task's merge while the record holds no pull request of it is refused, unspent, and its task stays owed to it",
-			control: "the completion is taken with no merge to report, its owed task closed, so no merged event moves the task; and, apart, the refusal is spent",
+			name:    "the merger's completion at its task's merge with nothing left to merge is taken and finishes the merge",
+			control: "the completion is taken and moves nothing, so no event moves the task from its merge; or it is refused; or the merger's completion stays owed though it came",
 			start:   atMergeNoPull,
 			steps: []step{
-				{NewReport(400, mergerReport()), refused(atMergeNoPull, 7),
-					[]Effect{refuse(7, 409, "MERGE_NO_PULL_REQUEST", noPullWords)}},
+				{NewReport(400, mergerReport()), finishedAt(reported(atMergeNoPull), 8, false),
+					[]Effect{closeStep(7, mergerSubject, 1, core.Advanced), finishMerge(8, PullRequestKey{})}},
 			},
 		},
 		{
-			name:    "the merger's completion at its task's merge while the record holds another task's open pull request and none of its own is refused, unspent",
-			control: "rule 16a reads the issue's pull request, so another task's open pull request lets the completion be taken with no merge to report",
+			name:    "the merger's completion at its task's merge while the record holds another task's open pull request and none of its own finishes the merge",
+			control: "the finish reads the issue's pull request, another task's open one, in place of the task's own",
 			start:   atMerge,
 			steps: []step{
-				{NewReport(400, mergerReport()), refused(atMerge, 7),
-					[]Effect{refuse(7, 409, "MERGE_NO_PULL_REQUEST", noPullWords)}},
+				{NewReport(400, mergerReport()), finishedAt(reported(atMerge), 8, false),
+					[]Effect{closeStep(7, mergerSubject, 1, core.Advanced), finishMerge(8, PullRequestKey{})}},
 			},
 		},
 		{
-			name:    "the merger's completion at its task's merge while the task holds its own open pull request is taken and closes its owed task",
-			control: "the merger's completion at its merge is refused whatever pull request the task holds",
+			name:    "the merger's completion at its task's merge while the task holds its own open pull request is taken and leaves the merge to that pull request",
+			control: "the merger's completion finishes the merge whatever pull request the task holds",
 			start:   atMergeOwn,
 			steps: []step{
-				{NewReport(400, mergerReport()), with(atMergeOwn, func(s *State) {
-					s.Applied = []Applied{{Key: "merger"}, {Key: "retro"}}
-					s.Rows = append(s.Rows, Row{Task: "a", Place: 6, Role: Merger, Claim: cMerger, Commit: "m1", Summary: "merged", Completed: 400})
-					s.MovedAt = 400
-					s.Owed = nil
-					s.LastEffect = 7
-				}), []Effect{closeStep(7, mergerSubject, 1, core.Advanced)}},
+				{NewReport(400, mergerReport()), reported(atMergeOwn), []Effect{closeStep(7, mergerSubject, 1, core.Advanced)}},
 			},
+		},
+		{
+			name:    "the merger's completion at its task's merge while the task's own pull request is closed without merging is taken and finishes nothing",
+			control: "the finish reads no own pull request open or merged, so the merge finishes with the task's commits on a closed pull request's branch",
+			start:   atMergeOwnClosed,
+			steps: []step{
+				{NewReport(400, mergerReport()), reported(atMergeOwnClosed), []Effect{closeStep(7, mergerSubject, 1, core.Advanced)}},
+			},
+		},
+		{
+			name:    "the merger's completion at the merge of a task with no pull request of its own while a linked pull request is closed without merging is taken and finishes nothing",
+			control: "the finish reads no linked pull request closed without merging, so the merge finishes with one its merger was told to merge unmerged",
+			start:   atMergeLinkedClosed,
+			steps: []step{
+				{NewReport(400, mergerReport()), reported(atMergeLinkedClosed), []Effect{closeStep(7, mergerSubject, 1, core.Advanced)}},
+			},
+		},
+		{
+			name:    "a linked pull request's merge while another linked pull request is closed without merging finishes nothing",
+			control: "the finish at a linked merge reads no linked pull request closed without merging",
+			start:   atMergeLinkedClosed,
+			steps:   []step{{pullOf(linked3, false), atMergeLinkedClosed, nil}},
+		},
+		{
+			name:    "the merger's completion at the merge of a task with no pull request of its own while a linked pull request is open is taken and finishes nothing",
+			control: "the finish reads no linked pull request, so the merge finishes with one still to merge",
+			start:   atMergeLinked,
+			steps: []step{
+				{NewReport(400, mergerReport()), reported(atMergeLinked), []Effect{closeStep(7, mergerSubject, 1, core.Advanced)}},
+			},
+		},
+		{
+			name:    "the merger's completion at the merge of a task with no pull request of its own while a link holds the close with no open row is taken and finishes nothing",
+			control: "the finish reads the open linked pull requests alone, not every link that holds the close",
+			start:   atMergeHeld,
+			steps: []step{
+				{NewReport(400, mergerReport()), reported(atMergeHeld), []Effect{closeStep(7, mergerSubject, 1, core.Advanced)}},
+			},
+		},
+		{
+			name:    "a linked pull request's merge at the merge of a task with nothing else left to merge finishes the merge, its merger's start mooted and its completion owed",
+			control: "a merge of a pull request that is not the task's own changes nothing; or the merger's start stays owed past the finish; or its completion is not owed though it never came",
+			start:   atMergeNoPull,
+			steps: []step{
+				{pullOf(linked3, false), finishedAt(with(atMergeNoPull, func(s *State) { s.Owed, s.MovedAt = nil, 500 }), 8, true),
+					[]Effect{mootStep(7, mergerSubject, 1, core.NoLongerWanted), finishMerge(8, PullRequestKey{Repo: "o/l", Number: 3})}},
+			},
+		},
+		{
+			name:    "a linked pull request's merge while another linked pull request is open finishes nothing",
+			control: "the finish at a linked merge reads no other linked pull request",
+			start:   atMergeLinked,
+			steps:   []step{{pullOf(linked3, false), atMergeLinked, nil}},
+		},
+		{
+			name:    "a linked pull request that opens at the merge of a task with no pull request of its own finishes nothing",
+			control: "any event of a linked pull request finishes the merge, not its merge alone",
+			start:   atMergeNoPull,
+			steps:   []step{{pullOf(linked4, false), atMergeNoPull, nil}},
+		},
+		{
+			name:    "a linked pull request's merge at the merge of a task that holds its own open pull request finishes nothing",
+			control: "a linked merge finishes the merge whatever pull request the task holds",
+			start:   atMergeOwn,
+			steps:   []step{{pullOf(linked3, false), atMergeOwn, nil}},
+		},
+		{
+			name:    "a linked pull request's merge while the task waits at its merge's gate finishes nothing",
+			control: "a linked merge finishes the merge of a task its gate holds, before any merger",
+			start:   atMergeGate,
+			steps:   []step{{pullOf(linked3, false), atMergeGate, nil}},
 		},
 	}
 }

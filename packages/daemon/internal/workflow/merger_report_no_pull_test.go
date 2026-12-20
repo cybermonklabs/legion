@@ -3,7 +3,9 @@ package workflow
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,19 +16,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// atMergePlace is the place of a task's merge.
+var atMergePlace = record.TaskPlace{Kind: record.PlaceMerge}
+
 // M merges and waits at its merge's gate for X; X runs its one implementer step; each has its own
 // open pull request. X's implementer completes and X passes, so M moves into its merge and its
 // merger's start is queued; the outbox runs the start. The record then holds no pull request of
-// the issue: neither open, nor merged, nor closed. M's merger reports. M must have a next move after
-// that report: the report refused (so the merger's step stays owed), M done or moved out of its
-// merge, a wait on M, or a start queued.
+// the issue: neither open, nor merged, nor closed, and the issue links none. M's merger reports. M
+// has nothing to merge, so the report is taken and finishes M's merge as the merge of its own pull
+// request would: the issue stands in verifying at testing and M is done at its merge.
 //
 // It is ProgressProof's cx_mergeAtClosedPull (infra-6532/progress's
-// Cores/Workflow/ProgressCloseCx.lean, fact_mergeAtClosedPull): in the Lean copy the merger's
-// report is taken and moves nothing, and the merge task stays running at its merge, owed to no one
-// and held by no wait. The record here loses the pull requests by a delete after the move into the
-// merge; which engine path removes them in production is not what this test decides.
-func TestAMergerReportWithNoPullRequestLeavesTheMergeTaskANextMove(t *testing.T) {
+// Cores/Workflow/ProgressCloseCx.lean, fact_mergeAtClosedPull): there the merger's report is taken
+// and moves nothing, and the merge task stays running at its merge, owed to no one and held by no
+// wait. The record here loses the pull requests by a delete after the move into the merge; which
+// engine path removes them in production is not what this test decides.
+func TestAMergerReportWithNothingToMergeFinishesTheMerge(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
@@ -82,19 +87,17 @@ func TestAMergerReportWithNoPullRequestLeavesTheMergeTaskANextMove(t *testing.T)
 	if pulls := pullRequestsOf(t, f.pool, f.issue.Key); len(pulls) != 0 {
 		t.Fatalf("the record still holds pull requests of the issue: %+v", pulls)
 	}
-	starts := len(issueOutboxOf(t, f.pool, f.issue.Key, string(record.OutboxKindSupervise)))
 	run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "m", claim.RoleMerger)
 	report := completedBy(t, f.issue.Key, claim.RoleMerger, "merger", "m", "")
 	report.Claim, report.Entry, report.HandoffRecord = run.Claim, run.Entry.Entry, "merger-report"
 	result := applyFactsRaw(t, f.pool, f.engine)("merger-report", report)
 	m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
-	at := issueAt(t, f.pool, f.issue.Key)
-	queued := len(issueOutboxOf(t, f.pool, f.issue.Key, string(record.OutboxKindSupervise))) - starts
-	t.Logf("after the merger's report: refusal %+v (unspent %t, duplicate %t); issue in %s; M = state %s, place %+v, wait %q; supervise rows queued since the start ran: %d",
-		result.Refusal, result.Unspent, result.Duplicate, at, m.State, m.Place, m.StepWait, queued)
-	if result.Refusal == nil && at == phase.Merging && m.State == record.TaskRunning && m.StepWait == record.StepWaitNone && queued <= 0 {
-		t.Fatalf("the merger's report with no pull request left M running at its merge with no next move: no refusal, no move, "+
-			"no wait and no start (M = state %s, place %+v)", m.State, m.Place)
+	t.Logf("after the merger's report: refusal %+v (unspent %t, duplicate %t); issue in %s; M = state %s, place %+v, wait %q",
+		result.Refusal, result.Unspent, result.Duplicate, issueAt(t, f.pool, f.issue.Key), m.State, m.Place, m.StepWait)
+	mustTake(t, "the merger's report of M, which has nothing to merge", result)
+	closedDone(t, f.pool, f.issue.Key, "the merger's report of M, which has nothing to merge")
+	if m.State != record.TaskDone || m.Place != atMergePlace {
+		t.Fatalf("after the merger's report M is %s at %+v; want it done at its merge", m.State, m.Place)
 	}
 }
 
@@ -104,14 +107,14 @@ func TestAMergerReportWithNoPullRequestLeavesTheMergeTaskANextMove(t *testing.T)
 // for M (workflowcore's pullRequestRow, the one the latest run of M's place names) is X's open one,
 // and M's own, the row the record ranks for M (record.Store.PullRequestRowOfTask, which the core's
 // loader reads as M's PullState: workflowcore's task), is none. Which engine path leaves a run so is
-// not what this test decides; it is the state rule 16a must read right. M's merger reports before a
-// merge, as its role says. The report is refused, 409 MERGE_NO_PULL_REQUEST, and records nothing:
-// M's merger run stays open and its row of M's merge uncompleted, so the merger's step stays owed
-// and M keeps its next move. The control, "its own pull request open", is the same report with M's
-// own pull request open and named by the run: it is taken. The fault it catches is rule 16a reading
-// the pull request of the report, X's open one, in place of M's own, which takes a report no merge
-// can follow and leaves M with no next move.
-func TestAMergerReportOfATaskWithNoPullRequestOfItsOwnIsRefusedBesideAnotherTasksOpenOne(t *testing.T) {
+// not what this test decides; it is the state the finish of a merge must read right. M's merger
+// reports before a merge, as its role says. M has nothing to merge of its own and the issue links
+// nothing, so the report is taken and finishes M's merge: the issue stands in verifying and M is done
+// at its merge. The control, "its own pull request open", is the same report with M's own pull
+// request open and named by the run: it is taken, and M stays at its merge until that pull request
+// merges, as today. The fault it catches is the finish reading the pull request of the report, X's
+// open one, in place of M's own, under which M's merge never finishes.
+func TestAMergerReportOfATaskWithNoPullRequestOfItsOwnBesideAnotherTasksOpenOneFinishesTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -173,22 +176,24 @@ func TestAMergerReportOfATaskWithNoPullRequestOfItsOwnIsRefusedBesideAnotherTask
 			report.Summary = fmt.Sprintf("Merging %s#%d at %s.", own.Repo, own.Number, own.HeadSHA)
 			result := applyFactsRaw(t, f.pool, f.engine)("merger-report", report)
 			row := taskRoleRow(t, f.pool, f.engine, key, "m", claim.RoleMerger)
-			completed := !row.CompletedAt.IsZero()
-			runs, m := newPullMergerRuns(t, f.pool, key), tasksOf(t, f.pool, f.engine, key)["m"]
+			m := tasksOf(t, f.pool, f.engine, key)["m"]
 			t.Logf("after the merger's report: refusal %+v (unspent %t, duplicate %t); issue in %s; M = state %s, place %+v, wait %q; "+
-				"merger runs open %v; the merger's row of M's merge completed %t", result.Refusal, result.Unspent, result.Duplicate,
-				issueAt(t, f.pool, key), m.State, m.Place, m.StepWait, runs, completed)
+				"the merger's row of M's merge completed %t", result.Refusal, result.Unspent, result.Duplicate,
+				issueAt(t, f.pool, key), m.State, m.Place, m.StepWait, !row.CompletedAt.IsZero())
+			mustTake(t, "M's merger's report", result)
+			if row.CompletedAt.IsZero() {
+				t.Fatalf("after the merger's report its row of M's merge holds no completion; want it recorded")
+			}
 			if tc.own {
-				mustTake(t, "M's merger's report with M's own pull request open", result)
+				stillOpen(t, f.pool, key, phase.Merging, "the merger's report with M's own pull request open")
+				if m.State != record.TaskRunning || m.Place != atMergePlace {
+					t.Fatalf("after the merger's report M is %s at %+v; want it running at its merge until its pull request merges", m.State, m.Place)
+				}
 				return
 			}
-			if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "MERGE_NO_PULL_REQUEST" {
-				t.Fatalf("the merger's report of M, which holds no pull request of its own beside X's open one, = %+v (refusal %+v); "+
-					"want it refused 409 MERGE_NO_PULL_REQUEST", result, result.Refusal)
-			}
-			if len(runs) != 1 || runs[0] != run.Entry.Entry || completed || m.State != record.TaskRunning {
-				t.Fatalf("after the refused report merger runs open %v, the merger's row completed %t, M %s; want run %d open, the row "+
-					"uncompleted and M running at its merge", runs, completed, m.State, run.Entry.Entry)
+			closedDone(t, f.pool, key, "the merger's report of M, which holds no pull request of its own")
+			if m.State != record.TaskDone || m.Place != atMergePlace {
+				t.Fatalf("after the merger's report M is %s at %+v; want it done at its merge", m.State, m.Place)
 			}
 		})
 	}
@@ -201,11 +206,13 @@ func TestAMergerReportOfATaskWithNoPullRequestOfItsOwnIsRefusedBesideAnotherTask
 // the issue's branch (record.Store.MergePullRequestRow, the one the core's report reads for a run
 // with no plan rows: workflowcore's pullRequestRow), is open, and the core loads the run's task with
 // #42 as its own pull request: its PullState is open. The merger's report before the merge is
-// taken. The control, "no pull request", is the same run with #42 gone from the record: the task
-// loads with no pull request, and the report is refused 409 MERGE_NO_PULL_REQUEST, so the merger's
-// step stays owed. The fault it catches is the loader leaving the pull request of a task with no
-// plan rows unread, so rule 16a, which reads the task's own pull request, refuses every merger
-// report of such a run.
+// taken and the issue stays in merging until #42 merges. The control, "no pull request", is the same
+// run with #42 gone from the record: the task loads with no pull request, and the report is taken.
+// The engine takes no merge of a run with no plan rows (its scope stands at admitted, as
+// derivedStanding reads today's walk at no act), so the issue stays in merging there too; what this
+// test decides is the pull request the core loads for such a task. The fault it catches is the
+// loader leaving the pull request of a task with no plan rows unread, under which the core would
+// finish the merge of a run whose merge pull request is still open.
 func TestAMergerReportOfARunWithNoPlanRowsReadsItsMergePullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -257,21 +264,100 @@ func TestAMergerReportOfARunWithNoPlanRowsReadsItsMergePullRequest(t *testing.T)
 			t.Logf("before the report: the task loads with PullState %q, %s#%d, head %q", task.PullState, task.PullRepo, task.PullNumber, task.PullHead)
 			result := applyFactsRaw(t, pool, engine)("merger-report", intake.HandoffComplete{Issue: root.Key, Role: claim.RoleMerger,
 				Claim: merger.Claim, Generation: root.Generation, Entry: merger.Entry.Entry, Summary: "Merging sjawhar/legion#42 at head.", Commit: "head"})
-			t.Logf("after the merger's report: refusal %+v (unspent %t)", result.Refusal, result.Unspent)
+			t.Logf("after the merger's report: refusal %+v (unspent %t); issue in %s", result.Refusal, result.Unspent, issueAt(t, pool, root.Key))
 			if tc.pull {
 				if task.PullState != string(record.PullRequestOpen) || task.PullNumber != 42 || task.PullHead != "head" {
 					t.Errorf("the task of %s with no plan rows loads with PullState %q, %s#%d at %q; want #42 open at head, its merge pull request",
 						root.Key, task.PullState, task.PullRepo, task.PullNumber, task.PullHead)
 				}
 				mustTake(t, "the merger's report of a run with no plan rows whose merge pull request is open", result)
+				stillOpen(t, pool, root.Key, phase.Merging, "the merger's report while #42 is open")
 				return
 			}
 			if task.PullState != "" {
 				t.Errorf("the task of %s with no pull request loads with PullState %q; want none", root.Key, task.PullState)
 			}
-			if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "MERGE_NO_PULL_REQUEST" {
-				t.Fatalf("the merger's report of a run with no plan rows and no pull request = %+v (refusal %+v); want it refused 409 MERGE_NO_PULL_REQUEST",
-					result, result.Refusal)
+			mustTake(t, "the merger's report of a run with no plan rows and no pull request", result)
+		})
+	}
+}
+
+// M, the one task of its plan, implements and is then tested. Its implementer completes on M's own
+// open pull request, and M moves to its tester's step. In "its own pull request closed", that pull
+// request is then closed without a merge, so the work it held is on M's branch alone: the close
+// moves nothing, and once the daemon's read of the task branches finds none open, the architect is
+// told pr-closed-unmerged. M's tester passes, the read of M's head stands, and M reaches its merge
+// with its own commits unmerged on a closed pull request of its own. M's merger reports. M has a
+// pull request of its own, a row the record holds, so its merge does not finish: the report is
+// taken, M stays running at its merge, the issue in merging, and the architect's notice stands. The
+// control, "its own pull request open", is the same walk with no close, today's merge: the report
+// is taken and M waits at its merge for its pull request to merge. The fault it catches is a finish
+// that reads "no own pull request open or merged" rather than "none at all", which would drop M's
+// commits.
+func TestAMergerReportOfATaskWhoseOwnPullRequestClosedUnmergedDoesNotFinishTheMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		closes bool
+	}{
+		{name: "its own pull request closed", closes: true},
+		{name: "control: its own pull request open"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t, planTask{id: "m", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-m", "test-m"},
+				state: record.TaskRunning, place: stepPlace(1)})
+			key, pullM := f.issue.Key, f.pulls["m"]
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			name := prName(pullM.Repo, pullM.Number)
+			mustTake(t, "M's implementation", f.complete("m", claim.RoleImplementer, "impl-m", "", "m-report"))
+			if tc.closes {
+				closed := stepClock.Add(2 * time.Hour)
+				mustTake(t, "the close of M's pull request without a merge", apply("closed-m", intake.PullRequestClosed{Repo: pullM.Repo,
+					Number: pullM.Number, HeadSHA: pullM.HeadSHA, UpdatedAt: closed, ClosedAt: closed}))
+				// The close tells the architect at once where the issue names no branch to read, else at the read's end.
+				if len(branchReadsOf(t, f.pool, key)) > 0 {
+					readBranches(t, f.pool, apply, key)
+				}
+			}
+			deliverStart(t, f.pool, key, "m", claim.RoleTester)
+			mustTake(t, "M's tester's pass", f.complete("m", claim.RoleTester, "test-m", "pass", "m-tested"))
+			if m := tasksOf(t, f.pool, f.engine, key)["m"]; m.StepWait != record.StepWaitAttestation {
+				t.Fatalf("premise: after its tester's pass M waits %q; want it waiting at its merge's gate for the read of its head", m.StepWait)
+			}
+			proveTaskHead(t, f.pool, f.engine, key, "m")
+			m := tasksOf(t, f.pool, f.engine, key)["m"]
+			if at := issueAt(t, f.pool, key); at != phase.Merging || m.State != record.TaskRunning || m.Place != atMergePlace {
+				t.Fatalf("premise: after the read of its head the issue stands in %s and M is %s at %+v; want merging, M running at its merge",
+					at, m.State, m.Place)
+			}
+			want := record.PullRequestOpen
+			if tc.closes {
+				want = record.PullRequestClosed
+			}
+			if own := recordedPullRequestOf(t, f.pool, key, "m"); own == nil || own.State != want || own.Number != pullM.Number {
+				t.Fatalf("premise: M's own pull request at its merge is %+v; want %s %s", own, name, want)
+			}
+			deliverStart(t, f.pool, key, "m", claim.RoleMerger)
+			run := taskRoleRun(t, f.pool, f.engine, key, "m", claim.RoleMerger)
+			report := completedBy(t, key, claim.RoleMerger, "merger", "m", "")
+			report.Claim, report.Entry, report.Commit = run.Claim, run.Entry.Entry, m.PassedHead
+			report.HandoffRecord, report.HandoffVersion = "", 0
+			result := apply("merger-report", report)
+			m = tasksOf(t, f.pool, f.engine, key)["m"]
+			t.Logf("after the merger's report: refusal %+v (unspent %t); issue in %s; M = state %s, place %+v",
+				result.Refusal, result.Unspent, issueAt(t, f.pool, key), m.State, m.Place)
+			mustTake(t, "M's merger's report", result)
+			stillOpen(t, f.pool, key, phase.Merging, "the merger's report of M with its own pull request "+string(want))
+			if m.State != record.TaskRunning || m.Place != atMergePlace {
+				t.Fatalf("after the merger's report M is %s at %+v; want it running at its merge", m.State, m.Place)
+			}
+			told := noticesOf(t, f.pool, key, "pr-closed-unmerged")
+			switch {
+			case tc.closes && (len(told) != 1 || !strings.Contains(told[0].Reason, name)):
+				t.Fatalf("the architect holds pr-closed-unmerged %+v; want the one notice of the close of %s", told, name)
+			case !tc.closes && len(told) != 0:
+				t.Fatalf("the architect holds pr-closed-unmerged %+v; want none: nothing closed", told)
 			}
 		})
 	}

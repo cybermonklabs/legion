@@ -97,6 +97,11 @@ func (e *Engine) passedHeadCurrent(ctx context.Context, tx pgx.Tx, issue record.
 	return err == nil && (pr == nil || pr.HeadSHA == task.JoinedHead), err
 }
 
+// finishAttested makes done each passed task whose join is current, whose attesters covered it,
+// whose needs are done and whose own head is current and holds its inputs' attestation heads. A
+// task that passed at no commit finished with no work: it has no head of its own to read, to be
+// current or to hold anything, so no read of it is asked and it is done on the rest (the workflow
+// core's finishAttested).
 func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	for {
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -112,14 +117,15 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 			return err
 		}
 		for _, task := range stored.Tasks {
-			if task.State == record.TaskPassed {
+			noWork := task.PassedHead == ""
+			if task.State == record.TaskPassed && !noWork {
 				if err := e.queueAttestationRead(ctx, tx, issue, stored, task, evidence); err != nil {
 					return err
 				}
 			}
 			if task.State != record.TaskPassed || !joinedCurrent(stored, task) ||
 				!taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) ||
-				!containsAttestationHeads(stored, task, evidence) {
+				!noWork && !containsAttestationHeads(stored, task, evidence) {
 				continue
 			}
 			done, err := e.inputsDone(ctx, tx, issue, stored, task)
@@ -129,12 +135,14 @@ func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Iss
 			if !done {
 				continue
 			}
-			current, err := e.passedHeadCurrent(ctx, tx, issue, stored, task, evidence)
-			if err != nil {
-				return err
-			}
-			if !current {
-				continue
+			if !noWork {
+				current, err := e.passedHeadCurrent(ctx, tx, issue, stored, task, evidence)
+				if err != nil {
+					return err
+				}
+				if !current {
+					continue
+				}
 			}
 			s, _ := scopeOn(issue, stored, task.Task)
 			if err := e.moveTask(ctx, tx, &s, phase.Done, task.Place, record.TaskDone); err != nil {
@@ -360,7 +368,8 @@ func (e *Engine) requeueJoin(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // The task that merges stands as merged at its gate once its own pull request merged: no read of
 // its head can send merged work back, so its gate opens on the other tasks alone, and asks no read
 // of its head (rule 7b). Otherwise the read of its head is asked at once, while another task still
-// runs.
+// runs. A task that passed at no commit has no head of its own: no read of it is asked, and its gate
+// opens on its join and attestation alone (finishAttested's rule, the workflow core's mergeAttested).
 func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bool, error) {
 	if s.plan == nil || !s.plan.TaskAttestations {
 		return true, nil
@@ -378,11 +387,12 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	}
 	s.plan = stored
 	task, _ := stored.TaskOf(s.walk.Task)
+	noWork := task.PassedHead == ""
 	merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, stored, task)
 	if err != nil {
 		return false, err
 	}
-	if !merged {
+	if !merged && !noWork {
 		if err := e.queueAttestationRead(ctx, tx, s.issue, stored, task, evidence); err != nil {
 			return false, err
 		}
@@ -400,8 +410,11 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 		return true, nil
 	}
 	if !joinedCurrent(stored, task) || !taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) ||
-		!containsAttestationHeads(stored, task, evidence) {
+		!noWork && !containsAttestationHeads(stored, task, evidence) {
 		return false, nil
+	}
+	if noWork {
+		return true, nil
 	}
 	return e.passedHeadCurrent(ctx, tx, s.issue, stored, task, evidence)
 }

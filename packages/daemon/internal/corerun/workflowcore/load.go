@@ -359,7 +359,8 @@ func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // subjectOf reads what the core reads of task, the task the event names: its pull request, the
-// issue's linked pull requests beside it, and the claim of its implementer.
+// issue's linked pull requests beside it, whether one of them is closed without merging, and the
+// claim of its implementer.
 func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
 	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
 	if err != nil {
@@ -374,6 +375,9 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 	}
 	for _, other := range linked {
 		s.Linked = append(s.Linked, c.pullRequestOf(issue, other))
+	}
+	if s.LinkedClosed, err = c.flow.LinkedClosed(ctx, tx, issue, pr); err != nil {
+		return err
 	}
 	if _, ok := stored.TaskOf(task); stored != nil && !ok {
 		return nil

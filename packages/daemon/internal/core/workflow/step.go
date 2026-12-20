@@ -176,12 +176,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if !endsRetro && r.Rating != 0 {
 		return st.refuse(400, "PLAN_RATING_UNEXPECTED", ratingUnexpectedWords(completionOfWords(reported, s.Issue)))
 	}
-	// No merged event can move a task at its merge whose own pull request the record does not hold, so
-	// taking its merger's report would leave the merge with no next move. The issue's pull request can
-	// be another task's where the issue has several merges, so the rule reads the task's own.
-	if current && stands == Merging && r.Role == Merger && t.PullState == "" {
-		return st.refuse(409, "MERGE_NO_PULL_REQUEST", mergeNoPullRequestWords(s.Issue, t.ID))
-	}
 
 	before := reviewRound(s, t, row, at)
 	row.Reviews = reviewHistory(s, t, row, r.Role)
@@ -255,6 +249,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	case Reviewing:
 		st.settleRound(ti, row, before, at, carried, ended, worked)
+	case Merging:
+		if r.Role == Merger && mergeFinishes(st.s, st.s.Tasks[ti]) {
+			st.finishMerge(ti, PullRequestKey{})
+		}
 	}
 	if stands == Retro && r.Rating != 0 {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
@@ -523,6 +521,37 @@ func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice)
 	st.tellEnded(ended)
 	st.emit(Effect{Kind: EffectTakeMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim},
 		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
+}
+
+// mergeFinishes says whether t, at its merge, has nothing left to merge, so its merge finishes: t
+// runs there with no wait (a task its merge's gate holds has no merger yet), holds no pull request of
+// its own (PullState empty: the record holds no row of it, whatever PullRequest, which can be another
+// task's; an own pull request closed without merging is still a row, whose branch can hold work main
+// lacks), no link of the issue's set holds its close (CloseHeld false: none is open, unread or
+// refused, and the boot has taken the links), and no pull request the issue links is closed without
+// merging (LinkedClosed false): the merger was told to merge each, and the architect decides one
+// that closed.
+func mergeFinishes(s State, t Task) bool {
+	return t.State == TaskRunning && t.Wait == "" && standing(t) == Merging && t.PullState == "" && !s.CloseHeld && !s.LinkedClosed
+}
+
+// finishMerge finishes the merge of the task at ti, which has nothing left to merge (mergeFinishes),
+// at the merger's report or at the merge of merge, a pull request the issue links: each start still
+// owed to the task at its place is mooted, no longer wanted; the task stands in verifying at its
+// merge and runs no step, so its agent leaves the running agents, as a task done past its last place
+// leaves them (moveOn); the merger's completion is owed where a run of the merger given the task
+// stands there and its row holds no completion (the engine's mergedEntry); and the runner takes the
+// merge (finish_merge), whose move tells the close-waits notice, so the core tells none.
+func (st *stepping) finishMerge(ti int, merge PullRequestKey) {
+	t := st.s.Tasks[ti]
+	step, _ := stepAt(t, t.At)
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
+	entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
+	st.s.MergerOwed = ran && entry.Given && rowAt(st.s.Rows, t.ID, t.At, step.Role).Completed == 0
+	t.State = TaskVerifying
+	st.forgetRunningAgent(t.ID)
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.emit(Effect{Kind: EffectFinishMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role}, Merge: merge})
 }
 
 // tellEnded tells the owner of the step a move ended, where the move ended one: a task an

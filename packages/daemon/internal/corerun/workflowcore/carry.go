@@ -75,6 +75,13 @@ var carriers = map[workflow.EffectKind]carrier{
 		return c.flow.RateRetro(ctx, tx, on.issue, f.Step.Task, record.PlanRating{Rating: int(f.Step.Rating), Reason: f.Step.Reason})
 	}},
 	workflow.EffectRunPullRequest: {carry: Core.runPullRequest},
+	workflow.EffectFinishMerge: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.FinishMerge(ctx, tx, issue, f.Step.Task, f.Merge.Repo, int(f.Merge.Number))
+	}},
 	workflow.EffectJudgeClose: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, _ workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
 		if err != nil {

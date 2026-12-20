@@ -7,10 +7,11 @@ import (
 )
 
 // gateReadState is an attesting plan where task "m" waits for attestation at its implementing
-// place, its last step before its merge, its implementer row completed and its run given, and task
-// "o" is not done. "m"'s move reads the merge's gate, which "o" keeps shut. doc.go "To settle the
+// place, its last step before its merge, its implementer row completed at m1 and its run given, and
+// task "o" is not done. "m"'s move reads the merge's gate, which "o" keeps shut. doc.go "To settle the
 // attestations": before the gate is read, the ancestry read m's attestation waits for is asked
-// (read_attestations), once in a step.
+// (read_attestations), once in a step. m passed at m1: a task that passed at no commit has no head to
+// read.
 func gateReadState(oDone bool) workflow.State {
 	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Implements: true}
 	o := workflow.Task{ID: "o", At: 1, State: workflow.TaskRunning, Line: []workflow.LineStep{impl}}
@@ -20,11 +21,11 @@ func gateReadState(oDone bool) workflow.State {
 	return workflow.State{
 		Issue: "LEG-7", Generation: 1, Attests: true,
 		Tasks: []workflow.Task{
-			{ID: "m", At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAttestation,
+			{ID: "m", At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAttestation, PassedHead: "m1", JoinedHead: "m1",
 				Line: []workflow.LineStep{impl, {Phase: workflow.Merging, Role: workflow.Merger}}},
 			o,
 		},
-		Rows: []workflow.Row{{Task: "m", Place: 1, Role: workflow.Implementer, Completed: 1}},
+		Rows: []workflow.Row{{Task: "m", Place: 1, Role: workflow.Implementer, Completed: 1, Commit: "m1"}},
 		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Implementer, Entry: 1, Given: true}},
 	}
 }

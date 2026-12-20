@@ -163,14 +163,16 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // write on a task the move left held or stopped. A move into a running step at another place whose
 // step waits for nothing, or into verifying at the merge by a merge already made, is its carrier's
 // (owe_task, take_merge), which enters the place through the engine's own move (deferMove), else
-// written as any move where no carrier enters it. The release of a task held before its retro for
-// its children (the settle's releaseHeldRetro: held for them, then running or verifying at the same
-// place) writes the task free of its hold here, and leaves the rest of the release, the issue's
-// status and write among it, to the carrier of its start (deferRelease, Engine.ReleaseHeldStep). A
-// move past the task's last step is kept for the apply's settle, which starts each task it made
-// ready (queueReady). A move into the wait on open children is the await_children carrier's to
-// stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
-// row, and the step moves it nowhere.
+// written as any move where no carrier enters it. The finish of a merge with nothing left to merge
+// (running to verifying at the merge) is its carrier's alone (finish_merge, Engine.FinishMerge),
+// whose take of the merge writes the move, the merge snapshot and the issue. The release of a task
+// held before its retro for its children (the settle's releaseHeldRetro: held for them, then running
+// or verifying at the same place) writes the task free of its hold here, and leaves the rest of the
+// release, the issue's status and write among it, to the carrier of its start (deferRelease,
+// Engine.ReleaseHeldStep). A move past the task's last step is kept for the apply's settle, which
+// starts each task it made ready (queueReady). A move into the wait on open children is the
+// await_children carrier's to stand the issue in, so it puts the issue nowhere here. The task of a
+// run with no plan rows has no row, and the step moves it nowhere.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
 	standing, awaiting := "", false
 	for _, task := range next.Tasks {
@@ -200,6 +202,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		waitEnded := false
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
+			finished := false
 			switch {
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
@@ -214,6 +217,8 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
 					deferRelease(ctx, issue.Key, l, task.At, task.State)
 				}
+			case before.State == workflow.TaskRunning && task.State == workflow.TaskVerifying && task.At == before.At:
+				finished = true
 			default:
 				err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
 				waitEnded = true
@@ -224,7 +229,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			switch {
 			case task.State == workflow.TaskAwaitingChildren:
 				awaiting = true
-			case standing == "" && !deferredMove(ctx, task.ID):
+			case standing == "" && !deferredMove(ctx, task.ID) && !finished:
 				standing = task.ID
 			}
 			// A move past the task's last step starts, at the apply's settle, each task of the plan

@@ -95,6 +95,7 @@ type State struct {
 	Resting          []RestingRoot
 	Linked           []PullRequest
 	CloseHeld        bool
+	LinkedClosed     bool
 	Entries          []RoleEntry
 
 	AgentWaiters       []AgentWaiter
@@ -463,6 +464,13 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 // EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
+
+// EffectFinishMerge has the runner finish the merge of the task Step names (its Task, Place and
+// Role), which stands at its merge with nothing left to merge (mergeFinishes), as the merge of a
+// task's own pull request is taken: the task done at its merge and the issue in verifying, or done
+// where its close waits for nothing. Merge names the linked pull request whose merge finished it,
+// none where the merger's report did.
+const EffectFinishMerge EffectKind = "finish_merge"
 
 // EffectRunPullRequest has the runner give the open run Step names (its Task, Place, Role, Claim,
 // Entry and Generation) the work of the pull request Merge names, the task's own pull request that

@@ -337,14 +337,19 @@ func lastImplementation(t Task) int64 {
 }
 
 // joinInputs is the heads t's join takes, its direct needs' and its implementation inputs' passed
-// heads and the joined work of a direct need beyond its pass, and whether each has passed at a
-// recorded head.
+// heads and the joined work of a direct need beyond its pass, and whether each has passed its
+// steps. An input that passed at no commit finished with no work to join: it gives no head, so the
+// join takes the other inputs' heads, or the base where none has one (main's
+// record.StoredPlan.JoinInputs).
 func joinInputs(tasks []Task, t Task) ([]Input, bool) {
 	var inputs []Input
 	for _, id := range slices.Concat(t.Needs, implementationInputs(tasks, t)) {
 		need, ok := taskOf(tasks, id)
-		if !ok || !stepsPassed(need) || need.PassedHead == "" {
+		if !ok || !stepsPassed(need) {
 			return nil, false
+		}
+		if need.PassedHead == "" {
+			continue
 		}
 		inputs = putInput(inputs, Input{Key: id, Head: need.PassedHead})
 		if slices.Contains(t.Needs, id) && need.JoinedHead != "" && need.JoinedHead != need.PassedHead {
@@ -792,11 +797,13 @@ func Merges(t Task) bool {
 // 2026-12-17 04:13Z, INFRA-3570) or its own head current, joined with its done inputs and attested.
 // No read of a task whose work is on main is asked at its gate: no read of its head can send merged
 // work back (main's mergeAttested, workflow/attestation.go:867-871 at cybermonklabs/legion#9982's
-// 22fa0ba1, read through onMain).
+// 22fa0ba1, read through onMain). A task that passed at no commit has no head of its own: no read of
+// it is asked, and its gate opens on its join and attestation alone (finishAttested's rule).
 func (st *stepping) mergeAttested(ti int) bool {
 	st.finishAttested()
 	t := st.s.Tasks[ti]
-	if !onMain(t) {
+	noWork := t.PassedHead == ""
+	if !onMain(t) && !noWork {
 		st.queueAttestationRead(st.s, t)
 	}
 	for _, u := range st.s.Tasks {
@@ -807,8 +814,8 @@ func (st *stepping) mergeAttested(ti int) bool {
 	if onMain(t) {
 		return true
 	}
-	return passedHeadCurrent(st.s, t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
-		taskAttested(st.s, t.ID) && attesterCovered(st.s, t) && containsAttestationHeads(st.s, t)
+	return inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) && taskAttested(st.s, t.ID) && attesterCovered(st.s, t) &&
+		(noWork || passedHeadCurrent(st.s, t) && containsAttestationHeads(st.s, t))
 }
 
 // WaitsAtMergeGate says whether t waits for attestation at its merge's gate: its line merges, its
@@ -1065,7 +1072,10 @@ func (st *stepping) settleAttestations() {
 // finishAttested makes done, until a round makes none, each passed task whose needs are done, whose
 // join is current, whose every attester covered it and whose own head is current and holds its
 // inputs' attestation heads; before each round it tells the tasks that need each passed
-// implementation its attested heads, and asks the ancestry read each passed task waits for.
+// implementation its attested heads, and asks the ancestry read each passed task waits for. A task
+// that passed at no commit finished with no work: it has no head of its own to read, to be current
+// or to hold anything, so no read of it is asked and it is done on the rest (main's
+// workflow/attestation.go finishAttested).
 func (st *stepping) finishAttested() {
 	for {
 		round := st.s
@@ -1083,9 +1093,12 @@ func (st *stepping) finishAttested() {
 			if t.State != TaskPassed {
 				continue
 			}
-			st.queueAttestationRead(round, t)
+			noWork := t.PassedHead == ""
+			if !noWork {
+				st.queueAttestationRead(round, t)
+			}
 			if !inputsDone(round.Tasks, t) || !joinedCurrent(round.Tasks, t) || !taskAttested(round, t.ID) ||
-				!attesterCovered(round, t) || !containsAttestationHeads(round, t) || !passedHeadCurrent(round, t) {
+				!attesterCovered(round, t) || !noWork && (!containsAttestationHeads(round, t) || !passedHeadCurrent(round, t)) {
 				continue
 			}
 			done := st.s.Tasks[i]

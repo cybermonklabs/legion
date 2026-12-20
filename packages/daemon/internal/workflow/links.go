@@ -589,8 +589,10 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 // openChecksInVerifying). Where the issue waits in verifying already, the judge writes pr's merge
 // as the snapshot where GitHub made it after the snapshot's, and the issue enters verifying again
 // at it (judgeVerifyingSet); either way pr's check opens at a later read in verifying or at the
-// leave, beside the checks that stand. A pull request that is neither linked nor on a branch held
-// by the issue is none of its set, and its merge tells nobody.
+// leave, beside the checks that stand. Where pr is linked, its merge then reaches the workflow core
+// for the issue's task that merges (linkedMerged), which finishes that task's merge where the task
+// holds no pull request of its own and nothing of the set is left unmerged. A pull request that is
+// neither linked nor on a branch held by the issue is none of its set, and its merge tells nobody.
 func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest) error {
 	issue := s.issue
 	if !pr.Linked && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
@@ -605,8 +607,38 @@ func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
 		return err
 	}
-	_, err := e.judgeMergeWait(ctx, tx, issue.Key, pr, fmt.Sprintf("pull request %s merged", name))
-	return err
+	if _, err := e.judgeMergeWait(ctx, tx, issue.Key, pr, fmt.Sprintf("pull request %s merged", name)); err != nil || !pr.Linked {
+		return err
+	}
+	return e.linkedMerged(ctx, tx, issue.Key, *pr)
+}
+
+// linkedMerged raises the workflow core's pull_request event of pr, a pull request the issue keyed
+// key links that merged, into any branch, for the issue's task that merges where that task stands
+// at its merge: the core finishes that merge where the task holds no pull request of its own and
+// nothing of the issue's set is left unmerged (mergeFinishes). A plan with no task that merges has
+// no merge to finish.
+func (e *Engine) linkedMerged(ctx context.Context, tx pgx.Tx, key string, pr record.PullRequest) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	task := ""
+	if stored != nil {
+		merging, ok := stored.MergingTask()
+		if !ok {
+			return nil
+		}
+		task = merging
+	}
+	if s, ok := scopeOrNoPlan(*issue, stored, task); !ok || !s.awaitsMerge() {
+		return nil
+	}
+	return e.coreEvents.PullRequest(ctx, tx, issue.Key, pullRequestEventKey("merged", pr, pr.MergedAt), task, pr, false, false, pr.MergedAt)
 }
 
 // heldLink is a link of an issue that holds the issue's close (setHolds): the link, and the row the
