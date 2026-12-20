@@ -21,8 +21,7 @@
 -- inside a person's transaction the trigger writes at most its queue row and nothing else, and
 -- the worker finds the row by its own poll.
 --
--- No foreign key, as 20261101182508's queue has none: a `references` makes the pre-deploy census
--- size the table it points at (internal/pgmigrate/touched.go), and a key to an item would refuse
+-- No foreign key, as 20261101182508's queue has none: a key to an item would refuse
 -- the row the item's delete queues, which is the row that takes the item out of search_items.
 --
 -- The columns each trigger fires on. An insert and a delete carry no column list, since each one
@@ -36,8 +35,8 @@
 --   - artifacts: name, slug, kind, project_key, issue_key, ref_key and created_by. kind because a
 --     document turned image is no longer searched, and its row has to go.
 --   - document_search: every write. 20261101182454's trigger upserts its row inside each version
---     write that holds markdown, so a new version of a document is a write here, and the removal
---     of a document deletes it (api/artifact_removal.go).
+--     write that holds markdown, so a new version of a document is a write here. At this release
+--     the removal of a document deleted the row (api/artifact_removal.go).
 --   - comments: body, search, edited_at, issue_key, artifact_id and author.
 --   - asks: question, options, answer, search, edited_at, issue_key, artifact_id,
 --     block_artifact_id and author. answer is the one column an answer's transition names besides
@@ -55,22 +54,22 @@
 -- (a version write takes document_search's lock and then issues'), and the lock_timeout below is
 -- that header's answer, kept here for the same reason: half a second, shorter than
 -- deadlock_timeout, makes this migration give up first, with 55P03 and having applied nothing,
--- and the runner applies it again (pgmigrate.LockTimeoutAttempts in the same boot, then at the
--- next boot). `create trigger` takes SHARE ROW EXCLUSIVE on its table: a read is not held, every
+-- and the runner retries within its shared run budget (internal/pgmigrate/doc.go).
+-- `create trigger` takes SHARE ROW EXCLUSIVE on its table: a read is not held, every
 -- write of that table waits for the commit, and the migration waits for the writes already in
 -- flight, for that half second.
 --
--- The pre-deploy census exempts the migration from its table-size limit because every statement
--- in it is a set, a create table, a create function or a create trigger
--- (internal/pgmigrate/exempt.go, tableSizeExemption): none of them reads a row, so the time it
--- holds its locks does not grow with any of the six tables, and the exemption is per migration,
--- not per table.
+-- Each statement is a set, a create table, a create function or a create trigger.
+-- None reads a row, so the time it holds its locks does not grow with any of the six tables.
 --
 -- The table and the four functions come first and the triggers after, because creating a new
 -- table or a plpgsql function writes the catalog and locks no existing table, so the lock window
 -- is the six create trigger statements alone. The artifacts, asks and comments triggers share one
 -- function, which takes the item's kind from the trigger's argument (refs_forms_owe's shape,
 -- 20261117025900); the issues, messages and document_search triggers each have their own.
+-- replaces: 20261201082432_search_items_queue.up.sql sha256:2363c25ac430b559eb2e6a200062f7d980b04167de1e35222038bdfef654ece1
+-- replaces: 20261201082432_search_items_queue.up.sql sha256:372c7f31fc5992bf6b0755d17af4a060898f8d249814156a3bcfd12c0d3fab90
+-- replaces: 20261201082432_search_items_queue.up.sql sha256:03464928f3e9766676ab53dce092cd5b2a29a2099ef474af697360abdfddfdd9
 set local lock_timeout = '500ms';
 
 create table search_items_queue (

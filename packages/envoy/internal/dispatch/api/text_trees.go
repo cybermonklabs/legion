@@ -36,7 +36,8 @@ import (
 // mode keeps for a document (pmdoc.DisplayBody), so its writer stores that mode instead
 // (storeBodyDisplayTrees): a body's row in the latest mode is a row no reader asks for. A past
 // version is read in the version mode, which no write produces, so its tree is stored by the first
-// read of it (getArtifactVersion) and by nothing else.
+// read of it (getArtifactVersion) and by nothing else. No document write stores a tree at all: the
+// first display read of a version's text stores its latest-mode tree (readDisplayTrees).
 //
 // The trees are read from the texts on the store's own goroutine (texttrees.Table.Store), so the
 // request does not parse them either; texts is handed over, and the caller writes to it no more.
@@ -164,9 +165,9 @@ type readDisplayText struct {
 
 // readDisplayTrees is the reader of a request that answers stored texts in the latest mode - an
 // ask's texts, a document's head, a review's reason and every other stored text but a body - and
-// each body it registers (body) in the body mode, which is the mode every write stores each of
-// those in. trees is what the caller asked for (wantsDisplayTrees), a false answering no reader
-// at all.
+// each body it registers (body) in the body mode, the modes each of those is stored in: by its
+// write, but for a document's head, whose first such read stores it. trees is what the caller
+// asked for (wantsDisplayTrees), a false answering no reader at all.
 func (s *server) readDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
 	return s.readDisplayTreesIn(ctx, pmdoc.DisplayLatest, trees)
 }
@@ -174,8 +175,8 @@ func (s *server) readDisplayTrees(ctx context.Context, trees bool) *displayTreeR
 // readVersionDisplayTrees is readDisplayTrees for a past version's text, which is read in the
 // version mode because the attributes the server wrote into that text are part of what the
 // version said. No write stores that mode, so the first read of a version stores its tree and
-// every later read of it copies those bytes - the one place a read, rather than a write, is
-// where a tree first reaches the table.
+// every later read of it copies those bytes, as readDisplayTrees does for a document's head, which
+// no write stores a tree of either.
 func (s *server) readVersionDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
 	return s.readDisplayTreesIn(ctx, pmdoc.DisplayVersion, trees)
 }

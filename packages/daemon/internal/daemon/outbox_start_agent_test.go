@@ -47,7 +47,7 @@ func TestStartAgentHandsTheStepsAgentOnlyToANeverLaunchedClaimRecordingNone(t *t
 	}); err != nil {
 		t.Fatalf("write the plan: %v", err)
 	}
-	runner := &outbox{log: quietLogger(), pool: pool, records: records, project: "legion"}
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	stepsAgent := stepplan.Agent{Key: "k"}.ID()
 	named := stepplan.Agent{Key: "b"}.ID()
 	recorded := stepplan.Agent{Key: "a"}.ID()
