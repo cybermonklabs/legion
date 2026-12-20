@@ -209,7 +209,8 @@ theorem mem_of_view {a b : List Task} (h : b.map view = a.map view) {t : Task} (
   have : view t ∈ a.map view := by rw [← h]; exact List.mem_map_of_mem ht
   simpa using this
 
-/-- `b` agrees with `a` on every field the invariant reads, but the counter. -/
+/-- `b` agrees with `a` on every field the invariant reads, but the counter and the recorded pull request's head, of
+which it keeps `MergedPullHeaded`. -/
 structure Same (a b : State) : Prop where
   tasks : b.tasks.map view = a.tasks.map view
   owed : b.owed = a.owed

@@ -405,8 +405,9 @@ running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not belo
 plan's needs acyclic and one merge, and every wait for an agent the core's own (its `Episode` the `await_agent` that
 opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/settle_inputs.go:99-157`, and `adoptWaits` hands the core every other wait,
-`corerun/workflowcore/events.go:126-160`), and every need naming a task of the plan (`plan.Validate` refuses a `needs`
-word that names no task, `plan/validate.go:179, 240`), and the runs the core reads (`RunsCurrent.lean`, LEGION
+`corerun/workflowcore/events.go:126-160`), the recorded own pull request, when merged, naming a head
+(`MergedPullHeaded`), and every need naming a task of the plan (`plan.Validate` refuses a `needs` word that names no
+task, `plan/validate.go:179, 240`), and the runs the core reads (`RunsCurrent.lean`, LEGION
 2026-12-20 12:05:09Z): each open run of the generation of its step's role (`RunRolesAtSteps`), a role's positive entry
 of one run (`EntriesApart`), the generation above 0 (`GenerationAbove`), one open run of a task, place and role in the
 generation (`OpenRunsApart`), and every task of a plan named (`NamedTasks`, pending LEGION). -/
@@ -536,7 +537,11 @@ same fact, `workflow/pullrequest.go:437` then `:522`), or, at a task that stands
 before it does not carry (`KeepsBranchMerge`). A merge elsewhere at the merge comes only through that write, after
 which the event carries the record's pull request. An event that newly merged it elsewhere would leave the task idle at
 its merge outside `Carried` (a task at its merge step with its merge run open, and that event: `atMergePull` moves
-nothing; checked by decide +kernel when the clause was set, 2026-12-19). -/
+nothing; checked by decide +kernel when the clause was set, 2026-12-19). An own pull request's event that carries a
+merged pull request names a head (LEGION 2026-12-20 14:12:38Z): no intake check refuses a merge that names none, but the
+engine keeps the recorded head when a merge event names none (`workflow/pullrequest.go:1001-1006` at main c2d56297),
+pinned by `TestAMergeThatNamesNoHeadMergesAtTheHeadTheRecordHolds` on branch infra-6532/headless-approval-main; so the
+recorded pull request keeps `MergedPullHeaded`. -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect → OweRunOpen s o) ∧
