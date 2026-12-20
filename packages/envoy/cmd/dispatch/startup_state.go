@@ -98,7 +98,6 @@ type startupState struct {
 	recordGitHubRead githubreads.Recorder
 	gitHubReadCopy   *githubreads.Copy
 	sweeper          *redeliver.Sweeper
-	windowRecords    delivery.CIRecords
 	reconcile        *delivery.Reconcile
 
 	waitIntakes func()
