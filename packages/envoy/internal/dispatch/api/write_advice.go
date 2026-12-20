@@ -244,34 +244,28 @@ func (s *server) computeWriteAdvice(
 // (withSuggestions). Nothing runs after this step, so the advice already assembled is complete
 // without it.
 //
-// The walk takes a savepoint of its own inside the advice savepoint, because a failed statement
-// aborts the transaction it ran in: run directly on the advice savepoint, its failure would also
-// fail the statement_timeout reset that follows it (readUnderBound), and the advice would be
-// dropped anyway. The failure is logged once, in the shape every omitted advice query takes. The
-// 500 ms bound adviseWrite set still covers it: SET LOCAL holds across a savepoint opened under it.
+// The walk reads on a savepoint of its own inside the advice's (readOnSavepoint), because a failed
+// statement aborts the transaction it ran in: run directly on the advice's savepoint, its failure
+// would also fail the statement_timeout reset that follows it (readUnderBound), and the advice
+// would be dropped anyway. Its savepoint is rolled back as the advice's is, so a cancel of the
+// advice's bound that Postgres raises on its end costs the walk alone. The failure is logged once,
+// in the shape every omitted advice query takes. The walk sets no bound of its own: the 500 ms
+// bound adviseWrite set covers it, since SET LOCAL holds across a savepoint opened under it.
 func (s *server) legionManagedStatusAdvice(ctx context.Context, tx pgx.Tx, route, issueKey string, row *adviceIssueRow) *bool {
-	walk, err := tx.Begin(ctx)
-	if err != nil {
-		s.logAdviceError(route, issueKey, "legion_managed_status", err)
-		return nil
-	}
-	if err := s.runAdviceQueryHook(ctx, walk, "legion_managed_status"); err != nil {
-		_ = walk.Rollback(ctx)
-		s.logAdviceError(route, issueKey, "legion_managed_status", err)
-		return nil
-	}
 	var managed bool
-	if row != nil {
-		managed, err = legionManagedStatusOfRow(ctx, walk, issueKey, row.project, row.parent, row.labels)
-	} else {
-		managed, err = legionManagedStatus(ctx, walk, issueKey)
-	}
-	if err != nil {
-		_ = walk.Rollback(ctx)
-		s.logAdviceError(route, issueKey, "legion_managed_status", err)
-		return nil
-	}
-	if err := walk.Commit(ctx); err != nil {
+	readErr, lostErr := readOnSavepoint(ctx, tx, func(walk pgx.Tx) error {
+		if err := s.runAdviceQueryHook(ctx, walk, "legion_managed_status"); err != nil {
+			return err
+		}
+		var err error
+		if row != nil {
+			managed, err = legionManagedStatusOfRow(ctx, walk, issueKey, row.project, row.parent, row.labels)
+		} else {
+			managed, err = legionManagedStatus(ctx, walk, issueKey)
+		}
+		return err
+	})
+	if err := errors.Join(readErr, lostErr); err != nil {
 		s.logAdviceError(route, issueKey, "legion_managed_status", err)
 		return nil
 	}
@@ -285,24 +279,19 @@ func (s *server) legionManagedStatusAdvice(ctx context.Context, tx pgx.Tx, route
 // this field exists to prevent. What bounds the read is the 500 ms statement_timeout the advice
 // holds every query of a write to, not a count of rows.
 //
-// Its failure is not fatal to the advice, and it takes a savepoint of its own inside the advice
-// savepoint, both for the reasons legionManagedStatusAdvice gives for its own. What a failure
+// Its failure is not fatal to the advice, and it reads on a savepoint of its own inside the
+// advice's, both for the reasons legionManagedStatusAdvice gives for its own. What a failure
 // costs here is the reminder alone: the two reads before it are what the calling session asked
 // about - the write it just made, and its own open asks - while this one only keeps it from
 // asking again what a person has already refused to answer.
 func (s *server) declinedAsksAdvice(ctx context.Context, tx pgx.Tx, route, issueKey string) []adviceDeclinedAsk {
-	read, err := tx.Begin(ctx)
-	if err != nil {
-		s.logAdviceError(route, issueKey, "declined_asks", err)
-		return nil
-	}
-	declined, err := s.readDeclinedAsks(ctx, read, issueKey)
-	if err != nil {
-		_ = read.Rollback(ctx)
-		s.logAdviceError(route, issueKey, "declined_asks", err)
-		return nil
-	}
-	if err := read.Commit(ctx); err != nil {
+	var declined []adviceDeclinedAsk
+	readErr, lostErr := readOnSavepoint(ctx, tx, func(read pgx.Tx) error {
+		var err error
+		declined, err = s.readDeclinedAsks(ctx, read, issueKey)
+		return err
+	})
+	if err := errors.Join(readErr, lostErr); err != nil {
 		s.logAdviceError(route, issueKey, "declined_asks", err)
 		return nil
 	}
@@ -345,7 +334,7 @@ func declinedAskHead(body string) string {
 const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
 // readDeclinedAsks is declinedAsksAdvice's read, apart so its rows are closed before the
-// savepoint they were read on is released. Nil, not an empty list, where the issue holds no
+// savepoint they were read on is rolled back. Nil, not an empty list, where the issue holds no
 // declined ask: the field is omitted rather than sent empty.
 //
 // The cut is here rather than in the statement because what it must match is the reader, not
@@ -505,8 +494,9 @@ func (s *server) logAdviceError(route, issueKey, query string, err error) {
 const adviceTimeoutSetting = "set local statement_timeout = '500ms'"
 
 // readSavepointEnd rolls back the savepoint readOnSavepoint opens and then releases it, in one
-// round trip, so the write's own statements after a read that wrote nothing run in no
-// subtransaction of it.
+// round trip, so the statements after a read that wrote nothing run in no subtransaction of it. A
+// read nested in another's ends its own savepoint and not the other's: Postgres takes a
+// savepoint's name to mean the newest savepoint of that name.
 const readSavepointEnd = "rollback to savepoint read_on_savepoint; release savepoint read_on_savepoint"
 
 // readOnSavepoint runs read on a savepoint of tx and then rolls the savepoint back, whatever read
@@ -525,6 +515,12 @@ const readSavepointEnd = "rollback to savepoint read_on_savepoint; release savep
 // Postgres arms a statement's timer when the statement starts, and a timer that fires after that
 // statement's last interrupt check is raised on the next statement, which after the rollback
 // would be one of the write's own.
+//
+// A read nested in a bounded read's savepoint, as the advice's declined asks and its walk for who
+// owns the status are, sets no bound of its own and runs under the enclosing read's. A cancel of
+// that bound that Postgres raises on the nested read's rollback is spent there, by the second
+// rollback below, and costs the nested read alone: the enclosing read still sets its bound back
+// before its own rollback starts.
 func readOnSavepoint(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (readErr, lostErr error) {
 	if _, err := tx.Exec(ctx, "savepoint read_on_savepoint"); err != nil {
 		return nil, err
