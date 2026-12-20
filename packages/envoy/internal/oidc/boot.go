@@ -36,8 +36,9 @@ func ConfigFromEnv(getenv func(string) string, issuerVar, audienceVar string) (i
 }
 
 // PairFromEnv is ConfigFromEnv but for IssuerRefusal, which it leaves to its caller: the reader
-// of a setting that holds a list of issuers, as the broker's BROKER_K8S_OIDC_ISSUER does, refuses
-// each issuer of it by its place in the list, which a refusal of the whole value cannot name.
+// of a setting that holds a list of issuers, as the broker's BROKER_K8S_OIDC_ISSUER and Dispatch's
+// DISPATCH_OIDC_ISSUER do (ParseNamedIssuers), refuses each issuer of it by its place in the list,
+// which a refusal of the whole value cannot name.
 func PairFromEnv(getenv func(string) string, issuerVar, audienceVar string) (issuer, audience string, err error) {
 	issuer = strings.TrimSpace(getenv(issuerVar))
 	audience = strings.TrimSpace(getenv(audienceVar))

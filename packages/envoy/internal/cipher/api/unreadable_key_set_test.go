@@ -61,7 +61,7 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 
 	routes := api.KeySetRoutes()
 	if len(routes) == 0 {
-		t.Fatal("api.KeySetRoutes names no route: routes() has no row of accountAuth, serviceAuth, edgeListenerAuth or operatorAuth")
+		t.Fatal("api.KeySetRoutes names no route: routes() has no row of accountAuth, introspectorAuth, serviceAuth, edgeListenerAuth or operatorAuth")
 	}
 	for _, route := range routes {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
@@ -133,7 +133,7 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 		}
 	}
 	if len(bounded) == 0 {
-		t.Fatal("api.KeySetRoutes names no route with a bound: routes() has no bounded row of accountAuth, serviceAuth, edgeListenerAuth or operatorAuth")
+		t.Fatal("api.KeySetRoutes names no route with a bound: routes() has no bounded row of accountAuth, introspectorAuth, serviceAuth, edgeListenerAuth or operatorAuth")
 	}
 	for _, route := range bounded {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {

@@ -72,13 +72,15 @@ def main():
             (root / directory).mkdir(parents=True)
             (root / directory / "BUILD.bazel").write_text("")
         (root / "bazel/go/defs.bzl").write_text('CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]\n')
-        (root / "bazel/bun/defs.bzl").write_text('''GEN_API = ""
+        (root / "bazel/bun/defs.bzl").write_text('''API_GENERATED = ""
 def _local(items):
     return [item for item in items if not item.startswith("//")]
 def bun_test(name, srcs, data = [], **kwargs):
     native.filegroup(name = name, srcs = _local(srcs + data))
 def bun_script_test(name, data = [], **kwargs):
     native.filegroup(name = name, srcs = _local(data))
+def bun_output(name, srcs, **kwargs):
+    native.filegroup(name = name, srcs = _local(srcs))
 ''')
         for path in (*SCHEMAS, SOURCE, "scripts/gen-api.ts", "scripts/openapi-files.ts"):
             put(root, path, "original\n")
