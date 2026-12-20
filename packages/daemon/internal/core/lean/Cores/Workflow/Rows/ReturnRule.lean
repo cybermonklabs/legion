@@ -270,7 +270,7 @@ theorem enterAt_spec (st : Stepping) (k : Nat) (u : Task) (c : Handoff) (reason 
   have hkey : key u = key (st1.s.tasks.getD (taskIndex st1.s.tasks u.id).1 default) := by rw [hidx, hget]
   have hframe := enter_frame st1 u true c reason n hkey
   rw [hidx] at hframe
-  exact ⟨hframe, by rw [hframe.key_eq k, hget], enter_starts st1 u true c reason n hkey hG ha hr hm⟩
+  exact ⟨hframe, by rw [hframe.key_eq k, hget], enter_starts st1 u true c reason n hkey ha hr hm⟩
 
 theorem working_dest (T : Task) (rt d : Int64) (hsteps : ImplementsAtSteps T) (hN : T.line.length < 2 ^ 62)
     (hw : Working T T.«at») (hwrt : 0 < rt → Working T rt) (hd : ReturnsTo T rt d) : Working T d := by

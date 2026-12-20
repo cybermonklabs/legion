@@ -132,13 +132,12 @@ theorem count_leftFrom (p : Effect → Bool) (hm : ∀ e : Effect, e.kind = Effe
   · exact count_mootOwed p hm _ _ _
   · rfl
 
-/-- What one input's tail leaves, for an input that stands in no group (an input goes back to a step of the type
-implementation, which plan intake keeps out of every group): only the input's index written, its key the one it was
-written with, the input's start owed or held, and no task's start removed. -/
+/-- What one input's tail leaves: only the input's index written, its key the one it was written with, the input's
+start owed or held, and no task's start removed. Where the input stands in a group of joined steps, its entry starts
+its members from its own place (`enterGroup`), and the start of that place is the input's (`enter_starts`). -/
 theorem inputTail_spec (st : Stepping) (id : String) (input : Task) (why : FailedInput) (carried : Handoff)
     (k : Nat) (hkk : (taskIndex st.s.tasks id).1 = k)
     (hk : k < st.s.tasks.length) (hid : (st.s.tasks.getD k default).id = id) (hin : input.id = id)
-    (hG : grouped input = false)
     (ha : (stepAt input input.«at»).1.phase ≠ Accepting) (hr : (stepAt input input.«at»).1.phase ≠ Retro)
     (hm : (stepAt input input.«at»).1.phase ≠ Merging) :
     let out := inputTail st id input why carried
@@ -155,7 +154,7 @@ theorem inputTail_spec (st : Stepping) (id : String) (input : Task) (why : Faile
   have hkey : key input = key (st1.s.tasks.getD (taskIndex st1.s.tasks input.id).1 default) := by rw [hidx, hget]
   have hframe := enter_frame st1 input true carried "" default hkey
   rw [hidx] at hframe
-  have hst := enter_starts st1 input true carried "" default hkey hG ha hr hm
+  have hst := enter_starts st1 input true carried "" default hkey ha hr hm
   have hge := fun i => starts_enter_ge i st1 input true carried "" default
   have hent := enter_fields st1 input true carried "" default k hidx
     (by show k < (putTask st.s.tasks k input).length; simp [putTask, hk]) hget hr hm
@@ -212,19 +211,11 @@ def InputEntered (X u : Task) : Prop :=
   u.passedHead = X.passedHead ∧ (u.state = TaskRunning ∨ u.state = TaskAwaitingChildren) ∧
     (u.wait = "" ∨ u.wait = WaitAgent)
 
-/-- A task whose line keeps its implementation steps apart, moved to its last implementing place, stands in no
-group. -/
-theorem grouped_lastImplementation {X : Task} (hj : JoinsApart X) (hN : X.line.length < 2 ^ 62)
-    (h0 : lastImplementation X ≠ 0) : grouped { X with «at» := lastImplementation X } = false :=
-  grouped_at_implementation (u := { X with «at» := lastImplementation X }) hj hN
-    ((lastImplementation_spec X hN).1 h0).2
-
-/-- One input's return, to a place where it stands in no group: only its index written, there at `place` with its
-count of returns raised, on its line; its start owed or held; no start removed. -/
+/-- One input's return: only its index written, there at `place` with its count of returns raised, on its line; its
+start owed or held, in a group of joined steps too; no start removed. -/
 theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
     (k : Nat) (hkk : (taskIndex st.s.tasks id).1 = k)
     (hk : k < st.s.tasks.length) (hid : (st.s.tasks.getD k default).id = id)
-    (hG : grouped { st.s.tasks.getD k default with «at» := place } = false)
     (ha : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Accepting)
     (hr : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Retro)
     (hm : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Merging) :
@@ -247,7 +238,6 @@ theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : Fa
   have hs : stepAt X1 X1.«at» = stepAt X place := rfl
   obtain ⟨hfr, hkey, hst, hge, hent⟩ := inputTail_spec L id X1 why carried k (by rw [hLt]; exact hkk)
     (by rw [hLt]; exact hk) (by rw [hLt]; exact hid) hid
-    (by rw [grouped_congr (u := X1) (t := { X with «at» := place }) rfl rfl]; exact hG)
     (by rw [hs]; exact ha) (by rw [hs]; exact hr) (by rw [hs]; exact hm)
   rw [← hout, hLt] at hfr
   rw [← hout] at hkey hst hge hent
@@ -364,7 +354,7 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
       (¬ Goes ids (st.s.tasks.getD j default) → out.s.tasks.getD j default = st.s.tasks.getD j default)) ∧
     ∀ i, starts i st ≤ starts i out := by
   intro out
-  obtain ⟨hnd, hsteps, hN, hJ⟩ := hc
+  obtain ⟨hnd, hsteps, hN, -⟩ := hc
   let P : List String → Stepping → Prop := fun done x =>
     x.s.tasks.length = st.s.tasks.length ∧
     (∀ j < st.s.tasks.length,
@@ -438,7 +428,6 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
     · obtain ⟨hlen', hothers, hkey, hst, hge, hent⟩ := returnInput_spec b a (lastImplementation X0)
         { base with input := a, head := X0.passedHead } carried j0 hbj0
         (by rw [hblen]; exact hj0) (by rw [hbX0]; exact hX0)
-        (by rw [hbX0]; exact grouped_lastImplementation (hJ X0 hX0mem) (hN X0 hX0mem) hc'.2)
         (by rw [hbX0]; exact ha) (by rw [hbX0]; exact hr) (by rw [hbX0]; exact hm)
       rw [hbX0] at hkey hent
       refine ⟨hlen'.trans hblen, fun j hj => ?_, fun i => Nat.le_trans (hbs i) (hge i)⟩

@@ -174,7 +174,7 @@ theorem starts_enter_exact (i : String) (st : Stepping) (t : Task) (mb : Bool) (
   have hle := starts_enter_le i st t mb c reason ended hk hG hr hm
   by_cases h : t.id = i
   · subst h
-    have hlt := enter_starts st t mb c reason ended hk hG ha hr hm
+    have hlt := enter_starts st t mb c reason ended hk ha hr hm
     simp only [one, ite_true] at hle ⊢
     omega
   · have hge := starts_enter_ge i st t mb c reason ended

@@ -203,59 +203,6 @@ theorem holdsStart_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (
   · exact Or.inl ⟨rfl, starts_awaitChildren _ _ _ _ _ _ _⟩
   · exact Or.inr ⟨rfl, rfl⟩
 
-/-- Entering a task that stands in no group at a step place that is neither its acceptance, its retro nor its merge
-owes or holds the task's start. -/
-theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
-    (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) (hG : grouped t = false)
-    (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
-    (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
-    starts t.id st < starts t.id (enter st t mb c reason ended) := by
-  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c reason ended
-    (by rw [forgetRunningAgent_tasks]; exact hk)
-  rw [forgetRunningAgent_tasks] at hf
-  have hs := holdsStart_starts (forgetRunningAgent st t.id) t mb c reason ended hr hm
-  rw [show starts t.id (forgetRunningAgent st t.id) = starts t.id st from count_forget _ _ _] at hs
-  unfold enter
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at hf hs ⊢
-  obtain ⟨holds, st2⟩ := p
-  dsimp only at hf hs ⊢
-  -- the task `enter` finds again is `t`'s id, place and line
-  have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := hf.taskIndex t.id
-  have hkey : key (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = key t := by
-    rw [hi, hf.key_eq, hk]
-  have hid : (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).id = t.id := congrArg Prod.fst hkey
-  have hat := congrArg (fun k => k.2.1) hkey
-  have hline := congrArg (fun k => k.2.2.2) hkey
-  simp only [key] at hat hline
-  have hstep : stepAt (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default)
-      (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).«at» = stepAt t t.«at» := by
-    unfold stepAt
-    rw [hat, hline]
-  have hgu : grouped (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = false := by
-    rw [grouped_congr hline hat]; exact hG
-  generalize st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default = u at hid hstep hgu ⊢
-  rcases hs with ⟨hh, hc⟩ | ⟨hh, hc⟩
-  · subst hh
-    simp only [↓reduceIte, count_rememberHeld]
-    simp only [starts] at hc ⊢
-    omega
-  · subst hh
-    have ha' : ((stepAt u u.«at»).1.phase == Accepting) = false := by rw [hstep]; simpa using ha
-    simp only [Bool.false_eq_true, ↓reduceIte, ha', hgu, Bool.false_and]
-    rw [← hid] at hc ⊢
-    split
-    · have hw := fun x => starts_waitAgent x u (stepAt u u.«at»).1
-      have hmo := fun x => starts_mootOwed u.id x
-      simp only [starts] at hw hmo hc ⊢
-      simp only [count_ite, count_ite', count_tellEnded, hw, hmo, count_mk]
-      kinds
-      first | omega | (split <;> omega)
-    · have := starts_enterReady st2 u (stepAt u u.«at»).1 (claimOf st2.s u u.«at») mb c reason ended false default
-        (by rw [hstep]; exact hm)
-      simp only [starts] at this hc ⊢
-      omega
-
 /-! ## `enter` removes no task's start -/
 
 theorem starts_waitAgent_ge (id : String) (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
@@ -371,6 +318,101 @@ theorem starts_enterGroup_ge (id : String) (st : Stepping) (t : Task) (mb : Bool
   refine Nat.le_trans ?_ (starts_enterMembers_ge id _ _ _ _ _ _ _)
   rw [starts_mootAgentTask]
   exact Nat.le_refl _
+
+/-- A member's entry at a step that is neither its acceptance nor its merge owes or holds the task's start: a held
+start where its agent is busy (`waitMember`), else the start `enterReady` owes. -/
+theorem starts_enterMember_lt (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
+    (told : Notice) (fa : Bool) (fd : FailedInput) (ha : (stepAt t p).1.phase ≠ Accepting)
+    (hm : (stepAt t p).1.phase ≠ Merging) : starts t.id st < starts t.id (enterMember st t p mb c reason told fa fd) := by
+  have ha' : ((stepAt t p).1.phase == Accepting) = false := by simpa using ha
+  have hr := fun x claim => starts_enterReady x (memberView t p) (stepAt t p).1 claim mb c reason told fa fd hm
+  have hmo := fun x m b => starts_mootOwed t.id x m b
+  have hwm := fun x a b c d e => starts_waitMember_eq t.id x a b c d e
+  unfold enterMember
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, ha', Bool.false_eq_true, ↓reduceIte]
+  simp only [starts] at hr hmo hwm ⊢
+  simp only [count_ite, count_ite', count_tellEnded, count_mk, hmo, hwm, beq_self_eq_true, ↓reduceIte]
+  repeat' split
+  all_goals first | omega | exact Nat.lt_of_lt_of_le (Nat.lt_succ_self _) (hr _ _)
+
+/-- A group's entry owes or holds the task's start: its first member is the task's own place (`groupOf`), which, at a
+step that is neither its acceptance nor its merge, owes or holds it (`starts_enterMember_lt`); the withdrawals before
+it remove no start, and the members after it remove none (`starts_enterMembers_ge`). -/
+theorem starts_enterGroup_lt (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
+    (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
+    starts t.id st < starts t.id (enterGroup st t mb c reason ended) := by
+  obtain ⟨ps, hps⟩ : ∃ ps, groupOf { t with groupTaken := [], groupReturnTo := 0 } = t.«at» :: ps := by
+    unfold groupOf
+    split
+    · exact ⟨[], rfl⟩
+    · exact ⟨_, rfl⟩
+  unfold enterGroup
+  simp only [hps, enterMembers]
+  refine Nat.lt_of_lt_of_le ?_ (starts_enterMembers_ge _ _ _ _ _ _ _ _)
+  have h := starts_enterMember_lt
+    (mootAgentTask { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1
+      { t with groupTaken := [], groupReturnTo := 0 } } t.id Core.EntrySuperseded)
+    { t with groupTaken := [], groupReturnTo := 0 } t.«at» mb c reason ended false default ha hm
+  rw [starts_mootAgentTask] at h
+  exact h
+
+/-- Entering a task at a step place that is neither its acceptance, its retro nor its merge owes or holds the task's
+start: the wait on its open children, a held start, the start owed, or, where it stands in a group of joined steps,
+the start of its own place among its members' (`starts_enterGroup_lt`). -/
+theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
+    (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default))
+    (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
+    (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
+    starts t.id st < starts t.id (enter st t mb c reason ended) := by
+  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c reason ended
+    (by rw [forgetRunningAgent_tasks]; exact hk)
+  rw [forgetRunningAgent_tasks] at hf
+  have hs := holdsStart_starts (forgetRunningAgent st t.id) t mb c reason ended hr hm
+  rw [show starts t.id (forgetRunningAgent st t.id) = starts t.id st from count_forget _ _ _] at hs
+  unfold enter
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at hf hs ⊢
+  obtain ⟨holds, st2⟩ := p
+  dsimp only at hf hs ⊢
+  -- the task `enter` finds again is `t`'s id, place and line
+  have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := hf.taskIndex t.id
+  have hkey : key (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = key t := by
+    rw [hi, hf.key_eq, hk]
+  have hid : (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).id = t.id := congrArg Prod.fst hkey
+  have hat := congrArg (fun k => k.2.1) hkey
+  have hline := congrArg (fun k => k.2.2.2) hkey
+  simp only [key] at hat hline
+  have hstep : stepAt (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default)
+      (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default).«at» = stepAt t t.«at» := by
+    unfold stepAt
+    rw [hat, hline]
+  generalize st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default = u at hid hstep ⊢
+  rcases hs with ⟨hh, hc⟩ | ⟨hh, hc⟩
+  · subst hh
+    simp only [↓reduceIte, count_rememberHeld]
+    simp only [starts] at hc ⊢
+    omega
+  · subst hh
+    have ha' : ((stepAt u u.«at»).1.phase == Accepting) = false := by rw [hstep]; simpa using ha
+    simp only [Bool.false_eq_true, ↓reduceIte, ha']
+    rw [← hid] at hc ⊢
+    by_cases hg : (grouped u && isStepPlace u u.«at») = true
+    · simp only [hg, ↓reduceIte]
+      have := starts_enterGroup_lt st2 u mb c reason ended (by rw [hstep]; exact ha) (by rw [hstep]; exact hm)
+      simp only [starts] at this hc ⊢
+      omega
+    simp only [hg, Bool.false_eq_true, ↓reduceIte]
+    split
+    · have hw := fun x => starts_waitAgent x u (stepAt u u.«at»).1
+      have hmo := fun x => starts_mootOwed u.id x
+      simp only [starts] at hw hmo hc ⊢
+      simp only [count_ite, count_ite', count_tellEnded, hw, hmo, count_mk]
+      kinds
+      first | omega | (split <;> omega)
+    · have := starts_enterReady st2 u (stepAt u u.«at»).1 (claimOf st2.s u u.«at») mb c reason ended false default
+        (by rw [hstep]; exact hm)
+      simp only [starts] at this hc ⊢
+      omega
 
 /-- `enter` removes no task's start from the effects. -/
 theorem starts_enter_ge (id : String) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)

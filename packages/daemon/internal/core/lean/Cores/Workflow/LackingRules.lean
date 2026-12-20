@@ -346,7 +346,6 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
       have h0 : lastImplementation (X n) ≠ 0 := (lastImplementation_spec (X n) (hc.2.2.1 _ hXmem)).2 himp
       have hstep := (lastImplementation_spec (X n) (hc.2.2.1 _ hXmem)).1 h0
       obtain ⟨ha, hrr, hm⟩ := hc.2.1 _ hXmem _ (mem_of_stepAt hstep.2) hstep.2
-      have hgX := grouped_lastImplementation (hc.2.2.2 _ hXmem) (hc.2.2.1 _ hXmem) h0
       have hguard : (returnsLacking st.s (st.s.tasks.getD n default) &&
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = true := by
         rw [hlt]
@@ -363,7 +362,6 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
       rw [hstepEq]
       obtain ⟨hlen', hothers, hkey, hstl, hge, hent⟩ := returnInput_spec x (st.s.tasks.getD n default).id
         (lastImplementation (X n)) (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default n hkk (by omega) hidn
-        (by rw [hxn]; exact hgX)
         (by rw [hxn]; exact ha) (by rw [hxn]; exact hrr) (by rw [hxn]; exact hm)
       rw [hxn] at hkey hent
       have hkeyR : Returned (X n) ((returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
