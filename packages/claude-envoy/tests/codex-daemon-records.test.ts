@@ -4,7 +4,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
-  dumpedDaemonLine,
+  boundedRecords,
+  dumpedDaemonLines,
+  LOGS_ROW_LIMIT,
   RECORDS_LIMIT,
   sessionEndRecords,
   TRACE_READ_LIMIT,
@@ -73,7 +75,10 @@ const B = "01a291be-913a-7aa3-b635-ff4f0156f530"
 const from = 1_797_741_516_937
 const to = from + 15_100
 const WINDOW = "2026-12-20T04:38:36.937Z to 2026-12-20T04:38:52.037Z"
-const UNLOADED = `  unloaded: logs row 170 at 2026-12-20T04:38:41.940763024Z: INFO codex_app_server::request_processors::thread_lifecycle "thread ${A} has no subscribers and is idle; shutting down"`
+const UNLOAD_ROW = `INFO codex_app_server::request_processors::thread_lifecycle "thread ${A} has no subscribers and is idle; shutting down"`
+const UNLOADED = unloaded(170)
+const UNLOADS_READ = `the first ${LOGS_ROW_LIMIT} rows matching that target and message by id in the window's whole seconds`
+const THREAD_ROWS_READ = `the first ${LOGS_ROW_LIMIT} rows of this thread by id in the window's whole seconds`
 const RUN = "  run_session_end_hooks: trace:3 new at 2026-12-20T04:38:41.941188Z"
 const HOOK = "  SessionEnd hook: trace:8 new at 2026-12-20T04:38:41.944258Z"
 const ROW_174 = "logs row 174 at 2026-12-20T04:38:41.941587635Z"
@@ -87,6 +92,10 @@ const CATALOGUED = "codex-cli 0.172.0"
 const NOT_CATALOGUED = "which the catalogue of codex-cli 0.172.0 does not hold"
 const NEWER = "codex-cli 0.174.0"
 const RENAMED = `  trace line not in the catalogue: trace:15: new line of span "run_session_end_hooks_v2" at level TRACE of target codex_core::hook_runtime, ${NOT_CATALOGUED}; the app server runs ${NEWER}`
+
+function unloaded(id: number): string {
+  return `  unloaded: logs row ${id} at 2026-12-20T04:38:41.940763024Z: ${UNLOAD_ROW}`
+}
 
 function renamed(time?: string): string {
   return JSON.stringify({
@@ -113,6 +122,11 @@ function fixtureRow(id: number): LogRow {
   return row
 }
 
+/** `count` copies of `row`, with ids 1 to `count` and `change` applied to each. */
+function copies(row: LogRow, count: number, change: Partial<LogRow> = {}): LogRow[] {
+  return Array.from({ length: count }, (_, index) => ({ ...row, ...change, id: index + 1 }))
+}
+
 function tracePath(home: string): string {
   return join(home, "app-server-daemon", "daemon.stderr.log")
 }
@@ -127,7 +141,10 @@ function writeLogs(path: string, logRows: readonly LogRow[]) {
   try {
     database.run(LOGS_TABLE)
     const insert = database.query<unknown, (string | number | null)[]>(INSERT)
-    for (const row of logRows) insert.run(...COLUMNS.map((column) => row[column]))
+    // One transaction: a commit for each row makes a fixture of LOGS_ROW_LIMIT rows take seconds.
+    database.transaction(() => {
+      for (const row of logRows) insert.run(...COLUMNS.map((column) => row[column]))
+    })()
   } finally {
     database.close()
   }
@@ -159,6 +176,11 @@ function jsonLine(level: string, target: string, message: string): string {
 function timed(number: number, time: string, level = "TRACE"): string {
   const line = JSON.parse(fixtureLine(number))
   return JSON.stringify({ ...line, timestamp: `2026-12-20T04:38:${time}Z`, level })
+}
+
+/** A run_session_end_hooks new line at level DEBUG, which no rule reads, at `time`. */
+function debug(time: string): string {
+  return timed(3, time, "DEBUG")
 }
 
 describe("Codex's records of a thread's close", () => {
@@ -283,15 +305,13 @@ describe("Codex's records of a thread's close", () => {
     expect(unreadable[2]).toStartWith(`  trace: not read: ${tracePath(broken)}: `)
     expect(unreadable[2]).toContain("EISDIR")
 
-    const two = codexHome(rows, trace)
-    writeLogs(join(two, "logs_1.sqlite"), [])
-    const both = records(two)
-    expect(both[1]).toStartWith(
-      `  logs: not read: 2 directory entries named logs_<n>.sqlite in ${two}, not 1: `,
+    const six = codexHome(rows, trace)
+    for (const n of [3, 1, 5, 6, 4]) writeLogs(join(six, `logs_${n}.sqlite`), [])
+    const many = records(six)
+    expect(many[1]).toBe(
+      `  logs: not read: 6 directory entries named logs_<n>.sqlite in ${six}, not 1: logs_1.sqlite, logs_2.sqlite, logs_3.sqlite, logs_4.sqlite, logs_5.sqlite, logs_6.sqlite`,
     )
-    expect(both[1]).toContain("logs_1.sqlite")
-    expect(both[1]).toContain("logs_2.sqlite")
-    expect(both).toContain("  unloaded: not known: the logs database was not read")
+    expect(many).toContain("  unloaded: not known: the logs database was not read")
   })
 
   test("list a trace line the rules cannot read, and join no span across it", () => {
@@ -317,12 +337,6 @@ describe("Codex's records of a thread's close", () => {
   })
 
   test("place a timed line the rules cannot read by its time, refusing only an attribution whose window holds it", () => {
-    const debug = (time: string) =>
-      edited(
-        edited(fixtureLine(3), '"level":"TRACE"', '"level":"DEBUG"'),
-        '"timestamp":"2026-12-20T04:38:41.941188Z"',
-        `"timestamp":"2026-12-20T04:38:${time}Z"`,
-      )
     const listed =
       '  unreadable trace line: trace:15: new line of span "run_session_end_hooks" at level DEBUG, not TRACE'
 
@@ -417,7 +431,7 @@ describe("Codex's records of a thread's close", () => {
     )
     expect(lines.find((line) => line.startsWith(INSIDE))).toStartWith(`${INSIDE} ${ROW_174}:`)
     expect(lines).toContain(
-      `${ATTRIBUTION} not attributed: ${NO_TARGET_LINE}, though ${ROW_174} was written inside run_session_end_hooks, so that trace is off`,
+      `${ATTRIBUTION} not attributed: ${NO_TARGET_LINE}, though ${ROW_174} was written inside run_session_end_hooks`,
     )
   })
 
@@ -503,6 +517,53 @@ describe("Codex's records of a thread's close", () => {
     )
   })
 
+  test("say a hook group that touches the run's time range at one end meets it", () => {
+    const atClose = [
+      timed(3, "40.000000"),
+      timed(10, "42.000000"),
+      timed(8, "42.000000"),
+      timed(9, "43.000000"),
+    ]
+    expect(records(codexHome([fixtureRow(174)], atClose))).toContain(
+      `${ATTRIBUTION} not attributed: run_session_end_hooks trace:1-2: its time range meets the time range of 1 read-line group of 1 SessionEnd hook span at trace:3-4; the read lines give no SessionEnd hook span that alone meets it with its new and close lines inside it`,
+    )
+    const atNew = [
+      timed(8, "39.000000"),
+      timed(9, "40.000000"),
+      timed(3, "40.000000"),
+      timed(10, "42.000000"),
+    ]
+    expect(records(codexHome([fixtureRow(174)], atNew))).toContain(
+      `${ATTRIBUTION} not attributed: run_session_end_hooks trace:3-4: its time range meets the time range of 1 read-line group of 1 SessionEnd hook span at trace:1-2; the read lines give no SessionEnd hook span that alone meets it with its new and close lines inside it`,
+    )
+  })
+
+  test("attribute a hook whose new and close lines fall on the run's own new and close times", () => {
+    const shared = [
+      timed(3, "40.000000"),
+      timed(8, "40.000000"),
+      timed(9, "42.000000"),
+      timed(10, "42.000000"),
+    ]
+    expect(records(codexHome([fixtureRow(174)], shared))).toContain(
+      `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:1-4 by the read lines, whose one read SessionEnd hook is trace:2-3: 2000.000 ms, outcome "completed", timeout 3 s`,
+    )
+  })
+
+  test("say two hook groups inside the run meet its time range and neither alone is its hook", () => {
+    const two = [
+      timed(3, "40.000000"),
+      timed(8, "41.000000"),
+      timed(9, "41.500000"),
+      timed(8, "42.000000"),
+      timed(9, "42.500000"),
+      timed(10, "43.000000"),
+    ]
+    expect(records(codexHome([fixtureRow(174)], two))).toContain(
+      `${ATTRIBUTION} not attributed: run_session_end_hooks trace:1-6: its time range meets the time range of 2 read-line groups of 2 SessionEnd hook spans at trace:2-5; the read lines give no SessionEnd hook span that alone meets it with its new and close lines inside it`,
+    )
+  })
+
   test("describe a close-only hook after the run with an unbounded read-group start", () => {
     const unopened = [timed(3, "40.000000"), timed(10, "42.000000"), timed(9, "43.000000")]
     const lines = records(codexHome([fixtureRow(174)], unopened))
@@ -515,7 +576,7 @@ describe("Codex's records of a thread's close", () => {
   })
 
   test("claim no covering read run group rather than no actual run span", () => {
-    const unread = [timed(3, "30.000000", "DEBUG"), timed(10, "55.000000", "DEBUG")]
+    const unread = [debug("30.000000"), timed(10, "55.000000", "DEBUG")]
     const lines = records(codexHome([fixtureRow(174)], unread))
     expect(lines).toContain(
       `${ATTRIBUTION} not attributed: ${ROW_174}: no group of the trace's read run_session_end_hooks lines covers its time`,
@@ -526,7 +587,7 @@ describe("Codex's records of a thread's close", () => {
   })
 
   test("claim no read new line only of a close-only group", () => {
-    const unopened = [timed(3, "30.000000", "DEBUG"), timed(10, "42.000000")]
+    const unopened = [debug("30.000000"), timed(10, "42.000000")]
     const lines = records(codexHome([fixtureRow(174)], unopened))
     expect(lines).toContain(
       "  run_session_end_hooks: trace:2 close at 2026-12-20T04:38:42.000000Z, its group has no read new line",
@@ -585,7 +646,7 @@ describe("Codex's records of a thread's close", () => {
   })
 
   test("leave timed candidates out of an untimed refusal and retain both kinds in their diagnostic lists", () => {
-    const both = [...trace, renamed(), timed(3, "42.000000", "DEBUG")]
+    const both = [...trace, renamed(), debug("42.000000")]
     const lines = records(codexHome(rows, both), A, NEWER)
     expect(lines).toContain(
       `${ATTRIBUTION} not attributed: trace line 15 carries a SessionEnd indicator but no readable time, so it may be a run_session_end_hooks or SessionEnd hook line that cannot be placed in time, and no time join is unique`,
@@ -596,12 +657,20 @@ describe("Codex's records of a thread's close", () => {
     )
   })
 
+  test("list every untimed candidate of both kinds in one plural refusal", () => {
+    const both = [...trace, renamed(), fixtureLine(3).slice(0, -2)]
+    const lines = records(codexHome(rows, both), A, NEWER)
+    expect(lines).toContain(
+      `${ATTRIBUTION} not attributed: trace lines 15, 16 carry a SessionEnd indicator but no readable time, so each may be a run_session_end_hooks or SessionEnd hook line that cannot be placed in time, and no time join is unique`,
+    )
+  })
+
   test("include only in-window candidates of both kinds at the exact time boundaries", () => {
     const edges = [
       ...trace,
-      timed(3, "36.936999", "DEBUG"),
+      debug("36.936999"),
       renamed("52.037001"),
-      timed(3, "36.937000", "DEBUG"),
+      debug("36.937000"),
       renamed("52.037000"),
     ]
     const lines = records(codexHome(rows, edges), A, NEWER)
@@ -610,45 +679,81 @@ describe("Codex's records of a thread's close", () => {
     )
   })
 
+  test("list a group that ends at the window's start or starts at its end, and no group a microsecond outside it", () => {
+    const edges = [
+      timed(3, "34.000000"),
+      timed(10, "36.936999"),
+      timed(3, "35.000000"),
+      timed(10, "36.937000"),
+      timed(3, "52.037000"),
+      timed(10, "53.000000"),
+      timed(3, "52.037001"),
+      timed(10, "54.000000"),
+    ]
+    const lines = records(codexHome([fixtureRow(174)], edges))
+    expect(lines.filter((line) => line.startsWith("  run_session_end_hooks:"))).toEqual([
+      "  run_session_end_hooks: trace:3 new at 2026-12-20T04:38:35.000000Z, trace:4 close at 2026-12-20T04:38:36.937000Z, paired by the read lines, 1937.000 ms",
+      "  run_session_end_hooks: trace:5 new at 2026-12-20T04:38:52.037000Z, trace:6 close at 2026-12-20T04:38:53.000000Z, paired by the read lines, 963.000 ms",
+    ])
+  })
+
   test("state the thread-row bound in both absence sentences", () => {
-    const filler = Array.from({ length: 1000 }, (_, index) => ({
-      ...fixtureRow(171),
-      id: index + 1,
-    }))
-    const lines = records(codexHome([...filler, { ...fixtureRow(174), id: 1001 }], trace))
-    expect(lines).toContain(
-      `${ATTRIBUTION} not attributed: the read logs have no row of thread ${A} written inside run_session_end_hooks in this window among the first 1000 rows of this thread by id in the window's whole seconds`,
+    const filler = copies(fixtureRow(171), LOGS_ROW_LIMIT)
+    const lines = records(
+      codexHome([...filler, { ...fixtureRow(174), id: LOGS_ROW_LIMIT + 1 }], trace),
     )
     expect(lines).toContain(
-      `${INSIDE} not found: the read logs have no row of thread ${A} written inside run_session_end_hooks in this window among the first 1000 rows of this thread by id in the window's whole seconds`,
+      `${ATTRIBUTION} not attributed: the read logs have no row of thread ${A} written inside run_session_end_hooks in this window among ${THREAD_ROWS_READ}`,
     )
     expect(lines).toContain(
-      `${INSIDE} read from the first 1000 rows of this thread by id in the window's whole seconds`,
+      `${INSIDE} not found: the read logs have no row of thread ${A} written inside run_session_end_hooks in this window among ${THREAD_ROWS_READ}`,
     )
+    expect(lines).toContain(`${INSIDE} read from ${THREAD_ROWS_READ}`)
   })
 
   test("state the unload-row bound when a fractional-window match was not read", () => {
-    const filler = Array.from({ length: 1000 }, (_, index) => ({
-      ...fixtureRow(170),
-      id: index + 1,
-      ts: 1_797_741_516,
-      ts_nanos: 1,
-    }))
-    const logRows = [...filler, { ...fixtureRow(170), id: 1001 }, { ...fixtureRow(174), id: 1002 }]
+    const filler = copies(fixtureRow(170), LOGS_ROW_LIMIT, { ts: 1_797_741_516, ts_nanos: 1 })
+    const logRows = [
+      ...filler,
+      { ...fixtureRow(170), id: LOGS_ROW_LIMIT + 1 },
+      { ...fixtureRow(174), id: LOGS_ROW_LIMIT + 2 },
+    ]
     const lines = records(codexHome(logRows, trace))
     expect(lines).toContain(
-      `  unloaded: not found: the read logs have no row of codex_app_server::request_processors::thread_lifecycle "thread ${A} has no subscribers and is idle; shutting down" in this window among the first 1000 rows matching that target and message by id in the window's whole seconds`,
+      `  unloaded: not found: the read logs have no row of codex_app_server::request_processors::thread_lifecycle "thread ${A} has no subscribers and is idle; shutting down" in this window among ${UNLOADS_READ}`,
     )
   })
 
   test("count further unloaded rows only in the bounded read", () => {
-    const many = Array.from({ length: 1001 }, (_, index) => ({
-      ...fixtureRow(170),
-      id: index + 1,
-    }))
-    const lines = records(codexHome(many, trace))
+    const lines = records(codexHome(copies(fixtureRow(170), LOGS_ROW_LIMIT + 1), trace))
     expect(lines).toContain(
-      `  unloaded: logs row 1 at 2026-12-20T04:38:41.940763024Z: INFO codex_app_server::request_processors::thread_lifecycle "thread ${A} has no subscribers and is idle; shutting down" (and 999 more such read rows; read from the first 1000 rows matching that target and message by id in the window's whole seconds)`,
+      `${unloaded(1)} (and ${LOGS_ROW_LIMIT - 1} more such read rows; read from ${UNLOADS_READ})`,
+    )
+  })
+
+  test("count one further unloaded row, or two, when every such row was read", () => {
+    const unload = (count: number) =>
+      records(codexHome(copies(fixtureRow(170), count), trace)).find((line) =>
+        line.startsWith("  unloaded:"),
+      )
+    expect(unload(2)).toBe(`${unloaded(1)} (and 1 more such row)`)
+    expect(unload(3)).toBe(`${unloaded(1)} (and 2 more such rows)`)
+  })
+
+  test("count no further unloaded row, or one, of a bounded read", () => {
+    const outside = { ts: 1_797_741_516, ts_nanos: 1 }
+    const unload = (count: number) => {
+      const logRows = [
+        ...copies(fixtureRow(170), LOGS_ROW_LIMIT - count, outside),
+        ...copies(fixtureRow(170), LOGS_ROW_LIMIT).slice(LOGS_ROW_LIMIT - count),
+      ]
+      return records(codexHome(logRows, trace)).find((line) => line.startsWith("  unloaded:"))
+    }
+    expect(unload(1)).toBe(
+      `${unloaded(LOGS_ROW_LIMIT)} (no more such read rows; read from ${UNLOADS_READ})`,
+    )
+    expect(unload(2)).toBe(
+      `${unloaded(LOGS_ROW_LIMIT - 1)} (and 1 more such read row; read from ${UNLOADS_READ})`,
     )
   })
 
@@ -671,6 +776,29 @@ describe("Codex's records of a thread's close", () => {
     const afterClose = { ...atClose, ts_nanos: 315_833_999 }
     expect(records(codexHome([afterClose], trace))).toContain(
       `${ATTRIBUTION} not attributed: logs row 174 at 2026-12-20T04:38:42.315833999Z: no group of the trace's read run_session_end_hooks lines covers its time`,
+    )
+  })
+
+  test("place a trace line by its own time to the nanosecond", () => {
+    const attributed = `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:3-10 by the read lines, whose one read SessionEnd hook is trace:8-9: 371.390 ms, outcome "completed", timeout 3 s`
+    expect(records(codexHome(rows, [...trace, debug("52.037000001")]))).toContain(attributed)
+    expect(records(codexHome(rows, [...trace, debug("52.037000000")]))).toContain(
+      `${ATTRIBUTION} not attributed: trace line 15 carries a SessionEnd indicator and its own time lies in this window, but it is unreadable or not in the catalogue, so it may be a run_session_end_hooks or SessionEnd hook line`,
+    )
+
+    // Row 174 is at 41.941587635.
+    const afterRow = [timed(3, "41.941587636"), timed(10, "42.000000")]
+    expect(records(codexHome([fixtureRow(174)], afterRow))).toContain(
+      `${ATTRIBUTION} not attributed: ${ROW_174}: no group of the trace's read run_session_end_hooks lines covers its time`,
+    )
+    const beforeRun = [
+      timed(3, "40.000000001"),
+      timed(8, "40.000000000"),
+      timed(9, "41.000000"),
+      timed(10, "42.000000"),
+    ]
+    expect(records(codexHome([fixtureRow(174)], beforeRun))).toContain(
+      `${ATTRIBUTION} not attributed: run_session_end_hooks trace:1-4: its time range meets the time range of 1 read-line group of 1 SessionEnd hook span at trace:2-3; the read lines give no SessionEnd hook span that alone meets it with its new and close lines inside it`,
     )
   })
 
@@ -731,12 +859,10 @@ describe("Codex's records of a thread's close", () => {
 
   test("count matching database directory entries without calling directories files", () => {
     const home = codexHome()
-    mkdirSync(join(home, "logs_1.sqlite"))
-    mkdirSync(join(home, "logs_2.sqlite"))
-    const named = `  logs: not read: 2 directory entries named logs_<n>.sqlite in ${home}, not 1: `
-    const reason = records(home)[1] ?? ""
-    const both = [`${named}logs_1.sqlite, logs_2.sqlite`, `${named}logs_2.sqlite, logs_1.sqlite`]
-    expect(both).toContain(reason)
+    for (const n of [3, 1, 5, 2, 6, 4]) mkdirSync(join(home, `logs_${n}.sqlite`))
+    expect(records(home)[1]).toBe(
+      `  logs: not read: 6 directory entries named logs_<n>.sqlite in ${home}, not 1: logs_1.sqlite, logs_2.sqlite, logs_3.sqlite, logs_4.sqlite, logs_5.sqlite, logs_6.sqlite`,
+    )
   })
 
   test("name the field a line with a SessionEnd indicator lacks", () => {
@@ -781,6 +907,26 @@ describe("Codex's records of a thread's close", () => {
     expect(listed[6]).toBe("  unreadable trace line: 14 more not shown")
   })
 
+  test("list six of seven of a kind and say that one more is not shown", () => {
+    const marks = Array.from({ length: 7 }, (_, index) => `run_session_end_hooks cut ${index}`)
+    const lines = records(codexHome(rows, [...trace, ...marks]))
+    expect(lines.filter((line) => line.startsWith("  unreadable trace line:"))).toEqual([
+      ...[15, 16, 17, 18, 19, 20].map((n) => `  unreadable trace line: trace:${n}: ${UNREADABLE}`),
+      "  unreadable trace line: 1 more not shown",
+    ])
+  })
+
+  test("say that a quote left out one character", () => {
+    const row = {
+      ...fixtureRow(174),
+      feedback_log_body: `run_session_end_hooks: ${"x".repeat(178)}`,
+    }
+    const inside = records(codexHome([row], trace)).find((line) => line.startsWith(INSIDE))
+    expect(inside).toBe(
+      `${INSIDE} ${ROW_174}: WARN codex_models_manager::model_info "run_session_end_hooks: ${"x".repeat(177)}" (and 1 more character)`,
+    )
+  })
+
   test("stay within their bound, whole lines first, and say what they left out", () => {
     const row = fixtureRow(174)
     const long = Array.from({ length: 300 }, (_, index) => ({
@@ -808,18 +954,53 @@ describe("Codex's records of a thread's close", () => {
       `  trace: not read: ${tracePath(home)}: it holds more than the ${TRACE_READ_LIMIT} bytes this reads`,
     )
   })
+
+  test("say that their bound left out one line", () => {
+    const lines = Array.from({ length: 8 }, (_, index) => `${index}`.repeat(500))
+    expect(boundedRecords(lines).split("\n")).toEqual([
+      ...lines.slice(0, 7),
+      "  cut: 1 more line of records not shown",
+    ])
+  })
 })
 
-test("the failure dump leaves out the hook trace's TRACE lines and keeps every line it showed before", () => {
-  // Lines in Codex's JSON form, the form of its trace lines, and one in its plain form.
-  const flush = "failed to flush transcript before SessionEnd hook: x"
-  const kept = [
-    jsonLine("ERROR", "codex_core::mcp_connection_manager", "MCP client for `envoy` failed"),
-    jsonLine("WARN", "codex_rmcp_client", "server bun /plugin/dist/envoy-channel.js exited"),
-    jsonLine("WARN", "codex_core::hook_runtime", flush),
-    "2026-12-20T04:38:41.941188Z ERROR codex_core::session: a hook failed",
-  ]
-  expect(kept.map((line) => dumpedDaemonLine(line))).toEqual([true, true, true, true])
-  const left = [fixtureLine(3), fixtureLine(9), jsonLine("INFO", "codex_core::session", "ready")]
-  expect(left.map((line) => dumpedDaemonLine(line))).toEqual([false, false, false])
+describe("the failure dump of daemon.stderr.log", () => {
+  // With no RUST_LOG Codex writes only ERROR events to daemon.stderr.log, in its plain form; the
+  // hook trace's settings write them as JSON and add the two traced targets' events at every level.
+  const flush = jsonLine(
+    "WARN",
+    "codex_core::hook_runtime",
+    "failed to flush transcript before SessionEnd hook: x",
+  )
+  const error = (index: number) =>
+    jsonLine(
+      "ERROR",
+      "codex_core::mcp_connection_manager",
+      `MCP client for \`envoy\` failed ${index}`,
+    )
+
+  test("prints each line it printed with no RUST_LOG and no line the hook trace adds", () => {
+    const plain = "2026-12-20T04:38:41.941188Z ERROR codex_core::session: a hook failed"
+    const server = "envoy-channel: session deregistration failed — x"
+    const hookError = jsonLine("ERROR", "codex_core::hook_runtime", "a SessionEnd hook failed")
+    const lines = [
+      fixtureLine(3),
+      error(1),
+      flush,
+      plain,
+      hookError,
+      jsonLine("INFO", "codex_core::session", "ready"),
+      "2026-12-20T04:38:41.941188Z WARN codex_rmcp_client: server exited",
+      server,
+      fixtureLine(9),
+    ]
+    expect(dumpedDaemonLines(lines)).toEqual([error(1), plain, hookError, server])
+  })
+
+  test("counts in its last twelve lines only lines it printed with no RUST_LOG", () => {
+    const twelve = Array.from({ length: 12 }, (_, index) => error(index + 1))
+    expect(dumpedDaemonLines([...twelve, fixtureLine(3), flush])).toEqual(twelve)
+    const thirteen = [error(0), ...twelve]
+    expect(dumpedDaemonLines([...thirteen, flush, fixtureLine(10)])).toEqual(twelve)
+  })
 })

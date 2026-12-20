@@ -17,9 +17,10 @@ export const RECORDS_LIMIT = 4096
 const LINE_LIMIT = 600
 const QUOTE_LIMIT = 200
 const LIST_LIMIT = 6
-const LOGS_ROW_LIMIT = 1000
+export const LOGS_ROW_LIMIT = 1000
 // The app server writes the logs database while the records read it.
 const LOGS_BUSY_MS = 2000
+const DUMP_LINES = 12
 
 const RUN_TARGET = "codex_core::hook_runtime"
 const COMMAND_TARGET = "codex_hooks::engine::command_runner"
@@ -75,7 +76,9 @@ const INDICATORS = ["run_session_end_hooks", "SessionEnd", RUN_TARGET, COMMAND_T
 const NO_TARGET_LINE = `the trace has no line that names ${RUN_TARGET} or ${COMMAND_TARGET}`
 const COLUMNS = "id, ts, ts_nanos, level, target, feedback_log_body"
 const UNLOADS_SQL = `SELECT ${COLUMNS} FROM logs WHERE target = ? AND feedback_log_body = ? AND ts BETWEEN ? AND ? ORDER BY id LIMIT ${LOGS_ROW_LIMIT}`
+const UNLOADS_READ = `the first ${LOGS_ROW_LIMIT} rows matching that target and message by id in the window's whole seconds`
 const THREAD_ROWS_SQL = `SELECT ${COLUMNS} FROM logs WHERE thread_id = ? AND ts BETWEEN ? AND ? ORDER BY id LIMIT ${LOGS_ROW_LIMIT}`
+const THREAD_ROWS_READ = `the first ${LOGS_ROW_LIMIT} rows of this thread by id in the window's whole seconds`
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/
 const utf8 = new TextDecoder("utf-8", { fatal: true })
 
@@ -94,8 +97,8 @@ type Json = Readonly<Record<string, unknown>>
 type Read<T> = { readonly value: T } | { readonly why: string }
 
 interface SpanLine {
-  /** Microseconds since the epoch, from the line's own timestamp. */
-  readonly at: number
+  /** Nanoseconds since the epoch, from the line's own timestamp. */
+  readonly at: bigint
   readonly timestamp: string
   readonly message: "new" | "close"
   readonly span: Json
@@ -106,21 +109,23 @@ interface SpanGroup {
   readonly news: readonly SpanLine[]
   readonly closes: readonly SpanLine[]
   readonly single: boolean
-  readonly first: number
-  readonly last: number
+  /** The first new line's time, undefined for a group with no read new line. */
+  readonly first: bigint | undefined
+  /** The last close line's time, undefined for a group whose new lines outnumber its close lines. */
+  readonly last: bigint | undefined
 }
 
 type TraceLine =
   | { readonly kind: "run" | "command"; readonly line: SpanLine }
-  | { readonly kind: "unreadable"; readonly why: string; readonly at: number | undefined }
-  | { readonly kind: "uncatalogued"; readonly what: string; readonly at: number | undefined }
+  | { readonly kind: "unreadable"; readonly why: string; readonly at: bigint | undefined }
+  | { readonly kind: "uncatalogued"; readonly what: string; readonly at: bigint | undefined }
   | undefined
 
 /** A trace line that may be a run_session_end_hooks or SessionEnd hook line that no rule reads. */
 interface Unplaced {
   readonly number: number
-  /** Microseconds since the epoch, from the line's own timestamp, where it has a readable one. */
-  readonly at: number | undefined
+  /** Nanoseconds since the epoch, from the line's own timestamp, where it has a readable one. */
+  readonly at: bigint | undefined
 }
 
 interface Trace {
@@ -162,11 +167,16 @@ function reason(error: unknown): string {
   return `${code}: ${error.message}`
 }
 
-function micros(timestamp: string): number | undefined {
+/** A timestamp's time to the nanosecond, as precise as its own fraction gives it. */
+function timestampNanos(timestamp: string): bigint | undefined {
   const match = TIMESTAMP.exec(timestamp)
-  const seconds = match === null ? Number.NaN : Date.parse(`${match[1]}Z`)
-  if (match === null || Number.isNaN(seconds)) return undefined
-  return seconds * 1000 + Number((match[2] ?? "").padEnd(6, "0").slice(0, 6))
+  const ms = match === null ? Number.NaN : Date.parse(`${match[1]}Z`)
+  if (match === null || Number.isNaN(ms)) return undefined
+  return BigInt(ms) * 1_000_000n + BigInt((match[2] ?? "").padEnd(9, "0"))
+}
+
+function msNanos(ms: number): bigint {
+  return BigInt(ms) * 1_000_000n
 }
 
 /** A run_session_end_hooks or SessionEnd command span's new or close line, undefined for a line
@@ -177,7 +187,7 @@ function micros(timestamp: string): number | undefined {
  *  uncatalogued line carries its time where it has a readable one. */
 function traceLine(bytes: Buffer, whole: boolean, number: number): TraceLine {
   if (!INDICATORS.some((mark) => bytes.includes(mark))) return undefined
-  let at: number | undefined
+  let at: bigint | undefined
   const unreadable = (why: string) => ({ kind: "unreadable", why, at }) as const
   let event: unknown
   try {
@@ -189,7 +199,7 @@ function traceLine(bytes: Buffer, whole: boolean, number: number): TraceLine {
     return unreadable("is not a readable trace event, and it carries a SessionEnd indicator")
   }
   const timestamp = event["timestamp"]
-  at = typeof timestamp === "string" ? micros(timestamp) : undefined
+  at = typeof timestamp === "string" ? timestampNanos(timestamp) : undefined
   const target = event["target"]
   const level = event["level"]
   const fields = event["fields"]
@@ -296,8 +306,8 @@ function spanGroups(lines: readonly SpanLine[]): SpanGroup[] {
       news,
       closes,
       single: news.length === 1 && closes.length === 1,
-      first: news[0]?.at ?? Number.NEGATIVE_INFINITY,
-      last: ended ? lastClose.at : Number.POSITIVE_INFINITY,
+      first: news[0]?.at,
+      last: ended ? lastClose.at : undefined,
     }
   })
 }
@@ -385,22 +395,27 @@ function unloadMessage(thread: string): string {
   return `thread ${thread} has no subscribers and is idle; shutting down`
 }
 
-function rowMicros(row: LogRow): number {
-  return row.ts * 1_000_000 + Math.floor(row.ts_nanos / 1000)
+function rowNanos(row: LogRow): bigint {
+  return BigInt(row.ts) * 1_000_000_000n + BigInt(row.ts_nanos)
 }
 
-/** Whether the row is no later than `micro`, a whole microsecond: rowMicros drops the row's
- *  sub-microsecond digits, which can put a row just after `micro` on it. */
-function noLater(row: LogRow, micro: number): boolean {
-  const at = rowMicros(row)
-  return at < micro || (at === micro && row.ts_nanos % 1000 === 0)
+/** Whether the group's time range meets `[low, high]`, both ends included: a group with no read
+ *  new line meets every time before its close line, and one with no read end every time after
+ *  its first new line. A group covers a time it meets as `[time, time]`. */
+function meets(group: SpanGroup, low: bigint, high: bigint): boolean {
+  return (
+    (group.first === undefined || group.first <= high) &&
+    (group.last === undefined || group.last >= low)
+  )
 }
 
 function readLogs(close: ThreadClose): Read<Logs> {
   let path: string | undefined
   let database: Database | undefined
   try {
-    const names = readdirSync(close.codexHome).filter((name) => LOGS_DATABASE.test(name))
+    const names = readdirSync(close.codexHome)
+      .filter((name) => LOGS_DATABASE.test(name))
+      .sort()
     const [name] = names
     if (name === undefined || names.length > 1) {
       const found = names.length > 0 ? `: ${names.join(", ")}` : ""
@@ -417,8 +432,9 @@ function readLogs(close: ThreadClose): Read<Logs> {
     const unloads = unloadQuery.all(UNLOAD_TARGET, unloadMessage(close.thread), low, high)
     const rowQuery = database.query<LogRow, [string, number, number]>(THREAD_ROWS_SQL)
     const rows = rowQuery.all(close.thread, low, high)
-    const within = (row: LogRow) =>
-      close.from * 1000 <= rowMicros(row) && noLater(row, close.to * 1000)
+    const start = msNanos(close.from)
+    const end = msNanos(close.to)
+    const within = (row: LogRow) => start <= rowNanos(row) && rowNanos(row) <= end
     const inside = rows.filter((row) => RUN_SPAN_PATH.test(row.feedback_log_body ?? ""))
     return {
       value: {
@@ -447,16 +463,17 @@ function rowTime(row: LogRow): string {
 
 function quote(text: string): string {
   const quoted = JSON.stringify(text.slice(0, QUOTE_LIMIT))
-  if (text.length <= QUOTE_LIMIT) return quoted
-  return `${quoted} (and ${text.length - QUOTE_LIMIT} more characters)`
+  const more = text.length - QUOTE_LIMIT
+  if (more <= 0) return quoted
+  return `${quoted} (and ${more} more character${more === 1 ? "" : "s"})`
 }
 
 function rowText(row: LogRow): string {
   return `logs row ${row.id} at ${rowTime(row)}: ${row.level} ${row.target} ${quote(row.feedback_log_body ?? "")}`
 }
 
-function milliseconds(micro: number): string {
-  return (micro / 1000).toFixed(3)
+function milliseconds(nanos: bigint): string {
+  return (Number(nanos) / 1e6).toFixed(3)
 }
 
 function spanCount(groups: readonly SpanGroup[]): number {
@@ -474,12 +491,13 @@ function lineRange(groups: readonly SpanGroup[]): string {
 
 /** `groups`' time range as their read lines give it. A group whose new lines outnumber its close
  *  lines has no read end, and the lines name no span instance, so the range is the groups', not
- *  any one span's. */
+ *  any one span's. No caller passes a group with no read new line: runRefusal and hookRefusal
+ *  name such a group by its close line first. */
 function groupRange(groups: readonly SpanGroup[], name: string): string {
   const count = spanCount(groups)
   const read = `${groups.length} read-line group${groups.length === 1 ? "" : "s"}`
   const spans = `${count} ${name} span${count === 1 ? "" : "s"}`
-  const open = groups.some((group) => group.last === Number.POSITIVE_INFINITY)
+  const open = groups.some((group) => group.last === undefined)
   return `the time range of ${read} of ${spans} at ${lineRange(groups)}${open ? ", unbounded at its end" : ""}`
 }
 
@@ -510,7 +528,7 @@ function spanText(group: SpanGroup, to: number, hook: boolean): string[] {
   }
   if (opened !== undefined && group.news.length === 1 && closed === undefined) {
     return [
-      `trace:${opened.number} new at ${opened.timestamp}, no read close line in its group by ${iso(to)}, ${milliseconds(to * 1000 - opened.at)} ms after it${fields(opened)}`,
+      `trace:${opened.number} new at ${opened.timestamp}, no read close line in its group by ${iso(to)}, ${milliseconds(msNanos(to) - opened.at)} ms after it${fields(opened)}`,
     ]
   }
   if (closed !== undefined && group.closes.length === 1 && opened === undefined) {
@@ -526,8 +544,8 @@ function spanText(group: SpanGroup, to: number, hook: boolean): string[] {
   ]
 }
 
-function listed(label: string, entries: readonly string[], none: string): string[] {
-  if (entries.length === 0) return [`  ${label}: ${none}`]
+function listed(label: string, entries: readonly string[], none?: string): string[] {
+  if (entries.length === 0) return none === undefined ? [] : [`  ${label}: ${none}`]
   const shown = entries.slice(0, LIST_LIMIT).map((entry) => `  ${label}: ${entry}`)
   if (entries.length > LIST_LIMIT) {
     shown.push(`  ${label}: ${entries.length - LIST_LIMIT} more not shown`)
@@ -539,10 +557,10 @@ function spanItems(trace: Read<Trace>, close: ThreadClose, hook: boolean): strin
   const label = hook ? "SessionEnd hook" : RUN_SPAN
   if ("why" in trace) return [`  ${label}: not known: the trace was not read`]
   if (!trace.value.traced) return [`  ${label}: not recorded: ${NO_TARGET_LINE}`]
-  const from = close.from * 1000
-  const to = close.to * 1000
+  const from = msNanos(close.from)
+  const to = msNanos(close.to)
   const groups = hook ? trace.value.commands : trace.value.runs
-  const shown = groups.filter((group) => group.first <= to && group.last >= from)
+  const shown = groups.filter((group) => meets(group, from, to))
   return listed(
     label,
     shown.flatMap((group) => spanText(group, close.to, hook)),
@@ -550,20 +568,29 @@ function spanItems(trace: Read<Trace>, close: ThreadClose, hook: boolean): strin
   )
 }
 
-/** That the logs read hold no row of the thread written inside run_session_end_hooks in the
- *  window, with the bound of the read where its query stopped at it. */
-function noInsideRow(logs: Logs, thread: string): string {
-  const none = `no row of thread ${thread} written inside ${RUN_SPAN} in this window`
-  if (!logs.rowsLimited) return `the logs have ${none}`
-  return `the read logs have ${none} among the first ${LOGS_ROW_LIMIT} rows of this thread by id in the window's whole seconds`
+/** That the logs read hold no row of `what` in the window, with the bound of the read where its
+ *  query stopped at it. */
+function absent(what: string, limited: boolean, read: string): string {
+  const none = `no row of ${what} in this window`
+  return limited ? `the read logs have ${none} among ${read}` : `the logs have ${none}`
 }
 
-/** That the logs read hold no row of the thread's unload in the window, with the bound of the read
- *  where its query stopped at it. */
-function noUnload(logs: Logs, thread: string): string {
-  const none = `no row of ${UNLOAD_TARGET} ${quote(unloadMessage(thread))} in this window`
-  if (!logs.unloadsLimited) return `the logs have ${none}`
-  return `the read logs have ${none} among the first ${LOGS_ROW_LIMIT} rows matching that target and message by id in the window's whole seconds`
+function noInsideRow(logs: Logs, thread: string): string {
+  return absent(`thread ${thread} written inside ${RUN_SPAN}`, logs.rowsLimited, THREAD_ROWS_READ)
+}
+
+/** `trace line <n> carries a SessionEnd indicator`, or `trace lines <a>, <b> carry` it, with the
+ *  pronoun that names one of them. */
+function candidates(lines: readonly Unplaced[]): {
+  readonly subject: string
+  readonly each: string
+} {
+  const numbers = lines.map(({ number }) => number).join(", ")
+  const one = lines.length === 1
+  return {
+    subject: `trace line${one ? "" : "s"} ${numbers} ${one ? "carries" : "carry"} a SessionEnd indicator`,
+    each: one ? "it" : "each",
+  }
 }
 
 /** Why the read run groups that cover a row's time give it no one span with a new and a close
@@ -615,31 +642,29 @@ function attribution(logs: Read<Logs>, trace: Read<Trace>, close: ThreadClose): 
   const { traced, runs, commands, unplaced } = trace.value
   const where = `logs row ${row.id} at ${rowTime(row)}`
   if (!traced) {
-    return `not attributed: ${NO_TARGET_LINE}, though ${where} was written inside ${RUN_SPAN}, so that trace is off`
+    return `not attributed: ${NO_TARGET_LINE}, though ${where} was written inside ${RUN_SPAN}`
   }
   // A line with no readable time may be a span that contains the row or the hook.
   const untimed = unplaced.filter((line) => line.at === undefined)
   if (untimed.length > 0) {
-    const numbers = untimed.map(({ number }) => number).join(", ")
-    return untimed.length === 1
-      ? `not attributed: trace line ${numbers} carries a SessionEnd indicator but no readable time, so it may be a ${RUN_SPAN} or SessionEnd hook line that cannot be placed in time, and no time join is unique`
-      : `not attributed: trace lines ${numbers} carry a SessionEnd indicator but no readable time, so each may be a ${RUN_SPAN} or SessionEnd hook line that cannot be placed in time, and no time join is unique`
+    const { subject, each } = candidates(untimed)
+    return `not attributed: ${subject} but no readable time, so ${each} may be a ${RUN_SPAN} or SessionEnd hook line that cannot be placed in time, and no time join is unique`
   }
-  // A timed line that no rule reads, or that the catalogue does not hold, may be this close's
-  // span or hook, but only where it lies in this close's window.
-  const start = close.from * 1000
-  const end = close.to * 1000
+  // Only a timed line inside the window may be this close's own span or hook line. One outside it
+  // can still be a span line that would change how the read lines group, so every sentence below
+  // claims only what the read lines give.
+  const start = msNanos(close.from)
+  const end = msNanos(close.to)
   const here = unplaced.filter(
     (line) => line.at !== undefined && start <= line.at && line.at <= end,
   )
   if (here.length > 0) {
-    const numbers = here.map(({ number }) => number).join(", ")
-    return here.length === 1
-      ? `not attributed: trace line ${numbers} carries a SessionEnd indicator and its own time lies in this window, but it is unreadable or not in the catalogue, so it may be a ${RUN_SPAN} or SessionEnd hook line`
-      : `not attributed: trace lines ${numbers} carry a SessionEnd indicator and their own times lie in this window, but each is unreadable or not in the catalogue, so each may be a ${RUN_SPAN} or SessionEnd hook line`
+    const { subject, each } = candidates(here)
+    const times = here.length === 1 ? "its own time lies" : "their own times lie"
+    return `not attributed: ${subject} and ${times} in this window, but ${each} is unreadable or not in the catalogue, so ${each} may be a ${RUN_SPAN} or SessionEnd hook line`
   }
-  const at = rowMicros(row)
-  const containing = runs.filter((group) => group.first <= at && noLater(row, group.last))
+  const at = rowNanos(row)
+  const containing = runs.filter((group) => meets(group, at, at))
   const [run] = containing
   const [runNew] = run?.news ?? []
   const [runClose] = run?.closes ?? []
@@ -647,7 +672,7 @@ function attribution(logs: Read<Logs>, trace: Read<Trace>, close: ThreadClose): 
     return `not attributed: ${runRefusal(containing, where, close.to)}`
   }
   const span = `${RUN_SPAN} trace:${runNew.number}-${runClose.number}`
-  const meeting = commands.filter((group) => group.first <= run.last && group.last >= run.first)
+  const meeting = commands.filter((group) => meets(group, runNew.at, runClose.at))
   const [command] = meeting
   const [opened] = command?.news ?? []
   const [closed] = command?.closes ?? []
@@ -684,13 +709,17 @@ function recordLines(close: ThreadClose): string[] {
     lines.push("  unloaded: not known: the logs database was not read")
   } else {
     const [unload, ...more] = logs.value.unloads
-    let others = more.length > 0 ? ` (and ${more.length} more such rows)` : ""
-    if (logs.value.unloadsLimited) {
-      others = ` (and ${more.length} more such read rows; read from the first ${LOGS_ROW_LIMIT} rows matching that target and message by id in the window's whole seconds)`
-    }
+    const limited = logs.value.unloadsLimited
+    const such = `more such${limited ? " read" : ""} row${more.length === 1 ? "" : "s"}`
+    const count = more.length === 0 ? `no ${such}` : `and ${more.length} ${such}`
+    const others = limited
+      ? ` (${count}; read from ${UNLOADS_READ})`
+      : more.length > 0
+        ? ` (${count})`
+        : ""
     lines.push(
       unload === undefined
-        ? `  unloaded: not found: ${noUnload(logs.value, thread)}`
+        ? `  unloaded: not found: ${absent(`${UNLOAD_TARGET} ${quote(unloadMessage(thread))}`, limited, UNLOADS_READ)}`
         : `  unloaded: ${rowText(unload)}${others}`,
     )
   }
@@ -708,35 +737,33 @@ function recordLines(close: ThreadClose): string[] {
         `not found: ${noInsideRow(logs.value, thread)}`,
       ),
     )
-    if (logs.value.rowsLimited) {
-      lines.push(
-        `  ${inside}: read from the first ${LOGS_ROW_LIMIT} rows of this thread by id in the window's whole seconds`,
-      )
-    }
+    if (logs.value.rowsLimited) lines.push(`  ${inside}: read from ${THREAD_ROWS_READ}`)
   }
-  if (!("why" in trace) && trace.value.unread.length > 0) {
-    lines.push(...listed("unreadable trace line", trace.value.unread, ""))
-  }
-  if (!("why" in trace) && trace.value.missingOutcomes.length > 0) {
-    lines.push(...listed("unreadable hook outcome", trace.value.missingOutcomes, ""))
-  }
-  if (!("why" in trace) && trace.value.uncatalogued.length > 0) {
+  if (!("why" in trace)) {
+    const { unread, missingOutcomes, uncatalogued } = trace.value
     const versions = `which the catalogue of ${CATALOGUE_VERSION} does not hold; the app server runs ${close.codexVersion}`
-    const entries = trace.value.uncatalogued.map((entry) => `${entry}, ${versions}`)
-    lines.push(...listed("trace line not in the catalogue", entries, ""))
+    lines.push(
+      ...listed("unreadable trace line", unread),
+      ...listed("unreadable hook outcome", missingOutcomes),
+      ...listed(
+        "trace line not in the catalogue",
+        uncatalogued.map((entry) => `${entry}, ${versions}`),
+      ),
+    )
   }
   return lines
 }
 
 /** At most RECORDS_LIMIT characters: whole lines, each cut at LINE_LIMIT, then one line that says
  *  how many lines were left out. */
-function bounded(lines: readonly string[]): string {
+export function boundedRecords(lines: readonly string[]): string {
   const kept: string[] = []
   let size = 0
   for (const [index, whole] of lines.entries()) {
     const line = whole.length > LINE_LIMIT ? `${whole.slice(0, LINE_LIMIT)} (cut)` : whole
     if (size + line.length + 1 > RECORDS_LIMIT - 100) {
-      kept.push(`  cut: ${lines.length - index} more lines of records not shown`)
+      const left = lines.length - index
+      kept.push(`  cut: ${left} more line${left === 1 ? "" : "s"} of records not shown`)
       break
     }
     kept.push(line)
@@ -754,22 +781,31 @@ function bounded(lines: readonly string[]): string {
  */
 export function sessionEndRecords(close: ThreadClose): string {
   try {
-    return bounded(recordLines(close))
+    return boundedRecords(recordLines(close))
   } catch (error) {
     const why = reason(error)
-    return bounded([`Codex's records of thread ${close.thread}'s close window: not read: ${why}`])
+    return boundedRecords([
+      `Codex's records of thread ${close.thread}'s close window: not read: ${why}`,
+    ])
   }
 }
 
-/** Whether the failure dump prints a daemon.stderr.log line: one that names the plugin's server, a
- *  hook or an error, as without the hook trace, less that trace's TRACE lines, whose SessionEnd
- *  records the wait's own message gives. */
-export function dumpedDaemonLine(line: string): boolean {
+/** Whether the failure dump prints a daemon.stderr.log line as it did with no RUST_LOG: one that
+ *  names the plugin's server, a hook or an error. With no RUST_LOG Codex writes only its ERROR
+ *  events there, so a trace event at any other level is one the hook trace's RUST_LOG adds; the
+ *  wait's own message gives that trace's SessionEnd records. */
+function dumpedDaemonLine(line: string): boolean {
   if (!/envoy-channel|hook|ERROR/.test(line)) return false
   try {
     const event: unknown = JSON.parse(line)
-    return !(isObject(event) && event["level"] === "TRACE")
+    return !(isObject(event) && typeof event["level"] === "string" && event["level"] !== "ERROR")
   } catch {
     return true
   }
+}
+
+/** The daemon.stderr.log lines the failure dump prints: the last DUMP_LINES of those it printed
+ *  with no RUST_LOG, so no line the hook trace adds takes the place of one of them. */
+export function dumpedDaemonLines(lines: readonly string[]): string[] {
+  return lines.filter(dumpedDaemonLine).slice(-DUMP_LINES)
 }

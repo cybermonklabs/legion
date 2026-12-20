@@ -34,7 +34,7 @@ import {
   readCodexSessionRecord,
   sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
-import { dumpedDaemonLine, sessionEndRecords } from "./codex-daemon-records"
+import { dumpedDaemonLines, sessionEndRecords } from "./codex-daemon-records"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const {
@@ -2699,7 +2699,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
             const log = join(home.codexHome, "app-server-daemon", "daemon.stderr.log")
             if (!existsSync(log)) continue
             const lines = readFileSync(log, "utf8").trim().split("\n")
-            for (const line of lines.filter(dumpedDaemonLine).slice(-12)) {
+            for (const line of dumpedDaemonLines(lines)) {
               console.error(line)
             }
           }
