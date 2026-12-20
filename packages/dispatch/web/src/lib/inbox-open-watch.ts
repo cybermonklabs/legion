@@ -359,12 +359,7 @@ export function waitForInboxOpen(
     }
     return false;
   };
-  const namesPending = (): boolean => {
-    for (const byline of root.querySelectorAll(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`)) {
-      if (byline.closest(selector) !== null && inboxOpenInView(byline)) return true;
-    }
-    return false;
-  };
+  const namesPending = (): boolean => false;
   // When a pass last found the result drawn after one that found it drawing: the one-second wait
   // for its native paint counts from then.
   let drawnAt: number | undefined;
