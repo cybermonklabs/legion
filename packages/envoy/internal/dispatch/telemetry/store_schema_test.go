@@ -890,118 +890,129 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 // Identical publishes on a held subject are refused, both within and across holds. A sender that
 // bypasses Direct is also checked by the case runner.
 func TestTheHoldRefusesASecondIdenticalMessage(t *testing.T) {
-	if mode := os.Getenv("TELEMETRY_HOLD_DUPLICATE_CHILD"); mode != "" {
-		store := migratedStore(t)
-		const subject = "notifications.legion.lg.state"
-		publish := telemetrytest.Publish{Route: "stored", Subject: subject, Body: json.RawMessage(`{"identical":true}`)}
-		t.Cleanup(func() {
-			info, err := store.JS.StreamInfo("ENVOY_NOTIFICATIONS")
-			if err != nil {
-				t.Errorf("read the notification stream: %v", err)
-				return
-			}
-			t.Logf("stream holds %d message after refusal", info.State.Msgs)
-		})
-		if strings.HasPrefix(mode, "routed") {
-			daemon, err := telemetrytest.LoadCase(filepath.Join("testdata", "one-record", "daemon-state"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			messages, err := daemon.Publishes[0].Messages()
-			if err != nil || len(messages) != 1 {
-				t.Fatalf("the daemon's first publish makes %d messages, %v; want one", len(messages), err)
-			}
-			publish = telemetrytest.Publish{Route: "stored", Subject: messages[0].Subject, Body: messages[0].Data}
-			var envelope map[string]json.RawMessage
-			if err := json.Unmarshal(messages[0].Data, &envelope); err != nil {
-				t.Fatal(err)
-			}
-			if envelope == nil {
-				t.Fatal("the daemon's envelope is not a JSON object")
-			}
-			envelope["event_id"] = json.RawMessage(`"00000000-0000-4000-8000-000000000001"`)
-			secondBody, err := json.Marshal(envelope)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sends := 0
-			send := func(t testing.TB, store *telemetrytest.Store, p telemetrytest.Publish) telemetrytest.Sent {
-				t.Helper()
-				messages, err := p.Messages()
-				if err != nil || len(messages) != 1 {
-					t.Fatalf("the routed publish makes %d messages, %v; want one", len(messages), err)
-				}
-				sends++
-				if mode == "routed-second-way" && sends >= 2 {
-					messages[0].Data = secondBody
-				}
-				ack, err := store.JS.Publish(messages[0].Subject, messages[0].Data)
-				if err != nil || ack.Duplicate {
-					t.Fatalf("publish the routed message: acknowledgement %v, error %v", ack, err)
-				}
-				return telemetrytest.Sent{Messages: messages, Stored: 1}
-			}
-			c := telemetrytest.Case{Dir: "duplicate", Publishes: []telemetrytest.Publish{publish}}
-			if mode == "routed" {
-				c.Publishes = append(c.Publishes, publish)
-			}
-			c.DeliverTwice(t, store, send)
-			if t.Failed() {
-				t.Fatal("the first case failed before the repeated publish")
-			}
-			c.DeliverTwice(t, store, send)
-			t.Fatal("the case accepted the second identical message")
-		}
-		release := store.HoldAcks(t, []string{subject}, time.Second, 2500*time.Millisecond)
-		defer release()
-		telemetrytest.Direct(t, store, publish)
-		if mode == "across-holds" {
-			release()
-			store.Settle(t)
-			release = store.HoldAcks(t, []string{subject}, time.Second, 2500*time.Millisecond)
-			defer release()
-		}
-		telemetrytest.Direct(t, store, publish)
-		t.Fatal("the second identical message was published")
-	}
-	for _, row := range []struct {
+	rows := []struct {
 		mode   string
-		stored int
-	}{{"1", 1}, {"across-holds", 1}, {"routed", 2}, {"routed-across-cases", 3}, {"routed-second-way", 3}} {
-		t.Run(row.mode, func(t *testing.T) {
-			out, stderr, err := testwait.RunChild(t, os.Args[0], 10*time.Minute,
-				"^TestTheHoldRefusesASecondIdenticalMessage$", "TELEMETRY_HOLD_DUPLICATE_CHILD="+row.mode)
-			if err == nil || !strings.Contains(out, "duplicate held message") ||
-				!strings.Contains(out, fmt.Sprintf("stream holds %d message after refusal", row.stored)) {
-				t.Errorf("the child did not refuse the duplicate (error %v):\n%s\nstderr:\n%s", err, out, stderr)
-			}
-		})
-	}
-	t.Run("same body on different subjects", func(t *testing.T) {
+		stored uint64
+	}{{"same-hold", 1}, {"across-holds", 1}, {"routed", 2}, {"routed-across-cases", 3}, {"routed-second-way", 3}}
+	if os.Getenv("TELEMETRY_HOLD_DUPLICATE_CHILD") == "1" {
 		store := migratedStore(t)
 		daemon, err := telemetrytest.LoadCase(filepath.Join("testdata", "one-record", "daemon-state"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		messages, err := daemon.Publishes[0].Messages()
-		if err != nil || len(messages) != 1 {
-			t.Fatalf("the daemon's first publish makes %d messages, %v; want one", len(messages), err)
-		}
-		subjects := []string{"notifications.legion.one.state", "notifications.legion.two.state"}
-		release := store.HoldAcks(t, subjects, time.Second, 2500*time.Millisecond)
-		defer release()
-		for _, subject := range subjects {
-			telemetrytest.Direct(t, store, telemetrytest.Publish{Route: "stored", Subject: subject, Body: messages[0].Data})
-			testwait.Until(t, "one hold of "+subject, func() (int, bool) {
-				holds := count(t, store, fmt.Sprintf("SELECT count() FROM control.held WHERE subject = '%s' AND hex(body) = '%X'", subject, messages[0].Data))
-				return holds, holds == 1
+		for _, row := range rows {
+			t.Run(row.mode, func(t *testing.T) {
+				subject := "notifications.legion." + strings.ReplaceAll(row.mode, "-", "") + ".state"
+				publish := telemetrytest.Publish{Route: "stored", Subject: subject, Body: json.RawMessage(`{"identical":true}`)}
+				before, err := store.JS.StreamInfo("ENVOY_NOTIFICATIONS")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					info, err := store.JS.StreamInfo("ENVOY_NOTIFICATIONS")
+					if err != nil || info.State.Msgs < before.State.Msgs {
+						t.Errorf("read the notification stream: %v", err)
+						return
+					}
+					t.Logf("%s: stream holds %d message after refusal", row.mode, info.State.Msgs-before.State.Msgs)
+				})
+				if strings.HasPrefix(row.mode, "routed") {
+					messages, err := daemon.Publishes[0].Messages()
+					if err != nil || len(messages) != 1 {
+						t.Fatalf("the daemon's first publish makes %d messages, %v; want one", len(messages), err)
+					}
+					publish.Body = messages[0].Data
+					var envelope map[string]json.RawMessage
+					if err := json.Unmarshal(messages[0].Data, &envelope); err != nil {
+						t.Fatal(err)
+					}
+					if envelope == nil {
+						t.Fatal("the daemon's envelope is not a JSON object")
+					}
+					envelope["event_id"] = json.RawMessage(`"00000000-0000-4000-8000-000000000001"`)
+					secondBody, err := json.Marshal(envelope)
+					if err != nil {
+						t.Fatal(err)
+					}
+					sends := 0
+					send := func(t testing.TB, store *telemetrytest.Store, p telemetrytest.Publish) telemetrytest.Sent {
+						t.Helper()
+						messages, err := p.Messages()
+						if err != nil || len(messages) != 1 {
+							t.Fatalf("the routed publish makes %d messages, %v; want one", len(messages), err)
+						}
+						sends++
+						if row.mode == "routed-second-way" && sends >= 2 {
+							messages[0].Data = secondBody
+						}
+						ack, err := store.JS.Publish(messages[0].Subject, messages[0].Data)
+						if err != nil || ack.Duplicate {
+							t.Fatalf("publish the routed message: acknowledgement %v, error %v", ack, err)
+						}
+						return telemetrytest.Sent{Messages: messages, Stored: 1}
+					}
+					c := telemetrytest.Case{Dir: "duplicate", Publishes: []telemetrytest.Publish{publish}}
+					if row.mode == "routed" {
+						c.Publishes = append(c.Publishes, publish)
+					}
+					c.DeliverTwice(t, store, send)
+					if t.Failed() {
+						t.Fatal("the first case failed before the repeated publish")
+					}
+					c.DeliverTwice(t, store, send)
+					t.Fatal("the case accepted the second identical message")
+				}
+				release := store.HoldAcks(t, []string{subject}, time.Second, 2500*time.Millisecond)
+				defer release()
+				telemetrytest.Direct(t, store, publish)
+				if row.mode == "across-holds" {
+					release()
+					store.Settle(t)
+					release = store.HoldAcks(t, []string{subject}, time.Second, 2500*time.Millisecond)
+					defer release()
+				}
+				telemetrytest.Direct(t, store, publish)
+				t.Fatal("the second identical message was published")
 			})
+			store.Settle(t)
 		}
-		store.Settle(t)
-		if holds := count(t, store, "SELECT count() FROM control.held"); holds != 2 {
-			t.Errorf("the same body on two subjects made %d holds, want two", holds)
+		t.Run("different-subjects", func(t *testing.T) {
+			messages, err := daemon.Publishes[0].Messages()
+			if err != nil || len(messages) != 1 {
+				t.Fatalf("the daemon's first publish makes %d messages, %v; want one", len(messages), err)
+			}
+			subjects := []string{"notifications.legion.one.state", "notifications.legion.two.state"}
+			release := store.HoldAcks(t, subjects, time.Second, 2500*time.Millisecond)
+			defer release()
+			for _, subject := range subjects {
+				telemetrytest.Direct(t, store, telemetrytest.Publish{Route: "stored", Subject: subject, Body: messages[0].Data})
+				testwait.Until(t, "one hold of "+subject, func() (int, bool) {
+					holds := count(t, store, fmt.Sprintf("SELECT count() FROM control.held WHERE subject = '%s' AND hex(body) = '%X'", subject, messages[0].Data))
+					return holds, holds == 1
+				})
+			}
+			store.Settle(t)
+			if holds := count(t, store, "SELECT count() FROM control.held"); holds != 2 {
+				t.Errorf("the same body on two subjects made %d holds, want two", holds)
+			}
+		})
+		return
+	}
+	out, stderr, err := testwait.RunChild(t, os.Args[0], 10*time.Minute,
+		"^TestTheHoldRefusesASecondIdenticalMessage$", "TELEMETRY_HOLD_DUPLICATE_CHILD=1")
+	if err == nil {
+		t.Error("the duplicate controls did not fail their child")
+	}
+	for _, row := range rows {
+		subject := "notifications.legion." + strings.ReplaceAll(row.mode, "-", "") + ".state"
+		if !strings.Contains(out, "duplicate held message on "+subject) ||
+			!strings.Contains(out, fmt.Sprintf("%s: stream holds %d message after refusal", row.mode, row.stored)) {
+			t.Errorf("%s did not refuse the duplicate with the expected stream count:\n%s\nstderr:\n%s", row.mode, out, stderr)
 		}
-	})
+	}
+	if !strings.Contains(out, "--- PASS: TestTheHoldRefusesASecondIdenticalMessage/different-subjects") {
+		t.Errorf("the different-subjects control did not pass:\n%s\nstderr:\n%s", out, stderr)
+	}
 }
 
 // tiedRowsSeen counts what legion_reader reads of project PT on threads threads: its rows in
