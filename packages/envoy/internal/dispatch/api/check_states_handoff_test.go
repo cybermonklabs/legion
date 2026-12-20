@@ -1,7 +1,7 @@
 // check_states_handoff_test.go holds what a handoff does beside the check states settler
-// (check_states.go) while this release appends no check.state_changed: a test handoff waits for no
-// check state, as legion-envoy-v37.0.0's waits for none; and no handoff stores or answers
-// check_states_serial (recordHandoff). The rig is check_states_test.go's. Each
+// (check_states.go): a test handoff waits for no check state, as legion-envoy-v37.0.0's waits for
+// none; and no handoff stores or answers check_states_serial (recordHandoff), though the settler
+// appends check.state_changed. The rig is check_states_test.go's. Each
 // test's one bound is the test binary's deadline (testwait), but for the test of the drain after
 // the backfill migration, whose bound is the time the client of the release before this one waits
 // on a silent write (v37WriteSilence).
@@ -145,8 +145,8 @@ func handoffsOf(t *testing.T, database *store.Store, issue, phase string) (recor
 	return records, events
 }
 
-// TestATestHandoffStoresNoCheckStatesSerial: while this release appends no check.state_changed
-// (publish), a test handoff leaves handoffs.check_states_serial unset, as legion-envoy-v37.0.0
+// TestATestHandoffStoresNoCheckStatesSerial: a test handoff waits for no check state (recordHandoff),
+// so it leaves handoffs.check_states_serial unset, as legion-envoy-v37.0.0
 // leaves it, and never 0: a reader that takes a serial as the issue's count of state events would
 // read 0 as "the states settled to none". After the tester's pass settles, a test handoff written
 // through POST /api/v1/issues/ACME-1/handoffs/test and one written through POST
@@ -158,7 +158,7 @@ func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
 	rig := newSettledHandoffRig(t, checkStatesTwoChecks)
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
 	if changes := eventsOfCheck(settleOwed(t, rig), "k1", eachHeadH1); len(changes) != 1 || changes[0].state() != "yes" {
-		t.Fatalf("the settle of the tester's pass stored %v, want k1 yes at H1", eventLines(changes))
+		t.Fatalf("the settle of the tester's pass published %v, want k1 yes at H1", eventLines(changes))
 	}
 	for route, answer := range map[string]map[string]json.RawMessage{
 		"POST /api/v1/issues/{key}/handoffs/test": wantCreated(t, "the v1 test handoff", postHandoff(t, rig.handler, rig.issue, "test", `{"tested":"H1"}`)),

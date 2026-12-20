@@ -9,6 +9,15 @@
 # is gone is passed over, so a pull request that adds or removes a spec changes only that spec's
 # group and edits no line here. Pack the groups again from a newer full-lane run when they drift
 # apart.
+#
+# A group added at the end changes len(BROWSER_REAL_GROUPS), and with it the group of every spec
+# placed by its hash, so every real-stack spec is named here: the six that had joined by hash are
+# named in the group their hash gave them. Group 20 had grown to 3,119 row-seconds (809 to 877 s a
+# target, against the 900 s of its timeout) once textarea-undo (1,109) and done (312) joined it by
+# hash, and e2e_full_shard_20 timed out at 904 s in run 50223462540. It is split in two, by its
+# specs' mean row-seconds in the merge-group runs 50219707080, 50219709875, 50224189061 and
+# 50224193973 at 06c9f950db: group 20 keeps 1,564 (391 s at four workers), and the last group, 24,
+# takes textarea-undo, done, issue-page-g, document-delete and reading-inbox-threads, 1,555 (389 s).
 BROWSER_REAL_GROUPS = [
     {
         "seconds": 359,
@@ -46,6 +55,7 @@ BROWSER_REAL_GROUPS = [
         "seconds": 359,
         "specs": [
             "e2e/activity.e2e.ts",
+            "e2e/agent-codex-kinds.e2e.ts",
             "e2e/agent-name-band.e2e.ts",
             "e2e/agent-workspace.e2e.ts",
             "e2e/ask-answer-area.e2e.ts",
@@ -133,6 +143,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/reset.e2e.ts",
             "e2e/spec-form.e2e.ts",
             "e2e/steps.e2e.ts",
+            "e2e/subject-extent.e2e.ts",
             "e2e/unread-caret-keys.e2e.ts",
         ],
     },
@@ -275,7 +286,7 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 359,
+        "seconds": 391,
         "specs": [
             "e2e/accessibility.e2e.ts",
             "e2e/agent-list-refilling.e2e.ts",
@@ -283,12 +294,10 @@ BROWSER_REAL_GROUPS = [
             "e2e/ask-blocks-paste.e2e.ts",
             "e2e/ask-body-today.e2e.ts",
             "e2e/document-and-comment-read-alike.e2e.ts",
-            "e2e/document-delete.e2e.ts",
             "e2e/document-picture.e2e.ts",
             "e2e/document-table.e2e.ts",
             "e2e/inbox-dismiss.e2e.ts",
             "e2e/issue-page-dashboard.e2e.ts",
-            "e2e/issue-page-g.e2e.ts",
             "e2e/issue-page-threads.e2e.ts",
             "e2e/keyboard-document.e2e.ts",
             "e2e/keyboard-palette.e2e.ts",
@@ -297,7 +306,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/phone-landing.e2e.ts",
             "e2e/pictures.e2e.ts",
             "e2e/project-default-assignee.e2e.ts",
-            "e2e/reading-inbox-threads.e2e.ts",
             "e2e/refetch-budget.e2e.ts",
             "e2e/search-tiers.e2e.ts",
             "e2e/span-escape.e2e.ts",
@@ -348,12 +356,14 @@ BROWSER_REAL_GROUPS = [
             "e2e/ask-blocks.e2e.ts",
             "e2e/ask-card-define-ends.e2e.ts",
             "e2e/ask-part-references.e2e.ts",
+            "e2e/capture-editor-frames.e2e.ts",
             "e2e/claim-unresponsive.e2e.ts",
             "e2e/code-highlighting.e2e.ts",
             "e2e/coverage.e2e.ts",
             "e2e/inbox-approval-message.e2e.ts",
             "e2e/inbox-mark-all.e2e.ts",
             "e2e/issue-page-n-waiting.e2e.ts",
+            "e2e/kept-edits.e2e.ts",
             "e2e/margin.e2e.ts",
             "e2e/mermaid.e2e.ts",
             "e2e/message-agent.e2e.ts",
@@ -404,6 +414,16 @@ BROWSER_REAL_GROUPS = [
             "e2e/selection-bar-place.e2e.ts",
             "e2e/tester-dashboard-handoff-probe.e2e.ts",
             "e2e/tester-details-history-chord-probe.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 389,
+        "specs": [
+            "e2e/document-delete.e2e.ts",
+            "e2e/done.e2e.ts",
+            "e2e/issue-page-g.e2e.ts",
+            "e2e/reading-inbox-threads.e2e.ts",
+            "e2e/textarea-undo.e2e.ts",
         ],
     },
 ]

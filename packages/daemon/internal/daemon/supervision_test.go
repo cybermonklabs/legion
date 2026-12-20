@@ -416,7 +416,7 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	}
 
 	// OMP taking back a prompt it acknowledged is a stream event of its own: the task returns to
-	// waiting under a new id, and nothing is charged — the agent is in a turn of its own.
+	// waiting under its id, unread, and nothing is charged — the agent is in a turn of its own.
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
 		api.DeliverRequest{Task: "Say it again."}, true); status != http.StatusOK {
 		t.Fatalf("deliver = %d; body %s", status, body)
@@ -433,7 +433,7 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 		Code:  shimwire.CodeSessionBusy})
 	testwait.Eventually(t, "the refused task to return to waiting", func() bool {
 		c := d.claim(token)
-		return c.Pending != nil && c.Pending.ID != acknowledged && c.Budgets.PromptFailures == 0
+		return c.Pending != nil && c.Pending.ID == acknowledged && c.Pending.DeliveredAt == nil && c.Budgets.PromptFailures == 0
 	})
 
 	// The sweep finding the process gone relaunches the recorded session.
@@ -1167,7 +1167,9 @@ func TestRunResolvesProviderKeysAtBootAndKeepsThemThroughThePrune(t *testing.T) 
 func TestPrepareWritesTheDispatchTokenFileAndBootPruneKeepsIt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	cfg.DispatchURL = "http://127.0.0.1:18766"
+	// The panes' bearer beside dispatch_token_broker, which every daemon that configures
+	// dispatch_url is on (readBoot).
+	cfg.DispatchURL, cfg.DispatchTokenBroker = "http://127.0.0.1:18766", true
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(" dispatch-test-token \n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1385,8 +1387,8 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 				ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true}},
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Generation: 3},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Generation: 3}},
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun}},
 		// Every member of the error object the machine decides on, Oh My Pi's class of the

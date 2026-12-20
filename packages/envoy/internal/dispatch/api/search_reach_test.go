@@ -22,10 +22,10 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
 	ctx := context.Background()
-	// The shared index can win on a tiny limit even with sorting disabled. Remove it only
-	// from this disposable database, so the executed walk must use its own kind's index.
-	if _, err := fixture.database.Pool.Exec(ctx, "drop index embeddings_cosine"); err != nil {
-		t.Fatal(err)
+	// The shared index could win on a tiny limit even with sorting disabled. The template holds
+	// none (store.RetireIndexes dropped it), so the executed walk must use its own kind's index.
+	if retiredGraphStands(t, fixture.database) {
+		t.Fatal("embeddings_cosine stands on the fixture; want it retired, so the walk uses its kind's own index")
 	}
 	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
@@ -111,11 +111,12 @@ select count(*) from ` + source
 				}
 				// The parameters each side's statement binds, by type: the page's eleven, then
 				// main's opener's six with the acting credential, or this build's four with the
-				// credential, viewer, snippet-origin flag and cut, words, conditions and BM25 arrays.
+				// credential, viewer, snippet-origin flag and cut, words, conditions, BM25 arrays and
+				// the capped count's answer (searchBM25StatementArguments).
 				page := []string{"text", "text", "bigint", "text", "text", "bigint", "bigint", "int", "vector", "double precision", "text"}
 				mainTypes := append(slices.Clone(page), "text", "text", "text[]", "text", "text", "timestamptz", "jsonb")
 				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
-					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]")
+					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "bigint")
 				// Simple protocol substitutes all parameters before planning, including ones only
 				// the removed page tail used. The candidate SQL itself is the production text.
 				// Simple protocol sends []byte as bytea, so the viewer goes as JSON text.

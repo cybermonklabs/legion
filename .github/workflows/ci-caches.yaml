@@ -166,7 +166,7 @@ jobs:
       - name: Mark the restored build cache's entries unused until the go-envoy build uses them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-working-set"
 
-      # The three binaries scripts/e2e-local.sh builds in //packages/envoy/scripts:e2e_local.
+      # The stack binaries, as packages/envoy-client/test/envoy-stack.ts builds them.
       - name: Build the listener, natsd and fixturebuckets of the envoy module
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
@@ -252,9 +252,8 @@ jobs:
         working-directory: packages/envoy
 
       # x86_64: build and start envoy's test binaries, running no test and needing no Postgres or
-      # image, for ci-results.yaml's go-checks, whose host go runs `go test` on the packages a spec
-      # check names, and the package objects of the test-x86_64 legs' command builds. No reader
-      # makes a natslive host build.
+      # image, for the package objects of the test-x86_64 legs' command builds. No reader makes a
+      # natslive host build.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         if: runner.arch == 'X64'
@@ -262,20 +261,11 @@ jobs:
         working-directory: packages/envoy
 
       # arm64: every package of the module in its plain build, no test binary: the test-arm64 legs'
-      # host go and formal-models' build commands of the module and test none of its packages.
+      # host go builds commands of the module and tests none of its packages.
       # why: .github/ci-notes/ci-caches.md#why-the-arm64-go-envoy-test-fill-builds-no-test-binary
       - name: Build every package of the envoy module
         if: runner.arch == 'ARM64'
         run: go build -o /dev/null ./...
-        working-directory: packages/envoy
-
-      # The import closure of the skill scenarios' parser of Dispatch's blocks, under the
-      # -trimpath that parser's build passes, which no other build of this family uses. Only
-      # x86_64: its one reader, pi-legion, runs on ubuntu-24.04.
-      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath
-      - name: Build the import closure of the skill scenarios' parser under -trimpath
-        if: runner.arch == 'X64'
-        run: go build -trimpath ./internal/dispatch/api ./internal/dispatch/docs ./internal/dispatch/model ./internal/dispatch/pmdoc ./internal/dispatch/routes
         working-directory: packages/envoy
 
       - name: Delete the build cache's entries neither envoy build used, and the module zips
@@ -294,15 +284,14 @@ jobs:
           KEY: ${{ steps.go-envoy-test.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-test-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-race: the race build and sizing program the host go of ci.yaml's test-arm64 legs
-  # reads (the forced-order targets' race builds, and pg-connection-ceiling.sh's sizing program),
-  # on ubuntu-24.04-arm. Bazel's own caches hold the race targets' objects.
+  # go-envoy-race: the race build the host go of ci.yaml's test-arm64 legs reads (the forced-order
+  # targets' race builds), on ubuntu-24.04-arm. Bazel's own caches hold the race targets' objects.
   # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
   envoy-race:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04-arm
-    # Cold: the race build 143 s, modules 7 s, the sizing program 15 s (probe run 45779631560, of
-    # the broader package list the fill built before it took its readers' packages alone).
+    # Cold: the race build 143 s, modules 7 s (probe run 45779631560, of the broader package list
+    # the fill built before it took its readers' packages alone).
     timeout-minutes: 20
     outputs:
       go-envoy-race-arm64: ${{ steps.saved.outputs.go-envoy-race-arm64 }}
@@ -337,9 +326,8 @@ jobs:
       # `go test -tags odatrace -race` forced-order.sh runs against a hooked copy of nats-server in a
       # directory of its own (nats-server, what imports it and the odatrace files compile there), so
       # those targets read the race standard library, the packages they share and their vet facts.
-      # Then the sizing program, whose objects every leg's pg-connection-ceiling.sh reads. A
-      # `go build -race` would leave no vet facts, so the fill runs `go test`.
-      - name: Build the race test binaries and the sizing program
+      # A `go build -race` would leave no vet facts, so the fill runs `go test`.
+      - name: Build the race test binaries
         run: ../../.github/scripts/go-envoy-race-fill-build.sh
         working-directory: packages/envoy
 
@@ -411,12 +399,13 @@ jobs:
         env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
         run: |
-          tool=$(go env GOTOOLDIR)/vet
+          tool=$(go env GOTOOLDIR)/vet status=0
           flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
           while IFS= read -r flag; do
-            echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
+            echo "Vetting for darwin/arm64 with $flag"
+            GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./... || status=1
           done <<< "$flags"
+          exit "$status"
         working-directory: packages/envoy
 
       - name: Delete the darwin build cache's entries the vet did not use
@@ -604,6 +593,7 @@ jobs:
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
       base: ${{ steps.dispatch-base.outputs.cache-primary-key }}
       retry-rollback: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
+      rank-first: ${{ steps.dispatch-rank-first.outputs.cache-primary-key }}
     steps:
       # build-dispatch-build.sh resolves the release from the history and tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -624,7 +614,7 @@ jobs:
       - name: Resolve the earlier Dispatch builds
         id: builds
         run: |
-          for build in previous first-rollout base retry-rollback; do
+          for build in previous first-rollout base retry-rollback rank-first; do
             echo "$build=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve "$build")" >> "$GITHUB_OUTPUT"
           done
 
@@ -721,6 +711,27 @@ jobs:
             ${{ runner.temp }}/dispatch-base
           key: ${{ steps.dispatch-base.outputs.cache-primary-key }}
 
+      - id: dispatch-rank-first
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-rank-first
+          key: dispatch-rank-first-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.rank-first }}
+          lookup-only: true
+
+      - name: Build the rank-first release
+        if: steps.dispatch-rank-first.outputs.cache-hit != 'true'
+        env:
+          RANK_FIRST_COMMIT: ${{ steps.builds.outputs.rank-first }}
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$RANK_FIRST_COMMIT" --out "$RUNNER_TEMP/dispatch-rank-first"
+
+      - if: steps.dispatch-rank-first.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-rank-first
+          key: ${{ steps.dispatch-rank-first.outputs.cache-primary-key }}
+
   # The entries of the Dispatch builds this repository keeps no more.
   # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
   dispatch-builds-superseded:
@@ -729,7 +740,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [previous, first-rollout, base]
+        build: [previous, first-rollout, base, rank-first]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:
@@ -809,8 +820,7 @@ jobs:
           REF: ${{ github.ref }}
         run: .github/scripts/cache-superseded.sh hash prepush-strace
 
-  # The elan home ci.yaml's test legs and ci-results.yaml's job formal-models restore, keyed on the
-  # airlock model's Lean toolchain pin.
+  # The elan home ci.yaml's test legs restore, keyed on the airlock model's Lean toolchain pin.
   # why: .github/ci-notes/ci-caches.md#the-elan-home
   elan:
     if: (inputs.only || 'all') == 'all'
@@ -834,7 +844,7 @@ jobs:
         uses: ./.github/actions/install-elan
 
       # The build is what downloads the toolchain lean-toolchain names, so the entry holds what
-      # formal-models will find rather than elan alone.
+      # the test legs will find rather than elan alone.
       - name: Build the airlock Lean model
         if: steps.elan-cache.outputs.cache-hit != 'true'
         run: lake build
@@ -846,6 +856,34 @@ jobs:
         with:
           path: ${{ runner.temp }}/elan
           key: ${{ steps.elan-cache.outputs.cache-primary-key }}
+
+  # why: .github/ci-notes/ci-caches.md#the-zsh-packages
+  zsh-debs:
+    if: (inputs.only || 'all') == 'all'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Read the packages' pins
+        id: zsh
+        run: bash .github/actions/install-zsh/install.sh --pins >> "$GITHUB_OUTPUT"
+      - id: zsh-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/zsh-debs
+          key: zsh-debs-${{ runner.os }}-${{ runner.arch }}-${{ steps.zsh.outputs.pins }}
+          lookup-only: true
+      - name: Download the packages
+        if: steps.zsh-cache.outputs.cache-hit != 'true'
+        run: bash .github/actions/install-zsh/install.sh "$RUNNER_TEMP/zsh-debs"
+      - if: steps.zsh-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/zsh-debs
+          key: ${{ steps.zsh-cache.outputs.cache-primary-key }}
 
   # The Bazel repository cache each job of ci.yaml restores through .github/actions/setup-bazel:
   # one shared entry per OS and architecture (platforms).

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,8 +20,8 @@ import (
 
 // Reader reads the listener's CI record bucket (bus.CIStateBucket), one head at a time: it
 // holds no watcher and writes nothing. Dispatch's merge window reads failed checks through it
-// (delivery.WindowReconcile), and Dispatch's check states settler reads each head's CI through
-// one opened WithSettlerLookup.
+// (delivery.WindowReconcile), and Dispatch's check states settler and its intake, which keeps a
+// merged head's runs, read each head's CI through one opened WithSettlerLookup.
 type Reader struct {
 	bucket bus.KeyValue
 	// settler says Head reads every key of the head whose repository is the one asked, in any
@@ -61,6 +62,49 @@ func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption)
 		return nil, err
 	}
 	return &Reader{bucket: bucket, settler: o.settler}, nil
+}
+
+// ClientReader is a read of the CI record bucket through a bus client, bound as Dispatch's CI
+// reconcile binds its writer: through the client's own connection and JetStream context, so a read
+// after a reconnect binds the connection the client now holds. It binds once per connection rather
+// than once per read, with its options (OpenReader). A client that is not connected answers an
+// error, which Dispatch's merge window reads as the head's checks unread, its check states settler
+// as a failed read and its intake as a merged head's runs not kept, and stops no boot.
+type ClientReader struct {
+	client *bus.Client
+	opts   []ReaderOption
+	mu     sync.Mutex
+	conn   *nats.Conn
+	reader *Reader
+}
+
+func NewClientReader(client *bus.Client, opts ...ReaderOption) *ClientReader {
+	return &ClientReader{client: client, opts: opts}
+}
+
+func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
+	reader, err := r.bind()
+	if err != nil {
+		return State{}, false, err
+	}
+	return reader.Head(ctx, owner, repo, number, sha)
+}
+
+func (r *ClientReader) bind() (*Reader, error) {
+	if !r.client.Connected() {
+		return nil, errors.New("NATS is not connected, so the CI record reader cannot be bound yet")
+	}
+	conn, js := r.client.Connection(), r.client.JS()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reader == nil || r.conn != conn {
+		reader, err := OpenReader(conn, js, r.opts...)
+		if err != nil {
+			return nil, err
+		}
+		r.conn, r.reader = conn, reader
+	}
+	return r.reader, nil
 }
 
 // Head answers the record of one pull request head, and false where the bucket holds none. An

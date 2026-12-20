@@ -65,7 +65,7 @@ var _ = declareRoute(routeDecl{
 		"whose blocks returned. It applies wording edits made while the issue was closed. If the latest "+
 		"document version includes all stored edits, reopening moves its open approval request to that "+
 		"version and carries forward any applicable approval. If stored edits are not yet versioned, the next "+
-		"settlement saves them, moves the request and carries the approval instead.",
+		"settlement saves them, moves the request and carries the approval instead. "+issueRankText,
 		contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers, contracts.MaxIssueAdvances,
 	),
 	Handler:    (*server).patchIssue,

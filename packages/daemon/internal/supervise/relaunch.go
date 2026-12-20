@@ -182,14 +182,13 @@ func backgroundKind(kind string) string {
 // it (relaunchTaskID). The prefix is the delivery's whole identity: it is what says the delivery
 // carries the record's sentence as its text rather than in front of a task (Delivery.message),
 // and that a newer task may take its place while no prompt of it is waiting on a result
-// (replaceable). It is kept across every take-back, as an update round's ask keeps its round
-// (rotateTaskID).
+// (replaceable). The delivery keeps its id, and so its prefix, for as long as it waits.
 const relaunchTaskPrefix = "relaunch:"
 
 // relaunchTaskID is the id of one delivery of the daemon's own that tells a relaunch's record.
-// Its word is random, as an operator's own delivery id is (queue), for the reason updateTaskID
-// gives: the shim answers a prompt whose id it holds from its own record without prompting the
-// agent, so each delivery and each take-back needs an id the shim has not seen.
+// Its word is random, as an operator's own delivery id is (queue): the shim answers a prompt whose
+// id it holds from its own record without prompting the agent, so each such delivery needs an id
+// the shim has not seen, and a word that reads the clock is one a clock that steps back repeats.
 func relaunchTaskID() string { return relaunchTaskPrefix + rand.Text() }
 
 // relaunchTask is whether delivery id is the daemon's own delivery of a relaunch's record.

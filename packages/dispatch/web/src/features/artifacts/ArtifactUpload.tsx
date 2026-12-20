@@ -246,11 +246,6 @@ export function refreshOwnerArtifacts(
   return queryClient.invalidateQueries({ queryKey: ["agent-artifacts", owner.session] });
 }
 
-/** `text` added to the end of a draft, a space apart from what is already there. */
-export function appendToDraft(draft: string, text: string): string {
-  return `${draft}${draft.length === 0 || /\s$/.test(draft) ? "" : " "}${text}`;
-}
-
 /**
  * What an uploaded file adds to its draft. A picture (a PNG, JPEG, GIF or WebP by the browser's
  * reading of its type, the four kinds the server stores as a picture and a model is shown) is

@@ -227,7 +227,7 @@ type launcherRefusal struct{ message string }
 func (e *launcherRefusal) Error() string { return e.message }
 
 // launcherSigner signs broker calls with the machine credential through the helper's
-// sign-launcher op: the key never leaves the helper, which signs only the four operator routes of
+// sign-launcher op: the key never leaves the helper, which signs only the five operator routes of
 // its own broker, for a process it can show is outside every registered session's process tree.
 // credentialID is the credential the last proof named, as the helper answered it, and failure the
 // class of that helper's mode (helper.Response.NoCredentialFailure), which names what cures the

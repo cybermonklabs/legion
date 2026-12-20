@@ -32,14 +32,18 @@ evidence=$(cd "$evidence" && pwd)
 transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
+. "$root/scripts/e2e/lib/kind-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 old_image=ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-nats_version=v2.15.1
+nats_version=v2.15.4
 test_name=TestClaudePluginLayoutOnAnOlderWorkerLive
 cluster=legion-claude-layout-$$
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-claude-plugin-layout.XXXXXXXX")
@@ -65,6 +69,7 @@ cleanup() {
     kind_k -n legion get events -o json >"$evidence/events-at-failure.json" 2>"$evidence/events-at-failure.error.txt" || status=1
   fi
   docker rm -f -v "$driver" "$pg" >/dev/null 2>&1 || true
+  kind_broker_logs "$evidence/fake-broker.log"
   kind_sandbox_teardown 0 "$evidence"
   rm -rf "$work"
   run_verdict "$status" \
@@ -75,7 +80,7 @@ trap cleanup EXIT
 
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "this proof needs amd64"
-for tool in docker go git jq kubectl curl zstd tar sha256sum sha512sum timeout; do
+for tool in docker go git bun openssl jq kubectl curl zstd tar sha256sum sha512sum timeout; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar needs --zstd"
@@ -128,8 +133,7 @@ mkdir -p "$work/bin" "$work/tmp"
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/claude-plugin-layout.test" ./internal/daemon || fail "build the static driver"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener || fail "build the static Envoy listener"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || fail "build the static fixturebuckets"
-goroot=$(go env GOROOT)
-CGO_ENABLED=0 GOBIN="$work/bin" GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" || fail "install nats-server $nats_version"
+CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" || fail "build nats-server $nats_version"
 # The driver container has no kubectl; it runs the host's for the pod-file reads the plan names.
 cp -- "$(command -v kubectl)" "$work/bin/kubectl"
 docker run --rm -v "$work:$work" --user "$(id -u):$(id -g)" "$kind_busybox" "$work/bin/kubectl" version --client=true >/dev/null ||
@@ -148,6 +152,13 @@ for arm in older head; do
   [ "$arm" != older ] || ref=$old_image
   docker exec "$kind_node" crictl inspecti -o json "$ref" | jq '.status | {id, repoDigests}' >"$evidence/images/$arm/cri-identity.json" || fail "read node image identity of $ref"
 done
+pass
+
+# The daemon is on dispatch_token_broker: it trades its own Dispatch token at the driver's broker,
+# and its runtime.kubernetes.agent_secrets is lib/kind-broker.sh's fake broker, where it registers
+# each role's session for its pod and each role trades its pod's exchange identity.
+begin broker
+kind_broker_start "$root" "$work" "$image"
 pass
 
 begin store
@@ -169,11 +180,19 @@ docker run --rm --name "$driver" --cpus 4 --memory 6g --network kind --user "$(i
   -e LEGION_E2E_CAPTURE_DIR="$evidence" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
   -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_OLD_IMAGE="$old_image" --env-file "$work/driver.env" \
+  -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
   -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" -e LEGION_E2E_KUBECTL_BIN="$work/bin/kubectl" \
   -e LEGION_E2E_PREBUILT_ENVOY="$work/bin" \
-  -e LEGION_STALL_RESUME_MS=7200000 -e LEGION_STALL_REMINDER_MS=7200000 -e LEGION_STALL_WAITING_MS=7200000 \
+  -e LEGION_STALL_RESUME_MS=7200000 -e LEGION_STALL_REMINDER_MS=7200000 \
   "$kind_busybox" sh -c 'LEGION_E2E_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=90m -test.v -test.run "^$1\$"' \
   "$work/claude-plugin-layout.test" "$test_name" 2>&1 | tee "$evidence/proof.log" || fail "proof driver failed; all reached launch verdicts remain in $evidence"
 missing=$(go_tests_passed "$evidence/proof.log" "$test_name") || fail "no --- PASS line for $missing; the five-launch proof did not pass"
+pass
+
+# The proof went through the broker: the daemon registered at least one role's session there.
+begin broker-registrations
+registrations=$(kind_broker_registrations)
+[ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
+note "the broker wrote $registrations registrations of pods' sessions"
 pass
 run_end

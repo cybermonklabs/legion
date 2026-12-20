@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // deleteCloses are the closes of a room a delete makes, each after the delete's commit: the
@@ -28,21 +29,21 @@ import (
 // makes on every process (documentRemoved, the removal lane's handler) and the lane's pass after a
 // LISTEN (recheckRemovedRooms). Each runs on a context the pool tracks, as each of theirs is (the
 // request's, the lane's), so a second pooled connection one took while its transaction is open
-// would be refused (store.ErrNestedAcquire).
+// would be refused (poolguard.ErrNestedAcquire).
 var deleteCloses = []struct {
 	name  string
 	close func(t *testing.T, service *Service, artifactID string)
 }{
 	{name: "the deleting process's own close", close: func(t *testing.T, service *Service, artifactID string) {
-		if err := service.CloseDeletedRoom(store.WithTransactionTracking(context.Background()), artifactID); err != nil {
+		if err := service.CloseDeletedRoom(poolguard.WithTransactionTracking(context.Background()), artifactID); err != nil {
 			t.Fatalf("close the room of %s for its delete: %v", artifactID, err)
 		}
 	}},
 	{name: "the delete's announcement", close: func(_ *testing.T, service *Service, artifactID string) {
-		service.documentRemoved(store.WithTransactionTracking(context.Background()), artifactID)
+		service.documentRemoved(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	}},
 	{name: "the pass after a LISTEN", close: func(_ *testing.T, service *Service, _ string) {
-		service.recheckRemovedRooms(store.WithTransactionTracking(context.Background()))
+		service.recheckRemovedRooms(poolguard.WithTransactionTracking(context.Background()))
 	}},
 }
 
@@ -284,7 +285,7 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 	}
 	closed := make(chan error, 1)
 	go func() {
-		closed <- service.CloseDeletedRoom(store.WithTransactionTracking(context.Background()), artifactID)
+		closed <- service.CloseDeletedRoom(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	}()
 	testwait.Receive(t, "the close for the delete to reach the room once it read the mark", parked)
 
@@ -492,7 +493,7 @@ func TestTheCloseOfARefusedAppendLeavesTheRoomLoadedAfterTheRestoreOpen(t *testi
 	t.Parallel()
 	refusal := parkRefusal(t, deletedDocumentRefusal)
 	service, artifactID := refusal.service, refusal.artifactID
-	service.documentRemoved(store.WithTransactionTracking(context.Background()), artifactID)
+	service.documentRemoved(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	requireEnds(t, refusal.alice, "the delete's announcement left alice's browser on the deleted document's room")
 	refusal.lift(t)
 	bob := connectWithScope(t, refusal.serverURL, artifactID, "bob", "read-write", "before\n")

@@ -530,6 +530,8 @@ export interface RewriteEdit {
       readonly asked_by: Actor;
       readonly agent_answer: boolean;
       readonly reason?: string;
+      /** On a refine's edit alone: the wording before the run's first rewrite. */
+      readonly original?: { readonly body?: string };
     };
   };
   readonly type: string;

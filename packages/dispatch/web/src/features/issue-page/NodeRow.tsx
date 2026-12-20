@@ -16,7 +16,6 @@ import {
   pageFailedText,
   pageFocusedRow,
   pageFoldedHalo,
-  pageGuideLineBg,
   pageKindBullet,
   pageKindTag,
   pageOwnWordsRule,
@@ -75,6 +74,7 @@ import {
   nodeStateWord,
 } from "./page-words";
 import { RowText, useOutOfTabOrder } from "./RowText";
+import { rowDepthGuides } from "./row-depth-guides";
 import { titleReading } from "./statement-rules";
 
 /**
@@ -321,19 +321,7 @@ export function NodeRow({
       // gives the focus back to the row as it closes (decision 396).
       {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
     >
-      {/* One faint guide per level above the row, each at the middle of that level's bullet
-          (the prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px
-          wide on a phone). The rows stand one under another, so a level's guides join into one
-          line down its whole branch. */}
-      {Array.from({ length: depth }, (_unused, guide) => (
-        <span
-          aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
-          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-          key={guide}
-          style={{ "--guide": guide } as CSSProperties}
-        />
-      ))}
+      {rowDepthGuides(depth)}
       <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
         <Bullet
           collapsed={collapsed}
@@ -1118,7 +1106,7 @@ export function RowActs({
  * What they wrote is drawn as the row draws its node's words (`RowText`): by the renderer, from
  * the server's reading of it, and where the read sent none from the page's own parse of it. What
  * they chose is drawn by the renderer from the reading of each option's name the answer carries,
- * as the Answers page draws it (the reading list's `answers-chosen-options`).
+ * as Done's record of the reader's answers draws it (the reading list's `answers-chosen-options`).
  */
 export function AskAnswer({
   answerer,

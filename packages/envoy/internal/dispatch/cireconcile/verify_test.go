@@ -17,10 +17,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -47,11 +52,11 @@ func (r endingRecorder) Record(ctx context.Context, observation contracts.CIObse
 // fail (endingRecorder), and mountWebhook mounts it over the store itself again.
 func (h *harness) failWebhookWritesOf(check string) {
 	h.t.Helper()
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, endingRecorder{Store: h.listener, check: check}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, endingRecorder{Store: h.listener, check: check}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }
 
 func (h *harness) mountWebhook() {
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, h.listener, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, h.listener, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }
 
 // subscribeTo listens for the settlements of pull request number of the harness's repository.
@@ -1320,6 +1325,69 @@ func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits(t *testing.T) {
 	}
 	if state, _, _ := h.record(); state.VerifiedRev != 0 {
 		t.Fatalf("a verify pass that held no lease answered: VerifiedRev %d", state.VerifiedRev)
+	}
+}
+
+// A verify pass whose delete of the request it answered the bus does not answer ends that delete
+// at cistore.RecordWait (4 s) on the writer's clock and lets its ci-verify lease go there: the pass
+// holds the lease while it answers, under a context with no deadline, and the delete would
+// otherwise wait the bucket handle's own bound, the client's request wait (10 s in production,
+// here an hour, which no row reaches). The reply hold withholds the answer to the delete of the
+// head's verify request, the writer runs on a fake clock the row moves, and the lease is the
+// database's, taken as the loop takes it (duty.Exclusive): a probe of the same lease from another
+// connection is refused while the delete waits and taken once the pass has ended.
+//
+// The control is DoneVerifying with no RecordWait of its own: nothing is armed on the writer's
+// clock for the delete, and the row fails at its wait for that timer, the lease still held.
+func TestAVerifyPassLetsItsLeaseGoWhenADeleteIsNotAnsweredWithinRecordWait(t *testing.T) {
+	t.Parallel()
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	h := newVerifyHarnessOn(t, verdictAppID, hold.URL(), bus.WithRequestWait(time.Hour))
+	h.listHead()
+	callers, err := h.pool.Leases()
+	if err != nil {
+		t.Fatalf("the lease pool: %v", err)
+	}
+	leases, err := callers.For("CI verify test pass")
+	if err != nil {
+		t.Fatalf("reserve the pass's caller of the lease pool: %v", err)
+	}
+	probe, err := callers.For("CI verify test probe")
+	if err != nil {
+		t.Fatalf("reserve the probe's caller of the lease pool: %v", err)
+	}
+	h.reconciler.VerifyLeases = leases
+	writerClock := clocktest.New(h.ciClock.Now())
+	requests := cistore.NewVerifyWatch(logging.New("writer"))
+	t.Cleanup(func() { requests.End(h.natsGiveUp) })
+	h.reconciler.Open = func() (Writer, error) {
+		return cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, cistore.WithWriterClock(writerClock))
+	}
+	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.post("check_run", webhookBody("check_run", run), "d1")
+	h.waitForRequest(0)
+	held := hold.Hold("$KV." + bus.CIStateBucket + ".verify." + cistore.Key(gitHubOwner, gitHubName, "7", headSHA))
+	t.Cleanup(hold.Restore)
+	bound := writerClock.Now().Add(cistore.RecordWait)
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		h.verifyPass()
+	}()
+	testwait.Receive(t, "the pass's delete of the request it answered, its answer withheld", held.Withheld())
+	writerClock.AwaitArmedAt(t, "the delete's RecordWait", bound)
+	if ran := duty.Exclusive(t.Context(), nil, probe, VerifyLease, time.Time{}, 0, func(context.Context) {}); ran {
+		t.Fatal("the probe took the ci-verify lease while the pass's delete waited, want it held by the pass")
+	}
+	writerClock.Set(bound)
+	testwait.Receive(t, "the verify pass to end once its delete's RecordWait passed", passed)
+	if ran := duty.Exclusive(t.Context(), nil, probe, VerifyLease, time.Time{}, 0, func(context.Context) {}); !ran {
+		t.Fatal("the probe could not take the ci-verify lease once the pass had ended, want it let go")
+	}
+	logs := h.logs.String()
+	if !strings.Contains(logs, "ci verify did not delete a verify request") || !strings.Contains(logs, context.DeadlineExceeded.Error()) {
+		t.Fatalf("the pass logged no delete that ended at its bound:\n%s", logs)
 	}
 }
 

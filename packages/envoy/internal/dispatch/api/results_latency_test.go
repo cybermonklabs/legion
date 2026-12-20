@@ -40,7 +40,7 @@ func TestColdCommitDiscoveryHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
 	}
 	awaitBackgroundWrites(t, served)
 	expected := readResults(t, handler, issue.Key)
-	served.commitPulls = delivery.CommitPullReads{}
+	forgetCommitPullReads(t, served)
 	served.branches = delivery.Branches{}
 	calls := &latencyCalls{counts: map[string]int{}}
 	github.answers(func(repo, sha string) string {
