@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // firstMessageRow is the first-message start of the rig issue's reviewer as the workflow queues it
@@ -38,7 +39,7 @@ func TestAFirstMessageStartWaitsUntilItsMessageStartsATurn(t *testing.T) {
 	t.Parallel()
 	rig := newAgentStartRig(t, false)
 	putTwoStepPlan(t, rig)
-	rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger())
+	rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
 	token := mustClaimToken(t, rig.issue.Key, claim.RoleReviewer)
 	row := firstMessageRow(t, rig, token, time.Now())
 	row.ID = 903
@@ -96,7 +97,7 @@ func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testin
 			ctx := context.Background()
 			rig := newAgentStartRig(t, false)
 			putTwoStepPlan(t, rig)
-			rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger())
+			rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
 			var logs logtest.Buffer
 			rig.runner.log = slog.New(slog.NewJSONHandler(&logs, nil))
 			if tc.pullRequestWait {

@@ -1,6 +1,11 @@
-// Package testtmp makes a temporary directory for a test that binds a unix socket,
-// short enough that the socket's path fits what the system holds. Both Go modules use it.
-// It is an ordinary package so commands can import helpers that a _test.go file cannot share.
+// Package testtmp is a temporary directory for a test that binds a unix socket under it, short
+// enough that the socket's path fits what the system holds. Both Go modules use it. It is an
+// ordinary package rather than a _test.go file because a command is package main and can import
+// no other package's test helpers, the reason packages/envoy/internal/cmdtest gives for itself;
+// the tests of cmd/cipher and cmd/cipher-helper bind sockets too.
+//
+// Without and WithoutAccepting give a directory whose path holds none of the characters a test's
+// tool cannot take in a path, for a machine whose TMPDIR holds one.
 package testtmp
 
 import (
@@ -101,8 +106,8 @@ func Socket(t testing.TB, name string) string {
 // or a quote among them. The directory is made under the first base that holds none of chars,
 // takes a directory and fits longest: os.TempDir(); then, when TMPDIR holds one of chars, its
 // closest ancestor below the root that holds none of chars, which is most often on its filesystem;
-// then the module's own .cache/testtmp, which .gitignore leaves out; then /tmp. With none, the test
-// fails here, naming what each base answered; it never skips.
+// then .cache/testtmp under the module the test runs in, which .gitignore leaves out; then /tmp.
+// With none, the test fails here, naming what each base answered; it never skips.
 func Without(t testing.TB, longest, chars string) string {
 	t.Helper()
 	return WithoutAccepting(t, longest, chars, nil)

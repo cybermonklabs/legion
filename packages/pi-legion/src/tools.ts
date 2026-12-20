@@ -119,6 +119,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "escalate",
     "sign_off",
     "report_defect",
+    "submit_review",
     "withdraw_defect",
     "close_root",
     "rerun_child",
@@ -139,6 +140,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "declare_wait",
     "read_build",
     "report_defect",
+    "submit_review",
   ],
   controller: [
     "read_build",
@@ -379,7 +381,7 @@ const SUMMARY_LEGEND =
   "admission cap; slots: the daemon's slots line, what each slot in use is spent on (working, " +
   "stopped, person, issue, idle, each with its oldest time), the started work that waits without " +
   "a slot, and how many holders rank below the first issue that waits for one in the line's own " +
-  "order, which puts priority first; " +
+  "order, Dispatch's delivery rank: one board order across projects; " +
   "p0 holders <count> [bound <n|none> [set <n|none> by <who> at <time>: <reason>]], " +
   "the P0 issues holding a slot outside the cap and the P0 bound in force, with the value set " +
   "while the daemon runs that stands; active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
@@ -678,6 +680,19 @@ function toolSchema(pi: PiApi): unknown {
     plan_reason: phaseOp.plan_reason,
     return_to: phaseOp.return_to,
     failed_tasks: phaseOp.failed_tasks,
+    report: phaseOp.report,
+    event: phaseOp.event,
+    body: phaseOp.body,
+    comments: phaseOp.comments,
+    // submit_review's pull request is an object naming repo and number, assign_review's a number.
+    // Oh My Pi's pi.zod builds no union of the two, so the field takes any value here and each
+    // operation holds it to its own form: the phase ops' parse, and assign_review's check below.
+    pull_request: z
+      .unknown()
+      .describe(
+        "submit_review's pull request where it is not your task's own: an object of repo, as owner/name, and number, a whole number of 1 or more. assign_review's pull request: its number in repo. head is its full 40-character lower-case head commit"
+      )
+      .optional(),
     round: phaseOp.round,
     defect: phaseOp.defect,
     head: phaseOp.head,
@@ -750,18 +765,11 @@ function toolSchema(pi: PiApi): unknown {
         "confirm_pod_release's reference to the person's answer, such as dispatch://<KEY>/ask/<id>"
       )
       .optional(),
-    // assign_review's repository and pull request, each required and checked before its grant is
-    // minted, beside `head`, the phase ops' own field.
+    // assign_review's repository, required and checked before its grant is minted.
     repo: z
       .string()
       .describe(
         "assign_review's repository: the reviewer's issue's own repository, as owner/name, which holds the pull request"
-      )
-      .optional(),
-    pull_request: z
-      .number()
-      .describe(
-        "assign_review's pull request: its number in repo. head is its full 40-character lower-case head commit"
       )
       .optional(),
   });
@@ -1034,6 +1042,7 @@ export function createLegionTool(deps: {
       after:
         PHASE_OP_SENTENCES.requestBackwardMove +
         PHASE_OP_SENTENCES.reportDefect +
+        PHASE_OP_SENTENCES.submitReview +
         "withdraw_defect (issue, defect, reason) is the owning architect's: it takes back a defect of an issue you own, by the id " +
         "report_defect answered, saying why. The daemon refuses it from any other caller (DEFECT_WITHDRAW_NOT_OWNER), for a defect it " +
         "does not hold (DEFECT_NOT_FOUND), for a check's own defect (DEFECT_IS_A_CHECK), for one a merged change carries " +
@@ -1286,6 +1295,8 @@ export function createLegionTool(deps: {
         "through the same read of it. " +
         "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation that the " +
         "workspace of the issue's exact pod may go. That confirmation lets the daemon delete a disk that no reader could read. " +
+        "It does not let the idle release, an update round or a launch delete the disk of a pod in which a project's pause " +
+        "stopped a role. Only its left-pod close can use a confirmation once neither the workflow nor a retro needs the pod. " +
         "Run it only on a person's Done in Dispatch, on an ask that names that exact pod uid. " +
         "Give that person as confirmed_by. Give the reference to that answer as source, such as dispatch://<KEY>/ask/<id>. " +
         "All five arguments are required. The tool refuses a missing or blank argument before it asks the daemon. " +
@@ -1294,12 +1305,17 @@ export function createLegionTool(deps: {
         "It refuses a pod unless the daemon keeps that pod because no reader can read it (POD_NOT_NO_READER). " +
         "It also refuses with POD_NOT_NO_READER while the decline keeps work that an earlier read of that pod found. " +
         "A role must push that work, and a later read must find it gone. " +
+        "A recorded pause stop that covers the pod while the workflow or a retro keeps it live adds a visible warning, not a refusal. " +
+        "A stop still owed by a machine does not trigger the warning; neither kind lets idle release, an update round or a launch use the confirmation. " +
+        "Only a later left-pod close may use it once the issue has left the workflow and no retro holds the pod. " +
+        'To preserve work, follow docs/kubernetes.md, "Carrying unpushed work out of an issue\'s pod". ' +
         "It refuses a request while a role of the issue is in a turn (POD_IN_TURN). Confirm once no role of the issue is in a turn. " +
         "It refuses a request that lacks a field the record needs (MISSING_FIELD). " +
         "It refuses an issue of another project (ISSUE_OF_ANOTHER_PROJECT) and a key that is no issue key (INVALID_ISSUE). " +
         "It refuses a request while the runtime cannot say which pod the issue has now (POD_UNREAD). Ask again later. " +
         "The answer is the issue's records: each read that found no reader, with its notices, and each confirmation. " +
-        "The same request again, before a later start or turn of a role of the issue, answers the same record. " +
+        "The same request for the same pod and fence answers the original record if the refusal checks still pass, with any applicable warning again. " +
+        "A pause stop recorded since the first request adds that warning without changing the original record. " +
         "A later start or turn of a role of the issue ends the confirmation. " +
         "After that, confirm again only on a person's Done that covers the work written since. " +
         "The operation stops no role and ends no turn. " +
@@ -1414,7 +1430,7 @@ export function createLegionTool(deps: {
         "legion.yaml's admission_p0_bound says, and clear_p0_bound (reason) returns to legion.yaml's; neither takes an " +
         "issue. Change the bound only on a person's word, and cite it in reason. " +
         "Each is in force from the change's own admission pass on, with no restart: a lower bound stops nothing that " +
-        "runs, and at the bound a P0 issue waits first in the line. The answer is the bound in force, legion.yaml's and the " +
+        "runs, and at the bound a P0 issue waits in delivery-rank order. The answer is the bound in force, legion.yaml's and the " +
         "value set that stands; read_state's summary gives the same on its p0 holders line. The daemon refuses a set that " +
         "names neither bound nor unbounded, both, or a bound below 1 or above 2147483647 (INVALID_P0_BOUND), and a change with no reason " +
         "(P0_BOUND_REASON_REQUIRED). " +
@@ -1572,7 +1588,13 @@ export function createLegionTool(deps: {
             };
             const { grantId } = await controllerGrant(active.sessionID);
             try {
-              return jsonSuccess(await client.podReleaseConfirmation({ grantId, ...request }));
+              const { records, warning } = await client.podReleaseConfirmation({
+                grantId,
+                ...request,
+              });
+              return warning === undefined
+                ? jsonSuccess(records)
+                : toolSuccess(`Warning: ${warning}\n\n${JSON.stringify(records)}`, records);
             } catch (error) {
               if (
                 error instanceof LegionDaemonApiError &&

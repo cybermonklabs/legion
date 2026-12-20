@@ -824,10 +824,14 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 					}
 					if !tc.first {
 						// This is the row an older release left: an admitted origin and saved work,
-						// with neither a selection snapshot nor explicit first-start provenance.
+						// with neither a selection snapshot nor explicit first-start provenance. It
+						// keeps the mark of the workflow core's wait the row holds in the agent case:
+						// a wait for an agent and its mark are written together, and a
+						// row of no mark is a wait the core does not own, which its loader skips.
+						mark := tasksOf(t, pool, engine, root.Key)["y"].AgentWaitEffect
 						seedRecord(t, pool, func(tx pgx.Tx) error {
 							return record.NewStore().KeepWaitedStart(t.Context(), tx, root.Key, root.Generation, "y",
-								record.WaitedStart{StepWaitFrom: phase.Admitted, StartTask: legacyTask})
+								record.WaitedStart{StepWaitFrom: phase.Admitted, StartTask: legacyTask, AgentWaitEffect: mark})
 						})
 					}
 					tasks = tasksOf(t, pool, engine, root.Key)

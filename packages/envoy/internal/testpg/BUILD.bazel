@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "testpg",
@@ -11,6 +11,12 @@ go_library(
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//wait",
     ],
+)
+
+go_test(
+    name = "testpg_test",
+    srcs = ["image_test.go"],
+    embed = [":testpg"],
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
