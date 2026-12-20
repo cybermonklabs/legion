@@ -9,13 +9,14 @@ import {
 } from "react";
 
 import { ViewportAnchor, type ViewportAnchorProps } from "../../features/shell/ViewportAnchor";
-import { textMutedOnCanvas } from "../../theme/classes";
 import {
+  disclosureButtonText,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
-import { DisclosureToggle } from "../DisclosureToggle";
+import { ChevronIcon } from "../DisclosureToggle";
+import { dsGhostControlStart } from "../design-controls";
 
 /** The attribute that marks an element as a container of its own for a component's focus
  *  hand-off (`useFocusPlace`) where the caller's row attribute names no row: a group's heading
@@ -293,8 +294,12 @@ interface ListGroupHeading extends GroupToggle {
  * it goes to the heading line now at that place (`DataTable`'s `headingAtPlace`).
  *
  * The `list` form is a band's divider, an item of the list's one `<ul>` among the band's rows
- * (the Inbox's `groupItems`), with the toggle that folds the band shut and opens it again. The
- * caller keys it, as it keys the rows beside it.
+ * (the Inbox's `groupItems`): one line 36 px tall on the muted surface, as the `table` form's
+ * line is, holding the toggle that folds the band shut and opens it again - the band's name and
+ * count, then the fold chevron. The toggle is the design language's ghost control, 28 px under a
+ * mouse and 36 px under a finger, whose 44 px press square reaches past the line rather than
+ * making it taller (`ds-control` in `styles.css`). The caller keys it, as it keys the rows beside
+ * it.
  */
 export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode {
   if (props.form === "list") {
@@ -303,15 +308,20 @@ export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode
       // A plain list item: `role="presentation"` here took the item out of the list while
       // leaving it a child of the `<ul>`, which is a list element with a child that is no list
       // item (axe's `list`, serious). The band divider is an item of the list it divides.
-      <li className="pt-2">
+      <li className={`flex h-9 items-center rounded-md px-2 ${surfaceMutedBg}`}>
         {/* A band divider, not a heading that competes with the rows under it. */}
-        <h2 className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
-          <DisclosureToggle
-            expanded={expanded}
-            label={label}
-            onToggle={onToggle}
-            textClassName={textMutedOnCanvas}
-          />
+        <h2 className={`flex min-w-0 ${textMutedOnSurfaceMuted}`}>
+          <button
+            aria-expanded={expanded}
+            className={`${dsGhostControlStart} min-w-0`}
+            onClick={onToggle}
+            type="button"
+          >
+            <span className="truncate">{label}</span>
+            <span className={disclosureButtonText}>
+              <ChevronIcon expanded={expanded} />
+            </span>
+          </button>
         </h2>
       </li>
     );
