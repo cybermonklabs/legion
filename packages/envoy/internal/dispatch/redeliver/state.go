@@ -89,6 +89,11 @@ type cursorRecord struct {
 	// without it, which a build before this one wrote or a sweep wrote before GitHub listed it any
 	// attempt, sends the next sweep back to At less cursorOverlap.
 	Judged *judgedAttempt `json:"judged,omitempty"`
+	// Checked is the start of the last running sweep that listed its newest attempts back to its
+	// cursor less cursorOverlap to find failed attempts the look-back missed, or of the sweep that
+	// started the day when there was none (latenessCheckEvery). A cursor without it, which an older
+	// build wrote, starts the day at the sweep that reads it.
+	Checked time.Time `json:"checked,omitzero"`
 }
 
 // judgedAttempt is the newest attempt GitHub has listed to the running sweeps, by the id and
@@ -250,11 +255,11 @@ func (s *Sweeper) readCursor() (cursorRecord, uint64, error) {
 	return readState[cursorRecord](s.state, s.key(cursorKey), "cursor")
 }
 
-// writeCursor records the sweep's start, marked as this build's, and the newest attempt its listing
-// judged (cursorRecord). A lost race means another sweeper wrote a cursor at the same moment;
-// either value serves.
-func (s *Sweeper) writeCursor(at time.Time, judged *judgedAttempt, revision uint64) {
-	if _, err := writeState(s.state, s.key(cursorKey), cursorRecord{At: at, Indexed: true, Judged: judged}, revision); err != nil && !bus.IsCASConflict(err) {
+// writeCursor records the sweep's start, marked as this build's, the newest attempt its listing
+// judged and the start of the last lateness check (cursorRecord). A lost race means another
+// sweeper wrote a cursor at the same moment; either value serves.
+func (s *Sweeper) writeCursor(at time.Time, judged *judgedAttempt, checked time.Time, revision uint64) {
+	if _, err := writeState(s.state, s.key(cursorKey), cursorRecord{At: at, Indexed: true, Judged: judged, Checked: checked}, revision); err != nil && !bus.IsCASConflict(err) {
 		s.Logger.Warn("webhook redelivery cursor not written", "error", bucketErr(err))
 	}
 }

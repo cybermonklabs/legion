@@ -51,6 +51,13 @@ const (
 	// three times that. The look-back compares GitHub's own times; the floor its time bound never
 	// passes, the cursor less cursorOverlap, is the sweeper's.
 	listingLookback = 30 * time.Second
+	// latenessCheckEvery is how often a running sweep lists its newest attempts back to its cursor
+	// less cursorOverlap, as it did before listingLookback, to find a failed attempt GitHub logged
+	// more than listingLookback below the newest one the sweep before judged: it asks for each such
+	// one no sweep has read, logs it with how far below that attempt it lies, and counts its request
+	// under LateCaller. So listingLookback is a bound production measures, not one it assumes. The
+	// check costs one sweep a day about cursorOverlap's worth of listing more.
+	latenessCheckEvery = 24 * time.Hour
 	// firstBackoff and maxBackoff bound the pause between two redelivery requests for one
 	// delivery GitHub keeps failing, doubling from the first to the longest (requestBackoff).
 	// firstBackoff is one Interval, so a failed redelivery is asked for again at the next sweep.
@@ -70,6 +77,12 @@ const (
 	// and installation lookups past the wait GitHub gave.
 	redeliveryScope = "redelivery"
 )
+
+// LateCaller is the caller kind (githubrate.WithCaller) the redelivery request for a failed attempt
+// the look-back missed counts under, so envoy_dispatch_github_requests_total{caller=
+// "webhook_redelivery_late"} counts those attempts and the App's calls still add up. Every other
+// call of the sweep counts under its pass's kind, webhook_redelivery (sweepAndReport).
+const LateCaller = "webhook_redelivery_late"
 
 type GitHub interface {
 	// DeliveryPage reads one page of the hook's attempts, newest first: the first page when link
@@ -169,7 +182,12 @@ type Report struct {
 	// that window cost it; a sweep given a window of its own (Options.Since) reads no index and
 	// counts none.
 	IndexEntries int
-	Decisions    []Decision
+	// LatenessCheck is the day's running sweep that listed its newest attempts back to its cursor
+	// less cursorOverlap (latenessCheckEvery), and Late counts the failed deliveries it found there
+	// that no sweep had read, each logged and asked for under LateCaller.
+	LatenessCheck bool
+	Late          int
+	Decisions     []Decision
 	// Complete is false when the sweep stopped before deciding every delivery: at its request
 	// cap, at its decision cap, at the floor of the App's budget or at a rate limit; or when it
 	// left a delivery to the next sweep.
@@ -348,7 +366,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	for _, outcome := range Outcomes {
 		attrs = append(attrs, outcome.logKey(), report.Count(outcome))
 	}
-	attrs = append(attrs, "complete", report.Complete)
+	attrs = append(attrs, "lateness_check", report.LatenessCheck, "late", report.Late, "complete", report.Complete)
 	if !report.RateLimitedUntil.IsZero() {
 		attrs = append(attrs, "rate_limited_until", report.RateLimitedUntil.Format(time.RFC3339))
 		// The sweep stopped short of the deliveries it was to read and ask for. GitHub's own
@@ -411,6 +429,16 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		// GitHub lists above the newest one that sweep judged (listingProgress.Judged): that
 		// sweep's own, and not the cursor's, so a run of cut-short sweeps does not read back each
 		// time to an older cursor's.
+		//
+		// Once a day the listing of the newest attempts below a judged attempt goes back to the
+		// floor instead (latenessCheckEvery), and a failed attempt past where listingLookback would
+		// have ended it that no sweep read is one the look-back missed (sweepRun.lateCheck). A
+		// cursor that names no check starts the day at this sweep, so the first check comes a day
+		// after a build with it first writes its cursor.
+		run.checked = cursor.Checked
+		if run.checked.IsZero() {
+			run.checked = now
+		}
 		head.bound = floor
 		switch {
 		case held.held():
@@ -419,6 +447,12 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		case cursor.Judged != nil:
 			head.bound = later(cursor.Judged.DeliveredAt.Add(-listingLookback), floor)
 			head.judged = cursor.Judged.ID
+			if !now.Before(run.checked.Add(latenessCheckEvery)) {
+				run.lateCheck = &lateCheck{end: head, judged: cursor.Judged.DeliveredAt}
+				head.bound = floor
+				run.checked = now
+				run.report.LatenessCheck = true
+			}
 		}
 		run.resume(held, head)
 		if revision != 0 && !held.held() && floor.Before(now.Add(-Lookback)) {
@@ -489,7 +523,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 			run.report.Complete = false
 			break
 		}
-		if _, limited, err := run.act(open.guid, []githubapp.Delivery{open.record.Delivery}, run.delivered[open.guid]); limited || err != nil {
+		if _, limited, err := run.act(open.guid, []githubapp.Delivery{open.record.Delivery}, run.delivered[open.guid], false); limited || err != nil {
 			run.keepProgress()
 			return run.report, err
 		}
@@ -505,7 +539,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	}
 	switch {
 	case run.continuous && run.report.Complete && !opts.DryRun:
-		s.writeCursor(now, run.judged, cursorRevision)
+		s.writeCursor(now, run.judged, run.checked, cursorRevision)
 		run.dropProgress()
 	case !run.continuous && run.headAdvanced && len(run.progress.Owed) == 0:
 		run.dropProgress()

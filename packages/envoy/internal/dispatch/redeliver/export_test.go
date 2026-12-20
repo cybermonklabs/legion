@@ -39,6 +39,10 @@ const CursorOverlap = cursorOverlap
 // their attempts at times of their own.
 const ListingLookback = listingLookback
 
+// LatenessCheckEvery is how often a running sweep lists back to its cursor less cursorOverlap to
+// find failed attempts the look-back missed (sweep.go).
+const LatenessCheckEvery = latenessCheckEvery
+
 // Backoff is the pause on which the sweep bases the next request's due time.
 var Backoff = backoff
 
