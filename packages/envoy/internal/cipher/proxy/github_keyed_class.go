@@ -6,19 +6,21 @@
 //
 //   - marker: a comment, a review, a review comment or its reply, an issue, a commit comment, and
 //     GraphQL's addComment, addPullRequestReview, addPullRequestReviewComment,
-//     addPullRequestReviewThread and createIssue, where the secret that serves the write is an App
-//     (a secret with a github block). Each attempt's text ends with a hidden marker naming it, so
-//     what an attempt whose answer was lost made can be read back, and the write is sent again
-//     only where it made nothing;
+//     addPullRequestReviewThread and createIssue, where the secret that serves the write releases
+//     an App installation's token (marksWrites) and its text is not empty. Each attempt's text ends
+//     with a hidden marker naming it, so what an attempt whose answer was lost made can be read
+//     back, and the write is sent again only where it made nothing;
 //   - repeat_safe: every PUT, PATCH and DELETE; labels, assignees and requested reviewers added; a
 //     pull request opened (GitHub refuses a second with 422); a run cancelled; a ref made (422 on
 //     one that exists); a commit status; and the GraphQL mutations of those kinds. Sending one
-//     again is a no-op or GitHub's refusal, so an attempt whose answer was lost is sent again;
-//   - unmarked: every other write, and a marker-class write served by a token secret (a write
-//     outside the App's installations carries no marker) or whose text cannot carry one. What a
-//     lost rerun made is read from its run, and what a lost workflow dispatch made from the run
-//     its request_id input names, where the workflow declares that input; any other lost write is
-//     answered that its outcome is unknown, and is not sent again inside the window.
+//     again is a no-op, GitHub's refusal, or for a commit status one more status of the same state,
+//     which is harmless, so an attempt whose answer was lost is sent again;
+//   - unmarked: every other write, and a marker-class write served by no installation's token (a
+//     stored token outside the App's installations, or the App's own JSON Web Token), whose text is
+//     empty, or whose text cannot carry the marker. What a lost rerun made is read from its run, and
+//     what a lost workflow dispatch made from the run its request_id input names, where the workflow
+//     declares that input; any other lost write is answered that its outcome is unknown, and is not
+//     sent again inside the window.
 package proxy
 
 import (
@@ -137,13 +139,18 @@ var graphqlMarkerWrites = map[string]graphqlMarkerSpec{
 			{input: "pullRequestReviewId", conn: "comments", query: graphqlSearchQuery(
 				"... on PullRequestReview { comments(last: $page, before: $before) { %s } }", "nodes { id body }")},
 			{input: "pullRequestId", conn: "reviewThreads", nested: "comments", query: graphqlSearchQuery(
-				"... on PullRequest { reviewThreads(last: $page, before: $before) { %s } }", "nodes { comments(last: 20) { nodes { id body } } }")},
+				"... on PullRequest { reviewThreads(last: $page, before: $before) { %s } }",
+				"nodes { comments(last: 20) { pageInfo { hasPreviousPage } nodes { id body createdAt } } }")},
 		},
 	},
 	"addPullRequestReviewThread": {
 		path: []string{"thread"}, object: "PullRequestReviewThread",
-		searches: []graphqlSearch{{input: "pullRequestId", conn: "reviewThreads", firstComment: true, query: graphqlSearchQuery(
-			"... on PullRequest { reviewThreads(last: $page, before: $before) { %s } }", "nodes { id comments(first: 1) { nodes { body } } }")}},
+		searches: []graphqlSearch{
+			{input: "pullRequestId", conn: "reviewThreads", firstComment: true, query: graphqlSearchQuery(
+				"... on PullRequest { reviewThreads(last: $page, before: $before) { %s } }", "nodes { id comments(first: 1) { nodes { body } } }")},
+			{input: "pullRequestReviewId", via: "pullRequest", conn: "reviewThreads", firstComment: true, query: graphqlSearchQuery(
+				"... on PullRequestReview { pullRequest { reviewThreads(last: $page, before: $before) { %s } } }", "nodes { id comments(first: 1) { nodes { body } } }")},
+		},
 	},
 	"createIssue": {
 		path: []string{"issue"}, object: "Issue",
@@ -240,10 +247,12 @@ func segmentsMatch(segments []string, pattern string) bool {
 }
 
 // restMarker is the marker edit of a REST write whose body is a JSON object with a "body" member
-// that is a string, null or absent: each attempt's body sets that member to its text ended with the
-// marker, and every other member is sent as it came. It answers nil for any other body, and for a
-// text the marker would take past GitHub's bound, which GitHub would refuse where it takes the
-// text today.
+// that is a string: each attempt's body sets that member to its text ended with the marker, and
+// every other member is sent as it came. It answers nil for any other body; for a text that is
+// empty, null or absent, which the marker would turn from a blank comment GitHub refuses into a
+// made one, or from a review or an issue with no text into one with a hidden text; and for a text
+// the marker would take past GitHub's bound, which GitHub would refuse where it takes the text
+// today.
 func restMarker(body []byte) func(attempt string) ([]byte, error) {
 	var members map[string]json.RawMessage
 	if json.Unmarshal(body, &members) != nil || members == nil {
@@ -255,7 +264,7 @@ func restMarker(body []byte) func(attempt string) ([]byte, error) {
 			return nil
 		}
 	}
-	if utf8.RuneCountInString(text)+writeMarkerRunes > githubCommentRunes {
+	if text == "" || utf8.RuneCountInString(text)+writeMarkerRunes > githubCommentRunes {
 		return nil
 	}
 	return func(attempt string) ([]byte, error) {

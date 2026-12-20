@@ -24,13 +24,15 @@ type graphqlMarkerSpec struct {
 
 // graphqlSearch reads the newest objects of one subject, a page of keyedPage at a time back from a
 // cursor: input is the member of the mutation's input that names the subject, query the document
-// (variables $id, $page and $before), and conn the connection of the subject the page is read
-// from. Each node of the page is an object whose id and body it holds, or, for nested, a node whose
-// nested connection holds such objects, or, for firstComment, a review thread whose text is its
-// first comment's.
+// (variables $id, $page and $before), and conn the connection the page is read from: the subject's
+// own, or, for via, that of the object the subject's via field holds (a review's pull request).
+// Each node of the page is an object whose id and body it holds, or, for nested, a node whose
+// nested connection holds such objects, its last 20, with their page info and creation times, or,
+// for firstComment, a review thread whose text is its first comment's.
 type graphqlSearch struct {
 	input        string
 	query        string
+	via          string
 	conn         string
 	nested       string
 	firstComment bool
@@ -79,9 +81,10 @@ func (g *graphqlWrite) variables() map[string]json.RawMessage {
 // markable reads g's one field as spec's mutation: its input's text and subject, and its payload's
 // object. It answers false, and the write is unmarked, where the input is neither a variable nor
 // an object the document writes, where it names no subject a search of spec reads, where an
-// object input writes its text as neither a string nor a variable, where the marker would take the
-// text past GitHub's bound, and where the payload selects anything but clientMutationId and the
-// path to the object, so an answer in the shape it asked for could not be rebuilt.
+// object input writes its text as neither a string nor a variable, where the text is empty or
+// absent (as restMarker leaves it), where the marker would take the text past GitHub's bound, and
+// where the payload selects anything but clientMutationId and the path to the object, so an answer
+// in the shape it asked for could not be rebuilt.
 func (g *graphqlWrite) markable(spec *graphqlMarkerSpec) bool {
 	field := g.fields[0]
 	value, ok := field.arg("input")
@@ -136,7 +139,7 @@ func (g *graphqlWrite) markable(spec *graphqlMarkerSpec) bool {
 			break
 		}
 	}
-	if in.subject == "" || utf8.RuneCountInString(in.text)+writeMarkerRunes > githubCommentRunes {
+	if in.subject == "" || in.text == "" || utf8.RuneCountInString(in.text)+writeMarkerRunes > githubCommentRunes {
 		return false
 	}
 	in.clientMutationID = member["clientMutationId"]

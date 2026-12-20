@@ -90,7 +90,8 @@ func (t *githubKeyedTransport) look(out *http.Request, row store.GitHubWriteRow)
 // attempt's marker, a page of keyedPage at a time, newest first: page after page of a list GitHub
 // answers newest first (newestFirst), and otherwise its first page, which says its last, and then
 // from its last page back, keyedPages in all. A list longer than that read is errKeyedBound, not
-// "found none": a page left unread could hold the object.
+// "found none": a page left unread could hold the object. So is a first page that is full and
+// names no last page, since the list may go on past it.
 func (t *githubKeyedTransport) findInList(ctx context.Context, out *http.Request, path string, query url.Values, newestFirst bool) (*writeFound, error) {
 	query.Set("per_page", strconv.Itoa(keyedPage))
 	read := func(page int) ([]json.RawMessage, int, *writeFound, error) {
@@ -128,6 +129,9 @@ func (t *githubKeyedTransport) findInList(ctx context.Context, out *http.Request
 			return nil, errKeyedBound
 		}
 		return nil, nil
+	}
+	if last == 1 && len(items) == keyedPage {
+		return nil, errKeyedBound
 	}
 	for page := last; page >= 2 && page > last-keyedPages; page-- {
 		if _, _, found, err = read(page); err != nil || found != nil {
@@ -211,7 +215,9 @@ func (t *githubKeyedTransport) dispatchBody(out *http.Request, body []byte) []by
 // dispatchRun reads the runs of workflow dispatched since the attempt's first send less
 // keyedSkew, a page at a time, for the one whose title holds the attempt's id, where the workflow
 // at the caller's ref declares request_id (the first attempt carried it then), and answers it as
-// GitHub answers a dispatch, 204. Runs past keyedPages full pages are errKeyedBound.
+// GitHub answers a dispatch, 204 with a body of no bytes, which the row keeps as such and a replay
+// gives again (nil would read as an answer too large to keep). Runs past keyedPages full pages are
+// errKeyedBound.
 func (t *githubKeyedTransport) dispatchRun(ctx context.Context, out *http.Request, repo, workflow, since string) (*writeFound, error) {
 	var dispatch workflowDispatch
 	if json.Unmarshal(t.write.body, &dispatch) != nil || dispatch.Ref == "" {
@@ -238,7 +244,7 @@ func (t *githubKeyedTransport) dispatchRun(ctx context.Context, out *http.Reques
 		}
 		for _, run := range listed.Runs {
 			if strings.Contains(run.DisplayTitle, t.attempt) {
-				return &writeFound{status: t.write.made}, nil
+				return &writeFound{status: t.write.made, body: []byte{}}, nil
 			}
 		}
 		if len(listed.Runs) < keyedPage {
@@ -328,11 +334,14 @@ func yamlMember(mapping *yaml.Node, name string) *yaml.Node {
 // findGraphQL reads the subject of a marker-class mutation's input, newest objects first, a page
 // of keyedPage at a time back to keyedPages, for the object whose text ends with the attempt's
 // marker, and answers the mutation's answer rebuilt from that object, read with the mutation's own
-// selection of it. Objects left past keyedPages pages are errKeyedBound.
+// selection of it. Objects left past keyedPages pages are errKeyedBound, and so is a search that
+// found none where a node's nested connection has comments before those it read that could be the
+// attempt's (carrying).
 func (t *githubKeyedTransport) findGraphQL(ctx context.Context, out *http.Request) (*writeFound, error) {
 	g := t.write.graphql
 	search := g.input.search
 	var before *string
+	unread := false
 	for range keyedPages {
 		var data struct {
 			Node map[string]json.RawMessage `json:"node"`
@@ -347,12 +356,22 @@ func (t *githubKeyedTransport) findGraphQL(ctx context.Context, out *http.Reques
 			} `json:"pageInfo"`
 			Nodes []json.RawMessage `json:"nodes"`
 		}
-		raw, ok := data.Node[search.conn]
+		subject := data.Node
+		if search.via != "" {
+			var held map[string]json.RawMessage
+			if json.Unmarshal(data.Node[search.via], &held) != nil {
+				return nil, errKeyedRead
+			}
+			subject = held
+		}
+		raw, ok := subject[search.conn]
 		if !ok || json.Unmarshal(raw, &conn) != nil {
 			return nil, errKeyedRead
 		}
 		for i := len(conn.Nodes) - 1; i >= 0; i-- {
-			if id := search.carrying(conn.Nodes[i], t.attempt); id != "" {
+			id, more := search.carrying(conn.Nodes[i], t.attempt, t.firstSent.Add(-keyedSkew))
+			unread = unread || more
+			if id != "" {
 				var node struct {
 					Node json.RawMessage `json:"node"`
 				}
@@ -373,6 +392,9 @@ func (t *githubKeyedTransport) findGraphQL(ctx context.Context, out *http.Reques
 			}
 		}
 		if !conn.PageInfo.HasPreviousPage {
+			if unread {
+				return nil, errKeyedBound
+			}
 			return nil, nil
 		}
 		cursor := conn.PageInfo.StartCursor
@@ -383,11 +405,14 @@ func (t *githubKeyedTransport) findGraphQL(ctx context.Context, out *http.Reques
 
 // carrying is the id of the object node holds whose text ends with attempt's marker, or "": the
 // node itself, the first comment of a review thread (firstComment), or one of the objects of its
-// nested connection (nested).
-func (s graphqlSearch) carrying(node json.RawMessage, attempt string) string {
+// nested connection (nested). For nested, more says the connection has objects before those read
+// that could be the attempt's: it has earlier pages, and the oldest object read was made at or
+// after since, the attempt's first send less keyedSkew, so an earlier one may be too.
+func (s graphqlSearch) carrying(node json.RawMessage, attempt string, since time.Time) (id string, more bool) {
 	type object struct {
-		ID   string  `json:"id"`
-		Body *string `json:"body"`
+		ID        string    `json:"id"`
+		Body      *string   `json:"body"`
+		CreatedAt time.Time `json:"createdAt"`
 	}
 	switch {
 	case s.firstComment:
@@ -398,26 +423,32 @@ func (s graphqlSearch) carrying(node json.RawMessage, attempt string) string {
 			} `json:"comments"`
 		}
 		if json.Unmarshal(node, &thread) == nil && len(thread.Comments.Nodes) > 0 && thread.Comments.Nodes[0].Body != nil && carriesMarker(*thread.Comments.Nodes[0].Body, attempt) {
-			return thread.ID
+			return thread.ID, false
 		}
 	case s.nested != "":
 		var holder map[string]struct {
+			PageInfo struct {
+				HasPreviousPage bool `json:"hasPreviousPage"`
+			} `json:"pageInfo"`
 			Nodes []object `json:"nodes"`
 		}
-		if json.Unmarshal(node, &holder) == nil {
-			for _, o := range holder[s.nested].Nodes {
-				if o.Body != nil && carriesMarker(*o.Body, attempt) {
-					return o.ID
-				}
+		if json.Unmarshal(node, &holder) != nil {
+			return "", false
+		}
+		read := holder[s.nested]
+		for _, o := range read.Nodes {
+			if o.Body != nil && carriesMarker(*o.Body, attempt) {
+				return o.ID, false
 			}
 		}
+		return "", read.PageInfo.HasPreviousPage && len(read.Nodes) > 0 && !read.Nodes[0].CreatedAt.Before(since)
 	default:
 		var o object
 		if json.Unmarshal(node, &o) == nil && o.Body != nil && carriesMarker(*o.Body, attempt) {
-			return o.ID
+			return o.ID, false
 		}
 	}
-	return ""
+	return "", false
 }
 
 // readAnswer is a read's answer: its header and its body.
@@ -427,8 +458,9 @@ type readAnswer struct {
 }
 
 // read sends one read of what an attempt made to GitHub's API with the credential, the user agent
-// and the API version out carries, through the write's own transport, and answers it where GitHub
-// answered 200 with a body within keyedBodyBound, and errKeyedRead otherwise.
+// and the API version out carries, through t.reads, which leaves the write's call line alone, and
+// answers it where GitHub answered 200 with a body within keyedBodyBound, and errKeyedRead
+// otherwise.
 func (t *githubKeyedTransport) read(ctx context.Context, out *http.Request, method, path string, query url.Values, body []byte) (readAnswer, error) {
 	target := &url.URL{Scheme: out.URL.Scheme, Host: out.URL.Host, Path: path}
 	if query != nil {
@@ -450,7 +482,7 @@ func (t *githubKeyedTransport) read(ctx context.Context, out *http.Request, meth
 		}
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
-	answer, err := t.base.RoundTrip(request)
+	answer, err := t.reads.RoundTrip(request)
 	if err != nil {
 		return readAnswer{}, err
 	}

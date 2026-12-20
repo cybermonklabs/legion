@@ -3,34 +3,34 @@
 -- the airlock proxy (proxy's github_keyed.go). GitHub takes no idempotency key for a comment, a
 -- review, an issue, a rerun or a dispatch, and a write whose answer never reached gh cannot be told
 -- from one GitHub never took. So the proxy keys each write: key is the SHA-256 of the enrollment,
--- the session, the account, the method, the target and the SHA-256 of the body the caller sent, and
--- attempt is the id of one attempt of it, 16 lowercase hex digits, which a comment's body carries
--- as its hidden marker. Every broker pod reads and writes the same rows, so two identical writes
--- that reach two pods at once are still one attempt.
+-- the session, the account, the method, the target (its query too) and the SHA-256 of the body the
+-- caller sent, and attempt is the id of one attempt of it, 16 lowercase hex digits, which a
+-- comment's body carries as its hidden marker. Every broker pod reads and writes the same rows, so
+-- two identical writes that reach two pods at once are still one attempt.
 --
 -- A row is admitted before its write is sent: the insert of a sending row, which
 -- github_write_keys_open makes the only open row of its key. A second identical write while one
 -- is open joins it rather than sending again: it waits for a sending row to settle, and takes a
 -- settled one's answer. state is where the attempt stands:
 --   - sending: a call holds it (holder, held_at) and is sending it or reading what it made;
---   - done: GitHub answered that it made the write, and gh was given that answer;
+--   - done: GitHub answered that it made the write, or a read found what it made, and gh was given
+--     that answer;
 --   - refused: GitHub answered that it did not make the write, or the send never left the proxy;
 --   - unresolved: GitHub's answer does not say what it did (a 5xx, a lost connection, a timeout),
 --     so the next identical write reads what this one made before anything is sent again;
---   - undelivered: GitHub answered, and the proxy's copy of that answer to gh failed, so the next
---     identical write is given the stored answer;
+--   - undelivered: GitHub answered, or a read found what the write made, and the proxy's copy of
+--     that answer to gh failed (an answer of no body is flushed to tell), so the next identical
+--     write is given the stored answer;
 --   - lapsed: the row was still open when its window (keyedWindow, 15 minutes from its last send)
 --     passed, so an identical write after it is a new attempt.
--- A done, refused or lapsed row is closed: an identical write after it is a deliberate repeat, but
--- for a done row of a 2xx answer that had no body (answer_body of no bytes, a workflow dispatch's
--- 204) inside the window: the proxy learns that its copy of an answer to gh failed only from a
--- write of the answer's body, so it gives that answer to the identical write rather than send it.
+-- A done, refused or lapsed row is closed: an identical write after it is a deliberate repeat.
 --
 -- answer_status, answer_body and object_url are GitHub's answer to the attempt as the proxy kept
--- it (a body of at most 1 MiB, else none), which a joined write is answered with. first_sent and
--- last_sent are the attempt's first and latest send, and held_at the moment its holder took it,
--- each on the clock of the pod that wrote it. A row is deleted a day after its first send, by the
--- admission of a later write (no timer), through github_write_keys_first_sent.
+-- it (a body of at most 1 MiB, an answer of no body as a body of no bytes, and a larger one as
+-- none), which a joined write is answered with, or answered 409 where no body was kept. first_sent
+-- and last_sent are the attempt's first and latest send, and held_at the moment its holder took
+-- it, each on the clock of the pod that wrote it. A row is deleted a day after its first send, by
+-- the admission of a later write (no timer), through github_write_keys_first_sent.
 --
 -- It is a new table, so the release before this one, which knows nothing of it, runs as it did.
 create table if not exists github_write_keys (
@@ -53,4 +53,3 @@ create table if not exists github_write_keys (
 );
 create unique index if not exists github_write_keys_open on github_write_keys (key) where state in ('sending', 'unresolved', 'undelivered');
 create index if not exists github_write_keys_first_sent on github_write_keys (first_sent);
-create index if not exists github_write_keys_key on github_write_keys (key, last_sent);
