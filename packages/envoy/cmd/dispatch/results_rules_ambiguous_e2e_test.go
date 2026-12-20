@@ -190,19 +190,20 @@ func ambiguousSuiteOf(run map[string]any) string {
 }
 
 // ambiguousPostHead feeds Dispatch's record of head of repo, the head of pull request number, the
-// whole of runs as GitHub's webhooks give it, and returns once the record holds every delivery:
-// each run's check_run delivery (rulesListener.postCheckRuns), each of attempts' workflow_run
-// delivery (rulesListener.postWorkflowRuns), and then, for each suite the runs name, a workflow_job
-// delivery of each run its newest attempt holds where that attempt is above 1, and the suite's
-// completed check_suite delivery, whose latest_check_runs_count counts the runs of its newest
-// attempt (rulesListener.postCheckSuite). placed is the attempt each run is a job of, by run id. A
-// suite whose newest attempt is above 1 needs those jobs: the record counts only the runs placed
-// in that attempt against the count (cievents.ShortOf).
+// whole of runs as GitHub's webhooks give it, in this order: each run's check_run delivery
+// (rulesListener.sendCheckRuns), each of attempts' workflow_run delivery
+// (rulesListener.sendWorkflowRuns), and then, for each suite the runs name, a workflow_job delivery
+// of each run its newest attempt holds where that attempt is above 1, and the suite's completed
+// check_suite delivery, whose latest_check_runs_count counts the runs of its newest attempt
+// (rulesListener.sendCheckSuite). It returns once the record holds every delivery: it awaits
+// Dispatch's CI intake once, after the last (rulesListener.awaitCIApplied). placed is the attempt
+// each run is a job of, by run id. A suite whose newest attempt is above 1 needs those jobs: the
+// record counts only the runs placed in that attempt against the count (cievents.ShortOf).
 func ambiguousPostHead(t *testing.T, server *rulesServer, repo, head string, number int, runs []map[string]any, placed map[string]int, attempts ...rulesWorkflowRun) {
 	t.Helper()
 	listener := server.listener
-	listener.postCheckRuns(t, repo, head, number, runs...)
-	listener.postWorkflowRuns(t, repo, head, number, attempts...)
+	listener.sendCheckRuns(t, repo, head, number, runs...)
+	listener.sendWorkflowRuns(t, repo, head, number, attempts...)
 	newest := map[string]rulesWorkflowRun{}
 	for _, attempt := range attempts {
 		key := strconv.FormatInt(attempt.CheckSuiteID, 10)
@@ -217,15 +218,16 @@ func ambiguousPostHead(t *testing.T, server *rulesServer, repo, head string, num
 				if ambiguousSuiteOf(run) != fmt.Sprint(suite.ID) || placed[fmt.Sprint(run["id"])] != attempt.RunAttempt {
 					continue
 				}
-				listener.postGitHubWebhook(t, "workflow_job", ambiguousWorkflowJobWebhook(repo, head, number, run, attempt))
+				listener.sendGitHubWebhook(t, "workflow_job", ambiguousWorkflowJobWebhook(repo, head, number, run, attempt))
 				suite.Count++
 				if rulesFailed(run) {
 					suite.Conclusion = "failure"
 				}
 			}
 		}
-		listener.postCheckSuite(t, repo, head, number, suite)
+		listener.sendCheckSuite(t, repo, head, number, suite)
 	}
+	listener.awaitCIApplied(t)
 }
 
 // ambiguousNewestOfEachName places the runs of a captured head whose fixture names no job's

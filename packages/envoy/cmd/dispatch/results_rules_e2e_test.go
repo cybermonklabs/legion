@@ -902,10 +902,24 @@ var rulesCIEvents = []string{
 	contracts.GithubStatusKind,
 }
 
-// postGitHubWebhook posts payload to the listener as GitHub posts a delivery of event (send), and
-// fails the test unless the listener takes it (2xx). The post of a delivery of rulesCIEvents returns
-// once Dispatch's record holds it (awaitCIApplied).
+// postGitHubWebhook posts payload to the listener as GitHub posts a delivery of event
+// (sendGitHubWebhook). The post of a delivery of rulesCIEvents returns once Dispatch's record holds
+// it (awaitCIApplied).
 func (l *rulesListener) postGitHubWebhook(t *testing.T, event string, payload any) {
+	t.Helper()
+	l.sendGitHubWebhook(t, event, payload)
+	if slices.Contains(rulesCIEvents, event) {
+		l.awaitCIApplied(t)
+	}
+}
+
+// sendGitHubWebhook posts payload to the listener as GitHub posts a delivery of event (send), and
+// fails the test unless the listener takes it (2xx), which it answers once the stream holds the
+// delivery's copy. It does not wait for Dispatch's CI intake: a step that posts several deliveries
+// sends each in order and awaits the intake once after the last (awaitCIApplied), since the intake
+// applies the copies in the stream's order however many of them one fetch brings, and it fetches
+// a lone copy only at the end of a pull's wait.
+func (l *rulesListener) sendGitHubWebhook(t *testing.T, event string, payload any) {
 	t.Helper()
 	status, answer, err := l.send(testwait.Context(t), event, payload)
 	if err != nil {
@@ -913,9 +927,6 @@ func (l *rulesListener) postGitHubWebhook(t *testing.T, event string, payload an
 	}
 	if status < 200 || status > 299 {
 		t.Fatalf("the listener answered the %s delivery %d %s, want 2xx", event, status, answer)
-	}
-	if slices.Contains(rulesCIEvents, event) {
-		l.awaitCIApplied(t)
 	}
 }
 
@@ -1050,29 +1061,49 @@ func (l *rulesListener) postWorkflowRun(t *testing.T, repo, head string, pullReq
 }
 
 // postCheckRuns posts each of runs to the listener as GitHub's check_run delivery at head of repo
-// for pull request number: completed where it completed, else created.
+// for pull request number (sendCheckRuns), and returns once Dispatch's record holds them all
+// (awaitCIApplied).
 func (l *rulesListener) postCheckRuns(t *testing.T, repo, head string, number int, runs ...map[string]any) {
+	t.Helper()
+	l.sendCheckRuns(t, repo, head, number, runs...)
+	l.awaitCIApplied(t)
+}
+
+// sendCheckRuns sends each of runs to the listener as GitHub's check_run delivery at head of repo
+// for pull request number, completed where it completed, else created, in order, and does not wait
+// for Dispatch's CI intake (sendGitHubWebhook).
+func (l *rulesListener) sendCheckRuns(t *testing.T, repo, head string, number int, runs ...map[string]any) {
 	t.Helper()
 	for _, run := range runs {
 		action := "created"
 		if run["status"] == "completed" {
 			action = "completed"
 		}
-		l.postCheckRun(t, repo, head, number, action, run)
+		l.sendGitHubWebhook(t, "check_run", rulesCheckRunWebhook(repo, head, number, action, run))
 	}
 }
 
 // postWorkflowRuns posts each of attempts to the listener as GitHub's workflow_run delivery at head
-// of repo, completed where it concluded and in progress where not, listing pull request number, as
-// GitHub lists a pull request whose head a run of any event ran at.
+// of repo for pull request number (sendWorkflowRuns), and returns once Dispatch's record holds them
+// all (awaitCIApplied).
 func (l *rulesListener) postWorkflowRuns(t *testing.T, repo, head string, number int, attempts ...rulesWorkflowRun) {
+	t.Helper()
+	l.sendWorkflowRuns(t, repo, head, number, attempts...)
+	l.awaitCIApplied(t)
+}
+
+// sendWorkflowRuns sends each of attempts to the listener as GitHub's workflow_run delivery at head
+// of repo, completed where it concluded and in progress where not, listing pull request number, as
+// GitHub lists a pull request whose head a run of any event ran at, in order, and does not wait for
+// Dispatch's CI intake (sendGitHubWebhook).
+func (l *rulesListener) sendWorkflowRuns(t *testing.T, repo, head string, number int, attempts ...rulesWorkflowRun) {
 	t.Helper()
 	for _, attempt := range attempts {
 		action := "completed"
 		if attempt.Conclusion == "" {
 			action = "in_progress"
 		}
-		l.postWorkflowRun(t, repo, head, number, action, attempt)
+		l.sendGitHubWebhook(t, "workflow_run", rulesWorkflowRunWebhook(repo, head, number, action, attempt))
 	}
 }
 
@@ -1138,6 +1169,13 @@ func (l *rulesListener) postCheckSuite(t *testing.T, repo, head string, pullRequ
 	l.postGitHubWebhook(t, "check_suite", rulesCheckSuiteWebhook(repo, head, pullRequest, "completed", suite))
 }
 
+// sendCheckSuite sends suite's completed check_suite delivery at head of repo for pull request
+// pullRequest to the listener, and does not wait for Dispatch's CI intake (sendGitHubWebhook).
+func (l *rulesListener) sendCheckSuite(t *testing.T, repo, head string, pullRequest int, suite rulesCheckSuite) {
+	t.Helper()
+	l.sendGitHubWebhook(t, "check_suite", rulesCheckSuiteWebhook(repo, head, pullRequest, "completed", suite))
+}
+
 // rulesWorkflowJobWebhook is the payload of GitHub's workflow_job delivery of the job whose check
 // run is run, a check run of GitHub Actions at head of repo, in attempt, an attempt of its workflow
 // run: completed where run completed, else in progress. A job's id is its check run's, so
@@ -1162,12 +1200,14 @@ func rulesWorkflowJobWebhook(repo, head string, attempt rulesWorkflowRun, run ma
 }
 
 // postWorkflowJobs posts the workflow_job delivery of each of runs in attempt at head of repo to the
-// listener (rulesWorkflowJobWebhook, postGitHubWebhook).
+// listener, in order (rulesWorkflowJobWebhook, sendGitHubWebhook), and returns once Dispatch's
+// record holds them all (awaitCIApplied).
 func (l *rulesListener) postWorkflowJobs(t *testing.T, repo, head string, attempt rulesWorkflowRun, runs ...map[string]any) {
 	t.Helper()
 	for _, run := range runs {
-		l.postGitHubWebhook(t, contracts.GithubWorkflowJob, rulesWorkflowJobWebhook(repo, head, attempt, run))
+		l.sendGitHubWebhook(t, contracts.GithubWorkflowJob, rulesWorkflowJobWebhook(repo, head, attempt, run))
 	}
+	l.awaitCIApplied(t)
 }
 
 // rulesSuitesOf is each check suite runs name, in the order they first name it, with its App and the
@@ -1195,17 +1235,19 @@ func rulesSuitesOf(runs []map[string]any) []rulesCheckSuite {
 	return suites
 }
 
-// postWholeHead posts runs at head of repo for pull request number (postCheckRuns), each of
-// attempts (postWorkflowRuns), and then each suite the runs name completed (postCheckSuite), so
+// postWholeHead sends runs at head of repo for pull request number (sendCheckRuns), each of
+// attempts (sendWorkflowRuns), and then each suite the runs name completed (sendCheckSuite), so
 // Dispatch's record holds the head with no gap, where each GitHub Actions suite the runs name has
-// its workflow run among attempts. It returns once the record holds every delivery.
+// its workflow run among attempts. It returns once the record holds every delivery
+// (awaitCIApplied).
 func (l *rulesListener) postWholeHead(t *testing.T, repo, head string, number int, runs []map[string]any, attempts ...rulesWorkflowRun) {
 	t.Helper()
-	l.postCheckRuns(t, repo, head, number, runs...)
-	l.postWorkflowRuns(t, repo, head, number, attempts...)
+	l.sendCheckRuns(t, repo, head, number, runs...)
+	l.sendWorkflowRuns(t, repo, head, number, attempts...)
 	for _, suite := range rulesSuitesOf(runs) {
-		l.postCheckSuite(t, repo, head, number, suite)
+		l.sendCheckSuite(t, repo, head, number, suite)
 	}
+	l.awaitCIApplied(t)
 }
 
 // rulesCountedSuite is the one attempt of the pull_request run of .github/workflows/ci.yaml, a
@@ -1924,9 +1966,10 @@ func TestResultsRulesRefuseAPassWithNoNegativeControl(t *testing.T) {
 // repository's CI checks map names App 57789 for CodeQL in apps, that App's run proves the check
 // of CodeQL and GitHub Actions' run of the name does not; once the map names another App in
 // app_id, that App's run decides each other name. Each head is the head of the one pull request of
-// an issue of its own, and its runs reach Dispatch's CI record whole, through the listener's CI
-// copies, as GitHub's webhooks deliver them (serveHead), so the stored check state of each row
-// reads as dispatch results reads it. The branch first points at a commit whose map names no App,
+// an issue of its own, each of its runs is a run of that head alone, under an id of its own, as
+// GitHub's are, and its runs reach Dispatch's CI record whole, through the listener's CI copies, as
+// GitHub's webhooks deliver them (serveHead), so the stored check state of each row reads as
+// dispatch results reads it. The branch first points at a commit whose map names no App,
 // so an import at any moment before the first sync changes no step's answer. The loopback GitHub
 // is given no run: every answer comes from the record, and the last step fails where a results read
 // or a settle reads CI at GitHub (a check-runs, check-suites, status or workflow-runs request, or a
@@ -1951,6 +1994,17 @@ func TestResultsRulesCountOnlyTheCIAppsRun(t *testing.T) {
 	codeQLRun := rulesCheckRun(2103, codeQL, "success", rulesOtherApp, rulesOtherAppSlug)
 	actionsCodeQL := rulesCheckRun(2104, codeQL, "failure", rulesActionsApp, rulesActionsAppSlug)
 	ownCIBuild := rulesCheckRun(2105, job, "failure", rulesOwnCIApp, rulesOwnCIAppSlug)
+	// at is run as a run of the head of pull request number: GitHub gives each run of each head an id
+	// of its own, and Dispatch's record keeps a run at the head and the suite its first delivery
+	// names, taking a delivery of the same id at another head for the same observation of it
+	// (cievidence.CompareRun), so the run a later head holds is a new run, whose id is number * 100
+	// plus the last two digits of run's.
+	at := func(number int, run map[string]any) map[string]any {
+		id := int64(number)*100 + run["id"].(int64)%100
+		moved := maps.Clone(run)
+		moved["id"], moved["html_url"] = id, fmt.Sprintf("https://github.com/%s/runs/%d", rulesRepo, id)
+		return moved
+	}
 	// open makes an issue titled title holding both checks, opens its pull request number at a head
 	// of its own, and feeds that head runs (serveHead); it answers the issue and the head.
 	open := func(t *testing.T, number int, title string, runs ...map[string]any) (string, string) {
@@ -2006,7 +2060,7 @@ func TestResultsRulesCountOnlyTheCIAppsRun(t *testing.T) {
 	})
 
 	t.Run("dispatch results and the stored state read CodeQL's check absent, naming GitHub Actions, where only GitHub Actions' run carries its name", func(t *testing.T) {
-		issue, actionsOnly := open(t, 22, "Only GitHub Actions' run of CodeQL", actionsBuild, actionsCodeQL)
+		issue, actionsOnly := open(t, 22, "Only GitHub Actions' run of CodeQL", at(22, actionsBuild), at(22, actionsCodeQL))
 		check := read(t, issue, actionsOnly, "c-codeql")
 		requireCI(t, check, "no_result", "absent", actionsOnly, "")
 		requireDetail(t, check, fmt.Sprintf("App %d (%s)", rulesActionsApp, rulesActionsAppSlug))
@@ -2018,14 +2072,14 @@ func TestResultsRulesCountOnlyTheCIAppsRun(t *testing.T) {
 	})
 
 	t.Run("dispatch results and the stored state read the build check from App 99999's run, not GitHub Actions'", func(t *testing.T) {
-		issue, ownCI := open(t, 23, "A run of the CI App app_id names", actionsBuild, ownCIBuild)
+		issue, ownCI := open(t, 23, "A run of the CI App app_id names", at(23, actionsBuild), ownCIBuild)
 		check := read(t, issue, ownCI, "c-build")
 		requireCI(t, check, "fail", "failure", ownCI, "ci-run:2105")
 		requireDerived(t, check, "ci-run:2105", "fail", rulesOwnCIAppSlug)
 	})
 
 	t.Run("dispatch results and the stored state read the build check absent, naming GitHub Actions, where only GitHub Actions' run carries its name", func(t *testing.T) {
-		issue, actionsOnly := open(t, 24, "Only GitHub Actions' run of the build", actionsBuild)
+		issue, actionsOnly := open(t, 24, "Only GitHub Actions' run of the build", at(24, actionsBuild))
 		check := read(t, issue, actionsOnly, "c-build")
 		requireCI(t, check, "no_result", "absent", actionsOnly, "")
 		requireDetail(t, check, fmt.Sprintf("App %d (%s)", rulesActionsApp, rulesActionsAppSlug))
