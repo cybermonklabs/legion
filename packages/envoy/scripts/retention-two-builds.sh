@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Run the previous and current owning bus clients against one test hub. RT_SECOND_ROOT is the
-# previous checkout and LEGION_TEST_NATS_URL is the test hub supplied by legion-remote-test.
+# Run the previous and current owning bus clients against one test hub, each with its keeper
+# passing every 200 ms: first both at limits retention, then the current build switching the stream
+# to interest retention with the previous build beside it. Each client checks the stream's
+# retention every 100 ms for 5 seconds and fails at the first other value; a keeper that rewrote
+# the stream fails the run. RT_SECOND_ROOT is the previous checkout and LEGION_TEST_NATS_URL is the
+# test hub supplied by legion-remote-test.
 set -euo pipefail
 : "${RT_SECOND_ROOT:?the previous checkout is required}"
 : "${LEGION_TEST_NATS_URL:?the test hub is required}"
@@ -39,10 +43,20 @@ wait_ready "$scratch/new.ready" "$newpid" || { cat "$scratch/new.log"; exit 1; }
 kill -0 "$oldpid" || { echo 'old build stopped before the new build started' >&2; exit 1; }
 wait "$oldpid" || { cat "$scratch/old.log"; exit 1; }; oldpid=
 wait "$newpid" || { cat "$scratch/new.log"; exit 1; }; newpid=
-if grep -q 'envoy nats keeper restored the stream' "$scratch/old.log" "$scratch/new.log"; then
-  cat "$scratch/old.log" "$scratch/new.log"
-  echo 'a keeper rewrote the stream during the mixed-build run' >&2
-  exit 1
-fi
-cat "$scratch/old.log" "$scratch/new.log"
-"$scratch/new" interest "$scratch/interest.ready"
+mixed_run_rewrote() {
+  if grep -q 'envoy nats keeper restored the stream' "$@"; then
+    cat "$@"
+    echo 'a keeper rewrote the stream during the mixed-build run' >&2
+    exit 1
+  fi
+  cat "$@"
+}
+mixed_run_rewrote "$scratch/old.log" "$scratch/new.log"
+rm -f -- "$scratch/old.ready" "$scratch/new.ready"
+"$scratch/new" interest "$scratch/new.ready" >"$scratch/new.log" 2>&1 & newpid=$!
+wait_ready "$scratch/new.ready" "$newpid" || { cat "$scratch/new.log"; exit 1; }
+"$scratch/old" interest "$scratch/old.ready" >"$scratch/old.log" 2>&1 & oldpid=$!
+wait_ready "$scratch/old.ready" "$oldpid" || { cat "$scratch/old.log"; exit 1; }
+wait "$newpid" || { cat "$scratch/new.log"; exit 1; }; newpid=
+wait "$oldpid" || { cat "$scratch/old.log"; exit 1; }; oldpid=
+mixed_run_rewrote "$scratch/old.log" "$scratch/new.log"

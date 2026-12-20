@@ -30,9 +30,9 @@ func main() {
 		if err != nil || info.Config.Retention != want {
 			fail("stream retention: info=%v error=%v, want %s", info, err, want)
 		}
-		if want == nats.InterestPolicy {
-			if _, err := client.JS().ConsumerInfo(bus.Stream, retentionDurable()); err != nil {
-				fail("keeper: %v", err)
+		if name := retentionDurable(); want == nats.InterestPolicy && name != "" {
+			if _, err := client.JS().ConsumerInfo(bus.Stream, name); err != nil {
+				fail("retention durable %s: %v", name, err)
 			}
 		}
 		time.Sleep(100 * time.Millisecond)

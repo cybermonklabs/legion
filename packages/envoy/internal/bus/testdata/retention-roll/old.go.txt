@@ -7,4 +7,5 @@ import (
 
 func retentionOption(_ nats.RetentionPolicy) []bus.ConnectOption { return nil }
 
+// retentionDurable is empty: the previous build has no retention durable to check.
 func retentionDurable() string { return "" }
