@@ -732,7 +732,8 @@ theorem returnWork_keeps (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
     subst hP
     simp only [Bool.false_eq_true, ↓reduceIte]
     split
-    · unfold goesOnFailed recordDefect
+    · unfold goesOnFailed recordDefect tellFailStands tellOnce
+      dsimp only [Id.run, pure, bind]
       repeat' split
       all_goals exact moveOn_keeps _ ti _ _ _ hti (Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ h)
     split
