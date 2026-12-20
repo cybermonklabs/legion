@@ -970,8 +970,17 @@ What each part is for:
   `release` and `create` for a tag — hears nothing.
   Its GitHub intake hears completed runs even on a repository no issue names.
   A run fails when it ends `failure`, `timed_out`,
-  `startup_failure` or `cancelled`, and each failed run is one alert keyed
-  `run/<owner>/<repo>/<run id>/<attempt>`, so a re-run that fails again alerts again.
+  `startup_failure` or `cancelled`, and each failed run is an alert keyed
+  `run/<owner>/<repo>/<run id>/<attempt>`, so a re-run that fails again is another failed run.
+  The failed runs of one workflow that end within 15 minutes of the first share the first run's
+  alert and its key, so an outage that fails every run posts one line rather than one for each run.
+  From the second run on, the alert's text is that run's, followed by how many failed runs share
+  the alert, when the first of them ended and which is the newest, whose link the alert carries.
+  A run delivered again keeps the alert it shared.
+  A failed run 15 minutes or more after the first opens a new alert, and so does the first failed
+  run that ends after a successful run of the workflow.
+  The daemon keeps these alerts in memory, so after it starts again a workflow's next failed run
+  opens a new alert.
   A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event
   the entry names, started before it ended: that newer run's own end decides. The daemon reads the
   workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails
@@ -2509,9 +2518,9 @@ Closing the terminal leaves the project without one, and the daemon logs
 ### Alerts
 
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
-Each failed watched run has the key
-`run/<owner>/<repo>/<run id>/<attempt>`. Each `claim-write-refused`, `session-store-fault`,
-`worker-stalled`, or `stall-stopped` notice has the key `outbox/<row id>`.
+A failed watched run has the key `run/<owner>/<repo>/<run id>/<attempt>` of the first failed run
+of its workflow within 15 minutes, which may be the run itself. Each `claim-write-refused`,
+`session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key `outbox/<row id>`.
 
 Each alert is one WARN line of the daemon's log, `legion alert`, with the fields `project`,
 `kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,
