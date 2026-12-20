@@ -46,8 +46,8 @@ func commitIDFormatsSubmission(request, head string) string {
 // 20261218221850 lets a reported defect, a review assignment and a submitted review name a head
 // of a SHA-256 repository, 64 lower-case hex digits, beside a SHA-1 repository's 40. On a store
 // migrated to just below it, each 64-digit head is refused by its table's check (defects_check,
-// review_assignments_head_check, submitted_reviews_head_check; SQLSTATE 23514) and each 40-digit
-// head taken; once the migration applies, each table takes both.
+// review_assignments_head_check, submitted_reviews_head_check; SQLSTATE 23514); once the
+// migration applies, each table takes both.
 func TestMigration20261218221850TakesASHA256Head(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

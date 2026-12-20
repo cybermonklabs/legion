@@ -6,8 +6,8 @@
 -- TestEveryPredicateCheckAgreesWithItsGoCode holds each to commitid.Valid.
 --
 -- Each alter is catalog-only: drop without cascade and add check not valid. No stored row is
--- scanned, and ACCESS EXCLUSIVE on each table lasts only for its catalog write under the runner's
--- lock_timeout. Each replaced check is narrower, or, for check_states and check_state_sets, which
+-- scanned.
+-- Each replaced check is narrower, or, for check_states and check_state_sets, which
 -- 20261217175329_check_states_sha256_heads widened, takes the same ids spelled another way, so every
 -- stored row and every row the release before writes meets the new check, and no later validation
 -- is needed. Rolling back past this migration is an image rollback alone while no row of the other
