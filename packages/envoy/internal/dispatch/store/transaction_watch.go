@@ -286,6 +286,9 @@ func (w *transactionWatch) traced(ctx context.Context, conn *pgx.Conn, sql strin
 	state.application = pg.ParameterStatus("application_name")
 	state.exempt.Store(ctx.Value(unwatchedKey{}) != nil || hnswFreezeVacuum(state.application, sql))
 	state.calledAt = time.Now()
+	if state.active.Load() {
+		state.callTrips.Add(1)
+	}
 }
 
 // untraced is a traced call's end, on ctx with err. The call's exemption ends here, and not with a
@@ -416,7 +419,8 @@ type watchedConn struct {
 	// trips counts the connection's round trips on the wire while the span threshold is set
 	// (wireConn): each first read after a write. A span's round trips are its end's count less its
 	// start's (candidate.tripsAt).
-	trips atomic.Int64
+	trips     atomic.Int64
+	callTrips atomic.Int64
 	// active is whether a candidate is open, so the writer opens one without the lock.
 	active atomic.Bool
 	// multi is whether a Query of more than one statement is unanswered: its transactions after
@@ -587,6 +591,7 @@ func (c *watchedConn) begin() {
 	c.quiet.Store(false)
 	c.active.Store(true)
 	c.cand.tripsAt = c.trips.Load()
+	c.callTrips.Store(1)
 	if c.watch.spansAfter > 0 {
 		c.cand.spanStart = epoch
 		c.scheduleSpan()
