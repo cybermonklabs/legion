@@ -526,9 +526,11 @@ type writtenVersion struct {
 // writeVersion stores fact's version as the version in force, the rows versionRefusal built and
 // named (given, givenRows): each unchanged task and each running task whose text alone changes
 // keeps its steps and standing. Each other changed task takes its new steps. Removed tasks lose
-// their rows and working copies, and their open pull requests close. A removed task that merges
-// leaves its merge, so the open retro beside it ends first, as a return (endRetroAtReturn): its run
-// ends at the fact's settle, and no run stays open under the id of a task the plan no longer holds.
+// their rows and working copies, and their open pull requests close. A version that moves the
+// merge away from the task that merges, by removing it or by making another task need it, takes
+// that task out of its merge, so the open retro beside the merge ends first, as a return
+// (endRetroAtReturn): its run ends at the fact's settle, and no retro stays open under a task that
+// no longer merges, whose report would rate the retro of the task that merges now.
 // The version's role definitions replace the previous version's definitions.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
 	version, tasks, steps := given.version, given.tasks, given.steps
@@ -553,15 +555,17 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			}
 		}
 	}
+	// Before DeleteTasks and PutPlan: the retro's end names its step on the walk of the task that
+	// merges in the plan in force.
+	if given.recorded && given.stored != nil {
+		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
+			if err := e.endRetroAtReturn(ctx, tx, *given.issue); err != nil {
+				return writtenVersion{}, err
+			}
+		}
+	}
 	if len(removed) > 0 {
 		if given.recorded {
-			// Before DeleteTasks: the retro's end names its step on the walk of the task that
-			// merges, which the plan must still hold.
-			if merging, ok := given.stored.MergingTask(); ok && slices.Contains(removed, merging) {
-				if err := e.endRetroAtReturn(ctx, tx, *given.issue); err != nil {
-					return writtenVersion{}, err
-				}
-			}
 			if err := e.closeRemovedPullRequests(ctx, tx, fact, removed); err != nil {
 				return writtenVersion{}, err
 			}

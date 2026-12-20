@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+    The retro beside the merge now ends whenever its task leaves its merge. Three ways out left it
+    open: a later plan version or a person's todo restarting the task stopped at its merge while a
+    task it needs is not done, a later plan version removing that task, and a later plan version
+    making a new task need it, after its merge or while it was stopped. Its agent's late report was
+    then taken and rated the plan, on the retro record of the task that merges now where that is
+    another task, and a relaunch of its agent on another role profile started the retro's run again,
+    under a removed task's id too. The retro now ends stopped, as a return does; its late report is
+    refused RETRO_NOT_OPEN and writes nothing, and no relaunch starts it again.
+time: 2026-12-20T06:09:54Z
+custom:
+    Issue: retro-ends-off-the-merge
