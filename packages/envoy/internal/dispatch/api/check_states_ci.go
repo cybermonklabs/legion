@@ -150,7 +150,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 // writes proves no check (ciDispatchWritesNoProof). byID holds each run of the record, by id, with
 // the parts a derived result is made of (ciAnswerOfSelection).
 func ciSelect(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap cichecks.Map, names []string, current bool, head delivery.NewestHead) (map[string]cichecks.Answer, map[int64]*ciRun) {
-	input, writtenOnly := cievents.SelectionInput(recorded, dispatch)
+	input, writtenOnly := cievents.SelectionInput(recorded, cievents.DispatchChecks{})
 	input.Map, input.OpenCurrent, input.Repo, input.Place = ciMap, current, head.Repo, ciHeadPlace(head)
 	byID := make(map[int64]*ciRun, len(recorded.Runs))
 	for _, run := range recorded.Runs {
