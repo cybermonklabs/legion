@@ -244,23 +244,25 @@ func (st *stepping) memberBusy(view Task, step LineStep, claim string) bool {
 }
 
 // groupAgentRunning says whether a member of t's group other than the one at place, whose report
-// the group has not taken, holds identity: the record's running agents where it reads them, else a
-// start owed to that member.
+// the group has not taken, holds identity: an open run of it (OpenRuns) or a start owed to it. The
+// record's running agents (RunningAgents) list every member of a join that has not reported, the
+// one waiting for its agent among them, so they cannot tell which member holds the agent.
 func groupAgentRunning(s State, t Task, place int64, identity agentIdentity) bool {
 	members := wholeGroupOf(t)
-	if s.RunningAgentsKnown {
-		for _, o := range s.RunningAgents {
-			if o.Task == t.ID && o.Place != place && !o.ChildrenHeld && slices.Contains(members, o.Place) &&
-				!tookReport(t, o.Place) && agentsMatch(identity, agentIdentity{planned: o.Agent, claim: o.ClaimAgent}) {
-				return true
-			}
+	holds := func(p int64, claim string) bool {
+		if p == place || !slices.Contains(members, p) || tookReport(t, p) {
+			return false
+		}
+		other, ok := stepAt(t, p)
+		return ok && agentsMatch(identity, agentOfStep(other, claim))
+	}
+	for _, u := range s.OpenRuns {
+		if u.Task == t.ID && u.Generation == s.Generation && holds(u.Place, u.Claim) {
+			return true
 		}
 	}
 	for _, o := range s.Owed {
-		if o.Task != t.ID || o.Place == place || !slices.Contains(members, o.Place) || tookReport(t, o.Place) {
-			continue
-		}
-		if other, ok := stepAt(t, o.Place); ok && agentsMatch(identity, agentOfStep(other, o.Claim)) {
+		if o.Task == t.ID && holds(o.Place, o.Claim) {
 			return true
 		}
 	}
@@ -268,14 +270,11 @@ func groupAgentRunning(s State, t Task, place int64, identity agentIdentity) boo
 }
 
 // memberStarted says whether t's member at p was started in this round of its group: the group took
-// its report, a start of it is owed, or it runs, by the record's running agents where it reads
-// them and else by an open run of it.
+// its report, a start of it is owed, or an open run of it stands (OpenRuns). The record's running
+// agents list a member waiting for its agent as running, so they do not say it started.
 func memberStarted(s State, t Task, p int64) bool {
 	if tookReport(t, p) || slices.ContainsFunc(s.Owed, func(o Owed) bool { return o.Task == t.ID && o.Place == p }) {
 		return true
-	}
-	if s.RunningAgentsKnown {
-		return slices.ContainsFunc(s.RunningAgents, func(o AgentOccupant) bool { return o.Task == t.ID && o.Place == p })
 	}
 	return slices.ContainsFunc(s.OpenRuns, func(u OpenRun) bool {
 		return u.Task == t.ID && u.Place == p && u.Generation == s.Generation
@@ -600,18 +599,50 @@ func groupReportsOf(reports []memberReport) []GroupReport {
 	return out
 }
 
-// carriedOf is the report the group's move carries as its own: the reviewer's where a reviewer is a
-// member, else the first failed member's on a return and the first member's on a pass.
+// carriedOf is the report the group's move carries as its own, among the members whose row stands
+// (rowStands): the reviewer's where a reviewer is such a member, else the first failed such member's
+// on a return and the first such member's on a pass. A member whose row does not stand (a request
+// for changes on GitHub its reviewer has not completed) has no report a start can follow; where no
+// member's row stands, the move carries none of its own (carriedReport), and every member's row
+// still goes with it (Owe.GroupReports).
 func carriedOf(reports []memberReport, failed bool) memberReport {
-	if i := slices.IndexFunc(reports, func(m memberReport) bool { return m.reviewer && (!failed || !m.passed) }); i >= 0 {
+	stands := func(m memberReport) bool { return rowStands(m.row) }
+	if i := slices.IndexFunc(reports, func(m memberReport) bool { return stands(m) && m.reviewer && (!failed || !m.passed) }); i >= 0 {
 		return reports[i]
 	}
 	if failed {
-		if i := slices.IndexFunc(reports, func(m memberReport) bool { return !m.passed }); i >= 0 {
+		if i := slices.IndexFunc(reports, func(m memberReport) bool { return stands(m) && !m.passed }); i >= 0 {
 			return reports[i]
 		}
 	}
+	if i := slices.IndexFunc(reports, stands); i >= 0 {
+		return reports[i]
+	}
 	return reports[0]
+}
+
+// rowStands says whether row holds a report a start can follow: it completed, or it holds a
+// review's approval no person gave, which the core reads as standing (its settle of attestations).
+func rowStands(row Row) bool {
+	return row.Completed != 0 || row.Decision.State == DecisionApproved && !row.Decision.Person
+}
+
+// carriedReport is m's report as the group's move carries it (handoffOfRow), none where m's row does
+// not stand (carriedOf).
+func carriedReport(m memberReport) Handoff {
+	if !rowStands(m.row) {
+		return Handoff{}
+	}
+	return handoffOfRow(m.row, m.step.Phase)
+}
+
+// rejectionOf is the reason of the first failed reviewer member's rejected round in reports, "" for
+// none: a group's return carries it, whichever member's report it carries as its own.
+func rejectionOf(reports []memberReport) string {
+	if i := slices.IndexFunc(reports, func(m memberReport) bool { return m.reviewer && !m.passed }); i >= 0 {
+		return reports[i].reason
+	}
+	return ""
 }
 
 // returnGroup returns the task at ti once, every member having reported on one head and at least
@@ -642,11 +673,8 @@ func (st *stepping) returnGroup(ti int, reports []memberReport) {
 		}
 	}
 	carried := carriedOf(reports, true)
-	handoff := handoffOfRow(carried.row, carried.step.Phase)
-	reason := ""
-	if carried.reviewer && !carried.passed {
-		reason = carried.reason
-	}
+	handoff := carriedReport(carried)
+	reason := rejectionOf(reports)
 	ended, worked := st.endGroupRuns(t, reports, carried, earliest)
 	t.GroupTaken = nil
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
@@ -694,7 +722,7 @@ func (st *stepping) returnGroupAttested(ti int, reports []memberReport) bool {
 func (st *stepping) passGroup(ti int, reports []memberReport) {
 	t := st.s.Tasks[ti]
 	carried := carriedOf(reports, false)
-	handoff := handoffOfRow(carried.row, carried.step.Phase)
+	handoff := carriedReport(carried)
 	ended, worked := st.endGroupRuns(t, reports, carried, 0)
 	t.GroupTaken = nil
 	t.At = reports[len(reports)-1].place

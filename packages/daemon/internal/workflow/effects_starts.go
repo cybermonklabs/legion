@@ -166,10 +166,12 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		return err
 	}
 	// The workflow core owes each member of a group its own start (owedEffect), so a start it owes
-	// starts role's step alone, at that step's own place (TaskScope.of); a start the core does not
-	// owe starts each step of the join that has not reported (stepsToStart).
+	// starts role's step alone, at that step's own place (TaskScope.of), under the role the core
+	// named; a start the core does not owe starts each step of the join that has not reported
+	// (stepsToStart), each under the role of its own step.
+	owed := marks.owedEffect != 0 && s.walk.joins()
 	steps := s.stepsToStart()
-	if marks.owedEffect != 0 && s.walk.joins() {
+	if owed {
 		steps = []TaskScope{s.of(role)}
 	}
 	for _, step := range steps {
@@ -178,7 +180,10 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 			// A later step of the join is told a task of its own, composed from begun's report and
 			// reason at its own standing, never the task begun holds as written, which is the
 			// first step's (ReturnFromChildren).
-			stepRole, told.StartTask = step.walk.endingRole(step.walk.placePhase()), ""
+			told.StartTask = ""
+			if !owed {
+				stepRole = step.walk.endingRole(step.walk.placePhase())
+			}
 		}
 		if err := e.startOne(ctx, tx, step, stepRole, told, marks, pull); err != nil {
 			return err

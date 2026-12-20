@@ -196,13 +196,21 @@ func (s TaskScope) stepsToStart() []TaskScope {
 // its task returns to (0 for none), and has the workflow core settle the join on the record as that
 // write leaves it (settleGroup) on pr, the task's own pull request.
 func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place, returnTo int, pr *record.PullRequest) error {
+	return e.reportJoinedBy(ctx, tx, s, place, returnTo, pr, fmt.Sprintf("report of step %d", place))
+}
+
+// reportJoinedBy is reportJoined under by, the key of the fact that brought the report: the core's
+// event takes its key from it, so each fact that brings a joined report settles the join once, and
+// a later fact that brings the same step's report again (GitHub's later answer to a review that
+// waited on it) settles it again.
+func (e *Engine) reportJoinedBy(ctx context.Context, tx pgx.Tx, s TaskScope, place, returnTo int, pr *record.PullRequest, by string) error {
 	issue, w := s.issue, s.walk
 	if err := e.store.ReportJoinedStep(ctx, tx, issue.Key, issue.Generation, w.Task, place, returnTo); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a step of a join reported", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
 		"place", placeWords(record.TaskPlace{Kind: record.PlaceStep, Position: place}), "returnTo", returnTo)
-	return e.settleGroup(ctx, tx, s, pr, fmt.Sprintf("report of step %d", place))
+	return e.settleGroup(ctx, tx, s, pr, fmt.Sprintf("report of step %d by %s", place, by))
 }
 
 // joinedStartReport renders each joined step's report and review verdict. The standing supplies

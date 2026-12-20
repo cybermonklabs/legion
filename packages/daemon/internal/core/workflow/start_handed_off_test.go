@@ -94,31 +94,39 @@ func TestAWaitHeldByAStoredClaimStartsOnlyOnceThatClaimIsFree(t *testing.T) {
 	}
 }
 
-// A member of a group waits for an agent its unreported sibling holds, at the member's own place;
-// the member's own occupancy holds nothing back, and another task's running step holds the agent.
+// A member of a group waits for an agent its unreported sibling's open run holds, at the member's
+// own place; the member's own run holds nothing back, another task's running step holds the agent,
+// and a sibling whose report the group took holds it no more. The record's running agents list a
+// member waiting for its agent as running, so the sibling's hold is read from its open run.
 func TestAJoinedMemberWaitsForAnAgentOccupiedByItsSibling(t *testing.T) {
 	t.Parallel()
 	line := []LineStep{{Phase: Testing, Role: "tester", Claim: "tester-claim", Agent: "shared"},
 		{Phase: Reviewing, Role: "reviewer", Claim: "reviewer-claim", Agent: "shared", Together: true}}
 	task := Task{ID: "a", At: 1, State: TaskRunning, Line: line}
-	reviewer := memberView(task, 2)
 	busy := func(s State) bool {
 		st := &stepping{s: s}
-		return st.memberBusy(reviewer, line[1], "reviewer-claim")
+		return st.memberBusy(memberView(s.Tasks[0], 2), line[1], "reviewer-claim")
 	}
-	state := State{Tasks: []Task{task}, RunningAgentsKnown: true, RunningAgents: []AgentOccupant{{Task: "a", Place: 1, Agent: "shared"}}}
+	state := State{Generation: 1, Tasks: []Task{task}, RunningAgentsKnown: true,
+		OpenRuns: []OpenRun{{Task: "a", Place: 1, Role: "tester", Claim: "tester-claim", Entry: 1, Generation: 1}}}
 	if !busy(state) {
 		t.Fatal("reviewer did not wait for the same task's running tester on their shared agent")
 	}
-	state.RunningAgents[0].Place = 2
+	state.OpenRuns[0] = OpenRun{Task: "a", Place: 2, Role: "reviewer", Claim: "reviewer-claim", Entry: 1, Generation: 1}
 	if busy(state) {
-		t.Fatal("a member's own occupancy made that same member busy")
+		t.Fatal("a member's own run made that same member busy")
 	}
-	state.RunningAgents[0] = AgentOccupant{Task: "b", Place: 1, Agent: "shared"}
+	state.OpenRuns = nil
+	state.RunningAgents = []AgentOccupant{{Task: "a", Place: 1, Agent: "shared"}}
+	if busy(state) {
+		t.Fatal("the record's listing of an unreported sibling as running held the agent with no run of it open")
+	}
+	state.RunningAgents = []AgentOccupant{{Task: "b", Place: 1, Agent: "shared"}}
 	if !busy(state) {
 		t.Fatal("a different task's running step did not hold the shared agent")
 	}
-	state.RunningAgents[0] = AgentOccupant{Task: "a", Place: 1, Agent: "shared"}
+	state.RunningAgents = nil
+	state.OpenRuns = []OpenRun{{Task: "a", Place: 1, Role: "tester", Claim: "tester-claim", Entry: 1, Generation: 1}}
 	state.Tasks[0].GroupTaken = []TakenReport{{Place: 1}}
 	if busy(state) {
 		t.Fatal("a sibling whose report the group took still held the shared agent")
