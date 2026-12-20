@@ -2727,7 +2727,7 @@ func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time,
 ) error {
-	_, _, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, messages, repoFull, number, now, false)
+	_, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, messages, repoFull, number, now, false)
 	return err
 }
 
@@ -2758,7 +2758,8 @@ func (a *Attributor) FreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
 ) (FreshHead, bool, error) {
-	return a.freshPullRequestHead(ctx, a.waits, pool, client, broker, nil, repoFull, number, now, false)
+	read, err := a.freshPullRequestHead(ctx, a.waits, pool, client, broker, nil, repoFull, number, now, false)
+	return read.head, read.answered, err
 }
 
 func (a *Attributor) servesWindow(repo string) bool {
@@ -2777,8 +2778,14 @@ func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,
 ) (attributed bool, err error) {
-	head, answered, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, owedRead)
-	return answered && head.AttributionComplete, err
+	read, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, owedRead)
+	return read.answered && read.head.AttributionComplete, err
+}
+
+type headRefresh struct {
+	head     FreshHead
+	answered bool
+	refusal  error
 }
 
 // freshPullRequestHead shares the write and attribution recheck between fresh
@@ -2788,39 +2795,43 @@ func (a *Attributor) refreshPullRequestHead(
 func (a *Attributor) freshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	messages *CommitMessageReads, repoFull string, number int, now time.Time, owedRead bool,
-) (FreshHead, bool, error) {
+) (headRefresh, error) {
 	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now)
 	if stamp {
 		if !owedRead && a.servesWindow(repoFull) {
-			return FreshHead{}, false, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, now))
+			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, now))
 		}
-		return FreshHead{}, false, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, now))
+		return headRefresh{refusal: read.refusal}, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, now))
 	}
 	if err != nil {
-		return FreshHead{}, false, err
+		return headRefresh{}, err
 	}
 	head := &read.head
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
 	if err := UpsertPullRequestHead(ctx, pool, broker, *head); err != nil {
-		return FreshHead{}, false, err
+		return headRefresh{}, err
 	}
 	if err := a.leaveUnreadIfOvertaken(ctx, pool, &read); err != nil {
-		return FreshHead{}, false, err
+		return headRefresh{}, err
 	}
-	return FreshHead{
-		PullRequestHead:      *head,
-		HeadRepository:       read.headRepo,
-		Locked:               read.locked,
-		BaseArchived:         read.baseArchived,
-		CommitReadUnanswered: read.commitReadUnanswered,
-	}, true, nil
+	return headRefresh{
+		head: FreshHead{
+			PullRequestHead:      *head,
+			HeadRepository:       read.headRepo,
+			Locked:               read.locked,
+			BaseArchived:         read.baseArchived,
+			CommitReadUnanswered: read.commitReadUnanswered,
+		},
+		answered: true,
+	}, nil
 }
 
 // headRead holds the row from one GitHub read and the inputs for the writer's
 // attribution recheck (leaveUnreadIfOvertaken).
 type headRead struct {
 	head              PullRequestHead
+	refusal           error
 	facts             attributionFacts
 	headRepo          string
 	commitReadRefused bool
@@ -2847,14 +2858,14 @@ func (a *Attributor) readPullRequestHead(
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		if RepositoryUnreadable(err) {
-			return headRead{}, true, nil
+			return headRead{refusal: err}, true, nil
 		}
 		return headRead{}, false, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
 	}
 	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
 		if errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err) {
-			return headRead{}, true, nil
+			return headRead{refusal: err}, true, nil
 		}
 		return headRead{}, false, err
 	}

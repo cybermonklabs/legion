@@ -994,19 +994,40 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 ` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
+// searchWebsearchText is the query ($1) as search gives it to websearch_to_tsquery: each word
+// outside the person's double quotes that is an or not written OR, in capitals, is put in double
+// quotes of its own, so it is a word. websearch_to_tsquery reads an or in any case as its OR
+// operator where it stands after a word, a closing quote or one of its operator marks ( ) ! & | <,
+// and before something that is not part of a word (a letter, a digit, a dash or an underscore), so
+// a sentence such as `a layer on top of it or something` or `in a day or two` asked for either half
+// of it rather than for its words. In quotes a lone or is a phrase of a stop word, which the english
+// configuration drops, so the query reads as it would without it; OR keeps its meaning, as in a web
+// search.
+//
+// A word that begins with or and goes on past such a mark - an address, a host or a path such as
+// `or@theorem.dev`, `or.example.com` or `or/x` - is quoted whole, up to the white space, quote or
+// operator mark where websearch_to_tsquery ends a word, so it reads as Postgres reads it unquoted,
+// one word. Quoting the or alone would make it `"or".example.com`, which asks for example.com. An or
+// stands outside the person's quotes where an even number of double quotes stands before it, since
+// websearch_to_tsquery opens and closes a phrase at each; the or inside `"x or y"` is the phrase's
+// own and stays. It is one regexp_replace, which is immutable as websearch_to_tsquery is, so a plan
+// made for the bound query still folds the tsquery to a constant.
+const searchWebsearchText = `regexp_replace($1, '(^|[ \t\n\r\f\v!&|()<"])(?<=^[^"]*(?:"[^"]*"[^"]*)*)((?:or|oR|Or)(?:[^-_[:alnum:] \t\n\r\f\v!&|()<"][^ \t\n\r\f\v!&|()<"]*)?)(?=[ \t\n\r\f\v!&|()<"]|$)', '\1"\2"', 'g')`
+
 // searchEngineReadingSQL is Postgres's own reading of a query ($1), the one reading search takes of
-// its operators (searchReading reads none): websearch_to_tsquery's tsquery, and whether the query
-// writes an operator. It does where it writes a double quote, websearch_to_tsquery's phrase mark,
-// and where its tsquery differs from the AND of each of its words read alone as phraseto_tsquery
-// reads it, as an exclusion and an OR make it differ. A word is a run between ASCII white space,
-// the only space websearch_to_tsquery splits at (a full-width or an em space is inside a word to
-// it). A word alone that Postgres reads as a phrase of its parts - a hyphenated word, an issue key,
-// a date, a snake_case or dotted name - is the same in both, so `search_items fill` and
-// `INFRA-8556 bm25` are plain words, which match any of their words, and only the quote tells
-// `"search_items"`, the phrase search items, from `search_items`. Its columns are searchEngine's:
-// the text BM25 ranks by, the conditions, the operator forms the tsquery holds, and the tsquery's
-// nodes (numnode), which runSearch reads for a query of no lexeme rather than parse the query in a
-// statement of its own.
+// its operators (searchReading reads none): websearch_to_tsquery's tsquery of the query as
+// searchWebsearchText gives it, and whether the query writes an operator. It does where the person
+// writes a double quote, websearch_to_tsquery's phrase mark, which it reads in $1, so the quotes
+// searchWebsearchText adds write none, and where its tsquery differs from the AND of each of its
+// words read alone as phraseto_tsquery reads it, as an exclusion and an OR make it differ. A word is
+// a run between ASCII white space, the only space websearch_to_tsquery splits at (a full-width or
+// an em space is inside a word to it). A word alone that Postgres reads as a phrase of its parts - a
+// hyphenated word, an issue key, a date, a snake_case or dotted name - is the same in both, so
+// `search_items fill` and `INFRA-8556 bm25` are plain words, which match any of their words, and
+// only the quote tells `"search_items"`, the phrase search items, from `search_items`. Its columns
+// are searchEngine's: the text BM25 ranks by, the conditions, the operator forms the tsquery holds,
+// and the tsquery's nodes (numnode), which runSearch reads for a query of no lexeme rather than
+// parse the query in a statement of its own.
 //
 // The text BM25 ranks a query of operators by is the query's own tokens, as Postgres's English
 // parser splits them (ts_debug), each once, in the query's order, that its positive part holds:
@@ -1038,7 +1059,7 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
                     cross join lateral (select phraseto_tsquery('english', t.word) as alone) p
                    where numnode(p.alone) > 0)::tsquery, ''::tsquery)
                  or position('"' in $1) > 0 as operators
-          from (select websearch_to_tsquery('english', $1) as full) w) q`
+          from (select websearch_to_tsquery('english', ` + searchWebsearchText + `) as full) w) q`
 
 // searchEngine is a query as Postgres reads it (searchEngineReadingSQL). A query that writes no
 // operator matches an item that holds any of its analysed words, ranked by BM25 over its own text
@@ -1052,8 +1073,9 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
 //
 // websearch_to_tsquery joins the words and phrases written side by side with AND and those on
 // either side of an OR with OR, so `alpha "beta gamma"` asks for alpha and the phrase, `alpha beta
-// -gamma` for both words without gamma, and `alpha or beta gamma` for alpha, or beta and gamma
-// together. This is Postgres's documented reading, not a rule of this package's.
+// -gamma` for both words without gamma, and `alpha OR beta gamma` for alpha, or beta and gamma
+// together. This is Postgres's documented reading, not a rule of this package's, but for the one
+// rule searchWebsearchText adds: only OR in capitals is the operator, and an or is a word.
 type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool
