@@ -174,13 +174,16 @@ info: 'Workflow.Witnesses.ReportRefusals.attestCode_running' depends on axioms: 
 
 /-! ## The run contracts, decided -/
 
-/-- `OpenRunCurrent` (`RunsCurrent.lean`) in a form that decides: the run the core reads is `entryRun`'s, found. -/
+/-- `OpenRunCurrent` (`RunsCurrent.lean`) in a form that decides: the run the core reads is `entryRun`'s, found, and its
+stored phase is empty or its step's. -/
 theorem openRunCurrent_of {s : State}
     (h : ∀ o ∈ s.openRuns, o.generation = s.generation → ∀ t ∈ s.tasks, t.id = o.task → t.«at» = o.place →
       Idle t → ¬ StartOwed s t → phaseAt t ≠ Accepting →
         0 < o.entry ∧ (entryRun s.runs o.task o.place o.role).2 = true ∧
           (entryRun s.runs o.task o.place o.role).1.entry = o.entry ∧
-          (entryRun s.runs o.task o.place o.role).1.claim = o.claim) :
+          (entryRun s.runs o.task o.place o.role).1.claim = o.claim ∧
+          ((entryRun s.runs o.task o.place o.role).1.phase = "" ∨
+            (entryRun s.runs o.task o.place o.role).1.phase = (stepAt t o.place).1.phase)) :
     OpenRunCurrent s := by
   intro o ho hg t ht hid hat hI hS hA
   obtain ⟨h1, h2, h3, h4⟩ := h o ho hg t ht hid hat hI hS hA
