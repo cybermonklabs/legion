@@ -72,7 +72,10 @@ jobs:
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
-          STEP_TIMEOUT_MINUTES: 2 # this step's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+          # The script runs no gh-read.sh, but it names that file in its list of the text check's
+          # files, which check-workflow-files.sh's rule 6 reads as reaching it; the rule holds this
+          # equal to the step's timeout-minutes. Nothing in this step reads it.
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/private-names-text-rules.sh" "$GITHUB_WORKSPACE/candidate"
 
