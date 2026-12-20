@@ -848,10 +848,11 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // refused turn that ran a tool counts as leaving background work, since that tool may
           // have started a task. What that costs: the report the timer then sends holds the pod
           // as background work (`IdleHoldBackgroundWork`, `packages/daemon/internal/workflow/
-          // idle.go`) until the next `Stop`, which a finishing task starts itself, and past
-          // `worker_background_hours` the daemon tells the architect. A refused turn that ran no
-          // tool started no task: its report repeats what the last turn end left running, and
-          // when that was nothing, as on a fresh launch, it lets the idle release take the pod.
+          // idle.go`) until the next `Stop`, which a finishing task starts itself, or its
+          // safety bound (`UNLISTED_TASK_SAFETY_BOUND_MS`, two hours), whichever comes first, and
+          // past `worker_background_hours` the daemon tells the architect. A refused turn that
+          // ran no tool started no task: its report repeats what the last turn end left running,
+          // and when that was nothing, as on a fresh launch, it lets the idle release take the pod.
           retainBackgroundReading(claim)
           await reminder.settle({ kind: "refused", message: event.lastAssistantMessage ?? "" })
           return {}
