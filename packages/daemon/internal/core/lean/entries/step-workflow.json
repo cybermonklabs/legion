@@ -84,6 +84,7 @@
       "Cores.Workflow.Faults.MergeTakenOffMain",
       "Cores.Workflow.Witnesses.DoneUnattested",
       "Cores.Workflow.Faults.FirstStartRejoin",
+      "Cores.Workflow.Faults.FinishDoneUnpassed",
       "Cores.Workflow.Faults.OnMainStaleJoinSkips",
       "Cores.Workflow.Faults.OnMainWaitingPasses",
       "Cores.Workflow.HeldRelease",
@@ -9221,6 +9222,16 @@
       "test": "TestLean_Faults_ReleaseForgotten_refutes",
       "valid": "Workflow.Faults.ReleaseForgotten.control",
       "valid_test": "TestLean_Faults_ReleaseForgotten_control"
+    },
+    {
+      "id": "finish-done-unpassed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FinishDoneUnpassed",
+      "refutes": "Workflow.finishAttested_tasks",
+      "witness": "Workflow.Faults.FinishDoneUnpassed.refutes",
+      "test": "TestLean_Faults_FinishDoneUnpassed_refutes",
+      "valid": "Workflow.Faults.FinishDoneUnpassed.control",
+      "valid_test": "TestLean_Faults_FinishDoneUnpassed_control"
     },
     {
       "id": "on-main-holds",

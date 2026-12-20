@@ -826,6 +826,9 @@ MODULES = {
     "Cores.Workflow.Faults.FailReturns": [
         "Cores.Workflow.SettleAttest",
     ],
+    "Cores.Workflow.Faults.FinishDoneUnpassed": [
+        "Cores.Workflow.Proofs",
+    ],
     "Cores.Workflow.Faults.FirstStartRejoin": [
         "Cores.Workflow.Step",
     ],
@@ -1771,6 +1774,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.DoneEarly",
             "Cores.Workflow.Faults.DoneOnStalePass",
             "Cores.Workflow.Faults.DropsTasks",
+            "Cores.Workflow.Faults.FinishDoneUnpassed",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",

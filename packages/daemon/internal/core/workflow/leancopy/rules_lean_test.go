@@ -751,6 +751,18 @@ func TestLean_Faults_ReleaseForgotten_refutes(t *testing.T) {
 	faultsReleaseForgotten.Check(t, "Workflow.Faults.ReleaseForgotten.refutes")
 }
 
+var faultsFinishDoneUnpassed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FinishDoneUnpassed",
+	"Workflow.Faults.FinishDoneUnpassed.control",
+	"Workflow.Faults.FinishDoneUnpassed.refutes")
+
+func TestLean_Faults_FinishDoneUnpassed_control(t *testing.T) {
+	faultsFinishDoneUnpassed.Check(t, "Workflow.Faults.FinishDoneUnpassed.control")
+}
+
+func TestLean_Faults_FinishDoneUnpassed_refutes(t *testing.T) {
+	faultsFinishDoneUnpassed.Check(t, "Workflow.Faults.FinishDoneUnpassed.refutes")
+}
+
 var faultsOnMainHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OnMainHolds",
 	"Workflow.Faults.OnMainHolds.control",
 	"Workflow.Faults.OnMainHolds.refutes")
