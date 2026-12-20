@@ -1,9 +1,9 @@
-# TestSimulation/saved/duplicate-input: what driver d1 fed Step after its acquire.
+# TestSimulation/saved/duplicate-input: what driver d2 fed Step after its acquire.
 opened ""
 input 1 wake
 recovered live exited missing
-input 2 wake
-checkpoint 3 0
+checkpoint 2 0
+input 3 wake
 turn_started 4 1
 reply 5 1 1 final none "t1s1_call_1" executor
 tool_planned 6 "t1s1_call_1"

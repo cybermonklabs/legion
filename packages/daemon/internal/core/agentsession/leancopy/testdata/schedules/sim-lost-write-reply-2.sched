@@ -1,4 +1,4 @@
-# TestSimulation/saved/lost-write-reply: what driver d2 fed Step after its acquire.
+# TestSimulation/saved/lost-write-reply: what driver d1 fed Step after its acquire.
 input 1 wake
 checkpoint 2 0
 turn_started 3 1

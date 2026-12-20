@@ -11,6 +11,6 @@ tool_started 7 "t1s1_call_1"
 cancel_requested 8
 tool_started 9 "t1s1_call_2"
 cancel_applied 10 1 cancelled
-tool_result 11 "t1s1_call_1" cancelled
-tool_result 12 "t1s1_call_2" cancelled
+tool_result 11 "t1s1_call_2" cancelled
+tool_result 12 "t1s1_call_1" cancelled
 turn_ended 13 1 cancelled
