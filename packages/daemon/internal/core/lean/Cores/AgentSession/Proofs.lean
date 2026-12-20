@@ -823,7 +823,7 @@ private theorem stopTurn_spec (s : State) (code : TurnCode)
   split
   · refine ⟨⟨killList s.calls, by simp⟩, fun c hc' hm => ?_, fun id => by simp [endTurn],
       by simp [endTurn, stoppedState], by simp [endTurn, stoppedState],
-      fun _ _ => ⟨s.taken, by simp [endTurn, stoppedState]⟩⟩
+      fun _ _ => ⟨endListed (stoppedState s code) code, by simp [endTurn, stoppedState]⟩⟩
     simp only [List.cons_append, List.mem_cons, List.mem_append, List.mem_map]
     exact Or.inr (Or.inl ⟨c.id, hkill c hc' hm, rfl⟩)
   · rename_i h
@@ -971,7 +971,7 @@ private theorem advance_fields (s : State) (q : Int64) :
 private theorem afterClose_ends (s : State) (hp : s.phase = .running) (hc : s.calling = false)
     (hcan : s.cancel = .none) (hall : ∀ c ∈ s.calls, c.status = .done)
     (hex : ∃ c ∈ s.calls, c.turn = s.turn ∧ c.endsTurn = true) :
-    ∃ who, (afterClose s).2 = [.endTurn .done s.taken who] ∧
+    ∃ who ins, (afterClose s).2 = [.endTurn .done ins who] ∧
       ∃ c ∈ s.calls, c.id = who ∧ c.turn = s.turn ∧ c.endsTurn = true := by
   have hno : anyOpen s.calls = false := by
     simp only [anyOpen, List.any_eq_false, bne_iff_ne, ne_eq, Decidable.not_not]
@@ -988,7 +988,7 @@ private theorem afterClose_ends (s : State) (hp : s.phase = .running) (hc : s.ca
     have := hf c0 hc0
     simp [ht0, he0, hall c0 hc0] at this
   | some who =>
-    refine ⟨who, rfl, ?_⟩
+    refine ⟨who, _, rfl, ?_⟩
     simp only [endsBy, Option.map_eq_some_iff] at hf
     obtain ⟨c, hfind, rfl⟩ := hf
     have hpred := List.find?_some hfind
@@ -1015,13 +1015,11 @@ theorem endsTurnAfterAllResults : EndsTurnAfterAllResults step := by
     rw [ite_eq_right_of_eq_false _ _ (eq_false n1), ite_eq_right_of_eq_false _ _ (eq_false n2)]
   rw [hs, (afterClose_fields X).1] at hall hex
   rw [hs, (afterClose_fields X).1]
-  obtain ⟨who, hw, c, hc1, hid, ht, he⟩ := afterClose_ends X (by rw [hX]; exact h2.trans hp)
+  obtain ⟨who, ins, hw, c, hc1, hid, ht, he⟩ := afterClose_ends X (by rw [hX]; exact h2.trans hp)
     (by rw [hX]; exact h3.trans hc) (by rw [hX]; exact h4.trans hcan) hall (by
       obtain ⟨c, hc1, ht, he⟩ := hex
       exact ⟨c, hc1, by rw [ht, hX]; exact h6.symm, he⟩)
-  refine ⟨who, ?_, c, hc1, hid, by rw [ht, hX]; exact h6, he⟩
-  rw [hw, hX]
-  exact congrArg (fun t => [Effect.endTurn .done t who]) h5
+  exact ⟨who, ins, hw, c, hc1, hid, by rw [ht, hX]; exact h6, he⟩
 
 /-! ## limitKillsRunning -/
 
@@ -1077,7 +1075,7 @@ theorem limitKillsRunning : LimitKillsRunning step := by
       unfold afterClose
       rw [ite_eq_left_of_eq_true _ _ (eq_true (by simp [hr, hno])),
         ite_eq_left_of_eq_true _ _ (eq_true (by simp))]
-      exact ⟨s.taken, by simp [endTurn]⟩
+      exact ⟨_, by simp [endTurn]⟩
 
 /-! ## noLostInput -/
 

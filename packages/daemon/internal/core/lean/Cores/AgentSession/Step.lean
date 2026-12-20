@@ -54,21 +54,22 @@ again: only its cost limit does, and a closing session, which takes no more turn
 def endWaits (s : State) (code : TurnCode) : Bool :=
   code == .costLimit || s.session == .closing
 
-/-- The inputs a turn's end lists: those that started it, those a model reply's request held, and,
-unless they wait again, those a later model call took. -/
-def endListed (s : State) (code : TurnCode) : List Int64 :=
-  s.started ++ (s.taken ++ (if endWaits s code then [] else s.joined))
+/-- The state a turn's end leaves: `taken` holds every listed input but the starting ones, and
+`joined` only those that wait again, so nothing recomputes the split later. -/
+def settleInputs (s : State) (code : TurnCode) : State :=
+  if endWaits s code then s else { s with taken := s.taken ++ s.joined, joined := [] }
 
-/-- The inputs a turn's end leaves waiting. -/
-def endAgain (s : State) (code : TurnCode) : List Int64 :=
-  if endWaits s code then s.joined else []
+/-- The inputs a turn's end lists, once it is settled. -/
+def endListed (s : State) : List Int64 :=
+  s.started ++ s.taken
 
 /-- Ends the turn with `code`, by the result of call `endedBy`, or by nothing where it is `""`
 (Go's `endTurn` and `endTurnBy`). The turn's inputs stay in the state until its `turn_ended`, so a
-recovery re-emits the same `EndTurn`. -/
+recovery re-emits the same `EndTurn`, and a close that commits in between changes neither the
+record nor the state. -/
 def endTurn (s : State) (code : TurnCode) (endedBy : String := "") : State × List Effect :=
-  ({ s with phase := .ending, code := code, endedBy := endedBy, calling := false },
-    [.endTurn code (endListed s code) endedBy])
+  ({ settleInputs s code with phase := .ending, code := code, endedBy := endedBy, calling := false },
+    [.endTurn code (endListed (settleInputs s code)) endedBy])
 
 def input (s : State) (q : Int64) (wake : Bool) : State × List Effect :=
   if !wake || s.session != .active then (s, [])
@@ -206,10 +207,10 @@ def limitReached (s : State) (t : Int64) : State × List Effect :=
 /-- The state a fenced `turn_ended` leaves: idle, with the turn's code, and each call that never
 started closed at the event's seq. -/
 def endedState (s : State) (q : Int64) (code : TurnCode) : State :=
-  { s with
+  { (if s.phase == .ending then s else settleInputs s code) with
     phase := .idle, started := [], taken := [], joined := [],
-    waiting := endAgain s code ++ s.waiting, code := code,
-    calling := false, calls := closeUnstarted s.calls q }
+    waiting := (if s.phase == .ending then s else settleInputs s code).joined ++ s.waiting,
+    code := code, calling := false, calls := closeUnstarted s.calls q }
 
 /-- A fenced `turn_ended` of the current turn is followed whatever the turn's phase: it is an earlier
 holder's decision, which a replay reads without the driver events that led to it. -/
@@ -309,7 +310,7 @@ def recovered (s : State) (live exited : List String) : State × List Effect :=
       [.applyCancel s.turn (killList (recoverCalls s (live ++ exited) s.calls).1) s.code] else []) ++
     (recoverCalls s (live ++ exited) s.calls).2 ++
     (if s.phase == .running && s.calling then [.callModel s.turn s.step]
-      else if s.phase == .ending then [.endTurn s.code (endListed s s.code) s.endedBy] else []) ++
+      else if s.phase == .ending then [.endTurn s.code (endListed s) s.endedBy] else []) ++
     (if keepCompact s then [.compact s.method s.coversTo] else []) ++
     (match s.session with
       | .ending => [.endSession s.endCode]

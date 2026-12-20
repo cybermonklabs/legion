@@ -17,14 +17,16 @@ type inputAudit struct {
 }
 
 // auditInputs feeds a run's events to step and follows each committed wake input: the turn_ended
-// record of its turn must list it exactly once, or the state must still hold it (taken, joined or
-// waiting). It also checks what each EndTurn lists: the inputs a reply's request held, which the
-// state keeps as taken.
+// record of its turn must list it exactly once, or the state must still hold it. The record is the
+// Inputs of the EndTurn the driver wrote, where one came first; a turn_ended that arrives with no
+// EndTurn before it (an earlier holder's) is read by the rule its code sets.
 func auditInputs(step stepFn, name string, r run) inputAudit {
 	var (
 		out      inputAudit
 		admitted []int64
 		listedAt = map[int64]int{}
+		written  = map[int64][]int64{}
+		ending   = map[int64]bool{}
 	)
 	s := r.start
 	for i, e := range r.events {
@@ -36,12 +38,17 @@ func auditInputs(step stepFn, name string, r run) inputAudit {
 				out.admitted++
 			}
 		case agentsession.TurnEnded:
-			// The log's turn_ended body lists the turn's inputs by the rule its code sets.
 			if !s.Lost && e.Seq > s.Seq && s.Phase != agentsession.Idle && e.Turn == s.Turn {
-				record := append(slices.Clone(s.Started), s.Taken...)
-				if e.Code != agentsession.CodeCostLimit && s.Session != agentsession.SessionClosing {
-					record = append(record, s.Joined...)
+				record, ok := written[e.Turn]
+				if !ok {
+					// No EndTurn came first: an earlier holder's record, by the code's rule.
+					record = append(slices.Clone(s.Started), s.Taken...)
+					if e.Code != agentsession.CodeCostLimit && s.Session != agentsession.SessionClosing {
+						record = append(record, s.Joined...)
+					}
 				}
+				held := append(append(append(slices.Clone(next.Started), next.Taken...), next.Joined...),
+					next.Waiting...)
 				for _, seq := range record {
 					listedAt[seq]++
 					out.listed++
@@ -55,7 +62,14 @@ func auditInputs(step stepFn, name string, r run) inputAudit {
 							"%s, events[%d] %s: the turn_ended lists input %d, which the session never took",
 							name, i, leancopy.FormatEvent(e), seq))
 					}
+					if slices.Contains(held, seq) {
+						out.faults = append(out.faults, fmt.Sprintf(
+							"%s, events[%d] %s: the turn_ended lists input %d, and the session still holds it",
+							name, i, leancopy.FormatEvent(e), seq))
+					}
 				}
+				delete(written, e.Turn)
+				delete(ending, e.Turn)
 			}
 		}
 		for _, effect := range effects {
@@ -63,15 +77,18 @@ func auditInputs(step stepFn, name string, r run) inputAudit {
 			if !ok {
 				continue
 			}
-			// The turn's end lists the inputs that started it, those a reply's request held, and
-			// those of a later call unless they wait again.
-			want := append(slices.Clone(next.Started), next.Taken...)
-			if end.Code != agentsession.CodeCostLimit && next.Session != agentsession.SessionClosing {
-				want = append(want, next.Joined...)
+			// The driver writes turn_ended from this list; a later event must not change it.
+			if ending[next.Turn] && !slices.Equal(written[next.Turn], end.Inputs) {
+				out.faults = append(out.faults, fmt.Sprintf(
+					"%s, events[%d] %s: the turn's end is re-emitted as %v, and it was written as %v",
+					name, i, leancopy.FormatEvent(e), end.Inputs, written[next.Turn]))
 			}
+			written[next.Turn] = slices.Clone(end.Inputs)
+			ending[next.Turn] = true
+			want := append(slices.Clone(next.Started), next.Taken...)
 			if !slices.Equal(end.Inputs, want) {
 				out.faults = append(out.faults, fmt.Sprintf(
-					"%s, events[%d] %s: the turn's end lists %v, and its rule lists %v",
+					"%s, events[%d] %s: the turn's end lists %v, and the state's listed inputs are %v",
 					name, i, leancopy.FormatEvent(e), end.Inputs, want))
 			}
 		}
@@ -92,14 +109,10 @@ func auditInputs(step stepFn, name string, r run) inputAudit {
 // the cancelled request again.
 func stepCancelReturnsInputs(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
 	next, effects := agentsession.Step(s, e)
-	cut := func(code agentsession.TurnCode, from agentsession.State) bool {
-		return code == agentsession.CodeCancelled && len(from.Joined) > 0 &&
-			from.Session != agentsession.SessionClosing
-	}
 	out := make([]agentsession.Effect, len(effects))
 	for i, effect := range effects {
-		if end, ok := effect.(agentsession.EndTurn); ok && cut(end.Code, next) {
-			end.Inputs = append(slices.Clone(next.Started), next.Taken...)
+		if end, ok := effect.(agentsession.EndTurn); ok && end.Code == agentsession.CodeCancelled {
+			end.Inputs = slices.Clone(next.Started)
 			effect = end
 		}
 		out[i] = effect
@@ -107,26 +120,42 @@ func stepCancelReturnsInputs(s agentsession.State, e agentsession.Event) (agents
 	if len(out) == 0 {
 		out = nil
 	}
-	if te, ok := e.(agentsession.TurnEnded); ok && cut(te.Code, s) && s.Phase != agentsession.Idle &&
-		te.Turn == s.Turn && te.Seq > s.Seq && !s.Lost {
-		next.Waiting = append(slices.Clone(s.Joined), next.Waiting...)
-	}
 	return next, out
 }
 
+// stepRecomputesAtRecord plants the race the design refuses: the split of a turn's inputs is
+// computed again at its turn_ended, from the session state by then. A close that commits between
+// the end and its record then returns an input the record lists to the waiting list.
+func stepRecomputesAtRecord(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
+	next, effects := agentsession.Step(s, e)
+	te, ok := e.(agentsession.TurnEnded)
+	if !ok || s.Lost || te.Seq <= s.Seq || s.Phase != agentsession.Ending || te.Turn != s.Turn {
+		return next, effects
+	}
+	if te.Code == agentsession.CodeCostLimit || s.Session == agentsession.SessionClosing {
+		// The inputs the end listed are returned to the waiting list.
+		next.Waiting = append(slices.Clone(s.Taken), next.Waiting...)
+	}
+	return next, effects
+}
+
 // Every committed wake input of the generated valid runs and of the saved schedules is listed by
-// exactly one turn_ended or still held by the session; every EndTurn lists what its code's rule
-// lists. The same check fails on a step that returns a cancelled turn's joined inputs to the
-// waiting list.
+// exactly one turn_ended record or still held by the session, and no record lists an input the
+// session still holds. The same check fails on a step that drops a cancelled turn's joined inputs
+// from its record, and on one that splits the turn's inputs again at the record.
 func TestNoInputLost(t *testing.T) {
-	var real, planted inputAudit
+	var real inputAudit
+	planted := map[string][]string{}
+	controls := map[string]stepFn{"a cancelled turn drops its joined inputs": stepCancelReturnsInputs,
+		"the split is computed again at the record": stepRecomputesAtRecord}
 	check := func(name string, r run) {
 		got := auditInputs(agentsession.Step, name, r)
 		real.faults = append(real.faults, got.faults...)
 		real.admitted += got.admitted
 		real.listed += got.listed
-		got = auditInputs(stepCancelReturnsInputs, name, r)
-		planted.faults = append(planted.faults, got.faults...)
+		for control, step := range controls {
+			planted[control] = append(planted[control], auditInputs(step, name, r).faults...)
+		}
 	}
 	for seed := seedBase; seed < seedBase+seedCount; seed++ {
 		check(fmt.Sprintf("seed %d", seed), generateValid(seeded(seed), runLength))
@@ -141,9 +170,13 @@ func TestNoInputLost(t *testing.T) {
 		t.Fatalf("UNKNOWN: %d wake inputs taken, %d listed, so the check saw nothing",
 			real.admitted, real.listed)
 	}
-	if len(planted.faults) == 0 {
-		t.Fatal("the planted step that returns a cancelled turn's joined inputs to the waiting list passes the check")
+	for control := range controls {
+		if len(planted[control]) == 0 {
+			t.Errorf("the planted step (%s) passes the check", control)
+			continue
+		}
+		t.Logf("the planted step (%s) broke the rule %d times, first: %s", control,
+			len(planted[control]), planted[control][0])
 	}
-	t.Logf("followed %d wake inputs, %d listed by a turn_ended; the planted step broke the rule %d times, first: %s",
-		real.admitted, real.listed, len(planted.faults), planted.faults[0])
+	t.Logf("followed %d wake inputs, %d listed by a turn_ended record", real.admitted, real.listed)
 }

@@ -122,7 +122,7 @@ def EndsTurnAfterAllResults (st : State → Event → State × List Effect) : Pr
     hasOpen s.calls id = true →
     (∀ c ∈ (st s (.toolResult q id r)).1.calls, c.status = .done) →
     (∃ c ∈ (st s (.toolResult q id r)).1.calls, c.turn = s.turn ∧ c.endsTurn = true) →
-    ∃ who, (st s (.toolResult q id r)).2 = [.endTurn .done s.taken who] ∧
+    ∃ who ins, (st s (.toolResult q id r)).2 = [.endTurn .done ins who] ∧
       ∃ c ∈ (st s (.toolResult q id r)).1.calls, c.id = who ∧ c.turn = s.turn ∧ c.endsTurn = true
 
 /-- `limitKillsRunning`, in three parts. A cost limit on the starting or running turn emits the
