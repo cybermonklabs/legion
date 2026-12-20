@@ -7,6 +7,7 @@ import json
 import re
 import zlib
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 
 
 REFERENCE_SET_ISSUE = "INFRA-4896"
@@ -32,6 +33,11 @@ _QUERY_FIELDS = {
     "caller": str, "held_out": bool, "unreadable": list, "pool": dict,
 }
 _PART_FIELDS = {"a": {"host": str, "opened": list}, "b": {"named": list}, "c": {"opened": list}}
+# From version 3 a row records when its query was asked and where it was read from, and the
+# header the hash of the judge prompt its pool was graded with: the 12-digit JudgePrompt.hash
+# (quality_judge.py) that each of its stored judgments carries.
+_ASKED_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z")
+_PROMPT_HASH = re.compile(r"[0-9a-f]{12}")
 _GZIP_ERRORS = (OSError, EOFError, zlib.error)
 
 
@@ -140,6 +146,8 @@ class Query:
     opened: list[str] = field(default_factory=list)
     named: list[str] = field(default_factory=list)
     context: dict | None = None
+    asked_at: str | None = None
+    source: str | None = None
 
     def context_text(self):
         return self.context["text"] if self.context and self.context["found"] else ""
@@ -256,6 +264,14 @@ def read_set(data: bytes, issue: str) -> QuerySet:
     if "version" in meta and (type(version) is not int or version < 1):
         faults.append("header version: expected a positive integer")
     has_context = type(version) is int and version >= 2
+    sourced = type(version) is int and version >= 3
+    if sourced:
+        hash_ = meta.get("judge_prompt_hash")
+        if "judge_prompt_hash" not in meta:
+            faults.append("header: missing judge_prompt_hash")
+        elif not isinstance(hash_, str) or not _PROMPT_HASH.fullmatch(hash_):
+            faults.append("header judge_prompt_hash: expected the judge prompt's 12 lowercase hex digits, "
+                          "as its judgments carry them")
     if has_context:
         based_on = meta.get("based_on")
         if not isinstance(based_on, dict) or type(based_on.get("version")) is not int:
@@ -287,7 +303,7 @@ def read_set(data: bytes, issue: str) -> QuerySet:
         part = row.get("part")
         if part == "a":
             part_a += 1
-        _check_row(row, label, rule, has_context, faults)
+        _check_row(row, label, rule, has_context, sourced, faults)
         rows.append(row)
     if issue == REFERENCE_SET_ISSUE and "frozen_at" in meta and part_a < 300:
         faults.append(f"part (a): {part_a} queries, fewer than the required 300 for a frozen reference set")
@@ -300,11 +316,12 @@ def read_set(data: bytes, issue: str) -> QuerySet:
         opened=row["opened"] if row["part"] in ("a", "c") else [],
         named=row["named"] if row["part"] == "b" else [],
         context=row.get("context") if has_context else None,
+        asked_at=row["asked_at"] if sourced else None, source=row["source"] if sourced else None,
     ) for row in rows]
     return QuerySet(meta, queries)
 
 
-def _check_row(row, label, rule, has_context, faults):
+def _check_row(row, label, rule, has_context, sourced, faults):
     part = _string(row.get("part"))
     _check_fields(row, label, _QUERY_FIELDS | _PART_FIELDS.get(part, {}), faults)
     if isinstance(row.get("part"), str) and part not in _PART_FIELDS:
@@ -348,6 +365,23 @@ def _check_row(row, label, rule, has_context, faults):
                 for name in ("session_id", "call_id", "called_at", "matches"):
                     if name not in context:
                         faults.append(f"{label}: missing context.{name}")
+    if sourced:
+        _check_fields(row, label, {"asked_at": str, "source": str}, faults)
+        if isinstance(row.get("asked_at"), str) and not _utc_time(row["asked_at"]):
+            faults.append(f"{label}: asked_at must be a UTC time such as 2026-12-01T10:00:00Z")
+        if isinstance(row.get("source"), str) and not row["source"].strip():
+            faults.append(f"{label}: source must not be empty")
+
+
+def _utc_time(text):
+    """Whether text is a real UTC time written as YYYY-MM-DDTHH:MM:SS[.ffffff]Z."""
+    if not _ASKED_AT.fullmatch(text):
+        return False
+    try:
+        datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _check_fields(obj, label, fields, faults, prefix=""):

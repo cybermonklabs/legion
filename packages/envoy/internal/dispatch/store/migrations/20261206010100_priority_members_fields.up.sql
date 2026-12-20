@@ -1,3 +1,4 @@
+-- replaces: 20261206010100_priority_members_fields.up.sql sha256:49c0357769b88ff54be7c31a1e10d6a6d84eb56023c212dba6f8183acb8741c0
 -- 20261206010100_priority_members_fields.up.sql — the issue fields that GET /api/v1/priorities
 -- counts, narrows to a project and climbs from, and the newest-event pair it dates each priority
 -- by, stored on each row of `priority_members` (20261203101732), and the recompute that writes
@@ -19,7 +20,7 @@
 -- inserts, from the issue as it reads it under the table's advisory lock, so every row a trigger or
 -- a fill writes from now on carries them. A row written before this migration holds them null
 -- until the fill whose progress row 20261206010102 creates writes them, and the read reads them
--- only once that fill has recorded itself done (api/priority_members_fill.go,
+-- only once that fill has recorded itself done (api/priority_queries.go,
 -- priorityMembersFieldsFilled).
 --
 -- The other functions here are those of the triggers 20261206010101 creates and of the lock they
@@ -32,23 +33,38 @@
 -- 20261206010101 set (priority_members_mark_exclusive, 20261206010000). Until 20261206010101
 -- creates the triggers and makes `events_session_title` take the lock, the one function of this
 -- migration a trigger calls is the recompute, which takes the lock exclusive as 20261203101732's
--- did, so no writer takes it shared. What each trigger writes, which mode of the lock each writer
--- takes and why no deadlock forms, at any stop of the deploy, is written once, in
--- cmd/dispatch/README.md, "Database migrations", the paragraphs of 20261206010100 to
--- 20261206010103, of 20261206010000 and of the lock of priority_members.
+-- did, so no writer takes it shared. What each trigger writes, each writer's lock mode and why
+-- no deadlock forms are owned by the lock commentary in
+-- 20261206010101_priority_members_fields_trigger.up.sql.
 --
 -- The release before names its own columns of `priority_members` in every statement it sends, and
 -- writes no row of it, so it serves beside these columns. A rollback to it leaves them, and its
 -- writes still fire the triggers, which keep them.
 --
--- Locks and pre-deploy census: the `alter table` adds nullable columns with no default, which
--- writes the catalog alone and reads and rewrites no row, and the rest are `create function`, so
--- the census exempts the migration from `pgmigrate.CensusTableLimit`. It holds `priority_members`
+-- Locks: `alter table` adds nullable columns with no default, writing only the catalog and
+-- reading and rewriting no row; the remaining statements create functions. It holds `priority_members`
 -- ACCESS EXCLUSIVE for the catalog write alone, under a 500ms `lock_timeout` shorter than
 -- `deadlock_timeout`, and locks no other existing table: a write of `issues` or `priority_tuples`
 -- reaches `priority_members` only at its commit, after the locks of its own table, so a migration
 -- that also locked `issues` would wait for a writer that waits for it. The triggers are therefore
 -- 20261206010101's, a migration of its own.
+--
+-- Fill operation and its final deletion of orphaned rows:
+-- 20261206010102_priority_members_fields_fill.up.sql.
+-- Once both fills' records read `done`, the full read and the summary take the seven from the
+-- table (`priorityReadQuery`, `prioritySummaryQuery`), probing `events_issue_key_seq_key` for an
+-- issue whose stored pair does not name its event of `last_seq`, as the read over `issues` does;
+-- until the fields' fill is done they send the read over `issues` that this release's predecessor
+-- sends (`priorityReadIssuesQuery`, `prioritySummaryIssuesQuery`), and the three paths answer the
+-- same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers`,
+-- `TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns`).
+-- `graphcensus.CensusPriorityMembers` compares the seven of each row with its issue's too,
+-- printing `census: priority_members fields_differing=N` and a bounded sample of differing rows
+-- (`graphcensus.readPriorityMemberFieldsDiffs`, bounded by `graphcensus.reportedDifferences`).
+-- A rollback leaves the columns, the functions and the triggers, which
+-- keep the rows right whichever build writes.
+-- replaces: 20261206010100_priority_members_fields.up.sql sha256:56d486d9f13e1738183bd1b236d9bb6d846a5b801d8ad041b03d112ac2c0659b
+
 set local lock_timeout = '500ms';
 
 alter table priority_members

@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "redial",
+    srcs = ["redial.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/redial",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "redial_test",
+    srcs = ["redial_test.go"],
+    deadline = 900,  # keep
+    embed = [":redial"],
+    tags = ["x86_64"],
+)
