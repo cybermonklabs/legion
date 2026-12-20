@@ -568,10 +568,11 @@ func (s *statusFramePage) readOne(what string) {
 	case hocuspocusAuthType:
 		s.tokenAnswers++
 	case hocuspocusStatelessType:
-		payload, err := encoding.NewDecoder(message[read:]).ReadVarString()
+		frame, err := decodeRoomFrame(message)
 		if err != nil {
 			s.t.Fatalf("read the payload of the room's stateless message %x: %v", message, err)
 		}
+		payload := frame.stateless
 		// The stateless line writes the payload as a JSON string, which holds any text on one
 		// line and reads back the same in Go and in the browser's TypeScript, UTF-8 text alone.
 		if !utf8.ValidString(payload) {

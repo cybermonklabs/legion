@@ -56,17 +56,18 @@ const answerDeadline = 2 * time.Minute
 // roomFrame is one websocket frame a room sent, read far enough to say what it carries and
 // measured as it crossed the socket.
 type roomFrame struct {
-	tag     uint64 // the Hocuspocus outer tag
-	sync    int    // the sync message's type on a sync frame, -1 on any other tag
-	message []byte // the sync message a sync frame carried, nil on any other tag
-	bytes   int    // the whole frame, the document's name and the tag included
+	tag       uint64 // the Hocuspocus outer tag
+	sync      int    // the sync message's type on a sync frame, -1 on any other tag
+	message   []byte // the sync message a sync frame carried, nil on any other tag
+	stateless string // the payload a stateless frame carried, empty on any other tag
+	bytes     int    // the whole frame, the document's name and the tag included
 }
 
 // decodeRoomFrame reads message, one whole binary message a room sent, as the Hocuspocus framing
 // Dispatch serves carries it (service.go sets HocuspocusFraming): the document's name, the outer
-// tag, and on a sync frame the sync message, whose type it reads. It reads bytes rather than a
-// socket, so the frames a row reads off a socket and the frames it reads off what the server
-// wrote to one (documentFrame) are read alike.
+// tag, on a sync frame the sync message, whose type it reads, and on a stateless frame its payload.
+// It reads bytes rather than a socket, so the frames a row reads off a socket and the frames it
+// reads off what the server wrote to one (documentFrame) are read alike.
 func decodeRoomFrame(message []byte) (roomFrame, error) {
 	frame := roomFrame{sync: -1, bytes: len(message)}
 	decoder := encoding.NewDecoder(message)
@@ -78,10 +79,15 @@ func decodeRoomFrame(message []byte) (roomFrame, error) {
 		return roomFrame{}, fmt.Errorf("read the tag: %w", err)
 	}
 	frame.tag = tag
-	if tag == hocuspocusSync {
+	switch tag {
+	case hocuspocusSync:
 		frame.message = decoder.RemainingBytes()
 		if frame.sync, _, err = ygsync.ReadSyncMessage(frame.message); err != nil {
 			return roomFrame{}, fmt.Errorf("read the sync message: %w", err)
+		}
+	case hocuspocusStatelessType:
+		if frame.stateless, err = decoder.ReadVarString(); err != nil {
+			return roomFrame{}, fmt.Errorf("read the stateless payload: %w", err)
 		}
 	}
 	return frame, nil

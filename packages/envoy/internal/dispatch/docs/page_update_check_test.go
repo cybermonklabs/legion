@@ -251,10 +251,11 @@ func pageRefusalMessages(t *testing.T, lines []string) (pairs [][2]uint64, state
 		}
 		switch kind {
 		case hocuspocusStatelessType:
-			payload, e := encoding.NewDecoder(message[n:]).ReadVarString()
+			frame, e := decodeRoomFrame(message)
 			if e != nil {
 				t.Fatal(e)
 			}
+			payload := frame.stateless
 			if !strings.HasPrefix(payload, contracts.DocumentUpdateRefusedMessagePrefix) {
 				continue
 			}
