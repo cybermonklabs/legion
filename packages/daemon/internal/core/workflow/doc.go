@@ -491,11 +491,11 @@
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the
 //     phase its start recorded, else the phase of its place on its task's line; phase(T) where
 //     r.Claim is "", no run is found, or it records no phase and its place is off the line. current
-//     says rolePlace(T, r.Role) is T's place, r's run, where one is found, is T's run at T's place,
-//     reported is phase(T), and at step, runsAt(step, r.Role): a report is current for the step T
-//     stands at only as the report of that step, never as the late report of another step of T (one
-//     a plan version took off T's line, or one T does not stand at), though its role runs a step at
-//     that phase elsewhere.
+//     says r's run, where one is found, is T's run at T's place, reported is phase(T), and at step,
+//     runsAt(step, r.Role): a report that names a run is current for the step T stands at only as
+//     the report of that step, never as the late report of another step of T (one a plan version
+//     took off T's line, or one T does not stand at), though its role runs a step at that phase
+//     elsewhere.
 //  10. Not current: the report left its phase where (stoodAt(T) is at') the merger reports at
 //     verifying while MergerOwed, or else at' is not admitted, some role works at' (a running
 //     task's step there, or a step held for its children there) and r.Role is none of them; and in

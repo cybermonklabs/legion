@@ -54,11 +54,10 @@ def worker (s : State) (r : Report) : String :=
 
 abbrev reported (s : State) (r : Report) : Phase := reportedPhase s r (stands s r)
 
-/-- `current` (doc.go rule 9), as the copy tests it: the report of the step its task stands at, of the role that works it
-and, where it names a run, on the task's run of that step. -/
+/-- `current` (doc.go rule 9), as the copy tests it: where the report names a run, it is the task's run of the step the
+task stands at. -/
 abbrev current (s : State) (r : Report) : Bool :=
-  place s r == (task s r).«at» &&
-    (!(reportedRun s r).2 || (reportedRun s r).1.task == (task s r).id && (reportedRun s r).1.place == (task s r).«at») &&
+  (!(reportedRun s r).2 || (reportedRun s r).1.task == (task s r).id && (reportedRun s r).1.place == (task s r).«at») &&
     reported s r == stands s r && (stands s r != StepPhase || runsAt s StepPhase r.role)
 
 /-- `lateReview` (doc.go rule 14b), as the copy tests it. -/

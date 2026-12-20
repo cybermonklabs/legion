@@ -33,8 +33,8 @@ func stepRoleReport(claim, task string, entry int64) Report {
 		Commit: "h1", Verdict: VerdictPass, Summary: "clean"}
 }
 
-// A report is current for the step its task stands at only as the report of that step: its role
-// works that step and the run it names is the task's run of it. linter-2's late pass of t's linter
+// A report that names a run is current for the step its task stands at only as the report of that
+// step: the run it names is the task's run of it. linter-2's late pass of t's linter
 // step, read on that run (entries equal, so rule 8 does not fence it), does not pass t's checker step,
 // whose worker reported nothing, whether a plan version took the linter step off t's line or it still
 // stands after the checker step. It is refused HANDOFF_NOT_CURRENT_PHASE (the linter works phase step

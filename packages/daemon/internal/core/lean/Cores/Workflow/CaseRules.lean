@@ -784,23 +784,21 @@ theorem reportedPhase_rule (s : State) (r : Report) (stands : Phase) :
         cases stepOf (s.tasks.getD ti default) run.place <;> rfl
     · simp [hp]
 
-/-- doc.go rule 9, current: rolePlace(T, r.Role) is T's place, r's run, where one is found, is T's run at T's place,
-reported is phase(T), and at step, runsAt(step, r.Role) (INFRA-6532 D1, 2026-12-20: the report of the step T stands at,
-never the late report of another step of T). -/
+/-- doc.go rule 9, current: r's run, where one is found, is T's run at T's place, reported is phase(T), and at step,
+runsAt(step, r.Role) (INFRA-6532 D1, 2026-12-20: a report that names a run is current only as the report of the step T
+stands at, never the late report of another step of T). -/
 def IsCurrent (s : State) (t : Task) (r : Report) : Prop :=
-  rolePlaceOf t r.role = t.«at» ∧ (ownRun s r).all (fun run => run.task == t.id && run.place == t.«at») = true ∧
+  (ownRun s r).all (fun run => run.task == t.id && run.place == t.«at») = true ∧
     reportedOf s r (phaseOf t) = phaseOf t ∧ (phaseOf t = StepPhase → RunsAt s StepPhase r.role)
 
 instance (s : State) (t : Task) (r : Report) : Decidable (IsCurrent s t r) := by unfold IsCurrent; infer_instance
 
 /-- `report`'s `current` (Step.lean, `report`) is doc.go's. -/
 theorem current_rule (s : State) (t : Task) (r : Report) :
-    (rolePlace t r.role == t.«at» &&
-        (!(reportedRun s r).2 || (reportedRun s r).1.task == t.id && (reportedRun s r).1.place == t.«at») &&
+    ((!(reportedRun s r).2 || (reportedRun s r).1.task == t.id && (reportedRun s r).1.place == t.«at») &&
         reportedPhase s r (standing t) == standing t && (standing t != StepPhase || runsAt s StepPhase r.role)) =
       decide (IsCurrent s t r) := by
-  rw [Bool.eq_iff_iff, decide_eq_true_iff, reportedPhase_rule, standing_rule, runsAt_rule, rolePlace_rule,
-    reportedRun_rule]
+  rw [Bool.eq_iff_iff, decide_eq_true_iff, reportedPhase_rule, standing_rule, runsAt_rule, reportedRun_rule]
   unfold IsCurrent
   cases ownRun s r <;> by_cases h : phaseOf t = StepPhase <;> simp [h, Option.all, and_assoc]
 
@@ -808,15 +806,14 @@ theorem current_rule (s : State) (t : Task) (r : Report) :
 2026-12-19, #10082 design row 3, option (iii)): no task whose owed start has no run, refused or held for its agent,
 makes the report's role current. `runsAt_before` keeps every answer a task that runs its step gave. -/
 theorem current_needs_run (s : State) (t : Task) (r : Report)
-    (hc : (rolePlace t r.role == t.«at» &&
-        (!(reportedRun s r).2 || (reportedRun s r).1.task == t.id && (reportedRun s r).1.place == t.«at») &&
+    (hc : ((!(reportedRun s r).2 || (reportedRun s r).1.task == t.id && (reportedRun s r).1.place == t.«at») &&
         reportedPhase s r (standing t) == standing t && (standing t != StepPhase || runsAt s StepPhase r.role)) =
       true) (hs : standing t = StepPhase) :
     ∃ u ∈ s.tasks, u.state = TaskRunning ∧
       (stepOf u u.«at»).any (fun step => step.phase == StepPhase && step.role == r.role) = true ∧
       RunsItsStep s u r.role := by
   rw [current_rule, decide_eq_true_iff] at hc
-  exact hc.2.2.2 (by rw [← standing_rule]; exact hs)
+  exact hc.2.2 (by rw [← standing_rule]; exact hs)
 
 /-! ## The scope of a report (doc.go:402-407) -/
 
