@@ -48,15 +48,15 @@ var ErrRoomBehindHead = fmt.Errorf("%w: the document's room is behind its durabl
 // (Service.documentRemoved).
 var ErrDocumentDeleted = errors.New("docs: the document is deleted")
 
-// errRoomDroppedRefusal refuses a run of a room instance that has dropped an update the gate
-// refused (gateAppend, roomCursor.refusalDropped): the instance holds that update and the store
-// never will, and every later update of the instance can build on it, so nothing of the instance
-// is stored from then on, a joined writer's flush and the update the writer derived included. It
-// is ErrServiceUnavailable for a joined writer's caller: the retry reads the document again and
-// forks it from the store. A settlement ends on it as it ends on the refusal itself
+// errRoomDroppedRefusal refuses a run of a room instance that holds an update the store never
+// will (gateAppend, roomCursor.refusalDropped): the gate refused it, or ygo logged it unobserved
+// (classifyDrained). Every later update of the instance can build on it, so nothing of the
+// instance is stored from then on, a joined writer's flush and the update the writer derived
+// included. It is ErrServiceUnavailable for a joined writer's caller: the retry reads the document
+// again and forks it from the store. A settlement ends on it as it ends on the refusal itself
 // (settlement.abandon). The room's own persistence takes it for the drop it makes already
 // (appendRoomTx): its call returns nil, and it starts no second close.
-var errRoomDroppedRefusal = fmt.Errorf("%w: the document's room holds an update the store refused, so nothing more of that room is stored", ErrServiceUnavailable)
+var errRoomDroppedRefusal = fmt.Errorf("%w: the document's room holds an update the store never will, so nothing more of that room is stored", ErrServiceUnavailable)
 
 // appendKind is which rule the gate applies to an append (gateAppend).
 type appendKind int
@@ -287,14 +287,18 @@ func updateAge(observed time.Time) time.Duration {
 // Every run of a room instance is judged here, whichever path stores it: the room's own batch and
 // the bytes it parks (appendRoomTx), a joined writer's flush, the update a live write derives, a
 // settlement's repair and the block-id backfill's stamp (appendUpdatesTx). A run is refused whole
-// (errRoomDroppedRefusal), for either kind and before any other rule, when the instance has
-// dropped an update this gate refused (roomCursor.refusalDropped): nothing of the instance is
-// stored from then on, whatever the document's delete or issue read now, after the restore or the
-// reopen that lifted the refusal included. The mark is taken under the document's lock
-// (appendRoomTx) and read here under it, so a writer that takes the lock after the refusal finds
-// the mark whether or not the refused update has left the room's queue yet. An append that names
-// no instance - the update the room's observer recorded no class for, a cold write's own update
-// (coldFork) - has no cursor, is not gated and has no mark to read.
+// (errRoomDroppedRefusal), for either kind and before any other rule, when the instance holds an
+// update the store never will (roomCursor.refusalDropped), one this gate refused or one ygo logged
+// unobserved (classifyDrained): nothing of the instance is stored from then on, whatever the
+// document's delete or issue read now, after the restore or the reopen that lifted the refusal
+// included. A refusal's mark is taken under the document's lock (appendRoomTx) and read here under
+// it, so a writer that takes the lock after the refusal finds the mark whether or not the refused
+// update has left the room's queue yet. The room's drain marks an instance for an unobserved
+// commit under the room's deliver and without that lock: that commit is never queued, and the
+// drain marks the instance before it queues any later class of it, so no writer finds a later
+// class of the instance without the mark. An append that names no instance - the update the
+// room's observer recorded no class for, a cold write's own update (coldFork) - has no cursor, is
+// not gated and has no mark to read.
 //
 // A run, of either kind, of a room instance that was loaded before a delete the document has had
 // since is refused whole as well (ErrDocumentDeleted), whether the document's restore has
