@@ -128,6 +128,28 @@ func TestTheDecisionBlockIsTheFirstInTheDocumentWhateverItsWaitingType(t *testin
 	}
 }
 
+// The decision block of a text is found by its opener as the markdown writes it: an id holding a
+// space, which the markdown writes quoted (pmdoc.TypedBlockIDAttribute); an opener that holds the
+// id alone, ending at the closing brace; and not an earlier block whose longer id begins with the
+// text's id.
+func TestTheDecisionBlockIsFoundByItsOpenerAsTheMarkdownWritesIt(t *testing.T) {
+	const head = "# Plan\n\n"
+	for _, test := range []struct {
+		name, id, before, block string
+	}{
+		{name: "an id written quoted", id: "a b", block: ":::ask{id=\"a b\" urgency=\"med\" multiple=\"false\"}\nWhich store?\n:::\n"},
+		{name: "an opener with no other attribute", id: "blk", block: ":::ask{#blk}\nWhich store?\n:::\n"},
+		{name: "after a longer id", id: "blk", before: ":::ask{#blk2}\nWhich shelf?\n:::\n\n", block: ":::ask{#blk}\nWhich store?\n:::\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := Document{Name: "plan", Markdown: head + test.before + test.block + "\nThe rest.\n", BlockID: test.id}
+			if at, want := document.place(), len(head)+len(test.before); at != want {
+				t.Errorf("the decision block of %q is at %d, want the block at %d:\n%s", test.id, at, want, document.Markdown)
+			}
+		})
+	}
+}
+
 // A thread's text and the writer's text are cut at their limits.
 func TestEntriesAreCut(t *testing.T) {
 	long := strings.Repeat("x", entryLimit+10)
