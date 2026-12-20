@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  When a pull request moves after a task passes, the daemon returns the implementation or rejoins
+  the attester. If a review approval no longer covers the current head, the daemon starts the
+  review again. A return still waits for any verification in progress.
+time: 2026-12-22T00:10:44Z
+custom:
+  Issue: INFRA-6532

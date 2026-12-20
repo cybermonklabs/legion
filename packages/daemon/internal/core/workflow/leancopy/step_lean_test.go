@@ -4371,7 +4371,106 @@ func stepCases() []stepCase {
 			events: []workflow.Event{settleFixpointPasses(), workflow.NewSettle(5)},
 			check:  settleFixpointLeft(1, 1, workflow.TaskRunning, workflow.WaitJoin),
 		},
+		{
+			name: "pull_moved_returns", start: pullMovedHead(), events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a := states[0].Tasks[0]; a.State != workflow.TaskRunning || a.Wait != "" || a.Pass != 1 {
+					t.Fatalf("the settle left a %s, wait %q, Pass %d; want it returned, Pass 1", a.State, a.Wait, a.Pass)
+				}
+			},
+		},
+		{
+			name: "approval_behind_reenters", start: approvalBehindHead(), events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.Wait != "" || m.At != 1 {
+					t.Fatalf("the settle left m %s, wait %q, at %d; want its review entered again", m.State, m.Wait, m.At)
+				}
+			},
+		},
+		{
+			name: "approval_held_reenters", start: approvalHeldHead(), events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				s := states[0]
+				if z := s.Tasks[0]; z.State != workflow.TaskRunning || z.Wait != "" || z.At != 2 {
+					t.Fatalf("the settle left z %s, wait %q, at %d; want its review entered again", z.State, z.Wait, z.At)
+				}
+				want := (workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h1", Person: true})
+				if len(s.Rows) != 1 || !reflect.DeepEqual(s.Rows[0].Decision, want) {
+					t.Fatalf("the settle left z's review rows %+v; want approval %+v", s.Rows, want)
+				}
+			},
+		},
+		{
+			name: "pull_moved_unready_waits_for_join", start: pullMovedUnreadyHead(), events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a := states[0].Tasks[1]; a.State != workflow.TaskRunning || a.Wait != workflow.WaitJoin || a.Pass != 1 ||
+					a.JoinAttempt != 1 {
+					t.Fatalf("the settle left a %s, wait %q, Pass %d, attempt %d; want it returned to wait for its join, attempt 1",
+						a.State, a.Wait, a.Pass, a.JoinAttempt)
+				}
+				for _, f := range effects[0] {
+					if (f.Kind == workflow.EffectOweTask || f.Kind == workflow.EffectAwaitAgent) && f.Owe.Task == "a" {
+						t.Fatalf("the settle emitted %s for a while its input n runs", f.Kind)
+					}
+				}
+			},
+		},
 	}
+}
+
+func pullMovedHead() workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}
+	return workflow.State{Attests: true, RunningAgentsKnown: true,
+		Tasks: []workflow.Task{{ID: "a", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskPassed,
+			PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []workflow.Input{{Key: "head:a", Head: "h1"}},
+			ReadComparedKnown: true, PullState: workflow.PullRequestOpen, PullHead: "h2"}},
+		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true,
+			Phase: workflow.Implementing}}}
+}
+
+// pullMovedUnreadyHead is pullMovedHead where a also needs n, which implements and runs again: a's join is not ready
+// (the core table's pullHeadMovedUnready, the copy's Faults/MovedStartsUnready.unreadyCase).
+func pullMovedUnreadyHead() workflow.State {
+	s := pullMovedHead()
+	impl := s.Tasks[0].Line[0]
+	s.Tasks[0].Needs = []string{"n"}
+	s.Tasks[0].JoinedInputs = []workflow.Input{{Key: "head:a", Head: "h1"}, {Key: "n", Head: "hn"}}
+	s.Tasks = append([]workflow.Task{{ID: "n", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskRunning, Pass: 1,
+		PassedHead: "hn", JoinedHead: "hn"}}, s.Tasks...)
+	s.Runs = append(s.Runs, workflow.Run{Task: "n", Place: 1, Role: workflow.Implementer, Claim: "i-n", Entry: 2, Given: true,
+		Phase: workflow.Implementing})
+	return s
+}
+
+func approvalBehindHead() workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}
+	return workflow.State{Attests: true, RunningAgentsKnown: true,
+		Tasks: []workflow.Task{
+			{ID: "d", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskDone, PassedHead: "hd", JoinedHead: "hd"},
+			{ID: "m", Line: []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "r"},
+				{Phase: workflow.Merging, Role: workflow.Merger, Claim: "m"}}, At: 1, State: workflow.TaskRunning,
+				Wait: workflow.WaitAttestation, Needs: []string{"d"}, JoinedHead: "h1",
+				JoinedInputs:      []workflow.Input{{Key: "d", Head: "hd"}, {Key: "head:m", Head: "h1"}},
+				ReadComparedKnown: true, ReadCompared: []workflow.Input{{Key: "d", Head: "hd"}}, PullHead: "h2"}},
+		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Reviewer, Claim: "r", Entry: 1, Given: true,
+			Phase: workflow.Reviewing}},
+		Rows: []workflow.Row{{Task: "m", Place: 1, Role: workflow.Reviewer, Completed: 5, Commit: "h1",
+			Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h1"}}}}
+}
+
+func approvalHeldHead() workflow.State {
+	return workflow.State{Generation: 3, Attests: true, RunningAgentsKnown: true,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h1", Repo: "o/r", Number: 12, Task: "z", MergeState: workflow.MergeStateClean},
+		Tasks: []workflow.Task{{ID: "z", Line: []workflow.LineStep{
+			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true},
+			{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "r"},
+			{Phase: workflow.Merging, Role: workflow.Merger, Claim: "m"}}, At: 2,
+			State: workflow.TaskRunning, Wait: workflow.WaitAttestation, PassedHead: "h1", JoinedHead: "h1",
+			JoinedInputs: []workflow.Input{{Key: "head:z", Head: "h1"}}, ReadComparedKnown: true,
+			PullState: workflow.PullRequestOpen, PullHead: "h1"}},
+		Runs: []workflow.Run{{Task: "z", Place: 2, Role: workflow.Reviewer, Claim: "r", Entry: 1, Given: true, Phase: workflow.Reviewing}},
+		Rows: []workflow.Row{{Task: "z", Place: 2, Role: workflow.Reviewer, Completed: 5,
+			Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h1", Person: true}}}}
 }
 
 func settleFixpointImpl() workflow.LineStep {
