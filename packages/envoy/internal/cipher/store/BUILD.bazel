@@ -46,6 +46,7 @@ go_test(
         "browser_sessions_test.go",
         "dispatch_scopes_writes_test.go",
         "dsn_refusal_test.go",
+        "earlier_texts_test.go",
         "grantlog_test.go",
         "guards_search_path_test.go",
         "iam_test.go",

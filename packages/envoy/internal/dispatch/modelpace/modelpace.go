@@ -230,6 +230,21 @@ func (c *Caller) Reserve(ctx context.Context, promptRunes, replyBound int) (*Res
 	}
 }
 
+// PerMinute is the most tokens a minute the caller's share serves: the smaller of its
+// deployment's rate and its own ceiling, 0 where neither paces it. The answerer's log line of a
+// run's steps names it beside what the run's calls drew.
+func (c *Caller) PerMinute() int {
+	c.pacer.mu.Lock()
+	defer c.pacer.mu.Unlock()
+	tokens := 0
+	for _, b := range c.buckets {
+		if b.paced() && (tokens == 0 || b.perMinute < tokens) {
+			tokens = b.perMinute
+		}
+	}
+	return tokens
+}
+
 // ReserveError is a call Reserve refused: why (Err, which it unwraps to) and how long the call
 // waited first, on the pacer's clock.
 type ReserveError struct {

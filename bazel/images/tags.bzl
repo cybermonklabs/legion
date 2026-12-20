@@ -12,6 +12,9 @@ of the digest is a new tag and a new key.
 
 IMAGE_TAGS = {
     "//bazel/images:ci_busybox": "ghcr.io/cybermonklabs/legion/ci:busybox-1.37-a7dbc319",
+    "//bazel/images:ci_clickhouse_server": "ghcr.io/cybermonklabs/legion/ci:clickhouse-server-26.8.34.13-8b28eb09",
     "//bazel/images:ci_nats_2_10": "ghcr.io/cybermonklabs/legion/ci:nats-2.10-5498ba57",
-    "//bazel/images:ci_pgvector_textsearch": "ghcr.io/cybermonklabs/legion/ci:pgvector-textsearch-6f31c588",
+    "//bazel/images:ci_nats_2_15_4_alpine": "ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-alpine-fa092d22",
+    "//bazel/images:ci_pgvector_textsearch": "ghcr.io/cybermonklabs/legion/ci:pgvector-textsearch-62290c15",
+    "//bazel/images:ci_redpanda_connect": "ghcr.io/cybermonklabs/legion/ci:connect-4.123.0-ab320197",
 }

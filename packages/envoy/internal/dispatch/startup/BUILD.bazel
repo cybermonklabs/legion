@@ -18,11 +18,14 @@ go_test(
     name = "startup_test",
     timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 30.5 s
     srcs = [
+        "delivery_rank_cutover_test.go",
         "parallel_rule_test.go",
         "started_test.go",
     ],
     data = [
         "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",  # keep
+        # delivery_rank_cutover_test.go runs the cutover migration's rollback script by hand.
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":startup"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
@@ -30,7 +33,10 @@ go_test(
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

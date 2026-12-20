@@ -5,6 +5,7 @@ go_test(
     name = "smoke_test",
     timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 116.6 s
     srcs = [
+        "envoyinfra_test.go",
         "listener_test.go",
         "rdsbundle_test.go",
         "subject_not_deployed_test.go",
