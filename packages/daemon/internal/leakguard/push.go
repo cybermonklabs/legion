@@ -176,8 +176,9 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	// plan reads the destination's visibility and what the push adds (Guard.planPush) once: before
 	// the shared check in a partial clone, after it in any other.
 	plan := sync.OnceValues(func() (*pushRead, error) { return g.planPush(ctx, req, what) })
+	var remotes []string
 	if rulesErr == nil && rules != nil {
-		if remotes := g.pushPromisors(ctx, req); len(remotes) > 0 {
+		if remotes = g.pushPromisors(ctx, req); len(remotes) > 0 {
 			read, err := plan()
 			if err != nil {
 				return err
@@ -216,6 +217,13 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	if read == nil {
 		return nil
 	}
+	if len(remotes) > 0 {
+		// The push was listed before the shared check, which can fetch a tip of the destination
+		// into the clone (Guard.relistPush).
+		if err := g.relistPush(ctx, req, read); err != nil {
+			return &SetupFailure{What: what, Why: pushReadFailed, Err: err}
+		}
+	}
 	pass := rules.newPass(ctx)
 	if err := g.pushRecords(ctx, req, read, pass.add); err != nil && pass.err == nil {
 		return &SetupFailure{What: what, Why: pushReadFailed, Err: err}
@@ -234,10 +242,13 @@ func (g *Guard) planPush(ctx context.Context, req PushRequest, what string) (*pu
 	return g.readPush(ctx, req, what, slug)
 }
 
-// pushRead is what the guard reads of a push before its records (Guard.readPush): objects, the
-// tag objects, blobs and trees the destination holds at its refs (Guard.advertised); and updates,
-// the commits each update would add (Guard.pushCommits).
+// pushRead is what the guard reads of a push before its records (Guard.readPush): tips, the
+// destination's advertised tips, and not and objects, the commits the clone holds of them as
+// rev-list exclusions and the tag objects, blobs and trees it holds at them (Guard.advertised);
+// and updates, the commits each update would add, listed with not (Guard.pushCommits).
 type pushRead struct {
+	tips    []string
+	not     string
 	objects []string
 	updates [][]pushCommit
 }
@@ -260,11 +271,10 @@ func (r *pushRead) held() map[string]bool {
 // parent's scratch repository once the commits are listed, the scratch's last use.
 func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string) (*pushRead, error) {
 	read := &pushRead{}
-	var not string
 	var parent parentHistory
 	if req.addsObjects() {
 		var err error
-		if not, read.objects, err = g.advertised(ctx, req.Dir, req.URL); err != nil {
+		if read.tips, read.not, read.objects, err = g.advertised(ctx, req.Dir, req.URL); err != nil {
 			return nil, &SetupFailure{What: what, Why: "the destination's refs could not be read", Err: err}
 		}
 		if slug != "" {
@@ -274,6 +284,7 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string
 			}
 		}
 	}
+	not := read.not
 	updates, err := g.pushCommits(ctx, req, not, parent)
 	var walk *parentWalkError
 	switch {
@@ -290,6 +301,36 @@ func (g *Guard) readPush(ctx context.Context, req PushRequest, what, slug string
 	}
 	read.updates = updates
 	return read, nil
+}
+
+// relistPush lists read's commits again where the clone now holds more of the destination's tips
+// than when they were listed (Guard.readPush): the shared check fetches a tip of the destination
+// the clone lacks, such as its default branch's, before it reads the push, and a push listed
+// before that fetch would hold commits the destination already has. The commits each update keeps
+// are those a listing with the new exclusions finds, in its order, that the first listing found
+// too, so that a commit the fork parent holds stays out; the parent's scratch is gone by now.
+// Where the clone holds no more tips, nothing is listed again.
+func (g *Guard) relistPush(ctx context.Context, req PushRequest, read *pushRead) error {
+	not, objects, _, err := g.commitTips(ctx, req.Dir, read.tips, fetchesNothing)
+	if err != nil || not == read.not {
+		return err
+	}
+	for i, update := range req.Updates {
+		if update.deletion() {
+			continue
+		}
+		listed, err := g.commits(ctx, req, not, update, parentHistory{})
+		if err != nil {
+			return err
+		}
+		first := make(map[string]bool, len(read.updates[i]))
+		for _, commit := range read.updates[i] {
+			first[commit.id] = true
+		}
+		read.updates[i] = slices.DeleteFunc(listed, func(commit pushCommit) bool { return !first[commit.id] })
+	}
+	read.not, read.objects = not, objects
+	return nil
 }
 
 // pushReadFailed is the setup failure of a read of what a push adds: the listing of its commits
