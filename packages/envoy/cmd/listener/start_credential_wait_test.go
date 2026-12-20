@@ -500,13 +500,13 @@ func heldFinish[T any](t *testing.T, clock *heldWaits, returned <-chan T, what s
 }
 
 // heldReads is the held fake as the start counts its bound on it and an edge listener's read of the
-// stream arms its deadline on it (natsStart.clock, edgeStreamPresent): each deadline WithTimeout
+// stream arms its deadline on it (natsStart.clock, streamReader.present): each deadline WithTimeout
 // arms, the read's, is recorded in armed from its arm until its cancel, both under mu, which
 // heldWaits.pending holds while it reads the fake. The start's waits between tries are armed on the
 // fake itself (bus.WithStartClock), and a connect asks for one only once its read has returned and
 // cancelled its deadline, so each deadline the fake holds is told for one or the other, exactly,
 // where their lengths would not tell them apart: a wait after a refusal grows to 10 s
-// (credentialRetryCap in internal/bus), and the read's deadline is 10 s (edgeStreamRead).
+// (credentialRetryCap in internal/bus), and the read's deadline is 10 s (streamRead).
 type heldReads struct {
 	*clocktest.Fake
 	mu    sync.Mutex
@@ -614,7 +614,7 @@ func listenerTries(t *testing.T, server *testnats.Server) []*natsserver.ConnInfo
 // places among those it took, counted from 1, holdBack names, which it holds back unanswered, so the
 // server leaves each unanswered, as a JetStream that never answers it does. An edge listener's
 // connect sends two such requests a try, the bus's read of the deployed subjects and then the
-// start's read of the stream (edgeStreamPresent), so place 2 is the first try's read of the stream.
+// start's read of the stream (streamReader.present), so place 2 is the first try's read of the stream.
 type streamResponder struct {
 	mu       sync.Mutex
 	took     int
@@ -821,7 +821,7 @@ func edgeStartRun(t *testing.T, uri string) (config.Service, *edgeGrant) {
 // and /livez 204, and the start waits 1, 2, 4 and 8 s between its first five tries, and the 10 s
 // cap after them, the server recording one try, closed, before each wait. The server reloads an
 // authorization that admits the nkey 20 s after the first try on the start's clock (heldStart); the
-// start then connects and finds the stream (edgeStreamPresent), and /healthz answers as on main.
+// start then connects and finds the stream (streamReader.present), and /healthz answers as on main.
 // Without the wait the start ends with the refusal after the ten tries, a second apart, that a
 // start without the wait makes on the wall clock, before it asks the start's clock for any wait,
 // and /healthz answers 200 "starting" throughout.
@@ -870,7 +870,7 @@ func TestAnEdgeListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 }
 
 // TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream: an edge listener's start reads the stream
-// (edgeStreamPresent) inside its credential wait (bus.WithStartCheck), so a grant that refuses the
+// (streamReader.present) inside its credential wait (bus.WithStartCheck), so a grant that refuses the
 // read, as a server that has yet to reload the edge's grant refuses it, is waited out under the same
 // bound as a refusal of the connect. The server admits the edge's nkey throughout and refuses its
 // publish to the stream's info request until it reloads a grant that holds it. The first case
@@ -882,7 +882,7 @@ func TestAnEdgeListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 // key and the read's refusal, every try closed on the server. Without the wait over the read, the
 // start ends at the first refusal, before any wait. The third case holds the wait to refusals: a
 // stream the server does not hold ends the start at its first try, before any wait. The fourth
-// drives the read's own deadline (edgeStreamRead), which the start arms on its clock: a read the
+// drives the read's own deadline (streamRead), which the start arms on its clock: a read the
 // server never answers ends there, 10 s after the first try on the start's clock and not before,
 // and the start ends at once on that read's error, which is no refusal, as main's start ends on
 // it: main's step exits 1 at a line naming the read and no credential.
@@ -975,7 +975,7 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 	// The read's deadline is armed on the start's clock: the server runs no JetStream, and the
 	// test's responder answers the connect's read of the deployed subjects at once and holds back
 	// the start's read of the stream, which the server so leaves unanswered. A nanosecond short of
-	// edgeStreamRead the read still waits; at it, the read ends with its context's deadline, no
+	// streamRead the read still waits; at it, the read ends with its context's deadline, no
 	// refusal, and the start ends at once rather than waiting it out, as main's start ends on such
 	// an error, the one try closed.
 	t.Run("a read the server never answers ends the start at its deadline", func(t *testing.T) {
@@ -987,23 +987,23 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 		run.beginStep(cfg, edge, start, clock, testnats.SeedOnly(rig.seed))
 
 		read := run.nextRead(t, clock)
-		if read.at != 0 || read.wait != edgeStreamRead {
-			t.Fatalf("the edge listener's read of the stream armed a deadline %s ahead at %s on the start's clock, want %s ahead at its first try", read.wait, read.at, edgeStreamRead)
+		if read.at != 0 || read.wait != streamRead {
+			t.Fatalf("the edge listener's read of the stream armed a deadline %s ahead at %s on the start's clock, want %s ahead at its first try", read.wait, read.at, streamRead)
 		}
 		responder.awaitHeldBack(t, 1)
 		clock.fake.Set(read.deadline.Add(-time.Nanosecond))
 		if still := clock.read(); still == nil || !still.deadline.Equal(read.deadline) {
-			t.Fatalf("the edge listener's read of the stream no longer waited a nanosecond short of its deadline, %s after its first try on the start's clock: %s", edgeStreamRead, clock.reading())
+			t.Fatalf("the edge listener's read of the stream no longer waited a nanosecond short of its deadline, %s after its first try on the start's clock: %s", streamRead, clock.reading())
 		}
 		read.end()
 
-		got, waits := run.finish(t, clock, edgeStreamRead)
+		got, waits := run.finish(t, clock, streamRead)
 		if len(waits) != 0 {
 			t.Fatalf("the edge listener's start waited %v between its tries after its read of the stream ran out, want it to end at once: error %v", waits, got.err)
 		}
 		const readFailed = "edge mode: read the " + bus.Stream + " stream: "
-		if got.took != edgeStreamRead || !errors.Is(got.err, context.DeadlineExceeded) || !strings.Contains(fmt.Sprint(got.err), readFailed) {
-			t.Fatalf("the edge listener's start ended %s after its first try on its clock with %v, want at the read's deadline, %s, with the read's own end naming %q", got.took, got.err, edgeStreamRead, readFailed)
+		if got.took != streamRead || !errors.Is(got.err, context.DeadlineExceeded) || !strings.Contains(fmt.Sprint(got.err), readFailed) {
+			t.Fatalf("the edge listener's start ended %s after its first try on its clock with %v, want at the read's deadline, %s, with the read's own end naming %q", got.took, got.err, streamRead, readFailed)
 		}
 		if refusal := start.refusal.Load(); refusal != nil {
 			t.Fatalf("the start reported the end of its read of the stream as a refusal of its credential: %s", *refusal)
@@ -1016,10 +1016,10 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 }
 
 // TestAnEdgeListenerStartWaitsOutAnAuthorizationRefusalItsReadMeetsAsTheConnectionsLastError: a
-// refusal can reach an edge listener's read of the stream (edgeStreamPresent) as the connection's
+// refusal can reach an edge listener's read of the stream (streamReader.present) as the connection's
 // last error rather than as the read's own: the server takes the edge's user away while the read
 // waits for an answer it will never get, so the read ends on a connection the server refused, whose
-// last error is the authorization violation. edgeStreamPresent wraps that error, so the start waits
+// last error is the authorization violation. streamReader.present wraps that error, so the start waits
 // it out as it waits out a refusal of the connect: it logs the refusal at WARN and asks its clock
 // for a wait (heldStart), and /healthz names that error meanwhile. It completes once the server
 // admits the user again. With the last error formatted rather than wrapped, the start ended at that
@@ -1029,7 +1029,7 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 // (startResponderEdgeServer) answers the stream's info requests in its place, the connect's read of
 // the deployed subjects at once, and holds back the first try's read of the stream. So the read
 // waits on the responder's silence, its deadline armed on the start's clock and not reached, the
-// server takes the user away, the refusal reaches edgeStreamPresent as the connection's last
+// server takes the user away, the refusal reaches streamReader.present as the connection's last
 // error, and the start waits it out. The start's connects log through the logger the test hands
 // them (bus.WithLogger), so the row reads their WARN without swapping the process's default
 // logger, and redial at once (bus.WithPromptReconnect), so the second refusal, which closes the

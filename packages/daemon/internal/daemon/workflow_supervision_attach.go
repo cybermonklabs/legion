@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -79,8 +78,15 @@ func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID 
 	return written, nil
 }
 
+// newOutbox is the daemon's outbox over this runtime: its stores and Dispatch, and the workflow
+// core's doors (owedTaskDelivered, deliverCorePoint) on the daemon's one clock (clockNow), which the
+// engine and the core's runner read: a point's row is due at the point's runner time, so the
+// core-point lane that lists and claims it reads the same clock, a test's moved clock included
+// (outbox.coreNow). Every other lane reads the wall clock, as the store writes those rows due at
+// the database's now(), and so do its timers (outbox.timers), since a test's clock fires none of
+// its own.
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
-	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
+	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
 	return runner
@@ -170,6 +176,14 @@ func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
 // plan's own reader (plan.recordedRepository), set before supervision was built, so the hold is
 // never left reading an issue whose record nothing can answer for.
 //
+// The release passes and a release's teardown read the claims' machines through the outbox's one
+// reading of them (outbox.stopViewsOf, supervision.issueStopViews), the update round's reader of
+// every supervised machine, including retired claims (claimStopViews). The passes merge the owed
+// pause stops it reads with the store's stopped rows (pods.IdleView.PauseStops); the teardown
+// reads it again, for owed stops and a decision in flight, just before the transaction that
+// commits the release reads the store's stopped rows itself (outbox.releaseIssue,
+// store.Store.CommitIssueRelease).
+//
 // The idle view's record half — what the record holds of each claim's role, which the reminder
 // hold asks of a claim that works the open phase (record.PhaseOwed) — is the workflow's record
 // read in the view's own transaction (record.FillIdleClaims), handed to the store here since the
@@ -194,4 +208,5 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	// The idle rule for a pod with no live claim runs, so it ends a start's wait for a pod built
 	// before the start's role (outbox.idleReleases).
 	w.outbox.idleReleases = true
+	w.outbox.pauseStopViews = supervision.issueStopViews
 }

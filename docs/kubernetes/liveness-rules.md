@@ -33,6 +33,41 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   sighting.
   A pod that provisions for twenty minutes is one launch, not a launch failure per boot timeout,
   and a launcher that has not connected after provisioning ended still fails the launch.
+  A running sighting extends nothing while the repository cache cannot serve the pod's fill
+  (`cacheWontServe`, `internal/runtime/sandbox/relaunch.go`).
+  That reading applies only to a pod whose disk is new, not a kept volume, which may hold an
+  earlier pod's clone that `workspace-init` uses without the cache.
+  It also applies only while the cache's pod has not been ready at any moment since the running
+  `workspace-init` attempt began (for an attempt the kubelet restarted, since the pod started, as a
+  restart keeps a clone an earlier attempt filled), so that attempt can still be doing nothing but
+  asking the cache.
+  The cache cannot serve once the wait has seen it `failing` (its pod failed, or its container
+  waits on `CrashLoopBackOff` or another failure reason of the kubelet's), and stays so through the
+  moments a crash-looping container runs, until the cache is ready.
+  It also cannot serve once it has stayed `starting` (its pod not scheduled, or its volume not
+  bound) for `workspace.CacheStartTimeout`, 10 minutes.
+  The launch then fails `worker_boot_timeout_seconds` after its last running sighting with a cache
+  that could still serve, or at its start bound when it saw none, and names the cache.
+  The claim's three tries then fail within about three boot timeouts (30 minutes at a 600 s boot
+  timeout), and the claim fails.
+  A launch that finds the issue's pod still before its launchers and filling a clone of another
+  repository than the launch's replaces that pod.
+  No launcher of that pod has run since its init containers began, so no role's process runs in
+  it.
+  The pod in its place fills the issue's repository from that repository's cache.
+  The two names of a configured rename count as one repository.
+
+- An operator's or the controller's stop of a claim whose start is in flight cancels that start
+  before it waits for the claim's machine, as a suspension does, unless the stop cannot act: the
+  claim is a tree's root, which only its tree's close ends, or the stop is the controller's and the
+  operator's suspension holds the claim.
+  A stop of the controller's own claim cancels nothing either, because the runtime can refuse to
+  release the controller's pod.
+  The cut launch's error names the stop (`supervise.ErrStartStopped`), so an outbox start row whose
+  launch it cut finishes rather than being retried over the claim the stop retired.
+  A stop, suspension, resume or retry of theirs that does wait for a decision in progress logs
+  `supervise: this request waits for the decision the claim's machine is making`, naming the
+  request and the decision.
 
 - The wait runs inside whatever asked for the launch, and a start row asks from the outbox, on the issue's own lifecycle lane:
   only that issue's later lifecycle rows — its stops, suspensions and later starts
@@ -97,10 +132,23 @@ A graceful stop of a role sends that role's launcher a stop frame for the record
 The launcher sends SIGTERM to that role's process, and SIGKILL once the stop grace passes (`endGeneration`, `launcher/process.go`).
 It ends that role's process alone: the issue's other roles run on in the pod, which stays.
 Before a new generation of a role starts, the daemon sends the same stop to a launcher still running an earlier generation of it.
-Two generations of a role never run side by side (`relaunch`, `internal/runtime/sandbox/relaunch.go`).
 That role's next generation runs in the same issue pod, unless that pod is gone or must be replaced first, and works in the working copy its step names: its task's, which that task's other roles share.
 Its Secret is `<sandbox>-<role>-boot`, holding its launcher token and gh bundle.
 The issue's release, close or pod replacement deletes the issue pod.
+
+An older process can still hold its worker stream after the runtime reported it gone.
+At the newer generation's first hello, the daemon tells the older connection to stop and keeps the newer process refused until that connection closes.
+The shim ends its wrapped process within its five-second stop grace; the newer process binds on its next hello.
+The older connection's close is fenced by its generation, so it does not probe or close the claim's current process.
+While the newer process waits, its registration deadline is held without spending a launch failure or starting another generation.
+Once the older connection closes, the newer launch gets a whole registration window from that close.
+The daemon asks the older connection for its state, again at each RPC timeout until it answers, and closes it if it sends nothing for two minutes after its stop frame.
+TCP keepalive and Linux's two-minute `TCP_USER_TIMEOUT` also end a connection whose far end acknowledges nothing.
+An older connection that sends any line in that two-minute window is kept, and after five minutes the daemon writes one `LEGION FLEET ALERT` with `case=newer_process_refused`, the claim and both generations.
+A person must end that older process on its node.
+Previous launches' boot-token hashes stay in the daemon's database, so even after a daemon restart a stale shim is told to stop before its connection closes.
+A shim from an older image may ignore that stop frame before its hello is acknowledged, until its pod runs the newer image.
+A token no launch minted is refused without a stop frame: it could belong to another project's daemon or a restored database, so that shim keeps running.
 
 A role that dies mid-task, a phase worker or an architect, is relaunched by the daemon itself.
 It starts again as the same agent one generation later, on the session it recorded.
@@ -131,6 +179,7 @@ The daemon applies the wake as any agent wake: it marks a live claim for the mes
 Of the agents that the daemon, the operator or the controller suspended, a wake starts again only one suspended as `released` ([Idle release](idle-release.md#idle-release)).
 After a close, that agent must also be the worker of an open production check between looks (`CheckWakeOf`, `internal/workflow/check_wait.go`), or an agent that a retro after the close uses.
 Through a retro after a close, a wake also starts the agent of that retro and a closed tree root's architect that the close suspended (`retroWake`, `internal/workflow/retro.go`).
+A tree root's architect that its own exit suspended (`suspendedBy: exit`) is started again by the same wakes as a released claim: a message published to its role topic, a message to its session or on a topic it follows, a notice the daemon holds for it, and a task (`listenerWakeExited`, `internal/workflow/wake.go`; `exitWake`, `internal/daemon/wake.go`).
 After its stop, an Envoy direct message to that session is stored for the stopped session, and a person's targeted Dispatch message to it is recorded `queued`: the listener stores it, or Dispatch publishes it on the session's agent subject itself when no store of the listener's holds the session.
 The session reads either message if the claim is resumed within the stream's 72 hours.
 The delete names the ended process's own registration rather than a moment alone, because the claim can be relaunched under the same session id, after a death by the very decision that asks for the stop and after a suspension by a later wake or resume of the agent the claim records (a start that names another agent than the one the claim records leaves the session behind and starts one of its own):
