@@ -259,18 +259,20 @@ func TestManifestEqualsLsTree(t *testing.T) {
 // A cache stopped while it copies manifests ends the copies and logs none of them as failed, so no
 // line of a cache's stop names a commit: the stop is the cache's own, not a failure of the copy.
 // The stop comes as the cache lists the commits to copy (the runner's rev-list, which runs on),
-// so each copy after it starts with the cache's context already ended. Control: a copy that fails
-// for a cause of its own, its listing's git missing while the context lives, is still logged,
-// naming its commit.
+// so each copy after it starts with the cache's context already ended. A copy that fails for a
+// cause of its own, its listing's git missing, is still logged, naming its commit, whether the
+// cache runs on (the control: the log check can fire) or is stopped: only the stop's own error is
+// no failure.
 func TestAStoppedCacheLogsNoManifestCopyAsFailed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		stop   bool
-		logged bool
+		name             string
+		stop, missingGit bool
+		logged           bool
 	}{
-		{"stopped while it lists the commits", true, false},
-		{"a copy whose git is missing, the cache running", false, true},
+		{"stopped while it lists the commits", true, false, false},
+		{"a copy whose git is missing, the cache running", false, true, true},
+		{"a copy whose git is missing, the cache stopped", true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -285,7 +287,7 @@ func TestAStoppedCacheLogsNoManifestCopyAsFailed(t *testing.T) {
 				<-stopped
 				return result, err
 			})
-			if !tc.stop {
+			if tc.missingGit {
 				opts.Git = filepath.Join(t.TempDir(), "no-git")
 			}
 			c := start(t, opts)

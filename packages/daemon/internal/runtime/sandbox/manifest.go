@@ -645,6 +645,9 @@ func (l launch) slot() claim.Agent {
 // variables. The runtime holds no reader of its own, so a spec that carries no answer is refused:
 // read as a role that commits it would leave a review role untold its recorded commits, and read
 // as one that does not it would make every role but the architect and the controller a review role.
+// An issue pod reads its repository's repository cache, or, where its virtual block reads the
+// git cache (Virtual.GitCache), the git cache's store for its repository (GitCacheStore); a store
+// of any other form is refused before anything of the launch is written (cacheStoreRefusal).
 func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
@@ -660,14 +663,23 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
-	if spec.Role != claim.RoleController {
-		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
-	}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
 		if r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
 			l.virtual = r.sandboxConfig.Virtual
+		}
+	}
+	switch {
+	case spec.Role == claim.RoleController:
+	case l.virtual != nil && l.virtual.GitCache:
+		l.cacheURL = GitCacheStore(spec.Repository)
+	default:
+		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
+	}
+	if l.cacheURL != "" {
+		if err := cacheStoreRefusal(l.cacheURL, spec.Repository); err != nil {
+			return launch{}, refuse("%v", err)
 		}
 	}
 	if where == SandboxMicroVM {

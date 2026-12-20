@@ -33,19 +33,21 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 
 ## The cache
 
-`LEGION_REPOSITORY_CACHE_URL` names the cache the pod reads, and vwsd, `workspace-init` and the pod's manifest read it by one rule, `stockgit.IsGitServer` (`packages/stockgit`, which lattice's `vwsd` imports too):
+`LEGION_REPOSITORY_CACHE_URL` names the cache the pod reads, and the vws sidecar, `workspace-init` and the pod's manifest read it by one rule, `stockgit.IsGitServer` (`packages/stockgit`). `runtime.kubernetes.sandbox.virtual.store` chooses it: `repository-cache`, the default, or `git-cache`. The cluster's admission of a virtual pod takes two forms alone, so the daemon refuses a launch whose address is neither, before it writes anything:
 
 - `https://HOST:PORT`, with no path, is the repository cache ([The repository cache](the-repository-cache.md#the-repository-cache)).
   The sidecar and `workspace-init` take its bearer, `LEGION_REPOSITORY_CACHE_TOKEN`; `workspace-init` asks its `POST /v1/independent` for the fork point and streams its `/tar` into a checkout instead.
 
-- `git+https://HOST/…/<owner>/<repo>`, or `https://HOST/…/<owner>/<repo>` with or without `.git`, is a git cache, stock git served over HTTPS (INFRA-4651).
-  It checks the pod's GitHub lease, `LEGION_PROVISION_TOKEN`, sent as HTTP Basic auth of `x-access-token`, so neither the sidecar nor `workspace-init` is told the repository cache's bearer.
+- `git+https://git-cache.git-cache.svc.cluster.local/<owner>/<repo>`, the repository exactly as `--repo` names it, with no port, `.git` or trailing `/`, is the git cache, stock git served over HTTPS (INFRA-4651). The daemon writes this address in one place (`GitCacheStore` in `internal/runtime/sandbox`).
+  It checks the pod's GitHub lease, `LEGION_PROVISION_TOKEN`, sent as HTTP Basic auth of `x-access-token`, so neither the sidecar nor `workspace-init` is told the repository cache's bearer. `workspace-init` sends the lease to the cache's address alone and follows no redirect from it (`stockgit.Remote.Env`), so a redirect cannot carry the lease to another host.
   `workspace-init` fetches the default branch's commits from it with no tree and no blob, once a provision, where it must tell which commits are on the default branch, and runs `git merge-base --independent` over them; a checkout instead fetches the default branch from it (`git-cache-fetch`) before the delta from GitHub.
-  The address must end in the repository `--repo` names.
+  `workspace-init --virtual` holds the address to `git+https://HOST/<owner>/<repo>` with the path exactly `--repo`'s and no user information; it leaves the host free, so a test's cache on a loopback address passes the same check.
   The pod makes and waits for no repository cache. Its provisioning Secret holds the lease and, under `LEGION_REPOSITORY_CACHE_CA`, the CA the git cache's certificate chains to: `ca.crt` of the `git-cache-client` ConfigMap in the runtime's namespace, which the git cache's deploy writes (lattice's `gitcache/deploy`). The launch reads it and fails, naming the ConfigMap, before it writes anything where the ConfigMap is missing or its `ca.crt` is not one PEM CA certificate, so no such pod starts trusting no CA or the system's. The minute refresh copies it again, so a change of the ConfigMap reaches each live pod; a ConfigMap the refresh cannot read leaves the CA the Secret holds. The daemon's Role needs `get` on that ConfigMap.
   The sidecar and `workspace-init` read the CA from the same Secret path for either cache, so the sidecar mounts the same two volumes, `vws` and `provision`, for either.
 
-A git cache is `--virtual`'s alone: a checkout pod told a `git+https://` address refuses it, since the checkout's own clone from the git cache is INFRA-4651's design step 6.
+- Any other address is refused: by the daemon at launch, and by `workspace-init --virtual`, an `https://` address with a path among them.
+
+A git cache is `--virtual`'s alone. Without `--virtual`, `workspace-init` reads any `https://` address as the repository cache's, which needs that cache's bearer file: an `https://…/<owner>/<repo>` address is refused because the daemon names no `LEGION_REPOSITORY_CACHE_TOKEN_FILE` for it, and a `git+https://` address is refused as no `https://` address. The checkout's own clone from the git cache is INFRA-4651's design step 6. The daemon writes a git cache's address for a virtual pod alone.
 
 ## The two sockets
 

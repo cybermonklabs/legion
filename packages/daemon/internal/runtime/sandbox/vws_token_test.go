@@ -1,44 +1,62 @@
 package sandbox
 
 import (
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
+// testVirtualGitCache is testVirtual reading the git cache (store: git-cache).
+func testVirtualGitCache() *Virtual {
+	v := testVirtual()
+	v.GitCache = true
+	return v
+}
+
+// storeLaunches are the root's launch on each store a virtual pod reads, as prepare chooses it
+// from the virtual block: the repository cache's (testVirtual) and the git cache's
+// (testVirtualGitCache), each from its own runtime.
+func storeLaunches(t *testing.T) (k1, git launch, k1Runtime, gitRuntime *Runtime) {
+	t.Helper()
+	k1Runtime, gitRuntime = sandboxRuntime(t, virtualSandbox(testVirtual())), sandboxRuntime(t, virtualSandbox(testVirtualGitCache()))
+	return launchOf(t, k1Runtime, rootSpec(t)), launchOf(t, gitRuntime, rootSpec(t)), k1Runtime, gitRuntime
+}
+
 // The vws sidecar hands vwsd the token file of the store it reads, which vwsd tells apart by the
-// store's address alone (lattice's cmd/vwsd, openStore): a git+ URL, or an https URL with a path,
-// is the git cache, which takes the pod's GitHub lease, LEGION_PROVISION_TOKEN, as HTTP Basic;
-// any other is the repository cache, which takes its own bearer, LEGION_REPOSITORY_CACHE_TOKEN.
-// The git cache's pod is the golden root-microvm-virtual-git.json and the repository cache's is
-// root-microvm-virtual.json (TestVirtualPodShape). Neither pod names the other store's token
-// anywhere in vwsd's command line, and each names a file its provisioning volume projects.
-// workspace-init, which reads the same address by the same rule, is told the bearer's file
-// (LEGION_REPOSITORY_CACHE_TOKEN_FILE) by the repository cache's pod alone.
+// store's address alone (lattice's cmd/vwsd, openStore): the git cache's git+https store, which
+// takes the pod's GitHub lease, LEGION_PROVISION_TOKEN, as HTTP Basic, or the repository cache,
+// which takes its own bearer, LEGION_REPOSITORY_CACHE_TOKEN. Each store is the one prepare chooses
+// from the virtual block: the git cache's pod is the golden root-microvm-virtual-git.json and the
+// repository cache's is root-microvm-virtual.json (TestVirtualPodShape). Neither pod names the
+// other store's token anywhere in vwsd's command line, and each names a file its provisioning
+// volume projects. workspace-init, which reads the same address by the same rule, is told the
+// bearer's file (LEGION_REPOSITORY_CACHE_TOKEN_FILE) by the repository cache's pod alone.
 func TestVwsTokenFileFollowsTheStore(t *testing.T) {
 	t.Parallel()
 	const (
 		lease  = "LEGION_PROVISION_TOKEN"
 		bearer = "LEGION_REPOSITORY_CACHE_TOKEN"
 	)
-	r := sandboxRuntime(t, virtualSandbox(testVirtual()))
-	git := launchOf(t, r, rootSpec(t))
-	git.cacheURL = "git+https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke"
-	checkGolden(t, "root-microvm-virtual-git", launchManifest(t, r, git))
+	k1, git, k1Runtime, gitRuntime := storeLaunches(t)
+	checkGolden(t, "root-microvm-virtual-git", launchManifest(t, gitRuntime, git))
 
-	for _, tc := range []struct{ store, want, never string }{
-		{launchOf(t, r, rootSpec(t)).cacheURL, bearer, lease},
-		{"https://legion-cache.legion.svc.cluster.local:8443/", bearer, lease},
-		{git.cacheURL, lease, bearer},
-		{"https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", lease, bearer},
-		{"https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke.git", lease, bearer},
+	for _, tc := range []struct {
+		r           *Runtime
+		l           launch
+		want, never string
+	}{
+		{k1Runtime, k1, bearer, lease},
+		{gitRuntime, git, lease, bearer},
 	} {
-		l := launchOf(t, r, rootSpec(t))
-		l.cacheURL = tc.store
-		pod := r.podTemplate(l).Spec
+		pod := tc.r.podTemplate(tc.l).Spec
+		tc := struct{ store, want, never string }{tc.l.cacheURL, tc.want, tc.never}
 		if len(pod.InitContainers) == 0 || pod.InitContainers[0].Name != "vws" {
 			t.Fatalf("store %s: the init containers are %v, want vws first", tc.store, containerNames(pod.InitContainers))
 		}
@@ -79,8 +97,7 @@ func TestVwsTokenFileFollowsTheStore(t *testing.T) {
 // (root-microvm-virtual.json).
 func TestTheCacheCAIsTheProvisioningSecretsForEitherStore(t *testing.T) {
 	t.Parallel()
-	r := sandboxRuntime(t, virtualSandbox(testVirtual()))
-	k1 := launchOf(t, r, rootSpec(t))
+	k1, git, k1Runtime, gitRuntime := storeLaunches(t)
 	vwsMounts := func(pod corev1.PodSpec) []corev1.VolumeMount {
 		for _, container := range pod.InitContainers {
 			if container.Name == vwsContainer {
@@ -89,24 +106,25 @@ func TestTheCacheCAIsTheProvisioningSecretsForEitherStore(t *testing.T) {
 		}
 		return nil
 	}
-	want := vwsMounts(r.podTemplate(k1).Spec)
+	want := vwsMounts(k1Runtime.podTemplate(k1).Spec)
 	if len(want) != 2 {
 		t.Fatalf("the repository cache pod's vws mounts are %v, want two", want)
 	}
 	ca := ProvisionDir + "/" + cacheCAKey
 	for _, tc := range []struct {
-		store string
-		git   bool
+		r   *Runtime
+		l   launch
+		git bool
 	}{
-		{k1.cacheURL, false},
-		{"https://legion-cache.legion.svc.cluster.local:8443/", false},
-		{"git+https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", true},
-		{"https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", true},
-		{"https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke.git", true},
+		{k1Runtime, k1, false},
+		{gitRuntime, git, true},
 	} {
-		l := launchOf(t, r, rootSpec(t))
-		l.cacheURL = tc.store
-		pod := r.podTemplate(l).Spec
+		tc := struct {
+			store string
+			git   bool
+			pod   corev1.PodSpec
+		}{tc.l.cacheURL, tc.git, tc.r.podTemplate(tc.l).Spec}
+		pod := tc.pod
 		var sidecarCA, initCA string
 		for _, container := range pod.InitContainers {
 			if i := slices.Index(container.Command, "--cache-ca-file"); container.Name == vwsContainer && i >= 0 && i+1 < len(container.Command) {
@@ -136,6 +154,77 @@ func TestTheCacheCAIsTheProvisioningSecretsForEitherStore(t *testing.T) {
 		bearer := slices.Contains(items, corev1.KeyToPath{Key: cacheTokenKey, Path: cacheTokenKey})
 		if !slices.Contains(items, corev1.KeyToPath{Key: cacheCAKey, Path: cacheCAKey}) || bearer == tc.git {
 			t.Errorf("store %s: the provisioning volume projects %v, want the CA, and the bearer for the repository cache alone", tc.store, items)
+		}
+	}
+}
+
+// prepare takes an issue pod's store from its virtual block: the git cache's store for the pod's
+// repository (GitCacheStore) where the block reads the git cache, and the repository's
+// repository cache everywhere else, an issue the block does not name among them; the
+// controller's pod reads no cache.
+func TestPrepareTakesTheStoreTheVirtualBlockChooses(t *testing.T) {
+	t.Parallel()
+	k1, git, _, gitRuntime := storeLaunches(t)
+	repo := rootSpec(t).Repository
+	if want := GitCacheStore(repo); git.cacheURL != want {
+		t.Errorf("the git cache pod's store is %q, want GitCacheStore's %q", git.cacheURL, want)
+	}
+	if want := gitRuntime.cacheURL(CacheSandboxName(gitRuntime.project, repo)); k1.cacheURL != want {
+		t.Errorf("the repository cache pod's store is %q, want the repository cache's %q", k1.cacheURL, want)
+	}
+	token, err := claim.NewToken(testProject, "LEGION-301", claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := launchOf(t, gitRuntime, testSpec(t, token, claim.RoleArchitect, "LEGION-301"))
+	if want := gitRuntime.cacheURL(CacheSandboxName(gitRuntime.project, other.spec.Repository)); other.virtual != nil || other.cacheURL != want {
+		t.Errorf("an issue the block names no virtual workspace for reads %q (virtual %v), want the repository cache's %q", other.cacheURL, other.virtual, want)
+	}
+	if controller := launchOf(t, gitRuntime, controllerSpec(t)); controller.cacheURL != "" {
+		t.Errorf("the controller's pod reads the cache %q, want none", controller.cacheURL)
+	}
+}
+
+// A launch's store is one of the two forms the cluster admits a virtual pod with: the repository
+// cache's https://HOST[:PORT], or exactly GitCacheStore of the pod's repository. Every other
+// form, each made from those two, is refused, naming both. The rows of the git cache's form
+// are the ones the cluster's admission refuses: the https form, .git, a trailing "/", a port,
+// another host, another repository and another case. No row writes a URL of its own.
+func TestTheStoreIsOneOfTheTwoFormsTheClusterAdmits(t *testing.T) {
+	t.Parallel()
+	k1, git, _, _ := storeLaunches(t)
+	repo := rootSpec(t).Repository
+	store := GitCacheStore(repo)
+	parsed, err := url.Parse(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := parsed.Host
+	for _, tc := range []struct {
+		name, store string
+		admitted    bool
+	}{
+		{"the repository cache's address", k1.cacheURL, true},
+		{"the git cache's store, from prepare", git.cacheURL, true},
+		{"the https form of the git cache's store", strings.TrimPrefix(store, "git+"), false},
+		{"the git cache's store with .git", store + ".git", false},
+		{"the git cache's store with a trailing /", store + "/", false},
+		{"the git cache's store with a port", strings.Replace(store, host, host+":443", 1), false},
+		{"the git cache's store on another host", strings.Replace(store, host, "git-cache.example.com", 1), false},
+		{"the git cache's store of another repository", GitCacheStore(ghrepo.MustParse(repo.Owner() + "/other")), false},
+		{"the git cache's store in another case", GitCacheStore(ghrepo.MustParse(strings.ToUpper(repo.String()))), false},
+		{"the repository cache's address with a path", k1.cacheURL + "/" + repo.String(), false},
+		{"the repository cache's address with a trailing /", k1.cacheURL + "/", false},
+		{"the repository cache's address with user information", strings.Replace(k1.cacheURL, "https://", "https://user:secret@", 1), false},
+	} {
+		err := cacheStoreRefusal(tc.store, repo)
+		switch {
+		case tc.admitted && err != nil:
+			t.Errorf("%s: %q is refused: %v", tc.name, tc.store, err)
+		case !tc.admitted && (err == nil || !strings.Contains(err.Error(), "https://HOST[:PORT]") || !strings.Contains(err.Error(), store)):
+			t.Errorf("%s: %q gives %v, want a refusal naming https://HOST[:PORT] and %s", tc.name, tc.store, err, store)
+		case !tc.admitted && strings.Contains(err.Error(), "secret"):
+			t.Errorf("%s: the refusal %q quotes the user information", tc.name, err)
 		}
 	}
 }

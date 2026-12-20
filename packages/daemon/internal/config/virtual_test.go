@@ -80,6 +80,8 @@ func TestTheVirtualBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 			"runtime.kubernetes.sandbox.virtual.disk_size must be a positive Kubernetes quantity (e.g. 20Gi or 500m)"},
 		{"a listing that is neither word", "      virtual: {listing: eager}\n",
 			"runtime.kubernetes.sandbox.virtual.listing must be 'whole' or 'lazy'"},
+		{"a store that is neither word", "      virtual: {store: lattice}\n",
+			"runtime.kubernetes.sandbox.virtual.store must be 'repository-cache' or 'git-cache'"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+tc.block), noEnv)
@@ -93,18 +95,19 @@ func TestTheVirtualBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 	}
 }
 
-// The block settles to its defaults, a 64Gi disk and the whole listing, and keeps what the file
-// names. VirtualWorkspace answers for a named issue, for every issue of a named repository in any
-// case GitHub accepts, and for nothing else: an issue whose pod runs in gVisor, which the loader
-// cannot refuse for a repository's canary, is never virtual.
+// The block settles to its defaults, a 64Gi disk, the whole listing and the repository cache, and
+// keeps what the file names. VirtualWorkspace answers for a named issue, for every issue of a named
+// repository in any case GitHub accepts, and for nothing else: an issue whose pod runs in gVisor,
+// which the loader cannot refuse for a repository's canary, is never virtual.
 func TestTheVirtualBlockSettlesAndNamesItsIssues(t *testing.T) {
 	for _, tc := range []struct {
 		name, block string
 		want        VirtualConfig
 	}{
-		{"an empty block", "      virtual: {}\n", VirtualConfig{DiskSize: "64Gi", Listing: VirtualListingWhole}},
-		{"every key", "      virtual: {issues: [LEGSMOKE-9], repositories: [acme/widgets], disk_size: 128Gi, listing: lazy}\n",
-			VirtualConfig{Issues: []string{"LEGSMOKE-9"}, Repositories: []string{"acme/widgets"}, DiskSize: "128Gi", Listing: VirtualListingLazy}},
+		{"an empty block", "      virtual: {}\n", VirtualConfig{DiskSize: "64Gi", Listing: VirtualListingWhole, Store: VirtualStoreRepositoryCache}},
+		{"every key", "      virtual: {issues: [LEGSMOKE-9], repositories: [acme/widgets], disk_size: 128Gi, listing: lazy, store: git-cache}\n",
+			VirtualConfig{Issues: []string{"LEGSMOKE-9"}, Repositories: []string{"acme/widgets"}, DiskSize: "128Gi", Listing: VirtualListingLazy, Store: VirtualStoreGitCache}},
+		{"the repository cache named", "      virtual: {store: repository-cache}\n", VirtualConfig{DiskSize: "64Gi", Listing: VirtualListingWhole, Store: VirtualStoreRepositoryCache}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+tc.block), noEnv)

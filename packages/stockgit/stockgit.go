@@ -21,12 +21,12 @@ import (
 )
 
 // IsGitServer reports whether store, a store's address as vwsd's --cache-store and an issue pod's
-// LEGION_REPOSITORY_CACHE_URL name it, is a git server's: a git+ URL, or an https URL with a path.
-// Every other address, https://HOST:PORT with no path or "/" alone among them, is the repository
-// cache's Objects service.
+// LEGION_REPOSITORY_CACHE_URL name it, is a git server's: a git+https URL, the one form the
+// cluster's admission of a virtual pod takes for one. Every other address is none: the repository
+// cache's https://HOST:PORT, and every other form, which each reader of a store refuses, an https
+// URL with a path among them.
 func IsGitServer(store string) bool {
-	u, err := url.Parse(store)
-	return strings.HasPrefix(store, "git+") || err == nil && u.Path != "" && u.Path != "/"
+	return strings.HasPrefix(store, "git+https://")
 }
 
 // RepositoryURL is the address git fetches store's repository from: store with no git+ before it.
@@ -44,12 +44,14 @@ type Remote struct {
 }
 
 // Env is env with git told, for URL alone, to send Token as HTTP Basic auth of x-access-token
-// (http.<URL>.extraHeader) and to trust CAFile (http.<URL>.sslCAInfo). Each is a
-// GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pair numbered after the pairs env already counts (its
-// GIT_CONFIG_COUNT), which keep their places, and the count is replaced by the new one: a caller's
-// own pairs stay in force. So the token is in no argv and no configuration file. git applies an
-// http.<url> key to a request whose URL it names, matched by scheme, host, port and whole path
-// segments, so a fetch from another host or another repository on the same host sends neither.
+// (http.<URL>.extraHeader), to follow no redirect (http.<URL>.followRedirects=false), and to trust
+// CAFile (http.<URL>.sslCAInfo). Each is a GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pair numbered
+// after the pairs env already counts (its GIT_CONFIG_COUNT), which keep their places, and the
+// count is replaced by the new one: a caller's own pairs stay in force. So the token is in no argv
+// and no configuration file. git applies an http.<url> key to a request whose URL it names,
+// matched by scheme, host, port and whole path segments, so a fetch from another host or another
+// repository on the same host sends neither. A redirect is refused, not followed: git resolves the
+// header once, for URL, and would send it on to the host a redirect names.
 func (r Remote) Env(env []string) ([]string, error) {
 	if err := r.check(); err != nil {
 		return nil, err
@@ -67,7 +69,10 @@ func (r Remote) Env(env []string) ([]string, error) {
 		}
 		out = append(out, entry)
 	}
-	pairs := [][2]string{{"http." + r.URL + ".extraHeader", "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+r.Token))}}
+	pairs := [][2]string{
+		{"http." + r.URL + ".extraHeader", "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+r.Token))},
+		{"http." + r.URL + ".followRedirects", "false"},
+	}
 	if r.CAFile != "" {
 		pairs = append(pairs, [2]string{"http." + r.URL + ".sslCAInfo", r.CAFile})
 	}

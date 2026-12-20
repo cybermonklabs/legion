@@ -94,9 +94,16 @@ func shallowHistory(ctx context.Context, run Runner, f *virtualFetch, dir, scrat
 			return virtualHistory{}, err
 		}
 		if fetched := f.transfer(ctx, run, scratch, scratch, "--filter=tree:0", "--shallow-exclude="+defaultRef, f.url, "+"+branchRef+":"+branchRef); fetched != nil {
+			question := "whether the branch's head " + history.branch + " is a commit of " + f.defaultBranch
 			heads, err := f.heads(ctx, run, []string{history.branch})
-			if err != nil || !slices.Equal(heads, []string{history.branch}) {
-				return virtualHistory{}, fmt.Errorf("%w; %s does not hold the branch's head %s as a commit of %s either (%v)", fetched, f.cacheName(), history.branch, f.defaultBranch, err)
+			var uncached *uncachedCommit
+			switch {
+			case errors.As(err, &uncached):
+				return virtualHistory{}, fmt.Errorf("%w; %s does not hold the branch's head %s as a commit of %s either", fetched, f.cacheName(), history.branch, f.defaultBranch)
+			case err != nil:
+				return virtualHistory{}, fmt.Errorf("%w; %w", fetched, f.cacheFailure(question, err))
+			case !slices.Equal(heads, []string{history.branch}):
+				return virtualHistory{}, fmt.Errorf("%w; %s named %s when asked %s", fetched, f.cacheName(), strings.Join(heads, ", "), question)
 			}
 			history.onMain = true
 		}
@@ -156,7 +163,7 @@ func forkPoint(ctx context.Context, run Runner, f *virtualFetch, history virtual
 			boundary = slices.DeleteFunc(boundary, func(commit string) bool { return commit == uncached.commit })
 			continue
 		case err != nil:
-			return "", "", err
+			return "", "", f.cacheFailure("for the heads of "+strings.Join(boundary, ", "), err)
 		case len(heads) == 1:
 			return heads[0], "", nil
 		default:
@@ -226,12 +233,30 @@ func fetchCommit(ctx context.Context, run Runner, f *virtualFetch, dir, commit s
 	return f.transfer(ctx, run, gitDir, dir, append(args, f.url, commit)...)
 }
 
-// uncachedCommit is the repository cache's answer that it holds no commit commit: it holds the
-// default branch alone.
+// uncachedCommit is the cache's answer that it holds no commit commit: it holds the default branch
+// alone.
 type uncachedCommit struct{ commit string }
 
 func (e *uncachedCommit) Error() string {
-	return "the repository cache holds no commit " + e.commit
+	return "the cache holds no commit " + e.commit
+}
+
+// cacheRefusal is the cache's refusal of the pod's token: the repository cache's 401, or a git
+// cache's 401 or 403 (fetchFromGitCache).
+type cacheRefusal struct{ err error }
+
+func (e *cacheRefusal) Error() string { return e.err.Error() }
+
+func (e *cacheRefusal) Unwrap() error { return e.err }
+
+// cacheFailure is err, the pod's cache's failure to answer question, said as what happened: the
+// cache refused the pod's token (*cacheRefusal), or it failed. A cache's answer that it lacks a
+// commit (*uncachedCommit) is none: its callers say so themselves.
+func (f *virtualFetch) cacheFailure(question string, err error) error {
+	if refused := (*cacheRefusal)(nil); errors.As(err, &refused) {
+		return fmt.Errorf("%s refused the pod's token when asked %s: %w", f.cacheName(), question, err)
+	}
+	return fmt.Errorf("%s failed when asked %s: %w", f.cacheName(), question, err)
 }
 
 // independentHeads asks the repository cache's POST /v1/independent: of commits, those no other
@@ -264,7 +289,7 @@ func independentHeads(ctx context.Context, stream CacheStream, commits []string)
 		return nil, fmt.Errorf("read the repository cache %s's heads: %w", stream.URL, err)
 	}
 	if response.StatusCode == http.StatusUnauthorized {
-		return nil, fmt.Errorf("POST %s/v1/independent answered %s: it is not the cache whose token this pod holds", cache, response.Status)
+		return nil, &cacheRefusal{fmt.Errorf("POST %s/v1/independent answered %s: it is not the cache whose token this pod holds", cache, response.Status)}
 	}
 	if named := strings.TrimSpace(response.Header.Get(CacheRepositoryHeader)); !strings.EqualFold(named, stream.Repo.String()) {
 		return nil, fmt.Errorf("the repository cache %s is the repository cache of %q, not of %s", stream.URL, named, stream.Repo)

@@ -418,8 +418,8 @@ type MetadataConfig struct {
 }
 
 // VirtualConfig is `runtime.kubernetes.sandbox.virtual`: which microVM issue pods mount a virtual
-// workspace (VirtualWorkspace), the size of each such pod's raw block device, and how its lower
-// layer lists a commit's tree.
+// workspace (VirtualWorkspace), the size of each such pod's raw block device, how its lower
+// layer lists a commit's tree, and which store it reads the repository from.
 type VirtualConfig struct {
 	// Issues are exact issue keys.
 	Issues []string
@@ -428,6 +428,7 @@ type VirtualConfig struct {
 	// DiskSize is a positive Kubernetes quantity as the file wrote it.
 	DiskSize string
 	Listing  VirtualListing
+	Store    VirtualStore
 }
 
 // VirtualListing is how a virtual workspace's lower layer lists a commit's tree.
@@ -438,6 +439,17 @@ const (
 	VirtualListingWhole VirtualListing = "whole"
 	// VirtualListingLazy lists each directory on its first lookup.
 	VirtualListingLazy VirtualListing = "lazy"
+)
+
+// VirtualStore is the store a virtual workspace reads its repository from.
+type VirtualStore string
+
+const (
+	// VirtualStoreRepositoryCache is the repository's repository cache, the cache pod the daemon
+	// runs for it.
+	VirtualStoreRepositoryCache VirtualStore = "repository-cache"
+	// VirtualStoreGitCache is the cluster's git cache (INFRA-4651), which serves stock git.
+	VirtualStoreGitCache VirtualStore = "git-cache"
 )
 
 // VirtualWorkspace reports whether issue's pod, of repository repo, mounts a virtual workspace:
@@ -1347,7 +1359,7 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 	if err != nil {
 		return nil, err
 	}
-	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole}
+	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole, Store: VirtualStoreRepositoryCache}
 	if issues := fields["issues"]; issues != nil {
 		if block.Issues, err = readIssueKeys(issues, virtualKey+".issues"); err != nil {
 			return nil, err
@@ -1402,6 +1414,18 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 			block.Listing = VirtualListing(*listing)
 		default:
 			return nil, fmt.Errorf("%s.listing must be '%s' or '%s'", virtualKey, VirtualListingWhole, VirtualListingLazy)
+		}
+	}
+	store, err := readString(fields["store"], virtualKey+".store")
+	if err != nil {
+		return nil, err
+	}
+	if store != nil {
+		switch VirtualStore(*store) {
+		case VirtualStoreRepositoryCache, VirtualStoreGitCache:
+			block.Store = VirtualStore(*store)
+		default:
+			return nil, fmt.Errorf("%s.store must be '%s' or '%s'", virtualKey, VirtualStoreRepositoryCache, VirtualStoreGitCache)
 		}
 	}
 	return block, nil

@@ -4,12 +4,44 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 )
+
+// gitCacheHost is the git cache's Service in the cluster (INFRA-4651): git-cache in namespace
+// git-cache, which serves each repository at /<owner>/<name> on the HTTPS port.
+const gitCacheHost = "git-cache.git-cache.svc.cluster.local"
+
+// GitCacheStore is the store a virtual workspace on the git cache reads repo from, as its vws
+// sidecar's --cache-store and its workspace-init's LEGION_REPOSITORY_CACHE_URL name it:
+// git+https://<gitCacheHost>/<owner>/<name>, the repository exactly as the pod's --repo names it,
+// with no port, no .git and no trailing "/". It is the one form the cluster's admission of a
+// virtual pod takes for a git cache (agent-infra, cluster-grants/legionmicrovm.go), and the one
+// place it is written: prepare reads it, and cacheStoreRefusal holds every launch to it.
+func GitCacheStore(repo ghrepo.Repository) string {
+	return "git+https://" + gitCacheHost + "/" + repo.String()
+}
+
+// cacheStoreRefusal refuses store as an issue pod of repo's cache unless it is one of the two
+// forms the cluster admits: the repository cache's https://HOST[:PORT], with no user information,
+// path, query or fragment, or exactly GitCacheStore(repo). The refusal names both, and quotes
+// store with any user information, which can be a credential, withheld (redact.URLCredentials).
+func cacheStoreRefusal(store string, repo ghrepo.Repository) error {
+	if store == GitCacheStore(repo) {
+		return nil
+	}
+	u, err := url.Parse(store)
+	if err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Path == "" && u.RawPath == "" && !u.ForceQuery && u.RawQuery == "" && u.Fragment == "" {
+		return nil
+	}
+	return fmt.Errorf("its cache store %q is neither the repository cache's https://HOST[:PORT] nor the git cache's %s", redact.URLCredentials(store), GitCacheStore(repo))
+}
 
 // gitCacheCA is the CA the git cache's certificate chains to: ca.crt of the ConfigMap
 // git-cache-client in the runtime's namespace, which the git cache's deploy writes there. It is an

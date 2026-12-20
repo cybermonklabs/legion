@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwstest"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
@@ -85,12 +87,13 @@ func TestWorkspaceInitVirtualChecksOutWhenTheSidecarIsUnavailable(t *testing.T) 
 }
 
 // `provision --virtual` reads the cache its address names, by the rule the vws sidecar's token
-// follows (stockgit.IsGitServer): a git+https address, and an https address with a path, are the
-// git cache, which the fallback checkout fetches the default branch from with git, sending the
-// provisioning token as Basic auth and never the repository cache's bearer, which no run here is
-// told; https://HOST:PORT is the repository cache, whose stream (/tar, with its bearer) fills the
-// checkout as before. The sidecar answers UNAVAILABLE, so each run is the checkout that reads the
-// cache, and the git cache is served for every row: the repository cache's row reaches it never.
+// follows (stockgit.IsGitServer): a git+https address is the git cache, which the fallback
+// checkout fetches the default branch from with git, sending the provisioning token as Basic auth
+// and never the repository cache's bearer, which no run here is told; https://HOST:PORT is the
+// repository cache, whose stream (/tar, with its bearer) fills the checkout as before. The
+// sidecar answers UNAVAILABLE, so each run is the checkout that reads the cache, and the git cache
+// is served for every row: the repository cache's row reaches it never. An https address with a
+// path, which the cluster admits for neither, is refused (TestWorkspaceInitRefusesBeforeTouchingTheVolume).
 func TestWorkspaceInitVirtualReadsTheCacheItsAddressNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -98,7 +101,6 @@ func TestWorkspaceInitVirtualReadsTheCacheItsAddressNames(t *testing.T) {
 		store func(cache *fixturegit.GitCache) string
 	}{
 		{"git+https", func(cache *fixturegit.GitCache) string { return "git+" + cache.URL + "/acme/widgets" }},
-		{"https with a path", func(cache *fixturegit.GitCache) string { return cache.URL + "/acme/widgets" }},
 		{"the repository cache", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,5 +150,27 @@ func TestWorkspaceInitVirtualReadsTheCacheItsAddressNames(t *testing.T) {
 				t.Errorf("stdout %q, want the git cache's line %q", stdout, want)
 			}
 		})
+	}
+}
+
+// A refusal of the cache's address quotes it as the URL rule writes it (redact.URLCredentials),
+// its user information, which can be a credential, withheld, whatever form the address has, with
+// --virtual and without, before stderr's own URL rule sees it.
+func TestACacheAddressRefusalWithholdsItsUserInformation(t *testing.T) {
+	t.Parallel()
+	repository := ghrepo.MustParse(winitRepo)
+	for _, tc := range []struct {
+		address string
+		virtual bool
+	}{
+		{"git+https://x-access-token:secret@git-cache.example/acme/widgets", true},
+		{"https://x-access-token:secret@git-cache.example/acme/widgets", true},
+		{"http://x-access-token:secret@10.0.0.5:8418", false},
+	} {
+		inputs := provisionInput{repository: repository, cacheURL: tc.address}
+		err := inputs.cacheInputs(workspaceProcess{}, tc.virtual)
+		if err == nil || strings.Contains(err.Error(), "secret") || !strings.Contains(err.Error(), redact.URLCredentials(tc.address)) {
+			t.Errorf("the refusal of %s (--virtual %v) = %v, want one that quotes the address as the URL rule writes it", strings.Replace(tc.address, "secret", "<secret>", 1), tc.virtual, err)
+		}
 	}
 }

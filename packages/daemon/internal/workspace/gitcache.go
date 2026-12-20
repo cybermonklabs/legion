@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/stockgit"
@@ -49,7 +50,9 @@ func fillFromGitCache(ctx context.Context, run Runner, source issuePodSource, st
 
 // fetchFromGitCache fetches refspecs from cache into gitDir with options, within timeout, sending
 // the provisioning token as it stands now (token, which the daemon keeps fresh) as stockgit sends
-// it, for the cache's URL alone. No prompt and no askpass run, so a refusal fails the fetch at once.
+// it, for the cache's URL alone, and following no redirect. No prompt and no askpass run, so a
+// refusal fails the fetch at once. A fetch the cache answers with 401 or 403, the refusal of the
+// token, is a *cacheRefusal.
 func fetchFromGitCache(ctx context.Context, run Runner, cache GitCache, token func() (string, error), gitDir string, timeout time.Duration, options []string, refspecs ...string) error {
 	read, err := token()
 	if err != nil {
@@ -62,6 +65,11 @@ func fetchFromGitCache(ctx context.Context, run Runner, cache GitCache, token fu
 	}
 	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir}, remote.FetchArgs(append([]string{"--no-tags", "--quiet"}, options...), refspecs...))
 	result, err := runCommandTimeout(ctx, run, argv, env, filepath.Dir(gitDir), timeout)
-	_, err = checkedResult(argv, result, err)
-	return err
+	if _, err := checkedResult(argv, result, err); err != nil {
+		if strings.Contains(result.Stderr, "The requested URL returned error: 401") || strings.Contains(result.Stderr, "The requested URL returned error: 403") {
+			return &cacheRefusal{err}
+		}
+		return err
+	}
+	return nil
 }

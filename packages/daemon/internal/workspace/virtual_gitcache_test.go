@@ -3,6 +3,7 @@ package workspace
 import (
 	"maps"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -133,25 +134,57 @@ func TestVirtualFallbackFillsFromTheGitCache(t *testing.T) {
 	}
 }
 
-// A git cache that does not admit the pod's token (here: it admits another) refuses each of its
-// reads, so a provision that must ask it fails on the cache's 403 rather than mounting a fork
-// point it could not check. It is the control of the rig: the cache's admission is what lets the
-// cases above through.
-func TestVirtualOnAGitCacheThatRefusesTheToken(t *testing.T) {
+// A git cache asked whether the branch's head is one of the default branch's commits, when
+// GitHub's fetch of the branch's own commits selects none (a branch made at main, with none of its
+// own), is reported as what it did: it refused the pod's token (it admits another), it failed (its
+// server is gone), or it answered that it lacks the commit (it serves a copy of the repository
+// taken before main reached the branch's head). Only the last says the cache "does not hold" the
+// head. In none is a fork point mounted. The refusal is the rig's control: the cache's admission
+// is what lets the cases above through.
+func TestVirtualOnAGitCacheSaysWhyItCouldNotAnswer(t *testing.T) {
 	t.Parallel()
-	r := newVirtualRig(t)
-	r.gitCache = fixturegit.ServeGitCache(t, "ghs_another_token", map[string]string{"acme/widgets": r.run.remote})
-	start := r.history.git("rev-parse", "HEAD")
-	r.history.git("branch", "legion/WIDGETS-42", start)
-	r.history.push("legion/WIDGETS-42")
-	r.history.write(map[string]*string{"moved.txt": new("main moved on\n")}, "main moved on")
-	r.history.push("main")
+	for _, tc := range []struct {
+		name, says, never string
+		// setup serves the rig's git cache and answers the commit the branch is made at.
+		setup func(r *virtualRig) string
+	}{
+		{"a cache that refuses the token", "the git cache refused the pod's token", "does not hold",
+			func(r *virtualRig) string {
+				r.gitCache = fixturegit.ServeGitCache(r.t, "ghs_another_token", map[string]string{"acme/widgets": r.run.remote})
+				return r.history.git("rev-parse", "HEAD")
+			}},
+		{"a cache that is gone", "the git cache failed when asked", "does not hold",
+			func(r *virtualRig) string {
+				r.gitCache = fixturegit.ServeGitCache(r.t, testInstallationToken, map[string]string{"acme/widgets": r.run.remote})
+				r.gitCache.Stop()
+				return r.history.git("rev-parse", "HEAD")
+			}},
+		{"a cache that lacks the branch's head", "the git cache does not hold the branch's head", "refused",
+			func(r *virtualRig) string {
+				stale := filepath.Join(r.t.TempDir(), "stale.git")
+				r.history.git("clone", "--quiet", "--bare", r.run.remote, stale)
+				r.gitCache = fixturegit.ServeGitCache(r.t, testInstallationToken, map[string]string{"acme/widgets": stale})
+				head := r.history.write(map[string]*string{"after.txt": new("after the cache's copy\n")}, "after the cache's copy")
+				r.history.push("main")
+				return head
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newVirtualRig(t)
+			start := tc.setup(r)
+			r.history.git("branch", "-f", "legion/WIDGETS-42", start)
+			r.history.push("legion/WIDGETS-42")
+			r.history.write(map[string]*string{"moved.txt": new("main moved on\n")}, "main moved on")
+			r.history.push("main")
 
-	_, err := r.try()
-	if err == nil || !strings.Contains(err.Error(), "403") {
-		t.Fatalf("ProvisionVirtual on a cache that refuses the token = %v, want the cache's 403", err)
-	}
-	if len(r.mounted()) != 0 {
-		t.Errorf("vwsd mounted %v on a fork point the cache did not answer", r.mounted())
+			_, err := r.try()
+			if err == nil || !strings.Contains(err.Error(), tc.says) || strings.Contains(err.Error(), tc.never) {
+				t.Fatalf("ProvisionVirtual = %v, want an error that says %q and not %q", err, tc.says, tc.never)
+			}
+			if len(r.mounted()) != 0 {
+				t.Errorf("vwsd mounted %v on a fork point the cache did not answer", r.mounted())
+			}
+		})
 	}
 }

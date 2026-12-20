@@ -526,7 +526,8 @@ func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 		if err != nil {
 			return sandbox.SandboxConfig{}, fmt.Errorf("runtime.kubernetes.sandbox.virtual.disk_size: %w", err)
 		}
-		settled.Virtual = &sandbox.Virtual{Issues: v.Issues, Repositories: v.Repositories, DiskSize: size, LazyListing: v.Listing == config.VirtualListingLazy}
+		settled.Virtual = &sandbox.Virtual{Issues: v.Issues, Repositories: v.Repositories, DiskSize: size,
+			LazyListing: v.Listing == config.VirtualListingLazy, GitCache: v.Store == config.VirtualStoreGitCache}
 	}
 	return settled, nil
 }

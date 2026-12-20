@@ -535,6 +535,9 @@ runtime:
     #     disk_size: 64Gi              # the raw block device each such pod claims on the microvm
     #                                  # storage_class. The default is 64Gi.
     #     listing: whole               # whole or lazy. The default is whole.
+    #     store: repository-cache      # repository-cache or git-cache, the cluster's git cache
+    #                                  # (INFRA-4651), which checks each pod's GitHub lease. The
+    #                                  # default is repository-cache.
     #                                  # A change applies to each issue's next pod.
     # repository_cache:                # the cache pod of each repository a live record names, which every issue pod's feed is
     #   volume: 20Gi                   # filled from before GitHub is asked for the rest: the cache's own volume,

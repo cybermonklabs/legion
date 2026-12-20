@@ -3,6 +3,8 @@ package stockgit
 import (
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/cgi"
@@ -13,13 +15,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
-// The predicate an issue pod's vws sidecar keys its token on (Legion's vwsTokenKey), workspace-init
-// keys its --virtual provisioning on, and vwsd's openStore keys its store on: the repository
-// cache's address, with or without a trailing "/", is no git server; a git+ address, and an https
-// address with a path, with or without .git, is.
+// The predicate an issue pod's vws sidecar keys its token on (Legion's vwsTokenKey), and
+// workspace-init keys its --virtual provisioning on: a git+https address alone is a git server.
+// The repository cache's address, with or without a trailing "/", is none, and neither is an
+// https address with a path, with or without .git, nor a git+ address of another transport, each
+// of which the cluster's admission of a virtual pod refuses.
 func TestIsGitServer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -29,8 +33,11 @@ func TestIsGitServer(t *testing.T) {
 		{"https://legion-cache-acme-widgets.legion.svc:8418", false},
 		{"https://legion-cache-acme-widgets.legion.svc:8418/", false},
 		{"git+https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", true},
-		{"https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", true},
-		{"https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke.git", true},
+		{"git+https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke.git", true},
+		{"https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", false},
+		{"https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke.git", false},
+		{"git+http://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", false},
+		{"git+ssh://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", false},
 		{"", false},
 	} {
 		if got := IsGitServer(tc.store); got != tc.git {
@@ -42,8 +49,8 @@ func TestIsGitServer(t *testing.T) {
 	}
 }
 
-// Env numbers its two pairs after the caller's own, which stay where they were, and counts all
-// three. The control is the pairs numbered from zero, which takes the caller's pair's place.
+// Env numbers its three pairs after the caller's own, which stay where they were, and counts all
+// four. The control is the pairs numbered from zero, which takes the caller's pair's place.
 func TestEnvKeepsTheCallersPairs(t *testing.T) {
 	t.Parallel()
 	caller := []string{"HOME=/home/x", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.askPass", "GIT_CONFIG_VALUE_0="}
@@ -54,13 +61,15 @@ func TestEnvKeepsTheCallersPairs(t *testing.T) {
 	}
 	header := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:ghs_x"))
 	want := map[string]string{
-		"GIT_CONFIG_COUNT":   "3",
+		"GIT_CONFIG_COUNT":   "4",
 		"GIT_CONFIG_KEY_0":   "core.askPass",
 		"GIT_CONFIG_VALUE_0": "",
 		"GIT_CONFIG_KEY_1":   "http.https://cache.example/acme/widgets.extraHeader",
 		"GIT_CONFIG_VALUE_1": header,
-		"GIT_CONFIG_KEY_2":   "http.https://cache.example/acme/widgets.sslCAInfo",
-		"GIT_CONFIG_VALUE_2": "/etc/ca.pem",
+		"GIT_CONFIG_KEY_2":   "http.https://cache.example/acme/widgets.followRedirects",
+		"GIT_CONFIG_VALUE_2": "false",
+		"GIT_CONFIG_KEY_3":   "http.https://cache.example/acme/widgets.sslCAInfo",
+		"GIT_CONFIG_VALUE_3": "/etc/ca.pem",
 		"HOME":               "/home/x",
 	}
 	if got := lastValues(env); !maps.Equal(got, want) {
@@ -84,6 +93,42 @@ func TestEnvKeepsTheCallersPairs(t *testing.T) {
 	}
 	if _, err := remote.Env([]string{"GIT_CONFIG_COUNT=two"}); err == nil {
 		t.Error("Env took a GIT_CONFIG_COUNT that is no count")
+	}
+}
+
+// A redirect from the cache is refused, so the lease never reaches the host it names: Fetch from a
+// cache that redirects every request to another server, a git server trusted by the same CA that
+// serves a request with no credential too (open), fails, and that server is never asked. The
+// control is the header and CA alone, Env before it refused redirects, with git's default of
+// following the first one: the fetch goes on at the other server, which reads the lease on git's
+// requests after the first.
+func TestARedirectFromTheCacheCarriesNoLease(t *testing.T) {
+	t.Parallel()
+	target := serveGitCache(t)
+	target.open.Store(true)
+	redirector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.url+r.URL.RequestURI(), http.StatusFound)
+	}))
+	t.Cleanup(redirector.Close)
+	remote := Remote{URL: redirector.URL + "/acme/widgets", Token: target.token, CAFile: target.caFile}
+	dir := target.newRepository(t)
+	err := remote.Fetch(t.Context(), dir, target.env, []string{"--no-tags"}, "+refs/heads/main:refs/heads/main")
+	if err == nil {
+		t.Error("Fetch from a redirecting cache succeeded, want git's refusal of the redirect")
+	}
+	if got := target.authorizations("acme/widgets"); len(got) != 0 {
+		t.Errorf("the redirect's target read %q, want no request (Fetch: %v)", got, err)
+	}
+	t.Logf("Fetch from the redirecting cache: %v", err)
+
+	followed := append(slices.Clone(target.env), "GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=http."+remote.URL+".extraHeader", "GIT_CONFIG_VALUE_0=Authorization: "+basic(target.token),
+		"GIT_CONFIG_KEY_1=http."+remote.URL+".sslCAInfo", "GIT_CONFIG_VALUE_1="+target.caFile)
+	if out, err := gitIn(dir, followed, "fetch", "--no-tags", remote.URL, "+refs/heads/main:refs/heads/followed"); err != nil {
+		t.Fatalf("the control, the redirect followed, failed: %v %q", err, out)
+	}
+	if got := target.authorizations("acme/widgets"); !slices.Contains(got, basic(target.token)) {
+		t.Errorf("the control reached the redirect's target with %q, want the lease: the check cannot fail", got)
 	}
 }
 
@@ -207,14 +252,16 @@ func TestTheTokenIsInNoArgvAndNoFile(t *testing.T) {
 
 // gitCache is the git cache as its design admits readers: a real git http-backend over TLS, under
 // a certificate caFile trusts, serving acme/widgets and acme/gadgets, which hold one commit on
-// main. A request with no Authorization gets 401 and WWW-Authenticate: Basic; one with Basic auth
-// of x-access-token and token is served; every other, a Bearer token among them, gets 403. It
-// records each request's Authorization by repository.
+// main. A request with no Authorization gets 401 and WWW-Authenticate: Basic, unless the cache is
+// open (open), as a host a redirect names may be; one with Basic auth of x-access-token and token
+// is served; every other, a Bearer token among them, gets 403. It records each request's
+// Authorization by repository.
 type gitCache struct {
 	url, caFile, token string
 	// env is the environment every git of a test runs in: no system or global configuration, a
 	// home of its own, and no prompt.
-	env []string
+	env  []string
+	open atomic.Bool
 
 	mu   sync.Mutex
 	seen map[string][]string
@@ -254,6 +301,8 @@ func serveGitCache(t *testing.T) *gitCache {
 		c.mu.Unlock()
 		user, password, ok := r.BasicAuth()
 		switch {
+		case header == "" && c.open.Load():
+			backend.ServeHTTP(w, r)
 		case header == "":
 			w.Header().Set("WWW-Authenticate", `Basic realm="git-cache"`)
 			http.Error(w, "a credential is required", http.StatusUnauthorized)
@@ -305,15 +354,23 @@ func gitIn(dir string, env []string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// fileHolding is the first file under dir whose contents leaked reports, "" for none.
+// fileHolding is the first file under dir whose contents leaked reports, "" for none. A file gone
+// before the walk reads it is passed over: a fetch starts git's auto-maintenance in the
+// background, whose lock files come and go under objects/ while the walk runs.
 func fileHolding(t *testing.T, dir string, leaked func(string) bool) string {
 	t.Helper()
 	found := ""
 	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err != nil || entry.IsDir() || found != "" {
 			return err
 		}
 		body, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err == nil && leaked(string(body)) {
 			found = path
 		}

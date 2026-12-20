@@ -797,7 +797,17 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "git+http://git-cache.example/acme/widgets" },
 			code: 3,
 			says: func(*issueVolume) string {
-				return `LEGION_REPOSITORY_CACHE_URL must be an https:// or git+https:// URL with no user information (got "git+http://git-cache.example/acme/widgets")`
+				return `LEGION_REPOSITORY_CACHE_URL "git+http://git-cache.example/acme/widgets" is neither the repository cache's https://HOST[:PORT] nor a git cache's git+https://HOST/acme/widgets`
+			},
+		},
+		{
+			// The cluster admits a git cache by its git+https form alone.
+			name: "--virtual with an https LEGION_REPOSITORY_CACHE_URL with a path",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "https://git-cache.example/acme/widgets" },
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_REPOSITORY_CACHE_URL "https://git-cache.example/acme/widgets" is neither the repository cache's https://HOST[:PORT] nor a git cache's git+https://HOST/acme/widgets`
 			},
 		},
 		{
@@ -806,13 +816,42 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "git+https://git-cache.example/acme/gadgets" },
 			code: 3,
 			says: func(*issueVolume) string {
-				return `LEGION_REPOSITORY_CACHE_URL "git+https://git-cache.example/acme/gadgets" is not the address of acme/widgets on a git cache`
+				return `LEGION_REPOSITORY_CACHE_URL "git+https://git-cache.example/acme/gadgets" is not the address of acme/widgets on a git cache: git+https://HOST/acme/widgets`
+			},
+		},
+		{
+			name: "--virtual with a git cache address ending in .git",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[cacheURLEnv] = "git+https://git-cache.example/acme/widgets.git"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_REPOSITORY_CACHE_URL "git+https://git-cache.example/acme/widgets.git" is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			name: "--virtual with a git cache address ending in /",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "git+https://git-cache.example/acme/widgets/" },
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_REPOSITORY_CACHE_URL "git+https://git-cache.example/acme/widgets/" is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			name: "--virtual with a git cache address in another case",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "git+https://git-cache.example/Acme/Widgets" },
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_REPOSITORY_CACHE_URL "git+https://git-cache.example/Acme/Widgets" is not the address of acme/widgets on a git cache`
 			},
 		},
 		{
 			name: "--virtual with a git cache and no LEGION_REPOSITORY_CACHE_CA_FILE",
 			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
-			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "https://git-cache.example/acme/widgets.git" },
+			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "git+https://git-cache.example/acme/widgets" },
 			code: 3,
 			says: func(*issueVolume) string {
 				return "LEGION_REPOSITORY_CACHE_CA_FILE is not set: a git cache needs the CA its certificate chains to"

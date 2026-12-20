@@ -1117,6 +1117,8 @@ var nestedKeys = []memberGroup{
 			Description: "The size of the raw block device each virtual workspace's pod claims, on the `microvm` block's StorageClass, which holds the workspace's record of changes and its object cache."},
 		{Name: "listing", Default: "`" + string(VirtualListingWhole) + "`", RequiredBy: "no",
 			Description: "How the workspace lists a commit's tree: `whole` lists every path when it mounts, `lazy` each directory when it is first looked up."},
+		{Name: "store", Default: "`" + string(VirtualStoreRepositoryCache) + "`", RequiredBy: "no",
+			Description: "Where the workspace reads the repository from: `repository-cache`, the repository's own cache pod, or `git-cache`, the cluster's git cache at `git+https://git-cache.git-cache.svc.cluster.local/<owner>/<name>`, which checks each pod's GitHub lease and gives its CA in ConfigMap `git-cache-client`."},
 	}},
 }
 

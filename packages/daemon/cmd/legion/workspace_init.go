@@ -285,31 +285,37 @@ func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, cred
 	return inputs, nil
 }
 
-// cacheInputs reads the cache cacheURLEnv names, where it names one, by the rule the vws sidecar
-// reads it by (stockgit.IsGitServer, which internal/runtime/sandbox's vwsTokenKey keys the
-// sidecar's token on). With --virtual, a git+https:// address, or an https:// one with a path, is
-// a git cache: an https URL with no user information, which names the repository --repo names,
-// and the file of the CA its certificate chains to (repocache.CacheCAFileEnv, which must hold one
-// CA certificate); the cache checks the provisioning token, so the repository cache's bearer is not
-// read. Every other address is the repository cache's, as it is without --virtual: an https://
-// address, its bearer's file (repocache.CacheTokenFileEnv) and its CA's file. A git cache without
-// --virtual is refused as no https:// address: the checkout's clone from one is INFRA-4651's
-// design step 6.
+// cacheInputs reads the cache cacheURLEnv names, where it names one. With --virtual the address
+// is one of the two forms the cluster admits a virtual pod with: a git cache's git+https:// address
+// (stockgit.IsGitServer, the rule the vws sidecar's token follows: internal/runtime/sandbox's
+// vwsTokenKey), which gitCacheInputs reads, or the repository cache's https://HOST[:PORT], with no
+// path; every other address is refused, an https:// URL with a path among them. Without --virtual
+// the address is the repository cache's, any https:// URL, as it always was: an https:// URL with
+// a path is refused for the bearer file the daemon names for no such pod, and a git+https://
+// address as no https:// URL. The checkout's clone from a git cache is INFRA-4651's design step 6.
+// The repository cache's address needs its bearer's file
+// (repocache.CacheTokenFileEnv) and its CA's file; the git cache checks the provisioning token, so
+// no bearer is read for it. A refusal quotes the address with its user information, which can be
+// a credential, withheld (redact.URLCredentials).
 func (inputs *provisionInput) cacheInputs(ws workspaceProcess, virtual bool) error {
 	if inputs.cacheURL == "" {
 		return nil
 	}
+	shown := redact.URLCredentials(inputs.cacheURL)
 	if virtual && stockgit.IsGitServer(inputs.cacheURL) {
 		return inputs.gitCacheInputs(ws)
 	}
-	if parsed, err := url.Parse(inputs.cacheURL); err != nil || parsed.Scheme != "https" || parsed.Host == "" {
-		return fmt.Errorf("%s must be an https:// URL (got %q)", cacheURLEnv, inputs.cacheURL)
+	parsed, err := url.Parse(inputs.cacheURL)
+	if virtual && (err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.Path != "" && parsed.Path != "/") {
+		return fmt.Errorf("%s %q is neither the repository cache's https://HOST[:PORT] nor a git cache's git+https://HOST/%s", cacheURLEnv, shown, inputs.repository)
+	}
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return fmt.Errorf("%s must be an https:// URL (got %q)", cacheURLEnv, shown)
 	}
 	tokenFile, set := ws.lookup(repocache.CacheTokenFileEnv)
 	if !set {
 		return errors.New(repocache.CacheTokenFileEnv + " is not set: a repository cache needs its token")
 	}
-	var err error
 	if inputs.cacheToken, err = config.ReadSecretPointer(repocache.CacheTokenFileEnv, tokenFile); err != nil {
 		return err
 	}
@@ -327,17 +333,18 @@ func (inputs *provisionInput) cacheInputs(ws workspaceProcess, virtual bool) err
 	return nil
 }
 
-// gitCacheInputs reads a git cache's address and CA (cacheInputs). The address must end in
-// /<owner>/<name> of --repo, with or without .git, as vwsd's git store requires of the same address.
+// gitCacheInputs reads a git cache's address and CA (cacheInputs). The address is the one form
+// the cluster admits for a git cache, git+https://HOST/<owner>/<name> with the repository exactly
+// as --repo names it: no user information, no .git, no trailing "/", no query. The host is left
+// free, so a test's git cache on a loopback address serves the same check; the daemon writes the
+// cluster's own (internal/runtime/sandbox's GitCacheStore), which the admission holds the pod to.
 func (inputs *provisionInput) gitCacheInputs(ws workspaceProcess) error {
 	address := stockgit.RepositoryURL(inputs.cacheURL)
 	parsed, err := url.Parse(address)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
-		return fmt.Errorf("%s must be an https:// or git+https:// URL with no user information (got %q)", cacheURLEnv, inputs.cacheURL)
-	}
-	named := strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(parsed.Path, "/"), ".git"))
-	if !strings.HasSuffix(named, "/"+strings.ToLower(inputs.repository.String())) {
-		return fmt.Errorf("%s %q is not the address of %s on a git cache", cacheURLEnv, inputs.cacheURL, inputs.repository)
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Path != "/"+inputs.repository.String() ||
+		parsed.RawPath != "" || parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("%s %q is not the address of %s on a git cache: git+https://HOST/%s, with no user information, .git, trailing / or query",
+			cacheURLEnv, redact.URLCredentials(inputs.cacheURL), inputs.repository, inputs.repository)
 	}
 	caFile, set := ws.lookup(repocache.CacheCAFileEnv)
 	if !set {

@@ -111,6 +111,7 @@ go_test(
         "virtual_gitcache_test.go",
         "virtual_gitworktree_test.go",
         "virtual_test.go",
+        "virtual_treeless_test.go",
         "work_test.go",
         "workspace_test.go",
     ],

@@ -10,9 +10,9 @@ Two programs read the git cache through it, so both tell the cache from the repo
 
 ## What it holds
 
-- `IsGitServer`: whether a store's address is a git server's, a `git+` URL or an `https` URL with a path, or the repository cache's `https://HOST:PORT`.
+- `IsGitServer`: whether a store's address is a git server's, a `git+https://` URL, the one form the cluster's admission of a virtual pod takes for one; every other address, the repository cache's `https://HOST:PORT` among them, is none.
 - `RepositoryURL`: the address git fetches from, with no `git+` before it.
-- `Remote.Env`: a git environment that sends the token as HTTP Basic auth of `x-access-token` and trusts the cache's CA, each for the remote's URL alone, as `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs after the caller's own, so the token is in no argv and no configuration file.
+- `Remote.Env`: a git environment that sends the token as HTTP Basic auth of `x-access-token`, follows no redirect, and trusts the cache's CA, each for the remote's URL alone, as `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` pairs after the caller's own, so the token is in no argv and no configuration file, and a redirect cannot carry it to another host.
 - `Remote.FetchArgs` and `Remote.Fetch`: a `git fetch` from that URL.
 
-Its tests run a real `git http-backend` behind the cache's admission rule, with a control for each claim: a Bearer token is refused, a credential and CA scoped to every URL reach another repository, and the token is found in argv or a file where a control puts it.
+Its tests run a real `git http-backend` behind the cache's admission rule, with a control for each claim: a Bearer token is refused, a credential and CA scoped to every URL reach another repository, the token is found in argv or a file where a control puts it, and a redirect git is let follow carries the token to the host it names.

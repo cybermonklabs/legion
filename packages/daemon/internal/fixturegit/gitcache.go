@@ -1,6 +1,7 @@
 package fixturegit
 
 import (
+	_ "embed"
 	"encoding/base64"
 	"encoding/pem"
 	"net/http"
@@ -15,11 +16,19 @@ import (
 	"testing"
 )
 
+// gitCacheConfig is the git cache's settings that decide what its upload-pack serves a reader,
+// which GitCache's http-backend reads as its system configuration: a copy of lattice's, pinned and
+// held to its source by TestTheGitCacheFixtureServesTheCachesUploadPackSettings.
+//
+//go:embed gitcache.gitconfig
+var gitCacheConfig string
+
 // GitCache is the git cache (INFRA-4651) as its design admits readers: a real git http-backend
 // over TLS at 127.0.0.1, whose certificate CAFile trusts, serving each bare repository it was made
-// with at URL/<owner>/<name>. A request with no Authorization gets 401 and WWW-Authenticate:
-// Basic; one with HTTP Basic auth of x-access-token and Token is served; every other, a Bearer
-// token among them, gets 403. It records each request's path and Authorization.
+// with at URL/<owner>/<name> with the cache's own upload-pack settings (gitCacheConfig), so a
+// filter the cache refuses is refused here too. A request with no Authorization gets 401 and
+// WWW-Authenticate: Basic; one with HTTP Basic auth of x-access-token and Token is served; every
+// other, a Bearer token among them, gets 403. It records each request's path and Authorization.
 type GitCache struct {
 	// URL is the cache's base, https://127.0.0.1:<port>, under which <owner>/<name> is a
 	// repository.
@@ -27,6 +36,7 @@ type GitCache struct {
 	CAFile string
 	Token  string
 
+	server   *httptest.Server
 	mu       sync.Mutex
 	requests []GitCacheRequest
 }
@@ -42,6 +52,12 @@ type GitCacheRequest struct {
 // stops when the test ends.
 func ServeGitCache(tb testing.TB, token string, repositories map[string]string) *GitCache {
 	tb.Helper()
+	return serveGitCache(tb, token, repositories, gitCacheConfig)
+}
+
+// serveGitCache is ServeGitCache with system as the http-backend's system configuration.
+func serveGitCache(tb testing.TB, token string, repositories map[string]string, system string) *GitCache {
+	tb.Helper()
 	git, err := exec.LookPath("git")
 	if err != nil {
 		tb.Fatalf("the git cache runs a real git http-backend: %v", err)
@@ -56,9 +72,13 @@ func ServeGitCache(tb testing.TB, token string, repositories map[string]string) 
 			tb.Fatal(err)
 		}
 	}
+	config := filepath.Join(home, "gitconfig")
+	if err := os.WriteFile(config, []byte(system), 0o600); err != nil {
+		tb.Fatal(err)
+	}
 	c := &GitCache{Token: token}
 	backend := &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{
-		"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + home,
+		"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_SYSTEM=" + config, "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + home,
 	}}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		header := r.Header.Get("Authorization")
@@ -77,7 +97,7 @@ func ServeGitCache(tb testing.TB, token string, repositories map[string]string) 
 		}
 	}))
 	tb.Cleanup(server.Close)
-	c.URL = server.URL
+	c.URL, c.server = server.URL, server
 	c.CAFile = filepath.Join(tb.TempDir(), "git-cache-ca.pem")
 	if err := os.WriteFile(c.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
 		tb.Fatal(err)
@@ -90,6 +110,11 @@ func (c *GitCache) Requests() []GitCacheRequest {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.requests)
+}
+
+// Stop stops the cache before the test ends, so every later request finds no server at URL.
+func (c *GitCache) Stop() {
+	c.server.Close()
 }
 
 // Basic is the Authorization the cache admits: HTTP Basic of x-access-token and Token.

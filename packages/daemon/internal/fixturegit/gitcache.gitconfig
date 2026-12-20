@@ -1,0 +1,27 @@
+# The git cache's settings that decide what its upload-pack serves a reader: the [uploadpack],
+# [uploadpackfilter] and [transfer] sections of lattice's gitcache/image/gitconfig, the system git
+# configuration of the cache's image, at 125752c08e2f9a62edd38c4fb5572c6bb024132c on branch
+# INFRA-4651-git-cache (lattice#207), the head that allows tree:0 alone for the fork point's
+# commits-only fetch. GitCache's http-backend reads this copy (GIT_CONFIG_SYSTEM).
+# TestTheGitCacheFixtureServesTheCachesUploadPackSettings holds it to that commit
+# (gitCacheConfigPin).
+
+[uploadpack]
+	allowFilter = true
+	allowAnySHA1InWant = true
+	allowRefInWant = true
+[uploadpackfilter]
+	allow = false
+[uploadpackfilter "blob:none"]
+	allow = true
+[uploadpackfilter "blob:limit"]
+	allow = true
+[uploadpackfilter "tree"]
+	allow = true
+	maxDepth = 0
+[transfer]
+	advertiseObjectInfo = true
+[uploadpack]
+	hideRefs = refs/keep
+[transfer]
+	hideRefs = refs/keep
