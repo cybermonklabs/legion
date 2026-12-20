@@ -616,3 +616,12 @@ func sourcePath(uri string) (string, error) {
 	}
 	return filepath.FromSlash(path.Clean(u.Path)), nil
 }
+
+// LocalPath is the local path a file:// reference names, or why the reference names no file on the
+// runner (another URI, inline contents or a symlink's target).
+func (f File) LocalPath() (string, error) {
+	if f.Kind != FileURI {
+		return "", fmt.Errorf("the reference %q holds no URI", f.Name)
+	}
+	return sourcePath(f.URI)
+}
