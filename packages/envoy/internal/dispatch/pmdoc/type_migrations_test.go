@@ -56,4 +56,13 @@ func TestNoTwoTypeMigrationsRaiseBlocksToOneVersion(t *testing.T) {
 	if len(raisedBy) == 0 {
 		t.Fatalf("read no type migration that moves a block type's version in %s", storeMigrations)
 	}
+	// The store learns a version only from a type migration, so the version from which check
+	// reads ci_target needs one.
+	selectors, present := Element{Kind: AttributeElement, Block: "check", Name: "ci_target"}.Versions()
+	if !present {
+		t.Fatal("blocks.json declares no ci_target on check")
+	}
+	if _, raised := raisedBy[selectors.Since]; !raised {
+		t.Errorf("no type migration moves the block types to version %d, from which check reads ci_target", selectors.Since)
+	}
 }

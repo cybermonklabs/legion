@@ -770,16 +770,15 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 	}
 }
 
-// TestAProcessCreatesAStagedElementOnlyWhenTold checks that a real Dispatch process of this build,
-// at block schema 19, creates the five elements the raise to 19 writes, with
-// DISPATCH_TEST_CREATE_STAGED=1 or without it: plan_role, check's ci_repo and branches, and
-// plan_task's size and issue, each in a document of its own that holds none before. The shipped
-// manifest stages nothing, so the setting's reader is shown on a store that stages an element: the
-// test moves plan_role's creatable_since in the store to 20, the version after this build's, as an
-// unrelated later raise would leave it, and the process, which installs its schema from the
-// store's nodes, refuses a plan that puts plan_role into a document that holds none unless the
-// setting is given. It is the half of TestEverySettingReachesItsReader's case for that setting
-// that starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
+// TestAProcessCreatesAStagedElementOnlyWhenTold checks that a real Dispatch process of this build
+// creates the five elements the raise to 19 writes, with DISPATCH_TEST_CREATE_STAGED=1 or without
+// it: plan_role, check's ci_repo and branches, and plan_task's size and issue, each in a document of
+// its own that holds none before. The setting's reader is shown on a store that stages plan_role:
+// the test moves plan_role's creatable_since in the store to 21, the version after this build's
+// block schema 20, as an unrelated later raise would leave it, and the process, which installs its
+// schema from the store's nodes, refuses a plan that puts plan_role into a document that holds
+// none unless the setting is given. It is the half of TestEverySettingReachesItsReader's case for
+// that setting that starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
 // environment and no log. The hook on a made-up element is pmdoc's
 // TestATestProcessCreatesAStagedElementOnlyWhenTold. The check carrying ci_repo keeps the rules of
 // a check CI proves (ci_check set, no run, no when but the default before_merge, and a negative
@@ -840,16 +839,16 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	}
 }
 
-// stageThePlanRoleInTheStore moves plan_role's creatable_since in database's store from 19 to 20,
+// stageThePlanRoleInTheStore moves plan_role's creatable_since in database's store from 19 to 21,
 // the version after this build's, as an unrelated later raise would leave it: the node's
 // attributes and a later tuple of the value, both by a writer of the test's own. A process started
 // on the store installs its schema from these nodes, so it reads plan_role and creates none.
 func stageThePlanRoleInTheStore(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', '20') where kind = 'supertag' and id = 'plan_role';
+update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', '21') where kind = 'supertag' and id = 'plan_role';
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-values ('supertag', 'plan_role', 'creatable_since', 'value', '20', now(), '{"kind":"system","id":"staged-setting-test"}'::jsonb, 0, null, true);
+values ('supertag', 'plan_role', 'creatable_since', 'value', '21', now(), '{"kind":"system","id":"staged-setting-test"}'::jsonb, 0, null, true);
 `); err != nil {
 		t.Fatal(err)
 	}
