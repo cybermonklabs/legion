@@ -79,6 +79,7 @@ type connectOpts struct {
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
+	remoteNATSAuthorized        bool
 	streamMessageReads          bool
 	publishRefusalsUnlogged     bool
 	lossAtOnce                  bool
@@ -420,6 +421,14 @@ func WithInboxPrefix(prefix string) DialOption {
 	return func(o *connectOpts) { o.inboxPrefix = prefix }
 }
 
+// WithRemoteNATSAuthorization supplies a trusted service's authorization to reach
+// its configured NATS servers. It is the typed counterpart of the environment
+// opt-in for Dial only; URL and credential checks remain unchanged. Never derive
+// this decision from request input. Without it, Dial keeps the environment policy.
+func WithRemoteNATSAuthorization(authorized bool) DialOption {
+	return func(o *connectOpts) { o.remoteNATSAuthorized = authorized }
+}
+
 // WithStreamMessageReads has every KV bucket handle opened on the client's connection read a key
 // with a stream message get ($JS.API.STREAM.MSG.GET.KV_<bucket>), which the JetStream API answers,
 // in place of the direct get ($JS.API.DIRECT.GET.KV_<bucket>.>) nats.go sends for every bucket
@@ -601,9 +610,9 @@ func WithRequestWait(d time.Duration) ConnectOption {
 // the start at once (endsStart); without it, the constructor returns the error. A start in the
 // background (WithConnectInBackground) returns before it has connected, so it runs no check.
 //
-// cmd/listener's edge listener passes it, with its read of the stream (edgeStreamPresent): its grant
-// may only read the stream, so that read is its start's step on the stream, as the ensure is an
-// owning client's.
+// cmd/listener's edge listener and a host's listener pass it, with their read of the stream
+// (streamReader.present): their grants may only read the stream, so that read is the start's step
+// on the stream, as the ensure is an owning client's.
 func WithStartCheck(check func(*Client) error) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startCheck = check })
 }
@@ -1109,8 +1118,10 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseRemoteNATS(urls, environment); err != nil {
-		return nil, err
+	if !opts.remoteNATSAuthorized {
+		if err := refuseRemoteNATS(urls, environment); err != nil {
+			return nil, err
+		}
 	}
 	credential, err := credential(environment)
 	if err != nil {
@@ -1235,7 +1246,7 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 			// it is, since only a refusal of the credential reaches here (credentialRefusal): a
 			// dial's prints as its class (connectTrying, natsconn.ConnectionError), and a start
 			// check's (WithStartCheck) is the server's refusal under the check's own words
-			// (cmd/listener's edgeStreamPresent). It goes through the connect's logger
+			// (cmd/listener's streamReader.present). It goes through the connect's logger
 			// (WithLogger), which without one writes where slog.Default() points (followsDefault).
 			opts.logger.Warn("envoy nats credential refused at start; trying again",
 				slog.String("name", opts.name),
@@ -3791,6 +3802,20 @@ func envelopeSize(msg *nats.Msg) int {
 // listener's sender stamp), and a keep adds headers of its own (Keep), so nil does not promise the
 // publish fits.
 func (c *Client) TooLargeToPublish(ctx context.Context, item contracts.Envelope) error {
+	return c.tooLargeUnder(ctx, item, envelopeMsgID(item))
+}
+
+// TooLargeToPublishByKey is TooLargeToPublish for an envelope published under the message id of
+// its own dedupe key (PublishAckByKeyWithinKeptFor, PublishAckByKeyOn), which it measures in place
+// of envelopeMsgID's: for a key of the caller's own form that id is longer than the event id
+// envelopeMsgID would give it, so the shorter measure would let an envelope within that difference
+// of the bound reach the send's own refusal after the route charged it.
+func (c *Client) TooLargeToPublishByKey(ctx context.Context, item contracts.Envelope) error {
+	return c.tooLargeUnder(ctx, item, ForwardMsgID(item.DedupeKey, item.Topic))
+}
+
+// tooLargeUnder is TooLargeToPublish's check of item published under msgID, "" for none.
+func (c *Client) tooLargeUnder(ctx context.Context, item contracts.Envelope, msgID string) error {
 	cached := c.maxPayload.Load()
 	if cached <= 0 {
 		return nil
@@ -3802,8 +3827,8 @@ func (c *Client) TooLargeToPublish(ctx context.Context, item contracts.Envelope)
 	}
 	// Encode appends a newline, which json.Marshal, and so the publish, leaves out.
 	size := int(encoded) - 1
-	if id := envelopeMsgID(item); id != "" && !c.UsesCoreTransport(item.Topic) {
-		size += envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{id}}})
+	if msgID != "" && !c.UsesCoreTransport(item.Topic) {
+		size += envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{msgID}}})
 	}
 	if int64(size) <= cached {
 		return nil
@@ -3983,10 +4008,11 @@ func (c *Client) publishStoredAck(ctx context.Context, subject string, item cont
 // publishStoredEnvelope is the body of a stored publish of an envelope once its subject has been
 // checked (checkSubject) and its path decided: the envelope's encoding, the acknowledgement bound,
 // the connect, the physical payload check (checkEnvelopePayload) and the send (sendStored). It
-// reads no transport verdict of its own (publishPathOf): its two callers decide the path before it:
+// reads no transport verdict of its own (publishPathOf): its callers decide the path before it:
 // publishStoredAck by its own refusal of a subject the deployed stream does not capture
-// (undeployedOnFreshRead), and publishJetStream through its caller, publishAckOn (PublishAckOn and
-// PublishAckWithinKeptFor).
+// (undeployedOnFreshRead), and publishAckOnAs (PublishAckOn, PublishAckWithinKeptFor and their
+// by-key forms), which calls it directly for a by-key publish and through publishJetStream
+// otherwise.
 //
 // header holds the caller's keep headers (Keep.header), or nothing. header itself is not changed:
 // the Nats-Msg-Id goes into a copy.
@@ -4030,12 +4056,13 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 }
 
 // publishJetStream publishes item to the notification stream with ctx as its bound, and returns the
-// stream's acknowledgement (StoredAck). Its one caller, publishAckOn (reached from PublishAckOn
-// and PublishAckWithinKeptFor), has judged the transport and refused a topic this build stores that
-// the deployed stream does not capture (undeployedOnFreshRead), so this checks only the topic
-// (checkSubject) before publishStoredEnvelope, with header, the caller's keep headers or nothing.
-// Its Nats-Msg-Id is envelopeMsgID's: the dedupe key and topic for a key naming its upstream
-// event, or the event id and topic for any other key. Each topic retains its own copy of an event
+// stream's acknowledgement (StoredAck). Its one caller, publishAckOnAs (reached from PublishAckOn
+// and PublishAckWithinKeptFor, and never for a by-key publish), has judged the transport and
+// refused a topic this build stores that the deployed stream does not capture
+// (undeployedOnFreshRead), so this checks only the topic (checkSubject) before
+// publishStoredEnvelope, with header, the caller's keep headers or nothing. Its Nats-Msg-Id is
+// envelopeMsgID's: the dedupe key and topic for a key naming its upstream event, or the event id
+// and topic for any other key. Each topic retains its own copy of an event
 // published on several topics. The bound publishStoredEnvelope sets is the earlier of the
 // caller's own deadline and publishBound, since WithTimeout keeps the parent's deadline when that
 // is the earlier one;
