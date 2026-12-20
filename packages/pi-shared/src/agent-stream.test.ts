@@ -1032,7 +1032,7 @@ describe("a call the runtime adapter describes", () => {
       timestamp: 5_000,
     }));
     const starts: number[] = [];
-    const page = publisher.adapterPage(
+    const { page, start } = publisher.adapterPage(
       "s1",
       rows,
       (start) => {
@@ -1041,6 +1041,7 @@ describe("a call the runtime adapter describes", () => {
       },
       false
     );
+    expect(start).toBe(2);
     expect(starts).toEqual([2]);
     expect(page.earlier).toBe("before:2");
     const texts = page.frames.map((frame) =>
@@ -1054,7 +1055,13 @@ describe("a call the runtime adapter describes", () => {
     expect(ats).toEqual([...ats].sort((left, right) => left - right));
     const ids = page.frames.map((frame) => (frame.kind === "message" ? frame.message.id : ""));
     expect(new Set(ids).size).toBe(ids.length);
-    const whole = publisher.adapterPage("s1", rows.slice(0, 3), () => "never", false);
+    const { page: whole, start: wholeStart } = publisher.adapterPage(
+      "s1",
+      rows.slice(0, 3),
+      () => "never",
+      false
+    );
+    expect(wholeStart).toBe(0);
     expect(whole.frames).toHaveLength(3);
     expect(whole.earlier).toBeUndefined();
   });
@@ -1067,7 +1074,7 @@ describe("a call the runtime adapter describes", () => {
       { content: [{ text: "before", type: "text" }], role: "user", timestamp: 1 },
       { content: Array.from({ length: 6 }, () => part), role: "assistant", timestamp: 2 },
     ];
-    const page = publisher.adapterPage("s1", rows, (start) => `before:${start}`, false);
+    const { page } = publisher.adapterPage("s1", rows, (start) => `before:${start}`, false);
     expect(page.earlier).toBeUndefined();
     const [first, large, ...rest] = page.frames;
     expect(rest).toEqual([]);
@@ -1083,6 +1090,29 @@ describe("a call the runtime adapter describes", () => {
     expect(new TextEncoder().encode(JSON.stringify(page.frames)).length).toBeLessThanOrEqual(
       AGENT_STREAM_LIMITS.historyBytes
     );
+  });
+
+  test("an adapter's page returns the exact first handed message it holds, not a count of frames or a capped slice of the messages", () => {
+    const publisher = new AgentStreamPublisher({ now: () => 1_000, publish: () => undefined });
+    const rows: unknown[] = [
+      null,
+      ...Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) => ({
+        content: [{ text: `row ${index}`, type: "text" }],
+        role: "assistant",
+        timestamp: index,
+      })).flatMap((row) => [row, null]),
+    ];
+    const { page, start } = publisher.adapterPage("s1", rows, () => undefined, false);
+    expect(page.frames).toHaveLength(AGENT_STREAM_LIMITS.historyMessages);
+    expect(start).toBe(3);
+    const first = page.frames[0];
+    expect(first?.kind === "message" ? first.message.parts : undefined).toEqual([
+      { text: "row 1", type: "text" },
+    ]);
+    expect(publisher.adapterPage("s1", [null, rows[1], null], () => undefined, false).start).toBe(
+      1
+    );
+    expect(publisher.adapterPage("s1", [null, null], () => undefined, false).start).toBe(2);
   });
 
   test("the publisher lists a message's first images with cursors it signs, counts the rest, and answers each piece", async () => {
@@ -1557,8 +1587,8 @@ describe("a call whose turn ended with no result", () => {
     const { publisher } = describing();
     publisher.noteViewer();
     const messages = [user(1, "brief"), called(2, "c1"), called(3, "c2"), answered(4, "c2")];
-    const endedPage = publisher.adapterPage("s1", messages, () => undefined, true).frames;
-    const runningPage = publisher.adapterPage("s1", messages, () => undefined, false).frames;
+    const endedPage = publisher.adapterPage("s1", messages, () => undefined, true).page.frames;
+    const runningPage = publisher.adapterPage("s1", messages, () => undefined, false).page.frames;
     expect(["c1", "c2"].map((id) => statusesOf(endedPage, id))).toEqual([
       ["incomplete"],
       ["in_progress"],

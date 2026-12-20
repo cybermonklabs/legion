@@ -68,6 +68,7 @@ import {
 } from "./agent-stream-history";
 import { answerHistoryRequest, buildAdapterPage, type HistoryAnswerer } from "./agent-stream-pages";
 import { fitSubagents } from "./agent-work";
+import { rememberBounded } from "./bounded-set";
 
 export type {
   AgentStreamHostCall,
@@ -319,10 +320,9 @@ export class AgentStreamPublisher {
    *  which sends a replacement and a backfill, sets none: a key it lacks has had no `#show` frame
    *  since it entered the ring, though a replay may have served it. */
   readonly #publishedAt = new Map<string, number>();
-  /** The keys of the results a viewer can hold that the ring does not, its newest
-   *  `RESULTS_OUTSIDE_RING_MAX`: those a page of the transcript served, and those the ring held, and
-   *  so sent to a watching viewer, and then dropped (`#evict`). Only such a result is read from the
-   *  history source to be drawn again (`redrawResult`). */
+  /** A viewer can retain results from a transcript page, a ring page or a live frame after
+   *  `#evict` or `#prepareOrder` drops them, so their later redraws must reread the history source.
+   *  Keeping the newest `RESULTS_OUTSIDE_RING_MAX` keys bounds that record. */
   readonly #resultsOutsideRing = new Set<string>();
   /** The last sequence number handed out. Seeded from the clock, so it is monotonic across the
    *  session's processes as well as within one: see `SEQ_PER_MS`. `reset` never touches it. */
@@ -1248,6 +1248,7 @@ export class AgentStreamPublisher {
     for (const entry of [...this.#history.values()]) {
       if (pagesOnly === undefined || !inTranscript.has(entry.key)) continue;
       if (compareHistory(entry, pagesOnly) > 0) continue;
+      if (entry.key.startsWith("t:")) this.#noteOutsideRing(entry.key);
       this.#history.delete(entry.key);
       this.#settled.delete(entry.key);
       this.#publishedAt.delete(entry.key);
@@ -1600,13 +1601,14 @@ export class AgentStreamPublisher {
    * (`buildAdapterPage`). `earlier(start)` gives the cursor of the page before. `ended` says the
    * record's owner has ended: each of its calls with no result among `messages` then goes out
    * `incomplete` where the adapter gave it no end of its own.
+   * `start` lets the adapter restrict image cursors to rows the page contains.
    */
   adapterPage(
     sessionID: string,
     messages: readonly unknown[],
     earlier: (start: number) => string | undefined,
     ended: boolean
-  ): AgentStreamHistoryPage {
+  ): { readonly page: AgentStreamHistoryPage; readonly start: number } {
     return buildAdapterPage(this.#frameFor, sessionID, messages, earlier, ended);
   }
 
@@ -1700,14 +1702,11 @@ export class AgentStreamPublisher {
     );
   }
 
-  /** Notes the result `key` among those a viewer can hold outside the ring, as the newest. */
+  /** A result served or dropped again is the newest a viewer can hold, so it moves to the end,
+   *  where `rememberBounded` alone would keep its first place. */
   #noteOutsideRing(key: string): void {
     this.#resultsOutsideRing.delete(key);
-    this.#resultsOutsideRing.add(key);
-    if (this.#resultsOutsideRing.size > RESULTS_OUTSIDE_RING_MAX) {
-      const oldest = this.#resultsOutsideRing.values().next().value;
-      if (oldest !== undefined) this.#resultsOutsideRing.delete(oldest);
-    }
+    rememberBounded(this.#resultsOutsideRing, key, RESULTS_OUTSIDE_RING_MAX);
   }
 
   /** The frame a page draws of the transcript's entry `entry`, its body read by `materialize`. */

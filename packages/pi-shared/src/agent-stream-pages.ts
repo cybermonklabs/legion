@@ -54,6 +54,8 @@ const IMAGE_PIECE_CHARS = Math.floor((AGENT_STREAM_LIMITS.historyBytes - 1024) /
  * only when the messages before index `start` did not fit. `ended` says the record's owner, such
  * as a subagent, has ended: each of its calls with no result among `messages` then goes out
  * `incomplete` where the adapter gave it no end of its own.
+ * `start` lets an adapter restrict image cursors to the returned rows, even when some handed
+ * messages produce no frame.
  */
 export function buildAdapterPage(
   frameFor: FrameOf,
@@ -61,7 +63,7 @@ export function buildAdapterPage(
   messages: readonly unknown[],
   earlier: (start: number) => string | undefined,
   ended: boolean
-): AgentStreamHistoryPage {
+): { readonly page: AgentStreamHistoryPage; readonly start: number } {
   const entries: (RingEntry | undefined)[] = [];
   const answered = new Set<string>();
   let newest: number | undefined;
@@ -99,6 +101,7 @@ export function buildAdapterPage(
   const frames: AgentStreamFrame[] = [];
   let bytes = JSON_ARRAY_BYTES;
   let start = entries.length;
+  let before = entries.length;
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     if (frames.length >= AGENT_STREAM_LIMITS.historyMessages) break;
     const entry = entries[index];
@@ -114,18 +117,22 @@ export function buildAdapterPage(
         if (bytes + cost > AGENT_STREAM_LIMITS.historyBytes) break;
         bytes += cost;
         frames.push(frame);
+        start = index;
       }
     }
-    start = index;
+    before = index;
   }
   frames.reverse();
-  const cursor = start > 0 ? earlier(start) : undefined;
+  const cursor = before > 0 ? earlier(before) : undefined;
   return {
-    frames,
-    kind: "history",
-    session_id: sessionID,
-    v: AGENT_STREAM_PROTOCOL,
-    ...(cursor === undefined ? {} : { earlier: cursor }),
+    page: {
+      frames,
+      kind: "history",
+      session_id: sessionID,
+      v: AGENT_STREAM_PROTOCOL,
+      ...(cursor === undefined ? {} : { earlier: cursor }),
+    },
+    start,
   };
 }
 
