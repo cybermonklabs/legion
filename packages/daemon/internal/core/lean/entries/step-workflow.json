@@ -141,7 +141,6 @@
       "Cores.Workflow.Witnesses.ReachMergeMissing",
       "Cores.Workflow.Faults.HeldGroupReport",
       "Cores.Workflow.Faults.MemberRunEnd",
-      "Cores.Workflow.GroupLoops",
       "Cores.Workflow.JoinRules"
     ],
     "archive": "Cores.Workflow.Link"

@@ -148,8 +148,17 @@ def mootAgentWaits (st : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withd
     else st := mootAgentWait st i (if w.generation != st.s.generation then Core.RunEnd else by_)
   return st
 
-def mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) : Stepping :=
-  mootAgentWaits st (fun w => w.task == task) by_
+/-- Go's `mootAgentTask`: every wait of `task` is withdrawn (`mootAgentWaits` with the task's own test, written out so
+the proofs over it read the loop as it was before groups). -/
+def mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) : Stepping := Id.run do
+  let mut st := st
+  let mut i := 0
+  for _ in st.s.agentWaiters do
+    let w := st.s.agentWaiters.getD i default
+    if w.task != task then i := i + 1
+    else if w.episode == 0 then st := removeAgentWait st i
+    else st := mootAgentWait st i (if w.generation != st.s.generation then Core.RunEnd else by_)
+  return st
 
 /-- Go's `mootAgentMember`: the waits of the member of `task`'s group at `place` alone (`waitMember`) are withdrawn: a
 member's new entry or wait supersedes its own earlier wait and leaves the other members'. -/

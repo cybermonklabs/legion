@@ -1,4 +1,4 @@
-import Cores.Workflow.Step
+import Cores.Workflow.ProofsBase
 
 /-!
 # The rules of a group of joined steps (R25), in the small design
@@ -8,58 +8,616 @@ each of them at that head, and a step whose agent does another step starts at th
 When one of them failed, Legion returns the task once, after each of them reported on that head, to the earliest step
 that the reports name (R7), and the return carries every report."
 
-Four rules of the copy's group of joined steps, each shown on the copy's own functions, with a control or a planted
-fault that the check refuses, so each check is one that can fail:
+Four rules of the copy's group of joined steps. Each is a theorem over every state, and each keeps beside it a witness
+with a control or a planted fault, so that each check is one that can fail.
 
-1. **A member's wait for its busy agent is the core's own agent wait, and a reload gives it back.** A member whose agent
-   another member holds waits in the agent queue at its own place (`waitMember`), with its start whole; the task waits
-   for nothing; the waiter is the one its `await_agent` opens (`waiterOfAwait`), so the queue the runner's kept effects
-   give back after a reload is the queue the core held, and the wait stays valid while its member stands
-   (`invalidAgentWait`). Once the agent is free, the start that wait holds is the start the member gets, its report
-   whole.
-2. **One return, to the earliest step the reports on the group's head name, carrying every report.** A stale failure
-   of a member that is no reviewer takes back the step the group keeps (`groupReturnTo`) and every other such failure
-   reports again on the group's head (`rerunMembers`), so the return the group then makes goes to the earliest step the
-   reports on that head name, once, with every member's report.
-3. **A member's report after the group decided serves no run.** The settle after the decision ends every member's run,
-   so a member's report sent again serves no run: it is refused `HANDOFF_NO_RUN`, unspent, and changes no task.
-4. **A completion with no fail passes for the group.** A member that is no reviewer and completed with no fail passes
-   (`rowPasses`), so a group holding the planner or the implementer moves on when every member passed.
+1. **A member's wait for its busy agent is the core's own agent wait, and a reload gives it back** (`waitMember_queue`,
+   `waitMember_reloads`, `waitMember_valid`). The waiter `waitMember` puts in the agent queue is the one its
+   `await_agent` effect opens (`waiterOfAwait`), with its start whole. So, for every state whose queue the kept
+   `await_agent` effects give, the queue after the wait is still one they give (the loader's round trip), and the wait
+   is valid (`invalidAgentWait` is "") while its member stands, whatever the queue holds.
+2. **One return, to the earliest step the reports name, carrying every report** (`settleGroup_stale`,
+   `rerunsOf_namesReturn`, `rerunTask_clears`, `settleGroup_return`, `returnGroup_once`, `groupReturnTarget_least`,
+   `groupReturnTarget_named`). Where a report is stale, the settle runs again every stale member and, where a stale one
+   failed as no reviewer, every member whose failure the group keeps one step for, and clears that step. Where every
+   report is of the group's head and one failed, the settle returns the task once, to `groupReturnTarget`: the least of
+   the steps the failed members name, each the group's kept step for a member that is no reviewer, `returnPlace`'s step
+   for a reviewer; and the return carries every member's report. The fault `rerunKeeps` (only the stale member runs
+   again, and the group keeps its step) is refuted by a witness.
+3. **A report that serves no run is refused `HANDOFF_NO_RUN`, its key unspent, nothing written** (`report_noRun_refused`),
+   for a report of a task that stands at a group as for any other. The settle after a group's decision ends every
+   member's run, so a member's report sent after it serves no run. The rule is rule 3, before every rule that reads the
+   task's step, so it stays before rule 9a (`HANDOFF_NOT_CURRENT_STEP`) when R2 lands: on branch
+   `infra-6532/report-place` at 11a8ec07, `Step.lean:694-697` answer rule 3 and `:753` rule 9a.
+4. **A completion with no fail passes for the group** (`readMember_passed`): a member that is no reviewer passes exactly
+   where its row completed with no fail (`rowPasses`), so a group holding the planner or the implementer moves on when
+   every member passed.
 -/
 
 namespace Workflow.JoinRules
 
 open Workflow
 
-/-! ## The lines -/
+/-! ## Lemmas of lists -/
+
+theorem mem_put_cases {α : Type} [Inhabited α] {l : List α} {v y : α} {cmp : α → α → Ordering}
+    (h : y ∈ put l v cmp) : y ∈ l ∨ y = v := by
+  unfold put at h
+  generalize binarySearchFunc l v cmp = r at h
+  obtain ⟨i, found⟩ := r
+  cases found
+  · simp only [Bool.false_eq_true, ↓reduceIte, List.mem_append, List.mem_cons] at h
+    rcases h with h | h | h
+    · exact Or.inl (List.mem_of_mem_take h)
+    · exact Or.inr h
+    · exact Or.inl (List.mem_of_mem_drop h)
+  · simp only [↓reduceIte] at h
+    exact List.mem_or_eq_of_mem_set h
+
+theorem taskIndex_loop (id : String) : ∀ (l : List Task) (k : Nat),
+    (Id.run (forIn l ((none : Option (Nat × Bool)), k) fun t (p : Option (Nat × Bool) × Nat) =>
+      if (t.id == id) = true then pure (ForInStep.done (some (p.2, true), p.2))
+      else pure (ForInStep.yield (none, p.2 + 1)))).1 =
+      (l.findIdx? (fun t => t.id == id)).map (fun j => (k + j, true))
+  | [], k => rfl
+  | a :: l, k => by
+    rw [List.forIn_cons]
+    by_cases ha : (a.id == id) = true
+    · simp [ha, List.findIdx?_cons]
+    · have := taskIndex_loop id l (k + 1)
+      simp only [ha, Bool.false_eq_true, ↓reduceIte] at this ⊢
+      simp only [List.findIdx?_cons, ha, Bool.false_eq_true, ↓reduceIte, Option.map_map]
+      refine this.trans ?_
+      congr 1
+      funext j
+      simp only [Function.comp, Prod.mk.injEq, and_true]
+      omega
+
+theorem taskIndex_eq (l : List Task) (id : String) :
+    taskIndex l id = match l.findIdx? (fun t => t.id == id) with
+      | some j => (j, true)
+      | none => (0, false) := by
+  have h := taskIndex_loop id l 0
+  unfold taskIndex
+  simp only [Id.run_bind] at h ⊢
+  rw [h]
+  cases l.findIdx? (fun t => t.id == id) <;> simp
+
+theorem taskIndex_of_map {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (id : String) :
+    taskIndex l id = taskIndex l' id := by
+  have e : ∀ m : List Task, m.findIdx? (fun t => t.id == id) = (m.map (·.id)).findIdx? (· == id) := by
+    intro m
+    rw [List.findIdx?_map]
+    rfl
+  rw [taskIndex_eq, taskIndex_eq, e l, e l', h]
+
+/-- Reading a task at a member's place keeps every task's id. -/
+theorem map_id_view : ∀ (l : List Task) (i : Nat) (m : Int64),
+    (putTask l i (memberView (l.getD i default) m)).map (·.id) = l.map (·.id)
+  | [], _, _ => rfl
+  | _ :: _, 0, _ => rfl
+  | a :: l, i + 1, m => by
+    exact congrArg (a.id :: ·) (map_id_view l i m)
+
+/-- Reading a task at a member's place, then putting back its own place, gives the tasks back. -/
+theorem view_restore : ∀ (l : List Task) (i : Nat) (m : Int64),
+    putTask (putTask l i (memberView (l.getD i default) m)) i
+      { (putTask l i (memberView (l.getD i default) m)).getD i default with «at» := (l.getD i default).«at» } = l
+  | [], _, _ => rfl
+  | a :: l, 0, _ => by
+    cases a
+    rfl
+  | a :: l, i + 1, m => by
+    exact congrArg (a :: ·) (view_restore l i m)
+
+/-! ## 1. A member's wait for its busy agent -/
+
+/-- The order the agent queue keeps its waits in (`waitAgent`, `waitMember`). -/
+def waiterOrder (a b : AgentWaiter) : Ordering :=
+  (compare a.since b.since).then <| (compare a.task b.task).then (compare a.episode b.episode)
+
+/-- The `await_agent` `waitMember` emits for the member of `t` at `place`, after `q`, the stepping its withdrawal of
+the member's earlier wait left. -/
+def memberAwait (q : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe) (since : Core.Time) :
+    Effect :=
+  { (default : Effect) with
+    id := q.s.lastEffect + 1
+    kind := EffectAwaitAgent
+    owe := { (default : Owe) with
+      claim := start.claim, role := step.role, task := t.id, place, phase := step.phase,
+      movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
+      groupReports := start.groupReports }
+    agentWait := { generation := q.s.generation, since, agent := (agentOfStep step start.claim).planned,
+                   claimAgent := (agentOfStep step start.claim).claim } }
+
+/-- The queue after `waitMember`: the queue its withdrawal left, with the waiter its `await_agent` opens. -/
+theorem waitMember_queue (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
+    (since : Core.Time) :
+    (waitMember st t place step start since).s.agentWaiters =
+      put (mootAgentMember st t.id place Core.EntrySuperseded).s.agentWaiters
+        (waiterOfAwait (memberAwait (mootAgentMember st t.id place Core.EntrySuperseded) t place step start since))
+        waiterOrder := rfl
+
+/-- The effects of `waitMember`: those of its withdrawal, then its `await_agent`, then the start obligation's open. -/
+theorem waitMember_effects (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
+    (since : Core.Time) :
+    ∃ g, (waitMember st t place step start since).effects =
+      ((mootAgentMember st t.id place Core.EntrySuperseded).effects ++
+        [memberAwait (mootAgentMember st t.id place Core.EntrySuperseded) t place step start since]) ++ [g] :=
+  ⟨_, rfl⟩
+
+theorem waitMember_tasks (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
+    (since : Core.Time) :
+    (waitMember st t place step start since).s.tasks = (mootAgentMember st t.id place Core.EntrySuperseded).s.tasks ∧
+    (waitMember st t place step start since).s.generation =
+      (mootAgentMember st t.id place Core.EntrySuperseded).s.generation ∧
+    (waitMember st t place step start since).s.ownArchitect =
+      (mootAgentMember st t.id place Core.EntrySuperseded).s.ownArchitect :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- What a withdrawal of waits keeps: the state but for its queue, which it only shortens, and its allocator; the effects
+it appends to. -/
+def Withdraws (q p : Stepping) : Prop :=
+  ∃ ws L m, p.s = { q.s with agentWaiters := ws, lastEffect := L } ∧ p.effects = q.effects ++ m ∧
+    ∀ w ∈ ws, w ∈ q.s.agentWaiters
+
+theorem mootAgentWaits_withdraws (q : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    Withdraws q (mootAgentWaits q of by_) := by
+  unfold mootAgentWaits
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_invariant (β := Stepping × Nat) _ _ _ (fun p => Withdraws q p.1) ?_ ?_
+  · exact ⟨q.s.agentWaiters, q.s.lastEffect, [], rfl, by simp, fun _ h => h⟩
+  intro _ b hb
+  obtain ⟨ws, L, m, hs, he, hw⟩ := hb
+  have hws : b.1.s.agentWaiters = ws := by rw [hs]
+  have hsub : ∀ w ∈ b.1.s.agentWaiters.take b.2 ++ b.1.s.agentWaiters.drop (b.2 + 1), w ∈ q.s.agentWaiters := by
+    intro w hw'
+    rcases List.mem_append.mp hw' with h | h
+    · exact hw w (hws ▸ List.mem_of_mem_take h)
+    · exact hw w (hws ▸ List.mem_of_mem_drop h)
+  split
+  · exact ⟨ws, L, m, hs, he, hw⟩
+  · split
+    · refine ⟨_, L, m, ?_, he, hsub⟩
+      simp only [ForInStep.run, removeAgentWait]
+      rw [hs]
+    · refine ⟨_, _, _, ?_, ?_, hsub⟩
+      · simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit]
+        rw [hs]
+      · simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, he, List.append_assoc]
+        rfl
+
+theorem mootAgentMember_withdraws (q : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
+    Withdraws q (mootAgentMember q task place by_) :=
+  mootAgentWaits_withdraws q _ by_
+
+/-- The loader's round trip: the waits of a queue each the image (`waiterOfAwait`) of an `await_agent` that `kept`
+holds. -/
+def Reloads (kept : List Effect) (ws : List AgentWaiter) : Prop :=
+  ∀ w ∈ ws, ∃ f ∈ kept, f.kind = EffectAwaitAgent ∧ w = waiterOfAwait f
+
+/-- Rule 1, the reload: for every state whose queue the kept effects give back, the queue after `waitMember` is one
+the kept effects with its own give back. -/
+theorem waitMember_reloads (kept : List Effect) (st : Stepping) (t : Task) (place : Int64) (step : LineStep)
+    (start : Owe) (since : Core.Time) (h : Reloads (kept ++ st.effects) st.s.agentWaiters) :
+    Reloads (kept ++ (waitMember st t place step start since).effects)
+      (waitMember st t place step start since).s.agentWaiters := by
+  obtain ⟨ws, L, m, hs, he, hw⟩ := mootAgentMember_withdraws st t.id place Core.EntrySuperseded
+  obtain ⟨g, hg⟩ := waitMember_effects st t place step start since
+  intro w hw'
+  rw [waitMember_queue] at hw'
+  rcases mem_put_cases hw' with hin | heq
+  · have hq : (mootAgentMember st t.id place Core.EntrySuperseded).s.agentWaiters = ws := by rw [hs]
+    rw [hq] at hin
+    obtain ⟨f, hf, hk, hwf⟩ := h w (hw w hin)
+    refine ⟨f, ?_, hk, hwf⟩
+    rw [hg, he]
+    rcases List.mem_append.mp hf with hf | hf
+    · exact List.mem_append_left _ hf
+    · exact List.mem_append_right _ (by simp [hf])
+  · refine ⟨_, ?_, rfl, heq⟩
+    rw [hg]
+    simp
+
+/-- Rule 1, the wait's validity: where `t` is found running at a group of more than one step, waiting for nothing, with
+`place` an active member of that group whose step and claim the start names, the wait `waitMember` opens is valid in
+the state it leaves with any queue, so in the one the loader rebuilds. -/
+theorem waitMember_valid (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
+    (since : Core.Time) (ws : List AgentWaiter) {j : Nat} (hti : taskIndex st.s.tasks t.id = (j, true))
+    (hrun : (st.s.tasks.getD j default).state = TaskRunning) (hwait : (st.s.tasks.getD j default).wait = "")
+    (hgrp : grouped (st.s.tasks.getD j default) = true)
+    (hmem : (groupOf (st.s.tasks.getD j default)).contains place = true)
+    (hstep : stepAt (st.s.tasks.getD j default) place = (step, true))
+    (hclaim : claimOf st.s (st.s.tasks.getD j default) place = start.claim) :
+    invalidAgentWait { (waitMember st t place step start since).s with agentWaiters := ws }
+      (waiterOfAwait (memberAwait (mootAgentMember st t.id place Core.EntrySuperseded) t place step start since)) =
+      "" := by
+  obtain ⟨ws', L, m, hs, -, -⟩ := mootAgentMember_withdraws st t.id place Core.EntrySuperseded
+  obtain ⟨ht, hg, ho⟩ := waitMember_tasks st t place step start since
+  have hq1 : (mootAgentMember st t.id place Core.EntrySuperseded).s.tasks = st.s.tasks := by rw [hs]
+  have hq2 : (mootAgentMember st t.id place Core.EntrySuperseded).s.generation = st.s.generation := by rw [hs]
+  have hq3 : (mootAgentMember st t.id place Core.EntrySuperseded).s.ownArchitect = st.s.ownArchitect := by rw [hs]
+  have hc : claimOf (waitMember st t place step start since).s (st.s.tasks.getD j default) place = start.claim := by
+    rw [← hclaim]
+    unfold claimOf
+    rw [ho, hq3]
+  have hstand : memberStanding (st.s.tasks.getD j default) place = true := by
+    simp [memberStanding, hrun, hwait, hgrp, hmem]
+  unfold invalidAgentWait
+  simp [waiterOfAwait, memberAwait, ht, hg, hq1, hq2, hti, hstand, hrun, hstep, hc]
+
+/-! ## 2. One return, to the earliest step the reports name -/
+
+/-- The reports `settleGroup` reads of the group the task at `ti` stands at. -/
+def reportsAt (st : Stepping) (ti : Nat) : List MemberReport :=
+  (groupOf (st.s.tasks.getD ti default)).map (readMember st (st.s.tasks.getD ti default))
+
+/-- The head `settleGroup` reads the group's reports against. -/
+def headAt (st : Stepping) (ti : Nat) : String := groupHead st.s (st.s.tasks.getD ti default)
+
+/-- The reports of another head than the group's, or of a review round that no longer ends. -/
+def staleAt (st : Stepping) (ti : Nat) : List MemberReport :=
+  (reportsAt st ti).filter fun m => headAt st ti != "" && (m.head != headAt st ti || m.invalidated)
+
+/-- The group the task at `ti` stands at is decided: the task runs, waits for nothing, stands at a group whose every
+active member's report the group took, and no report is on its way. -/
+structure Decided (st : Stepping) (ti : Nat) : Prop where
+  running : (st.s.tasks.getD ti default).state = TaskRunning
+  free : (st.s.tasks.getD ti default).wait = ""
+  grouped : grouped (st.s.tasks.getD ti default) = true
+  taken : ∀ p ∈ groupOf (st.s.tasks.getD ti default), tookReport (st.s.tasks.getD ti default) p = true
+  arrived : ∀ m ∈ reportsAt st ti, m.onItsWay = false
+
+theorem Decided.bools {st : Stepping} {ti : Nat} (h : Decided st ti) :
+    ((st.s.tasks.getD ti default).state != TaskRunning || (st.s.tasks.getD ti default).wait != "" ||
+      !grouped (st.s.tasks.getD ti default)) = false ∧
+    (groupOf (st.s.tasks.getD ti default)).any (fun p => !tookReport (st.s.tasks.getD ti default) p) = false ∧
+    ((groupOf (st.s.tasks.getD ti default)).map (readMember st (st.s.tasks.getD ti default))).any (·.onItsWay) =
+      false := by
+  refine ⟨by simp [h.running, h.free, h.grouped], ?_, ?_⟩
+  · rw [List.any_eq_false]
+    intro p hp
+    simp [h.taken p hp]
+  · rw [List.any_eq_false]
+    intro m hm
+    simp [h.arrived m hm]
+
+/-- Rule 2, a stale report: the decided group's settle is the rerun of its stale members (`rerunMembers`). -/
+theorem settleGroup_stale {st : Stepping} {ti : Nat} (h : Decided st ti) (hs : staleAt st ti ≠ []) :
+    settleGroup st ti = rerunMembers st ti (reportsAt st ti) (staleAt st ti) (headAt st ti) := by
+  obtain ⟨c1, c2, c3⟩ := h.bools
+  have c4 : (staleAt st ti).isEmpty = false := by
+    cases hx : staleAt st ti with
+    | nil => exact absurd hx hs
+    | cons _ _ => rfl
+  simp only [staleAt, reportsAt, headAt] at c4 ⊢
+  unfold settleGroup
+  simp only [Id.run, c1, c2, c3, c4, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.not_true,
+    eq_self_iff_true, if_true, if_false]
+  try rfl
+
+/-- The rerun is each rerun member's entry again on the group's head, from the task the group writes for them
+(`rerunTask`). -/
+theorem rerunMembers_eq (st : Stepping) (ti : Nat) (reports stale : List MemberReport) (head : String) :
+    ∃ reason again, rerunMembers st ti reports stale head =
+      rerunEach { st with s.tasks := putTask st.s.tasks ti
+          (rerunTask (st.s.tasks.getD ti default) (rerunsOf reports stale reason again) (stale.any namesReturn)) }
+        ti (rerunsOf reports stale reason again) :=
+  ⟨_, _, rfl⟩
+
+/-- Rule 2, the members that run again: where a stale member failed as no reviewer, every member that failed as no
+reviewer runs again with it. -/
+theorem rerunsOf_namesReturn (reports stale : List MemberReport) (reason again : String)
+    (hc : stale.any namesReturn = true) :
+    ∀ m ∈ reports, namesReturn m = true → m ∈ (rerunsOf reports stale reason again).map (·.1) := by
+  intro m hm hn
+  rw [List.mem_map]
+  unfold rerunsOf
+  by_cases hs : stale.any (·.place == m.place) = true
+  · exact ⟨(m, reason), List.mem_filterMap.mpr ⟨m, hm, by simp [hs]⟩, rfl⟩
+  · exact ⟨(m, again), List.mem_filterMap.mpr ⟨m, hm, by simp [hs, hc, hn]⟩, rfl⟩
+
+/-- Every stale member runs again. -/
+theorem rerunsOf_stale (reports stale : List MemberReport) (reason again : String) :
+    ∀ m ∈ reports, stale.any (·.place == m.place) = true → (m, reason) ∈ rerunsOf reports stale reason again := by
+  intro m hm hs
+  unfold rerunsOf
+  exact List.mem_filterMap.mpr ⟨m, hm, by simp [hs]⟩
+
+/-- Rule 2, the stale failure clears the step the group keeps, and the group takes back each rerun member's report. -/
+theorem rerunTask_clears (t : Task) (reruns : List (MemberReport × String)) :
+    (rerunTask t reruns true).groupReturnTo = 0 ∧
+    ∀ x ∈ reruns, x.1.place ∉ (rerunTask t reruns true).groupTaken := by
+  refine ⟨rfl, ?_⟩
+  intro x hx hin
+  simp only [rerunTask, List.mem_filter] at hin
+  have : reruns.any (·.1.place == x.1.place) = true := List.any_eq_true.mpr ⟨x, hx, by simp⟩
+  simp [this] at hin
+
+/-- Rule 2, a decided failure: where every report is of the group's head, no earlier member of the group lacks a pass
+of it, and one report failed, the settle is the group's return (`returnGroup`). -/
+theorem settleGroup_return {st : Stepping} {ti : Nat} (h : Decided st ti) (hs : staleAt st ti = [])
+    (he : unreadyEarlier st.s (st.s.tasks.getD ti default) (headAt st ti) = 0)
+    (hf : (reportsAt st ti).any (!·.passed) = true) :
+    settleGroup st ti = returnGroup st ti (reportsAt st ti) := by
+  obtain ⟨c1, c2, c3⟩ := h.bools
+  have c4 : (staleAt st ti).isEmpty = true := by rw [hs]; rfl
+  have c5 : (unreadyEarlier st.s (st.s.tasks.getD ti default) (headAt st ti) != 0) = false := by
+    simp [he]
+  simp only [staleAt, reportsAt, headAt] at c4 c5 hf ⊢
+  unfold settleGroup
+  simp only [Id.run, c1, c2, c3, c4, c5, hf, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.not_true,
+    eq_self_iff_true, if_true, if_false]
+  try rfl
+
+/-- Rule 2, the return: where the attestation gate holds nothing, the group's return is one return of the task, to
+`groupReturnTarget`, carrying every member's report (`groupReportsOf`). -/
+theorem returnGroup_once {st : Stepping} {ti : Nat} {reports : List MemberReport}
+    (h : (returnGroupAttested st ti reports).1 = false) :
+    returnGroup st ti reports =
+      let t := st.s.tasks.getD ti default
+      let target := groupReturnTarget t (returnPlace (memberView t t.«at») 0) reports
+      let ended := endGroupRuns st t reports (carriedOf reports true) target
+      { returnWork
+          { { ended.1 with s.tasks := putTask ended.1.s.tasks ti { t with groupTaken := [], groupReturnTo := 0 } } with
+            carry := groupReportsOf reports }
+          ti target (carriedReport (carriedOf reports true)) (rejectionOf reports) ended.2.1 ended.2.2 with
+        carry := [] } := by
+  unfold returnGroup
+  simp only [h, Bool.false_eq_true, ↓reduceIte, if_false]
+  try rfl
+
+/-- The step a failed member `m` names for the group's return: the step the group keeps for a member that is no
+reviewer where it keeps one, `fallback` for every other (`groupReturnTarget`). -/
+def returnNamed (t : Task) (fallback : Int64) (m : MemberReport) : Int64 :=
+  if !m.reviewer && t.groupReturnTo > 0 then t.groupReturnTo else fallback
+
+/-- `groupReturnTarget`'s step over one report. -/
+def targetStep (t : Task) (fallback : Int64) (earliest : Int64) (m : MemberReport) : Int64 :=
+  if m.passed then earliest
+  else if earliest == 0 || returnNamed t fallback m < earliest then returnNamed t fallback m else earliest
+
+theorem groupReturnTarget_fold (t : Task) (fallback : Int64) (reports : List MemberReport) :
+    groupReturnTarget t fallback reports = reports.foldl (targetStep t fallback) 0 := rfl
+
+theorem returnNamed_pos (t : Task) {fallback : Int64} (hfb : 0 < fallback) (m : MemberReport) :
+    0 < returnNamed t fallback m := by
+  unfold returnNamed
+  split
+  · rename_i hc
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+    exact hc.2
+  · exact hfb
+
+theorem returnNamed_toInt_pos (t : Task) {fallback : Int64} (hfb : 0 < fallback) (m : MemberReport) :
+    0 < (returnNamed t fallback m).toInt := by
+  have h := Int64.lt_iff_toInt_lt.mp (returnNamed_pos t hfb m)
+  rwa [Int64.toInt_zero] at h
+
+theorem ne_zero_of_toInt_pos {a : Int64} (h : 0 < a.toInt) : a ≠ 0 := by
+  intro ha
+  rw [ha, Int64.toInt_zero] at h
+  exact Int.lt_irrefl 0 h
+
+theorem targetStep_passed {t : Task} {fallback acc : Int64} {m : MemberReport} (hp : m.passed = true) :
+    targetStep t fallback acc m = acc := by
+  unfold targetStep
+  rw [if_pos hp]
+
+theorem targetStep_failed {t : Task} {fallback acc : Int64} {m : MemberReport} (hp : m.passed = false) :
+    targetStep t fallback acc m =
+      if (acc == 0 || returnNamed t fallback m < acc) = true then returnNamed t fallback m else acc := by
+  unfold targetStep
+  rw [if_neg (by rw [hp]; exact Bool.false_ne_true)]
+
+/-- `groupReturnTarget`'s step over one report, from a start at or above 0: it stays at or above 0, goes no higher than
+a start that is not 0, and, where the member failed, goes above 0 and to no step after the one it names; and it is the
+start or the step the failed member names. -/
+theorem targetStep_bounds (t : Task) {fallback : Int64} (hfb : 0 < fallback) (acc : Int64) (m : MemberReport)
+    (h0 : 0 ≤ acc.toInt) :
+    0 ≤ (targetStep t fallback acc m).toInt ∧
+    (acc ≠ 0 → (targetStep t fallback acc m).toInt ≤ acc.toInt) ∧
+    (m.passed = false → 0 < (targetStep t fallback acc m).toInt ∧
+      (targetStep t fallback acc m).toInt ≤ (returnNamed t fallback m).toInt) ∧
+    (targetStep t fallback acc m = acc ∨
+      m.passed = false ∧ targetStep t fallback acc m = returnNamed t fallback m) := by
+  have hn := returnNamed_toInt_pos t hfb m
+  cases hp : m.passed
+  · rw [targetStep_failed hp]
+    by_cases ha : acc = 0
+    · have hc : (acc == 0 || returnNamed t fallback m < acc) = true := by simp [ha]
+      rw [if_pos hc]
+      exact ⟨Int.le_of_lt hn, fun h => absurd ha h, fun _ => ⟨hn, Int.le_refl _⟩, Or.inr ⟨rfl, rfl⟩⟩
+    · by_cases hl : returnNamed t fallback m < acc
+      · have hc : (acc == 0 || returnNamed t fallback m < acc) = true := by simp [hl]
+        rw [if_pos hc]
+        exact ⟨Int.le_of_lt hn, fun _ => Int.le_of_lt (Int64.lt_iff_toInt_lt.mp hl), fun _ => ⟨hn, Int.le_refl _⟩,
+          Or.inr ⟨rfl, rfl⟩⟩
+      · have hc : (acc == 0 || returnNamed t fallback m < acc) = false := by simp [ha, hl]
+        rw [if_neg (by rw [hc]; exact Bool.false_ne_true)]
+        have hle : acc.toInt ≤ (returnNamed t fallback m).toInt :=
+          Int64.le_iff_toInt_le.mp (Int64.not_lt.mp hl)
+        have hne : acc.toInt ≠ 0 := fun h => ha (Int64.toInt_inj.mp (by rw [h, Int64.toInt_zero]))
+        exact ⟨h0, fun _ => Int.le_refl _, fun _ => ⟨by omega, hle⟩, Or.inl rfl⟩
+  · rw [targetStep_passed hp]
+    exact ⟨h0, fun _ => Int.le_refl _, fun h => absurd h Bool.true_ne_false, Or.inl rfl⟩
+
+/-- `groupReturnTarget`'s fold from a start at or above 0: it ends at or above 0, at no step after a start that is not 0
+nor after any step a failed member names; it ends at its start or at a step a failed member names; and above 0 where
+its start is or a member failed. -/
+theorem targetFold (t : Task) {fallback : Int64} (hfb : 0 < fallback) :
+    ∀ (l : List MemberReport) (acc : Int64), 0 ≤ acc.toInt →
+      0 ≤ (l.foldl (targetStep t fallback) acc).toInt ∧
+      (acc ≠ 0 → (l.foldl (targetStep t fallback) acc).toInt ≤ acc.toInt) ∧
+      (∀ m ∈ l, m.passed = false → (l.foldl (targetStep t fallback) acc).toInt ≤ (returnNamed t fallback m).toInt) ∧
+      (l.foldl (targetStep t fallback) acc = acc ∨
+        ∃ m ∈ l, m.passed = false ∧ l.foldl (targetStep t fallback) acc = returnNamed t fallback m) ∧
+      (0 < acc.toInt ∨ (∃ m ∈ l, m.passed = false) → 0 < (l.foldl (targetStep t fallback) acc).toInt)
+  | [], acc, h0 => by
+    refine ⟨h0, fun _ => Int.le_refl _, fun _ hm => by simp at hm, Or.inl rfl, fun h => ?_⟩
+    rcases h with h | ⟨_, hm, _⟩
+    · exact h
+    · simp at hm
+  | m :: l, acc, h0 => by
+    obtain ⟨s0, s1, s2, s3⟩ := targetStep_bounds t hfb acc m h0
+    obtain ⟨i0, i1, i2, i3, i4⟩ := targetFold t hfb l (targetStep t fallback acc m) s0
+    simp only [List.foldl_cons]
+    refine ⟨i0, ?_, ?_, ?_, ?_⟩
+    · intro ha
+      have hne : targetStep t fallback acc m ≠ 0 := by
+        rcases s3 with e | ⟨_, e⟩
+        · rw [e]; exact ha
+        · rw [e]; exact ne_zero_of_toInt_pos (returnNamed_toInt_pos t hfb m)
+      exact Int.le_trans (i1 hne) (s1 ha)
+    · intro m' hm' hf'
+      rcases List.mem_cons.mp hm' with he | hm'
+      · rw [he] at hf' ⊢
+        obtain ⟨hpos, hle⟩ := s2 hf'
+        exact Int.le_trans (i1 (ne_zero_of_toInt_pos hpos)) hle
+      · exact i2 m' hm' hf'
+    · rcases i3 with i3 | ⟨m', hm', hf', i3⟩
+      · rcases s3 with s3 | ⟨hf', s3⟩
+        · exact Or.inl (i3.trans s3)
+        · exact Or.inr ⟨m, by simp, hf', i3.trans s3⟩
+      · exact Or.inr ⟨m', by simp [hm'], hf', i3⟩
+    · intro hc
+      apply i4
+      cases hp : m.passed
+      · exact Or.inl (s2 hp).1
+      · rcases hc with hc | ⟨m', hm', hf'⟩
+        · left
+          rcases s3 with s3 | ⟨hf', _⟩
+          · rw [s3]; exact hc
+          · rw [hp] at hf'; exact absurd hf' Bool.true_ne_false
+        · rcases List.mem_cons.mp hm' with he | hm'
+          · rw [he, hp] at hf'; exact absurd hf' Bool.true_ne_false
+          · exact Or.inr ⟨m', hm', hf'⟩
+
+theorem zero_toInt_le : 0 ≤ (0 : Int64).toInt := by
+  rw [Int64.toInt_zero]
+  exact Int.le_refl 0
+
+/-- Rule 2, the earliest: the return goes to no step after any step a failed member names (`returnNamed`). -/
+theorem groupReturnTarget_least (t : Task) {fallback : Int64} (hfb : 0 < fallback) (reports : List MemberReport) :
+    ∀ m ∈ reports, m.passed = false → groupReturnTarget t fallback reports ≤ returnNamed t fallback m := by
+  intro m hm hf
+  rw [groupReturnTarget_fold, Int64.le_iff_toInt_le]
+  exact (targetFold t hfb reports 0 zero_toInt_le).2.2.1 m hm hf
+
+/-- Rule 2, named: where a member failed, the return goes to the step a failed member names. -/
+theorem groupReturnTarget_named (t : Task) {fallback : Int64} (hfb : 0 < fallback) (reports : List MemberReport)
+    (hf : ∃ m ∈ reports, m.passed = false) :
+    ∃ m ∈ reports, m.passed = false ∧ groupReturnTarget t fallback reports = returnNamed t fallback m := by
+  rw [groupReturnTarget_fold]
+  obtain ⟨-, -, -, h4, h5⟩ := targetFold t hfb reports 0 zero_toInt_le
+  rcases h4 with h4 | h4
+  · have hpos := h5 (Or.inr hf)
+    rw [h4, Int64.toInt_zero] at hpos
+    exact absurd hpos (Int.lt_irrefl 0)
+  · exact h4
+
+/-! ## 3. A report that serves no run -/
+
+theorem servesNoRun_other {st : Stepping} {T : Task} {r : Report} (hm : r.role ≠ Merger) :
+    servesNoRun st T r =
+      refuse st 409 "HANDOFF_NO_RUN" (noRunWords st.s.issue st.s.generation (standing T) r.claimHolds) := by
+  have hb : (r.role == Merger) = false := beq_eq_false_iff_ne.mpr hm
+  have hr : recoversByReceipt st.s r = false := by
+    unfold recoversByReceipt
+    generalize taskIndex st.s.tasks r.task = p
+    cases p
+    simp [hb]
+  unfold servesNoRun
+  simp [hr, hb]
+
+/-- `reportOn`'s rule 3 on any stepping a report starts from: the stepping its refusal leaves, its group kept. -/
+theorem reportOn_noRun_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report} (h : NoRun s r) :
+    reportOn { s, effects := [], «at» := t, group := g } r =
+      reportOn.fin { s, effects := [], «at» := t, group := g }
+        (servesNoRun { s, effects := [], «at» := t, group := g } (s.tasks.getD (taskIndex s.tasks r.task).1 default)
+          r) := by
+  obtain ⟨hF, h0, hf⟩ := h
+  have f0 := Fresh.bools hF
+  navigate [f0, beq_iff_eq.mpr h0, hf]
+
+/-- Rule 3: a report no run serves, of any role but the merger's, is refused 409 `HANDOFF_NO_RUN` by one effect, and
+nothing else changes: the state is the input's but for the allocator, so the key stays unspent (`applied`). This holds
+whether or not its task stands at a group: a member's report is read at its place (`report`'s member branch), and the
+refusal puts the task back where it stood. -/
+theorem report_noRun_refused {s : State} {t : Core.Time} {r : Report} (h : NoRun s r) (hm : r.role ≠ Merger) :
+    (report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧ (report s t r).1.applied = s.applied ∧
+      (report s t r).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
+        [(EffectRefuse, 409, "HANDOFF_NO_RUN")] := by
+  suffices hs : (report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧
+      (report s t r).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
+        [(EffectRefuse, 409, "HANDOFF_NO_RUN")] from ⟨hs.1, by rw [hs.1], hs.2⟩
+  rcases hrm : reportMember s r with ⟨ti, m⟩
+  by_cases hm0 : m = 0
+  · have hser : report s t r = (reportOn { s, effects := [], «at» := t } r).out := by
+      unfold report
+      simp only [hrm, hm0, beq_self_eq_true, ↓reduceIte]
+    rw [hser, reportOn_noRun h, servesNoRun_other hm]
+    exact ⟨rfl, rfl⟩
+  · rw [report_member hrm hm0]
+    unfold memberStart
+    have hS : NoRun { s with tasks := putTask s.tasks ti (memberView (s.tasks.getD ti default) m) } r := by
+      obtain ⟨hF, h0, hf⟩ := h
+      refine ⟨hF, h0, ?_⟩
+      show (taskIndex (putTask s.tasks ti (memberView (s.tasks.getD ti default) m)) r.task).2 = true
+      rw [taskIndex_of_map (map_id_view s.tasks ti m)]
+      exact hf
+    rw [reportOn_noRun_fin hS, servesNoRun_other hm]
+    refine ⟨?_, rfl⟩
+    have hr := view_restore s.tasks ti m
+    show { s with
+      tasks := putTask (putTask s.tasks ti (memberView (s.tasks.getD ti default) m)) ti
+        { (putTask s.tasks ti (memberView (s.tasks.getD ti default) m)).getD ti default with
+          «at» := (s.tasks.getD ti default).«at» },
+      lastEffect := s.lastEffect + 1 } = _
+    rw [hr]
+
+/-! ## 4. A completion with no fail passes for the group -/
+
+/-- Rule 4: a member that is no reviewer passes exactly where its row completed with no fail. -/
+theorem readMember_passed {st : Stepping} {t : Task} {p : Int64}
+    (hp : ((stepAt t p).1.phase != Reviewing) = true) :
+    (readMember st t p).passed = rowPasses (rowAt st.s.rows t.id p (stepAt t p).1.role) := by
+  unfold readMember
+  simp only [hp, ↓reduceIte]
+
+/-! ## Witnesses, each with its control or planted fault -/
 
 def implStep : LineStep :=
-  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true,
-    type := TypeImplementation }
+  { (default : LineStep) with
+    phase := Implementing, role := Implementer, claim := "i", implements := true, type := TypeImplementation }
 
 def planStep : LineStep :=
-  { (default : LineStep) with phase := Planning, role := Planner, claim := "p", type := TypePlanning }
+  { (default : LineStep) with
+    phase := Planning, role := Planner, claim := "p", type := TypePlanning }
 
 /-- A step of a role of the deployment's, of the type review, at the step phase. -/
 def roleStep (role claim : String) : LineStep :=
-  { (default : LineStep) with phase := StepPhase, role, claim, type := TypeReview }
-
-/-! ## 1. A member's wait for its busy agent -/
+  { (default : LineStep) with
+    phase := StepPhase, role, claim, type := TypeReview }
 
 /-- Task `a`: its implementation, then its tester and its reviewer joined, both of agent `k`. It stands at its group. -/
 def waitTask : Task :=
   { (default : Task) with
     id := "a", «at» := 2, state := TaskRunning,
-    line := [implStep, { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "k" },
-             { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "v", agent := "k",
-               together := true }] }
+    line := [implStep,
+      { (default : LineStep) with
+        phase := Testing, role := Tester, claim := "t", agent := "k" },
+      { (default : LineStep) with
+        phase := Reviewing, role := Reviewer, claim := "v", agent := "k", together := true }] }
 
 def waitState : State :=
-  { (default : State) with issue := "L-7", tree := "L-1", generation := 1, owner := "L-1/architect", tasks := [waitTask] }
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 1, owner := "L-1/architect", tasks := [waitTask] }
 
 /-- The implementer's report the group's work follows. -/
 def work : Handoff :=
-  { (default : Handoff) with word := "implementation", role := Implementer, head := "h1", body := "{\"impl\":1}" }
+  { (default : Handoff) with
+    word := "implementation", role := Implementer, head := "h1", body := "{\"impl\":1}" }
 
 /-- The group's entry from the implementer's pass. -/
 def entered : Stepping := enterGroup { s := waitState, effects := [], «at» := 100 } waitTask false work "" default
@@ -77,9 +635,14 @@ def testerDone (s : State) : State :=
 /-- The start the reviewer gets once its agent is free, from the reloaded queue. -/
 def freed : Stepping := startWaitingMembers { s := testerDone (reloaded entered), effects := [], «at» := 300 } 0
 
-/-- Rule 1. The reviewer, whose agent the tester holds, waits for it at its own place 3 with its start whole (the
-implementer's report); the task waits for nothing; the queue is the one its `await_agent` opens, so a reload gives it
-back; the wait is valid while its member stands; and once the agent is free, the reviewer's start is owed from that
+#eval ((awaits entered).map (·.owe.place), entered.s.agentWaiters.length, (entered.s.tasks.getD 0 default).wait,
+  entered.effects.map (·.kind), invalidAgentWait entered.s (entered.s.agentWaiters.getD 0 default),
+  freed.effects.map (·.kind), (freed.effects.filter (·.kind == EffectOweTask)).map (·.owe.place),
+  freed.s.agentWaiters.length)
+
+/-- Rule 1's witness. The reviewer, whose agent the tester holds, waits for it at its own place 3 with its start whole
+(the implementer's report); the task waits for nothing; the queue is the one its `await_agent` opens, so a reload gives
+it back; the wait is valid while its member stands; and once the agent is free, the reviewer's start is owed from that
 wait, at place 3, with the implementer's report. -/
 theorem member_wait_reloads :
     (awaits entered).map (·.owe.place) = [3] ∧
@@ -93,33 +656,32 @@ theorem member_wait_reloads :
     freed.s.agentWaiters = [] := by
   decide +kernel
 
-/-- The control: where the reviewer's agent is its own (`m`), it starts with the tester at the group's entry and waits
+/-- The task of the control: the reviewer's agent is its own (`m`). -/
+def freeTask : Task :=
+  { waitTask with
+    line := waitTask.line.set 2 { (waitTask.line.getD 2 default) with agent := "m" } }
+
+/-- Rule 1's control: where the reviewer's agent is its own, it starts with the tester at the group's entry and waits
 for nothing. -/
 theorem member_free_starts :
-    awaits (enterGroup { s := { waitState with tasks := [{ waitTask with
-        line := waitTask.line.set 2 { (waitTask.line.getD 2 default) with agent := "m" } }] },
-      effects := [], «at» := 100 }
-      { waitTask with line := waitTask.line.set 2 { (waitTask.line.getD 2 default) with agent := "m" } }
-      false work "" default) = [] := by
+    awaits (enterGroup { s := { waitState with tasks := [freeTask] }, effects := [], «at» := 100 } freeTask false work
+      "" default) = [] := by
   decide +kernel
 
-/-! ## 2. One return, to the earliest step the reports on the group's head name -/
-
 /-- Task `a`: planner, implementer, then a checker and a critic joined. It stands at its group, whose two reports the
-group took: `checker` and `critic` name the step each failure named, 0 for none, and `checkerHead`, `criticHead` the
-head each report is of; its pull request is at `h2`. -/
+group took, and keeps `returnTo` as the step its failures of members that are no reviewers return to. -/
 def groupTask (returnTo : Int64) : Task :=
   { (default : Task) with
     id := "a", «at» := 3, state := TaskRunning, groupTaken := [3, 4], groupReturnTo := returnTo,
     line := [planStep, implStep, roleStep "checker" "c", { roleStep "critic" "r" with together := true }] }
 
 def failRow (place : Int64) (role claim head : String) (completed : Core.Time) : Row :=
-  { (default : Row) with task := "a", place, role, claim, commit := head, verdict := VerdictFail, summary := "fails",
-    completed }
+  { (default : Row) with
+    task := "a", place, role, claim, commit := head, verdict := VerdictFail, summary := "fails", completed }
 
 def passRow (place : Int64) (role claim head : String) (completed : Core.Time) : Row :=
-  { (default : Row) with task := "a", place, role, claim, commit := head, verdict := VerdictPass, summary := "passes",
-    completed }
+  { (default : Row) with
+    task := "a", place, role, claim, commit := head, verdict := VerdictPass, summary := "passes", completed }
 
 def groupState (returnTo : Int64) (rows : List Row) : State :=
   { (default : State) with
@@ -138,46 +700,48 @@ def settled (s : State) : Stepping := settleGroup { s := s, effects := [], «at�
 def owedPlaces (st : Stepping) : List Int64 :=
   (st.effects.filter (·.kind == EffectOweTask)).map (·.owe.place)
 
-/-- Go's `rerunMembers` before the one-target rule, the fault: only the stale members run again, and the group keeps the
-step it holds. -/
+/-- The planted fault, `rerunMembers` before the one-step rule: only the stale members run again, and the group keeps
+the step it holds. -/
 def rerunKeeps (st : Stepping) (ti : Nat) (stale : List MemberReport) (reason : String) : Stepping :=
   let t := st.s.tasks.getD ti default
   let t := { t with groupTaken := t.groupTaken.filter (fun p => !stale.any (·.place == p)) }
   rerunEach { st with s.tasks := putTask st.s.tasks ti t } ti (stale.map fun m => (m, reason))
 
-/-- Rule 2, the stale report. The critic's report is of `h1`, not the group's head `h2`, and it is a failure the group
-keeps one step for: both members run again on `h2`, and the group keeps no step and no report. The planted fault keeps
-the planner (1) the stale failure named. -/
+#eval (owedPlaces (settled staleNamed), ((settled staleNamed).s.tasks.getD 0 default).groupTaken,
+  ((settled staleNamed).s.tasks.getD 0 default).groupReturnTo)
+
+/-- Rule 2's witness of a stale report. The critic's report is of `h1`, not the group's head `h2`, and it is a failure
+the group keeps one step for: both members run again on `h2`, and the group keeps no step and no report. The planted
+fault keeps the planner (1) the stale failure named. -/
 theorem stale_failure_reruns_both :
     owedPlaces (settled staleNamed) = [3, 4] ∧
     ((settled staleNamed).s.tasks.getD 0 default).groupTaken = [] ∧
     ((settled staleNamed).s.tasks.getD 0 default).groupReturnTo = 0 ∧
     ((rerunKeeps { s := staleNamed, effects := [], «at» := 400 } 0
-      [readMember { s := staleNamed, effects := [], «at» := 400 } (groupTask 1) 4] "").s.tasks.getD 0 default).groupReturnTo
-      = 1 := by
+      [readMember { s := staleNamed, effects := [], «at» := 400 } (groupTask 1) 4] "").s.tasks.getD 0
+        default).groupReturnTo = 1 := by
   decide +kernel
 
-/-- The group after both members reported again on `h2`: the critic passed, and the checker failed naming `named` (0 for
-none), which the group keeps as the step its failure returns to (`returnTo`, the implementer 2 where it named none). -/
-def reported (named returnTo : Int64) : State :=
+/-- The group after both members reported again on `h2`: the critic passed, and the checker failed, its failure
+returning to `returnTo`, the step the group keeps. -/
+def reported (returnTo : Int64) : State :=
   groupState returnTo [failRow 3 "checker" "c" "h2" 500, passRow 4 "critic" "r" "h2" 450]
 
-/-- Rule 2, the return. Every report is of `h2`: the task returns once (its count of returns raised by one) to the step
-the checker's failure on `h2` names, the planner (1) where it named it and the implementer (2) where it named none,
-owing that step's start, carrying both members' reports. Under the fault, which kept the planner the stale failure
-named, the second case returns to the planner too. -/
+#eval (((settled (reported 1)).s.tasks.getD 0 default).«at», ((settled (reported 1)).s.tasks.getD 0 default).pass,
+  ((settled (reported 2)).s.tasks.getD 0 default).«at», owedPlaces (settled (reported 2)))
+
+/-- Rule 2's witness of the return. Every report is of `h2`: the task returns once (its count of returns raised by one)
+to the step the group keeps, the planner (1) or the implementer (2), owing that step's start, carrying both members'
+reports. Under the fault, which kept the planner the stale failure named, the second case returns to the planner. -/
 theorem return_to_earliest_named :
-    ((settled (reported 1 1)).s.tasks.getD 0 default).«at» = 1 ∧
-    ((settled (reported 1 1)).s.tasks.getD 0 default).pass = 1 ∧
-    ((settled (reported 0 2)).s.tasks.getD 0 default).«at» = 2 ∧
-    ((settled (reported 0 2)).s.tasks.getD 0 default).pass = 1 ∧
-    ((settled (reported 0 1)).s.tasks.getD 0 default).«at» = 1 ∧
-    owedPlaces (settled (reported 0 2)) = [2] ∧
-    ((settled (reported 0 2)).effects.filter (·.kind == EffectOweTask)).map (fun f => f.owe.groupReports.map (·.place))
+    ((settled (reported 1)).s.tasks.getD 0 default).«at» = 1 ∧
+    ((settled (reported 1)).s.tasks.getD 0 default).pass = 1 ∧
+    ((settled (reported 2)).s.tasks.getD 0 default).«at» = 2 ∧
+    ((settled (reported 2)).s.tasks.getD 0 default).pass = 1 ∧
+    owedPlaces (settled (reported 2)) = [2] ∧
+    ((settled (reported 2)).effects.filter (·.kind == EffectOweTask)).map (fun f => f.owe.groupReports.map (·.place))
       = [[3, 4]] := by
   decide +kernel
-
-/-! ## 3. A member's report after its group decided -/
 
 /-- `a`'s group passed and is held at the gate, its settle run: `a` waits for its attestation at the group's last
 member and no member's run is open. -/
@@ -185,21 +749,23 @@ def heldState : State :=
   { (groupState 0 [passRow 3 "checker" "c" "h2" 300, passRow 4 "critic" "r" "h2" 310]) with
     tasks := [{ groupTask 0 with «at» := 4, groupTaken := [], wait := WaitAttestation }],
     runs := [{ (default : Run) with task := "a", place := 3, role := "checker", claim := "c", entry := 1, given := true },
-             { (default : Run) with task := "a", place := 4, role := "critic", claim := "r", entry := 1, given := true }] }
+             { (default : Run) with task := "a", place := 4, role := "critic", claim := "r", entry := 1, given := true }],
+    applied := [{ key := "earlier", report := "{}" }] }
 
 /-- The checker's report sent again: its run ended at the settle, so it serves none. -/
 def resent (serving : Int64) : Report :=
-  { (default : Report) with key := "checker-again", claim := "c", role := "checker", task := "a", generation := 1,
-    serving, entry := 1, commit := "h2", verdict := VerdictPass, summary := "passes" }
+  { (default : Report) with
+    key := "checker-again", claim := "c", role := "checker", task := "a", generation := 1, serving, entry := 1,
+    commit := "h2", verdict := VerdictPass, summary := "passes" }
 
-/-- Rule 3. The report serves no run: it is refused `HANDOFF_NO_RUN`, unspent, and no task changes. -/
+/-- Rule 3's witness. The report serves no run: it is refused `HANDOFF_NO_RUN`, its key unspent, and no task changes.
+The control: the same report naming a run of this generation is refused another way. -/
 theorem late_report_no_run :
     (step heldState (NewReport 600 (resent 0))).2.map (·.refuse.code) = ["HANDOFF_NO_RUN"] ∧
     (step heldState (NewReport 600 (resent 0))).1.tasks = heldState.tasks ∧
-    (step heldState (NewReport 600 (resent 0))).1.applied = heldState.applied := by
+    (step heldState (NewReport 600 (resent 0))).1.applied = heldState.applied ∧
+    (step heldState (NewReport 600 (resent 1))).2.map (·.refuse.code) ≠ ["HANDOFF_NO_RUN"] := by
   decide +kernel
-
-/-! ## 4. A completion with no fail passes for the group -/
 
 /-- Task `a`: its implementation, then a checker and a planner joined; both reported at `h2`, the checker its pass and
 the planner its completion, which carries no verdict. -/
@@ -208,33 +774,49 @@ def passTask : Task :=
     id := "a", «at» := 2, state := TaskRunning, groupTaken := [2, 3],
     line := [implStep, roleStep "checker" "c", { planStep with together := true }] }
 
+def plannedRow : Row :=
+  { (default : Row) with
+    task := "a", place := 3, role := Planner, claim := "p", commit := "h2", summary := "planned", completed := 310 }
+
 def passState : State :=
-  { (groupState 0 [passRow 2 "checker" "c" "h2" 300,
-      { (default : Row) with task := "a", place := 3, role := Planner, claim := "p", commit := "h2", summary := "planned",
-        completed := 310 }]) with
+  { (groupState 0 [passRow 2 "checker" "c" "h2" 300, plannedRow]) with
     tasks := [passTask] }
 
-/-- Rule 4. The planner's completion with no verdict passes (`rowPasses`), where the rule before (`verdict == pass`)
-failed it; the group moves on past its last member, with no return. -/
+/-- Rule 4's witness. The planner's completion with no verdict passes (`rowPasses`), where the rule before
+(`verdict == pass`) failed it; the group moves on past its last member, with no return. -/
 theorem completion_passes :
     (readMember { s := passState, effects := [], «at» := 400 } passTask 3).passed = true ∧
-    ((rowAt passState.rows "a" 3 Planner).verdict == VerdictPass) = false ∧
+    (plannedRow.verdict == VerdictPass) = false ∧
     ((settled passState).s.tasks.getD 0 default).pass = 0 ∧
     ((settled passState).s.tasks.getD 0 default).state ≠ TaskRunning := by
   decide +kernel
 
-/-- Rule 4, in general: a member that is no reviewer passes exactly where its row completed with no fail. -/
-theorem readMember_passed {st : Stepping} {t : Task} {p : Int64}
-    (hp : ((stepAt t p).1.phase != Reviewing) = true) :
-    (readMember st t p).passed = rowPasses (rowAt st.s.rows t.id p (stepAt t p).1.role) := by
-  unfold readMember
-  simp only [hp, ↓reduceIte]
+/-- info: 'Workflow.JoinRules.waitMember_reloads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms waitMember_reloads
+
+/-- info: 'Workflow.JoinRules.waitMember_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms waitMember_valid
+
+/-- info: 'Workflow.JoinRules.settleGroup_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settleGroup_stale
+
+/-- info: 'Workflow.JoinRules.rerunsOf_namesReturn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rerunsOf_namesReturn
+
+/-- info: 'Workflow.JoinRules.settleGroup_return' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settleGroup_return
+
+/-- info: 'Workflow.JoinRules.groupReturnTarget_least' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms groupReturnTarget_least
+
+/-- info: 'Workflow.JoinRules.groupReturnTarget_named' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms groupReturnTarget_named
+
+/-- info: 'Workflow.JoinRules.report_noRun_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms report_noRun_refused
 
 /-- info: 'Workflow.JoinRules.member_wait_reloads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms member_wait_reloads
-
-/-- info: 'Workflow.JoinRules.member_free_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms member_free_starts
 
 /-- info: 'Workflow.JoinRules.stale_failure_reruns_both' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stale_failure_reruns_both

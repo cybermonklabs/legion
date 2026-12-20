@@ -1120,9 +1120,6 @@ MODULES = {
     "Cores.Workflow.GoText": [
         "Cores.Workflow.Types",
     ],
-    "Cores.Workflow.GroupLoops": [
-        "Cores.Workflow.Step",
-    ],
     "Cores.Workflow.Held": [
         "Cores.Workflow.Stepping",
     ],
@@ -1135,7 +1132,7 @@ MODULES = {
         "Cores.Workflow.StartAgentRelease",
     ],
     "Cores.Workflow.JoinRules": [
-        "Cores.Workflow.Step",
+        "Cores.Workflow.ProofsBase",
     ],
     "Cores.Workflow.LackingRules": [
         "Cores.Workflow.OwnHeadRead",
@@ -1789,7 +1786,6 @@ ENTRIES = {
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
-            "Cores.Workflow.GroupLoops",
             "Cores.Workflow.HeldRelease",
             "Cores.Workflow.JoinRules",
             "Cores.Workflow.MergeDoneStep",
