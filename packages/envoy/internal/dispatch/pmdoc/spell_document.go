@@ -1089,8 +1089,10 @@ func (s *documentSpeller) baseBytes(blankCandidates bool) (map[int]int, error) {
 // spelling is the document as the speller stores it. With readBack, both parses read the whole
 // rendering: ParseRendering's reading is the WrittenReadBack, and each block whose reading there
 // runs past none of its bytes and that takes its last rung, or that read back on its own but not
-// there (a case its own reading missed, logged at Error, returned in missed), is the block that
-// parse gives.
+// there, is the block that parse gives. A block that read back on its own but not there, and one
+// whose bytes read otherwise and that is stored as its nodes' rungs write it, since its reading
+// runs into a later block or no parse gives one, are each logged at Error and returned in missed:
+// a case its own reading missed.
 func (s *documentSpeller) spelling(readBack bool) (spelling DocumentSpelling, missed []int, err error) {
 	markdown := s.r.b.String()
 	spelling = DocumentSpelling{Losses: s.losses(), Rendered: true, Markdown: markdown, Offsets: s.r.blockOffsets, Layout: s.r.layout, Fits: s.fits}
@@ -1108,12 +1110,22 @@ func (s *documentSpeller) spelling(readBack bool) (spelling DocumentSpelling, mi
 			}
 			readsBack, parsed, crossing := reading.block(at)
 			miss := b.reading.readsBack && !readsBack
-			if miss {
+			take := (miss || b.reading.parsed) && !crossing && reading.tree != nil
+			if take {
+				taken[index] = parsed
+			}
+			switch {
+			case !readsBack && !take:
+				missed = append(missed, index)
+				for _, n := range b.nodes {
+					for _, shape := range n.shapes() {
+						slog.Error("pmdoc: a block whose bytes read otherwise is stored as its nodes' rungs write it",
+							"block", b.written.ID(), "writer", n.kind.writer(), "shape", shape, "cause", n.cause())
+					}
+				}
+			case miss:
 				missed = append(missed, index)
 				slog.Error("pmdoc: a block that read back on its own reads back otherwise in its document", "block", b.written.ID())
-			}
-			if (miss || b.reading.parsed) && !crossing && reading.tree != nil {
-				taken[index] = parsed
 			}
 		}
 	}

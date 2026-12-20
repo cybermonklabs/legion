@@ -899,7 +899,7 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			{
 				"an unspelled write whose HTML value takes its fallback",
 				roundTripDoc(filler, roundTripParagraph(roundTripText("x"), roundTripHTML("~~~"))),
-				[]string{"html/paragraph-text/bound+decode-cap"},
+				[]string{"html/removed/bound+decode-cap"},
 				roundTripDoc(filler, roundTripParagraph(roundTripText("x"))),
 			},
 		} {

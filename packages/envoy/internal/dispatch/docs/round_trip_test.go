@@ -811,9 +811,9 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			})
 		}
 		// The same insert where an HTML value after the title is the document's last shape: from the
-		// document's end the bound takes that value's fallback, and the title keeps its faithful
-		// spelling. The write logs that value once, with its fallback's shape, and a version in its
-		// transaction stores the write's rendering, so it logs no node the write logged.
+		// document's end the bound takes that value's fallback, which writes nothing, and the title
+		// keeps its faithful spelling. The write logs that value once, as removed, and a version in
+		// its transaction stores the write's rendering, so it logs no node the write logged.
 		for _, version := range versionWrites {
 			t.Run("an insert at the byte bound whose HTML value takes its fallback, then a "+version.path, func(t *testing.T) {
 				service, artifactID, logs := roundTripService(t)
@@ -830,8 +830,8 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 				}
 				requireLossCauses(t, logs, version.path, nil)
 				requireLossCauses(t, logs, "edit", map[string]int{
-					"writer=html shape=not-one-construct cause=decode-cap":    nearCapHTML,
-					"writer=html shape=paragraph-text cause=bound+decode-cap": 1,
+					"writer=html shape=not-one-construct cause=decode-cap": nearCapHTML,
+					"writer=html shape=removed cause=bound+decode-cap":     1,
 				})
 				requireHistoryKept(t, service, artifactID, head)
 			})

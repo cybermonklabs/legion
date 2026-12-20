@@ -16,13 +16,41 @@ import (
 //   - front matter or an HTML value is written as its text in a paragraph, its line breaks as
 //     spaces and each character that could need an escape dropped (plainText).
 
-// replacedAt is node with the node at path replaced by replace of it, copying the nodes on the way.
-func replacedAt(node *Node, path []int, replace func(*Node) *Node) *Node {
-	if len(path) == 0 {
-		return replace(node)
+// replacements is the nodes a build replaces in a block, by their paths: apply copies each
+// container on the way to one of them once, however many of them it holds.
+type replacements struct {
+	replace func(*Node) *Node
+	under   map[int]*replacements
+}
+
+func (t *replacements) add(path []int, replace func(*Node) *Node) {
+	for _, index := range path {
+		if t.under == nil {
+			t.under = make(map[int]*replacements)
+		}
+		next := t.under[index]
+		if next == nil {
+			next = &replacements{}
+			t.under[index] = next
+		}
+		t = next
+	}
+	t.replace = replace
+}
+
+// apply is node with each node t names replaced by its function of it.
+func (t *replacements) apply(node *Node) *Node {
+	if t.replace != nil {
+		return t.replace(node)
+	}
+	if t.under == nil {
+		return node
 	}
 	children := slices.Clone(node.Children)
-	children[path[0]] = replacedAt(children[path[0]], path[1:], replace)
+	spellCopyWork.Add(uint64(len(children)))
+	for index, next := range t.under {
+		children[index] = next.apply(children[index])
+	}
 	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
 }
 

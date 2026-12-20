@@ -86,12 +86,12 @@ func (b *blockSpeller) unchanged() bool {
 // is taken out (front matter's removal) or left an empty paragraph, which the render writes as
 // nothing and no parse reads, is removed.
 func (b *blockSpeller) build() {
-	tree := b.spelled
 	b.removed = false
 	b.spans = make(map[string][]nodeSpan)
 	var order []string
 	inline := make(map[string][]int)
 	paths := make(map[string][]int)
+	var replace replacements
 	for index, n := range b.nodes {
 		if n.from >= 0 {
 			key := pathKey(n.path)
@@ -108,16 +108,17 @@ func (b *blockSpeller) build() {
 			return
 		}
 		if replacement != n.spelled[0] {
-			tree = replacedAt(tree, n.path, func(*Node) *Node { return replacement })
+			replace.add(n.path, func(*Node) *Node { return replacement })
 		}
 	}
 	for _, key := range order {
-		tree = replacedAt(tree, paths[key], func(textblock *Node) *Node {
+		replace.add(paths[key], func(textblock *Node) *Node {
 			children, spans := b.inline(textblock.Children, 0, inline[key])
 			b.spans[key] = spans
 			return withChildren(textblock, children)
 		})
 	}
+	tree := replace.apply(b.spelled)
 	b.tree, b.want = tree, asWritten(&Node{Type: "doc", Children: []*Node{tree}}).Children[0]
 	if tree.Type == "paragraph" && len(tree.Children) == 0 {
 		b.removed, b.tree, b.want = true, nil, nil
@@ -260,9 +261,7 @@ func (b *blockSpeller) inline(children []*Node, lo int, indexes []int) ([]*Node,
 		} else {
 			entries = slices.Concat(entries[:n.from-lo], written, entries[n.to-lo:])
 		}
-		if removes {
-			removeEntry(entries, n.from-lo)
-		}
+		n.trimmed = removes && removeEntry(entries, n.from-lo)
 	}
 	written := make([]*Node, 0, len(entries))
 	spans := make([]nodeSpan, 0, len(indexes))
@@ -291,8 +290,9 @@ func (b *blockSpeller) inline(children []*Node, lo int, indexes []int) ([]*Node,
 // textblock's end or before a hard break the text before it ends with, at its start or after a
 // hard break the text after it starts with, and at a join of two texts the second space. At the
 // textblock's end or start that whitespace includes line feeds, which a text writes as hard breaks
-// that no reader keeps there. Only a text no ladder node writes is changed.
-func removeEntry(entries []spellEntry, index int) {
+// that no reader keeps there. Only a text no ladder node writes is changed. It reports whether it
+// took any out.
+func removeEntry(entries []spellEntry, index int) bool {
 	before, after := -1, -1
 	for at := index - 1; at >= 0; at-- {
 		if entries[at].node != nil {
@@ -311,15 +311,20 @@ func removeEntry(entries []spellEntry, index int) {
 		node := entries[at].node
 		return node.Type == "text" && !isCodeText(node) && len(entries[at].nodes) == 0
 	}
-	trim := func(at int, cut func(string) string) {
-		copied := *entries[at].node
-		spellScanWork.Add(uint64(len(copied.Text)))
-		copied.Text = cut(copied.Text)
-		if copied.Text == "" {
+	trim := func(at int, cut func(string) string) bool {
+		text := entries[at].node.Text
+		spellScanWork.Add(uint64(len(text)))
+		switch kept := cut(text); {
+		case kept == text:
+			return false
+		case kept == "":
 			entries[at].node = nil
-			return
+		default:
+			copied := *entries[at].node
+			copied.Text = kept
+			entries[at].node = &copied
 		}
-		entries[at].node = &copied
+		return true
 	}
 	edge := func(at int) string {
 		if at < 0 {
@@ -329,13 +334,14 @@ func removeEntry(entries []spellEntry, index int) {
 	}
 	switch {
 	case before >= 0 && lineEnd(after) && trimmable(before):
-		trim(before, func(text string) string { return strings.TrimRight(text, edge(after)) })
+		return trim(before, func(text string) string { return strings.TrimRight(text, edge(after)) })
 	case after >= 0 && lineEnd(before) && trimmable(after):
-		trim(after, func(text string) string { return strings.TrimLeft(text, edge(before)) })
+		return trim(after, func(text string) string { return strings.TrimLeft(text, edge(before)) })
 	case before >= 0 && after >= 0 && trimmable(after) && entries[before].node.Type == "text" &&
 		strings.HasSuffix(entries[before].node.Text, " ") && strings.HasPrefix(entries[after].node.Text, " "):
-		trim(after, func(text string) string { return strings.TrimLeft(text, " ") })
+		return trim(after, func(text string) string { return strings.TrimLeft(text, " ") })
 	}
+	return false
 }
 
 // titleAtRung is node, of a title ladder node at its fallback or its removal, with that title so.

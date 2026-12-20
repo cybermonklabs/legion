@@ -108,6 +108,9 @@ type ladderNode struct {
 	// untried reports that each faithful rung of the node writes a line no paragraph keeps
 	// (holdsUnkeptLine): it starts at its first lossy rung, and no restore tries a faithful one.
 	untried bool
+	// trimmed reports that the node's removal took out the whitespace it exposed (removeEntry),
+	// which its loss names.
+	trimmed bool
 	// upper is the most bytes the node's fallback can save.
 	upper int
 }
@@ -197,14 +200,17 @@ func (n *ladderNode) removal() int {
 	return len(n.ladder) - 1
 }
 
-// shapes is what the node loses at its rung.
+// shapes is what the node loses at its rung: at its removal, or at a fallback that writes nothing
+// (removes), the node, and the whitespace its removal took out where it took any (trimmed).
 func (n *ladderNode) shapes() []string {
-	switch n.rung() {
-	case rungRemoval, rungSpace:
+	switch {
+	case n.removes() && n.trimmed:
+		return []string{"removed", "whitespace"}
+	case n.removes() || n.rung() == rungSpace:
 		return []string{"removed"}
-	case rungFallback:
+	case n.rung() == rungFallback:
 		return []string{n.kind.fallbackShape()}
-	case rungNearest:
+	case n.rung() == rungNearest:
 		return n.nearest
 	}
 	if n.returns {
