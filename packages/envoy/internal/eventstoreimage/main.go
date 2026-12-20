@@ -290,12 +290,12 @@ func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (help
 // of every CI lane's Postgres (bazel/postgres/pg_server.sh, and .github/scripts/
 // postgres-service-settings.sh), since the tests that take this server run Dispatch processes,
 // which refuse a server that allows fewer than testlimits.FullSizeServerConnections beyond its
-// superuser reserve (testlimits.PoolBudget): 1055 is that number with Postgres's reserve of 3, as
+// superuser reserve (testlimits.PoolBudget): 1071 is that number with Postgres's reserve of 3, as
 // on those servers. testpg's container takes its image's default of 100, as its own tests need no
 // more.
 var postgresCommand = []string{
 	"postgres",
-	"-c", "max_connections=1055",
+	"-c", "max_connections=1071",
 	"-c", "max_prepared_transactions=10",
 	"-c", "shared_preload_libraries=pg_textsearch",
 	"-c", "pg_textsearch.compress_segments=off",
