@@ -124,11 +124,11 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 				return
 			}
 		}
-		switch {
-		case path == "pulls/42":
+		switch path {
+		case "pulls/42":
 			_, _ = fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"mergeable_state":%q,"state":%q,"merged":%t,"updated_at":%q}`,
 				g.pullHead, g.mergeableState, g.pullState, g.merged, g.pullUpdatedAt.Format(time.RFC3339))
-		case path == "pulls":
+		case "pulls":
 			owner, _, _ := strings.Cut(g.repo, "/")
 			var listed []string
 			if g.fork {
@@ -142,7 +142,7 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 					g.repo, g.pullHead, g.repo, g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
 			}
 			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(listed, ","))
-		case path == "pulls/42/files":
+		case "pulls/42/files":
 			_, _ = io.WriteString(w, g.pullFiles)
 		default:
 			http.NotFound(w, r)

@@ -2184,7 +2184,7 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 // whose set-back stands for the outbox to settle.
 var (
 	errQueueSetBack = errors.New("the request's set-back could not be queued")
-	errUnsettled    = errors.New("Dispatch did not settle the write under its key")
+	errUnsettled    = errors.New("write under its key was not settled by Dispatch")
 )
 
 // keyedSendAttempts bounds how often one request is sent under its key within the act while
@@ -2964,8 +2964,8 @@ func validUUID(value string) bool {
 			}
 			continue
 		}
-		if !((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f') ||
-			(character >= 'A' && character <= 'F')) {
+		if (character < '0' || character > '9') && (character < 'a' || character > 'f') &&
+			(character < 'A' || character > 'F') {
 			return false
 		}
 	}

@@ -529,7 +529,7 @@ func entryIDOperand(e ast.Expr, ids map[string]bool) string {
 			return e.Name
 		}
 	case *ast.CallExpr:
-		if fun, isIdent := ast.Unparen(e.Fun).(*ast.Ident); len(e.Args) == 1 && !(isIdent && fun.Name == "entryNumber") {
+		if fun, isIdent := ast.Unparen(e.Fun).(*ast.Ident); len(e.Args) == 1 && (!isIdent || fun.Name != "entryNumber") {
 			return entryIDOperand(e.Args[0], ids)
 		}
 	}
