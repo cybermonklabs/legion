@@ -502,7 +502,7 @@ const OVERRIDDEN_STACKS: readonly { selector: string; property: string; why: str
   },
   {
     property: "--font-sans",
-    selector: "html:has([data-issue-page])",
+    selector: "html[data-issue-page-drawn]",
     why: "the new issue page's, which opens with the Inter the build ships (Dispatch Inter)",
   },
 ];

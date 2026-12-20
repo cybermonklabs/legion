@@ -22,10 +22,10 @@ import (
 func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect}
+	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect}
 	topic := architectTopic(t, "LEGION-1")
 	report := func(reason string) laneReport {
-		return laneReport{"evt-role-field", reason, topic, "pr-blocked on LEGION-2", notice, "legion-outbox:7", "ses_live"}
+		return laneReport{"evt-role-field", reason, topic, "pull-request-missing on LEGION-2", notice, "legion-outbox:7", "ses_live"}
 	}
 	for _, tc := range []struct {
 		name    string
@@ -51,7 +51,7 @@ func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *tes
 						return attr
 					},
 				}))
-				runner := &outbox{log: log, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now}
+				runner := &outbox{log: log, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 				var envelope map[string]any
 				if err := json.Unmarshal(tc.report.envelope(t), &envelope); err != nil {
 					t.Fatalf("read the report's envelope: %v", err)

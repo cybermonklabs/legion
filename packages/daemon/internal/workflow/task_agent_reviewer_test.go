@@ -30,7 +30,7 @@ func TestTheReviewerReadersOfATaskReadItsOwnReviewer(t *testing.T) {
 	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: ownTaskHeadB, state: "blocked", reason: "GitHub answers blocked for head " + ownTaskHeadB}
 
 	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, _ *record.PullRequest) error {
-		held, _, err := engine.reviewersClaim(ctx, tx, s)
+		held, err := engine.reviewersClaim(ctx, tx, s)
 		if err != nil {
 			return err
 		}
