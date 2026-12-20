@@ -17,11 +17,8 @@ const session = {
   as: "agent" as const,
 };
 
-// No `@pr` tag: the pull-request lane's budget is full, and this is a row the lane answers
-// least - a unit row (ActivityTab.test.tsx) shows a pin the server refuses as refused in the
-// store, and its Retry re-sends the pin. What only this row proves, the sidebar and the Retry
-// over the real server, runs on the full lane at the merge queue.
-test("a failed pin shows a retryable error, never lies to the sidebar, and recovers on retry", async ({
+// @pr: A write the server refuses: a failed pin offers a Retry, tells the sidebar nothing untrue, and recovers on that Retry.
+test("a failed pin shows a retryable error, never lies to the sidebar, and recovers on retry @pr", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "WR", name: "Writes" });

@@ -167,11 +167,8 @@ test("a spec's approval is a human review pinned to its version: requested by th
   }
 });
 
-// No `@pr` tag: the pull-request lane's budget is full, and this is a row the lane answers
-// least - a unit row (ApprovalChip.test.tsx) pastes a reason past the bound into the Request
-// changes dialog and shows the server's refusal as its alert. What only this row proves, that
-// refusal coming from the real server's bound, runs on the full lane at the merge queue.
-test("a reason longer than the server takes shows the server's own refusal in the Request changes dialog", async ({
+// @pr: A write the server refuses: a reason past the server's bound shows the server's own words in the Request changes dialog.
+test("a reason longer than the server takes shows the server's own refusal in the Request changes dialog @pr", async ({
   browser,
 }) => {
   await createProject({ key: "LONGREASON", name: "Long reason" });

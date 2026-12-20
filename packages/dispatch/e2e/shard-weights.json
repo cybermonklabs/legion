@@ -744,7 +744,7 @@
         "a second broadcast pressed while the first is on the wire waits its turn, and each send keeps its own row": 3.03,
         "a selected agent gone from the registry stays in the send, with no reason on its chip": 2,
         "a selection over the broadcast limit says so and never asks the server": 2.78,
-        "a send the server refuses keeps its row after a later send succeeds, and Retry sends it again as it was": 2.93,
+        "a send the server refuses keeps its row after a later send succeeds, and Retry sends it again as it was @pr": 2.93,
         "a session that registers under the filter after select-all is not swept into the send": 2.7,
         "a session's untargeted reply lands in the open conversation": 3.31,
         "a typed broadcast survives clearing the selection and picking again, and a refused send gives it back": 3.58,
@@ -782,7 +782,7 @@
         "a change recorded while the Inbox is open": 9.82,
         "a hand-back is an Activity line, live and after a reload, and leaves one ask card": 4.1,
         "a human comment, revision, and hand-back return an approval card to Waiting on you": 3.75,
-        "a reason longer than the server takes shows the server's own refusal in the Request changes dialog": 4.23,
+        "a reason longer than the server takes shows the server's own refusal in the Request changes dialog @pr": 4.23,
         "a row with no issue carries no mark": 6.99,
         "a spec's approval is a human review pinned to its version: requested by the agent, answered in the Inbox, stale after an edit, changes requested from the header @pr": 6.77,
         "an agent's comment on part of an identifier in an approved spec leaves its approval current": 3.77,
@@ -2522,7 +2522,7 @@
         "inbox selection › a folded mark stops counting, comes back with its band, and leaves Escape a way out": 3.33,
         "inbox selection › a late bulk-snooze refusal re-marks only its refused row after Clear": 3.14,
         "inbox selection › a refusal reaches the reader even when the optimistic snooze empties the view": 3.93,
-        "inbox selection › a refused bulk snooze names the count and keeps the refused rows marked": 3.03,
+        "inbox selection › a refused bulk snooze names the count and keeps the refused rows marked @pr": 3.03,
         "inbox selection › ask positions follow the order the bands show them, not the server's": 2.72,
         "inbox selection › the bulk picker is inert while its pick is in flight": 3.4,
         "inbox selection › x marks rows, h snoozes every marked ask into Later, and Escape clears the selection": 3.74,
@@ -3553,7 +3553,7 @@
         "a document with escapes beside emphasis around a tilde is stored, and its page draws the runs the engine reads @pr": 2.28
       },
       "writes.e2e.ts": {
-        "a failed pin shows a retryable error, never lies to the sidebar, and recovers on retry": 4.86,
+        "a failed pin shows a retryable error, never lies to the sidebar, and recovers on retry @pr": 4.86,
         "a pre-fold comment lifecycle pin remains removable from Pinned": 3.67,
         "double-clicking Submit posts exactly one comment": 2.83
       },
