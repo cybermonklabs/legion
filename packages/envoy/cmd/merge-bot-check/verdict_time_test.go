@@ -38,6 +38,7 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"workflow-route-unreadable", 3, "workflow changes unread"},
 		{"workflow-clock-gap", 0, "PASS: verdict-time"},
 		{"workflow-result-on-github-clock", 1, "dispatch result row of #12"},
+		{"queue-move-no-row", 0, "events on 2026-12-07: 11 from GitHub, 7 from Dispatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
