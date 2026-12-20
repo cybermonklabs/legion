@@ -3780,18 +3780,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	switch payload.Op {
 	case "start":
 		news := read.start.news
-		// The wake of a tree root's architect its own exit suspended (record.SuperviseRequest.ExitWake)
-		// finishes here, once the claim is no longer suspended by its exit: another start or a
-		// delivery's exitWake resumed it, or another holder took it over, and its task, which says
-		// that exit stopped the session and this wake starts it again, would reach a session that is
-		// running or held.
-		if found {
-			if held := machine.Claim(); payload.ExitWake && !held.ExitSuspended() {
-				r.log.Info("outbox wake start of a role its own exit no longer holds suspended; finished without acting", "row", row.ID,
-					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "state", held.State, "suspendedBy", held.SuspendedBy)
-				return nil
-			}
-		}
 		// A start whose claim's slot or step's role the issue's live pod was built before waits on
 		// this row, before it creates, retrees or hands anything to a claim: a launch into that pod
 		// would replace it with the issue's disk, and only the pod's update round or its release may.

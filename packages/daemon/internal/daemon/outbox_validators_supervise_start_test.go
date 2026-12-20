@@ -253,6 +253,33 @@ func staleSuperviseStartCases(t *testing.T) {
 		}
 	})
 
+	t.Run("an exit's wake of a role its own exit no longer holds suspended", func(t *testing.T) {
+		t.Parallel()
+		issue := startIssue(phase.Implementing, "in_progress")
+		runner, pool, sup := startRunner(t, issue)
+		// The operator suspended the root's architect after its own exit did: that hold waits for
+		// the operator's resume, and the wake's task, which says the exit stopped the session, is no
+		// longer true of the claim.
+		token := mustClaimToken(t, issue.Key, claim.RoleArchitect)
+		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
+			Session: "ses_architect", SessionFile: "/sessions/architect.jsonl"}, "")
+		if err != nil {
+			t.Fatalf("create the root's architect, suspended by the operator: %v", err)
+		}
+		var s staleRun
+		s.watch(runner)
+		row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
+			Role: claim.RoleArchitect, Generation: issue.GenerationOf("start", claim.RoleArchitect), WakeKind: pods.WakeRoleMessage,
+			WakeDetail: string(token), Task: workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByExit), ExitWake: true}, time.Now()))
+		s.run(t, runner, pool, row, "its own exit no longer holds the role it wakes suspended")
+		startLogged(t, &s, "outbox wake start of a role its own exit no longer holds suspended; finished without acting", "suspendedBy=operator")
+		if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByOperator || got.LastStartRow != 0 {
+			t.Fatalf("the architect after the wake = %s by %q with last start %d, want left suspended by the operator with no start recorded",
+				got.State, got.SuspendedBy, got.LastStartRow)
+		}
+	})
+
 	t.Run("a start of an issue that has left the workflow", func(t *testing.T) {
 		t.Parallel()
 		issue := startIssue(phase.Implementing, "done")

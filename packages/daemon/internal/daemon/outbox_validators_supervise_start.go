@@ -132,7 +132,12 @@ func (r *outbox) staleStart(ctx context.Context, row record.OutboxRow, payload r
 	// records no start against the claim (decision 10 of dispatch://INFRA-3759). A wake of the retro
 	// after a close (afterCloseStart: its agent's, or the tree root's architect for a finding of it)
 	// is the one wake of a claim the daemon took over: the close or the linger suspended that claim,
-	// and the retro's open record, which fenced the row above, is what says it is wanted back.
+	// and the retro's open record, which fenced the row above, is what says it is wanted back. The
+	// wake of a tree root's architect its own exit suspended (record.SuperviseRequest.ExitWake)
+	// finishes here too, once the claim is no longer suspended by its exit: another start or a
+	// delivery's exitWake resumed it, or another holder took it over, and its task, which says that
+	// exit stopped the session and this wake starts it again, would reach a session that is running
+	// or held.
 	if start.found {
 		held := start.machine.Claim()
 		if payload.WakeKind != "" && !afterCloseStart(payload) &&
@@ -140,6 +145,11 @@ func (r *outbox) staleStart(ctx context.Context, row record.OutboxRow, payload r
 			r.log.Info("outbox wake start of a role the daemon took over; finished without acting", "row", row.ID,
 				"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "pause", payload.Pause)
 			return "the daemon took over the role it wakes", nil
+		}
+		if payload.ExitWake && !held.ExitSuspended() {
+			r.log.Info("outbox wake start of a role its own exit no longer holds suspended; finished without acting", "row", row.ID,
+				"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "state", held.State, "suspendedBy", held.SuspendedBy)
+			return "its own exit no longer holds the role it wakes suspended", nil
 		}
 	}
 	if workflowStart(payload) {
