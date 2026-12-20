@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 // startOfPhase is the work of a workflow start of testing on run 1, which the outbox's start row
@@ -805,5 +806,69 @@ func TestNormalizeClaimClearsTheStartOfAClaimThatRecordsItsProcess(t *testing.T)
 		if _, changed := NormalizeClaim(&c); c.Start != tc.want || changed != tc.changed {
 			t.Errorf("NormalizeClaim of %s left the start %+v and reported a change %v, want %+v and %v", tc.name, c.Start, changed, tc.want, tc.changed)
 		}
+	}
+}
+
+func TestKeptStartRetainsItsOriginalObligation(t *testing.T) {
+	want := StartObligation{Project: "LEGION", Issue: "LEGION-208", Generation: 2, Kind: "step", Subject: "LEGION-208/a/2/tester/4", Episode: 17}
+	start := StartWork{Agent: "worker", Obligation: want}
+	got := start.kept()
+	if got.Agent != "" || got.Obligation != want {
+		t.Fatalf("kept start = %+v, want no admission agent and original obligation %+v", got, want)
+	}
+}
+
+// A launch the previous daemon left parked keeps its original obligation through the restart: the
+// boot's relaunch of it (RequestSpawn.Unfinished) that fails records the failure against that
+// exact episode and the relaunch's own launch generation, read back from the stored claim, not
+// from anything the relaunch request carries. The negative control is the same restart of a
+// claim whose stored start holds no obligation, which records nothing.
+func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {
+	identity := StartObligation{Project: "LEGION", Issue: "LEGION-208", Generation: 2, Kind: "step", Subject: "LEGION-208/a/2/tester/4", Episode: 17}
+	for _, tc := range []struct {
+		name     string
+		identity StartObligation
+		want     bool
+	}{
+		{"a parked start with its obligation", identity, true},
+		{"a parked start with no obligation", StartObligation{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
+			var got StartObligation
+			var launch uint64
+			calls := 0
+			h.deps.RecordStartFailure = func(_ context.Context, _ claim.Token, o StartObligation, g uint64, _ string) (bool, error) {
+				calls++
+				got, launch = o, g
+				return true, nil
+			}
+			released := queuedClaim()
+			released.Generation, released.Start = 1, startOfPhase
+			released.Start.Obligation = tc.identity
+			if err := h.store.PutClaim(h.ctx, released); err != nil {
+				t.Fatal(err)
+			}
+			h.start(released)
+			h.restart()
+			h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom})
+
+			_ = h.handle(RequestSpawn{Claim: testToken, Unfinished: true})
+
+			if !tc.want {
+				if calls != 0 {
+					t.Fatalf("recorded %d failures for a start with no obligation, want none", calls)
+				}
+				return
+			}
+			// The released claim is at launch 1; the boot's relaunch is launch 2, which fails and is
+			// the one recorded; its retry, launch 3, starts. A failure must name its own launch, so a
+			// later delayed write of it cannot overwrite launch 3's (the store's generation fence).
+			if calls != 1 || got != tc.identity || launch != 2 || h.claim().Generation != 3 {
+				t.Fatalf("recorded %d failures for %+v at launch %d (claim now at %d), want one for the original obligation %+v at the failed launch 2",
+					calls, got, launch, h.claim().Generation, tc.identity)
+			}
+		})
 	}
 }

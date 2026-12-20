@@ -1,0 +1,64 @@
+{
+  "route": "github-rate",
+  "payload": {
+    "scope_kind": "app",
+    "scope_id": "5341305",
+    "app_id": 5341305,
+    "installation_id": null,
+    "account": "",
+    "deployment": "dispatch",
+    "project": "",
+    "program": "dispatch",
+    "process": "dispatch-6b9f7c-x2k4p/1",
+    "process_started_at": "2026-12-18T09:58:00.123456789Z",
+    "seq": 1,
+    "read_at": "2026-12-18T10:00:31Z",
+    "previous_read_at": null,
+    "leaving": false,
+    "windows": [
+      {
+        "resource": "core",
+        "limit": 5000,
+        "remaining": 4994,
+        "used": 6,
+        "reset": "2026-12-18T10:45:00Z"
+      }
+    ],
+    "callers": [
+      { "caller": "api", "calls": [] },
+      { "caller": "ci_reconcile", "calls": [] },
+      {
+        "caller": "token_mint",
+        "calls": [{ "resource": "core", "status_class": "2xx", "count": 2 }]
+      },
+      {
+        "caller": "webhook_redelivery",
+        "calls": [{ "resource": "core", "status_class": "2xx", "count": 4 }]
+      }
+    ],
+    "holds_set": [
+      {
+        "hold_id": "app:5341305@1797588025000",
+        "scope_kind": "app",
+        "scope_id": "5341305",
+        "stops": "caller",
+        "stops_name": "webhook_redelivery",
+        "started_at": "2026-12-18T10:00:25Z",
+        "until": "2026-12-18T11:00:00Z",
+        "cause": "budget_floor",
+        "detail": "the App budget is under its floor until its reset"
+      },
+      {
+        "hold_id": "redeliver:backoff@1797588020000",
+        "scope_kind": "app",
+        "scope_id": "5341305",
+        "stops": "caller",
+        "stops_name": "webhook_redelivery",
+        "started_at": "2026-12-18T10:00:20Z",
+        "until": "2026-12-18T10:10:00Z",
+        "cause": "own_backoff",
+        "detail": "3 refusals in a row"
+      }
+    ]
+  }
+}

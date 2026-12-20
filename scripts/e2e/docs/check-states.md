@@ -9,7 +9,7 @@
   a pull request's new head's success never makes its former head pass, and nothing reads the former head from GitHub;
   and a current head no webhook of its run reached, and one whose record expired, are each recovered by the CI reconcile pass and published yes;
   in every row the stand-in logs no request attributable to state settlement.
-  Each row waits for its states on `check.state_changed` events, so it expects a Dispatch build that appends that event: this release withholds it, and a build of it fails every row.
+  Each row waits for its states on the `check.state_changed` events Dispatch appends.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -17,7 +17,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   bash scripts/e2e/check-states.sh     # → "check states e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
 
-Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster.
+Runs on any Linux host with `go`, `git`, `tmux`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, and `python3` with libpq (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster.
 `LEGION_TEST_PG_DSN` is required and means what it means for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh): the driver also creates Dispatch's own database on that server, so the DSN's role must be allowed to create databases and the server must offer `pgvector`, and its host must be loopback.
 The broker is the run's own, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
 The four checks of the run are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s; the `driver` check builds `TestCheckStatesLive` (`internal/daemon/check_states_live_test.go` and the `check_states_live_*_test.go` files beside it, `-tags e2e`), unless `CHECK_STATES_DRIVER` names a driver built that way, and the driver builds `./cmd/dispatch` and `./cmd/listener` from this checkout's `packages/envoy`, unless `CHECK_STATES_DISPATCH_BIN` and `CHECK_STATES_LISTENER_BIN` name binaries built from it.
