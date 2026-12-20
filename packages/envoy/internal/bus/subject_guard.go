@@ -103,16 +103,36 @@ type SubjectRead struct {
 // failure is answered, named with the stream and the subject, and uncounted. A ctx with no deadline
 // is bounded by RequestTimeout.
 //
-// Both reads are requests the stream's leader answers: a direct get is answered by any copy, so
+// Each read is a request the stream's leader answers: a direct get is answered by any copy, so
 // one of a damaged record answers the old value or nothing by which copy took it. The index read
 // is needed because STREAM.MSG.GET answers "no message found" (10037) both for a subject never
-// written and for one whose block the leader cannot open.
+// written and for one whose block the leader cannot open. Where it answers so for a listed
+// subject, both are read once more: a message that left between the reads, by its age or a
+// filtered purge, leaves the index too, and a write can land after the read, while a block the
+// leader cannot open keeps its subject listed and its message unread. So only a second "no message
+// found" for a subject still listed is unreadable, and the read sends four requests at most.
 func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
 		defer cancel()
 	}
+	read, err := readSubjectOnce(ctx, api, stream, subject)
+	if !errors.Is(err, jetstream.ErrMsgNotFound) {
+		return read, err
+	}
+	read, err = readSubjectOnce(ctx, api, stream, subject)
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
+		return SubjectRead{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
+	}
+	return read, err
+}
+
+// readSubjectOnce reads subject in the leader's index and, where it is listed, its last message.
+// A listed subject on which the leader finds no message is jetstream.ErrMsgNotFound; every other
+// error is named with the stream and the subject.
+func readSubjectOnce(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
 	listed, err := subjectListed(ctx, api, stream, subject)
 	if err != nil {
 		return SubjectRead{}, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, subject, err)
@@ -121,14 +141,10 @@ func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer 
 		return SubjectRead{}, nil
 	}
 	read, err := lastOnSubject(ctx, api, stream, subject)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
-		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
-		return SubjectRead{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, jetstream.ErrMsgNotFound) {
 		return SubjectRead{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
 	}
-	return read, nil
+	return read, err
 }
 
 // subjectListed reports whether stream's leader lists a message on subject, from a STREAM.INFO
