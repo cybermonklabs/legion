@@ -16,6 +16,7 @@ import { ReplyQuote } from "./ReplyQuote";
 import {
   DeliveryRetry,
   DeliveryStatus,
+  type RetryCapabilities,
   type TargetedMessageAttempt,
   takenAsUserTurn,
 } from "./TargetedMessageCard";
@@ -49,9 +50,7 @@ export interface ReplyDelivery {
   readonly answeredBy?: Actor;
   readonly attempts: readonly TargetedMessageAttempt[];
   readonly retry?: {
-    readonly canAside: boolean;
-    readonly canBtw: boolean;
-    readonly canSteer: boolean;
+    readonly capabilities: RetryCapabilities;
     readonly onRetry: (delivery: MessageDeliveryMode) => void;
     readonly retrying: boolean;
   };
@@ -163,9 +162,7 @@ export function ReplyTurn({
             />
             {retry === undefined ? null : (
               <DeliveryRetry
-                canAside={retry.canAside}
-                canBtw={retry.canBtw}
-                canSteer={retry.canSteer}
+                capabilities={retry.capabilities}
                 latest={delivery.attempts.at(-1)}
                 onRetry={retry.onRetry}
                 retrying={retry.retrying}

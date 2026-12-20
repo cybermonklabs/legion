@@ -376,16 +376,8 @@ print("\n".join(faults))
 PY
 }
 
-workflows="$repo_root/.github/workflows"
-copy() {
-  mkdir -p "$work/wf"
-  cp "$workflows/ci.yaml" "$work/wf/"
-}
-run_wiring() { out=$(wiring "$work/wf/ci.yaml"); }
-
 echo "case: workflow: every job that starts work for a group runs group-held.sh where it must"
-copy
-run_wiring
+out=$(wiring "$repo_root/.github/workflows/ci.yaml")
 check "no fault" "$(is "$out" "")"
 
 summary "group-held.sh: the reads, the decision, --withhold, and the steps that run it"

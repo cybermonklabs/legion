@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
 
@@ -92,17 +93,21 @@ func TestLoadHoldsTheMachineIDToItsModesDurableName(t *testing.T) {
 // ENVOY_LISTENER_ROLE says whether the listener is a host's, connecting as the NATS user that
 // host's sessions share (natsgrant.Host): unset is not, host is, and any other value refuses the
 // start, naming the variable and the value. A host listener runs fixed names for good, so the
-// fresh naming mode is refused beside it, naming both variables.
+// fresh naming mode is refused beside it, naming both variables. It owns no stream either, so it
+// may not set the session bucket's maximum age, which is an update of that bucket's stream
+// (bus.SetKeyValueMaxAge): ENVOY_SESSION_MAX_AGE is refused beside it, naming both variables, and
+// the host listener adopts the age the bucket carries.
 func TestLoadReadsTheListenerRole(t *testing.T) {
 	for _, test := range []struct {
-		role, names string
-		host        bool
-		refused     []string
+		role, names, maxAge string
+		host                bool
+		refused             []string
 	}{
 		{role: "", host: false},
 		{role: "host", host: true},
 		{role: "host", names: "fixed", host: true},
 		{role: "", names: "fresh", host: false},
+		{role: "", maxAge: "24h", host: false},
 		{role: "Host", refused: []string{"ENVOY_LISTENER_ROLE", `"Host"`}},
 		{role: "hub", refused: []string{"ENVOY_LISTENER_ROLE", `"hub"`}},
 		// The role is read as exactly as the mode: a padded value, or one of spaces alone, is no role
@@ -111,12 +116,14 @@ func TestLoadReadsTheListenerRole(t *testing.T) {
 		{role: "host\n", refused: []string{"ENVOY_LISTENER_ROLE", `"host\n"`}},
 		{role: " ", refused: []string{"ENVOY_LISTENER_ROLE", `" "`}},
 		{role: "host", names: "fresh", refused: []string{"ENVOY_LISTENER_ROLE=host", consumernames.ModeEnvVar + "=fresh"}},
+		{role: "host", maxAge: "24h", refused: []string{"ENVOY_LISTENER_ROLE=host", bus.SessionMaxAgeEnvVar + "=24h"}},
 	} {
-		t.Run(fmt.Sprintf("role %q names %q", test.role, test.names), func(t *testing.T) {
+		t.Run(fmt.Sprintf("role %q names %q max age %q", test.role, test.names, test.maxAge), func(t *testing.T) {
 			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
 			t.Setenv("ENVOY_LISTENER_ROLE", test.role)
 			t.Setenv(consumernames.ModeEnvVar, test.names)
+			t.Setenv(bus.SessionMaxAgeEnvVar, test.maxAge)
 			service, err := Load(9020)
 			if test.refused != nil {
 				if err == nil {

@@ -337,8 +337,9 @@ func (s *server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
 // listMachineLogins answers the machine logins the caller may revoke that can still reach a
 // secret: every service's login, whoever approved it, the caller's own machines', and the logins
 // of the caller's own pods (pods whose Kubernetes account the broker's BROKER_POD_OPERATORS maps
-// to the caller, each row's person naming them), an expired one whose sessions still run among
-// them. Dispatch names the caller, so no one lists another person's machines or pods.
+// to the caller, and pods of a role namespace whose owner label named the caller at their login,
+// each row's person naming them), an expired one whose sessions still run among them. Dispatch
+// names the caller, so no one lists another person's machines or pods.
 func (s *server) listMachineLogins(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -355,9 +356,10 @@ func (s *server) listMachineLogins(w http.ResponseWriter, r *http.Request) {
 // revokeMachineLogin ends a machine login, expired or not, and with it every session that login
 // enrolled (a service's login: every pod it started): the broker allows it for a service's login
 // from anyone signed in, for a person's machine login only when the caller is the person who
-// approved it, and for a person's pod login only when the caller is the person the broker's
-// BROKER_POD_OPERATORS maps the pod's account to. The browser's body carries nothing Dispatch
-// reads.
+// approved it, and for a person's pod login only when the caller is the login's person: the
+// person the broker's BROKER_POD_OPERATORS maps the pod's account to, or, for a pod of a role
+// namespace, the person its owner label named at its login. The browser's body carries nothing
+// Dispatch reads.
 func (s *server) revokeMachineLogin(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {

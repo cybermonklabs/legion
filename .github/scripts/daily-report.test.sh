@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for .github/scripts/daily-report.sh. DAILY_REPORT_TEST_BAZEL_CACHE, where set, names the
-# built //tools/bazelci/cmd/bazel-cache, for the cases that run the real comparator.
+# Tests for .github/scripts/daily-report.sh. DAILY_REPORT_TEST_BAZEL_CACHE names the built
+# //tools/bazelci/cmd/bazel-cache used by the real-comparator cases.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -106,6 +106,7 @@ if [ -n "${DAILY_REPORT_TEST_BAZEL_CACHE:-}" ]; then
   check "and fails" "$(is "$status" 1)"
 else
   echo "case: the real comparator: skipped, DAILY_REPORT_TEST_BAZEL_CACHE names no built bazel-cache"
+  exit 1
 fi
 
 summary "daily-report.sh reads every leg's pair and names each target whose result from nothing differs from the cached one"
