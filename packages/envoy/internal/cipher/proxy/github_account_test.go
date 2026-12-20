@@ -988,8 +988,10 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 
 // TestAHeldNameIsFoundInOneLook: the chooser holds the names a request spells with the set of
 // those held (githubNames), so holding 400,000 distinct names and each of them again takes one look
-// each: well under the bound below on a loaded build pod, where reading every name held before each
-// one would take minutes. The named revert: proxy-account-names-scan-each.
+// each: well under the bound below on a loaded build pod (0.65 s to 0.85 s on 2026-12-20), where
+// reading every name held before each one would take minutes. The row stops at the bound, so a
+// quadratic set fails it there rather than running on. The named revert:
+// proxy-account-names-scan-each.
 func TestAHeldNameIsFoundInOneLook(t *testing.T) {
 	const distinct, bound = 400_000, 10 * time.Second
 	start := time.Now()
@@ -997,6 +999,9 @@ func TestAHeldNameIsFoundInOneLook(t *testing.T) {
 	for round := range 2 {
 		for i := range distinct {
 			names.add(githubName{account: "u" + strconv.Itoa(i), source: sourceGraphQL})
+			if i%10_000 == 0 && time.Since(start) > bound {
+				t.Fatalf("holding names took %v by name %d of round %d; want %d names held twice under %v", time.Since(start), i, round+1, distinct, bound)
+			}
 		}
 		if len(names.list) != distinct {
 			t.Fatalf("after round %d the set holds %d names; want %d, each once", round+1, len(names.list), distinct)
