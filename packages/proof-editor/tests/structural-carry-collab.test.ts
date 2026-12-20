@@ -3428,6 +3428,55 @@ async function withoutTheHold<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Runs `run` with a socket's close releasing the frames its join window held, the frames a
+ * marked series holds for its end among them, each read alone with no carry for an element it
+ * deletes, a control: as before a close dropped them (`AnswerSeries.socketClosed`).
+ */
+async function withTheCloseReleasing<T>(run: () => Promise<T>): Promise<T> {
+  const takes = AnswerSeries.prototype.takes;
+  const socketClosed = AnswerSeries.prototype.socketClosed;
+  const held = new Map<unknown, { apply: () => void; applied: boolean }[]>();
+  const taking = spyOn(AnswerSeries.prototype, "takes").mockImplementation(function (
+    this: AnswerSeries,
+    socket: unknown,
+    last: boolean,
+    apply: () => void
+  ) {
+    const frame = { apply, applied: false };
+    const taken = takes.call(this, socket, last, () => {
+      frame.applied = true;
+      apply();
+    });
+    if (taken && !frame.applied) held.set(socket, [...(held.get(socket) ?? []), frame]);
+    return taken;
+  });
+  const closing = spyOn(AnswerSeries.prototype, "socketClosed").mockImplementation(function (
+    this: AnswerSeries,
+    socket: unknown
+  ) {
+    socketClosed.call(this, socket);
+    const frames = (held.get(socket) ?? []).filter(({ applied }) => !applied);
+    held.delete(socket);
+    if (frames.length === 0) return;
+    const alone = spyOn(AnswerSeries.prototype, "suppresses").mockReturnValue(true);
+    try {
+      for (const frame of frames) {
+        frame.applied = true;
+        frame.apply();
+      }
+    } finally {
+      alone.mockRestore();
+    }
+  });
+  try {
+    return await run();
+  } finally {
+    taking.mockRestore();
+    closing.mockRestore();
+  }
+}
+
+/**
  * Runs `run` with every marker beginning a series, a control: as before the page counted a marker
  * only while its SyncStep1 on that socket was unanswered (`AnswerSeries.marked`).
  */
@@ -5030,6 +5079,31 @@ describe("the join window: ygo joins a reconnecting page's socket to the room's 
       expect(await kRow(delivery, "today", false)).toEqual(everywhere("xmykQ"));
     });
   }
+  /**
+   * The k shape on a server process that writes no marker, which relays a copy of a peer's marker
+   * to Bob: the room applied her delete and her Tab before it encoded his answer, and the copy
+   * reaches him `when` says, with the room's broadcast of her Tab after his SyncStep1 and after
+   * the copy.
+   */
+  const relayedK = (when: "before the answer" | "after the SyncStep2") =>
+    kTabbed(
+      false,
+      (room, tab) => {
+        const { bob } = room;
+        room.reconnect(bob, "as ygo cuts it", undefined, () => {
+          if (when === "before the answer") bob.series.marked(bob.socket);
+          room.receive(bob, tab);
+        });
+        if (when === "after the SyncStep2") bob.series.marked(bob.socket);
+      },
+      { marker: false }
+    );
+  test(`${K}; Bob reconnects to a server process that writes no marker, and the room, which applied her delete and her Tab before it encoded his answer, relays a copy of a peer's marker after his SyncStep1 and before the answer, and then broadcasts her Tab: his SyncStep1 is unanswered, so the copy begins a series, which reads her Tab and the answer's parts, which bring it again, as one answer: his k, which Alice saw and deleted, comes back, and his k and Q each stand twice, xmykQkQ, worse than main's xmy, the residual of a previous-release process; with the copy after the SyncStep2 (a control), it begins nothing, and his page holds the Tab with the answer's parts and applies them at the SyncStep2 with no carry for the item: xmy, as at main`, async () => {
+    expect(await relayedK("before the answer")).toEqual(everywhere("xmykQkQ"));
+    const control = await relayedK("after the SyncStep2");
+    expect(control).toEqual(everywhere("xmy"));
+    expect(control).toEqual(await kRow("after his SyncStep1", "main", false));
+  });
 
   type End =
     | "his socket's close before the marker"
@@ -9422,7 +9496,7 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
       misplaced.mockRestore();
     }
   });
-  test("seed 94, with Alice's frames reaching Bob one frame each, live, outside any window (separate frames), reads bcdf on every surface, each frame read on its own; on its own delivery, a reconnect whose socket first drops after the answer's first part with the last batch's updates before it, his window holds those frames and the drop drops them, and the next answer reads them as one frame: bc, a break, df, as the answer in one frame, with no failure; with the series begun at Bob's SyncStep1 (a control), they read as parts of the answer, and three hard breaks stand where Alice deleted both of Bob's and he undid his own: bc, three breaks, df", async () => {
+  test("seed 94, with Alice's frames reaching Bob one frame each, live, outside any window (separate frames), reads bcdf on every surface, each frame read on its own; on its own delivery, a reconnect whose socket first drops after the answer's first part with the last batch's updates before it, his window holds those frames and the drop drops them, and the next answer reads them as one frame: bc, a break, df, as the answer in one frame, with no failure; with the series begun at Bob's SyncStep1 (a control), they read as parts of the answer, and three hard breaks stand where Alice deleted both of Bob's and he undid his own: bc, three breaks, df; with the close releasing what his window held, each frame read alone (a control), as before a close dropped it, the break is lost: bcdf, unlike the answer in one frame", async () => {
     const online = await sawRun(94, ALL_RULES, { via: "separate frames" });
     expect(online.failures).toEqual([]);
     expect(online.head.reads.map(textFrom)).toEqual(Array(3).fill("bcdf"));
@@ -9439,6 +9513,9 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
       Array(3).fill("bc<hardbreak><hardbreak><hardbreak>df")
     );
     expect(control.failures).not.toEqual([]);
+    const released = await withTheCloseReleasing(() => sawRun(94));
+    expect(released.head.reads.map(textFrom)).toEqual(Array(3).fill("bcdf"));
+    expect(released.failures).toEqual([]);
   });
   const OWN_DELIVERIES = [
     [
@@ -13854,7 +13931,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(head.worse).toEqual([]);
     expect(head.verdict).toBe("(c) as at main, Carol or Bob's Undo");
   });
-  test("seed 4, a reconnect whose socket first drops after the answer's first part, with Alice's batch before that answer, which his window holds and the drop drops, so the next answer brings it, reads a b a b b, a break, c c, a break on every surface, as the answer in one frame after the same batch, which the generated check judges as at main; with the series begun at each page's SyncStep1 (a control), the batch reads as parts of the answer, and the break at the end stands three times, which it judges worse than main", async () => {
+  test("seed 4, a reconnect whose socket first drops after the answer's first part, with Alice's batch before that answer, which his window holds and the drop drops, so the next answer brings it, reads a b a b b, a break, c c, a break on every surface, as the answer in one frame after the same batch, which the generated check judges as at main; with the series begun at each page's SyncStep1 (a control), the batch reads as parts of the answer, and the break at the end stands three times, which it judges worse than main; with the close releasing the batch his window held, each frame read alone (a control), as before a close dropped it, Carol's a b and the break at the end are lost and the seed's a stands: a b a b, a break, c c, unlike the answer in one frame", async () => {
     expect([beforeTheAnswerOf(4), dropsFirstOf(4)]).toEqual(["the last batch's updates", true]);
     const head = await judgeSeed(4);
     const seed = (letter: string) => `${letter} (by human:seed)`;
@@ -13880,6 +13957,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       onEvery(control.head, [...text, BREAK, BREAK, BREAK].join("|"))
     );
     expect(control.verdict).toBe("(b) worse than main, Carol or Bob's Undo");
+    const released = await withTheCloseReleasing(() => judgeSeed(4));
+    expect(looksOf(released.head)).toEqual(
+      onEvery(
+        released.head,
+        [alice("a"), seed("b"), seed("a"), seed("b"), BREAK, alice("c"), seed("c")].join("|")
+      )
+    );
+    expect(released.verdict).toBe("(c) as at main, Carol or Bob's Undo");
   });
 
   test("seed 72, with its own delivery, nothing before the answer, no drop and the marker, reads a a a a a, a break, a on every surface, in the seed's look, Alice's three times, the seed's, then the seed's after the break, item for item as the answer in one frame, the copy 2:20 of the letter Bob deleted back; with Yjs's format cleanup after the answer's first part unrecorded as part of that part (a control), every surface reads a a a a, a break, a, the copy 2:20 deleted, unlike the answer in one frame", async () => {
