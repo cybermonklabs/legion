@@ -6765,6 +6765,11 @@
       "refused": true
     },
     {
+      "name": "the value 0 0, which no write names: a write on a subject that holds no message carries no header",
+      "value": "0 0",
+      "refused": true
+    },
+    {
       "name": "a sequence with a leading zero",
       "value": "04481 1797048000123",
       "refused": true

@@ -468,18 +468,21 @@ describe("Envoy-Mailbox-Predecessor", () => {
     "a republished term marker",
     "a republished stream_replaced gap marker",
   ]) {
-    test(`${name} that carries it decodes as the same frame`, () => {
+    test(`${name} decodes as the same frame with the header and without it, as a write on a subject that holds no message is stored`, () => {
       const vector = frames.decodes.find((candidate) => candidate.name === name);
       if (vector?.frame === undefined) throw new Error(`no decode vector named ${name}`);
       const sequence = vector.headers.find(([header]) => header === "Nats-Sequence")?.[1];
       if (sequence === undefined) throw new Error(`${name} carries no Nats-Sequence`);
-      const result = decodeFrame([
-        ...vector.headers,
-        [MAILBOX_PREDECESSOR_HEADER, `${BigInt(sequence) - 1n} 1797048000123`],
-      ]);
-      expect(result.ok).toBe(true);
-      if (!result.ok) return;
-      expect(asVector(result.value)).toEqual(vector.frame);
+      expect(vector.headers.map(([header]) => header)).not.toContain(MAILBOX_PREDECESSOR_HEADER);
+      for (const headers of [
+        vector.headers,
+        [...vector.headers, [MAILBOX_PREDECESSOR_HEADER, `${BigInt(sequence) - 1n} 1797048000123`]],
+      ] as const) {
+        const result = decodeFrame(headers);
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(asVector(result.value)).toEqual(vector.frame);
+      }
     });
   }
 });
