@@ -10,6 +10,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -23,6 +24,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -411,20 +415,44 @@ func ciMapReads(counter *statementCounter, since int) int {
 	return reads
 }
 
+// requestStatements is a statementCounter that records only the statements sent on a request's
+// context, those the request's access-log line counts (accesslog.TimingOf): the server's own work,
+// a settle or a document's upkeep among it, sends statements beside a request's, which a count of
+// every statement a read sent would take for the read's.
+type requestStatements struct{ statementCounter }
+
+func (c *requestStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if accesslog.TimingOf(ctx) == nil {
+		return ctx
+	}
+	return c.statementCounter.TraceQueryStart(ctx, conn, data)
+}
+
+func (c *requestStatements) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if accesslog.TimingOf(ctx) == nil {
+		return ctx
+	}
+	return c.statementCounter.TraceBatchStart(ctx, conn, data)
+}
+
 // TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead: a results read of an issue
 // whose check CI proves is read at two heads, of two repositories, reads the CI checks maps of
 // both in one statement, the one statement of the read that reads ci_check_map_heads or
-// ci_check_maps, whether or not either holds a map: the read sends one statement more than the
-// same read with the map read taken out. Its GitHub requests, counted at a proxy in front of the
-// stand-in, are those of the same read of the same heads before any map was stored: one page of
-// each head's check runs, as every read made before the rules once the token is minted, though
-// the map then gives the check's name two others, whose runs decide it; the facts of each run's
-// suite come from the listener's record, which costs no statement. The read writes nothing while
-// the record holds a run of each listed suite; once GitHub lists a run of a suite the record never
-// got, the read sends one statement more, which asks the CI reconcile for a whole read of the head,
-// and still no GitHub request more; at two such heads that one statement asks for both. An issue
-// whose check is no check CI proves, and one whose check CI proves has no head, send no statement
-// that reads either table and read no check run.
+// ci_check_maps, whether or not either holds a map. The read sends no statement for each head: at
+// both heads it sends as many statements as the same read at the first head alone, but for the
+// reading of the rate ledger (github_rate_limits) that comes before each GitHub request, so a
+// statement the read repeats for each head, of the maps or of any other table, fails it. Its
+// GitHub requests, counted at a proxy in front of the stand-in, are those of the same read of the
+// same heads before any map was stored: one page of each head's check runs, as every read made
+// before the rules once the token is minted, though the map then gives the check's name two
+// others, whose runs decide it; the facts of each run's suite come from the listener's record,
+// which costs no statement. The read writes nothing while the record holds a run of each listed
+// suite; once GitHub lists a run of a suite the record never got, the read sends one statement
+// more, which asks the CI reconcile for a whole read of the head, and still no GitHub request
+// more; at two such heads that one statement asks for both. An issue whose check is no check CI
+// proves, and one whose check CI proves has no head, send no statement that reads either table
+// and read no check run. Each count is of the statements the read's request sent
+// (requestStatements).
 func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
@@ -432,37 +460,53 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
 	options.ciRecords = record.reader
-	statements := &statementCounter{}
+	statements := &requestStatements{}
 	options.tracer = statements
 	requests := countGitHubRequests(t, &options)
 	handler, database, _, _ := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "RESMS", "acme/widgets", "The cost of the rules")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	writeHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
-	writeHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
 	widgetsRuns := []map[string]any{completedRun(91, ciMapUnit, "success"), completedRun(92, ciMapRace, "success")}
 	github.set("acme/widgets", ciEachHeadH1, widgetsRuns...)
 	deliverCIRuns(t, record, "acme/widgets", 70, ciEachHeadH1, widgetsRuns)
-	github.set("acme/infra", ciEachHeadH3, completedRun(93, "go-checks", "success"))
-	deliverCIRuns(t, record, "acme/infra", 9, ciEachHeadH3, []map[string]any{completedRun(93, "go-checks", "success")})
 	plain := issueOfProject(t, handler, "RESMS", "No check CI proves", ciCheckBlock("k1", ciCheckOrdinary))
 	writeHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", plain)
 	github.set("acme/widgets", ciEachHeadH2, completedRun(94, "go-checks", "success"))
 	headless := issueOfProject(t, handler, "RESMS", "A check CI proves with no head", ciEachHeadVerification)
-	// The first read mints the installation token and learns what later reads keep, so the reads
-	// counted below make only the requests each read makes.
+
+	// readCost is what one read sent: its statements that read the CI checks maps, those that ask
+	// a whole read, every statement but the rate ledger's readings, and its GitHub requests.
+	type readCost struct{ mapReads, asks, statements, requests int }
+	read := func(key string) (issueResults, readCost) {
+		t.Helper()
+		counter := &statements.statementCounter
+		since, before := counter.mark(), requests.count()
+		answer := readResults(t, handler, key)
+		return answer, readCost{
+			mapReads:   ciMapReads(counter, since),
+			asks:       ciWholeReadAsks(counter, since),
+			statements: counter.mark() - since - counter.holding(since, "github_rate_limits"),
+			requests:   requests.count() - before,
+		}
+	}
+	// The first read of a head mints the installation token and learns what later reads keep, so
+	// each read counted below makes only what every read makes.
+	readResults(t, handler, issue.Key)
+	_, oneHead := read(issue.Key)
+	writeHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
+	github.set("acme/infra", ciEachHeadH3, completedRun(93, "go-checks", "success"))
+	deliverCIRuns(t, record, "acme/infra", 9, ciEachHeadH3, []map[string]any{completedRun(93, "go-checks", "success")})
 	readResults(t, handler, issue.Key)
 
-	read := func(key string) (issueResults, int, int, int) {
-		t.Helper()
-		since, before := statements.mark(), requests.count()
-		answer := readResults(t, handler, key)
-		return answer, ciMapReads(statements, since), ciWholeReadAsks(statements, since), requests.count() - before
-	}
-	unmapped, mapReads, asks, unmappedRequests := read(issue.Key)
-	if mapReads != 1 || asks != 0 {
+	unmapped, unmappedCost := read(issue.Key)
+	if unmappedCost.mapReads != 1 || unmappedCost.asks != 0 {
 		t.Errorf("the read with no map stored sent %d statements that read the CI checks maps and %d that ask a whole read, want 1 for both repositories and none",
-			mapReads, asks)
+			unmappedCost.mapReads, unmappedCost.asks)
+	}
+	if unmappedCost.statements != oneHead.statements {
+		t.Errorf("the read at two heads sent %d statements beside the rate ledger's readings, want the %d of the same read at #70 alone: no statement for each head",
+			unmappedCost.statements, oneHead.statements)
 	}
 	if ci := checkOf(t, unmapped, "c1").CI; ci.Case != ciCaseAbsent {
 		t.Errorf("with no map stored, c1 reads %+v at #70, want absent: no run there is named go-checks", *ci)
@@ -471,14 +515,14 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	storeCIChecksMap(t, database, "acme/widgets", ciMapCommit, nil, nil, map[string][]string{"go-checks": {ciMapUnit, ciMapRace}})
 	storeCIChecksMap(t, database, "acme/infra", ciMapCommit, new(int64(15368)), nil, nil)
 	widgets, infra := github.requests("acme/widgets", ciEachHeadH1), github.requests("acme/infra", ciEachHeadH3)
-	mapped, mapReads, asks, mappedRequests := read(issue.Key)
-	if mapReads != 1 || asks != 0 {
+	mapped, mappedCost := read(issue.Key)
+	if mappedCost.mapReads != 1 || mappedCost.asks != 0 {
 		t.Errorf("the read with both maps stored sent %d statements that read the CI checks maps and %d that ask a whole read, want 1 for both repositories and none",
-			mapReads, asks)
+			mappedCost.mapReads, mappedCost.asks)
 	}
-	if mappedRequests != unmappedRequests || mappedRequests != 2 {
+	if mappedCost.requests != unmappedCost.requests || mappedCost.requests != 2 {
 		t.Errorf("the read with both maps stored sent GitHub %d requests, want the %d of the same read with none: one page of each head's check runs",
-			mappedRequests, unmappedRequests)
+			mappedCost.requests, unmappedCost.requests)
 	}
 	if pages := github.requests("acme/widgets", ciEachHeadH1) - widgets; pages != 1 {
 		t.Errorf("the read asked for %d pages of #70's check runs, want 1", pages)
@@ -491,15 +535,15 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	}
 
 	github.set("acme/widgets", ciEachHeadH1, append(widgetsRuns, completedRun(95, ciMapRace, "success"))...)
-	if _, mapReads, asks, requested := read(issue.Key); mapReads != 1 || asks != 1 || requested != 2 {
+	if _, cost := read(issue.Key); cost.mapReads != 1 || cost.asks != 1 || cost.requests != 2 {
 		t.Errorf("the read of a head whose record never got a listed run's suite sent %d statements that read the CI checks maps, %d that ask a whole read and %d GitHub requests, want 1, 1 and 2",
-			mapReads, asks, requested)
+			cost.mapReads, cost.asks, cost.requests)
 	}
 
 	github.set("acme/infra", ciEachHeadH3, completedRun(93, "go-checks", "success"), completedRun(96, "go-checks", "success"))
-	if _, mapReads, asks, requested := read(issue.Key); mapReads != 1 || asks != 1 || requested != 2 {
+	if _, cost := read(issue.Key); cost.mapReads != 1 || cost.asks != 1 || cost.requests != 2 {
 		t.Errorf("the read of two heads whose records never got a listed run's suite sent %d statements that read the CI checks maps, %d that ask a whole read and %d GitHub requests, want 1, 1 and 2",
-			mapReads, asks, requested)
+			cost.mapReads, cost.asks, cost.requests)
 	}
 	for _, head := range []struct {
 		repo   string
@@ -512,8 +556,8 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	}
 
 	for _, key := range []string{plain, headless} {
-		if _, mapReads, _, _ := read(key); mapReads != 0 {
-			t.Errorf("the read of %s sent %d statements that read the CI checks maps, want none", key, mapReads)
+		if _, cost := read(key); cost.mapReads != 0 {
+			t.Errorf("the read of %s sent %d statements that read the CI checks maps, want none", key, cost.mapReads)
 		}
 	}
 	if runs := github.requests("acme/widgets", ciEachHeadH2); runs != 0 {

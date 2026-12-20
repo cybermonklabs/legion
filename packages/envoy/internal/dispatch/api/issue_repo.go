@@ -51,9 +51,10 @@ func parseIssueRepo(raw json.RawMessage, member string, code apicode.Code) (repo
 }
 
 // repoScan receives refs.IssueRepoColumns for one issue, the repository-resolution rule the
-// server keeps in one place: refs.IssueRepository reads the same terms for a single key, for
-// the results read and the pull-request head attribution, so an issue read and those two
-// cannot name different repositories for the same issue.
+// server keeps in one place: refs.IssueRepository reads the same terms for a single key, for the
+// record route and the pull-request head attribution, and the results read scans them beside the
+// issue's Verification document (verificationDocumentOfRead), so an issue read and those cannot
+// name different repositories for the same issue.
 type repoScan struct {
 	own, resolved *string
 	tooDeep       bool
@@ -71,6 +72,17 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 	return r.own, r.resolved, nil
 }
 
+// answer is the scanned resolve in checkIssueRepository's three states: the repository, nil
+// answered where none resolves, and nil unanswered where the walk could not finish the chain.
+func (r *repoScan) answer(key string) repositoryAnswer {
+	_, resolved, err := r.resolve(key)
+	if err != nil {
+		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", key, "error", err)
+		return repositoryAnswer{}
+	}
+	return repositoryAnswer{repo: resolved, answered: true}
+}
+
 // checkIssueRepository is the repository a check's issue resolves to: its own, the nearest one
 // above it, or its project's default (refs.IssueRepository). It answers three
 // states, and every caller says which it has: a repository; nil answered, the issue that
@@ -84,9 +96,10 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 // Dispatch's own that did not answer is model.ReasonReadFailed, and a database hiccup must not
 // make a reviewer refuse an approval.
 //
-// The results read and the record route both resolve through this one function: two hand-kept
-// copies of this resolve are how a refusal and a result's answer come to name different
-// repositories.
+// The record route resolves through this one function, and the results read through the same
+// terms in its read of the Verification document, answered in the same three states
+// (repoScan.answer): two hand-kept copies of this resolve are how a refusal and a result's answer
+// come to name different repositories.
 //
 // It answers a repository whether or not Dispatch can read it — the deployment holding no App
 // key, the App having lost the repository — because the results read needs it for an answer

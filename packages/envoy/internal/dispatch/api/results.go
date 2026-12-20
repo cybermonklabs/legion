@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -792,6 +793,8 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // each compared with what its `when` names, or with the one commit at names, as both versions of
 // the read answer them, and the reader that compared them, which GET /api/v2/issues/{key}/checks
 // asks which kind of nothing a check that compared with nothing met (comparisonReader.repositoryOf).
+// The reader holds the issue's repository from the read of its Verification document
+// (verificationDocumentOfRead), so no comparison and no check's repo resolves it again.
 // An issue with no Verification document answers no check and a nil reader. gate is the merge bot
 // gate's read: each check CI proves is then answered from the listener's record with no check run
 // listed, the ordinary read's at the head of the pull request the gate judges alone, and a check
@@ -802,7 +805,16 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // Verification document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives
 // nothing and compares nothing, and answers a nil reader (results_as_of.go).
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
-	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
+	_, atCut := asof.CutFrom(ctx)
+	var artifact model.Artifact
+	var held bool
+	var repo repositoryAnswer
+	var err error
+	if atCut {
+		artifact, held, err = s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
+	} else {
+		artifact, held, repo, err = s.verificationDocumentOfRead(ctx, issueKey)
+	}
 	if err != nil {
 		return issueCheckResults{}, nil, 0, err
 	}
@@ -810,7 +822,6 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 	if !held {
 		return body, nil, 0, nil
 	}
-	_, atCut := asof.CutFrom(ctx)
 	var checks []displaymodel.CheckBlock
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
@@ -853,6 +864,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at)
+		reader.repos[issueKey] = repo
 		reader.learn(ctx, checks)
 		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
@@ -968,8 +980,9 @@ func (s *server) requireIssueExists(ctx context.Context, key string) error {
 // release before this one created during the rolling deploy carries no role until the next
 // version written under its row repairs it (documentRole), and the slug is meanwhile the only
 // thing that says what the document is. Every reader of an issue's Verification document in
-// this package goes through here — the results routes, the check resolver and the approval
-// request's second document.
+// this package reads it here — the check resolver, the approval request's second document and the
+// results read at a cut — or by the same predicate in verificationDocumentOfRead, the results
+// read's.
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
 	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
@@ -983,6 +996,39 @@ func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, 
 		return model.Artifact{}, false, fmt.Errorf("read the Verification document of %s: %w", issueKey, err)
 	}
 	return artifact, true, nil
+}
+
+// verificationDocumentOfReadQuery is verificationDocument's statement for the one issue $1, with
+// the issue's repository columns after the document's: the walk of refs.IssueRepository over the
+// issue's parent chain and its project's default (refs.IssueRepoTerms, refs.IssueRepoColumns). For
+// a key no issue row holds the left join leaves them null and not too deep, no repository, as
+// refs.IssueRepository answers for one.
+var verificationDocumentOfReadQuery = `
+	with recursive subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `
+	select ` + docs.ArtifactColumns + `, issue_repo.own, issue_repo.resolved, coalesce(issue_repo.too_deep, false)
+	from artifacts` + docs.ArtifactDeletionJoin + `
+	left join (
+		select ` + refs.IssueRepoColumns + ` from issues i ` + refs.IssueRepoJoin + ` where i.key = $1
+	) issue_repo (own, resolved, too_deep) on true
+	where issue_key = $1 and ` + verificationRolePredicate + `
+	limit 1`
+
+// verificationDocumentOfRead is the results read's verificationDocument of issueKey, with the
+// repository the issue resolves to as checkIssueRepository answers it (repoScan.answer), read in the
+// same statement. The read compares its checks with that repository and names it on each check
+// (comparisonReader.answer), and a read at a commit (?at=) needs it for nothing else, so a resolve
+// of its own would add a statement to that read. An issue with no Verification document has no
+// check to name it on, and answers no repository.
+func (s *server) verificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, repositoryAnswer, error) {
+	var repo repoScan
+	artifact, err := docs.ScanArtifact(s.deps.Store.Pool.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.targets()...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.Artifact{}, false, repositoryAnswer{}, nil
+	}
+	if err != nil {
+		return model.Artifact{}, false, repositoryAnswer{}, fmt.Errorf("read the Verification document of %s: %w", issueKey, err)
+	}
+	return artifact, true, repo.answer(issueKey), nil
 }
 
 func unknownCheck(value string) error {

@@ -1641,10 +1641,12 @@ func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey
 }
 
 // repositoryOf is checkIssueRepository read once per read of the results: the repository the
-// check's issue resolves to, and whether the resolve answered at all. The memo keeps the three
-// states apart as the resolve states them, so an issue that resolves to none, a resolve that
-// failed and a repository each cost one resolve rather than one per result — and the failed
-// one is never read again as an issue that resolves to no repository.
+// check's issue resolves to, and whether the resolve answered at all. The read's own issue costs
+// no resolve here: readIssueChecks puts its answer in the memo from the read of its Verification
+// document (verificationDocumentOfRead). The memo keeps the three states apart as the resolve
+// states them, so an issue that resolves to none, a resolve that failed and a repository each
+// cost one resolve rather than one per result — and the failed one is never read again as an
+// issue that resolves to no repository.
 func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*string, bool) {
 	if memoized, held := c.repos[issueKey]; held {
 		return memoized.repo, memoized.answered
