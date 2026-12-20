@@ -87,7 +87,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"in another repository does not hold it back. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
-			"the head it was read at. ci's line, on the check and on each subject, marks each run of consecutive " +
+			"the head it was read at. A run of ci-ok's (named ci-ok, or ci-ok (<why>)) that started at or after " + ciOKEvidenceEndText +
+			", or carries no started_at, derives no result and reads as case absent: from then a pull request's run of ci.yaml " +
+			"runs no test job. Of a head's runs of ci-ok's, the newest that started before then decides, whatever later run " +
+			"of the name the head holds. ci's line, on the check and on each subject, marks each run of consecutive " +
 			"dropped words with one … in its place. A check that names branches takes these reads only at the " +
 			"heads on its branches, and a check that is not yet due carries no ci. Where Dispatch holds no head of " +
 			"the issue, or none in the check's ci_repo where it carries one (the case no_head), ci names no " +

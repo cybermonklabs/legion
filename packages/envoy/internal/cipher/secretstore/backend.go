@@ -85,11 +85,28 @@ type Row interface {
 }
 
 // Opened is a store Backend.OpenStore opened: the Store, the credentials it reads with as the
-// broker's boot line names them, and Close, which releases its client and may be nil.
+// broker's boot line names them, Close, which releases its client and may be nil, and Writer, the
+// writes the broker makes in it with those same credentials, nil for a store the broker does not
+// write.
 type Opened struct {
 	Store       Store
 	Credentials string
 	Close       func() error
+	Writer      BrokerWriter
+}
+
+// BrokerWriter is what the broker writes in its own store, under its own credentials: a person's
+// container, which the person stores through the broker rather than with a cloud credential of
+// their own (api's PUT /v1/operator/containers/{name}). It is the part of a Writer that write
+// needs, each method as the Writer's: Describe reads whether the secret is there and as whose,
+// PrepareCreate makes a new one with its tags and value, and CurrentTags, SetTags and Set give an
+// existing one its tags and a new value.
+type BrokerWriter interface {
+	Describe(ctx context.Context, id string, opts ReadOptions) (Listing, error)
+	PrepareCreate(id string, tags map[string]string) Create
+	CurrentTags(ctx context.Context, id string) (HeldTags, error)
+	SetTags(ctx context.Context, id string, held HeldTags, tags map[string]string, check TagCheck) error
+	Set(ctx context.Context, id, value string) error
 }
 
 // HelpRow is one variable of the agent-secrets CLI's environment table: its name, and its

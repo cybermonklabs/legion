@@ -139,7 +139,13 @@ Reload restores requests already registered. New epic registers its parent chang
 
 Changes made in another tab or by another person appear live without reloading.
 Selection and the row being read stay in place when a live update inserts rows above it.
-The Board keeps its own rank order within each status; sorting the table does not reorder the Board.
+The Board keeps the board order within each status; sorting the table does not reorder the Board.
+
+The board order is one order across every project: rank, then creation time, then key.
+Each project's Board shows its own issues in that order.
+A move can place an issue between issues of any project you may see, with
+`dispatch issue-update --issue <KEY> --after <KEY> --before <KEY>` or the API's `rank: {after, before}`.
+`GET /api/v1/issues?order=rank` and `GET /api/v2/issues?sort=rank` list every project's issues in that order.
 
 ![The Board, with a column per status and cards showing priority, labels, and open asks](/legion/media/dispatch/board.png)
 
@@ -471,6 +477,8 @@ role. Start the comment with `/btw ` or `/aside ` to choose how a mentioned agen
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.
 For a message, the box at the foot of the tab then replies to that message.
+
+Paste or drop a picture into the box to show it inline, or any other file to attach it.
 
 Press `Ctrl+Enter` (`⌘Enter` on a Mac) to send. `Enter` alone starts a new line.
 

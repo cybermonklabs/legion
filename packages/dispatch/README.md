@@ -59,7 +59,9 @@ Its accessible name does not wait for the remaining document blocks to finish bu
 An agent conversation's empty message box keeps a one-row height at every width.
 Its ordinary hint starts with the delivery mode, including while a phone's keyboard hides the footer.
 A pending session switch keeps its waiting hint instead.
-The session name and optional shell/command hints may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
+The session name may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
+The ordinary hint names only the delivery mode and recipient; the box carries no writing instructions and has no help control.
+The keyboard shortcuts that `?` opens list the box's keys under **Writing**; the [Keyboard](../../docs/site/src/content/docs/dispatch/keyboard.md) and [Agents](../../docs/site/src/content/docs/dispatch/agents.md) help pages explain them.
 A nonempty draft still grows to fit multiple lines.
 A redraw of the box while a keystroke is still being stored, such as a width change, keeps the reader's text and caret where they put them, also inside an open composition.
 With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
@@ -253,6 +255,8 @@ Existing editor colours stay mapped through edits until fresh tokens arrive.
 When colours arrive after a key moved the caret and before the editor read that move, the editor reads the move first, so the next character goes where the key put the caret.
 Read-only highlighting keeps search marks and retains unchanged coloured blocks during streaming.
 A read-only block keeps the keyboard focus it holds, its sideways scroll and the reader's selection when its colours arrive.
+Only the block's `code` element is replaced by a coloured copy.
+The `pre`, which scrolls and holds the block's Tab stop, stays the same element, so a key's scroll that is still animating when the colours arrive goes on.
 Read-only code tokens inside search hits inherit the search mark's foreground colour.
 Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
 
@@ -283,7 +287,6 @@ Null answers can then recover from a temporary failure or a changed permission.
 
 A reader or connection change withdraws retained and in-flight source.
 Repository invalidation events withdraw matching source.
-This release's server appends no such event (`github_repository.invalidated` is withheld, as `packages/envoy/README.md` says), so an open page keeps source it drew until it reloads, while each new read of a repository whose authority ended is refused.
 An event with no repository ids, or an incomplete event replay, withdraws all source.
 Rendered bodies restore their original links.
 Proof widgets clear their owned contents without changing document nodes or editable DOM.
@@ -349,6 +352,41 @@ A person runs these tools by hand:
   Set `DISPATCH_EXPECTED_COMMIT` to the build to measure and use `DISPATCH_TOKEN_FILE` or the session's Dispatch token.
   The command checks `/healthz` before it sends queries and reports separate keyword and whole-search timings.
 
+## Test census
+
+`bun run census:tests`, from this package, runs each rule of the test census
+(`e2e/tools/census/census.ts`, one module for each rule under `e2e/tools/census/rules/`) over the
+working tree. Each rule prints what it read and the items it found. A read that found no file
+prints UNKNOWN and fails, rather than a clean count: a rule's population with no file, a rule's
+own reading with no line, and the same two over the base's tree where a first baseline is held to
+it. Each rule prints its listing and items before the census reads the base, so a run that
+cannot reach the base (no network, or a commit origin does not hold) still shows every spec's
+choice, then fails naming `--base <rev>` and `CENSUS_BASE`.
+
+The one rule today is `spec-choices`: it prints every browser spec file with the `@stack` choice
+its opening JSDoc declares, and, for a real-stack choice, the server behaviour that choice names
+(`e2e/stub/stack-declaration.ts` is the one reader of that tag, and `e2e/stub/README.md` says what
+a declaration holds). A spec file with no declaration, a `@stack real` or `@stack stub` with no
+text, two tags, a choice that is neither, or a choice the file's name refuses, is an item, and the
+command names the file and what to write. So is a code file whose name holds `.e2e.` and does
+not end `.e2e.ts`: `e2e/playwright.config.ts` runs only that ending (`testMatch: /\.e2e\.ts$/`),
+so such a file would be a spec nobody runs.
+
+A rule's baseline is `e2e/census-baselines/<rule id>.txt`, one line for each item it still allows,
+as the item's file and its content separated by one tab. An empty file allows no item, and a blank
+line or a second tab is refused by its line number. `spec-choices` starts empty, and a baseline
+only shrinks: the command fails on an item the tree's baseline does not hold, and on a line that
+baseline, or the head's where `--head` or a `pull_request` run names a commit, holds more often
+than the same file at the base. The base is `--base <rev>`, `CENSUS_BASE`, or the merge base of
+the head with `main`. Where the base holds no baseline of a rule, each line is held to the rule's
+items over the base's tree instead, so a line for an item the base already held lands, and a line
+for an item this change added, or a line that allows nothing, does not.
+
+`bun run census:tests --update` drops the lines the tree no longer holds and adds none. It makes
+no comparison with a base, so it needs no network, and it fails naming each item the pruned
+baseline does not hold; the run without `--update` is what holds a baseline to its base. It writes
+nothing for a rule that read no file. Never add a line by hand.
+
 ## Local instance
 
 `bun run dispatch:local`, from the repository root or from this package, brings up a seeded
@@ -376,7 +414,7 @@ Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it
 `127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
 every start. Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
 starts or reuses the `dispatch-pg` container, or refuses one whose image or server settings are
-not its own (`packages/envoy/cmd/dispatch/README.md`, "Local Postgres"); the command then creates
+not its own (`docs/site/src/content/docs/dispatch/server/local-postgres.md`); the command then creates
 database `dispatch_local` in it once.
 That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
 PostgreSQL 18 is the version Dispatch's tests and dev databases run.
@@ -469,7 +507,11 @@ for the stress issue, whose row the plain load's window does not draw, Dashboard
 the Inbox's first item opened and left, and the stress layer's approval of a spec and its
 Verification document opened by its own row, whatever item the Inbox lists first). A state is
 read once what it opened is drawn.
-At 360, 900 and 1280 px `e2e/layout-check.ts` loads the page fresh, and so at 1440 and 1920 px
+A route marked `fillsWidth` is read at 2560 and 3840 px too, and each of its readings also fails
+on a column that stops short of its room (`capped-column`): the page's own region narrower than
+the room beside navigation and open panels, or a block inside it narrower than the box that lays
+it out. A reading of such a route that compared no column fails too.
+At 360, 900 and 1280 px `e2e/layout-check.ts` loads the page fresh, and so at every wider width
 unless the route is marked `reuseWide`: it resizes such a page from 1280 px instead, where the
 reading there was 1280 px wide. After a resize it waits for the page to draw the new width and what
 its size observers and resize listeners draw for it in the next frame (`resizeDrawn`). Either way
@@ -499,9 +541,23 @@ the sheet that declares them never reached the page, or if the root's `Inter` te
 in DejaVu Sans; it loads no face its page does not draw. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
-case, and holds the instrument to reporting the one and not the other.
+case, and holds the instrument to reporting the one and not the other;
+`e2e/layout-measure-column.stub.e2e.ts` does the same for `capped-column`.
+The Delivery setup form and the machine login page's lookup error and looked-up login, states the
+layout recordings do not draw, are held to the column rule, and to no column running past the
+room, in their own real-stack rows (`e2e/delivery.e2e.ts`, `e2e/machine-login.e2e.ts`) through
+`expectColumnFills`.
 `e2e/__tests__/resize-drawn.test.ts` holds `resizeDrawn` to returning only after a stand-in page's
 size observer has seen the new width and the frame it queued has drawn.
+Every row of `e2e/layout-rule.stub.e2e.ts` holds where a state is read: `checkLayout` counts the
+documents the page's main frame commits before each width's plain reading and before each state's
+act, and again after the act of a state that loads none, and the row ends at the first count its
+place does not make. A width's plain reading follows a fresh load, one document or more (the app
+may reload its own document, and a load retried after a network change commits Chromium's error
+page first), and none at a width a `reuseWide` route reads by resizing; a route's first state
+follows none, and so does a state that continues the state just before it in its route's list
+(`after` in `e2e/layout-routes.ts`), read on the page that state's reading left; every other state
+follows a fresh load.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
 360 and 1280 px, and each issue tab whole inside its list and the viewport.
 `e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360
@@ -511,8 +567,9 @@ window and the reading column, fails where either step changed no height of the 
 any `error` event the window takes, as a `ResizeObserver` that resizes what it watches can raise.
 A row fails on every breach a reading finds, each named by the locator the row prints (for a page
 that scrolls sideways, that of the deepest element past the viewport), on a group the route must
-mark and the page does not, and on a page whose own region drew fewer than 100 elements (or the
-route's own `minElements`). Nothing lets a breach through: a page that breaks the rule is fixed in
+mark and the page does not, on a page whose own region drew fewer than 100 elements (or the
+route's own `minElements`), and on a reading or a state's act after another count of document
+loads than its place makes. Nothing lets a breach through: a page that breaks the rule is fixed in
 the change that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed
 page.
 
@@ -763,7 +820,8 @@ The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
 `dispatch.issue.comment` and `dispatch.agent-live.send`.
 The live-view Send mark also times Send again from its original click.
 An ignored second press emits no timing mark.
-The other timing marks are `dispatch.send`, `dispatch.display` and `dispatch.display-missing`.
+The other timing marks are `dispatch.send`, `dispatch.display`, `dispatch.display-missing` and `dispatch.model-aid`.
+`dispatch.model-aid` is one action for each press of Rewrite or Define: `shown` with the milliseconds from the press to the render of its words and of the whole answer, `failed` when its failure rendered, or `abandoned` when the person left it first; `e2e/acceptance/model-aid-timing.sh` reads it.
 The browser and the report share timing types in `web/src/lib/timing-contract.ts`.
 This module imports no browser or live socket implementation.
 

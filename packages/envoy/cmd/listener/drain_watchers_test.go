@@ -1,11 +1,15 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -121,7 +125,7 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
-			js, err := jetstream.New(admin)
+			js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 			if err != nil {
 				t.Fatalf("admin JetStream: %v", err)
 			}
@@ -371,31 +375,131 @@ func TestTheShutdownTestReadsTheMainConnectionAtTheDrain(t *testing.T) {
 	}
 }
 
-// streamConsumerInfos is every consumer the stream name carries, as the server reports them
-// (consumerInfos).
+// streamConsumerInfos is every consumer the stream name carries, as the server reports them, each
+// once: bus.ListConsumers reads the consumer list until its pages add up, where nats.go's lister
+// (jetstream.Stream.ListConsumers) answers a consumer twice when another closes while the server
+// reads the page, as the consumer of the interest marker collector's scan does at the scan's end
+// (store/interest_markers.go). A listing that fails fails the test, so one that read nothing is
+// never taken for an empty stream.
 func streamConsumerInfos(t *testing.T, js jetstream.JetStream, name string) []*jetstream.ConsumerInfo {
 	t.Helper()
-	stream, err := js.Stream(t.Context(), name)
+	infos, err := bus.ListConsumers(testwait.Context(t), js.Conn(), name)
 	if err != nil {
-		t.Fatalf("read stream %s: %v", name, err)
-	}
-	return consumerInfos(t, stream)
-}
-
-// consumerInfos is every consumer stream carries, as the server reports them. A listing that
-// fails fails the test (jetstream's lister reports its error, where nats.go's older one closes its
-// channel and says nothing), so a listing that read nothing is never taken for an empty stream.
-func consumerInfos(t *testing.T, stream jetstream.Stream) []*jetstream.ConsumerInfo {
-	t.Helper()
-	lister := stream.ListConsumers(t.Context())
-	var infos []*jetstream.ConsumerInfo
-	for info := range lister.Info() {
-		infos = append(infos, info)
-	}
-	if err := lister.Err(); err != nil {
-		t.Fatalf("list %s's consumers: %v", stream.CachedInfo().Config.Name, err)
+		t.Fatalf("list %s's consumers: %v", name, err)
 	}
 	return infos
+}
+
+// streamConsumerInfos lists each consumer once though another closes while the list is read. A
+// stand-in on a core server with no JetStream answers the stream's info and its consumer list as
+// nats-server v2.15.1's single server does (server/jetstream_api.go:5514-5543): the stream holds
+// A and B, and A closed between the server's listing and its info, so the page counts it in its
+// total and names it in no field (server/consumer.go:3546-3548), at the first two lists; from the
+// third on A is gone. nats.go's lister moves its offset on by the records a page answered alone
+// (nats.go v1.55.0 jetstream/stream.go:812-837), so it asks again at 1, short of the total of 2,
+// and that page answers B again: so cacheWatcherConsumer, listing while the interest marker
+// collector's scan deleted its consumer, once found the cache watcher's consumer twice. The
+// listing must ask for the page at 0 three times: twice its page names fewer consumers than its
+// total and no consumer past its offset, so the read is made again, and the third adds up.
+func TestTheShutdownTestListsAConsumerOnceThoughAnotherClosesWhileListed(t *testing.T) {
+	t.Parallel()
+	const (
+		stream      = "KV_stand_in"
+		maxRequests = 16
+	)
+	// The server has no JetStream, so the stand-in's answers are the only ones, and the connections
+	// are made with ConnectSeed, which waits for no JetStream, where Connect waits for one.
+	_, uri := testnats.StartConfig(t, "", nil, true)
+	stand, err := testnats.ConnectSeed(t, uri, "", natsgo.Name(t.Name()+"-stand-in"))
+	if err != nil {
+		t.Fatalf("connect the stand-in: %v", err)
+	}
+	t.Cleanup(stand.Close)
+	info, err := json.Marshal(struct {
+		Type string `json:"type"`
+		*jetstream.StreamInfo
+	}{"io.nats.jetstream.api.v1.stream_info_response", &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: stream, Subjects: []string{"$KV.stand_in.>"}}, Created: time.Now().UTC()}})
+	if err != nil {
+		t.Fatalf("encode the stand-in stream's info: %v", err)
+	}
+	if _, err := stand.Subscribe("$JS.API.STREAM.INFO."+stream, func(msg *natsgo.Msg) {
+		if err := msg.Respond(info); err != nil {
+			t.Errorf("answer the stream info: %v", err)
+		}
+	}); err != nil {
+		t.Fatalf("subscribe the stand-in stream info: %v", err)
+	}
+	var mu sync.Mutex
+	var offsets []int
+	if _, err := stand.Subscribe("$JS.API.CONSUMER.LIST."+stream, func(msg *natsgo.Msg) {
+		var request struct {
+			Offset int `json:"offset"`
+		}
+		if err := json.Unmarshal(msg.Data, &request); err != nil {
+			t.Errorf("decode the list request %s: %v", msg.Data, err)
+		}
+		mu.Lock()
+		offsets = append(offsets, request.Offset)
+		asked := len(offsets)
+		mu.Unlock()
+		type page struct {
+			Type      string                    `json:"type"`
+			Error     *jetstream.APIError       `json:"error,omitempty"`
+			Total     int                       `json:"total"`
+			Offset    int                       `json:"offset"`
+			Limit     int                       `json:"limit"`
+			Consumers []*jetstream.ConsumerInfo `json:"consumers"`
+		}
+		answer := page{Type: "io.nats.jetstream.api.v1.consumer_list_response", Limit: 256, Consumers: []*jetstream.ConsumerInfo{}}
+		// The stream's consumers as they stand at this request, and the one of them that closed.
+		held, closed := []string{"A", "B"}, "A"
+		if asked > 2 {
+			held, closed = []string{"B"}, ""
+		}
+		if asked > maxRequests {
+			answer.Error = &jetstream.APIError{Code: 500, Description: fmt.Sprintf("the stand-in list answers %d requests and no more", maxRequests)}
+		} else {
+			answer.Offset = min(max(request.Offset, 0), len(held))
+			answer.Total = len(held)
+			for _, name := range held[answer.Offset:] {
+				if name != closed {
+					answer.Consumers = append(answer.Consumers, &jetstream.ConsumerInfo{Stream: stream, Name: name, Config: jetstream.ConsumerConfig{Name: name}})
+				}
+			}
+		}
+		data, err := json.Marshal(answer)
+		if err != nil {
+			t.Errorf("encode the stand-in list's answer: %v", err)
+			return
+		}
+		if err := msg.Respond(data); err != nil {
+			t.Errorf("answer the list request: %v", err)
+		}
+	}); err != nil {
+		t.Fatalf("subscribe the stand-in list: %v", err)
+	}
+	if err := stand.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the stand-in's subscriptions: %v", err)
+	}
+	admin, err := testnats.ConnectSeed(t, uri, "", natsgo.Name(t.Name()+"-lister"))
+	if err != nil {
+		t.Fatalf("connect the lister: %v", err)
+	}
+	t.Cleanup(admin.Close)
+	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("admin JetStream: %v", err)
+	}
+	var names []string
+	for _, consumer := range streamConsumerInfos(t, js, stream) {
+		names = append(names, consumer.Name)
+	}
+	mu.Lock()
+	asked := slices.Clone(offsets)
+	mu.Unlock()
+	if !slices.Equal(names, []string{"B"}) || !slices.Equal(asked, []int{0, 0, 0}) {
+		t.Fatalf("streamConsumerInfos listed %v from the lists asked at offsets %v; want B once, from lists asked at offsets [0 0 0]", names, asked)
+	}
 }
 
 // replacedByNATS says whether consumer is one nats.go's ordered consumer made in the place of one
@@ -441,13 +545,9 @@ func cacheWatcherConsumer(t *testing.T, js jetstream.JetStream, stream string) s
 // the deleted one.
 func awaitReplacedConsumer(t *testing.T, js jetstream.JetStream, listener *listenerProcess, instance, stream, deleted string) {
 	t.Helper()
-	handle, err := js.Stream(testwait.Context(t), stream)
-	if err != nil {
-		t.Fatalf("read stream %s: %v", stream, err)
-	}
 	by := testwait.Until(t, "a consumer on "+stream+" in the place of the watcher consumer "+deleted+" deleted from it: one of nats.go's, or the watcher's own under a new name once the listener's main connection was made again", func() (string, bool) {
 		_, remade := mainConnection(listener.Output.String(), instance)
-		for _, consumer := range consumerInfos(t, handle) {
+		for _, consumer := range streamConsumerInfos(t, js, stream) {
 			switch {
 			case replacedByNATS(consumer):
 				return "nats.go's ordered consumer " + consumer.Name, true

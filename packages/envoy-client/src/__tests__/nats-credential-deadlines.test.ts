@@ -13,8 +13,10 @@
 // so what it reads is the code's own time, however loaded the machine.
 
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { until } from "@legion/test-fixtures/wait";
+import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
 import {
   type BrokerNatsCredential,
   brokerNatsCredential,
@@ -386,33 +388,40 @@ describe("followNatsCredential", () => {
     }
   });
 
-  test("a switch whose first trade answers 503 waits for ready and takes the token the next trade grants", async () => {
-    // A switch has nothing to do until it holds the new session's token, so its trade waits for
-    // ready within its bound: the retry loop's next trade, 15 s at most later, grants, and the
-    // follow goes on to its reconnect. Failing fast, the switch would end at the 503 and the new
-    // session would wait for the next heartbeat.
-    const broker = stubBroker(600);
-    let session = "ses_from";
-    const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
-    await credential.ready();
-    credential.authenticator("nonce-1");
-    broker.state.down = true;
-    session = "ses_to";
-    const rig = controlledConnection(credential);
-    const before = broker.state.trades;
-    const following = followNatsCredential(rig.connection, credential);
-    await until("the first trade for the new session", () => broker.state.trades > before);
-    // The first trade for the new session was answered 503; the broker is back for the next.
-    broker.state.down = false;
-    await until(
-      "the follow asking the connection back with the token the next trade granted",
-      () => broker.state.minted.length >= 2 && rig.reconnects() > 0 && rig.drained()
-    );
-    rig.push("reconnect");
-    await following;
-    expect(credential.needsReconnect()).toBe(false);
-    expect(broker.state.minted.at(-1)?.session).toBe("ses_to");
-  });
+  test(
+    "a switch whose first trade answers 503 waits for ready and takes the token the next trade grants",
+    async () => {
+      // The retry loop's next trade comes up to 15 s after the first, past Bun's 5000 ms default, so
+      // the row takes test:main's guard of its own and a bare `bun test` of this file holds it too.
+      useRowGuard(TEST_MAIN_GUARD_MS);
+      // A switch has nothing to do until it holds the new session's token, so its trade waits for
+      // ready within its bound: the retry loop's next trade, 15 s at most later, grants, and the
+      // follow goes on to its reconnect. Failing fast, the switch would end at the 503 and the new
+      // session would wait for the next heartbeat.
+      const broker = stubBroker(600);
+      let session = "ses_from";
+      const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
+      await credential.ready();
+      credential.authenticator("nonce-1");
+      broker.state.down = true;
+      session = "ses_to";
+      const rig = controlledConnection(credential);
+      const before = broker.state.trades;
+      const following = followNatsCredential(rig.connection, credential);
+      await until("the first trade for the new session", () => broker.state.trades > before);
+      // The first trade for the new session was answered 503; the broker is back for the next.
+      broker.state.down = false;
+      await until(
+        "the follow asking the connection back with the token the next trade granted",
+        () => broker.state.minted.length >= 2 && rig.reconnects() > 0 && rig.drained()
+      );
+      rig.push("reconnect");
+      await following;
+      expect(credential.needsReconnect()).toBe(false);
+      expect(broker.state.minted.at(-1)?.session).toBe("ses_to");
+    },
+    TEST_MAIN_GUARD_MS
+  );
 
   test("a reconnect returns once its CONNECT presented the new session's token", async () => {
     const credential = await switched();
