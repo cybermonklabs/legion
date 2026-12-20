@@ -135,11 +135,12 @@ func (w *world) config(holder string, settings softlimit.Settings) scan.Config {
 	}
 }
 
-// replica is a running arm, on a connection of its own.
+// replica is a running arm, on a connection of its own through proxy.
 type replica struct {
 	*scan.Arm
 	holder string
 	conn   *natsgo.Conn
+	proxy  *testnats.Proxy
 	cancel context.CancelFunc
 	done   chan error
 	once   sync.Once
@@ -149,13 +150,13 @@ type replica struct {
 // crashes or it drains.
 func (w *world) startArm(t *testing.T, member int, cfg scan.Config) *replica {
 	t.Helper()
-	conn, _ := w.rig.ConnectFanout(t, member)
+	conn, proxy := w.rig.ConnectFanout(t, member)
 	arm, err := scan.New(conn, cfg)
 	if err != nil {
 		t.Fatalf("the arm of %s: %v", cfg.Holder, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &replica{Arm: arm, holder: cfg.Holder, conn: conn, cancel: cancel, done: make(chan error, 1)}
+	r := &replica{Arm: arm, holder: cfg.Holder, conn: conn, proxy: proxy, cancel: cancel, done: make(chan error, 1)}
 	go func() { r.done <- arm.Run(ctx) }()
 	t.Cleanup(func() { r.crash(t) })
 	return r

@@ -112,7 +112,8 @@ import (
 	"time"
 )
 
-// The times an owner keeps, each the default of its Config field.
+// The times fan-out keeps: CheckpointEvery, LivenessEvery and FenceRefreshEvery are the defaults of
+// an owner's Config fields, LivenessReadEvery of an arm's ContendEvery; DeleteTimeout is fixed.
 const (
 	// CheckpointEvery is how long an owner leaves its progress uncommitted at most: it commits a
 	// state batch of its pending progress at this interval, and acknowledges a source only once a
@@ -121,10 +122,22 @@ const (
 	// LivenessEvery is how often an owner renews its partition's liveness key, which its bucket
 	// forgets ten seconds after the last write (topology.FanoutLivenessFixedSettings).
 	LivenessEvery = 5 * time.Second
+	// LivenessReadEvery is how often a contender reads each partition's liveness key. An owner that
+	// crashes right after a renewal is seen within the bucket's ten seconds and one read, 11 s,
+	// which leaves a takeover room inside the 15 s in which each partition of a lost replica resumes.
+	LivenessReadEvery = time.Second
+	// DeleteTimeout is how long a fence delete waits for its answer before it is sent again.
+	DeleteTimeout = time.Second
 	// FenceRefreshEvery is how often an owner stores a new version of both fences, so the copy fence
 	// never ages out of ENVOY_NOTIFICATIONS, whose age limit is 72 hours.
 	FenceRefreshEvery = 24 * time.Hour
 )
+
+// MaxLostDeleteAnswers is how many fence deletes of one takeover, or of one refresh, are sent again
+// because no answer came. After an 11 s detection, the 15 s bound less three round trips of 0.05 s
+// holds three whole DeleteTimeouts, one of them counted for the delete that is answered. One more
+// lost answer means NATS is not answering (ErrUnavailable).
+const MaxLostDeleteAnswers = 2
 
 // Why an owner stops, each a StopError's Cause.
 var (
@@ -135,6 +148,9 @@ var (
 	// not store, an older one it could not delete before storing, or the owner revision it could not
 	// confirm before the write or record after it.
 	ErrFenceWriteFailed = errors.New("store: a fence write failed")
+	// ErrUnavailable is NATS not answering a takeover's or a refresh's fence deletes: more than
+	// MaxLostDeleteAnswers of them went unanswered. The fence write it ends fails with it.
+	ErrUnavailable = errors.New("store: NATS is unavailable")
 	// ErrFenceRefused is the stop at a control record the stream refused because the owner's
 	// copy-fence sequence is no longer current: a retirement request, or an authority change or pass
 	// record.

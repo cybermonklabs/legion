@@ -28,6 +28,7 @@ go_test(
     name = "scan_test",
     srcs = [
         "absence_live_test.go",
+        "replica_loss_live_test.go",
         "rig_live_test.go",
         "scan_live_test.go",
     ],

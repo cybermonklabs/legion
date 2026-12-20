@@ -381,6 +381,7 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("confirm the owner revision before a fence write: %w", err))
 	}
 	record := o.record
+	var lost lostAnswers
 	for _, fence := range []struct {
 		f   Fence
 		seq *uint64
@@ -389,7 +390,7 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
 	} {
 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
-		seq, err := install(ctx, o.h, fence.f, version, o.cfg.admission(fence.f.Stream), o.log)
+		seq, err := install(ctx, o.h, fence.f, version, o.cfg.admission(fence.f.Stream), &lost, o.log)
 		if err != nil {
 			return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
 		}

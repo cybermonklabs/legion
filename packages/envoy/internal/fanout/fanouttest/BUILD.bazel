@@ -6,6 +6,7 @@ go_library(
         "cluster.go",
         "fanouttest.go",
         "heads.go",
+        "loss.go",
         "writekinds.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/fanouttest",

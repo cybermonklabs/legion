@@ -146,10 +146,11 @@ func (w *world) config(holder string, settings softlimit.Settings) router.Config
 }
 
 // running is a router, an owner or an arm running on a connection of its own until the test ends,
-// it crashes or it drains.
+// it crashes or it drains; an arm's connection runs through proxy.
 type running struct {
 	what   string
 	conn   *natsgo.Conn
+	proxy  *testnats.Proxy
 	cancel context.CancelFunc
 	done   chan error
 	runs   int
@@ -251,13 +252,15 @@ func (w *world) startOwners(t *testing.T, member int, cfg router.Config, partiti
 // stops their intervals.
 func (w *world) startArm(t *testing.T, member int, cfg router.Config) (*router.Arm, *running) {
 	t.Helper()
-	conn, _ := w.rig.ConnectFanout(t, member)
+	conn, proxy := w.rig.ConnectFanout(t, member)
 	arm, err := router.New(conn, cfg)
 	if err != nil {
 		t.Fatalf("the arm of %s: %v", cfg.Holder, err)
 	}
 	t.Cleanup(func() { _ = arm.Drain(context.Background()) })
-	return arm, start(t, "the arm of "+cfg.Holder, conn, arm.Drain, arm.Run)
+	r := start(t, "the arm of "+cfg.Holder, conn, arm.Drain, arm.Run)
+	r.proxy = proxy
+	return arm, r
 }
 
 // privateProjects is the project visibility reader the owners take: every project private.

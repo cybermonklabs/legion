@@ -30,6 +30,7 @@ go_library(
 go_test(
     name = "router_test",
     srcs = [
+        "replica_loss_live_test.go",
         "restore_live_test.go",
         "rig_live_test.go",
         "router_live_test.go",
@@ -48,6 +49,7 @@ go_test(
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/softlimit",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

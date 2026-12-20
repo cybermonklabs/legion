@@ -23,12 +23,14 @@ import (
 // NATS while every other client keeps its own connection: Cut drops it, as a network that ends a
 // connection does, and Freeze silences it, as a network that drops packets does, and Restore ends
 // either. Withhold holds back the publishes a test names while every other operation crosses, as a
-// network that delays one message does, until the Withheld's Release. KeepServerEnds keeps the
-// server's end of a connection whose client goes, as a TCP proxy or load balancer that has not seen
-// the client go does, and Traffic is what the proxy read of the operations it relays: the clients'
-// JetStream pull requests, and the stream messages the server sent to an end it kept. A Proxy
-// started with ProxyLatency adds a round trip's delay to everything it relays, as the route to a
-// remote NATS hub does, and SetLatency changes that delay while the proxy runs; one started with
+// network that delays one message does, until the Withheld's Release, and LoseAnswers drops the
+// server's answers to the requests a test names, as a network that loses those replies does.
+// KeepServerEnds keeps the server's end of a connection whose client goes, as a TCP proxy or load
+// balancer that has not seen the client go does, and Traffic is what the proxy read of the
+// operations it relays: the clients' JetStream pull requests, and the stream messages the server
+// sent to an end it kept. A Proxy started with ProxyLatency adds a round trip's delay to
+// everything it relays, as the route to a remote NATS hub does, and SetLatency changes that delay
+// while the proxy runs; one started with
 // ProxyRate moves no faster than its rate, as a slow link does. Both run on the proxy's clock
 // (ProxyClock). One started with ProxyRecordSubjects keeps the subject of every publish its clients
 // send, which TakeSubjects hands over.
@@ -308,6 +310,62 @@ func (p *Proxy) WithholdPublishAck(stream string, sequence uint64) *Withheld {
 	return w
 }
 
+// LoseAnswers lets each of the next n publishes a client sends through the proxy on subject whose
+// message contains contains reach the server, and drops the server's answer to it, the message the
+// server sends to the publish's reply subject, as a network that loses that one reply does: the
+// server acts on the request, and the client never hears. A publish with no reply subject is not
+// counted. Lost says when the nth answer is dropped. Nothing releases a dropped answer.
+func (p *Proxy) LoseAnswers(subject, contains string, n int) *LostAnswers {
+	l := &LostAnswers{proxy: p, left: n, n: n, lost: make(chan struct{})}
+	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{}), lose: l}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.withholds = append(slices.Clip(p.withholds), w)
+	return l
+}
+
+// LostAnswers is a LoseAnswers in force.
+type LostAnswers struct {
+	proxy *Proxy
+	// lost is closed once n answers are dropped.
+	lost chan struct{}
+	n    int
+
+	mu sync.Mutex
+	// left is how many more publishes have their answers dropped, and dropped how many answers
+	// are.
+	left, dropped int
+}
+
+// Lost is closed once the LoseAnswers has dropped its nth answer.
+func (l *LostAnswers) Lost() <-chan struct{} { return l.lost }
+
+// take holds back, for good, the server's next message to reply, a matched publish's reply
+// subject, while the LoseAnswers has publishes left to take.
+func (l *LostAnswers) take(reply string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.left == 0 {
+		return
+	}
+	l.left--
+	answer := &Withheld{proxy: l.proxy, subject: reply, held: make(chan struct{}), answers: l}
+	l.proxy.mu.Lock()
+	defer l.proxy.mu.Unlock()
+	l.proxy.replies = append(slices.Clip(l.proxy.replies), answer)
+}
+
+// drop counts answer's message dropped, and takes answer out of the server's Withholds.
+func (l *LostAnswers) drop(answer *Withheld) {
+	l.proxy.stopWithholding(answer)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.dropped++
+	if l.dropped == l.n {
+		close(l.lost)
+	}
+}
+
 // stopWithholding takes w out of the Withholds in force.
 func (p *Proxy) stopWithholding(w *Withheld) {
 	p.mu.Lock()
@@ -328,6 +386,11 @@ type Withheld struct {
 	contains    []byte
 	ackStream   string
 	ackSequence uint64
+	// lose is set on the client's Withheld of a LoseAnswers, which holds nothing back and takes the
+	// reply subject of each publish it matches; answers on the server's Withheld that drops one of
+	// their answers.
+	lose    *LostAnswers
+	answers *LostAnswers
 	// held is closed at the first publish held back.
 	held chan struct{}
 
@@ -781,9 +844,11 @@ type clientOperations struct {
 	// while a control line is being read.
 	payload int
 	// message is the message kept for the Withholds, from its control line on, or nil while none
-	// is kept; subject is where its subject lies in it and body where its headers and payload start.
+	// is kept; subject is where its subject lies in it, reply where a client's reply subject lies
+	// (zero for none), and body where its headers and payload start.
 	message []byte
 	subject [2]int
+	reply   [2]int
 	body    int
 	// broken says the stream cannot be read as NATS protocol.
 	broken bool
@@ -924,7 +989,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		case !kept:
 		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.subject == "" || w.subject == string(s.line[subject[0]:subject[1]]) }):
 			s.message = append(make([]byte, 0, len(s.line)+min(s.payload, proxyReadBuffer)), s.line...)
-			s.subject, s.body = subject, len(s.line)
+			s.subject, s.reply, s.body = subject, reply, len(s.line)
 		default:
 			out = append(out, s.line...)
 		}
@@ -934,11 +999,19 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 }
 
 // withhold offers the message just kept whole to withholds, in the order they were made, and
-// reports whether one of them held it back, with queue for its Release.
+// reports whether one of them held it back, with queue for its Release. A LoseAnswers's Withheld
+// holds nothing back: it takes the reply subject of a publish it matches.
 func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bool {
 	subject := s.message[s.subject[0]:s.subject[1]]
 	body := s.message[s.body : len(s.message)-len("\r\n")]
 	for _, w := range withholds {
+		matches := (w.subject == "" || w.subject == string(subject)) && bytes.Contains(body, w.contains)
+		if w.lose != nil {
+			if matches && s.reply[1] > s.reply[0] {
+				w.lose.take(string(s.message[s.reply[0]:s.reply[1]]))
+			}
+			continue
+		}
 		if w.ackStream != "" {
 			var ack struct {
 				Stream   string `json:"stream"`
@@ -948,7 +1021,10 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bo
 				continue
 			}
 		}
-		if (w.subject == "" || w.subject == string(subject)) && bytes.Contains(body, w.contains) && w.hold(queue, s.message) {
+		if matches && w.hold(queue, s.message) {
+			if w.answers != nil {
+				w.answers.drop(w)
+			}
 			return true
 		}
 	}

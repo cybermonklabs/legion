@@ -159,7 +159,7 @@ type Config struct {
 	// (store.Config), 0 for the store's constants.
 	CheckpointEvery, LivenessEvery, FenceRefreshEvery time.Duration
 	// ContendEvery is how often the replica looks for partitions no live owner holds, 0 for
-	// store.LivenessEvery.
+	// store.LivenessReadEvery.
 	ContendEvery time.Duration
 	// RetryEvery is how long an owner waits before it stores an unsettled source's copies again,
 	// and reads again for a source the core holds; 0 for DefaultRetryEvery.
@@ -296,7 +296,7 @@ func (a *Arm) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("scan: open %s: %w", topology.FanoutLivenessBucket, err)
 	}
-	every := cmp.Or(a.cfg.ContendEvery, store.LivenessEvery)
+	every := cmp.Or(a.cfg.ContendEvery, store.LivenessReadEvery)
 	clk := a.cfg.clock()
 	for {
 		a.contend(ctx, liveness, every)

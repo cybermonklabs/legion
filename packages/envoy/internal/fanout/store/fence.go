@@ -30,7 +30,10 @@ type fenceVersion struct {
 // one's, or no version at all where the fence holds none; and then deletes the version it replaced
 // (deleteReplaced), or leaves it for the fence's next write, reported to log, where that delete
 // fails. A store refused because the subject moved since the read reads again and writes again,
-// maxAttempts times in all. It answers the sequence it stored.
+// maxAttempts times in all. It answers the sequence it stored. Each delete no answer comes back for
+// counts against lost, which one takeover's or one refresh's installs share: past
+// MaxLostDeleteAnswers the install fails unavailable (ErrUnavailable), the replaced version's delete
+// among them.
 //
 // Each store is a settling write from the stream's reserve, admitted through admission, the
 // owner's writer of f's stream: so at the stream's soft limit an owner still refreshes its fences
@@ -42,7 +45,7 @@ type fenceVersion struct {
 //
 // A Fence with no subject is one its holder does not hold, the router slot's mailbox fence:
 // install stores nothing for it and answers 0.
-func install(ctx context.Context, h handles, f Fence, version listenerwire.FanoutFence, admission *softlimit.Writer, log *slog.Logger) (uint64, error) {
+func install(ctx context.Context, h handles, f Fence, version listenerwire.FanoutFence, admission *softlimit.Writer, lost *lostAnswers, log *slog.Logger) (uint64, error) {
 	if f.Subject == "" {
 		return 0, nil
 	}
@@ -57,7 +60,7 @@ func install(ctx context.Context, h handles, f Fence, version listenerwire.Fanou
 			if current.fence.Term > version.Term {
 				return 0, fmt.Errorf("%s holds term %d's version at %d: %w", f.Subject, current.fence.Term, current.seq, ErrSuperseded)
 			}
-			if err := deleteOlder(ctx, h, f, current.seq); err != nil {
+			if err := deleteOlder(ctx, h, f, current.seq, lost); err != nil {
 				return 0, err
 			}
 			version.FenceSeq, version.Unknown = current.seq, current.fence.Unknown
@@ -80,7 +83,10 @@ func install(ctx context.Context, h handles, f Fence, version listenerwire.Fanou
 			return 0, err
 		}
 		if current != nil {
-			if err := deleteReplaced(ctx, h, f, current.seq, seq); err != nil {
+			if err := deleteReplaced(ctx, h, f, current.seq, seq, lost); err != nil {
+				if errors.Is(err, ErrUnavailable) {
+					return 0, err
+				}
 				log.Warn("a fence's replaced version stays until its next write deletes it",
 					"fence", f.Subject, "stream", f.Stream, "replaced", current.seq, "stored", seq, "error", err)
 			}
@@ -144,7 +150,7 @@ func versionOf(f Fence, msg bus.SubjectMessage) (*fenceVersion, error) {
 // oldest first: a version a former owner stored and did not delete, or one whose delete after a
 // store failed. Each is read at the stream's leader by the fence's own subject first, so only a
 // version of this fence is deleted.
-func deleteOlder(ctx context.Context, h handles, f Fence, below uint64) error {
+func deleteOlder(ctx context.Context, h handles, f Fence, below uint64, lost *lostAnswers) error {
 	for next := uint64(0); next < below; {
 		msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, next)
 		if errors.Is(err, bus.ErrNoMessage) {
@@ -156,7 +162,7 @@ func deleteOlder(ctx context.Context, h handles, f Fence, below uint64) error {
 		if msg.Sequence >= below {
 			return nil
 		}
-		if err := deleteVersion(ctx, h, f, msg); err != nil {
+		if err := deleteVersion(ctx, h, f, msg, lost); err != nil {
 			return err
 		}
 		next = msg.Sequence + 1
@@ -166,7 +172,7 @@ func deleteOlder(ctx context.Context, h handles, f Fence, below uint64) error {
 
 // deleteReplaced deletes the version of f at replaced, the one a store at stored replaced, once a
 // read at the stream's leader shows it still there; a version already gone needs nothing.
-func deleteReplaced(ctx context.Context, h handles, f Fence, replaced, stored uint64) error {
+func deleteReplaced(ctx context.Context, h handles, f Fence, replaced, stored uint64, lost *lostAnswers) error {
 	msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, replaced)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return nil
@@ -177,27 +183,56 @@ func deleteReplaced(ctx context.Context, h handles, f Fence, replaced, stored ui
 	if msg.Sequence != replaced || msg.Sequence >= stored {
 		return nil
 	}
-	return deleteVersion(ctx, h, f, msg)
+	return deleteVersion(ctx, h, f, msg, lost)
 }
 
 // deleteVersion deletes msg, which a read at the stream's leader answered on f's subject, by its
-// sequence, once its body shows a version of the fence. A delete the stream refuses because the
-// message is gone already, another owner's cleanup having taken it, is no failure: the read at the
-// leader that follows a refused delete decides.
-func deleteVersion(ctx context.Context, h handles, f Fence, msg bus.SubjectMessage) error {
+// sequence, once its body shows a version of the fence. A delete no answer comes back for is sent
+// again, since a second delete of a sequence the first removed is answered "not found", and counts
+// against lost. A delete the stream refuses because the message is gone already, another owner's
+// cleanup or a delete whose answer was lost having taken it, is no failure: the read at the leader
+// that follows a refused delete decides.
+func deleteVersion(ctx context.Context, h handles, f Fence, msg bus.SubjectMessage, lost *lostAnswers) error {
 	if _, err := versionOf(f, msg); err != nil {
 		return err
 	}
-	err := deleteBySequence(ctx, h.js, f.Stream, msg.Sequence)
-	if err == nil {
-		return nil
+	for {
+		err := deleteBySequence(ctx, h.js, f.Stream, msg.Sequence)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, errNoAnswer) && ctx.Err() == nil {
+			if err := lost.lose(f, msg.Sequence, err); err != nil {
+				return err
+			}
+			continue
+		}
+		again, readErr := h.client.NextBySubject(ctx, f.Stream, f.Subject, msg.Sequence)
+		if errors.Is(readErr, bus.ErrNoMessage) || readErr == nil && again.Sequence != msg.Sequence {
+			return nil
+		}
+		return fmt.Errorf("delete the version at %d of %s: %w", msg.Sequence, f.Subject, err)
 	}
-	again, readErr := h.client.NextBySubject(ctx, f.Stream, f.Subject, msg.Sequence)
-	if errors.Is(readErr, bus.ErrNoMessage) || readErr == nil && again.Sequence != msg.Sequence {
-		return nil
-	}
-	return fmt.Errorf("delete the version at %d of %s: %w", msg.Sequence, f.Subject, err)
 }
+
+// lostAnswers counts the fence deletes of one takeover, or of one refresh, that no answer came
+// back for.
+type lostAnswers struct{ n int }
+
+// lose counts the delete of the version at seq of f, which err left unanswered, and fails it
+// unavailable once more than MaxLostDeleteAnswers deletes went unanswered.
+func (l *lostAnswers) lose(f Fence, seq uint64, err error) error {
+	l.n++
+	if l.n > MaxLostDeleteAnswers {
+		return fmt.Errorf("%w: %d fence deletes went unanswered, past the %d tolerated; the last was of the version at %d of %s: %w",
+			ErrUnavailable, l.n, MaxLostDeleteAnswers, seq, f.Subject, err)
+	}
+	return nil
+}
+
+// errNoAnswer marks a delete that no answer came back for within DeleteTimeout: the stream may have
+// committed it or not.
+var errNoAnswer = errors.New("no answer came")
 
 // deleteRequest is JetStream's request to delete one stored message by its sequence. no_erase
 // leaves the message's bytes for the store to reuse, as nats.go's Stream.DeleteMsg asks: a fence
@@ -209,18 +244,18 @@ type deleteRequest struct {
 
 // deleteBySequence deletes the message of stream at seq: one request to
 // $JS.API.STREAM.MSG.DELETE.<stream>, the delete a fan-out storage connection is granted for both of
-// its streams, which the stream's leader answers. ctx bounds it; one carrying no deadline is
-// bounded by js's DefaultTimeout.
+// its streams, which the stream's leader answers. It waits DeleteTimeout at most for the answer, or
+// until ctx ends first, and fails errNoAnswer where none came.
 func deleteBySequence(ctx context.Context, js jetstream.JetStream, stream string, seq uint64) error {
 	body, err := json.Marshal(deleteRequest{Seq: seq, NoErase: true})
 	if err != nil {
 		return err
 	}
-	ctx, cancel := bounded(ctx, js)
+	ctx, cancel := context.WithTimeout(ctx, DeleteTimeout)
 	defer cancel()
 	reply, err := js.Conn().RequestWithContext(ctx, "$JS.API.STREAM.MSG.DELETE."+stream, body)
 	if err != nil {
-		return bus.Reconnecting(err)
+		return fmt.Errorf("%w: %w", errNoAnswer, bus.Reconnecting(err))
 	}
 	var answer struct {
 		Success bool                `json:"success"`
