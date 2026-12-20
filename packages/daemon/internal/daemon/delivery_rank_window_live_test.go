@@ -625,8 +625,12 @@ func (g *rankWindowGitHub) pull(w http.ResponseWriter, rest string) {
 }
 
 // node is p as the reconcile's GraphQL selection reads a pull request: alice's latest opinion
-// and full review history, with her write access. ChangesRequestedAt adds her later request for
-// changes to the history and replaces the approval in her latest opinion.
+// and full review history, with her write access, and GitHub's mergeable answer, MERGEABLE, which
+// GitHub gives where the merge into the base branch adds no conflict, as the commit of each pull
+// request of the proof is made on its base's commit. The merge bot takes a pull request only on
+// that answer (mergebot.Ready); the window reads it only to refuse a CONFLICTING one.
+// ChangesRequestedAt adds her later request for changes to the history and replaces the approval
+// in her latest opinion.
 func (p rankWindowPull) node() map[string]any {
 	var stack any
 	if p.Stack != nil {
@@ -648,7 +652,7 @@ func (p rankWindowPull) node() map[string]any {
 		histories = append(histories, changed)
 	}
 	return map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
-		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "stack": stack, "title": p.Title,
+		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "title": p.Title,
 		"labels":                   map[string]any{"nodes": []any{}},
 		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{opinion}},
 		"reviews":                  map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": histories}}

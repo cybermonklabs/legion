@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// These steps read the same public projects through Dispatch, the daemons, the merge window
-// and the real next-issue command. Every level is non-P0. The P0 admission exception stays on.
+// These steps read the same public projects through Dispatch, the daemons, the merge window,
+// the merge bot and the real next-issue command. Every level is non-P0. The P0 admission
+// exception stays on.
 
 // nextIssue compares the actual command's printed keys with Dispatch's answer for its candidates.
 // cliShell gives the command its own home and session, with only this step's Dispatch credential.
@@ -243,4 +245,130 @@ func (p *deliveryRankProof) readersChain() {
 	a.setStatus(m.Key, "done")
 	answer, _ = board.across(signedInAsThePerson, n.Key, u.Key)
 	board.ordered(answer, []scratchIssue{u, n}, nil)
+}
+
+// readersBot runs the merge bot in print mode over the window's admission list, with a group size
+// N of 2. Its four pull requests conflict with nothing, so the window frees each one, and the
+// bot's own order alone decides which two it takes. Their issues are of two projects, and their
+// numeric levels, their pull request numbers and the order in which they became ready each run
+// against the one board order. E's own place is the lowest, and it inherits T's, the highest.
+func (p *deliveryRankProof) readersBot() {
+	board, win := p.windowBoard()
+	a, b := board.project("A", 1), board.project("B", 1)
+	board.boot(a, b)
+	g3 := a.file("G3: P1 at place 30", 1, nil)
+	g2 := b.file("G2: P2 at place 20", 2, nil)
+	g1 := a.file("G1: P3 at place 10", 3, nil)
+	e := b.file("E: P3 at place 90, waited on by T", 3, nil)
+	top := a.file("T: place 5, waits on E", 2, map[string]any{"blocked_by": []string{e.Key}})
+	board.order(top, g1, g2, g3, e)
+	answer, _ := board.across(signedInAsThePerson, g3.Key, g2.Key, g1.Key, e.Key)
+	board.ordered(answer, []scratchIssue{e, g1, g2, g3}, map[string]string{e.Key: top.Key})
+
+	issues := map[int]scratchIssue{1: g3, 2: g2, 3: g1, 4: e}
+	var pulls []rankWindowPull
+	for _, number := range slices.Sorted(maps.Keys(issues)) {
+		issue := issues[number]
+		head := win.commit(win.base, issue.Key+" adds its file", map[string]string{issue.Key + ".txt": issue.Key + "\n"})
+		pulls = append(pulls, win.open(number, issue, head, "main", nil))
+	}
+	win.on("DISPATCH_MERGE_BOT_MODES="+rankWindowRepo+"=print", "DISPATCH_MERGE_BOT_GROUP_SIZES="+rankWindowRepo+"=2")
+	win.verdicts("all four free, as none conflicts with another", func(v map[int]rankVerdict) bool {
+		return v[1].free() && v[2].free() && v[3].free() && v[4].free()
+	}, pulls...)
+	board.botFollows(answer, win.botOrder(2, issues), issues)
+}
+
+// rankBotGroup is one group the merge bot recorded at a pass of the window, as GET
+// /api/v2/merge-bot/groups answers it: its members, in the order the group applies them, and a
+// row for each other pull request of the window's admission list, in the bot's order.
+type rankBotGroup struct {
+	Mode    string `json:"mode"`
+	Size    int    `json:"size"`
+	Members []struct {
+		Number int `json:"number"`
+		Rank   struct {
+			Known    bool   `json:"known"`
+			IssueKey string `json:"issue_key"`
+		} `json:"rank"`
+	} `json:"members"`
+	LeftOut []struct {
+		Number int    `json:"number"`
+		Reason string `json:"reason"`
+	} `json:"left_out"`
+}
+
+// botOrder waits until the newest group the bot recorded is one of print mode at size, fewer than
+// the pull requests of issues, that takes size of them, each with its rank read and naming its
+// issue, and leaves each other one out beyond the group's size. It answers the bot's order over
+// the window's admission list: the group's members, then the pull requests it left out, by number.
+// The read takes the UTC day of ten minutes ago too, so a pass just before midnight is not missed.
+func (w *rankWindow) botOrder(size int, issues map[int]scratchIssue) []int {
+	w.t.Helper()
+	var groups []rankBotGroup
+	var order []int
+	judged := func() bool {
+		groups = nil
+		now := time.Now().UTC()
+		for _, day := range slices.Compact([]string{now.Add(-10 * time.Minute).Format(time.DateOnly), now.Format(time.DateOnly)}) {
+			var read struct {
+				Groups []rankBotGroup `json:"groups"`
+			}
+			dispatchCall(w.t, w.board.server.base, http.MethodGet, "/api/v2/merge-bot/groups?repo="+w.repo+"&day="+day, nil, &read)
+			groups = append(groups, read.Groups...)
+		}
+		if len(groups) == 0 {
+			return false
+		}
+		group := groups[len(groups)-1]
+		if group.Mode != "print" || group.Size != size || len(group.Members) != size {
+			return false
+		}
+		order = order[:0]
+		for _, member := range group.Members {
+			if issue, ok := issues[member.Number]; !ok || !member.Rank.Known || member.Rank.IssueKey != issue.Key {
+				return false
+			}
+			order = append(order, member.Number)
+		}
+		for _, left := range group.LeftOut {
+			if _, ok := issues[left.Number]; !ok || left.Reason != "beyond_size" {
+				return false
+			}
+			order = append(order, left.Number)
+		}
+		return len(order) == len(issues) && slices.Equal(slices.Sorted(slices.Values(order)), slices.Sorted(maps.Keys(issues)))
+	}
+	if !testwait.Holds(rankWindowWait, 200*time.Millisecond, judged) {
+		w.t.Fatalf("waited %s for a group of the merge bot that takes %d of #%v and leaves the others out beyond its size: it recorded %+v",
+			rankWindowWait, size, slices.Sorted(maps.Keys(issues)), groups)
+	}
+	w.board.note("the merge bot's newest group takes %v and leaves %v out beyond its size %d", order[:size], order[size:], size)
+	return order
+}
+
+// botFollows holds that the bot's order, by pull request number, puts no pair of the pull requests
+// of issues otherwise than answer, Dispatch's rank across projects of their issues, which is the
+// order mergewindow.CompareRank gives their ranks, and fails the step naming the first pair it
+// puts otherwise.
+func (b *rankBoardRig) botFollows(answer rankAcross, order []int, issues map[int]scratchIssue) {
+	b.t.Helper()
+	place := make(map[string]int, len(answer.Order))
+	for i, key := range answer.keys() {
+		place[key] = i
+	}
+	shown := make([]string, len(order))
+	for i, number := range order {
+		shown[i] = fmt.Sprintf("#%d of %s", number, issues[number].Key)
+	}
+	for i, first := range order {
+		for _, later := range order[i+1:] {
+			x, y := issues[first], issues[later]
+			if place[y.Key] < place[x.Key] {
+				b.t.Fatalf("the merge bot takes #%d of %s before #%d of %s, but Dispatch's rank across projects puts %s above %s: the bot's order is %s, Dispatch's %v",
+					first, x.Key, later, y.Key, y.Key, x.Key, strings.Join(shown, ", "), answer.keys())
+			}
+		}
+	}
+	b.note("the merge bot's order %s follows Dispatch's rank across projects %v on every pair", strings.Join(shown, ", "), answer.keys())
 }
