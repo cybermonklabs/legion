@@ -98,7 +98,7 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 		quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 		admission := newAdmission(t, 1, quiet)
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
+			Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
 		until := fixedNow.Add(time.Hour)
 		rootKey, parentKey := root, parent
 		version := record.PlanVersion{Issue: parent, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
@@ -115,7 +115,7 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 			for _, put := range []error{
 				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
-					Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+					Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
 				seedPut(ctx, tx, records, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: parent, Parent: &rootKey, Phase: phase.Held, Hold: &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, Generation: 1,
 					Status: "retro", DispatchStatus: "retro", Rank: "B", LastDispatchSeq: 1}),
@@ -194,7 +194,7 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 		admission := newAdmission(t, 1, quiet)
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
+			Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
 		until := fixedNow.Add(time.Hour)
 		rootKey, parentKey := root, parent
 		version := record.PlanVersion{Issue: parent, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
@@ -213,7 +213,7 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 			for _, put := range []error{
 				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
-					Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+					Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
 				seedPut(ctx, tx, records, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: parent, Parent: &rootKey, Phase: phase.Held, Hold: &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, Generation: 1,
 					Status: "retro", DispatchStatus: "retro", Rank: "B", LastDispatchSeq: 1}),

@@ -231,7 +231,7 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 	closing.Phase, closing.Status, closing.LingerUntil = phase.Done, "done", &until
 	putOutboxIssue(t, rig.pool, rig.records, closing)
 	if err := rig.runner.execute(ctx, mustOutboxRow(t, copyIssue.Key, record.SuperviseRequest{Op: "tree_close", Tree: copyIssue.Tree,
-		Role: claim.RoleImplementer, Generation: 1, Linger: 1}, time.Now())); err != nil {
+		Role: claim.RoleImplementer, Generation: 1, RootGeneration: 1}, time.Now())); err != nil {
 		t.Fatalf("close the implementer's claim: %v", err)
 	}
 	if held := machine.Claim(); held.State != supervise.StateRetired {

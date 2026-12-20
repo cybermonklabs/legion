@@ -86,7 +86,7 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 	} {
 		t.Run(during.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
+			engine := New(record.NewStore(), Config{Project: "LEGION", ProductionCheckBound: 48 * time.Hour,
 				Clock: func() time.Time { return now }}, nil, testCore)
 			rootKey, childKey := root, child
 			// The root's own first phase waits for the child beneath it, so it stands at admitted.
@@ -115,7 +115,7 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 
 			during.close(t, pool, apply)
 
-			apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
+			apply("linger", intake.TreeCloseDue{Issue: root, Generation: 7})
 
 			assertHandedOver(t, pool, held, root, 7)
 		})
@@ -136,7 +136,7 @@ func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
 	rootKey := root
 	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "a finished root", Phase: phase.Done, Generation: 4, Status: "done",
-		DispatchStatus: "done", Rank: "U", LingerUntil: &until}, phase.Done)
+		DispatchStatus: "done", Rank: "U"}, phase.Done)
 	seedIssue(t, pool, record.Issue{Key: parent, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &rootKey, Project: "LEGION", Title: "a parent of its own", Phase: phase.Admitted, Generation: 4,
 		Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
@@ -146,7 +146,7 @@ func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
 	seedMirrorChild(t, pool, openChild, "todo", parent)
 
 	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "timer", "linger:LEGION-208:4",
-		intake.LingerExpired{Issue: root, Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		intake.TreeCloseDue{Issue: root, Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the linger's expiry: %v", err)
 	}
 
@@ -164,7 +164,7 @@ func TestAClosedTreeKeepsOnlyTheMembersThatLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
-	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
+	engine := New(record.NewStore(), Config{Project: "LEGION", ProductionCheckBound: 48 * time.Hour,
 		Clock: func() time.Time { return now }}, nil, testCore)
 	root, member, parked, unreleased := "LEGION-208", "LEGION-210", "LEGION-211", "LEGION-212"
 	rootKey := root
@@ -186,7 +186,7 @@ func TestAClosedTreeKeepsOnlyTheMembersThatLeftTheWorkflow(t *testing.T) {
 		Status: "done", Title: "root", Rank: "U"})
 	recordTheStatusAMoveShows(t, pool, root, "done")
 
-	apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
+	apply("linger", intake.TreeCloseDue{Issue: root, Generation: 7})
 
 	assertHandedOver(t, pool, member, root, 7)
 	if got := handoverFences(t, pool); len(got) != 1 || got[0] != member {
@@ -254,7 +254,7 @@ func TestLingerHandsOver(t *testing.T) {
 		recordTheStatusAMoveShows(t, pool, handsOverRoot, "backlog")
 		assertLingersToItsClose(t, pool, handsOverRoot)
 
-		apply("linger", intake.LingerExpired{Issue: handsOverRoot, Generation: handsOverGeneration})
+		apply("linger", intake.TreeCloseDue{Issue: handsOverRoot, Generation: handsOverGeneration})
 
 		assertHandedOver(t, pool, handsOverMergeReady, handsOverRoot, handsOverGeneration)
 		if got := handoverFences(t, pool); !slices.Equal(got, []string{handsOverMergeReady}) {
@@ -305,7 +305,7 @@ func TestLingerHandsOver(t *testing.T) {
 		recordTheStatusAMoveShows(t, pool, handsOverRoot, "done")
 		assertLingersToItsClose(t, pool, handsOverRoot)
 
-		apply("linger", intake.LingerExpired{Issue: handsOverRoot, Generation: handsOverGeneration})
+		apply("linger", intake.TreeCloseDue{Issue: handsOverRoot, Generation: handsOverGeneration})
 
 		for _, handed := range []string{handsOverMergeReady, handsOverWorking} {
 			assertHandedOver(t, pool, handed, handsOverRoot, handsOverGeneration)
@@ -332,7 +332,7 @@ func TestLingerHandsOver(t *testing.T) {
 	t.Run("a parked root reads the pull request and not the phase alone", func(t *testing.T) {
 		pool := migratedPool(t)
 		now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
-		engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
+		engine := New(record.NewStore(), Config{Project: "LEGION", ProductionCheckBound: 48 * time.Hour,
 			Clock: func() time.Time { return now }}, nil, testCore)
 		rootKey := handsOverRoot
 		seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -362,7 +362,7 @@ func TestLingerHandsOver(t *testing.T) {
 			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
 		recordTheStatusAMoveShows(t, pool, handsOverRoot, "backlog")
 
-		apply("linger", intake.LingerExpired{Issue: handsOverRoot, Generation: handsOverGeneration})
+		apply("linger", intake.TreeCloseDue{Issue: handsOverRoot, Generation: handsOverGeneration})
 
 		if got := handoverFences(t, pool); len(got) != 0 {
 			t.Fatalf("hand-over fences = %v, want none: a parked root hands over a member in merging only while its pull request is open", got)
@@ -379,7 +379,7 @@ func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id strin
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	logged := &bytes.Buffer{}
-	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
+	engine := New(record.NewStore(), Config{Project: "LEGION", ProductionCheckBound: 48 * time.Hour,
 		Clock: func() time.Time { return now }}, slog.New(slog.NewTextHandler(logged, nil)), testCore)
 	rootKey := handsOverRoot
 	seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",

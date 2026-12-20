@@ -58,7 +58,7 @@ func newWakeRigOn(t *testing.T, ownPlan func(pool *pgxpool.Pool)) wakeRig {
 	pool := migratedPool(t)
 	logged := &bytes.Buffer{}
 	clock := &checkClock{now: wakeAt}
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Pods: wakePods(t, pool), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Pods: wakePods(t, pool), ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
 		slog.New(slog.NewTextHandler(logged, nil)), testCore)
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: wakeIssueGeneration,
@@ -1130,7 +1130,7 @@ func TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow(t *testing.T) {
 	}{
 		{name: "a park", issue: record.Issue{Status: "backlog", Phase: phase.Implementing}},
 		{name: "a close", issue: record.Issue{Status: "done", Phase: phase.Done}},
-		{name: "a linger", issue: record.Issue{Status: "in_progress", Phase: phase.Done, LingerUntil: &lingerUntil}},
+		{name: "a linger", issue: record.Issue{Status: "in_progress", Phase: phase.Done}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRig(t)
@@ -1551,7 +1551,7 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 		issue record.Issue
 	}{
 		{"its issue left the workflow", record.Issue{Status: "backlog", Phase: phase.Implementing}},
-		{"its tree lingers", record.Issue{Status: "in_progress", Phase: phase.Done, LingerUntil: &lingerUntil}},
+		{"its tree lingers", record.Issue{Status: "in_progress", Phase: phase.Done}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRig(t)

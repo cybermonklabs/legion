@@ -833,7 +833,7 @@ func TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing(t *testing.
 			case "lingering tree":
 				until := time.Now().Add(time.Hour)
 				putOutboxIssue(t, rig.pool, rig.records, record.Issue{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-					Tree: "LEGION-210", Title: "Closed", Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "V", LingerUntil: &until})
+					Tree: "LEGION-210", Title: "Closed", Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "V"})
 				child, root := taskBranchIssue, "LEGION-210"
 				child.Tree, child.Parent = root, &root
 				putOutboxIssue(t, rig.pool, rig.records, child)

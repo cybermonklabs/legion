@@ -58,7 +58,6 @@ func TestAClosedOrLingeringTreeCannotTakeAFirstMessage(t *testing.T) {
 					return err
 				}
 				until := time.Now().Add(time.Hour)
-				issue.LingerUntil = &until
 				return recordtest.WriteIssue(ctx, tx, r.records, *issue)
 			}); err != nil {
 				t.Fatal(err)

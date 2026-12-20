@@ -254,7 +254,7 @@ func stopElsewhereReachesSecondClaim(t *testing.T) {
 	until := now.Add(-time.Minute)
 	const oldRoot, issueKey = "LEGION-207", "LEGION-208"
 	root := record.Issue{Key: oldRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: oldRoot, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LingerUntil: &until}
+		Tree: oldRoot, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A"}
 	issue := record.Issue{Key: issueKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: issueKey, Title: "child", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "B", HandedOver: true}
 	fixture := newCarryFixture(t, now, root, issue, oldRoot, issueKey)
@@ -334,7 +334,7 @@ func retireLookReachesSecondClaim(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
 	const root, child = "LEGION-207", "LEGION-209"
 	parent := root
@@ -400,7 +400,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: root, Title: "root", Phase: phase.Done, Generation: 4, Status: "done", Rank: "U", LingerUntil: &until})
+		Project: "LEGION", Tree: root, Title: "root", Phase: phase.Done, Generation: 4, Status: "done", Rank: "U"})
 	parent := root
 	putOutboxIssue(t, pool, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: root, Parent: &parent, Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"})

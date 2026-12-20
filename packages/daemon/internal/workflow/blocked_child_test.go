@@ -382,9 +382,8 @@ func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 func TestALingerHandsOverTheAdmittedChildThatStillWaits(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "a finished root", Phase: phase.Done, Generation: 4, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
+		Tree: "LEGION-208", Project: "LEGION", Title: "a finished root", Phase: phase.Done, Generation: 4, Status: "done", Rank: "U"}, phase.Done)
 	seedAdmittedChild(t, pool, "LEGION-209")
 	seedAdmittedChild(t, pool, "LEGION-210")
 	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
@@ -393,7 +392,7 @@ func TestALingerHandsOverTheAdmittedChildThatStillWaits(t *testing.T) {
 	seedMirror(t, pool, "LEGION-301", "done")
 
 	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "timer", "linger:LEGION-208:4",
-		intake.LingerExpired{Issue: "LEGION-208", Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		intake.TreeCloseDue{Issue: "LEGION-208", Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the linger's expiry: %v", err)
 	}
 
@@ -500,7 +499,6 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	// What re-admission writes of a root taken back — its next generation at admitted, no linger —
 	// leaves the mark as it found it, and the record is exempt by that alone: it carries no run.
 	taken := *root
-	taken.Phase, taken.Generation, taken.LingerUntil = phase.Admitted, root.Generation+1, nil
 	if taken.CarriesRun() || !blockers.Exempt(taken) {
 		t.Fatalf("the root taken back = %#v, want it exempt by its mark alone", taken)
 	}

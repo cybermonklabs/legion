@@ -85,7 +85,6 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 			r.holder(reconcileRoot, claim.RoleReviewer, tc.state, tc.by, tc.given)
 			if tc.lingers {
 				lingers := time.Now().Add(time.Hour)
-				root.LingerUntil = &lingers
 				putOutboxIssue(t, r.pool, r.records, root)
 			}
 			if tc.held {

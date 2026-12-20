@@ -55,7 +55,7 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 	h := newHarness(t)
 	records := record.NewStore()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, cap, testDispatchProject, log)
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{
 		adoptionTree: {Key: adoptionTree, ResolvedRepo: "acme/widgets", Status: "in_progress"},
@@ -70,7 +70,6 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admission}, Dispatch: statuses,
 	})
-	approved := 1
 	h.recordIssue(record.Issue{Key: adoptionTree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionTree, Project: testDispatchProject, Title: adoptionTree, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "A"})
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: adoptionTree, Index: 0, AdmittedAt: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)}); err != nil {
@@ -395,7 +394,7 @@ func TestReleaseAdoptsTheStateInfra214Reached(t *testing.T) {
 	}
 	adopted := a.record(adoptionChild)
 
-	a.apply("old-linger-expired", intake.LingerExpired{Issue: adoptionChild, Generation: g})
+	a.apply("old-linger-expired", intake.TreeCloseDue{Issue: adoptionChild, Generation: g})
 	if closes := a.count(`select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'tree_close'`, adoptionChild); closes != 0 {
 		t.Fatalf("%s has %d tree closes queued after its old linger expired, want none", adoptionChild, closes)
 	}
@@ -546,7 +545,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 			seed: func(a *adoptionHarness) {
 				parent, until := other, time.Now().Add(time.Hour)
 				a.recordIssue(record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testDispatchProject, Title: other,
-					Phase: phase.Done, Generation: 2, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &until})
+					Phase: phase.Done, Generation: 2, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1})
 				a.recordIssue(record.Issue{Key: otherChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Project: testDispatchProject, Title: otherChild,
 					Parent: &parent, Phase: phase.Implementing, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "D", LastDispatchSeq: 1})
 				a.shows(otherChild, "backlog", adoptionTree, 2, false)
@@ -816,9 +815,8 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	const parked, member, beneath, working, accepted, sibling = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-704", "LEGION-705", "LEGION-703"
 	const memberDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
 	a := newAdoptionHarness(t, 1)
-	lingered := time.Now().Add(-time.Hour)
 	a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
-		Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &lingered})
+		Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1})
 	a.recordIssue(record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: member,
 		Parent: record.ParentOf(parked), Phase: phase.Implementing, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
 	a.recordIssue(record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: beneath,

@@ -49,7 +49,6 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 				Title: "child", Parent: rootKey, Rank: "B", HandedOver: true})
 		}},
 		{"the root's hand-over at its linger's expiry", func(apply func(string, intake.Fact)) {
-			apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
 		}},
 	}
 	stops := []struct {
@@ -99,7 +98,6 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 	// Whole seconds, so the linger expiry Postgres stores (to the microsecond) reads back as set, and
 	// the deadline the daemon names from it is armed as exactly linger from the machines' start.
 	start := time.Now().UTC().Truncate(time.Second)
-	until := start.Add(linger)
 	parent := rootKey
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		seed := func(issue record.Issue) error {
@@ -108,10 +106,9 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 		}
 		for _, put := range []error{
 			seed(record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION", Title: "root", Phase: phase.Done,
-				Generation: 1, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1}),
+				Generation: 1, Status: "done", Rank: "A", LastDispatchSeq: 1}),
 			seed(record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION", Title: "child", Parent: &parent,
 				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
-			records.PutHandover(ctx, tx, record.Handover{Issue: childKey, Tree: rootKey, Generation: 1}),
 		} {
 			if put != nil {
 				return put
@@ -127,7 +124,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machineClock := &heldClock{at: start}
 	sup.deps.Clock, sup.deps.Timeouts.Stop, sup.deps.Store = machineClock, stopTimeout, trees
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := start
 	runner := &outbox{
@@ -348,15 +345,14 @@ func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 func TestACarriedRolesStopDeadlineIsItsOldRootsLingerExpiry(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 13, 1, 0, 0, 0, time.UTC)
-	until := now.Add(17 * time.Minute)
 	const stop = 10 * time.Second
 	for _, tc := range []struct {
 		name string
 		root *record.Issue
 		want time.Time
 	}{
-		{"an old root that lingers", &record.Issue{Key: "LEGION-207", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", LingerUntil: &until}, until},
-		{"an old root whose linger expired before the start asked", &record.Issue{Key: "LEGION-207", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", LingerUntil: &now}, now},
+		{"an old root that lingers", &record.Issue{Key: "LEGION-207", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, until},
+		{"an old root whose linger expired before the start asked", &record.Issue{Key: "LEGION-207", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, now},
 		{"an old root that no longer lingers", &record.Issue{Key: "LEGION-207", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, now.Add(stop)},
 		{"no old root recorded", nil, now.Add(stop)},
 	} {

@@ -313,7 +313,7 @@ func lingeringRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: pathsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot,
-		Project: testProject, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
+		Project: testProject, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
 }
 
 // readmitAndOpen is a person's todo on the lingering or closed pathsRoot, which re-admits it as
@@ -658,7 +658,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 			if tc.given {
 				waiting = seedOwnersPlan(t, pool, pathsChild, pathsRoot, 0, record.PlanTask{State: record.TaskWaiting})
 			}
-			if _, err := applyRankedFact(t, context.Background(), pool, "timer", "linger-ends", intake.LingerExpired{Issue: pathsRoot, Generation: 1},
+			if _, err := applyRankedFact(t, context.Background(), pool, "timer", "linger-ends", intake.TreeCloseDue{Issue: pathsRoot, Generation: 1},
 				admission.engine, admission); err != nil {
 				t.Fatalf("apply the end of the linger: %v", err)
 			}

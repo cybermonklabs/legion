@@ -93,10 +93,9 @@ func TestTheBootCorrectsNoStatusOfATreeThatHoldsNoSlot(t *testing.T) {
 		Tree: "LEGION-300", Project: "LEGION", Title: "a child of the waiting root", Parent: new("LEGION-300"),
 		Phase: phase.Planning, Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "Z"}, phase.Planning)
 	// A lingering root's tree runs nothing: its statuses are its close's to write.
-	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	seedAt(t, pool, record.Issue{Key: "LEGION-310", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-310", Project: "LEGION", Title: "a lingering root", Phase: phase.Testing, Generation: 1,
-		Status: "todo", DispatchStatus: "todo", Rank: "ZA", HandedOver: true, LingerUntil: &until}, phase.Testing)
+		Status: "todo", DispatchStatus: "todo", Rank: "ZA", HandedOver: true}, phase.Testing)
 	// The child of the live tree is corrected all the same, so the skip is the tree's and not a
 	// correction switched off.
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",

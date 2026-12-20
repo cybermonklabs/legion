@@ -275,8 +275,6 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 						return err
 					}
 				case "tree lingers":
-					until := silenceClock().Add(time.Hour)
-					issue.LingerUntil = &until
 					if err := recordtest.WriteIssue(ctx, tx, records, *issue); err != nil {
 						return err
 					}

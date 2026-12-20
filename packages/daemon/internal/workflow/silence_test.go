@@ -113,7 +113,6 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 	}
 	if rec.lingers {
 		until := silenceClock().Add(time.Hour)
-		issue.LingerUntil = &until
 	}
 	if rec.unrecorded {
 		return issue

@@ -37,7 +37,7 @@ func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 	}{
 		{"tick", 120, intake.ControllerTick{}},
 		{"deadline", 120, intake.SignalDeadline{}},
-		{"linger", 120, intake.LingerDeadline{}},
+		{"linger", 120, intake.ControllerTick{}},
 	} {
 		wg.Add(1)
 		go func() {

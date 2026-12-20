@@ -65,7 +65,7 @@ func newCheckRig(t *testing.T) checkRig {
 	pool := migratedPool(t)
 	clock := &checkClock{now: checkOpened}
 	logged := &bytes.Buffer{}
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: checkBound, ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ProductionCheckBound: checkBound, ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
 		slog.New(slog.NewTextHandler(logged, nil)), testCore)
 	return checkRig{pool: pool, engine: engine, clock: clock, logged: logged, apply: applyFacts(t, pool, engine)}
 }
@@ -489,7 +489,7 @@ func TestACheckRecordingTheImplementerStartsTheImplementerAndTakesItsReport(t *t
 func TestACheckOpenedUnderTheTesterKeepsItWhenTheSettingGoesOff(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
-	off := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: checkBound, Clock: rig.clock.Now}, nil, testCore)
+	off := New(record.NewStore(), Config{Project: "LEGION", ProductionCheckBound: checkBound, Clock: rig.clock.Now}, nil, testCore)
 	apply := applyFacts(t, rig.pool, off)
 
 	apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending", Summary: "not deployed yet"})
@@ -721,7 +721,7 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
 	rig.clock.now = checkOpened.Add(time.Hour)
-	expiry := intake.LingerExpired{Issue: "LEGION-208", Generation: 7}
+	expiry := intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}
 	_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{})
 	if !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the linger's expiry with an open check = %v, want a wait", err)
@@ -1235,7 +1235,7 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 				recordTheStatusAMoveShows(t, rig.pool, "LEGION-208", tc.moved)
 			}
 			rig.clock.now = rig.clock.now.Add(2 * time.Hour)
-			_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", "linger:LEGION-208:7", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
+			_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", "linger:LEGION-208:7", intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
 			check := productionCheck(t, rig.pool, "LEGION-209")
 			if check == nil || check.Open() != tc.open {
 				t.Fatalf("the child's check after the linger's expiry = %+v, want open %t", check, tc.open)
@@ -1279,7 +1279,6 @@ func handOverReadmits(t *testing.T, rig checkRig) {
 	child := issueRecord(t, rig.pool, "LEGION-209")
 	child.Tree, child.Generation, child.Phase = "LEGION-209", child.Generation+1, phase.Admitted
 	child.Status, child.DispatchStatus, child.HandedOver, child.HandedOverFrom = "todo", "todo", true, "LEGION-208"
-	child.LingerUntil, child.LastDispatchSeq = nil, 5
 	seedIssue(t, rig.pool, *child)
 	if _, err := rig.pool.Exec(context.Background(), "delete from handovers where issue = 'LEGION-209'"); err != nil {
 		t.Fatal(err)

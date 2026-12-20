@@ -37,7 +37,7 @@ const closedTreeRepo, closedTreeBranch = "acme/tools", "release/v7.1"
 func closedRoot(key string, generation uint64) record.Issue {
 	ran := fixedNow.Add(-time.Hour)
 	return record.Issue{Key: key, Repo: closedTreeRepo, DefaultBranch: closedTreeBranch, GitHubRepo: closedTreeRepo,
-		Project: testProject, Title: key, Tree: key, Phase: phase.Done, Generation: generation, LingerUntil: &ran,
+		Project: testProject, Title: key, Tree: key, Phase: phase.Done, Generation: generation,
 		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1}
 }
 
@@ -327,7 +327,6 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 				seed: func(t *testing.T, pool *pgxpool.Pool) {
 					until := fixedNow.Add(time.Hour)
 					lingering := closedRoot("LEGION-600", 2)
-					lingering.LingerUntil = &until
 					putIssue(t, pool, lingering)
 					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
 				}},

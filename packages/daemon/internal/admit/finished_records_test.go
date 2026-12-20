@@ -84,7 +84,6 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 			root := fmt.Sprintf("LEGION-%d", 10000+i*(1+finishedChildren))
 			done := record.Issue{Key: root, Tree: root, Phase: phase.Done, Status: "done"}
 			if i%4 == 0 {
-				done.LingerUntil = &lingering
 			}
 			put(done)
 			for c := 1; c <= finishedChildren; c++ {

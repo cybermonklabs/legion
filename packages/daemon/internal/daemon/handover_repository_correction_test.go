@@ -54,7 +54,7 @@ func newHandOverCorrectionRig(t *testing.T) *handOverCorrectionRig {
 	t.Helper()
 	r := &handOverCorrectionRig{t: t, pool: isolatedOutboxPool(t), records: record.NewStore()}
 	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: handOverCorrectionRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
+		Steps: config.DesignGateRootIssues.Steps(),
 		Clock: func() time.Time { return handOverCorrectionMoment }}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 1, "LEGION", quietLogger())
 	r.seed()
@@ -76,7 +76,7 @@ func (r *handOverCorrectionRig) seed() {
 		for _, put := range []error{
 			seed(record.Issue{Key: handOverCorrectionRoot, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Tree: handOverCorrectionRoot, Project: "LEGION", Title: handOverCorrectionRoot,
-				Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true, LingerUntil: &until}),
+				Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true}),
 			seed(record.Issue{Key: handOverCorrectionChild, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Tree: handOverCorrectionRoot, Project: "LEGION", Title: handOverCorrectionChild, Parent: &parent,
 				Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "todo", Rank: "B", LastDispatchSeq: 4}),

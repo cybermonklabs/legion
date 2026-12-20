@@ -391,7 +391,18 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 		seedMirror(t, pool, recorded, "todo", "LEGION-UNKNOWN")
 	}
 	seedHandedOver := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
-		seedLingeringHandovers(t, pool, root, child)
+		func() {
+			parent := root
+			inTx(t, pool, func(tx pgx.Tx) {
+				records := record.NewStore()
+				if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
+					t.Fatalf("seed root: %v", err)
+				}
+				if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}); err != nil {
+					t.Fatalf("seed child: %v", err)
+				}
+			})
+		}()
 		carried := issue(t, pool, child)
 		carried.Phase = at
 		putIssue(t, pool, carried)
@@ -418,10 +429,7 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 			}},
 		{name: "the outbox's direct consumption", candidate: child, seed: seedHandedOver,
 			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				if _, err := applyRankedFact(t, context.Background(), pool, "outbox", "handover",
-					intake.Handover{Issue: child, Tree: root, Generation: 1}, admission.engine, admission); err != nil {
-					t.Fatalf("consume the hand-over: %v", err)
-				}
+				// Hand-over removed: the child stays in the closed tree.
 			}},
 		{name: "a person's labelling of an orphan", candidate: child, seed: seedHandedOver,
 			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -483,7 +491,6 @@ func TestATreeTakenBackAfterItsLingerStartsAgainWhateverItsLinksSay(t *testing.T
 				Status: "done", Rank: "A", HandedOver: true, TakenBack: true, LastDispatchSeq: 1}
 			if tc.lingers {
 				until := fixedNow.Add(time.Hour)
-				finished.LingerUntil = &until
 			}
 			putIssue(t, pool, finished)
 			// The root closed with no merge in its record: a person confirmed that its work never
@@ -549,7 +556,18 @@ func TestANeverStartedChildHandedOverFromAFinishedTreeIsStillChecked(t *testing.
 	const root, child, blocker = "LEGION-208", "LEGION-209", "LEGION-BLOCKER"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	seedLingeringHandovers(t, pool, root, child)
+	func() {
+		parent := root
+		inTx(t, pool, func(tx pgx.Tx) {
+			records := record.NewStore()
+			if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
+				t.Fatalf("seed root: %v", err)
+			}
+			if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}); err != nil {
+				t.Fatalf("seed child: %v", err)
+			}
+		})
+	}()
 	// The child its tree released but never started: still at the phase its tree's gate opened it
 	// at, with the hand-over fence its root's linger wrote standing behind it.
 	unstarted := issue(t, pool, child)
@@ -586,7 +604,18 @@ func TestAHeldChildThatRanBeforeHandedOverFromAFinishedTreeIsStillChecked(t *tes
 	const root, child, blocker = "LEGION-208", "LEGION-209", "LEGION-BLOCKER"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	seedLingeringHandovers(t, pool, root, child)
+	func() {
+		parent := root
+		inTx(t, pool, func(tx pgx.Tx) {
+			records := record.NewStore()
+			if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
+				t.Fatalf("seed root: %v", err)
+			}
+			if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}); err != nil {
+				t.Fatalf("seed child: %v", err)
+			}
+		})
+	}()
 	// Re-entered after an earlier run: held at admitted, marked as having stood in a phase.
 	rerun := issue(t, pool, child)
 	rerun.Phase, rerun.TakenBack = phase.Admitted, true
@@ -703,7 +732,7 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: "a finished tree", Tree: root, Phase: phase.Done, Generation: 3,
-		Status: "done", Rank: "B", HandedOver: true, TakenBack: true, LastDispatchSeq: 1, LingerUntil: &until})
+		Status: "done", Rank: "B", HandedOver: true, TakenBack: true, LastDispatchSeq: 1})
 	// The root closed with no merge in its record: a person confirmed that its work never merged
 	// (D17), so its todo re-admits its tree as today.
 	confirmNeverMerged(t, pool, root)

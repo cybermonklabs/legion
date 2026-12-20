@@ -68,8 +68,6 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	held := lineIssue("LEGION-703", "LEGION-700", "in_progress", phase.Held, "S")
 	held.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldEscalated}
 	parked := lineIssue("LEGION-710", "LEGION-710", "backlog", phase.Implementing, "U")
-	lingerUntil := projectedAt.Add(time.Hour)
-	parked.LingerUntil = &lingerUntil
 	store := projectionStore{
 		// LEGION-201 waits on a link, so LEGION-200 alone waits for a slot.
 		rank: record.RankState{Decision: &record.RankDecision{

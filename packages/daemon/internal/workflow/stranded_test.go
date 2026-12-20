@@ -336,7 +336,6 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 	retiredHeld := strandedIssue("LEGION-14", "LEGION-14", phase.Held)
 	retiredHeld.Hold = &record.Hold{From: phase.Reviewing}
 	lingering := strandedIssue("LEGION-7", "LEGION-7", phase.Done)
-	lingering.LingerUntil = &until
 	// A lingering root re-admitted while every slot is taken: readmit has cleared its linger and
 	// recorded a new generation waiting for a slot, and the architect the linger suspended stays
 	// suspended with no start queued. Admission starts it once a slot frees; resumed now, it would

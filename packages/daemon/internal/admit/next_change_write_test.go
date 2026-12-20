@@ -537,7 +537,7 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 			r.childOnChange()
 			apply(r.t, r.pool, r.admission, "root-backlog", mnwMove(ncwRoot, "", "backlog", 2, "person"), r.admission.engine)
 			apply(r.t, r.pool, r.admission, "root-done", mnwMove(ncwRoot, "", record.DoneStatus, 3, "person"), r.admission.engine)
-			rcApply(r.t, r.pool, r.admission, "linger", intake.LingerExpired{Issue: ncwRoot, Generation: 1})
+			rcApply(r.t, r.pool, r.admission, "linger", intake.TreeCloseDue{Issue: ncwRoot, Generation: 1})
 			r.handOverWaits()
 			return r.lastRow()
 		}, move: func(r *ncwRig) {

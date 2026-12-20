@@ -114,7 +114,7 @@ func pnAdmission(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 // engine applies a person's or a hand-over's Dispatch event to a tree that lingers.
 func pnLingering() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }},
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }},
 		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 }
 
@@ -584,7 +584,7 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 					Status: "todo", Title: "root", Rank: "A", HandedOver: handed},
-					workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour,
+					workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 						Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core))
 			}},
 		{name: "the pass's send of an entry whose run names no task", key: spParent, child: spChild, resume: true,
@@ -1437,7 +1437,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			records, ctx := record.NewStore(), context.Background()
 			for _, put := range []error{
 				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
 				seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 					Project: testProject, Title: child, Parent: &parent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", Rank: "B",
 					LastDispatchSeq: 1, ChildrenWait: &held, ChildrenWaitedAt: &waited}),

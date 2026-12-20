@@ -59,7 +59,7 @@ func newWaitRig(t *testing.T, role claim.Role) *waitRig {
 func newWaitRigOn(t *testing.T, pool *pgxpool.Pool, role claim.Role) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: pool, now: waitMergedAt.Add(time.Minute)}
-	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
+	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return rig.now }}, nil, testCore)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
@@ -472,9 +472,7 @@ func TestAWithdrawalMadeBeforeAMergeIsSaidInTheVersionAfterIt(t *testing.T) {
 			rig := newWaitRig(t, "")
 			tc.merging(rig)
 			if tc.linger {
-				until := rig.now.Add(time.Hour)
 				issue := rig.issue(waitRoot)
-				issue.LingerUntil = &until
 				seedRecord(t, rig.pool, func(tx pgx.Tx) error { return recordtest.WriteIssue(t.Context(), tx, record.NewStore(), issue) })
 			}
 			withdrawn := record.WaitWithdrawal{ID: 7, Text: "the retry never stops", Reason: "the retro fixed it", At: rig.now}
@@ -732,9 +730,8 @@ func TestTheLastChildsLeaveQueuesARead(t *testing.T) {
 func TestAMemberOfALingeringTreeClosesOnItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
-	until := rig.now.Add(time.Hour)
 	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LastDispatchSeq: 1}, phase.Done)
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.mergeChild()
 	rig.stands(waitChild, phase.Verifying, "testing")

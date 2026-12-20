@@ -227,7 +227,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		"ControllerTick": {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
 		"SignalDeadline": {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},
 		"P0BoundChanged": {rule: runsItsPass, arrange: waiting(intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}})},
-		"LingerDeadline": {rule: judgesTheBlock, arrange: waiting(intake.LingerDeadline{})},
+		"LingerDeadline": {rule: judgesTheBlock, arrange: waiting(intake.ControllerTick{})},
 		"EntrySweep":     {rule: sweepsTheEntries, arrange: waiting(intake.EntrySweep{})},
 		"MergeRead":      {rule: runsItsPass, arrange: waiting(intake.MergeRead{})},
 		"RankDecisionRead": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
@@ -261,7 +261,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
 				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: lingering, Project: testProject, Title: lingering, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}); err != nil {
+					Tree: lingering, Project: testProject, Title: lingering, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
 					t.Fatalf("seed the lingering root: %v", err)
 				}
 				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -303,7 +303,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.TaskJoined{}, intake.WaitDeclared{}, intake.WaitDue{}, intake.WaitNews{},
 		intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimReady{},
 		intake.ClaimLaunched{},
-		intake.GateRequestFound{}, intake.LingerExpired{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
+		intake.GateRequestFound{}, intake.TreeCloseDue{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
 		intake.CheckWakeDue{}, intake.CheckLookEnded{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{},
 		intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.DefectReport{}, intake.DefectWithdrawal{},
 	} {

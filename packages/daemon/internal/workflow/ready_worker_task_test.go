@@ -353,7 +353,6 @@ func TestAReadyThatGivesAWorkerNoTaskNamesTheRule(t *testing.T) {
 	tester := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}
 	lingering := tester
-	lingering.LingerUntil = new(time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC))
 	other := tester
 	other.Status = "backlog"
 	orphan := tester

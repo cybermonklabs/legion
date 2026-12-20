@@ -135,7 +135,7 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 	pool := migratedPool(t)
 	rig := &ownerRig{t: t, pool: pool, admission: newAdmission(t, 10, slog.New(slog.NewTextHandler(io.Discard, nil))),
 		engine: workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+			Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester,
 			ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)}
 	issues := map[string]*record.Issue{
 		ownerRoot:       ownedMember(ownerRoot, "", "A", phase.Implementing, "in_progress"),

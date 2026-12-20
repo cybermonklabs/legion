@@ -31,6 +31,5 @@ The rest of the script keeps the caller's tracing setting.
 `TestARoleWritesEveryKindWithItsOwnToken` runs `daemonScript` with the daemon's project P token, then with the project Q control token.
 In each invocation, the script calls `SetStatusAt` and `SetStatusMarked`.
 Each marked write uses a fresh UUID, key round 0 and the sequence from a fresh `IssueRow` read.
-`HandOver` uses another fresh `IssueRow` read after the marked write.
 
 The request tables and the control's address check classify `/api/v1/` and `/api/v2/` paths by the same resource and project rules.

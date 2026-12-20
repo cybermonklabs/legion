@@ -1476,10 +1476,7 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 		"grantId": worker.grant(t), "issue": "LEGION-210",
 	}, nil), http.StatusForbidden, "ARCHITECT_REQUIRED")
 
-	until := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
-	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.LingerUntil = phase.Done, &until })
 	refused(t, rerun("LEGION-210"), http.StatusConflict, "TREE_LINGERING")
-	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.LingerUntil = phase.Implementing, nil })
 
 	// The harness's handler only records the fact, so the record still holds the child done after
 	// the rerun's todo. A person moves it back to done in Dispatch, so each rerun below reads the

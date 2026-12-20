@@ -290,7 +290,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			signOffForKeptSlot(t, pool, admission, work)
 			runStart(t, pool, work)
 			pwApplied(t, pool, admission, "dispatch", "close-source-tree", status(pathsRoot, "done", 2))
-			pwApplied(t, pool, admission, "timer", "source-linger-ended", intake.LingerExpired{Issue: pathsRoot, Generation: 1})
+			pwApplied(t, pool, admission, "timer", "source-linger-ended", intake.TreeCloseDue{Issue: pathsRoot, Generation: 1})
 			handover := status(work, "todo", 2)
 			handover.Parent, handover.DaemonActor = pathsRoot, true
 			pwApplied(t, pool, admission, "dispatch", "carry-orphan", handover)
@@ -307,7 +307,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		t.Run("the task does not carry", func(t *testing.T) {
 			pool, admission, binding, _ := setup(t, false, true)
 			pwApplied(t, pool, admission, "dispatch", "close-source-tree", status(pathsRoot, "done", 2))
-			pwApplied(t, pool, admission, "timer", "source-linger-ended", intake.LingerExpired{Issue: pathsRoot, Generation: 1})
+			pwApplied(t, pool, admission, "timer", "source-linger-ended", intake.TreeCloseDue{Issue: pathsRoot, Generation: 1})
 			// The release only takes members that stand at admitted in the closed tree.
 			child := issue(t, pool, work)
 			child.Phase, child.Status, child.DispatchStatus = phase.Admitted, "backlog", "backlog"

@@ -66,9 +66,7 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 	closedTree := projectionStore{issues: []record.Issue{treeRoot("LEGION-100", "done", phase.Done),
 		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}}
 	// A member of a tree whose root a person parked in backlog, its linger run out.
-	expired := projectedAt.Add(-time.Hour)
 	parkedRoot := treeRoot("LEGION-100", "backlog", phase.Admitted)
-	parkedRoot.LingerUntil = &expired
 	parkedTree := projectionStore{issues: []record.Issue{parkedRoot,
 		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}}
 	// A root whose label is off.

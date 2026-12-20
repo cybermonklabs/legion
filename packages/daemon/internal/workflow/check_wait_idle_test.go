@@ -23,7 +23,6 @@ func TestAnInterLookWaitUsesOrdinaryIdleReleaseWithoutBypassingItsFences(t *test
 				base.Phase, base.Status = phase.Done, "done"
 			}
 			if at == "lingering" {
-				base.Root.LingerUntil = &idleNow
 			}
 			for _, name := range []string{"idle", "active-look", "paused-active-look", "pause-held-active-look", "active-role", "paused", "operator-pause-hold",
 				"operator-holds-another-role", "controller-holds-another-role", "retro-with-operator-hold", "unreported", "background", "unpushed", "delivery"} {

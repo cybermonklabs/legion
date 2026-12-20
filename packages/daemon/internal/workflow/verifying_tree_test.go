@@ -181,7 +181,6 @@ func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
 			rig.seedChild(waitChild, phase.Admitted, "todo")
 			closed := rig.issue(waitRoot)
 			lingered := rig.now.Add(-time.Hour)
-			closed.LingerUntil = &lingered
 			seedIssue(t, rig.pool, closed)
 			member := rig.issue(waitChild)
 			member.Generation, member.NextChange = changeGeneration, tc.nextChange

@@ -101,7 +101,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	// whose outbox told the core nothing would leave each owe standing for good, and the core would
 	// answer a later start of that task at that place "already owed".
 	answers := &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: quietLogger()}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), answers.workflowCore)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), answers.workflowCore)
 	admission := admit.New(records, engine, 3, "LEGION", quietLogger())
 	handlers := []intake.Handler{blockers.NewMirror(records, "LEGION"), engine, admission}
 	answers.engine, answers.handlers = engine, handlers

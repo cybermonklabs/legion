@@ -38,9 +38,6 @@ func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 		must(t, writeIssue(ctx, tx, store, issueFixture(keys[0])))
 		must(t, store.PutPullRequest(ctx, tx, PullRequest{Issue: keys[1], Repo: "sjawhar/legion", Number: 1302, Branch: "legion/" + keys[1],
 			HeadSHA: "b1", State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}}))
-		must(t, store.PutHandover(ctx, tx, Handover{Issue: keys[2], Tree: keys[2], Generation: 1}))
-		must(t, store.DeleteHandover(ctx, tx, keys[3]))
-		must(t, store.DeleteHandoverAt(ctx, tx, keys[4], keys[4], 1))
 		must(t, store.MarkSignedOff(ctx, tx, runTask(t, tx, keys[5], 1, "default"), acceptance, signedAt))
 		must(t, writeIssue(ctx, tx, store, issueFixture(keys[0])))
 	}
@@ -278,14 +275,6 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			must(t, store.PutPullRequest(ctx, tx, PullRequest{Issue: key, Repo: "acme/widgets", Number: 1310, Branch: "legion/" + key,
 				HeadSHA: "b1", State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}}))
 		}, marks: true, issue: true},
-		{name: "a hand-over fence", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.PutHandover(ctx, tx, Handover{Issue: key, Tree: key, Generation: 1}))
-		}, marks: true, issue: true},
-		{name: "a tree's hand-overs cancelled", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.PutHandover(ctx, tx, Handover{Issue: key, Tree: key, Generation: 1}))
-		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.CancelTreeHandovers(ctx, tx, key, 1))
-		}, marks: true},
 		{name: "a reading of Dispatch's issue", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutDispatchIssue(ctx, tx, reading))
 		}, marks: true},

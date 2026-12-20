@@ -213,7 +213,7 @@ func (r *retroOutboxRig) wakeEngine() *workflow.Engine {
 		r.t.Fatalf("read the project's pod records: %v", err)
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Pods: pods}, quietLogger(), workflowtest.Core)
+		Pods: pods}, quietLogger(), workflowtest.Core)
 	r.runner.handlers = append(r.runner.handlers, engine)
 	return engine
 }
@@ -814,7 +814,7 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	}
 	clock := time.Now()
 	engine := workflow.New(r.records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Pods: podRecords, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
+		Pods: podRecords, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
 	r.runner.handlers = append(r.runner.handlers, engine)
 	machine, token := r.claimOf(root, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
 	architect, architectToken := r.claimOfSession(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByDaemon, retroArchitectSession)
@@ -829,7 +829,7 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 
 	// The linger ends: its close retires the implementer and the architect, removes the workspace
 	// and confirms the tree's cleanup.
-	applyFact(t, r.pool, "outbox", "linger:LEGION-208:1", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine)
+	applyFact(t, r.pool, "outbox", "linger:LEGION-208:1", intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation}, engine)
 	drain("the linger's end")
 	// A close row that waited on the census (cleanup waits for every claim to retire) runs again
 	// on its backoff; let each finish now, so none is left to run in the reopened epoch.
@@ -984,7 +984,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	if err := plannerMachine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
 		t.Fatalf("start the planning turn: %v", err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now()
 	runner := &outbox{
 		dispatchProject: "LEGION",
@@ -1121,8 +1121,7 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 
 			// A person's confirmation that the closed child's work never merged (D17) lets its todo take today's re-entry.
 			confirmOutboxNeverMerged(t, r.pool, closed.Key)
-			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-				Linger: time.Hour}, quietLogger(), workflowtest.Core)
+			engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: closed.Key, ResolvedRepo: "acme/widgets",
 				Seq: closed.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: closed.Title, Parent: *closed.Parent, Rank: closed.Rank}, engine); err != nil {
 				t.Fatalf("apply the person's todo on %s: %v", closed.Key, err)
@@ -1292,7 +1291,6 @@ func TestARetroWakeStartIsFencedOnTheHourAfterTheTreesLastRetroEnded(t *testing.
 		{name: "the tree is past its linger, its last retro ended a minute ago", acts: true, fence: func(r *retroOutboxRig, root record.Issue, run uint64) record.Issue {
 			r.endRetroAfterCloseAt(root, run, time.Now().Add(-time.Minute), record.RetroOutcomePassed, record.RetroEndReport)
 			until := time.Now().Add(-30 * time.Second)
-			root.LingerUntil = &until
 			putOutboxIssue(r.t, r.pool, r.records, root)
 			return root
 		}},
@@ -1609,8 +1607,7 @@ func TestACancelAfterTheRetrosIssueWentBackToTodoResumesTheRoleWithNoRetroMark(t
 
 	// A person's confirmation that the closed child's work never merged (D17) lets its todo take today's re-entry.
 	confirmOutboxNeverMerged(t, rig.pool, closed.Key)
-	engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	if _, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: closed.Key, ResolvedRepo: "acme/widgets",
 		Seq: closed.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: closed.Title, Parent: *closed.Parent, Rank: closed.Rank}, engine); err != nil {
 		t.Fatalf("apply the person's todo on %s: %v", closed.Key, err)

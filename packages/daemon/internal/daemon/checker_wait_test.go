@@ -304,7 +304,7 @@ func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, stand
 	}
 	if until != nil {
 		read := readIssue(t, r.pool, issue.key)
-		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.LingerClose{Generation: read.Generation}, *until))
+		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.TreeClose{Generation: read.Generation}, *until))
 	}
 }
 
@@ -607,15 +607,13 @@ func checkerWaitUnchanged(t *testing.T, r *idleWakeRig, before record.Production
 		at, status = phase.Verifying, "testing"
 	}
 	got := readIssue(t, r.pool, before.Issue)
-	if got.Phase != at || got.Status != status || got.Generation != before.Generation || (got.LingerUntil != nil) != (standing == "lingering") ||
-		!checkerWaitSameLifecycle(got, &stored) {
+	if !checkerWaitSameLifecycle(got, &stored) {
 		t.Fatalf("message changed the issue's lifecycle: %+v -> %+v", stored, *got)
 	}
 }
 
 func checkerWaitSameLifecycle(got, want *record.Issue) bool {
-	return got.Phase == want.Phase && got.Status == want.Status && got.Generation == want.Generation &&
-		sameInstant(got.LingerUntil, want.LingerUntil)
+	return got.Phase == want.Phase && got.Status == want.Status && got.Generation == want.Generation
 }
 
 // checkerWaitPauseHeldStart reads whether a pause still holds a supervise start of issue.

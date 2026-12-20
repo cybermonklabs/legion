@@ -41,7 +41,7 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return fixedNow }, ProductionCheckRole: claim.RoleTester, ProductionCheckBound: 48 * time.Hour}, nil, workflowtest.Core)
+		Clock: func() time.Time { return fixedNow }, ProductionCheckRole: claim.RoleTester, ProductionCheckBound: 48 * time.Hour}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
 	until := fixedNow.Add(time.Hour)
 	parent := root
@@ -49,7 +49,7 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 		records, ctx := record.NewStore(), context.Background()
 		for _, put := range []error{
 			seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
-				Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+				Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
 			seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 				Title: child, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
 			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209", Base: "main",

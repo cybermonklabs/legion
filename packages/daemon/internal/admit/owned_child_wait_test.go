@@ -460,7 +460,7 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, silent())
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 		const root, child, grandchild, artifact = "LEGION-208", "LEGION-209", "LEGION-210", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
 		until, waited := fixedNow.Add(time.Hour), fixedNow.Add(-2*time.Hour)
 		parent := root
@@ -478,7 +478,7 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 			for _, put := range []error{
 				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
+					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
 				seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 					Project: testProject, Title: child, Parent: &parent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", Rank: "B",
 					LastDispatchSeq: 1, ChildrenWait: &record.ChildrenWait{Start: phase.Reviewing, Task: "Review the widget.", Reason: "a child is open",

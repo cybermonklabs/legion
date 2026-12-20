@@ -46,7 +46,7 @@ func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t 
 			setDispatchStatus(t, baseURL, issue, "in_progress")
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			tc.close(t, pool, records, engine, issue, baseURL)
 
 			// A person leaves a comment while the row is between its read and its write: the
@@ -86,7 +86,7 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseWritesNothing(t *
 	setDispatchStatus(t, baseURL, issue, "in_progress")
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	mergeClosesTheIssue(t, pool, records, engine, issue, baseURL)
 
 	reopenTheIssue(t, pool, records, issue)
@@ -146,7 +146,7 @@ func TestACloseWhoseAttemptFailedWritesNothingOverAReopen(t *testing.T) {
 	setDispatchStatus(t, baseURL, issue, "in_progress")
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	mergeClosesTheIssue(t, pool, records, engine, issue, baseURL)
 
 	// The attempt that failed: Dispatch answered 5xx, so the row wrote nothing and waits. The run
@@ -197,7 +197,6 @@ func reopenTheIssue(t *testing.T, pool *store.Pool, records record.Store, issue 
 	t.Helper()
 	reopened := recordOf(t, pool, records, issue)
 	reopened.Generation, reopened.Phase, reopened.Status = reopened.Generation+1, phase.Implementing, "in_progress"
-	reopened.LingerUntil = nil
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := seedIssueAt(ctx, tx, records, reopened, phase.Implementing)
 		return err

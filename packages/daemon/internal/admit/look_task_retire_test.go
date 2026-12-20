@@ -49,10 +49,10 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{
-				Project:              testProject,
-				Repositories:         testRepositories,
-				Steps:                config.DesignGateRootIssues.Steps(),
-				Linger:               time.Hour,
+				Project:      testProject,
+				Repositories: testRepositories,
+				Steps:        config.DesignGateRootIssues.Steps(),
+
 				ProductionCheckRole:  claim.RoleTester,
 				ProductionCheckBound: 48 * time.Hour,
 				Clock:                func() time.Time { return fixedNow },
@@ -62,7 +62,7 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 			root := record.Issue{
 				Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: testProject, Title: "root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1,
-				Status: "done", Rank: "A", LingerUntil: &until, HandedOver: handed, LastDispatchSeq: 1,
+				Status: "done", Rank: "A", HandedOver: handed, LastDispatchSeq: 1,
 			}
 			putIssue(t, pool, root)
 			inTx(t, pool, func(tx pgx.Tx) {

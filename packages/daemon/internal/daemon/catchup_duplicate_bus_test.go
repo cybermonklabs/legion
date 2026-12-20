@@ -385,7 +385,6 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	// is what lets the todo that sets it back take today's re-admission.
 	lingers := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
 	finished := r.rootAt(later, phase.Done)
-	finished.Status, finished.DispatchStatus, finished.LingerUntil, finished.LastDispatchSeq = "done", "done", &lingers, 6
 	r.seedRoot(finished)
 	r.board.feed(later, 6)
 	confirmOutboxNeverMerged(t, r.st.Pool(), later)

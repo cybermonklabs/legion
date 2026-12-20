@@ -918,7 +918,7 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 	until := time.Now().Add(-time.Minute)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "Root", Phase: phase.Done, Generation: 3, Status: "done",
-		Rank: "U", LastDispatchSeq: 5, LingerUntil: &until}
+		Rank: "U", LastDispatchSeq: 5}
 	parent := root.Key
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: root.Tree, Parent: &parent, Title: "Child", Phase: phase.Done, Generation: 1,
@@ -961,7 +961,7 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 		slog.New(slog.NewJSONHandler(&logged, nil)), workflowtest.Core)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 		handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	row := mustOutboxRow(t, root.Key, record.LingerClose{Generation: root.Generation}, time.Now())
+	row := mustOutboxRow(t, root.Key, record.TreeClose{Generation: root.Generation}, time.Now())
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("close the tree at its linger's end: %v", err)
 	}
@@ -1000,7 +1000,7 @@ func TestAClosingTreeDoesNotWarnAboutTheDecisionsItHandsToAChild(t *testing.T) {
 	until := time.Now().Add(-time.Minute)
 	root := record.Issue{Key: "LEGION-218", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-218", Title: "Root", Phase: phase.Done, Generation: 3, Status: "done",
-		Rank: "U", LastDispatchSeq: 5, LingerUntil: &until}
+		Rank: "U", LastDispatchSeq: 5}
 	rootKey, childKey := root.Key, "LEGION-219"
 	// The child is still working when the linger ends, so the close hands it to Legion with its
 	// run. The grandchild below it has finished, so the close hands it to nobody: it stays a
@@ -1045,7 +1045,7 @@ func TestAClosingTreeDoesNotWarnAboutTheDecisionsItHandsToAChild(t *testing.T) {
 		slog.New(slog.NewJSONHandler(&logged, nil)), workflowtest.Core)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 		handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	row := mustOutboxRow(t, rootKey, record.LingerClose{Generation: root.Generation}, time.Now())
+	row := mustOutboxRow(t, rootKey, record.TreeClose{Generation: root.Generation}, time.Now())
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("close the tree at its linger's end: %v", err)
 	}

@@ -171,7 +171,7 @@ func TestEveryHoldButTheCapStaysForAP0Issue(t *testing.T) {
 			until := fixedNow.Add(time.Hour)
 			putIssue(t, pool, record.Issue{Key: "LEGION-40", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: testProject, Title: "a lingering root", Tree: "LEGION-40", Phase: phase.Done, Generation: 1, Status: "done",
-				Rank: "Bz", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
+				Rank: "Bz", HandedOver: true, LastDispatchSeq: 1})
 			p0Member(t, pool, "LEGION-40", held, "C", phase.Admitted, "todo", record.P0)
 		}},
 	} {
@@ -279,7 +279,7 @@ func TestAP0IssueThatComesBackTakesItsSlotAtAFullCap(t *testing.T) {
 		p0Holder(t, pool, "LEGION-2", "B", record.P2)
 		until := fixedNow.Add(time.Hour)
 		putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-			Title: key, Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "C", Priority: record.P0, LingerUntil: &until,
+			Title: key, Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "C", Priority: record.P0,
 			LastDispatchSeq: 1, HandedOver: true})
 		// The root closed with no merge in its record: a person confirmed that its work never
 		// merged (D17), so the todo re-admits it as today.

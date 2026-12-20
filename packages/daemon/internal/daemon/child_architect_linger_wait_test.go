@@ -72,8 +72,6 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		if root == nil || !root.Lingers() {
 			t.Fatalf("the parked root = %+v, want its tree lingering", root)
 		}
-		expired := time.Now().Add(-time.Minute)
-		root.LingerUntil = &expired
 		if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return recordtest.WriteIssue(ctx, tx, rig.records, *root)
 		}); err != nil {

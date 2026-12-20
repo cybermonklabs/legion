@@ -27,7 +27,7 @@ func seedLingeringRoot(t *testing.T, store *Store, generation int) {
 	t.Helper()
 	until := time.Now().Add(time.Hour)
 	putRunIssue(t, store, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: "root", Phase: phase.Done,
-		Generation: uint64(generation), Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1})
+		Generation: uint64(generation), Status: "done", Rank: "A", LastDispatchSeq: 1})
 }
 
 // openLingeringTree is a workflow tree admitted at epoch one whose root now lingers at generation
@@ -402,7 +402,7 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 				lingerUntil = &until
 			}
 			putRunIssue(t, store, record.Issue{Key: childIssue, Tree: tc.tree, Project: "LEGION", Title: "child", Phase: phase.Implementing,
-				Generation: 2, Status: tc.status, Rank: "B", LastDispatchSeq: 1, HandedOver: tc.handedOver, LingerUntil: lingerUntil})
+				Generation: 2, Status: tc.status, Rank: "B", LastDispatchSeq: 1, HandedOver: tc.handedOver})
 			if tc.fence != nil {
 				if _, err := store.Pool().Exec(ctx, `insert into handovers (issue, tree, linger_generation, cancelled) values ($1, $2, 1, $3)`,
 					childIssue, tc.fence.tree, tc.fence.cancelled); err != nil {
@@ -464,7 +464,7 @@ func TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue(t *testing.T
 				lingerUntil = &until
 			}
 			putRunIssue(t, store, record.Issue{Key: other, Tree: other, Project: "OTHER", Title: "root", Phase: phase.Implementing, Generation: 1,
-				Status: tc.status, Rank: "B", LastDispatchSeq: 1, HandedOver: tc.handedOver, LingerUntil: lingerUntil})
+				Status: tc.status, Rank: "B", LastDispatchSeq: 1, HandedOver: tc.handedOver})
 			if tc.fence {
 				if _, err := store.Pool().Exec(ctx, `insert into handovers (issue, tree, linger_generation, cancelled) values ($1, $1, 1, false)`,
 					other); err != nil {
@@ -490,7 +490,7 @@ func TestAWorkflowCloseOfATreeNeverOpenedReservesNothing(t *testing.T) {
 	store := migratedStore(t)
 	lingered := time.Now().Add(-time.Minute)
 	putRunIssue(t, store, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1,
-		Status: "backlog", Rank: "A", LastDispatchSeq: 1, HandedOver: true, LingerUntil: &lingered})
+		Status: "backlog", Rank: "A", LastDispatchSeq: 1, HandedOver: true})
 	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
 	if err != nil || reserved {
 		t.Fatalf("ReserveWorkflowTreeCleanup of a tree never opened = %+v, %t, %v; want nothing reserved and no error", lifecycle, reserved, err)

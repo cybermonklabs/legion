@@ -1718,8 +1718,8 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 var errOwnWriteFenced = errors.New("another status write held the reading, and was fenced")
 
 // ownWrite makes write, the daemon's own status write of row's issue to status, fenced on read
-// (dispatch.Client.SetStatusAt, a next change's marked todo through SetStatusMarked, or a
-// hand-over's HandOver), as one of the daemon's fenced status writes (intake.WriteOwnStatus): its
+// (dispatch.Client.SetStatusAt or a next change's todo through SetStatusMarked), as one of the
+// daemon's fenced status writes (intake.WriteOwnStatus): its
 // row, with no asker and under this outbox row's operation, commits before the write goes, so the
 // write's event takes no asker a route recorded below it (intake's takeOwnWriteAsker). A row of
 // this outbox row's own earlier attempt at the same reading is its own, and the write goes again.

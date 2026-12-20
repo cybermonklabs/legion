@@ -137,7 +137,6 @@ func populatedRecord(s *seeding) {
 	// without a re-admission. The close that lingered it (workflow's leave) set LingerUntil.
 	merged := issue("LEGION-207", "LEGION-207", phase.Done, "done", "acme/widgets", 2, 3)
 	lingerUntil := at(22, 10, 10, 12)
-	merged.LingerUntil = &lingerUntil
 	// LEGION-207 has no priority of its own, and Dispatch resolves it to P2 from OTHER-5, an
 	// ancestor in another project (record.Resolved, which intake's dispatchResolved writes).
 	merged.Resolved = record.Resolved{Priority: record.P2, From: "OTHER-5", Known: true}

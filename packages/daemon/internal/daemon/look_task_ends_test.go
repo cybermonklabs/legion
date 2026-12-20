@@ -81,10 +81,10 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 	}
 
 	r.engine = workflow.New(r.records, workflow.Config{
-		Project:              "LEGION",
-		Repositories:         testRepositories,
-		Steps:                config.DesignGateRootIssues.Steps(),
-		Linger:               time.Hour,
+		Project:      "LEGION",
+		Repositories: testRepositories,
+		Steps:        config.DesignGateRootIssues.Steps(),
+
 		ProductionCheckRole:  claim.RoleTester,
 		ProductionCheckBound: 48 * time.Hour,
 		Clock:                r.clock.now,
@@ -222,7 +222,7 @@ func (r *lookEndsRig) seedRootCheck(opened time.Time, number int) record.Product
 		Key: lookEndsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: lookEndsRoot, Title: "root", Phase: phase.Done,
 		Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A",
-		LingerUntil: &until, HandedOver: true, LastDispatchSeq: 1,
+		HandedOver: true, LastDispatchSeq: 1,
 	})
 	check := record.ProductionCheck{
 		Issue: lookEndsRoot, Project: "LEGION", Tree: lookEndsRoot, Repo: "acme/widgets",

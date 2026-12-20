@@ -3,7 +3,6 @@ package record
 import (
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -89,9 +88,7 @@ func criteriaNews(from *int, to int) NewsItem {
 func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 	specOnly := []DesignStep{DesignStepSpec}
 	child, sibling, third := "LEGION-101", "LEGION-102", "LEGION-103"
-	until := time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)
 	lingering := newsMember(newsRoot, phase.Merging)
-	lingering.LingerUntil = &until
 	heldImplementing := newsMember(sibling, phase.Held)
 	heldImplementing.Hold = &Hold{From: phase.Implementing}
 	heldFromMerging := newsMember(child, phase.Held)

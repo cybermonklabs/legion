@@ -72,7 +72,7 @@ func seedAncestorOnTheBacklog(t *testing.T, pool *pgxpool.Pool) {
 	until := basisEngineNow.Add(time.Hour)
 	seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
-		Rank: "T", HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until}, phase.Done)
+		Rank: "T", HandedOver: true, LastDispatchSeq: 1}, phase.Done)
 }
 
 // pendingSeeds is every pending-basis seed the outbox holds for issue, in order.

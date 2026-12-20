@@ -90,8 +90,6 @@ func seedArchitectSweepRoot(t *testing.T, pool *pgxpool.Pool, f architectSweepFi
 		root.Parent = &parent
 	}
 	if f.lingers {
-		until := fixedNow.Add(time.Hour)
-		root.LingerUntil = &until
 	}
 	putIssue(t, pool, root)
 	seedLifecycle(t, pool, tree)

@@ -108,7 +108,6 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 		// root itself the linger rule and the phase rule agree.
 		{name: "an issue whose tree's root lingers", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			root := repairIssue("LEGION-208", "LEGION-208", phase.Done, "done", "done")
-			root.LingerUntil = &lingerUntil
 			seedAt(t, pool, root, phase.Done)
 			seedAt(t, pool, repairIssue("LEGION-209", "LEGION-208", phase.Implementing, "in_progress", "todo"), phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})

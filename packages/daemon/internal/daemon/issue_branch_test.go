@@ -296,7 +296,7 @@ func TestAnIssueBranchRowOfALeftRunFinishesWithoutACreate(t *testing.T) {
 		Generation: 2, Status: "in_progress", Rank: "U"})
 	parent := "LEGION-210"
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-210", Title: "Closed", Phase: phase.Done,
-		Generation: 1, Status: "backlog", Rank: "V", LingerUntil: &until})
+		Generation: 1, Status: "backlog", Rank: "V"})
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-210", Parent: &parent, Title: "Child",
 		Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "W"})
 

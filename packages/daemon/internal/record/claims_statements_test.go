@@ -192,7 +192,6 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	st := recordFixture(t)
 	s := NewStore()
-	since := time.Now().Add(-time.Hour)
 	keptAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	var outboxID int64
 	if err := st.Pool().QueryRow(context.Background(), `select id from outbox where issue = 'LEGION-7'`).Scan(&outboxID); err != nil {
@@ -271,7 +270,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 		recordOne("internal/record Postgres.RecentClaimIssues 1",
 			scansOf(pgplan.Scan{Index: "claims_issue_lifecycle", Rows: pgplan.FixtureLegion},
 				pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.FixtureLegion}), func(ctx context.Context, tx pgx.Tx) error {
-				_, err := s.RecentClaimIssues(ctx, tx, "LEGION", since, time.Now().UTC())
+				_, err := s.RecentClaimIssues(ctx, tx, "LEGION", time.Now())
 				return err
 			}),
 		recordOne("internal/record Postgres.RoleHolders 1", scansOf(issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
@@ -573,7 +572,7 @@ func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
 	var issues []string
 	inTx(t, st, func(tx pgx.Tx) {
 		var err error
-		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour), time.Now().UTC())
+		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour), time.Now())
 		must(t, err)
 	})
 	if statements := meter.Statements(); len(statements) != 1 {
@@ -627,7 +626,7 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 	var issues []string
 	inTx(t, st, func(tx pgx.Tx) {
 		var err error
-		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour), time.Now().UTC())
+		issues, err = NewStore().RecentClaimIssues(ctx, meter.Tx(tx), "LEGION", time.Now().Add(-time.Hour), time.Now())
 		must(t, err)
 	})
 	statements := meter.Statements()

@@ -317,16 +317,17 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 		name  string
 		leave func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	}{
-		{name: "a child handed over without a run", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			seedLingeringHandovers(t, pool, old, child)
-			// Released by its tree but held on its blocker: still at the phase its tree's gate opened
-			// it at when the tree finished, with the hand-over fence standing behind it.
-			unstarted := issue(t, pool, child)
-			unstarted.Phase = phase.Admitted
-			putIssue(t, pool, unstarted)
-			applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
+		{name: "a child admitted as an orphan from a closed tree", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			parent := old
+			putIssue(t, pool, record.Issue{Key: old, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: testProject, Title: old, Tree: old, Phase: phase.Done, Generation: 1, Status: "done",
+				Rank: "A", HandedOver: true, TakenBack: true, LastDispatchSeq: 1})
+			putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: testProject, Title: child, Tree: old, Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "in_progress",
+				Rank: "B", HandedOver: true, LastDispatchSeq: 1})
+			applyMirrored(t, pool, admission, "orphan-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
-				HandedOver: handed, DaemonActor: true, Blockers: []string{blocker}}, admission.engine)
+				HandedOver: handed, Blockers: []string{blocker}}, admission.engine)
 		}},
 		{name: "a closed child a person set back to todo", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 			parent := old
@@ -454,8 +455,8 @@ func TestAQueuedRootUnderAnUnreleasedChildOfALiveTreeTakesNoSlot(t *testing.T) {
 
 	apply(t, pool, admission, "tree-done", intake.DispatchIssue{Key: tree, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "done",
 		Title: tree, Rank: "A", HandedOver: handed}, admission.engine)
-	if got := issue(t, pool, tree); !got.Lingers() {
-		t.Fatalf("%s = %#v, want it lingering after its close", tree, got)
+	if got := issue(t, pool, tree); got.Phase != phase.Done || got.Status != "done" {
+		t.Fatalf("%s = %#v, want it done after its close", tree, got)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
 		t.Fatalf("%s = %#v, want it promoted as its own root once %s left the workflow", child, got, tree)
@@ -501,8 +502,8 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 
 	apply(t, pool, admission, "tree-done", intake.DispatchIssue{Key: tree, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "done",
 		Title: tree, Rank: "A", HandedOver: handed}, admission.engine)
-	if got := issue(t, pool, tree); !got.Lingers() {
-		t.Fatalf("%s = %#v, want it lingering after its close", tree, got)
+	if got := issue(t, pool, tree); got.Phase != phase.Done || got.Status != "done" {
+		t.Fatalf("%s = %#v, want it done after its close", tree, got)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
 		t.Fatalf("%s = %#v, want it promoted as its own root once %s lingers", child, got, tree)

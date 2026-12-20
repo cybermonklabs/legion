@@ -182,7 +182,7 @@ func newGatePublishRig(t *testing.T, slots int, steps []record.DesignStep) *gate
 		steps: steps}
 	scoped := projectRecords{Store: records, project: gatePublishProject, gateSteps: steps, publishGates: true}
 	rig.engine = workflow.New(scoped, workflow.Config{Project: gatePublishProject, Repositories: testRepositories,
-		Steps: steps, Linger: time.Hour, Clock: rig.clock}, quietLogger(), workflowtest.Core)
+		Steps: steps, Clock: rig.clock}, quietLogger(), workflowtest.Core)
 	rig.admission = admit.New(scoped, rig.engine, slots, gatePublishProject, quietLogger())
 	rig.runner = &outbox{pool: pool, records: records, dispatch: rig.client, dispatchProject: gatePublishProject,
 		now: rig.clock, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: rig.clock}
@@ -508,7 +508,7 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: old, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: old, Tree: old, Phase: phase.Done,
-			Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", HandedOver: true, LingerUntil: &until,
+			Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", HandedOver: true,
 			LastDispatchSeq: 1}, phase.Done)
 		return err
 	})
@@ -647,7 +647,7 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 			_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: root, Tree: root, Phase: phase.Done,
 				Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true,
-				LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+				LastDispatchSeq: 1}, phase.Done)
 			return err
 		})
 		r.seedGates(root, criteria, spec)

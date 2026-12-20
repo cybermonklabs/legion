@@ -340,7 +340,6 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 	// parked tree's member tree_closed for ever and leave tree_parked unreachable.
 	parkedWithLinger := func(until time.Time) projectionStore {
 		root := treeRoot("LEGION-1", "backlog", phase.Admitted)
-		root.LingerUntil = &until
 		return projectionStore{issues: []record.Issue{root,
 			treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)}}
 	}

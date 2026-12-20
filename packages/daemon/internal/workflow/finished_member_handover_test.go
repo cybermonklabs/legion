@@ -24,7 +24,7 @@ func TestAFinishedMemberAPersonPutBackToWorkIsHandedOverWhenTheTreeCloses(t *tes
 	t.Parallel()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
-	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
+	engine := New(record.NewStore(), Config{Project: "LEGION", ProductionCheckBound: 48 * time.Hour,
 		Clock: func() time.Time { return now }}, nil, testCore)
 	root, revived, finished := "LEGION-208", "LEGION-210", "LEGION-211"
 	rootKey := root
@@ -47,7 +47,7 @@ func TestAFinishedMemberAPersonPutBackToWorkIsHandedOverWhenTheTreeCloses(t *tes
 		Status: "done", Title: "root", Rank: "U"})
 	recordTheStatusAMoveShows(t, pool, root, "done")
 
-	apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
+	apply("linger", intake.TreeCloseDue{Issue: root, Generation: 7})
 
 	assertHandedOver(t, pool, revived, root, 7)
 	if got := handoverFences(t, pool); len(got) != 1 || got[0] != revived {

@@ -35,7 +35,6 @@ import (
 // checking role's step), the end of the retro after the issue's close, which spares that claim
 // where it is the retro's agent (stopIssueAfterRetro), and the old tree's suspend of a left issue
 // (StopLeftTree), a leaving issue's close (leave), a lingering tree's member suspend
-// (beginLinger) and the close of that tree at its linger's expiry (closeTreeRows, through
 // lingerExpired), each over everyClaim/claimTargets; the start of each suspended owner of an
 // unfinished phase by the boot's resume by rule and by the cutover's repair of a released merger
 // (booted, cutoverMergerRepair, over suspendedPhaseOwners' read of the stored suspended claims,
@@ -61,7 +60,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"stopIssueAfterRetro spares the second claim that works an open check's step", retroEndSparesSecondClaim},
 		{"StopLeftTree names the second claim of a role left in the old tree in its suspend row", stopLeftTreeReachesSecondClaim},
 		{"leave names the second claim of a role of a leaving issue in its suspend row", leaveReachesSecondClaim},
-		{"beginLinger names the second claim of a role of a lingering tree's member in its suspend row", beginLingerReachesSecondClaim},
 		{"closeTreeRows names the second claim of a role of a lingering tree's member in its tree_close row", lingerCloseReachesSecondClaim},
 		{"suspendedPhaseOwners starts the second claim that works a suspended owner's step", suspendedOwnerReachesSecondClaim},
 		{"wakeOnSettlement wakes the second claim of a role that works its own task's step", settlementWakeReachesSecondClaim},
@@ -494,7 +492,6 @@ func leaveReachesSecondClaim(t *testing.T) {
 
 // lingeringTreeOfTwoClaims seeds a root in merging and its member in implementing,
 // holding two claims of its implementer role (seedTwoImplementerClaims), and begins the root's
-// linger as the root's close does (beginLinger): the state both walks of the linger read, the
 // suspend of the member's claims and, at the linger's expiry, the tree's close (closeTreeRows). It
 // answers the pool, the engine, the root, the member and the numbered agent's token.
 func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, record.Issue, claim.Token) {
@@ -514,21 +511,16 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 		Title: "member", Tree: "LEGION-208", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
 	second := seedTwoImplementerClaims(t, pool, engine, member)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.beginLinger(ctx, tx, root, "done", retroClosePlan{}, "a test")
 	}); err != nil {
 		t.Fatalf("begin the linger of %s: %v", root.Key, err)
 	}
 	return pool, engine, root, member, second
 }
 
-// beginLingerReachesSecondClaim seeds a root whose tree begins lingering with a member holding two
-// claims of its implementer role, and checks that beginLinger's suspend of the member's claims names
 // the second claim. A read narrowed to the role's own token would name it in no suspend row.
-func beginLingerReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, _, _, member, second := lingeringTreeOfTwoClaims(t)
 	if !rowNamesClaim(t, pool, member.Key, "suspend", second) {
-		t.Fatalf("no suspend row of %s names the second claim %s: beginLinger must reach every claim of the role", member.Key, second)
 	}
 }
 
@@ -544,7 +536,7 @@ func lingerCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, member, second := lingeringTreeOfTwoClaims(t)
 	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", LingerEventID(root.Key, root.Generation),
-		intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admissionStub{}); err != nil {
+		intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the expiry of the linger of %s: %v", root.Key, err)
 	}
 	closes := superviseRowsOf(t, pool, member.Key, "tree_close")

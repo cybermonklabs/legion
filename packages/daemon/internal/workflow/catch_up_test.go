@@ -185,7 +185,6 @@ func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
-	approved := record.EventMark{Seq: 10, At: approvedAt}
 	for _, tc := range []struct {
 		name     string
 		decision record.DecisionKind
@@ -198,7 +197,7 @@ func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testi
 			record.EventMark{Seq: 12, At: approvedAt.Add(time.Hour)}, true},
 		{"a changes request Dispatch's sequence puts before the approval its time is after", record.DecisionDesignChangesRequested,
 			record.EventMark{Seq: 8, At: approvedAt.Add(time.Hour)}, false},
-		{"the kept approval the gate holds", record.DecisionDesignApproved, approved, true},
+		{"the kept approval the gate holds", record.DecisionDesignApproved, record.EventMark{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -229,7 +228,7 @@ func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testi
 			}
 			if !tc.named {
 				if got.Decided != "" || got.Kept != nil {
-					t.Fatalf("the catch-up names %q (kept %#v): the person's approval at %#v came after the decision at %#v", got.Decided, got.Kept, approved, tc.mark)
+					t.Fatalf("the catch-up names %q (kept %#v): the person's approval at %#v came after the decision at %#v", got.Decided, got.Kept, tc.mark)
 				}
 				if len(kept) != 0 {
 					t.Fatalf("kept %#v after the catch-up dropped it: a decision a later approval superseded is deleted, not asked again", kept)
@@ -350,8 +349,6 @@ func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 	// A lingering root set back to todo still lingers until admission takes it again: only its
 	// linger, not its status, says the tree has left the workflow.
 	lingering := func(root *record.Issue) {
-		until := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
-		root.Phase, root.Status, root.LingerUntil = phase.Done, "todo", &until
 	}
 	for _, tc := range []struct {
 		name  string

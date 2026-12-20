@@ -20,7 +20,7 @@ import (
 // every fact before admission, as the daemon's own chain does.
 func priorityEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 }
 
 // A root admission records and a child its tree records each take the issue's own Dispatch
@@ -105,7 +105,7 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	const key = "LEGION-LINGER"
 	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering",
-		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", Priority: record.P2, LingerUntil: &until, LastDispatchSeq: 1})
+		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", Priority: record.P2, LastDispatchSeq: 1})
 	// The root closed with no merge in its record: a person confirmed that its work never merged
 	// (D17), so the todo re-admits it as today.
 	confirmNeverMerged(t, pool, key)

@@ -270,7 +270,7 @@ func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
 
 	apply(t, pool, admission, "rc-root-backlog", mnwMove(rcRoot, "", "backlog", 2, "person"), admission.engine)
 	apply(t, pool, admission, "rc-root-done", mnwMove(rcRoot, "", record.DoneStatus, 3, "person"), admission.engine)
-	rcApply(t, pool, admission, "rc-linger", intake.LingerExpired{Issue: rcRoot, Generation: 1})
+	rcApply(t, pool, admission, "rc-linger", intake.TreeCloseDue{Issue: rcRoot, Generation: 1})
 	handover := mnwMove(rcChild, rcRoot, "todo", 10, "")
 	handover.DaemonActor = true
 	apply(t, pool, admission, "rc-child-handed-over", handover, admission.engine)

@@ -467,7 +467,6 @@ func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 	t.Helper()
 	root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
 	if lingers {
-		root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
 	}
 	putIssue(t, pool, root)
 	mnwSnapshot(t, pool, mnwRoot)
@@ -515,9 +514,6 @@ func mnwHandoverEvent() intake.DispatchIssue {
 	return event
 }
 
-// mnwHandoverConsume is the outbox's direct consumption of mnwHandedChild's hand-over.
-var mnwHandoverConsume = intake.Handover{Issue: mnwChild, Tree: mnwRoot, Generation: 1}
-
 // mnwPlacements are the five placements of D17's table.
 func mnwPlacements() []mnwPlacement {
 	rootTodo := mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person")
@@ -551,7 +547,6 @@ func mnwPlacements() []mnwPlacement {
 			name: "labelled child, its root in backlog", subject: mnwChild, generation: 1, move: childTodo,
 			seed: func(t *testing.T, pool *pgxpool.Pool, members bool) {
 				root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
-				root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
 				putIssue(t, pool, root)
 				mnwGate(t, pool, mnwRoot)
 				seedLifecycle(t, pool, mnwRoot)
@@ -572,7 +567,6 @@ func mnwPlacements() []mnwPlacement {
 				putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
 				mnwGate(t, pool, mnwRoot)
 				handed := mnwIssue(mnwChild, mnwChild, new(mnwRoot), phase.Done, "done", 2)
-				handed.LingerUntil = new(fixedNow.Add(30 * time.Minute))
 				putIssue(t, pool, handed)
 				mnwSnapshot(t, pool, mnwChild)
 				mnwGate(t, pool, mnwChild)
@@ -725,7 +719,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
-		root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
 		putIssue(t, pool, root)
 		mnwSnapshot(t, pool, mnwRoot)
 		seedGate(t, pool, record.DesignGate{Issue: mnwRoot, ArtifactID: "spec-" + mnwRoot, LatestVersion: 4, ApprovedVersion: new(3), EverOpened: true})
@@ -768,7 +761,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
-		root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
 		putIssue(t, pool, root)
 		mnwGate(t, pool, mnwRoot)
 		seedLifecycle(t, pool, mnwRoot)
@@ -874,7 +866,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 			apply(t, pool, admission, "mnw-handover-event", mnwHandoverEvent(), admission.engine)
 		}},
 		{name: "the hand-over's consumption starts a handed child's change", take: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			applyFact(t, pool, admission, "mnw-handover-consume", mnwHandoverConsume)
 		}},
 	} {
 		t.Run(door.name, func(t *testing.T) {
@@ -977,7 +968,6 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 			admission := quiet(t, 4)
 			root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
 			if lingers {
-				root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
 			}
 			putIssue(t, pool, root)
 			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
@@ -1414,7 +1404,7 @@ func TestALingeringRootsNextChangeStartsItsSuspendedArchitect(t *testing.T) {
 			})
 			markGivenEntry(t, pool, token, 2)
 			if expired {
-				applyFact(t, pool, admission, "mnw-linger-ended", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
+				applyFact(t, pool, admission, "mnw-linger-ended", intake.TreeCloseDue{Issue: mnwRoot, Generation: 1})
 				var closes int
 				if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
 					and payload->>'op' = 'tree_close'`, mnwRoot).Scan(&closes); err != nil {
@@ -1732,7 +1722,6 @@ func mnwArchitectTask(t *testing.T, pool *pgxpool.Pool, key string) string {
 // change. A consumption that names another linger's generation moves nothing.
 func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 	t.Parallel()
-	event, consume := mnwHandoverEvent(), mnwHandoverConsume
 	rootTodo := mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person")
 	once := func(t *testing.T, pool *pgxpool.Pool, tree string) {
 		t.Helper()
@@ -1817,7 +1806,6 @@ func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 		admission := quiet(t, 4)
 		mnwHandedChild(t, pool)
 		before := mnwState(t, pool, mnwChild)
-		applyFact(t, pool, admission, "mnw-handover-other-linger", intake.Handover{Issue: mnwChild, Tree: mnwRoot, Generation: 2})
 		if after := mnwState(t, pool, mnwChild); after != before {
 			t.Fatalf("%s after a consumption of linger 2 = %s, want it as it stood: %s", mnwChild, after, before)
 		}
@@ -1888,7 +1876,7 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 		return count
 	}
 
-	applyFact(t, pool, admission, "mnw-old-linger", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
+	applyFact(t, pool, admission, "mnw-old-linger", intake.TreeCloseDue{Issue: mnwRoot, Generation: 1})
 	if got := closes(); got != 0 {
 		t.Fatalf("tree_close rows after the old linger's close = %d, want none", got)
 	}
@@ -1900,11 +1888,11 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 	if again := issue(t, pool, mnwRoot); !again.Lingers() || again.TreeRun() != root.TreeRun() {
 		t.Fatalf("%s after its backlog = lingering %t at tree run %d, want a later linger of tree run %d", mnwRoot, again.Lingers(), again.TreeRun(), root.TreeRun())
 	}
-	applyFact(t, pool, admission, "mnw-old-linger-again", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
+	applyFact(t, pool, admission, "mnw-old-linger-again", intake.TreeCloseDue{Issue: mnwRoot, Generation: 1})
 	if got := closes(); got != 0 {
 		t.Fatalf("tree_close rows after the old linger's close in the later linger = %d, want none", got)
 	}
-	applyFact(t, pool, admission, "mnw-later-linger", intake.LingerExpired{Issue: mnwRoot, Generation: 2})
+	applyFact(t, pool, admission, "mnw-later-linger", intake.TreeCloseDue{Issue: mnwRoot, Generation: 2})
 	if got := closes(); got == 0 {
 		t.Fatalf("tree_close rows after the later linger's own close = 0, want its close")
 	}

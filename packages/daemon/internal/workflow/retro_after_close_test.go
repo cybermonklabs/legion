@@ -52,7 +52,7 @@ func newRetroRig(t *testing.T) *retroRig {
 	t.Helper()
 	pool := migratedPool(t)
 	clock := &checkClock{now: retroOpened}
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour,
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(),
 		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: clock.Now}, nil, testCore)
 	return &retroRig{pool: pool, engine: engine, clock: clock, seq: 10, apply: applyFacts(t, pool, engine)}
@@ -345,7 +345,7 @@ func (r *retroRig) report(t *testing.T, key string, generation uint64) intake.Re
 // linger_close row applies it.
 func (r *retroRig) expireLinger(t *testing.T) {
 	t.Helper()
-	r.apply("linger:LEGION-208:1", intake.LingerExpired{Issue: "LEGION-208", Generation: 1})
+	r.apply("linger:LEGION-208:1", intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1})
 }
 
 // readmits is admission's re-admission of key at a person's todo, in the order admit's readmit
@@ -1701,7 +1701,7 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 	if row, found := runRetroOf(t, r.pool, "LEGION-208", 1); !found || !row.open() {
 		t.Fatalf("the root's run_retros row after its close = %+v (found %t), want its retro after the close open", row, found)
 	}
-	apply := func(id string, fact intake.LingerExpired) error {
+	apply := func(id string, fact intake.TreeCloseDue) error {
 		_, err := intake.ApplyFact(context.Background(), countedFixturePool(r.pool), "outbox", id, fact, r.engine, admissionStub{})
 		return err
 	}
@@ -1730,7 +1730,7 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 
 	r.at(2 * time.Hour)
 	deadline := lastOutboxID(t, r.pool)
-	if err := apply(LingerEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1}); err != nil {
+	if err := apply(LingerEventID("LEGION-208", 1), intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1}); err != nil {
 		t.Fatalf("the linger's end with the root's retro open = %v, want it applied at its deadline", err)
 	}
 	if fences, writes := handoverFences(t, r.pool), rowsSince(t, r.pool, "LEGION-209", string(record.OutboxKindDispatchStatus), deadline); !slices.Equal(fences, []string{"LEGION-209"}) || len(writes) != 1 {
@@ -1755,14 +1755,14 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 	if len(deferred) != 1 || !deferred[0].nextAt.Equal(ended.ended.Add(pods.RetroWakeWindow)) {
 		t.Fatalf("linger_close rows at the end of the tree's last retro = %+v, want one due the hour after its end, %s", deferred, ended.ended.Add(pods.RetroWakeWindow))
 	}
-	var queued record.LingerClose
+	var queued record.TreeClose
 	if err := json.Unmarshal(deferred[0].payload, &queued); err != nil || queued.RetrosEnded == nil || !queued.RetrosEnded.Equal(*ended.ended) {
 		t.Fatalf("the deferred close = %s (%v), want it to name the retro's end %s", deferred[0].payload, err, ended.ended)
 	}
 	if got := closes(reported); got["LEGION-208/architect"] != 0 || got["LEGION-208/workspace"] != 0 {
 		t.Fatalf("close rows of the root at its retro's end = %v, want none before the hour has passed", got)
 	}
-	fact := intake.LingerExpired{Issue: "LEGION-208", Generation: 1, RetrosEnded: queued.RetrosEnded}
+	fact := intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1, RetrosEnded: queued.RetrosEnded}
 	id := LingerAfterRetrosEventID("LEGION-208", 1, *queued.RetrosEnded)
 	if err := apply(id, fact); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the deferred close before its hour = %v, want a wait", err)
@@ -1893,7 +1893,7 @@ func TestTheEndOfATreesLastRetroLeavesTheRootArchitectToTheWakeQueuedForIt(t *te
 type hourAfterRetros struct {
 	*retroRig
 	ended time.Time
-	stop  intake.LingerExpired
+	stop  intake.TreeCloseDue
 	id    string
 }
 
@@ -1930,7 +1930,7 @@ func newHourAfterRetros(t *testing.T, wake bool) *hourAfterRetros {
 // of the tree, and fails unless the root's outbox holds one linger_close row newer than mark, due
 // the hour after that end, at the root's generation 1 and naming the end (record.LingerClose with
 // RetrosEnded). It answers the end and the row's fact.
-func retrosEndedRow(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) (time.Time, intake.LingerExpired) {
+func retrosEndedRow(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) (time.Time, intake.TreeCloseDue) {
 	t.Helper()
 	row, found := runRetroOf(t, pool, key, run)
 	if !found || row.ended == nil {
@@ -1942,11 +1942,11 @@ func retrosEndedRow(t *testing.T, pool *pgxpool.Pool, key string, run uint64, ma
 		t.Fatalf("linger_close rows of the root at the end of the tree's last retro = %+v, want one due the hour after the end, %s",
 			queued, ended.Add(pods.RetroWakeWindow))
 	}
-	var payload record.LingerClose
+	var payload record.TreeClose
 	if err := json.Unmarshal(queued[0].payload, &payload); err != nil || payload.Generation != 1 || payload.RetrosEnded == nil || !payload.RetrosEnded.Equal(ended) {
 		t.Fatalf("the linger_close row = %s (%v), want generation 1 naming the retro's end %s", queued[0].payload, err, ended)
 	}
-	return ended, intake.LingerExpired{Issue: "LEGION-208", Generation: 1, RetrosEnded: payload.RetrosEnded}
+	return ended, intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1, RetrosEnded: payload.RetrosEnded}
 }
 
 // endedBy keeps the end of key's retro of run, the tree's last, the fact of the linger_close row
@@ -2070,7 +2070,7 @@ func (h *hourAfterRetros) lingerEnds(t *testing.T) map[string]int {
 	}
 	h.clock.now = root.LingerUntil.Add(time.Minute)
 	mark := lastOutboxID(t, h.pool)
-	if err := h.fromOutbox(LingerEventID("LEGION-208", 1), intake.LingerExpired{Issue: "LEGION-208", Generation: 1}); err != nil {
+	if err := h.fromOutbox(LingerEventID("LEGION-208", 1), intake.TreeCloseDue{Issue: "LEGION-208", Generation: 1}); err != nil {
 		t.Fatalf("the linger's end = %v, want it applied", err)
 	}
 	return h.closesSince(t, mark)

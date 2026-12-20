@@ -2099,7 +2099,7 @@ func (r *keptRun) closeTree() {
 	owed := r.owedOfTheClosingTree()
 	mark := r.closeLog.mark()
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "linger", fmt.Sprintf("linger-close:%s:%d", keptRoot, generation),
-		intake.LingerExpired{Issue: keptRoot, Generation: generation}, r.engine, r.admission); err != nil {
+		intake.TreeCloseDue{Issue: keptRoot, Generation: generation}, r.engine, r.admission); err != nil {
 		r.fatalf("expire the linger of %s at generation %d: %v", keptRoot, generation, err)
 	}
 	if err := r.readRank(); err != nil {

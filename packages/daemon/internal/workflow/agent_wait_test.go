@@ -593,11 +593,6 @@ func TestTheHandOnGoesOnPastAnIssueWithNoRecord(t *testing.T) {
 	})
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		for _, key := range []string{"LEGION-999", root.Key} {
-			if err := engine.store.DeleteHandover(ctx, tx, key); err != nil {
-				return err
-			}
-		}
 		return nil
 	})
 
@@ -936,7 +931,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		// see b's running step and leave c waiting, without logging a hand-on.
 		logged.Reset()
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.store.DeleteHandover(ctx, tx, root.Key)
+			return nil
 		})
 
 		tasks := tasksOf(t, pool, engine, root.Key)

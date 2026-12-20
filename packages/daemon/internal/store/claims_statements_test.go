@@ -52,7 +52,7 @@ insert into issue_releases (project, issue, generation, boundary_row, started_ro
 with paused as (insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'the plan rows')
 	returning id)
 insert into project_pause_pod_holds (pause_id, project, issue, held_at)
-	select id, 'LEGION', issue, now() from paused, (values ('LEGION-7'), ('LEGION-8')) as held (issue);
+	select id, 'LEGION', issue, now() from paused, (values ('LEGION-7'), ('LEGION-8') as held (issue);
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, confirmed_at) values
 	('legion-legion-legion-7-implementer', 'delivery-kept', 'the task', now(), now());
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
@@ -573,7 +573,7 @@ func fixtureRows(t *testing.T) []planRow {
 		one("internal/store Store.RecordClaimsTx 1",
 			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: planLive}, byIssueScan(3)),
 			tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
-				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", time.Now().UTC(), []string{"LEGION-44", "LEGION-46"})
+				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", []string{"LEGION-44", "LEGION-46"})
 				return err
 			})),
 		// The live claims of the project, read through claims_live, or the claims of the issues the
@@ -741,11 +741,11 @@ func projectRows() []planRow {
 		pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: pgplan.ProjectLegion})
 	return []planRow{
 		one("internal/store Store.ShownClaimsPage 1", shown, func(ctx context.Context, f *planFixture) error {
-			_, _, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", ClaimsPageLimit)
+			_, _, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", "", ClaimsPageLimit)
 			return err
 		}),
 		one("internal/store Store.ShownClaimsTx 1", shown, func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC())
+			_, err := f.st.ShownClaims(ctx, "legion", "LEGION")
 			return err
 		}),
 		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
@@ -760,7 +760,7 @@ func projectRows() []planRow {
 		}),
 		one("internal/store recordedNames 1", shown, func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION", time.Now().UTC())
+				_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION").UTC())
 				return err
 			})
 		}),

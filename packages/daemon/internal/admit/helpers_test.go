@@ -566,3 +566,14 @@ func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 	drainRank(t, pool, admission)
 	return refused
 }
+
+func architectStarts(t *testing.T, pool *pgxpool.Pool, key string) int {
+	t.Helper()
+	starts := 0
+	for _, effect := range effects(t, pool) {
+		if request, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == key && request.Op == "start" && request.Role == claim.RoleArchitect {
+			starts++
+		}
+	}
+	return starts
+}

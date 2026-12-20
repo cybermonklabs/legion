@@ -1138,7 +1138,6 @@ func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
 	until := time.Date(2026, 9, 24, 10, 0, 0, 0, time.UTC)
 	hold := Hold{From: phase.Implementing, Reason: HoldEscalated}
 	lingering := issueFixture("LEGION-210")
-	lingering.LingerUntil = &until
 	lingering.Hold = &hold
 
 	inTx(t, st, func(tx pgx.Tx) {
@@ -1151,7 +1150,6 @@ func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
 	})
 
 	cleared := lingering
-	cleared.LingerUntil = nil
 	cleared.Hold = nil
 	want := cleared
 	want.Running = fixtureRunning

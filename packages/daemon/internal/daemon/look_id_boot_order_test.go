@@ -129,7 +129,6 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		closed := issue(root, root, nil, phase.Done, 1, "done", "U")
-		closed.LingerUntil = &lingers
 		parent := root
 		for _, write := range []record.Issue{closed, issue(child, root, &parent, phase.Done, 3, "done", "V"), issue(readmitted, readmitted, nil, phase.Admitted, 8, "todo", "W")} {
 			if _, err := seedIssueAt(ctx, tx, records, write, write.Phase); err != nil {

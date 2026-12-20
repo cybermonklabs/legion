@@ -549,7 +549,6 @@ func TestALingeringTreesSummaryIsLeftWithNothingToSay(t *testing.T) {
 		return err
 	})
 	lingers := time.Now().Add(time.Hour)
-	root.LingerUntil = &lingers
 	putOutboxIssue(t, r.pool, r.records, *root)
 
 	if task, carried := r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary()); task != "" || carried != nil {

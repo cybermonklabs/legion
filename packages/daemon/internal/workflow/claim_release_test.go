@@ -136,8 +136,6 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 			if tc.lingers {
-				until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
-				root.LingerUntil = &until
 			}
 			parent := root.Key
 			child := record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",

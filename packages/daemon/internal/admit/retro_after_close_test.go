@@ -29,7 +29,7 @@ import (
 func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 	clock := func() time.Time { return *now }
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(),
-		Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock}, nil, workflowtest.Core)
+		ProductionCheckRole: claim.RoleTester, Clock: clock}, nil, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 3, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	admission.now = clock
 	return engine, admission
@@ -108,7 +108,7 @@ func architectSuspendsSince(t *testing.T, pool *pgxpool.Pool, key string, mark i
 // (record.LingerClose with RetrosEnded), and when it is due.
 type retrosEndedRow struct {
 	due   time.Time
-	close record.LingerClose
+	close record.TreeClose
 }
 
 // retrosEndedRowsSince is key's linger_close rows newer than mark that name the end of its tree's
@@ -275,7 +275,7 @@ func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
 				t.Fatalf("the report of the root's retro: %v", err)
 			}
 			now = closed.LingerUntil.Add(time.Minute)
-			if _, err := applyRankedFact(t, context.Background(), pool, "outbox", workflow.LingerEventID(root, 1), intake.LingerExpired{Issue: root, Generation: 1},
+			if _, err := applyRankedFact(t, context.Background(), pool, "outbox", workflow.LingerEventID(root, 1), intake.TreeCloseDue{Issue: root, Generation: 1},
 				engine, admission); err != nil {
 				t.Fatalf("the linger's end with the child's retro open: %v", err)
 			}
