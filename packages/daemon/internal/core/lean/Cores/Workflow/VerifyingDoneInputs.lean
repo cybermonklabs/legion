@@ -312,7 +312,7 @@ theorem calm_wholeV {a b : Stepping} (h : WholeV a b) (hc : Calm a.s.tasks) : Ca
 theorem rerunDone_calm (st : Stepping) (hc : Calm st.s.tasks) : rerunDone st = st := by
   have hr : ∀ t, rerunsDone st.s t = false := fun t => by
     unfold rerunsDone
-    simp [hc.any]
+    simp [aTaskVerifies, hc.any]
   unfold rerunDone
   split
   · rfl
@@ -602,65 +602,6 @@ theorem awaitAgent_tasks (s : State) (at_ : Core.Time) (start : Owe) (hc : Calm 
 
 /-! ### The settle's last pass -/
 
-theorem inputTail_others (L : Stepping) (id : String) (input : Task) (why : FailedInput) (carried : Handoff)
-    (k : Nat) (hkk : (taskIndex L.s.tasks id).1 = k) (hk : k < L.s.tasks.length)
-    (hid : (L.s.tasks.getD k default).id = id) (hin : input.id = id) :
-    (Rows.inputTail L id input why carried).s.tasks.map (·.id) = L.s.tasks.map (·.id) ∧
-      ∀ j, j ≠ k → (Rows.inputTail L id input why carried).s.tasks.getD j default = L.s.tasks.getD j default := by
-  let st1 : Stepping := { L with s.tasks := putTask L.s.tasks k input }
-  have hids : st1.s.tasks.map (·.id) = L.s.tasks.map (·.id) := SettleFrame.map_id_set (by rw [hid, hin])
-  have hidx : (taskIndex st1.s.tasks input.id).1 = k := by rw [Rows.taskIndex_of_ids _ hids, hin, hkk]
-  have hget : st1.s.tasks.getD k default = input := by
-    show (putTask L.s.tasks k input).getD k default = input
-    simp [putTask, List.getD_eq_getElem?_getD, hk]
-  have hkey : Rows.key input = Rows.key (st1.s.tasks.getD (taskIndex st1.s.tasks input.id).1 default) := by
-    rw [hidx, hget]
-  have hframe := Rows.enter_frame st1 input true carried "" default hkey
-  rw [hidx] at hframe
-  let st2 := enter st1 input true carried "" default
-  let st3 : Stepping := { st2 with effects := oweFailedFrom st2.effects st1.effects.length id why }
-  let l := (st3.effects.drop st1.effects.length).reverse
-  let f : Effect → Stepping → Id (ForInStep Stepping) := fun e r =>
-    if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
-      if (e.kind == EffectAwaitAgent) = true then pure (ForInStep.done (setAgentWaitFailure r e.id why))
-      else pure (ForInStep.done r)
-    else pure (ForInStep.yield r)
-  have hout : Rows.inputTail L id input why carried = Id.run (forIn l st3 f) := by
-    simp only [Rows.inputTail, Id.run_bind, Rows.id_pure, Rows.id_run, Rows.id_bind, hkk]
-    rfl
-  have hXt : (Id.run (forIn l st3 f)).s.tasks = st3.s.tasks :=
-    Rows.forIn_inv (β := Stepping) l st3 f (fun r => r.s.tasks = st3.s.tasks) rfl (fun e r hr => by
-      simp only [f]
-      split
-      · split
-        · exact (Rows.setAgentWaitFailure_tasks r e.id why).1.trans hr
-        · exact hr
-      · exact hr)
-  rw [hout, hXt]
-  refine ⟨hframe.ids.trans hids, fun j hj => ?_⟩
-  rw [hframe.2.1 j hj]
-  show (putTask L.s.tasks k input).getD j default = _
-  simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
-
-theorem returnInput_others (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
-    (hf : (taskIndex st.s.tasks id).2 = true) :
-    (returnInput st id place why carried).s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
-      ∀ j, j ≠ (taskIndex st.s.tasks id).1 →
-        (returnInput st id place why carried).s.tasks.getD j default = st.s.tasks.getD j default := by
-  rw [Rows.returnInput_eq]
-  dsimp only
-  have hL := SettleFrame.leftFrom_tasks st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place
-  generalize leftFrom st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place = L at hL
-  have hk := SettleFrame.taskIndex_bound hf
-  have hid := SettleFrame.taskIndex_found hf
-  have h := inputTail_others L id
-    { st.s.tasks.getD (taskIndex st.s.tasks id).1 default with
-      «at» := place, state := TaskRunning, wait := "",
-      pass := (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).pass + 1 }
-    why carried (taskIndex st.s.tasks id).1 (by rw [hL]) (by rw [hL]; exact hk) (by rw [hL]; exact hid) hid
-  rw [hL] at h
-  exact h
-
 /-- The loop of the settle's last pass from `st` at `x`: the ids kept, and each task finished in `st` as `inputDone`
 reads it (a verifying wait may be written on it). -/
 abbrev RL (st x : Stepping) : Prop :=
@@ -699,37 +640,21 @@ theorem val_pure_yield (x : Stepping) :
 
 theorem val_yield (x : Stepping) : Rows.ForInStep.val (ForInStep.yield x) = x := rfl
 
-theorem returnLacking_mono (st : Stepping) (hc : Calm st.s.tasks) (hN : (st.s.tasks.map (·.id)).Nodup) :
+theorem returnLacking_mono (st : Stepping) (hc : Calm st.s.tasks) (_hN : (st.s.tasks.map (·.id)).Nodup) :
     Mono st.s.tasks (returnLacking st).s.tasks := by
   unfold returnLacking
   simp only [Id.run_bind, Rows.id_bind, Rows.id_pure, Rows.id_run]
   split
   · exact Mono.refl _
   · refine RL.mono (Rows.forIn_inv_mem _ _ _ (RL st) ⟨rfl, fun _ _ => rfl⟩ ?_)
-    intro t ht b hb
+    intro t _ b hb
     have hv := hb.verifying hc
-    obtain ⟨i, hi, hti⟩ := mem_getD' ht
-    have hidx : taskIndex b.s.tasks t.id = (i, true) := by
-      rw [Rows.taskIndex_of_ids _ hb.1, ← hti]
-      exact SettleFrame.taskIndex_nodup hN hi
     split
     all_goals try simp only [val_pure_yield, val_yield]
-    · rename_i hr
-      have hrl : returnsLacking st.s t = true := by
-        simp only [Bool.and_eq_true] at hr
-        exact hr.1
-      have hdone : inputDone (st.s.tasks.getD i default) = false := by
-        rw [hti]; exact returnsLacking_inputDone hrl (hc.not_running ht)
-      obtain ⟨hids, hoth⟩ := returnInput_others b t.id
-        (lastImplementation (b.s.tasks.getD (taskIndex b.s.tasks t.id).1 default))
-        (lackingWhy st.s t (b.s.tasks.getD (taskIndex b.s.tasks t.id).1 default)) default (by rw [hidx])
-      refine And.intro (hids.trans hb.1) (fun j hj => ?_)
-      have hji : j ≠ i := by
-        rintro rfl
-        rw [hdone] at hj
-        exact absurd hj (by decide)
-      rw [hoth j (by rw [hidx]; exact hji)]
-      exact hb.2 j hj
+    · have hav : aTaskVerifies st.s.tasks = true := hc.any
+      simp only [hav, ↓reduceIte, val_yield]
+      exact ⟨(RejoinVerifyingFrame.waitVerifying_ids _ _).trans hb.1,
+        fun j hj => (finKey_waitVerifying _ _ j).trans (hb.2 j hj)⟩
     · split
       · rcases SettleAttest.rejoin_of_verifying _ _ hv with e | e <;> rw [e]
         · exact hb
@@ -750,7 +675,11 @@ theorem joinCarried_map {β : Type} (B : Stepping) (f : Task → β) (hf : ∀ t
 theorem settle_mono (s : State) (at_ : Core.Time) (hc : Calm s.tasks) (hN : (s.tasks.map (·.id)).Nodup) :
     Mono s.tasks (settle s at_).1.tasks := by
   show Mono s.tasks (returnLacking (joinCarried (releaseHeldRetro (endOverRuns
-    (settleAttestations { s, effects := [], «at» := at_ }) none)))).s.tasks
+    (settleAttestations (releaseVerifying { s, effects := [], «at» := at_ })) none)))).s.tasks
+  have hrv : releaseVerifying ({ s, effects := [], «at» := at_ } : Stepping) = { s, effects := [], «at» := at_ } := by
+    rw [releaseVerifying_eq]
+    exact if_pos hc.any
+  rw [hrv]
   have hW := settle_calm { s, effects := [], «at» := at_ } hc
   generalize settleAttestations { s, effects := [], «at» := at_ } = A at hW ⊢
   have hcA : Calm A.s.tasks := calm_wholeV hW hc

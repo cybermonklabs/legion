@@ -514,6 +514,24 @@ structure FixRel (Z : Stepping) (S : State) : Prop where
 theorem FixRel.views {Z : Stepping} {S : State} (h : FixRel Z S) : ViewsAgree Z.s.tasks S.tasks :=
   ⟨h.length, fun j => (h.moved j).view⟩
 
+/-- A done task the close leaves is the one it read. -/
+theorem closeLeaves_done {x y : Task} (h : CloseLeaves x y) (hd : y.state = TaskDone) : y = x := by
+  rcases h with h | ⟨hh, rfl⟩
+  · exact closeMoved_done h hd
+  · exfalso
+    rcases holdable_state hh with hp | ⟨hr, -⟩
+    · exact absurd (hp.symm.trans hd) (by decide)
+    · exact absurd (hr.symm.trans hd) (by decide)
+
+/-- A verifying task the close read it leaves as it was. -/
+theorem closeLeaves_verifying {x y : Task} (h : CloseLeaves x y) (hv : x.state = TaskVerifying) : y = x := by
+  rcases h with h | ⟨hh, rfl⟩
+  · exact closeMoved_verifying h hv
+  · exfalso
+    rcases holdable_state hh with hp | ⟨hr, -⟩
+    · rw [hv] at hp; exact absurd hp (by decide)
+    · rw [hv] at hr; exact absurd hr (by decide)
+
 /-- A task that verifies before the close verifies after it, at its index. -/
 theorem any_verifying_back {a b : List Task} (hl : b.length = a.length)
     (hm : ∀ j, CloseLeaves (a.getD j default) (b.getD j default)) (h : aTaskVerifies a = true) :
