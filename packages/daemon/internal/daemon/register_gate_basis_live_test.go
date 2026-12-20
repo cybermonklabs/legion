@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // registerGateToolRootEnv names the checkout whose packages/pi-legion tool the run drives, its
@@ -437,6 +438,14 @@ func (r *registerGateBasisLive) opensAtTheTick() {
 			root.Key, gate, gate.Basis, r.gateFacts(root.Key), ancestor.Key, body)
 	}
 	r.note("GET /legion/v1/state: %s in %s, its spec step %s on %s's request %s", root.Key, waiting.Issues[root.Key].Phase, stepOf(waiting, root.Key).Status, ancestor.Key, ask)
+
+	var seeds int
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+		seeds = r.outboxCount(root.Key, record.OutboxKindPendingBasisSeed)
+		return seeds == 0
+	}) {
+		t.Fatalf("the outbox still holds %d pending-basis seeds of %s after registration", seeds, root.Key)
+	}
 
 	ticked := controllerTicks(t, r.pool)
 	approval := r.approve(ancestor.PrimaryArtifactID)
