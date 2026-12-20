@@ -57,7 +57,12 @@ function planOf(issue: string, tasks?: string[][]): PlanRecord {
         source: "owner",
         artifact_id: uuidOf(issue, 2),
         version: 2,
-        tasks: tasks.map((steps, place) => ({ id: `task-${place + 1}`, needs: [], attesters: [], steps })),
+        tasks: tasks.map((steps, place) => ({
+          id: `task-${place + 1}`,
+          needs: [],
+          attesters: [],
+          steps,
+        })),
       };
 }
 

@@ -92,7 +92,12 @@ const ownerPlan: PlanRecord = {
   artifact_id: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
   version: 3,
   tasks: [
-    { id: "server", steps: ["implementer", "reviewer"], needs: [], attesters: [{ task: "web", place: 2 }] },
+    {
+      id: "server",
+      steps: ["implementer", "reviewer"],
+      needs: [],
+      attesters: [{ task: "web", place: 2 }],
+    },
     { id: "api", steps: ["implementer:api"], needs: ["server"], attesters: [] },
     { id: "web", steps: ["implementer:web", "tester"], needs: ["api"], attesters: [] },
   ],
