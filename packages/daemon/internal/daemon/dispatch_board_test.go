@@ -121,6 +121,11 @@ type liveDispatch struct {
 	// set, counts GET requests as they arrive, including callers that give up while held.
 	heldArrivals map[string]chan struct{}
 	readPaths    map[string]int
+	// heldListing, while it is set, holds every project listing (GET /api/v1/issues with a
+	// project) until the test releases it (holdListing), and listingArrived is closed when the
+	// first listing reaches that hold.
+	heldListing    chan struct{}
+	listingArrived chan struct{}
 	// parkedListing has a project listing filtered by status, the read of
 	// dispatch.Client.ParkedLabelled, answer every root the board holds handed to Legion at one of
 	// those statuses, whether or not the board lists (lists).
@@ -994,6 +999,36 @@ func (b *liveDispatch) lastSeq(key string) int64 {
 	return seq
 }
 
+// storeIssueUpdateNext makes and stores key's next issue.updated, in one hold of the lock, so no
+// reader of the board and no daemon write sees one step of it without the others: it takes the
+// sequence Dispatch gives key's next event, atLeast or the one after the newest every reader answers
+// (lastSeq), whichever is later, the daemon's own status writes and posts included (appendEvent);
+// gives the board that sequence, rank U and priority; has build make the event at that sequence
+// from the issue as the board then answers it (issueBody); and stores it under the next global id
+// (storeNext). A daemon write that appends after it takes the sequence after this one. It answers
+// the sequence, the stored event and its envelope id; the caller publishes it after the lock.
+func (b *liveDispatch) storeIssueUpdateNext(key string, atLeast int64, priority *liveDispatchPriority, build func(seq int64, body map[string]any) map[string]any) (int64, json.RawMessage, string) {
+	b.t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue, held := b.issues[key]
+	if !held {
+		b.t.Fatalf("store the next event of %s, an issue the Dispatch stand-in does not hold", key)
+	}
+	seq := max(atLeast, b.lastSeq(key)+1)
+	issue.rank, issue.seq, issue.priority = "U", seq, priority
+	b.issues[key] = issue
+	numbered := maps.Clone(build(seq, b.issueBody(key)))
+	id := b.nextEventIDLocked()
+	numbered["id"] = id
+	stored, err := json.Marshal(numbered)
+	if err != nil {
+		b.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
+	}
+	b.putEvent(key, id, stored)
+	return seq, stored, fmt.Sprintf("dispatch-%d", id)
+}
+
 // appendEvent is Dispatch's append of one event of kind by actor to key, which the board holds: a
 // status write it takes or a message posted on it. The issue moves to the sequence after its newest
 // (lastSeq), which every reader answers from then on, and each event log the board serves of key
@@ -1749,6 +1784,17 @@ func (b *liveDispatch) holdRankReads() (release func()) {
 	return b.holdSlot(&b.heldRank)
 }
 
+// holdListing holds every project listing (GET /api/v1/issues with a project) from now until the
+// returned release runs, which the test's end runs too, and answers a channel closed when the
+// first listing reaches the hold.
+func (b *liveDispatch) holdListing() (arrived <-chan struct{}, release func()) {
+	b.mu.Lock()
+	b.listingArrived = make(chan struct{})
+	arrived = b.listingArrived
+	b.mu.Unlock()
+	return arrived, b.holdSlot(&b.heldListing)
+}
+
 // holdSlot sets *slot to a new hold that waitHeld waits on, until the returned release runs, which
 // the test's end runs too.
 func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
@@ -1769,8 +1815,9 @@ func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
 	return release
 }
 
-// waitHeld counts GETs while counting is on and waits for held document reads, status writes and
-// delivery-rank reads. It returns false if the daemon hangs up first, answering that request 503.
+// waitHeld counts GETs while counting is on and waits for held document reads, status writes,
+// delivery-rank reads and project listings. It returns false if the daemon hangs up first,
+// answering that request 503.
 func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	var hold chan struct{}
 	b.mu.Lock()
@@ -1792,6 +1839,14 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	}
 	if req.Method == http.MethodPost && req.URL.Path == b.deliveryRankPath() {
 		hold = b.heldRank
+	}
+	if req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues" && req.URL.Query().Get("project") != "" && b.heldListing != nil {
+		hold = b.heldListing
+		select {
+		case <-b.listingArrived:
+		default:
+			close(b.listingArrived)
+		}
 	}
 	b.mu.Unlock()
 	if hold == nil {
