@@ -11,8 +11,9 @@ import (
 	"strings"
 )
 
-// holdings is what each walk, route and writer stop holds, by its stop ("walk <name>", "route
-// <route> <name>", "writer <name>") and item, with each item's count (Census.Held).
+// holdings is what each stop holds, by its stop ("walk <name>", "route <route> <name>", "returns
+// <name>", "notfound <name>", "writer <name>", "atcall <name>") and item, with each item's count
+// (Census.Held).
 type holdings map[string]map[string]int
 
 // text is h as Census.Held writes it: one line per item, sorted.
@@ -31,32 +32,40 @@ func (h holdings) text() string {
 // the functions it names, the route its walk runs under ("" for a walk or a writer stop), the
 // caller of each call that enters it (none for a writer), the functions whose tests of an error it
 // holds (testers; none for a writer or an at-call rule), and whether it is a Drops stop, which
-// holds besides each panic and send of its own body (leaves).
+// holds besides each panic and send of its own body (leaves), or the returns of a function of a
+// Holds walk or route stop, which hold each unread origin of an error it returns (stopReturns),
+// once for the function whatever routes stop at it. reads marks a stop that holds the reads'
+// not-founds beneath it: a walk and a writer stop, and, in place of a route stop and an at-call,
+// which hold none, the not-found stop of their function (notFound), once for it whatever routes
+// stop at it or name it at-call, which holds nothing else.
 type heldStop struct {
-	key, named, route string
-	nodes             []*node
-	callers           []*node
-	testers           map[*node]bool
-	drops             bool
+	key, named, route               string
+	nodes                           []*node
+	callers                         []*node
+	testers                         map[*node]bool
+	drops, returns, notFound, reads bool
 }
 
 // heldStops is every stop whose holdings Census.Held pins: each walk and route stop of table that
-// names a function the program holds, each writer, and each rule a judge or judgeStep names
-// at-call, which holds what its at-call answers for. A walk stop holds the tests of the functions
-// that a route's walk or routeLayers' reaches it from, a route stop those that its route's walk
-// reaches it from.
+// names a function the program holds, the returns of each function of a Holds one, each writer,
+// and each rule a judge or judgeStep names at-call, which holds what its at-call answers for. A
+// walk stop holds the tests of the functions that a route's walk or routeLayers' reaches it from,
+// a route stop those that its route's walk reaches it from.
 func (r *run) heldStops(table Census) []heldStop {
 	var held []heldStop
 	mapped := slices.Collect(maps.Values(r.walks))
 	if r.layers != nil {
 		mapped = append(mapped, r.layers)
 	}
+	holding := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(table.Walk)) {
 		if nodes := r.c.named[name]; len(nodes) > 0 {
 			held = append(held, heldStop{key: "walk " + name, named: "the walk stop of " + name, nodes: nodes, callers: r.callersOf(name), testers: reaching(name, mapped),
-				drops: table.Walk[name].Kind == Drops})
+				drops: table.Walk[name].Kind == Drops, reads: true})
+			holding[name] = holding[name] || table.Walk[name].Kind == Holds
 		}
 	}
+	readers := map[string]bool{}
 	for _, route := range slices.Sorted(maps.Keys(table.Routes)) {
 		var walks []*walk
 		if w := r.walks[route]; w != nil {
@@ -66,18 +75,29 @@ func (r *run) heldStops(table Census) []heldStop {
 			if nodes := r.c.named[name]; len(nodes) > 0 {
 				held = append(held, heldStop{key: "route " + route + " " + name, named: route + ": the route stop of " + name, route: route, nodes: nodes,
 					callers: r.routeCallersOf(route, name), testers: reaching(name, walks), drops: table.Routes[route][name].Kind == Drops})
+				holding[name] = holding[name] || table.Routes[route][name].Kind == Holds
+				readers[name] = true
 			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(holding)) {
+		if holding[name] {
+			held = append(held, heldStop{key: "returns " + name, named: "the returns of the stop of " + name, nodes: r.c.named[name], returns: true})
 		}
 	}
 	for _, name := range r.stops.writers {
 		if nodes := r.c.named[name]; len(nodes) > 0 {
-			held = append(held, heldStop{key: "writer " + name, named: "the writer stop of " + name, nodes: nodes})
+			held = append(held, heldStop{key: "writer " + name, named: "the writer stop of " + name, nodes: nodes, reads: true})
 		}
 	}
 	for _, name := range slices.Sorted(slices.Values(r.atCalls)) {
 		if nodes := r.c.named[name]; len(nodes) > 0 {
 			held = append(held, heldStop{key: "atcall " + name, named: "the at-call of " + name, nodes: nodes})
+			readers[name] = true
 		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(readers)) {
+		held = append(held, heldStop{key: "notfound " + name, named: "the not-founds beneath the stop of " + name, nodes: r.c.named[name], notFound: true, reads: true})
 	}
 	return held
 }
@@ -250,21 +270,32 @@ func pinnedHoldings(held string) (holdings, []finding) {
 // walk reaches beneath them under every other stop, by function and code; each call that enters
 // it, by caller; each test of an error its testers make (callerTests) whose sentinel or type maps
 // to a code one of those refusals carries, or each where one of them has a code the census cannot
-// read, by function, form and sentinel or type; and, for a Drops stop, each panic and send of its
-// function's own body (leaves).
+// read, by function, form and sentinel or type; and for a Drops stop, each panic and send of its
+// function's own body (leaves). The returns of a Holds stop's function hold each unread origin of
+// an error it returns (stopReturns), and nothing else.
 func (r *run) heldBy(stop heldStop) map[string]int {
-	w := &walk{run: r, route: stop.route, visited: map[*node]bool{}}
+	items := map[string]int{}
+	if stop.returns {
+		for _, n := range stop.nodes {
+			for item, count := range r.c.stopReturns(n) {
+				items[item] += count
+			}
+		}
+		return items
+	}
+	w := &walk{run: r, route: stop.route, visited: map[*node]bool{}, dropped: map[*node]bool{}}
 	for _, n := range stop.nodes {
 		if !w.visited[n] {
 			w.enter(n)
 		}
 	}
-	items := map[string]int{}
 	carried := map[string]bool{}
 	for n := range w.visited {
 		for _, each := range w.refusalsOf(n, slices.Contains(stop.nodes, n)) {
-			items[heldName(n)+" "+each.String()]++
-			carried[each.key()] = true
+			carried[each.code.key()] = true
+			if each.read && stop.reads || !each.read && !stop.notFound {
+				items[heldName(n)+" "+each.code.String()]++
+			}
 		}
 	}
 	for _, caller := range stop.callers {
@@ -365,45 +396,52 @@ func (r *reader) callerTests(n *node) []callerTest {
 	return tests
 }
 
+// heldRefusal is one code of a refusal a function's body makes, and whether it is a read's
+// not-found.
+type heldRefusal struct {
+	code code
+	read bool
+}
+
 // refusalsOf is each code of each refusal n's own body makes, once per place and code, as the
 // inventory counts a rule's: w.made for a function of package api, and for one of another package
 // its refusals less the site stops. A constructor's or a writer's are its caller's, so they count
 // only where n is the stopped function itself.
-func (w *walk) refusalsOf(n *node, stopped bool) []code {
+func (w *walk) refusalsOf(n *node, stopped bool) []heldRefusal {
 	type place struct {
 		at   token.Pos
 		code code
 	}
-	var codes []code
+	var refusals []heldRefusal
 	seen := map[place]bool{}
-	add := func(at token.Pos, each code) {
+	add := func(at token.Pos, each code, read bool) {
 		if at.IsValid() {
 			if seen[place{at, each}] {
 				return
 			}
 			seen[place{at, each}] = true
 		}
-		codes = append(codes, each)
+		refusals = append(refusals, heldRefusal{code: each, read: read})
 	}
 	if !n.api {
 		for _, refusal := range n.refusals {
 			for _, each := range refusal.codes {
 				if _, stop := w.run.stops.site[n.name][each.key()]; !stop {
-					add(refusal.at, each)
+					add(refusal.at, each, refusal.read)
 				}
 			}
 		}
-		return codes
+		return refusals
 	}
-	if _, writes := codeWriters[n.name]; (n.inherits || writes) && !stopped {
+	if n.inherits && !stopped {
 		return nil
 	}
 	for _, refusal := range w.made(n) {
 		for _, each := range refusal.codes {
-			add(refusal.at, each)
+			add(refusal.at, each, refusal.read)
 		}
 	}
-	return codes
+	return refusals
 }
 
 // heldName is n's name as Census.Held writes it: a literal's without its line, which an edit

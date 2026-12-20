@@ -552,10 +552,11 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 // readResultRequest and retractCheckResult, so these cases hold the answer and that nothing is
 // written, and TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne holds the branch of
 // each second check. The same writes with the token that names the private project are taken, and
-// so are a result against k1 and its retraction by the unlisted person's token naming the private
-// project: both ask a token's list about the check's issue (refuseUncoveredCheck,
-// secondProjectResolverFor) and no write here names a document by its id, so the two give one
-// verdict.
+// so is a result against k1 by the unlisted person's token naming the private project, since
+// resolveCheck asks a token's list about the check's issue (refuseUncoveredCheck). That token's
+// retraction of the result answers 403 PROJECT_SCOPE, as for a result id that no result holds: the
+// project check holds a retraction to what its caller reads of both the result's projects
+// (rowsHiddenByHandler), and the token's person does not read the private one.
 func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -652,7 +653,7 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 		requireTaken(t, "the retraction of the token that names the private project", retract(namingToken, result, "The run was against the wrong commit.")(), http.StatusCreated)
 	})
 
-	t.Run("the unlisted person's token naming the private project records on k1 and retracts", func(t *testing.T) {
+	t.Run("the unlisted person's token naming the private project records on k1, and its retraction answers as a missing result", func(t *testing.T) {
 		seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
 		unlisted := rig.namingTokenOf(unlistedPerson)
 		recorded := rig.send(t, unlisted, http.MethodPost, "/api/v1/issues/"+own+"/results", resultBody("k1", "pass", newHeadCommit, nil))
@@ -661,9 +662,13 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 		if result.CheckIssueKey != parent {
 			t.Fatalf("the unlisted person's token's result is on the check of %s, want the check of %s", result.CheckIssueKey, parent)
 		}
-		retracted := rig.send(t, unlisted, http.MethodPost, "/api/v1/results/"+result.ID+"/retract",
-			map[string]any{"reason": "The run was against the wrong commit."})
-		requireTaken(t, "the unlisted person's token's retraction of its result on k1", retracted, http.StatusCreated)
+		retract := func(id string) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder {
+				return rig.send(t, unlisted, http.MethodPost, "/api/v1/results/"+id+"/retract", map[string]any{"reason": "The run was against the wrong commit."})
+			}
+		}
+		rig.refusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.V1Name(), result.ID, missingResult,
+			retract(result.ID), retract(missingResult))
 	})
 }
 

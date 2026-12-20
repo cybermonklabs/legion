@@ -166,6 +166,29 @@ func (s *server) commentEventPayload(ctx context.Context, tx pgx.Tx, comment *mo
 	return payload, nil
 }
 
+// commentAnchorArtifact is the document comment's anchor names, and whether comment has an anchor:
+// the key, decoded with the row (model.DecodeAnchor), that names no artifacts row by a foreign key.
+func commentAnchorArtifact(comment model.Comment) (string, bool) {
+	if comment.Anchor == nil {
+		return "", false
+	}
+	return comment.Anchor.ArtifactID, true
+}
+
+// commentAnchorDocument reads on q the name, the project key and the slug of the document
+// comment's anchor names (commentAnchorArtifact), and "" for each where comment has no anchor.
+func commentAnchorDocument(ctx context.Context, q queryer, comment model.Comment) (name, project, slug string, err error) {
+	artifactID, anchored := commentAnchorArtifact(comment)
+	if !anchored {
+		return "", "", "", nil
+	}
+	err = q.QueryRow(ctx, `
+		select name, coalesce(project_key, ''), slug
+		from artifacts where id = $1
+	`, artifactID).Scan(&name, &project, &slug)
+	return name, project, slug, err
+}
+
 // commentCorrectionPayload is the payload of comment.edited and comment.deleted: the event
 // carries the thread_root_id its comment's comment.created carried, and the thread_logins on
 // that thread as the correction is written, so a reader routes a correction as it routes a post -
@@ -198,15 +221,11 @@ func (s *server) commentCorrectionPayload(ctx context.Context, tx pgx.Tx, commen
 	return payload, events.ThreadLoginsOf(commentThread(*comment)), nil
 }
 
+// commentArtifactName is the name of the document comment's anchor names (commentAnchorDocument),
+// "" for a comment with no anchor.
 func (s *server) commentArtifactName(ctx context.Context, tx pgx.Tx, comment model.Comment) (string, error) {
-	if comment.Anchor == nil {
-		return "", nil
-	}
-	var name string
-	if err := tx.QueryRow(ctx, `select name from artifacts where id = $1`, comment.Anchor.ArtifactID).Scan(&name); err != nil {
-		return "", err
-	}
-	return name, nil
+	name, _, _, err := commentAnchorDocument(ctx, tx, comment)
+	return name, err
 }
 
 // registerCommentAnchor records comment's anchored row on ledger as the route's queued write of it
@@ -253,13 +272,11 @@ func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comme
 		row = hydrated[0]
 	}
 	anchor := *comment.Anchor
-	var payload model.CommentEventPayload
-	if err := tx.QueryRow(ctx, `
-		select name, coalesce(project_key, ''), slug
-		from artifacts where id = $1
-	`, anchor.ArtifactID).Scan(&payload.ArtifactName, &payload.ProjectKey, &payload.ArtifactSlug); err != nil {
+	name, project, slug, err := commentAnchorDocument(ctx, tx, comment)
+	if err != nil {
 		return nil, fmt.Errorf("load refreshed comment %q artifact: %w", comment.ID, err)
 	}
+	payload := model.CommentEventPayload{ArtifactName: name, ProjectKey: project, ArtifactSlug: slug}
 	return func(refreshed model.Anchor) (model.Event, error) {
 		moved := anchor
 		moved.Quote, moved.Orphaned = refreshed.Quote, refreshed.Orphaned

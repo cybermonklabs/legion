@@ -37,9 +37,10 @@ package api
 //     traced fails the case on a pg_advisory or owner_lock statement
 //     in the check's transaction. want gives each class's verdict: wantAllowed() (the call answers
 //     2xx), wantDenied(code) (the call answers that code, a 4xx, with the step's message),
-//     wantRuleAtCall(code), wantTargetNotReadable() (the call answers its not-found, or 2xx for a
-//     target the class may write but not read), or wantGap(reason) (no step, and no call is
-//     made). A class a layer refuses before the route's handler expects that layer's denial; the
+//     wantRuleAtCall(code), wantRuleAtCallAnswering(code, status) (the call answers status, and
+//     code where its body names one), wantTargetNotReadable() (the call answers its not-found, or
+//     2xx for a target the class may write but not read), or wantGap(reason) (no step, and no call
+//     is made). A class a layer refuses before the route's handler expects that layer's denial; the
 //     classes are capabilityMatrixClasses. The person-pod class wants person-broker's verdict but
 //     where the case gives pod, its want of a person's pod's token, and the delegated class the
 //     delegation's refusal but where the case gives delegated, or person-broker's gap where no step
@@ -209,9 +210,11 @@ func matrixWantOf(each capabilityMatrixCase, class credentialClass) matrixWant {
 }
 
 // matrixWant is the verdict a case wants of one class's check: a verdict with its code and, for
-// at-call, its reason; or, where gap is set, no step and one gap of that reason.
+// at-call, its reason; or, where gap is set, no step and one gap of that reason. status, where it
+// is set, is the status an at-call step's call answers (wantRuleAtCallAnswering).
 type matrixWant struct {
 	verdict, code, reason, gap string
+	status                     int
 }
 
 func wantAllowed() matrixWant           { return matrixWant{verdict: "allowed"} }
@@ -222,7 +225,26 @@ func wantRuleAtCall(code string) matrixWant {
 func wantTargetNotReadable() matrixWant {
 	return matrixWant{verdict: "at-call", reason: "TARGET_NOT_READABLE"}
 }
+
+// wantTargetHidden is wantTargetNotReadable() whose call answers 404 alone: a route that refuses a
+// caller who cannot read the row's project as it refuses a missing row, so neither a write that
+// succeeds nor a refusal naming the row's author tells that caller the row exists.
+func wantTargetHidden() matrixWant {
+	want := wantTargetNotReadable()
+	want.status = http.StatusNotFound
+	return want
+}
 func wantGap(reason string) matrixWant { return matrixWant{gap: reason} }
+
+// wantRuleAtCallAnswering is wantRuleAtCall(code) whose call answers status. The check cannot
+// decide a rule at call, so an at-call step's call is held to nothing; but where the case's state
+// decides the rule, as a row the call reads and no row holds does, the call's answer is known,
+// and without it a step naming a code the call never answers there would pass.
+func wantRuleAtCallAnswering(code string, status int) matrixWant {
+	want := wantRuleAtCall(code)
+	want.status = status
+	return want
+}
 
 // matrixDelegatedAllowed is the delegated class's want of a text answer in brokerTestProject that
 // the delegation admits.
@@ -232,7 +254,11 @@ func (want matrixWant) String() string {
 	if want.gap != "" {
 		return "a " + want.gap + " gap"
 	}
-	return strings.TrimSpace(want.verdict + " " + want.reason + " " + want.code)
+	verdict := strings.TrimSpace(want.verdict + " " + want.reason + " " + want.code)
+	if want.status != 0 {
+		verdict += fmt.Sprintf(" whose call answers %d", want.status)
+	}
+	return verdict
 }
 
 // capabilityMatrixStates are a family's census states, by the name the census gives each rule
@@ -382,6 +408,12 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 		succeeded := call.status >= http.StatusOK && call.status < http.StatusMultipleChoices
 		if step.Reason == "TARGET_NOT_READABLE" && call.status != http.StatusNotFound && !succeeded {
 			t.Errorf("%s: the step is at-call TARGET_NOT_READABLE, and its call answered %d %s", what, call.status, call.body)
+		}
+		// The step names the code its call is refused with, so a refusal whose body names one names
+		// the step's.
+		refused := call.status >= http.StatusBadRequest && call.status < http.StatusInternalServerError
+		if want.status != 0 && (call.status != want.status || (refused && call.code != "" && step.Code != "" && call.code != step.Code)) {
+			t.Errorf("%s: the step is at-call %s %s, and its call answered %d %s, want %d", what, step.Reason, step.Code, call.status, call.body, want.status)
 		}
 	}
 }

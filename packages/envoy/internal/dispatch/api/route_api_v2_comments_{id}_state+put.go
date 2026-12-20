@@ -26,7 +26,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"accept's answer with lost null), and {state: resolved} from the writer who accepted or rejected a suggestion " +
 			"is such a body; an open thread records no setter, so a body of open on an open thread writes nothing whoever " +
 			"sends it. Answers the comment; 400 STATE_INVALID for any other state, 409 ISSUE_CLOSED on a closed issue " +
-			"for every body but one that writes nothing and a resolve of a decided suggestion, 404 COMMENT_NOT_FOUND.",
+			"for every body but one that writes nothing and a resolve of a decided suggestion. 404 COMMENT_NOT_FOUND " +
+			"for an id no comment has and, before every rule over what the comment holds, for a comment of a project " +
+			"the caller does not read, which changes nothing.",
 		Handler:  s.putCommentStateV2,
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{

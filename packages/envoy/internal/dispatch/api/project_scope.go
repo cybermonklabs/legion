@@ -75,16 +75,22 @@ package api
 // holds from an object it cannot see. Nothing is read out that way: no GET route is
 // project-scoped.
 //
-// Beside the list, this check holds one kind of write to what its caller reads now: one whose path
-// names a document by its id (readsDocumentByID). There a document of a private project that the
-// credential names, whose caller does not read that project (requestViewer, the read the document
-// check behind reuses), gets this refusal too, so it answers as an id no document has, the answer
-// the document check gives every other caller (withinSeenDocument). On every other write the list
-// alone decides here, and the check reads no caller's projects: a token naming a private project,
-// held by a person that the project's access list does not name, passes this check. A document
-// such a write names by its issue's or its project's key is then the document check's to answer,
-// with the 404 of a document, an issue or a project that does not exist, where a key nobody holds
-// gets this refusal; and its writes of the project's issues, asks, comments, messages and results
+// Beside the list, this check holds two kinds of write to what its caller reads now. One is a
+// write whose path names a document by its id (readsDocumentByID). There a document of a private
+// project that the credential names, whose caller does not read that project (requestViewer, the
+// read the document check behind reuses), gets this refusal too, so it answers as an id no
+// document has, the answer the document check gives every other caller (withinSeenDocument). The
+// other is a write whose handler answers a row its caller does not read as an id no row has
+// (rowsHiddenByHandler). There a row of a project its caller does not read gets this refusal, so
+// it answers as an id no row has here, before the body is read and before every later layer: a
+// row of a private project that the credential names and its caller's person does not read, a row
+// of a public project whose access list does not name the restricted member the credential acts
+// for, and a result whose check's issue is of either. On every other write the list alone decides
+// here, and the check reads no caller's projects: a token naming a private project, held by a
+// person that the project's access list does not name, passes this check. A document such a write
+// names by its issue's or its project's key is then the document check's to answer, with the 404
+// of a document, an issue or a project that does not exist, where a key nobody holds gets this
+// refusal; and its other writes of the project's issues, asks, comments, messages and results
 // reach their handlers, a gap left to row security.
 //
 // A third check stands outside both, in front of every mutating row whatever its class
@@ -222,6 +228,8 @@ func projectPathOf(pattern string) projectPath {
 // of another project can put in another project than the result's own issue
 // (projectOfRetractedCheck). Asking it here, before the keyed layer and the handler, gives a check
 // of a private project the answer of a result that does not exist, header and stored key alike.
+// A capability check reads it too (readStepTargets), for a caller who does not read that project,
+// whom the /api/v2 handler answers as for a missing result (requireReadResultV2).
 func (s *server) secondProjectResolverFor(route apiRoute) projectResolver {
 	if route.ProjectOf == projectPathResult {
 		return projectOfRetractedCheck
@@ -522,9 +530,9 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 // write that does not resolve within its project is refused as the delegation refuses
 // (outsideScopeRefusal). A target that resolves to no project or to nothing is refused, so the
 // check fails closed, and an object of a private project that the credential does not name gets
-// that same refusal. A write whose path names a document by its id is held to its caller's own
-// projects too, as the file comment says, the one place it asks viewer for them. A deployment's
-// write is refused such a caller by name.
+// that same refusal. A write whose path names a document by its id, and a write of
+// rowsHiddenByHandler, is held to its caller's own projects too, as the file comment says, the two
+// places it asks viewer for them. A deployment's write is refused such a caller by name.
 func (s *server) projectScopeRefusal(
 	ctx context.Context,
 	q queryer,
@@ -583,8 +591,10 @@ func (s *server) projectScopeRefusal(
 			return outsideProjectScopeError(callerProject)
 		}
 	}
+	checkProject := ""
 	if second := s.secondProjectResolverFor(*route); second != nil {
-		checkProject, checkPrivate, err := second(ctx, q, path)
+		var checkPrivate bool
+		checkProject, checkPrivate, err = second(ctx, q, path)
 		if err != nil {
 			return err
 		}
@@ -592,7 +602,50 @@ func (s *server) projectScopeRefusal(
 			return outsideScopeRefusal(callerProject, delegatedWrite)
 		}
 	}
+	if rowsHiddenByHandler[route.Method+" "+route.Pattern] {
+		// The list cannot tell a restricted member from a full one, so a public project is read
+		// here too. It is the request's one read of the caller's projects (requestViewer), which
+		// the handler's own check then reuses (requireCallerReads).
+		reads, err := viewer(ctx)
+		if err != nil {
+			return err
+		}
+		if !viewerReads(reads, belongsTo) || checkProject != "" && !viewerReads(reads, checkProject) {
+			return outsideScopeRefusal(callerProject, delegatedWrite)
+		}
+	}
 	return nil
+}
+
+// rowsHiddenByHandler are the writes, by "<METHOD> <pattern>" on both versions, whose handler
+// answers a row of a project its caller does not read as an id no row has (requireCallerReads,
+// hiddenRowRefusal). projectScopeRefusal holds a caller whose credential names a project to what
+// it reads on them, so such a row is refused there as a missing id is, before any later layer can
+// refuse the one and not the other.
+var rowsHiddenByHandler = map[string]bool{
+	"PATCH /api/v1/comments/{id}":        true,
+	"DELETE /api/v1/comments/{id}":       true,
+	"POST /api/v1/comments/{id}/resolve": true,
+	"POST /api/v1/comments/{id}/accept":  true,
+	"POST /api/v1/comments/{id}/reject":  true,
+	"POST /api/v1/comments/{id}/reopen":  true,
+	"PATCH /api/v1/messages/{id}":        true,
+	"DELETE /api/v1/messages/{id}":       true,
+	"PATCH /api/v1/asks/{id}":            true,
+	"POST /api/v1/asks/{id}/resolve":     true,
+	"POST /api/v1/asks/{id}/answer":      true,
+	"POST /api/v1/asks/{id}/decline":     true,
+	"PUT /api/v1/asks/{id}/asked-of":     true,
+	"POST /api/v1/results/{id}/retract":  true,
+	"PATCH /api/v2/comments/{id}":        true,
+	"DELETE /api/v2/comments/{id}":       true,
+	"PUT /api/v2/comments/{id}/body":     true,
+	"PUT /api/v2/comments/{id}/state":    true,
+	"PATCH /api/v2/messages/{id}":        true,
+	"DELETE /api/v2/messages/{id}":       true,
+	"PATCH /api/v2/asks/{id}":            true,
+	"PUT /api/v2/asks/{id}/state":        true,
+	"PUT /api/v2/results/{id}/state":     true,
 }
 
 // outsideProjectScopeError is the refusal of a write whose target resolves to no project or to
