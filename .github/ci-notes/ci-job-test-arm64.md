@@ -52,6 +52,7 @@ Both ordinary and fresh execution use this same frozen configuration.
 `ordinary` runs `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over the exact part.
 A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
 The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
+`--config=ci` gives Bazel `--keep_going` (`.bazelrc`), so one target's failure to build or to run stops no other target of the part: one run reports every failing test, and the verdict still fails the leg on each.
 
 `evidence`, under `!cancelled()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
 It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
@@ -113,7 +114,7 @@ That writes the leg's failed-target file, in the format `packages/envoy/internal
 The step uploads it alone as `bazel-failed-<check run id>`.
 A file that cannot show every failed target and the files it reads says so (`complete: false`, with the reason), and no reader admits the leg on it.
 A failed target whose files did not all read (its query missing, a path the checkout does not hold, the tools' query unreadable) is left out of the file: the bot removes a member that a failed target names alone, and what did not read could hold a second member's change.
-So is a target the verdict does not show failing: a test that never ran (`bazel test` stops a leg's other tests at a build failure) or a pass whose evidence is incomplete names nothing a member broke, so the file leaves it out and is not complete, and the bot names no member from a target whose status is not a failed one (`FailedStatuses`).
+So is a target the verdict does not show failing: a test that never ran (a run cut before it) or a pass whose evidence is incomplete names nothing a member broke, so the file leaves it out and is not complete, and the bot names no member from a target whose status is not a failed one (`FailedStatuses`).
 The format is version 2 (`FailedTargetsVersion`): the file is also not complete where a failed test can fail from a state no input shows, by a tag or attribute that runs it outside Bazel's sandbox (`no-sandbox`, `local`, `local = True`), lets it reach the network (`requires-network`), gives it a server the job's tests share (`job-service=<service>`, `bazel/go/services.bzl`), or marks its result as one its inputs do not decide (`external`, which `service_test_tags` keeps on a service owner whose sandbox exits it takes away, since its tests still read the checkout and the host's tools). `leg-failed-targets.sh` reads those from one more query, of the failed targets' own rules. Such a target stays in the file, so a member whose change reaches it still leaves. The bot reads a version-1 file as incomplete.
 The file is compact JSON within the bot's 32 MiB (`FailedTargetsLimit`); past it the writer keeps the failed targets whose entries are smallest that fit and marks the file not complete, so the bot still reads it, and lands no group on it, instead of retrying a read error. A target it keeps still names a member whose change reaches it alone.
 

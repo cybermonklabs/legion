@@ -37,6 +37,9 @@
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
 # whole graph where the commits name different Bazel versions, and the head job's actual home rc
 # when the base predates its options, with an undefined-config refusal as a negative control.
+# ci config: a `bazel test --config=ci` over the checkout's .bazelrc and setup-bazel's home rc
+# keeps going after a failure (build:ci --keep_going), with the line removed and a later line that
+# turns it off as negative controls.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -45,6 +48,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1825,15 +1829,8 @@ class Impacted(unittest.TestCase):
     def test_base_hashes_with_head_home_rc_and_refuses_an_undefined_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            home = root / "home"
-            home.mkdir()
-            setup = HERE.parents[1] / "actions" / "setup-bazel"
-            env = {**os.environ, "HOME": str(home), "RUNNER_TEMP": str(root)}
-            subprocess.run(["bash", str(setup / "home-rc.sh")], env=env, check=True, capture_output=True, text=True)
-            sandbox = subprocess.run(["bash", str(setup / "sandbox-rc.sh")], env=env, check=True,
-                                     capture_output=True, text=True).stdout
-            home_rc = home / ".bazelrc"
-            home_rc.write_text(home_rc.read_text() + sandbox)
+            home_rc = setup_bazel_home_rc(root)
+            env = {**os.environ, "HOME": str(home_rc.parent), "RUNNER_TEMP": str(root)}
             head_rc = (HERE.parents[2] / ".bazelrc").read_text()
             repo, base = self.repository(root, base_rc="build:ci --verbose_failures\n", head_rc=head_rc)
             bazel = root / "bazel"
@@ -1933,6 +1930,57 @@ class Impacted(unittest.TestCase):
                                      capture_output=True, text=True)
             self.assertEqual(missing.returncode, 1)
             self.assertIn("is not a commit the checkout holds", missing.stderr)
+
+
+def setup_bazel_home_rc(root):
+    """The ~/.bazelrc setup-bazel writes in a job that tests, under root/home: home-rc.sh's lines,
+    then sandbox.bazelrc's. Returns its path."""
+    home = root / "home"
+    home.mkdir()
+    setup = HERE.parents[1] / "actions" / "setup-bazel"
+    env = {**os.environ, "HOME": str(home), "RUNNER_TEMP": str(root)}
+    subprocess.run(["bash", str(setup / "home-rc.sh")], env=env, check=True, capture_output=True, text=True)
+    sandbox = subprocess.run(["bash", str(setup / "sandbox-rc.sh")], env=env, check=True,
+                             capture_output=True, text=True).stdout
+    home_rc = home / ".bazelrc"
+    home_rc.write_text(home_rc.read_text() + sandbox)
+    return home_rc
+
+
+class CiConfig(unittest.TestCase):
+    """A test leg's `bazel test --config=ci` keeps going after a failure: one target's failure to
+    build or to run stops no other target, so one run reports every failing test. The rc files are
+    the ones the leg's Bazel reads: the checkout's .bazelrc and the ~/.bazelrc setup-bazel writes."""
+
+    ON = {"--keep_going", "-k", "--keep_going=true", "--keep_going=yes", "--keep_going=1"}
+    OFF = {"--nokeep_going", "--keep_going=false", "--keep_going=no", "--keep_going=0"}
+
+    def keeps_going(self, rc_texts):
+        """Whether a `bazel test --config=ci` over these rc files keeps going: a ci line of a
+        command test reads turns it on, and no line it reads turns it off."""
+        on = off = False
+        for text in rc_texts:
+            for line in text.splitlines():
+                words = shlex.split(line, comments=True)
+                if not words:
+                    continue
+                command, _, config = words[0].partition(":")
+                if command not in ("always", "common", "build", "test"):
+                    continue
+                on |= config == "ci" and bool(self.ON.intersection(words[1:]))
+                off |= bool(self.OFF.intersection(words[1:]))
+        return on and not off
+
+    def test_a_ci_run_keeps_going_after_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = setup_bazel_home_rc(Path(tmp)).read_text()
+        workspace = (HERE.parents[2] / ".bazelrc").read_text()
+        line = "build:ci --keep_going\n"
+        self.assertIn(line, workspace)
+        self.assertTrue(self.keeps_going([workspace, home]))
+        # Negative controls: the check fails without the line, and where a later line turns it off.
+        self.assertFalse(self.keeps_going([workspace.replace(line, ""), home]))
+        self.assertFalse(self.keeps_going([workspace, home + "test:ci --nokeep_going\n"]))
 
 
 def tearDownModule():
