@@ -375,7 +375,9 @@ jobs:
     # failure cut, and on the first attempt of the merge bot's staging push, as private-names;
     # workflow_paths.py holds this name and if:.
     name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1') && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: ((github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1')) || github.event_name == 'schedule'
+    if: >-
+      ((github.event_name == 'merge_group' || github.event_name == 'push' && github.run_attempt == '1'))
+      || github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -445,7 +447,14 @@ jobs:
   # shared with the other two test jobs, which name them by their anchors.
   test-arm64:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-arm64') }}
+    if: >-
+      ${{ !cancelled()
+      && needs.targets.result == 'success'
+      && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check')
+      && (github.event_name != 'workflow_dispatch'
+      || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
+      || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
+      || inputs.job == 'test-arm64') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-arm64-{0}', matrix.leg)] }}
     strategy:
@@ -463,7 +472,14 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        command: >-
+          postgres
+          -c fsync=off
+          -c full_page_writes=off
+          -c synchronous_commit=off
+          -c max_connections=1055
+          -c max_prepared_transactions=10
+          -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -511,10 +527,7 @@ jobs:
         name: Read the Go version go.work names
         if: steps.restores.outputs.empty != 'true'
         run: bash .github/actions/setup-bazel/go-version.sh --output
-      # go-daemon, then go-envoy-test, for the tests that run the host go: the daemon module's
-      # api_census_test, supervise_table_pins_test and textcheck_go_list_test,
-      # and the envoy module's command builds: callout_check_stack_test's stack, and
-      # core_natslive_test's and gcp_natslive_test's Dispatch and listener. Restored before
+      # go-daemon, then go-envoy-test, for the tests that run the host go. Restored before
       # setup-bazel and any module download, and passed at one fixed path (GOCACHE in the leg's
       # runtime.bazelrc). All are external, so a pull request's leg restores none of these
       # (ci-leg.sh restores' host-go says why).
@@ -756,7 +769,15 @@ jobs:
   # reads the listener image, the last leg holds every such test and builds that image itself.
   test-x86_64:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}
+    if: >-
+      ${{ !cancelled()
+      && needs.targets.result == 'success'
+      && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check')
+      && (github.event_name != 'workflow_dispatch'
+      || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
+      || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
+      || inputs.job == 'test-x86_64'
+      || (inputs.two-builds-previous != '' && inputs.job == '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-x86_64-{0}', matrix.leg)] }}
     strategy:
@@ -793,12 +814,9 @@ jobs:
       - *selection
       - *restores
       - *setup-go
-      # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go:
-      # forced_order_daemon_test's and forced_order_intake_test's `go test -C packages/daemon`
-      # (go-daemon), and the two-build wrappers' Dispatch builds (go-envoy-test). pi-legion's lanes run
-      # the declared go, with caches of their own, or no go. Restored before setup-bazel and any
-      # module download; setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the tests
-      # (.bazelrc's test:ci --test_env=GOCACHE).
+      # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go. Restored
+      # before setup-bazel and any module download; setup-bazel's export-go-env hands their GOCACHE
+      # and GOMODCACHE to the tests (.bazelrc's test:ci --test_env=GOCACHE).
       - if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -928,7 +946,14 @@ jobs:
   # part is empty skips its setup, as on the arm64 legs.
   test-browser:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-browser') }}
+    if: >-
+      ${{ !cancelled()
+      && needs.targets.result == 'success'
+      && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check')
+      && (github.event_name != 'workflow_dispatch'
+      || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
+      || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
+      || inputs.job == 'test-browser') }}
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
@@ -987,7 +1012,11 @@ jobs:
     # check run. ci-ok posts only once the scan ended, and on the merge bot's staging push, where the
     # bot reads ci-ok alone, the verdict fails unless the scan ran and succeeded.
     needs: [gate, targets, pr-title, build, test-arm64, test-x86_64, test-browser, daily-report, private-names]
-    if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
+    if: >-
+      ${{ (github.event_name == 'merge_group' && always() || !cancelled())
+      && (github.event_name != 'workflow_dispatch'
+      || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
+      || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:

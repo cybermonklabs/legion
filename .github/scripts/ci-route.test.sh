@@ -116,18 +116,21 @@ BUILD_GRAPH_IF = "${{ !cancelled() && matrix.leg == 1 }}"
 TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' "
                 "|| github.triggering_actor == 'sjawhar-agent[bot]'))")
 # private-names' condition, which the broken copies narrow and widen.
-PRIVATE_NAMES_IF = ("    if: ((github.event_name == 'merge_group' || github.event_name == 'push' && "
-                    "github.run_attempt == '1')) || github.event_name == 'schedule'")
+PRIVATE_NAMES_IF = ("    if: >-\n"
+                    "      ((github.event_name == 'merge_group' || github.event_name == 'push' && "
+                    "github.run_attempt == '1'))\n      || github.event_name == 'schedule'")
 # The gate's clause of each test job's `if:`, which on a pull request starts the job only where the
 # gate decided check, and the end of build's, which starts it there alone; the broken copies take
 # them out.
 DECIDED = "(github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && "
+DECIDED_LINE = "      && " + DECIDED.removesuffix(" && ") + "\n"
 BUILD_DECIDED = "github.event_name == 'pull_request' && needs.gate.outputs.decision == 'check' }}"
 
 
 def job_head(job):
     """A test job of ci.yaml from its key to its `if:`'s dispatch clause, which the file holds once."""
-    return f"  {job}:\n    needs: [gate, targets]\n    if: ${{{{ !cancelled() && needs.targets.result == 'success' && {DECIDED}("
+    return (f"  {job}:\n    needs: [gate, targets]\n    if: >-\n      ${{{{ !cancelled()\n"
+            f"      && needs.targets.result == 'success'\n{DECIDED_LINE}      && (")
 
 
 def legs_needs(counts):
@@ -578,7 +581,7 @@ class Routes(unittest.TestCase):
                          ["the conditions start ['test-x86_64'], the readers owe "
                           "['test-arm64', 'test-browser', 'test-x86_64']"])
         # test-x86_64 forgets the gate's decision: it starts on a held run, whose readers owe nothing.
-        document = mutate((job_head("test-x86_64"), job_head("test-x86_64").replace(DECIDED, "")))
+        document = mutate((job_head("test-x86_64"), job_head("test-x86_64").replace(DECIDED_LINE, "")))
         self.assertEqual(self.manifest_faults(document, cases[f"pull request labeled {HELD}"], module.started_jobs),
                          ["the conditions start ['test-x86_64'], the readers owe []"])
 
@@ -669,7 +672,7 @@ class Routes(unittest.TestCase):
         # earlier decision `test` start on no checked run.
         held = next(case for case in CASES if case.name == f"pull request labeled {HELD}")
         pull = next(case for case in CASES if case.name == "pull request")
-        broken = mutate((job_head("test-arm64"), job_head("test-arm64").replace(DECIDED, "")))
+        broken = mutate((job_head("test-arm64"), job_head("test-arm64").replace(DECIDED_LINE, "")))
         self.assertEqual(started(broken, held, False)["test-arm64"], "success")
         broken = mutate((BUILD_DECIDED, "github.event_name == 'pull_request' }}"))
         self.assertEqual(started(broken, held, False)["build"], "success")
@@ -696,7 +699,7 @@ class Routes(unittest.TestCase):
         # no merge group.
         group = next(case for case in CASES if case.name == "merge group")
         prefix = job_head("test-arm64")
-        broken = mutate((prefix + "github.event_name != 'workflow_dispatch' || ", prefix))
+        broken = mutate((prefix + "github.event_name != 'workflow_dispatch'\n      || ", prefix))
         self.assertEqual(started(broken, group, False)["test-arm64"], "skipped")
 
     def test_missing_and_duplicate_graph_check_placements_are_caught(self):
@@ -765,7 +768,7 @@ class Routes(unittest.TestCase):
             ("test-arm64 forgets its named dispatch",
              [("|| inputs.job == 'test-arm64') }}", ") }}")], "named test-arm64 on a branch"),
             ("test-x86_64 forgets the release",
-             [("|| inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}",
+             [("|| inputs.job == 'test-x86_64'\n      || (inputs.two-builds-previous != '' && inputs.job == '')) }}",
                "|| inputs.job == 'test-x86_64') }}")], "release at a tag"),
             ("ci-ok without the train",
              [(f"|| {TRAIN_CLAUSE}) }}", ") }}")], "train by sjawhar"),
@@ -790,7 +793,7 @@ class Routes(unittest.TestCase):
             ("build on a held head",
              [(BUILD_DECIDED, "github.event_name == 'pull_request' }}")], f"pull request labeled {HELD}"),
             ("test-browser on an older head",
-             [(job_head("test-browser"), job_head("test-browser").replace(DECIDED, ""))], "pull request of an older head"),
+             [(job_head("test-browser"), job_head("test-browser").replace(DECIDED_LINE, ""))], "pull request of an older head"),
             ("build on the gate's earlier decision",
              [(BUILD_DECIDED, BUILD_DECIDED.replace("'check'", "'test'"))], "pull request"),
             ("test-x86_64 on the gate's earlier decision",
@@ -2088,7 +2091,7 @@ class Verdict(unittest.TestCase):
                     if step.get("name") == "Judge every job of this run")
         return runs(step, Evaluator(case.context(document), **status), f"ci-ok judge {case.name}")
 
-    JOB_IF = "${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch'"
+    JOB_IF = "${{ (github.event_name == 'merge_group' && always() || !cancelled())\n      && (github.event_name != 'workflow_dispatch'"
     JUDGE_IF = "- name: Judge every job of this run\n        if: ${{ github.event_name == 'merge_group' && always() || !cancelled() }}\n"
 
     def test_a_cancelled_run_starts_no_verdict_and_a_failed_one_does(self):
@@ -3085,7 +3088,7 @@ class Gate(unittest.TestCase):
         verdictless = mutate(("decision: ${{ steps.gate.outputs.decision }}", "decision: ${{ steps.gate.outputs.verdict }}"))
         self.assertEqual({fault[:2] for fault in self.pull_request_faults(verdictless)},
                          {("check", "starts no"), ("stale", "passes ci-ok"), ("held", "passes ci-ok")})
-        widened = mutate((job_head("test-arm64"), job_head("test-arm64").replace(DECIDED, "")))
+        widened = mutate((job_head("test-arm64"), job_head("test-arm64").replace(DECIDED_LINE, "")))
         self.assertEqual({fault[0] for fault in self.pull_request_faults(widened) if fault[1] == "starts"},
                          {"stale", "held"})
         checkless = mutate(("(needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)')", "'ci-ok'"),
