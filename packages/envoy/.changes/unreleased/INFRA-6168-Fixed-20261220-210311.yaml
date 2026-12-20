@@ -1,12 +1,12 @@
 kind: Fixed
 body: |-
   Dispatch no longer names a private project to a reader who cannot see it through another project's
-  Legion daemon. An attestation's writer (GET and PUT /issues/{key}/attestations) and an issue event's
-  actor (the issue event feeds of /api/v1 and /api/v2, GET /api/v1/events/log, GET /api/v2/events and
-  GET /api/v2/events/pages) that is the session legion-daemon:<P> is answered as the session
-  legion-daemon to a reader who cannot see project P. An issue event feed's ETag also covers the
-  projects the reader can see, and the feed keeps no answer for a page that names another project's
-  daemon.
+  Legion daemon. An attestation's writer (GET and PUT /issues/{key}/attestations, a keyed repeat of the
+  PUT included) and an issue event's actor (the issue event feeds of /api/v1 and /api/v2,
+  GET /api/v1/events/log, GET /api/v2/events and GET /api/v2/events/pages) that is the session
+  legion-daemon:<P> is answered as the session legion-daemon to a reader who cannot see project P. An
+  issue event feed's ETag also covers the projects the reader can see, and the feed keeps no answer for
+  a page that names another project's daemon.
 time: 2026-12-20T21:03:11Z
 custom:
   Issue: INFRA-6168

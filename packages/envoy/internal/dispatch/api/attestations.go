@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -129,6 +130,27 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 	record := written.Record()
 	record.Writer = visibleActor(viewer, record.Writer)
 	WriteJSON(w, http.StatusOK, record)
+}
+
+// visibleStoredAttestation is the PUT's ReplayFor: the attestation a keyed repeat's key kept, its
+// writer as the repeat's caller may see it (visibleActor). The key kept the answer its first
+// caller was written, and a repeat can come from another credential of the same login, which may
+// not see the project whose daemon that writer is.
+func (s *server) visibleStoredAttestation(r *http.Request, stored []byte) ([]byte, error) {
+	var record model.AttestationRecord
+	if err := json.Unmarshal(stored, &record); err != nil {
+		return nil, fmt.Errorf("read the kept attestation answer: %w", err)
+	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		return nil, err
+	}
+	visible := visibleActor(viewer, record.Writer)
+	if visible == record.Writer {
+		return stored, nil
+	}
+	record.Writer = visible
+	return encodeListAnswer(record)
 }
 
 // listIssueAttestations answers GET /issues/{key}/attestations: every attestation of the issue, of

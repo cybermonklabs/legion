@@ -524,6 +524,10 @@ type routeRow struct {
 	// message is answered (keyedReread): the post read again as it stands now, so an edit or a
 	// delete since is in the answer. Nil for every other route.
 	Reread keyedReread
+	// ReplayFor is how a repeat of a keyed write answers its kept success for the repeat's own
+	// caller (keyedReplayFor), on a route whose answer depends on what its caller may see. Nil
+	// for every other route, whose repeat is answered the kept bytes.
+	ReplayFor keyedReplayFor
 	// Resumes and RefuseKey describe a keyed write with individually committed steps.
 	Resumes   bool
 	RefuseKey func(http.ResponseWriter, *http.Request, error, json.RawMessage)

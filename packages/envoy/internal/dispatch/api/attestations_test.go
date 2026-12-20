@@ -170,6 +170,43 @@ func TestAnAttestationWriterIsAnsweredAsTheCallerMaySeeIt(t *testing.T) {
 			}
 		})
 	}
+
+	// A keyed repeat is answered the key's kept answer, shaped for the repeat's own caller: both
+	// daemons' tokens belong to one person, so they share that person's keys, and the issue's
+	// daemon repeating the private project's daemon's keyed write is replayed it with the writer
+	// it cannot see answered as the session legion-daemon.
+	t.Run("a keyed repeat answers the writer as its own caller may see it", func(t *testing.T) {
+		path := "/api/v2/issues/" + issue + "/attestations/1/a/d/1"
+		body := attestationBody(nil, uuid.NewString(), "pass")
+		keyed := func(t *testing.T, token string) (model.AttestationRecord, bool) {
+			t.Helper()
+			request := rig.caller.presenting(t, http.MethodPut, path, token, body)
+			request.Header.Set("Idempotency-Key", "private-daemon-attestation-of-d")
+			response := rig.serve(request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s's keyed write: status=%d body=%s, want 200", token, response.Code, response.Body.String())
+			}
+			return decodeBody[model.AttestationRecord](t, response), replayed(response)
+		}
+		first, firstReplayed := keyed(t, privateDaemon)
+		if firstReplayed || first.Writer.ID != legionDaemonSessionPrefix+privateTestProject {
+			t.Fatalf("the first keyed write answers %s, replayed %t: want the private daemon's own write, run", asJSON(t, first), firstReplayed)
+		}
+		hiddenFirst := first
+		hiddenFirst.Writer = model.Actor{Kind: "session", ID: "legion-daemon"}
+		for _, repeat := range []struct {
+			token string
+			want  model.AttestationRecord
+		}{{issueDaemon, hiddenFirst}, {privateDaemon, first}} {
+			got, wasReplayed := keyed(t, repeat.token)
+			if !wasReplayed {
+				t.Errorf("%s's repeat was run again, want the key's kept answer replayed", repeat.token)
+			}
+			if !reflect.DeepEqual(got, repeat.want) {
+				t.Errorf("%s's repeat answers %s, want %s", repeat.token, asJSON(t, got), asJSON(t, repeat.want))
+			}
+		}
+	})
 }
 
 // Only the issue's daemon writes an attestation: a person, even the issue's assignee, and a

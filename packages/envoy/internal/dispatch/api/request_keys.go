@@ -191,6 +191,12 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 // route that resumes (answerHeldKey).
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
+// keyedReplayFor is a kept success's body as the caller of a repeat may see it. The key keeps the
+// answer its first request was written, which was shaped for that request's caller, and a repeat
+// can come from another credential of the same login, or after the caller's access changed. It
+// errs only for a kept body it cannot read.
+type keyedReplayFor func(s *server, r *http.Request, stored []byte) ([]byte, error)
+
 // keyedRoute is what the keyed layer knows of a keyed route. For a route that commits a recovery
 // point, it holds the route's keyedReplay, and whether a repeat resumes the route's write
 // (resumes), which a write made of steps that each commit does. A repeat of such a route whose
@@ -214,6 +220,9 @@ type keyedRoute struct {
 	// reread is the route's row of keyedRereads, which keyedWrites sets; nil for a route that
 	// rereads no post.
 	reread keyedReread
+	// replayFor is the route's ReplayFor, which keyedWrites sets; nil for a route whose repeat is
+	// answered its kept bytes.
+	replayFor keyedReplayFor
 }
 
 // keyedReplays lists the /api/v1 routes whose write commits a recovery point: writes that also
@@ -475,7 +484,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	if s.deps.TestHooksEnabled {
 		run = s.slowedByTestHook(handler)
 	}
-	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
+	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, replayFor: mounted.ReplayFor, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := base
 		if mounted.KeyedFor != nil {
@@ -1511,8 +1520,9 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 }
 
 // replayStoredAnswer answers a repeat with the first request's stored answer: its status, every
-// header its handler set, and its body, whose write_recipients alone is read again
-// (refreshWriteRecipients); on /api/v1, with the Link the first answer carried, from
+// header its handler set, and its body, whose write_recipients is read again
+// (refreshWriteRecipients) and which a route's replayFor shapes for this request's caller where it
+// is a success; on /api/v1, with the Link the first answer carried, from
 // the values its handler recorded for it (recordStoredSuccessorValues). The read of the row keeps
 // those values apart from the headers (readHeldRequestKey), so the two steps can run in either
 // order and no stored value reaches the client. held has a stored status (keyAnswered, or a kept
@@ -1526,10 +1536,19 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 // (answerNotKept, packages/contracts). Each ANSWER_NOT_KEPT is refused through the route's refuse,
 // with the row's point, which is this request's: the key's digest matched.
 func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, ended bool) {
+	body := held.response
+	if stored := held.storedSuccess(); stored != nil && !ended && route.replayFor != nil {
+		viewed, err := route.replayFor(s, r, stored)
+		if err != nil {
+			s.refuseKeyed(w, r, route, err, nil)
+			return
+		}
+		body = viewed
+	}
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
-		body := s.refreshWriteRecipients(r.Context(), held.response)
+		body = s.refreshWriteRecipients(r.Context(), body)
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
 			recipients = s.replayedWriteRecipients(r.Context(), recipients)
