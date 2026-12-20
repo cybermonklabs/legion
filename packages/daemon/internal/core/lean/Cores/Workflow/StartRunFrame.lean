@@ -557,8 +557,22 @@ theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAt
   repeat' rf_step
 
 /-- The owner's sign-offs move tasks on through `moveOn` and write no open run (INFRA-6532 S4). -/
+theorem Rf.signOffLoop {st : Stepping} (h : Rf X G st) : Rf X G (signOffLoop st) := by
+  ok_unfold [Workflow.signOffLoop, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' rf_step
+
+theorem Rf.settleAttestationOf {settled : State} {t : Task} {st : Stepping} (h : Rf X G st) :
+    Rf X G (settleAttestationOf settled t st) := by
+  ok_unfold [Workflow.settleAttestationOf]
+  repeat' rf_step
+
+theorem Rf.resettleMoved {settled : State} {moved : List String} {st : Stepping} (h : Rf X G st) :
+    Rf X G (resettleMoved settled moved st) := by
+  ok_unfold [Workflow.resettleMoved]
+  repeat' rf_step
+
 theorem Rf.settleSignOffs {st : Stepping} (h : Rf X G st) : Rf X G (settleSignOffs st) := by
-  ok_unfold [Workflow.settleSignOffs, Std.Legacy.Range.forIn_eq_forIn_range']
+  ok_unfold [Workflow.settleSignOffs]
   repeat' rf_step
 
 /-- The run end keeps only runs of its input: the runs it finds over leave `OpenRuns` (`RunsEnded`). -/

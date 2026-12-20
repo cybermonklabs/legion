@@ -1,5 +1,6 @@
 import Cores.Workflow.StartAgentMove
 import Cores.Workflow.AcceptedMark
+import Cores.Workflow.SignOffResettle
 
 /-!
 # The per-agent invariant through a settle
@@ -328,13 +329,13 @@ theorem index_lt_of_signedOff {s : State} {l : List Task} {i : Nat} (h : signedO
     from Prod.ext rfl (stepAt_nil rfl)] at h
   simp at h
 
-/-- The owner's sign-offs keep the invariant, where every move on keeps it: each task signed off at its acceptance
-moves on (`moveOn`), and the pass changes nothing else (INFRA-6532 S4). -/
-theorem settleSignOffs_keeps_of
+/-- The sign-off pass's loop keeps the invariant, where every move on keeps it: each task signed off at its acceptance
+moves on (`moveOn`), and the loop changes nothing else (INFRA-6532 S4). -/
+theorem signOffLoop_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
-    (st : Stepping) (h : AgentInv st.s) : AgentInv (settleSignOffs st).s := by
-  unfold settleSignOffs
+    (st : Stepping) (h : AgentInv st.s) : AgentInv (signOffLoop st).s := by
+  unfold signOffLoop
   dsimp only [Id.run, pure, bind]
   split
   · exact h
@@ -354,6 +355,18 @@ theorem settleSignOffs_keeps_of
   try dsimp only [ForInStep.value]
   rw [acceptedMove_s]
   exact hmove _ _ _ _ _ (index_lt_of_signedOff hs) hb
+
+/-- The owner's sign-offs keep the invariant, where every move on keeps it: the loop, then the re-settle of the tasks it
+moved, which rejoins tasks (`rejoin_calm`) and moves tasks on (INFRA-6532 S4). -/
+theorem settleSignOffs_keeps_of
+    (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
+      ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
+    (st : Stepping) (h : AgentInv st.s) : AgentInv (settleSignOffs st).s :=
+  SignOffResettle.settleSignOffs_induct (fun b => AgentInv b.s) st h.2.2 (signOffLoop_keeps_of hmove st h)
+    fun _ hN hM =>
+      SignOffResettle.resettleMoved_induct (fun b => AgentInv b.s) (fun x ti hK _ => calm_keeps (rejoin_calm x ti) hK)
+        (fun x ti c n w _ hK hti _ _ _ _ _ => by rw [acceptedMove_s]; exact hmove x ti c n w hti hK)
+        _ _ hN hM (signOffLoop_keeps_of hmove st h)
 
 /-! ## The return pass -/
 

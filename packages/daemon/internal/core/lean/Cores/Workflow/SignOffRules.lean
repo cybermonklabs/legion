@@ -383,6 +383,25 @@ theorem entry_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} 
     · exact hout _ (h2 hh hc) rfl rfl
   · exact hout _ (h1 hh) rfl rfl
 
+/-- **The sign-off's move of a task with no wait leaves it waiting for its attestation only where the merge's gate
+held it**, and then at the place it stood at, with its line kept (`SignOffResettle.moveOn_wait`). -/
+theorem signOffOne_held_of_wait {k : Nat} {X Y : Stepping} (hk : k < X.s.tasks.length)
+    (hN : (X.s.tasks.map (·.id)).Nodup) (h : SignOffOne k X Y)
+    (hs : SignedOff X.s (X.s.tasks.getD k default))
+    (hw : (Y.s.tasks.getD k default).wait = WaitAttestation) :
+    (Y.s.tasks.getD k default).«at» = (X.s.tasks.getD k default).«at» ∧
+      (Y.s.tasks.getD k default).line = (X.s.tasks.getD k default).line := by
+  cases hp : (passAttested X k).1
+  · exfalso
+    obtain ⟨-, effs, hM, hE⟩ := (h.1 hs).1 hp
+    have hmv : Y.s = (moveOn X k (Accepted X.s (X.s.tasks.getD k default)) default
+        (AcceptanceEnd X.s (X.s.tasks.getD k default))).s :=
+      (movesFrom_unique hM (moveOn_moves X k _ default _ (passAttested_attests X k) hk hN hp)).1
+    rw [hmv] at hw
+    exact absurd ((SignOffResettle.moveOn_wait hk hN hs.2.2.1 hw).1 hp) (by simp [hp])
+  · rw [(h.1 hs).2 hp]
+    exact ⟨C5Reach.passAttested_at X k hk, C5Reach.passAttested_line X k hk⟩
+
 /-- `x + 1` is never `x`, overflow or not. -/
 theorem succ_ne_self (x : Int64) : x + 1 ≠ x := by
   intro h

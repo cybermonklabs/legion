@@ -733,15 +733,16 @@ theorem linked_of_shapes {x : Stepping} (hsh : x.s.tasks.map shape = s.tasks.map
   · have h := getD_shape hsh i
     exact ⟨(shape_eq h).1.symm, (shape_eq h).2.2.symm⟩
 
-/-- The owner's sign-offs, from a stepping whose tasks have the input's shapes (INFRA-6532 S4). -/
-theorem AccIn.settleSignOffs {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map (·.id)).Nodup)
-    (hsh : x.s.tasks.map shape = s.tasks.map shape) : AccIn s (settleSignOffs x) := by
-  unfold Workflow.settleSignOffs
+/-- The sign-off pass's loop, from a stepping whose tasks have the input's shapes (INFRA-6532 S4); it keeps the tasks'
+done too (`KeepsDone`). -/
+theorem AccIn.signOffLoop {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hsh : x.s.tasks.map shape = s.tasks.map shape) : AccIn s (signOffLoop x) ∧ KeepsDone x (signOffLoop x) := by
+  unfold Workflow.signOffLoop
   dsimp only [Id.run, pure, bind]
   split
-  · exact h
-  refine (forIn_range_inv (fun b : Stepping => AccIn s b ∧ KeepsDone x b) ⟨h, KeepsDone.refl x hN⟩
-    fun ti b hb => ?_).1
+  · exact ⟨h, KeepsDone.refl x hN⟩
+  refine forIn_range_inv (fun b : Stepping => AccIn s b ∧ KeepsDone x b) ⟨h, KeepsDone.refl x hN⟩
+    fun ti b hb => ?_
   obtain ⟨hb, hk⟩ := hb
   dsimp only [Id.run, pure, bind]
   split
@@ -767,6 +768,21 @@ theorem AccIn.settleSignOffs {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map
   try dsimp only [ForInStep.value]
   exact ⟨AccIn.acceptedMove (AccIn.moveOn hb) hT (fun e => e),
     KeepsDone.acceptedMove (KeepsDone.moveOn hk fun hd => absurd (hr.symm.trans hd) (by decide))⟩
+
+/-- The owner's sign-offs, from a stepping whose tasks have the input's shapes (INFRA-6532 S4): the loop, then the
+re-settle of the tasks it moved, which rejoins tasks and moves tasks of the input's lines on. -/
+theorem AccIn.settleSignOffs {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hsh : x.s.tasks.map shape = s.tasks.map shape) : AccIn s (settleSignOffs x) :=
+  have hL := AccIn.signOffLoop h hN hsh
+  (SignOffResettle.settleSignOffs_induct (fun b => AccIn s b ∧ KeepsDone x b) x hN hL fun _ hN' hM =>
+    SignOffResettle.resettleMoved_induct (fun b => AccIn s b ∧ KeepsDone x b)
+      (fun _ _ hK _ => ⟨AccIn.rejoinAttester hK.1, KeepsDone.rejoinAttester hK.2⟩)
+      (fun _ ti _ _ _ t hK hti _ hcur hr _ _ =>
+        ⟨AccIn.acceptedMove (AccIn.moveOn hK.1)
+            (by rw [← hcur]; exact linked_of_shapes (hK.2.shapes.trans hsh) hti) (fun e => e),
+          KeepsDone.acceptedMove (KeepsDone.moveOn hK.2 fun hd =>
+            absurd (hr.symm.trans ((congrArg (·.state) hcur).symm.trans hd)) (by decide))⟩)
+      _ _ hN' hM hL).1
 
 /-- The settle of the attestations, from a stepping whose tasks have the input's shapes: each task it moves out of an
 owner's acceptance is one of the tasks the rounds leave, of the input's line. -/

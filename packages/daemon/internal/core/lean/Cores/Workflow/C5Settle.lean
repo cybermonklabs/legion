@@ -525,6 +525,20 @@ theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOw
   repeat' adds_step
 
 /-- The sign-off pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
+theorem AddsOwes.signOffLoop {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (signOffLoop x) := by
+  ok_unfold [Workflow.signOffLoop]
+  repeat' adds_step
+
+theorem AddsOwes.settleAttestationOf {settled : State} {t : Task} {a x : Stepping} (h : AddsOwes a x) :
+    AddsOwes a (settleAttestationOf settled t x) := by
+  ok_unfold [Workflow.settleAttestationOf]
+  repeat' adds_step
+
+theorem AddsOwes.resettleMoved {settled : State} {moved : List String} {a x : Stepping} (h : AddsOwes a x) :
+    AddsOwes a (resettleMoved settled moved x) := by
+  ok_unfold [Workflow.resettleMoved]
+  repeat' adds_step
+
 theorem AddsOwes.settleSignOffs {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleSignOffs x) := by
   ok_unfold [Workflow.settleSignOffs]
   repeat' adds_step

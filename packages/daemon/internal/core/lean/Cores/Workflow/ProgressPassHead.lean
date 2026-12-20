@@ -974,9 +974,26 @@ theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestatio
   ok_unfold [Workflow.settleAttestations]
   repeat' ph_step
 
-/-- The sign-off pass: a move (`moveOn`, then `acceptedMove`) of each task signed off at its acceptance. -/
+/-- The sign-off pass's loop: a move (`moveOn`, then `acceptedMove`) of each task signed off at its acceptance. -/
+theorem Ph.signOffLoop {st : Stepping} (h : Ph st) : Ph (signOffLoop st) := by
+  ok_unfold [Workflow.signOffLoop, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' ph_step
+
+/-- One task's attestation settle: a rejoin or a move (`moveOn`, then `acceptedMove`). -/
+theorem Ph.settleAttestationOf {settled : State} {t : Task} {st : Stepping} (h : Ph st) :
+    Ph (settleAttestationOf settled t st) := by
+  ok_unfold [Workflow.settleAttestationOf]
+  repeat' ph_step
+
+/-- The re-settle of the tasks the loop moved. -/
+theorem Ph.resettleMoved {settled : State} {moved : List String} {st : Stepping} (h : Ph st) :
+    Ph (resettleMoved settled moved st) := by
+  ok_unfold [Workflow.resettleMoved]
+  repeat' ph_step
+
+/-- The sign-off pass: its loop, then the re-settle of the tasks it moved. -/
 theorem Ph.settleSignOffs {st : Stepping} (h : Ph st) : Ph (settleSignOffs st) := by
-  ok_unfold [Workflow.settleSignOffs, Std.Legacy.Range.forIn_eq_forIn_range']
+  ok_unfold [Workflow.settleSignOffs]
   repeat' ph_step
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/

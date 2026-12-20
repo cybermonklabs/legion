@@ -851,6 +851,20 @@ theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
 
 /-- The owner's sign-offs (`settleSignOffs`, INFRA-6532 S4) move tasks on through `moveOn` and write nothing else a
 task's done reads. -/
+theorem KeepsPast.signOffLoop {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (signOffLoop x) := by
+  ok_unfold [Workflow.signOffLoop]
+  repeat' kp_step
+
+theorem KeepsPast.settleAttestationOf {settled : State} {t : Task} {a x : Stepping} (h : KeepsPast a x) :
+    KeepsPast a (settleAttestationOf settled t x) := by
+  ok_unfold [Workflow.settleAttestationOf]
+  repeat' kp_step
+
+theorem KeepsPast.resettleMoved {settled : State} {moved : List String} {a x : Stepping} (h : KeepsPast a x) :
+    KeepsPast a (resettleMoved settled moved x) := by
+  ok_unfold [Workflow.resettleMoved]
+  repeat' kp_step
+
 theorem KeepsPast.settleSignOffs {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settleSignOffs x) := by
   ok_unfold [Workflow.settleSignOffs]
   repeat' kp_step

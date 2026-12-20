@@ -1,6 +1,7 @@
 import Cores.Workflow.ProgressAttestPass
 import Cores.Workflow.SignOffEvent
 import Cores.Workflow.C5
+import Cores.Workflow.SignOffResettle
 
 /-!
 # The owner's sign-off keeps the invariant within a fact (INFRA-6532 S4)
@@ -32,17 +33,17 @@ theorem index_lt_of_stepAt {l : List Task} {i : Nat}
   rw [hd, stepAt_nil rfl] at h
   exact absurd h (by decide)
 
-/-- **The sign-off pass keeps every property of a stepping that its moves keep**: the move on of a task signed off at
-its acceptance (`moveOn`, at an index of the list, of a running task at a step), then the mark of the accepted place
+/-- **The sign-off pass's loop keeps every property of a stepping that its moves keep**: the move on of a task signed off
+at its acceptance (`moveOn`, at an index of the list, of a running task at a step), then the mark of the accepted place
 (`acceptedMove`). -/
-theorem settleSignOffs_of (K : Stepping → Prop)
+theorem signOffLoop_of (K : Stepping → Prop)
     (hMove : ∀ st ti c n w, K st → ti < st.s.tasks.length →
       (st.s.tasks.getD ti default).state = TaskRunning →
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
       K (moveOn st ti c n w))
     (hAcc : ∀ st p t n, K st → K (acceptedMove p t n st))
-    (st : Stepping) (h : K st) : K (settleSignOffs st) := by
-  unfold settleSignOffs
+    (st : Stepping) (h : K st) : K (signOffLoop st) := by
+  unfold signOffLoop
   dsimp only [Id.run, pure, bind]
   split
   · exact h
@@ -63,12 +64,37 @@ theorem settleSignOffs_of (K : Stepping → Prop)
   try dsimp only [ForInStep.value]
   exact hAcc _ _ _ _ (hMove _ _ _ _ _ hb (index_lt_of_stepAt hS.1) hS.2.1 hS.1)
 
-/-- **The sign-off pass keeps the invariant within a fact.** -/
+/-- The sign-off pass only adds effects, keeping their ids: its loop's moves, and the re-settle's rejoins and moves. -/
+theorem grows_settleSignOffs (st : Stepping) : ProgressEntry.Grows st (settleSignOffs st) :=
+  have hL : ProgressEntry.Grows st (signOffLoop st) :=
+    signOffLoop_of (ProgressEntry.Grows st)
+      (fun x ti c n w hx _ _ _ => hx.trans (ProgressEntry.grows_moveOn x ti c n w))
+      (fun x p t n hx => hx.trans (ProgressReport.grows_acceptedMove p t n x)) st (ProgressEntry.Grows.refl st)
+  SignOffResettle.settleSignOffs_of (ProgressEntry.Grows st) st hL fun _ =>
+    SignOffResettle.resettleMoved_of (ProgressEntry.Grows st)
+      (fun x ti hx => hx.trans (ProgressEntry.grows_rejoinAttester x ti))
+      (fun x ti c n w p t k hx =>
+        (hx.trans (ProgressEntry.grows_moveOn x ti c n w)).trans (ProgressReport.grows_acceptedMove p t k _))
+      _ _ _ hL
+
+/-- **The sign-off pass keeps the invariant within a fact**: its loop's moves, then the re-settle's rejoins
+(`ProgressEntry.rejoinAttester_keeps`) and moves of a running task at a step; where the counter wrapped, the pass only
+adds effects (`grows_settleSignOffs`). -/
 theorem settleSignOffs_keeps {P : List (String × Int64)} (st : Stepping) (h : ProgressEntry.Keeps P st) :
-    ProgressEntry.Keeps P (settleSignOffs st) :=
-  settleSignOffs_of (ProgressEntry.Keeps P)
-    (fun _ _ c n w hK hi hr hok => ProgressEntry.moveOn_keeps hK hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w)
-    (fun _ p t n hK => ProgressReport.acceptedMove_keeps hK p t n) st h
+    ProgressEntry.Keeps P (settleSignOffs st) := by
+  have hL : ProgressEntry.Keeps P (signOffLoop st) :=
+    signOffLoop_of (ProgressEntry.Keeps P)
+      (fun _ _ c n w hK hi hr hok => ProgressEntry.moveOn_keeps hK hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w)
+      (fun _ p t n hK => ProgressReport.acceptedMove_keeps hK p t n) st h
+  rcases h with hb | hi
+  · exact Or.inl (hb.grows (grows_settleSignOffs st))
+  · exact SignOffResettle.settleSignOffs_induct (ProgressEntry.Keeps P) st (ProgressReport.invAt_nodup hi) hL
+      fun _ hN hM => SignOffResettle.resettleMoved_induct (ProgressEntry.Keeps P)
+        (fun _ ti hK _ => ProgressEntry.rejoinAttester_keeps hK ti)
+        (fun _ _ c n w t hK hti _ hcur hr _ hok => ProgressReport.acceptedMove_keeps
+          (ProgressEntry.moveOn_keeps hK hti (Or.inl ⟨by rw [hcur]; exact hr, by rw [hcur]; exact hok⟩)
+            (fun _ hx _ => hx) c n w) _ t _)
+        _ _ hN hM hL
 
 /-- What the event `sign_off` answers (`signOff`): its refusal alone, from the state; or the sign-off pass over the
 state with the acceptance's row written, an acceptance that is the task's first step included. -/
@@ -96,8 +122,12 @@ theorem eventKeeps_signOff : EventKeeps step EventSignOff := by
   · exact ProgressEntry.Keeps.invAt (ProgressEntry.emit_keeps h0 _) hid
   · exact (settleSignOffs_keeps _ (ProgressEntry.rows_keeps h0 rows)).invAt hid
 
-/-- info: 'Workflow.ProgressSignOff.settleSignOffs_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleSignOffs_of
+/-- info: 'Workflow.ProgressSignOff.signOffLoop_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms signOffLoop_of
+/--
+info: 'Workflow.ProgressSignOff.grows_settleSignOffs' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms grows_settleSignOffs
 /-- info: 'Workflow.ProgressSignOff.settleSignOffs_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleSignOffs_keeps
 /-- info: 'Workflow.ProgressSignOff.signOff_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/

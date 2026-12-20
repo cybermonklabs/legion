@@ -574,6 +574,39 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
                       verdict := row.verdict, summary := row.summary, body := row.report } ended worked)
   return st
 
+/-- Go's `settleAttestationOf` (`core/workflow/attest.go`): the attestation settle of task `t` as `settled` holds it,
+the state the pass read: a task that implements nothing, its inputs ready, whose join is no longer current is joined
+again (`rejoinAttester`); a task that waits for its attestation at a step whose work stands moves on, or is joined again
+where that work is no report on its current join. It is the body `settleAttestations` runs over each task (inline
+there, as `settleBody` restates it); the sign-off pass runs it again for the tasks it moved (`resettleMoved`). -/
+def settleAttestationOf (settled : State) (t : Task) (st : Stepping) : Stepping := Id.run do
+  let (ti, _) := taskIndex st.s.tasks t.id
+  let (_, ready) := joinInputs settled.tasks t
+  if !implements t && ready &&
+      (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
+      !joinedCurrent settled.tasks t && t.«at» != 0 then
+    return rejoinAttester st ti
+  let (step, ok) := stepAt t t.«at»
+  if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
+    return st
+  let row := rowAt st.s.rows t.id t.«at» step.role
+  if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+    return st
+  let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
+  if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    return rejoinAttester st ti
+  if step.phase == Reviewing && !onMain t &&
+      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+        (!row.decision.person || row.commit != "" || row.record != "")) then
+    return st
+  let (word, writer) := handoffOf step.phase
+  let word := if writer != row.role then "" else word
+  let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+  let (ended, worked) := moveEnding st.s t step.phase row entry
+  return acceptedMove step.phase t st.effects.length
+    (moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+                    verdict := row.verdict, summary := row.summary, body := row.report } ended worked)
+
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570): a held completion's pull request that can change no
 more and does not hold its commit (closed without merging, or merged, into any branch, at another head) ends the hold
 of the task at `ti` as the refusal the completion would have had then (`reason`, the words of that refusal). The
@@ -1134,20 +1167,20 @@ def acceptedReport (s : State) (t : Task) : Handoff :=
     { word, version := row.version, role := row.role, session := row.session, head := row.commit,
       verdict := row.verdict, summary := row.summary, body := row.report }
 
-/-- The owner's sign-off (INFRA-6532 S4, written in the copy first; today the engine's `signOff`,
-`workflow/engine.go:3764-3851`, through `transition` on `TriggerSignOff`). Where the tree does not linger and no hold
-on the acceptance holds it (`signOffHeld`), each task signed off (`signedOff`), in task order, moves on carrying the
-report of the step it accepted (`acceptedReport`), the run of its acceptance ended passed, with no phase-finished
-notice (the engine's `noticeFor` tells none of a sign-off, `workflow/engine.go:4802-4803`), and the start of the step
-it enters names the place of the step it accepted (`acceptedMove` from the acceptance, `markAccepted`). On a plan that
-attests the move is `moveOn`'s too: `passAttested` writes the task's passed and joined heads and holds a task that
-merges at the merge's gate, where it waits for its attestation at the acceptance (the review of
-cybermonklabs/legion#11047, M1: the core takes the sign-off's move on every plan). A hold refuses every sign-off, and
-a task that stands anywhere else is left. -/
-def settleSignOffs (st : Stepping) : Stepping := Id.run do
+/-- The sign-off pass's loop (INFRA-6532 S4; Go's loop in `settleSignOffs`, `core/workflow/settle.go`), and the ids of
+the tasks it moved, in task order (Go's `moved`). Where the tree does not linger and no hold on the acceptance holds it
+(`signOffHeld`), each task signed off (`signedOff`), in task order, moves on carrying the report of the step it accepted
+(`acceptedReport`), the run of its acceptance ended passed, with no phase-finished notice (the engine's `noticeFor`
+tells none of a sign-off, `workflow/engine.go:4802-4803`), and the start of the step it enters names the place of the
+step it accepted (`acceptedMove` from the acceptance, `markAccepted`). On a plan that attests the move is `moveOn`'s
+too: `passAttested` writes the task's passed and joined heads and holds a task that merges at the merge's gate, where it
+waits for its attestation at the acceptance (the review of cybermonklabs/legion#11047, M1: the core takes the
+sign-off's move on every plan). A hold refuses every sign-off, and a task that stands anywhere else is left. -/
+def signOffWalk (st : Stepping) : Stepping × List String := Id.run do
   if st.s.lingers || signOffHeld st.s then
-    return st
+    return (st, [])
   let mut st := st
+  let mut moved : List String := []
   for ti in [0:st.s.tasks.length] do
     let t := st.s.tasks.getD ti default
     if !signedOff st.s t then
@@ -1157,7 +1190,34 @@ def settleSignOffs (st : Stepping) : Stepping := Id.run do
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (_, worked) := endingOf st.s t Accepting row entry
     st := acceptedMove step.phase t st.effects.length (moveOn st ti (acceptedReport st.s t) default worked)
+    moved := moved ++ [t.id]
+  return (st, moved)
+
+/-- The stepping the sign-off pass's loop leaves. -/
+def signOffLoop (st : Stepping) : Stepping := (signOffWalk st).1
+
+/-- The ids of the tasks the sign-off pass's loop moved, in task order. -/
+def signOffMoved (st : Stepping) : List String := (signOffWalk st).2
+
+/-- The attestation settle of each task the sign-off pass moved, as `settled`, the state the pass left, holds it (Go's
+tail of `settleSignOffs`). -/
+def resettleMoved (settled : State) (moved : List String) (st : Stepping) : Stepping := Id.run do
+  let mut st := st
+  for id in moved do
+    let (t, ok) := taskOf settled.tasks id
+    if ok then
+      st := settleAttestationOf settled t st
   return st
+
+/-- The owner's sign-off pass of a `Settle` and of the event `sign_off` (Go's `settleSignOffs`): its loop
+(`signOffLoop`), then, on a plan that attests, the attestation settle again of each task the loop moved, on the state
+the loop left (`resettleMoved`): the pass records the accepted step's head as the task's joined head, which can leave a
+task that implements nothing with a join that is no longer current, and that task is joined again in the same pass
+(CHECK's route of 2026-12-20 07:20Z; Main's ruling). -/
+def settleSignOffs (st : Stepping) : Stepping :=
+  let out := signOffLoop st
+  let moved := signOffMoved st
+  if !out.s.attests || moved.isEmpty then out else resettleMoved out.s moved out
 
 /-- Go's `settle` (`settle.go`). -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=

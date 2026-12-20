@@ -425,6 +425,20 @@ theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settle
   kept_unfold [Workflow.settleAttestations]
   repeat' kept_step
 
+theorem Kept.signOffLoop {st : Stepping} (h : Kept a st) : Kept a (signOffLoop st) := by
+  kept_unfold [Workflow.signOffLoop]
+  repeat' kept_step
+
+theorem Kept.settleAttestationOf {settled : State} {t : Task} {st : Stepping} (h : Kept a st) :
+    Kept a (settleAttestationOf settled t st) := by
+  kept_unfold [Workflow.settleAttestationOf]
+  repeat' kept_step
+
+theorem Kept.resettleMoved {settled : State} {moved : List String} {st : Stepping} (h : Kept a st) :
+    Kept a (resettleMoved settled moved st) := by
+  kept_unfold [Workflow.resettleMoved]
+  repeat' kept_step
+
 theorem Kept.settleSignOffs {st : Stepping} (h : Kept a st) : Kept a (settleSignOffs st) := by
   kept_unfold [Workflow.settleSignOffs]
   repeat' kept_step

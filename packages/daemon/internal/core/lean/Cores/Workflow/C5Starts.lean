@@ -804,6 +804,20 @@ theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
   ok_unfold [Workflow.settleAttestations]
   repeat' keeps_step
 
+theorem KeepsStarts.signOffLoop {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (signOffLoop x) := by
+  ok_unfold [Workflow.signOffLoop]
+  repeat' keeps_step
+
+theorem KeepsStarts.settleAttestationOf {settled : State} {t : Task} {a x : Stepping} (h : KeepsStarts a x) :
+    KeepsStarts a (settleAttestationOf settled t x) := by
+  ok_unfold [Workflow.settleAttestationOf]
+  repeat' keeps_step
+
+theorem KeepsStarts.resettleMoved {settled : State} {moved : List String} {a x : Stepping} (h : KeepsStarts a x) :
+    KeepsStarts a (resettleMoved settled moved x) := by
+  ok_unfold [Workflow.resettleMoved]
+  repeat' keeps_step
+
 theorem KeepsStarts.settleSignOffs {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (settleSignOffs x) := by
   ok_unfold [Workflow.settleSignOffs]
   repeat' keeps_step
