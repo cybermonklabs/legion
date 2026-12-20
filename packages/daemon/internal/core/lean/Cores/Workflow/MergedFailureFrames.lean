@@ -1650,10 +1650,10 @@ theorem implementationInputs_mview {a b : List Task} (h : b.map mview = a.map mv
 
 theorem onMainFailure_mview {s1 s2 : State} (hv : s1.tasks.map mview = s2.tasks.map mview) (ids : List String) :
     onMainFailure s1 ids = onMainFailure s2 ids := by
+  have hf : ∀ id, onMain (taskOf s1.tasks id).1 = onMain (taskOf s2.tasks id).1 :=
+    fun id => onMain_of_mview (taskOf_mview hv id).2
   unfold onMainFailure
-  congr 1
-  refine List.all_congr fun id _ => ?_
-  exact onMain_of_mview ((taskOf_mview hv.symm id).2)
+  simp only [hf]
 
 theorem githubDecides_mview {s1 s2 : State} (hv : s1.tasks.map mview = s2.tasks.map mview) (t : Task)
     (ids : List String) : githubDecides s1 t ids = githubDecides s2 t ids := by
@@ -1666,7 +1666,8 @@ theorem namedFailed_congr {s1 s2 : State} (ha : s1.attests = s2.attests) (hv : s
     unfold attestedInputs
     rw [ha, implementationInputs_mview hv.symm t]
   unfold namedFailed rowSendsBack reportFails
-  rw [hin, githubDecides_mview hv, githubDecides_mview hv]
+  rw [hin]
+  simp only [githubDecides_mview hv]
 
 theorem mergedFailure_congr {s1 s2 : State} {t : Task} {row : Row}
     (he : (entryRun s1.runs t.id row.place row.role).1.entry = (entryRun s2.runs t.id row.place row.role).1.entry)
