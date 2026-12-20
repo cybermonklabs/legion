@@ -1334,6 +1334,44 @@ func identifierTermStatsRefreshesOwed(projects []string) (string, bool) {
 	return "related-terms refreshes not committed for projects: " + strings.Join(projects, ", "), true
 }
 
+// identifierTermStatsRefreshOwedQuery is whether a related check owes a refresh of the one project
+// $2 (identifierTermStatsOwedSQL).
+var identifierTermStatsRefreshOwedQuery = `select exists (select from public.related_checks c where c.project_key = $2 and ` + identifierTermStatsOwedSQL + `)`
+
+// identifierTermStatsRefreshPending is what q's database still owes of the related-terms refresh of
+// project: the busy reason identifierTermStatsRefreshesOwed gives where a related check the serving
+// process recorded at or after served owes it (identifierTermStatsRefreshOwedQuery), and empty
+// otherwise.
+func identifierTermStatsRefreshPending(ctx context.Context, q r4FactReader, served time.Time, project string) (string, error) {
+	var owed bool
+	if err := q.QueryRow(ctx, identifierTermStatsRefreshOwedQuery, served, project).Scan(&owed); err != nil {
+		return "", fmt.Errorf("read whether a related check owes the related-terms refresh of project %s: %w", project, err)
+	}
+	if !owed {
+		return "", nil
+	}
+	reason, _ := identifierTermStatsRefreshesOwed([]string{project})
+	return reason, nil
+}
+
+// identifierAwaitTermStatsRefresh reads identifierTermStatsRefreshPending until it is empty, and
+// answers an error naming the project and the last reading once bound passes first.
+func identifierAwaitTermStatsRefresh(ctx context.Context, q r4FactReader, served time.Time, project string, bound time.Duration) error {
+	var pending string
+	var err error
+	identifierAwait(bound, func() bool {
+		pending, err = identifierTermStatsRefreshPending(ctx, q, served, project)
+		return err != nil || pending == ""
+	})
+	switch {
+	case err != nil:
+		return err
+	case pending != "":
+		return fmt.Errorf("waited %s for the related-terms refresh of project %s to commit; last reading: %s", bound, project, pending)
+	}
+	return nil
+}
+
 // identifierRelatedCheckRefreshOwed reports whether row, a related_checks row the window added, is a
 // check that started, or may have started (identifierRelatedCheckRefreshStarters), the refresh of a
 // project whose search_term_totals row the window's last snapshot (after) does not hold yet.
@@ -4286,6 +4324,63 @@ func TestIdentifierTermStatsOwedSQLWaitsOnlyForChecksTheServingProcessRecorded(t
 		if owed := n == 1; owed != c.owed {
 			t.Errorf("%s: owed=%t, want %t", c.name, owed, c.owed)
 		}
+	}
+}
+
+// TestIdentifierAwaitTermStatsRefreshWaitsForItsProjectsTotals holds the wait an actor-row seed
+// takes for its project's related-terms refresh (identifierAwaitTermStatsRefresh) to a real
+// database: a check the serving process recorded holds the wait until its project's totals row
+// commits, and a refresh that never commits fails the wait at its bound, naming the project; a
+// check of another project, and one an earlier process recorded, hold nothing.
+func TestIdentifierAwaitTermStatsRefreshWaitsForItsProjectsTotals(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the seed's database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, `
+		create table related_checks (project_key text not null, created_at timestamptz not null, search text, reason text);
+		create table search_term_totals (project_key text primary key);
+		insert into related_checks values
+			('IDRW', now() - interval '10 seconds', 'keywords_only', 'no_embedder'),
+			('IDRX', now() - interval '10 seconds', 'keywords_only', 'no_embedder'),
+			('IDRY', now() - interval '2 minutes', 'keywords_only', 'no_embedder')`); err != nil {
+		t.Fatalf("seed the related checks: %v", err)
+	}
+	var registered time.Time
+	if err := pool.QueryRow(ctx, `select now() - interval '1 minute'`).Scan(&registered); err != nil {
+		t.Fatalf("read the registration moment: %v", err)
+	}
+	for _, project := range []string{"IDRZ", "IDRY"} {
+		if pending, err := identifierTermStatsRefreshPending(ctx, pool, registered, project); err != nil || pending != "" {
+			t.Errorf("project %s: reading %q (%v), want nothing owed", project, pending, err)
+		}
+	}
+	err = identifierAwaitTermStatsRefresh(ctx, pool, registered, "IDRW", 500*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "waited 500ms for the related-terms refresh of project IDRW") {
+		t.Fatalf("a refresh that never commits must fail the wait at its bound, naming the project: %v", err)
+	}
+	t.Logf("a refresh that never commits fails the wait: %v", err)
+	committed := make(chan error, 1)
+	time.AfterFunc(300*time.Millisecond, func() {
+		_, err := pool.Exec(ctx, `insert into search_term_totals values ('IDRW')`)
+		committed <- err
+	})
+	waited := identifierAwaitTermStatsRefresh(ctx, pool, registered, "IDRW", 30*time.Second)
+	var stands bool
+	if err := pool.QueryRow(ctx, `select exists (select from search_term_totals where project_key = 'IDRW')`).Scan(&stands); err != nil {
+		t.Fatalf("read the project's totals row: %v", err)
+	}
+	if err := <-committed; err != nil {
+		t.Fatalf("commit the project's totals row: %v", err)
+	}
+	if waited != nil {
+		t.Fatalf("a refresh that commits within the bound must end the wait: %v", waited)
+	}
+	if !stands {
+		t.Fatal("the wait ended before the project's totals row committed")
 	}
 }
 

@@ -691,6 +691,11 @@ func (c *actorRowCase) buildArtifactRename(prefix string) identifierBuiltRequest
 
 func (c *actorRowCase) buildArtifactDelete(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
+	// The removal deletes the document's own search_term_queue row, the one its document_search
+	// insert queued (document_search_term_queue, 20261101182522_search_term_queue_triggers.up.sql:140-158
+	// at B 7e7470c1 and H), in its own transaction (artifact_removal.go:605 at B and H, :505 at W), so
+	// that row must stand before the window on every build.
+	c.awaitProjectTermStats()
 	// B and H remove only an untouched document, one made with no content (artifact_removal.go
 	// artifactIsUntouched), and refuse any other 409 ARTIFACT_NOT_UNTOUCHED.
 	doc := c.seedDoc("/api/v1/issues/"+issue.Key, c.docName("del"), "")
