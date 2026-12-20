@@ -145,3 +145,11 @@ go_test_part(
     ],
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
 )
+
+# The script mergewindowtest's Run and NewOrigin run, which that library holds in its data for
+# every test that imports it.
+# keep
+exports_files(
+    ["testdata/origin.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:__pkg__"],
+)
