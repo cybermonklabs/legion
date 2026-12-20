@@ -1,0 +1,198 @@
+package agentsession
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"unicode/utf8"
+)
+
+// EncodeState is a checkpoint's core_state: the encoding internal/core/leancodec writes and the
+// Lean copy reads (an int64 as 8 bytes little-endian, a bool as one byte, a count, an enum's value
+// or a length as an unsigned varint, a string as its length and UTF-8 bytes, a list as its length
+// and elements, a struct as its fields in declaration order), so the copy loads a checkpoint's own
+// bytes. Every string must be UTF-8, or Init refuses the state.
+func EncodeState(s State) []byte {
+	var w writer
+	w.int64(s.Seq)
+	w.string(s.Parent)
+	w.int64(s.Turn)
+	w.count(int(s.Phase))
+	w.count(int(s.Code))
+	w.int64(s.Step)
+	w.bool(s.Calling)
+	w.count(int(s.Cancel))
+	w.ints(s.Taken)
+	w.ints(s.Waiting)
+	w.count(len(s.Calls))
+	for _, c := range s.Calls {
+		w.string(string(c.ID))
+		w.count(int(c.Placement))
+		w.int64(c.Turn)
+		w.count(int(c.Status))
+		w.int64(c.Opened)
+		w.int64(c.Closed)
+	}
+	w.int64(s.Floor)
+	w.bool(s.Compacting)
+	w.string(s.Method)
+	w.int64(s.CoversTo)
+	w.count(int(s.Session))
+	w.count(int(s.EndCode))
+	w.bool(s.Lost)
+	return w.buf
+}
+
+// Init decodes a checkpoint's core_state; an empty one is a new session.
+func Init(state []byte) (State, error) {
+	if len(state) == 0 {
+		return State{}, nil
+	}
+	r := reader{buf: state}
+	s := State{
+		Seq:     r.int64(),
+		Parent:  r.string(),
+		Turn:    r.int64(),
+		Phase:   Phase(r.enum(uint64(Ending))),
+		Code:    TurnCode(r.enum(uint64(CodeRefusedLoop))),
+		Step:    r.int64(),
+		Calling: r.bool(),
+		Cancel:  CancelState(r.enum(uint64(Cancelled))),
+		Taken:   r.ints(),
+		Waiting: r.ints(),
+	}
+	if n := r.count(); n > 0 {
+		s.Calls = make([]Call, n)
+		for i := range s.Calls {
+			s.Calls[i] = Call{ID: CallID(r.string()), Placement: Placement(r.enum(uint64(PlaceDriver))), Turn: r.int64(),
+				Status: CallStatus(r.enum(uint64(Done))), Opened: r.int64(), Closed: r.int64()}
+		}
+	}
+	s.Floor = r.int64()
+	s.Compacting = r.bool()
+	s.Method = r.string()
+	s.CoversTo = r.int64()
+	s.Session = SessionState(r.enum(uint64(SessionClosed)))
+	s.EndCode = TurnCode(r.enum(uint64(CodeRefusedLoop)))
+	s.Lost = r.bool()
+	if r.err == nil && len(r.buf) > 0 {
+		r.err = fmt.Errorf("%d bytes remain after the state", len(r.buf))
+	}
+	if r.err != nil {
+		return State{}, fmt.Errorf("agentsession: core_state: %w", r.err)
+	}
+	return s, nil
+}
+
+type writer struct{ buf []byte }
+
+func (w *writer) int64(v int64) { w.buf = binary.LittleEndian.AppendUint64(w.buf, uint64(v)) }
+
+func (w *writer) bool(b bool) {
+	if b {
+		w.buf = append(w.buf, 1)
+	} else {
+		w.buf = append(w.buf, 0)
+	}
+}
+
+func (w *writer) count(n int) { w.buf = binary.AppendUvarint(w.buf, uint64(n)) }
+
+func (w *writer) string(s string) {
+	w.count(len(s))
+	w.buf = append(w.buf, s...)
+}
+
+func (w *writer) ints(xs []int64) {
+	w.count(len(xs))
+	for _, x := range xs {
+		w.int64(x)
+	}
+}
+
+// reader reads from the front of buf; the first read that fails sets err, and every later read
+// answers a zero value.
+type reader struct {
+	buf []byte
+	err error
+}
+
+func (r *reader) fail(err error) {
+	if r.err == nil {
+		r.err = err
+	}
+	r.buf = nil
+}
+
+func (r *reader) int64() int64 {
+	if len(r.buf) < 8 {
+		r.fail(errors.New("an int64 needs 8 bytes"))
+		return 0
+	}
+	v := int64(binary.LittleEndian.Uint64(r.buf))
+	r.buf = r.buf[8:]
+	return v
+}
+
+func (r *reader) bool() bool {
+	if len(r.buf) < 1 || r.buf[0] > 1 {
+		r.fail(errors.New("a bool is one byte, 0 or 1"))
+		return false
+	}
+	v := r.buf[0] == 1
+	r.buf = r.buf[1:]
+	return v
+}
+
+func (r *reader) varint() uint64 {
+	n, size := binary.Uvarint(r.buf)
+	if size <= 0 {
+		r.fail(errors.New("a count is a varint"))
+		return 0
+	}
+	r.buf = r.buf[size:]
+	return n
+}
+
+// count reads a length; every element takes a byte at least, so a length above the bytes that
+// remain is refused before anything is allocated for it.
+func (r *reader) count() int {
+	n := r.varint()
+	if n > uint64(len(r.buf)) {
+		r.fail(fmt.Errorf("a length of %d is more than the %d bytes that remain", n, len(r.buf)))
+		return 0
+	}
+	return int(n)
+}
+
+func (r *reader) enum(last uint64) uint64 {
+	v := r.varint()
+	if v > last {
+		r.fail(fmt.Errorf("the value %d is above the enum's last, %d", v, last))
+		return 0
+	}
+	return v
+}
+
+func (r *reader) string() string {
+	n := r.count()
+	if !utf8.Valid(r.buf[:n]) {
+		r.fail(errors.New("a string is UTF-8"))
+		return ""
+	}
+	s := string(r.buf[:n])
+	r.buf = r.buf[n:]
+	return s
+}
+
+func (r *reader) ints() []int64 {
+	n := r.count()
+	if n == 0 {
+		return nil
+	}
+	xs := make([]int64, n)
+	for i := range xs {
+		xs[i] = r.int64()
+	}
+	return xs
+}
