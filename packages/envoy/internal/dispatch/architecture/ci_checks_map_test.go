@@ -419,6 +419,33 @@ func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 	}
 }
 
+// A sync whose notes notes.Parse refuses still writes the map it read: its failure record moves
+// the head row to the commit's version, though the projection stays at the commit before.
+func TestASyncWhoseNotesFailStillMovesTheMapHead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	v1 := "checks:\n  test / test:\n    - go / unit\n"
+	v2 := "checks:\n  test / test:\n    - go / unit\n    - go / race\n"
+	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(v1)}
+	importer, database := newImporterFixture(t, fake)
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("the sync of %s: %v", commitOne, err)
+	}
+	requireMapHeadOf(t, database, v1, commitOne)
+
+	fake.commit = commitBroken
+	fake.files = map[string]string{"api.md": "x\n", "API.md": "duplicate\n"}
+	fake.ciChecks = new(v2)
+	source, err := importer.Sync(ctx, "CORE", archRepo)
+	if err == nil || source.LastError == nil || !strings.Contains(*source.LastError, "duplicate component id") {
+		t.Fatalf("the sync of %s, whose notes do not parse: %+v, %v; want duplicate component id", commitBroken, source, err)
+	}
+	if source.LastCommit == nil || *source.LastCommit != commitOne {
+		t.Fatalf("last_commit = %v, want the projection to stay at %s", source.LastCommit, commitOne)
+	}
+	requireMapHeadOf(t, database, v2, commitBroken)
+}
+
 // A sync whose write another write overtook (errSuperseded) stores no row and
 // moves no head row for the commit it read.
 func TestASupersededSyncStoresNoVersionOfTheMap(t *testing.T) {
@@ -816,6 +843,15 @@ func seedOPSSourceOn(t *testing.T, database *store.Store, branch string) {
 	}
 }
 
+// setOPSSourceEnabled enables or disables project OPS's source of archRepo.
+func setOPSSourceEnabled(t *testing.T, database *store.Store, enabled bool) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(),
+		`update architecture_sources set enabled = $1 where project_key = 'OPS'`, enabled); err != nil {
+		t.Fatalf("set OPS's source of %s enabled %t: %v", archRepo, enabled, err)
+	}
+}
+
 // requireMapHeadOf fails t unless archRepo's map head names the version whose text is content, at
 // commit.
 func requireMapHeadOf(t *testing.T, database *store.Store, content, commit string) {
@@ -942,10 +978,11 @@ func requireRetiredMapHead(t *testing.T, database *store.Store) {
 }
 
 // A map head that no enabled source on the repository's default branch can refresh proves nothing:
-// once the default branch is trunk, which no source imports, CORE's sync of main imports its
-// architecture, retires the head, so ReadHeads answers no map, and marks the check states of the
-// repository's open pull request; its next sync writes its newer read into the retired head and
-// marks nothing. A source on trunk then names trunk's version again.
+// once the default branch is trunk, whose one source (OPS's) is disabled, CORE's sync of main
+// imports its architecture, retires the head, so ReadHeads answers no map, and marks the check
+// states of the repository's open pull request; its next sync writes its newer read into the
+// retired head and marks nothing. Once OPS's source on trunk is enabled, it names trunk's version
+// again.
 func TestAMapHeadNoSourceOnTheDefaultBranchCanRefreshIsRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -964,6 +1001,8 @@ func TestAMapHeadNoSourceOnTheDefaultBranchCanRefreshIsRetired(t *testing.T) {
 
 	branch.moveBranch("trunk", commitOne)
 	branch.setDefaultBranch("trunk")
+	seedOPSSourceOn(t, database, "trunk")
+	setOPSSourceEnabled(t, database, false)
 	clock.Advance(time.Hour)
 	source, err := importer.Sync(ctx, "CORE", archRepo)
 	if err != nil || source.LastError != nil || source.LastCommit == nil || *source.LastCommit != commitOne {
@@ -985,7 +1024,7 @@ func TestAMapHeadNoSourceOnTheDefaultBranchCanRefreshIsRetired(t *testing.T) {
 		t.Fatalf("CORE's next sync marked %v, want nothing", marked)
 	}
 
-	seedOPSSourceOn(t, database, "trunk")
+	setOPSSourceEnabled(t, database, true)
 	if _, err := importer.Sync(ctx, "OPS", archRepo); err != nil {
 		t.Fatalf("OPS's sync of trunk: %v", err)
 	}

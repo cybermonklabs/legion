@@ -322,7 +322,7 @@ func TestARunGitHubDoesNotCountNeverDecidesWithoutAnEntry(t *testing.T) {
 		100: facts(prWorkflow, "pull_request", 1001, attempt(1, 0)),
 		300: facts(handWorkflow, "workflow_dispatch", 3003, attempt(1, 0)),
 	}
-	checkRows(t, []selectRow{
+	rows := []selectRow{
 		{
 			name: "LINUX-3358 with no entry passes from the pull request's run",
 			ask:  linuxName,
@@ -388,7 +388,16 @@ func TestARunGitHubDoesNotCountNeverDecidesWithoutAnEntry(t *testing.T) {
 			head: closedHead(t, "", shareSuites(), shareRuns()...),
 			want: answerWant{runs: []int64{shareSkippedRun}, conclusion: "skipped"},
 		},
-	})
+	}
+	for index, event := range []string{"push", "pull_request", "pull_request_review", "pull_request_target", "deployment", "deployment_status"} {
+		suite, run := int64(400+index), int64(40+index)
+		rows = append(rows, selectRow{
+			name: "a run of a " + event + " suite alone decides",
+			head: openHead(t, "", map[int64]Suite{suite: facts(ciWorkflow, event, 4000+suite, attempt(1, 0))}, ran(run, selectName, suite, "success", 0)),
+			want: answerWant{runs: []int64{run}, conclusion: "success"},
+		})
+	}
+	checkRows(t, rows)
 }
 
 func TestAWorkflowsEntrySelectsItsRunsWhateverTheirEvent(t *testing.T) {
@@ -629,6 +638,11 @@ func TestACopyOfAJobThatAPartialReRunDidNotRunCountsForNothing(t *testing.T) {
 			name: "a fail, its passing re-run, and a later partial re-run's copy of that pass",
 			head: openHead(t, "", three, ran(10, selectName, 100, "failure", 1), ran(11, selectName, 100, "success", 11), ran(12, selectName, 100, "success", 11)),
 			want: answerWant{runs: []int64{11}, conclusion: "success"},
+		},
+		{
+			name: "a fail with the start and end of an earlier pass of its name is no copy of it",
+			head: openHead(t, "", three, ran(10, selectName, 100, "success", 1), ran(11, selectName, 100, "failure", 1)),
+			want: answerWant{ciCase: CaseAmbiguous, says: []string{id(10), id(11), "attempt 1"}},
 		},
 	})
 }
