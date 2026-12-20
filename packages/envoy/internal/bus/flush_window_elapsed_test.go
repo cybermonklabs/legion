@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -18,13 +19,18 @@ import (
 // publish and flush with time left, which the server confirms.
 func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
+	// The client's windows arm each of their timeouts at the test's give-up, and none under
+	// -timeout 0 (clocktest.TimeoutsAtGiveUp), so the pin's wait for a connection ends where the
+	// test's own waits do. The flushes the row judges run on no window clock (confirmFlushed).
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithWindowClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
 	const subject = "notifications.team.spent-flush-window"
 	w := client.WindowUntil(nil).(*window)
+	// The window clock arms this wait at the give-up whatever its span; untilGiveUp's day under
+	// -timeout 0 is never armed.
 	if err := w.pin(untilGiveUp(t)); err != nil {
 		t.Fatalf("pin the window's connection: %v", err)
 	}
