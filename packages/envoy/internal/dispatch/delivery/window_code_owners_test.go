@@ -23,11 +23,13 @@ import (
 // codeOwnersGitHub is a fake of what a complete pass and a refresh read of each repository of the
 // reconcile: an empty merge queue at base, the open pull requests pulls, as the list and a direct
 // read answer them, the branch's rules, each CODEOWNERS file by its path at any commit, each pull
-// request's files, and each pull request itself, at the head moved names where it names one. slow,
-// when set, runs as each REST read of a pull request arrives, outside the fake's lock: the place
-// such a read takes its time on the reconcile's clock. It counts the reads of the CODEOWNERS files
-// and of each pull request's files, by number and by repository and number, and fails a read of a
-// team's members, which the window never makes. Every repository answers the same pull requests.
+// request's files (its whole body listing names where it names one; paged, per_page to a page with
+// a next link, where paged names it; first a 422 with failOnce's body where failOnce names one),
+// and each pull request itself, at the head moved names where it names one. slow, when set, runs
+// as each REST read of a pull request arrives, outside the fake's lock: the place such a read takes
+// its time on the reconcile's clock. It counts the reads of the CODEOWNERS files and of each pull
+// request's files, by number and by repository and number, and fails a read of a team's members,
+// which the window never makes. Every repository answers the same pull requests.
 type codeOwnersGitHub struct {
 	mu                sync.Mutex
 	rules             []any
@@ -40,6 +42,9 @@ type codeOwnersGitHub struct {
 	filesRefused      map[int]bool
 	fileReads         map[int]int
 	listed            map[string]int // reads of each pull request's files, by "owner/repo#number"
+	listing           map[int][]byte
+	paged             map[int][]any
+	failOnce          map[int][]byte
 	moved             map[int]string
 	noCommit          bool
 	slow              func()
@@ -166,6 +171,33 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		if g.filesRefused[number] {
 			w.WriteHeader(http.StatusForbidden)
 			mustEncode(t, w, map[string]any{"message": "Resource not accessible by integration"})
+			return
+		}
+		if body, ok := g.failOnce[number]; ok {
+			delete(g.failOnce, number)
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			if _, err := w.Write(body); err != nil {
+				t.Logf("write #%d's refusal: %v", number, err)
+			}
+			return
+		}
+		if body, ok := g.listing[number]; ok {
+			if _, err := w.Write(body); err != nil {
+				t.Logf("write #%d's files: %v", number, err)
+			}
+			return
+		}
+		if all, ok := g.paged[number]; ok {
+			perPage, _ := strconv.Atoi(req.URL.Query().Get("per_page"))
+			page, _ := strconv.Atoi(req.URL.Query().Get("page"))
+			page = max(page, 1)
+			lo, hi := min((page-1)*perPage, len(all)), min(page*perPage, len(all))
+			if hi < len(all) {
+				q := req.URL.Query()
+				q.Set("page", strconv.Itoa(page+1))
+				w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, req.Host, req.URL.Path, q.Encode()))
+			}
+			mustEncode(t, w, all[lo:hi])
 			return
 		}
 		mustEncode(t, w, append([]any{}, g.files[number]...))
@@ -502,4 +534,73 @@ func readCounts(counts map[int]int) string {
 		pairs = append(pairs, fmt.Sprintf("%d:%d", n, counts[n]))
 	}
 	return strings.Join(pairs, " ")
+}
+
+// A pull request's file list is that head's answer whatever its size, so no later pass lists it
+// again while the head and base stand: #8's page holds one file with a 2 MiB patch, past the 1 MiB
+// bound of a single GitHub read, and is read whole; #10's eleven files of 1.5 MiB each pass the
+// page bound (githubapp.PollResponseLimit) at 100 to a page and are read 10 to a page, the owned
+// file on the second page; #9's one file passes the bound at either page size and is recorded
+// unread at its head, with that bound as its reason. A refusal past the bound is no answer: #11's
+// first listing is an oversized 422 and the second pass reads its files. Fails at the commit before
+// this change: #8, #9 and #10 are each refused at 1 MiB, recorded nowhere, and listed again on the
+// second pass.
+func TestAPassAnswersEachPullRequestsFilesOnceAtItsHead(t *testing.T) {
+	t.Parallel()
+	page := func(name string, bytes int) []byte {
+		return []byte(`[{"filename":"` + name + `","status":"modified","patch":"` + strings.Repeat("a", bytes) + `"}]`)
+	}
+	patch := strings.Repeat("b", 3<<19) // 1.5 MiB
+	var eleven []any
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"} {
+		eleven = append(eleven, map[string]any{"filename": "docs/" + name + ".txt", "status": "modified", "patch": patch})
+	}
+	eleven = append(eleven, map[string]any{"filename": "skills/z/SKILL.md", "status": "modified", "patch": patch})
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files:      map[int][]any{7: {file("skills/x/SKILL.md", "")}, 11: {file("skills/w/SKILL.md", "")}},
+		listing:    map[int][]byte{8: page("skills/y/SKILL.md", 2<<20), 9: page("big.txt", githubapp.PollResponseLimit)},
+		paged:      map[int][]any{10: eleven},
+		failOnce:   map[int][]byte{11: []byte(strings.Repeat("c", githubapp.PollResponseLimit+1))}}
+	r := newCodeOwnersReconcile(t, g)
+	g.mu.Lock()
+	for _, n := range []int{9, 10, 11} {
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", n, "main")
+		g.pulls = append(g.pulls, windowTestPull(n, "main"))
+	}
+	g.mu.Unlock()
+	codeOwnersPass(t, r)
+	// The oversized refusal is no answer: one listing of #11, no retry at 10 a page, no record.
+	g.mu.Lock()
+	refusedReads := g.fileReads[11]
+	g.mu.Unlock()
+	var recorded bool
+	if err := r.pool.QueryRow(t.Context(), `select exists (select from pull_request_window_files where repo = 'acme/widgets' and number = 11)`).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if refusedReads != 1 || recorded {
+		t.Fatalf("after the first pass #11 was listed %d times and recorded %t; want one listing and no record", refusedReads, recorded)
+	}
+	pulls := codeOwnersPass(t, r)
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	requireOwners(t, "#7", pulls[7], owned, sjawharOwns("skills/x/SKILL.md"), false)
+	requireOwners(t, "#8, whose page passes 1 MiB", pulls[8], owned, sjawharOwns("skills/y/SKILL.md"), false)
+	requireOwners(t, "#9, whose one file passes the bound", pulls[9], owned, nil, true)
+	requireOwners(t, "#10, whose page of 100 passes the bound", pulls[10], owned, sjawharOwns("skills/z/SKILL.md"), false)
+	requireOwners(t, "#11, after an oversized refusal", pulls[11], owned, sjawharOwns("skills/w/SKILL.md"), false)
+	g.mu.Lock()
+	listed := readCounts(g.fileReads)
+	g.mu.Unlock()
+	// #9: a page of 100 and a page of 10, both past the bound, on the first pass alone. #10: the
+	// page of 100, then two pages of 10. #11: the refusal, then its files on the second pass.
+	if listed != "7:1 8:1 9:2 10:3 11:2" {
+		t.Fatalf("over two passes the files were listed %s; want 7:1 8:1 9:2 10:3 11:2", listed)
+	}
+	var why string
+	if err := r.pool.QueryRow(t.Context(), `select unread from pull_request_window_files where repo = 'acme/widgets' and number = 9 and head_sha = 'head-9'`).Scan(&why); err != nil {
+		t.Fatalf("#9's files: %v; want a row recorded unread at head-9", err)
+	}
+	if !strings.Contains(why, fmt.Sprint(githubapp.PollResponseLimit)) {
+		t.Fatalf("#9's files are recorded unread for %q; want the bound its page passed named", why)
+	}
 }

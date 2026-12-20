@@ -35,7 +35,6 @@ _CI_IMAGES_REACH = [
     "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
     "//scripts:e2e/automatic-upgrade-kind.sh",
     "//scripts:e2e/broker-boot-recovery.sh",
-    "//scripts:e2e/controller-exchange.sh",
     "//scripts:e2e/issue-pod-start-kind.sh",
     "//scripts:e2e/role-profile-kind.sh",
     "//scripts:e2e/stage1-skeleton.sh",
