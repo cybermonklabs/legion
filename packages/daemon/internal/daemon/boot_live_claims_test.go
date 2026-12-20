@@ -12,7 +12,7 @@ import (
 
 func TestABootBuildsMachinesForLiveClaimsOnly(t *testing.T) {
 	t.Parallel()
-	cfg := testConfig(t)
+	cfg := workflowConfig(t, workflowNATS(t))
 	var run previousRun
 	for i := 1; i <= 20; i++ {
 		key := fmt.Sprintf("%s-%d", cfg.Project, i)
@@ -32,6 +32,7 @@ func TestABootBuildsMachinesForLiveClaimsOnly(t *testing.T) {
 	}
 	ready := make(chan bootResult, 1)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
 	o.storeTracer = trace
 	o.bootSupervisor = func(s *supervisor) {
 		ready <- bootResult{s, trace.since(0)}
