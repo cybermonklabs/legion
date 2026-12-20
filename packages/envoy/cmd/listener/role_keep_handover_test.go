@@ -393,14 +393,39 @@ func TestADrainStopsWhenTheRoleChangesHolderUnderIt(t *testing.T) {
 // a few dozen rather than roleKeepScanMax for each walk.
 func TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow(t *testing.T) {
 	t.Parallel()
+	walkPastExpiredCopies(t, "kept-handover-expired", false)
+}
+
+// The same lane, where one copy is judged twice: the first copy names a sender session, so its
+// expiry ends with a dead letter, and the dead letter's first publish fails. That walk ends with
+// the copy's claim left, and the walk after the handover's pause takes the claim over and judges
+// the copy again, as a walk whose window ends inside a copy's writes, or whose write a lost
+// connection cut, does. A copy judged past the keep window is past it on any later judgement, so
+// the same copies are forwarded. The row wants the dead letter published twice, which only a
+// second judgement of the copy does, so it cannot pass without one.
+//
+// The control is a walk clock that counts its own reads and answers each read by its place in the
+// count rather than by the copy's age: the second judgement and the read of the claim's age move
+// the count, the last expired copies are judged fresh and forwarded, and the row fails at its
+// check of the forwards.
+func TestAHandoverWalksPastExpiredCopiesThoughOneIsJudgedTwice(t *testing.T) {
+	t.Parallel()
+	walkPastExpiredCopies(t, "kept-handover-expired-rejudged", true)
+}
+
+// walkPastExpiredCopies keeps more expired copies of role than a handover's idle walks read and a
+// few fresh ones behind them, hands the lane over, and wants the fresh ones forwarded, and only
+// they. With rejudge set, the first copy's dead letter fails its first publish, so that copy is
+// judged twice.
+func walkPastExpiredCopies(t *testing.T, role string, rejudge bool) {
+	t.Helper()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
-		role    = "kept-handover-expired"
-		holder  = "ses_kept_handover_expired"
 		scan    = 4
 		expired = (roleKeepDrainIdleRounds + 1) * scan
 		fresh   = 3
 	)
+	holder := "ses_" + strings.ReplaceAll(role, "-", "_")
 	cfg := harness.config
 	cfg.keptScanMax = scan
 	var forwarded []string
@@ -408,36 +433,64 @@ func TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow(t *testing.T) 
 		forwarded = append(forwarded, item.DedupeKey)
 		return nil
 	})
-	var want []string
-	for i := range expired + fresh {
-		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-handover-expired-%04d", i))
-		if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
+	var letters atomic.Int32
+	if rejudge {
+		cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
+			if letters.Add(1) == 1 {
+				return errors.New("the dead letter's first publish, which ends the walk that judged its copy")
+			}
+			return nil
+		}
+	}
+	ctx := testwait.Context(t)
+	key := func(i int) string { return fmt.Sprintf("%s-%04d", role, i) }
+	keep := func(i int) bus.StoredMessage {
+		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, key(i))
+		if rejudge && i == 0 {
+			item.SourceSession = holder + "_sender"
+		}
+		kept, err := keepRoleMessage(cfg, role, item, bus.Keep{})
+		if err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
 		}
-		if i >= expired {
-			want = append(want, roleForwardDedupePrefix+item.DedupeKey)
+		stored, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+		if err != nil || stored.Sequence != kept.sequence {
+			t.Fatalf("read copy %d back from role %s's kept lane: sequence %d, %v; want sequence %d", i, role, stored.Sequence, err, kept.sequence)
 		}
+		return stored
 	}
-	// The drain's clock, read once for each copy it judges and in the order the copies lie on the
-	// lane: the first expired of them are read as past the keep window, the rest as fresh. The
-	// age is the stream's own store time, which no caller may choose, so the clock moves rather
-	// than the copies aging.
-	judged := 0
-	now := func() time.Time {
-		judged++
-		if judged <= expired {
-			return time.Now().Add(roleKeepWindow + time.Minute)
-		}
-		return time.Now()
+	var lastExpired bus.StoredMessage
+	for i := range expired {
+		lastExpired = keep(i)
 	}
+	firstFresh := keep(expired)
+	want := []string{roleForwardDedupePrefix + key(expired)}
+	for i := expired + 1; i < expired+fresh; i++ {
+		keep(i)
+		want = append(want, roleForwardDedupePrefix+key(i))
+	}
+	// The age of a copy is the stream's own store time, which no caller may choose, so the clock
+	// moves rather than the copies aging. Every read of it is the end of the first fresh copy's
+	// keep window: each copy stored before that copy is past its own window then, and each copy
+	// from it on is inside its own, so every judgement of a copy reads the copy's own age however
+	// many times that copy is judged.
+	at := keptCopyDeadline(firstFresh)
+	if !keptCopyExpired(at, lastExpired) {
+		t.Fatalf("the stream stored the last expired copy at %s and the first fresh one at %s: no reading of the clock is past the first's keep window and inside the second's",
+			lastExpired.Time, firstFresh.Time)
+	}
+	now := func() time.Time { return at }
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 
-	if err := drainKeptRole(testwait.Context(t), cfg, role, now); err != nil {
+	if err := drainKeptRole(ctx, cfg, role, now); err != nil {
 		t.Fatalf("drain role %s's kept lane: %v", role, err)
 	}
 
 	if !slices.Equal(forwarded, want) {
 		t.Fatalf("the handover forwarded %v, want the %d copies lying behind %d expired ones: %v", forwarded, fresh, expired, want)
+	}
+	if got := letters.Load(); rejudge && got != 2 {
+		t.Fatalf("the first copy's dead letter was published %d times, want 2: the first publish fails and ends its walk, and the next walk judges the copy again and publishes it once more", got)
 	}
 }
 
