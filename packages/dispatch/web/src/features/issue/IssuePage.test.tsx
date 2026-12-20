@@ -4563,3 +4563,60 @@ test("a tab's place is read down the column that scrolls the page, and put back 
     }
   }
 });
+
+// What references the issue stands at the page's foot as "Referenced by (N)" (the design's Part 2,
+// 11.3), N the issue's own count, as today's Details drew it before any read; the list it opens is
+// every reference that count holds, the issue's own comments, asks and messages among them, since
+// today's page has no outline that holds them instead.
+test("IssuePage's foot says Referenced by with the issue's own count, and lists every reference it counts", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage({ ...issue, referenced_by_count: 2 });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [
+      {
+        created_at: "2026-09-10T00:00:00Z",
+        direction: "in",
+        kind: "mentions",
+        node: graphNode({
+          id: "OPS-2/spec",
+          issue_key: "OPS-2",
+          kind: "artifact",
+          project: "OPS",
+          ref: "dispatch://OPS-2/spec",
+          title: "The spec that cites it",
+        }),
+        source_seq: null,
+      },
+      {
+        created_at: "2026-09-11T00:00:00Z",
+        direction: "in",
+        kind: "mentions",
+        node: graphNode({
+          id: "22222222-2222-4222-8222-222222222222",
+          issue_key: "CORE-1",
+          kind: "comment",
+          project: "CORE",
+          ref: "dispatch://CORE-1/comment/22222222-2222-4222-8222-222222222222",
+          title: "A comment on the issue itself",
+        }),
+        source_seq: null,
+      },
+    ],
+    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: "dispatch://CORE-1" }),
+  });
+  const view = renderIssuePage();
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    const control = await screen.findByRole("button", { name: "Referenced by (2)" });
+    expect(getReferences).not.toHaveBeenCalled();
+    await user.click(control);
+    const references = await screen.findByRole("region", { name: "Referenced by" });
+    await waitFor(() => expect(within(references).getAllByRole("listitem")).toHaveLength(2));
+    expect(within(references).getByRole("heading")).toHaveTextContent("Referenced by (2)");
+  } finally {
+    view.unmount();
+    getReferences.mockRestore();
+    restore();
+  }
+});

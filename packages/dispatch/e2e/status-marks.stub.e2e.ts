@@ -460,6 +460,9 @@ async function expectGhostPlus(
   const ground = await drawnColour(plus, "backgroundColor");
   expect.soft(ground.a, `${where}: the priority "+" has no fill at rest (${said(ground)})`).toBe(0);
   if (height === CONTROL_HEIGHT.coarse) {
+    // At 390 px the sidebar stands after the body, below the first screen, and the audit reads
+    // only a control in view (a square around one out of view would read what covers it).
+    await plus.scrollIntoViewIfNeeded();
     await plus.evaluate((button) => button.setAttribute("data-audit-root", ""));
     expect
       .soft(

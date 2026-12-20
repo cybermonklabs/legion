@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { type ClickBounds, clickBounds, setExpanded } from "./settled";
+import { type ClickBounds, clickBounds, setExpanded, waitBeforeClick } from "./settled";
 
 /**
  * Today's issue sidebar (`web/src/features/issue/IssueSidebar.tsx`): every property Details held,
@@ -19,16 +19,26 @@ export function issueSidebarFold(page: Page): Locator {
 }
 
 /** Answers the sidebar once it is drawn, opening its fold first where the page folds it. `bounds`
- *  are the click helpers' (`e2e/settled.ts`). */
+ *  are the click helpers' (`e2e/settled.ts`). The reads before the fold's click - the sidebar
+ *  drawn, and whether the page folds it - are made under the click helpers' renderer probe, so a
+ *  renderer that stops answering is named here rather than at the end of a read's own timeout. */
 export async function openIssueDetails(
   page: Page,
   bounds: ClickBounds = clickBounds
 ): Promise<Locator> {
+  const what = "the issue sidebar's fold";
   const sidebar = issueSidebar(page);
-  await expect(sidebar).toBeAttached();
   const fold = issueSidebarFold(page);
-  if ((await fold.count()) > 0) {
-    await setExpanded("the issue sidebar's fold", fold, "open", fold, bounds);
+  const folds = await waitBeforeClick(
+    what,
+    page,
+    expect(sidebar)
+      .toBeAttached()
+      .then(() => fold.count()),
+    bounds
+  );
+  if (folds > 0) {
+    await setExpanded(what, fold, "open", fold, bounds);
   }
   await expect(sidebar).toBeVisible();
   return sidebar;

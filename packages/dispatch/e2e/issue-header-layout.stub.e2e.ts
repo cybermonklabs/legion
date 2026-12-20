@@ -10,6 +10,7 @@
 import { expect, type Page } from "@playwright/test";
 
 import { expectTimeout } from "./expect-timeout";
+import { issueSidebar } from "./issue-details";
 import { pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
@@ -37,10 +38,12 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
   await page.goto(`/issues/${scene.issue}/conversation`);
   await pinFontFaces(page);
   const header = page.getByTestId("issue-header");
-  // Drawn in full: the title, the claim and the labels.
+  // Drawn in full: the title in the header, and the claim and the labels in the sidebar, which
+  // stands beside the body at 1280 px and after it at 360 px (the design's 11.2).
   await expect(header.getByRole("heading", { level: 1 })).toBeVisible();
-  await expect(header.getByTestId("issue-claim")).toBeVisible();
-  await expect(header.locator('[data-layout-group="labels"] > *').first()).toBeVisible();
+  const sidebar = issueSidebar(page);
+  await expect(sidebar.getByTestId("issue-claim")).toBeVisible();
+  await expect(sidebar.locator('[data-layout-group="labels"] > *').first()).toBeVisible();
   await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveCount(
     11
   );
