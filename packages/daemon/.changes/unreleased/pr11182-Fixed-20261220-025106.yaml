@@ -7,4 +7,4 @@ body: >-
     tester's head, and what an ancestry read of a task's head compares is unchanged.
 time: 2026-12-20T02:51:06Z
 custom:
-    Issue: INFRA-6532
+    Issue: pr11182
