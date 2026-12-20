@@ -84,20 +84,23 @@ func githubDeliveryGUID(delivery string) bool {
 }
 
 // publishCILane takes a CI-lane delivery of event, workflow_job or workflow_run, of any action, raw
-// as GitHub sent it and payload decoded, within ctx, after the GitHub lane's publish of it, counts
-// it by event, action and result, and reports whether the lane stored it, so the route goes on to
-// answer it as any other delivery. One whose id is no GUID, or whose body holds no object named as
-// its event, is refused, and one whose publish the stream did not confirm failed; each is logged
+// as GitHub sent it and payload decoded, delivered by the webhook of targetID (the App's id), within
+// ctx, after the GitHub lane's publish of it, counts it by event, action and result, and reports
+// whether the lane stored it, so the route goes on to answer it as any other delivery. One whose id
+// is no GUID, or whose body holds no object named as its event, is refused, and one whose publish
+// the stream did not confirm failed; each is logged
 // and answered as the GitHub route's own publish is, as `github publish` through failures, so the
 // listener's `webhook-refused` and `publish-failure` alarms count the delivery's first refusal or
 // failure, and GitHub's redelivery can send it again, which the stream's duplicate window keeps to
 // one copy.
 // Every other is published in the envelope that carries its body whole
-// (contracts.GithubCIEnvelope), stored now or a duplicate of a copy the stream holds. An
+// (contracts.GithubCIEnvelope), stored now or a duplicate of a copy the stream holds, and logged
+// as a `github ci lane` line that names targetID quoted (%q), as the `github published` line does,
+// since the signature does not cover the header it comes from. An
 // envelope past the connected server's max payload (bus.ErrTooLarge) is published as a marker that
 // names the delivery without its body (contracts.GithubCIMarkerEnvelope), since the same body would
 // fail again on every redelivery.
-func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, event, action string, payload map[string]any, raw []byte) bool {
+func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, targetID, event, action string, payload map[string]any, raw []byte) bool {
 	count := func(result string) {
 		o.ciCounted.Inc([2]string{"event", event}, [2]string{"action", action}, [2]string{"result", result})
 	}
@@ -131,6 +134,6 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 		result = ciLaneDuplicate
 	}
 	count(result)
-	log.Printf("github ci lane %s delivery=%q subject=%s sequence=%d", result, delivery, item.Topic, ack.Sequence)
+	log.Printf("github ci lane %s delivery=%q target_id=%q subject=%s sequence=%d", result, delivery, targetID, item.Topic, ack.Sequence)
 	return true
 }

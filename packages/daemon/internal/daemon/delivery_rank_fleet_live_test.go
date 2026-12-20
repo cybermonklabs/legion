@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,10 +52,7 @@ const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 // and the versions command"). A migration HEAD adds after it, this change's own and main's later
 // ones (20261217064910_drop_search_items_bm25_counts, say), is a version the earlier release does
 // not hold, and its runner leaves that row as it is (pgmigrate.Reconcile).
-// build-dispatch-build.sh also requires a commit no older than rankFloorTag. The default is
-// 18d52322, a main this branch merged before the one board order: main edited
-// 20261125125702_after_merge_states after c508a7cd, the default before, which refused the branch's
-// database while HEAD's runner recorded each file's own text as applied.
+// build-dispatch-build.sh also requires a commit no older than rankFloorTag.
 const rankEarlierDispatchDefault = "18d523222b3c71b95ad8f762eb41b08d54f19fa0"
 
 // rankFloorTag is the oldest release build-dispatch-build.sh builds, which it reads by its tag.
@@ -362,9 +360,20 @@ func (p *deliveryRankProof) earlierBoard() *rankBoardRig {
 func (b *rankBoardRig) replace(binary string, env ...string) {
 	b.t.Helper()
 	b.server.stop()
-	b.server.binary, b.server.env = binary, env
+	b.server.binary, b.server.env = binary, b.processEnv(env)
 	b.server.start()
 	b.note("replaced the step's Dispatch at %s by %s on the same database", b.server.base, binary)
+}
+
+// processEnv is env with what each process of the board's Dispatch reads beside it: the package's
+// broker, where a daemon on dispatch_token_broker trades for its token (sharedScratchBroker), and
+// the origins of the step's proxies it takes a proof for (acceptProofsAt).
+func (b *rankBoardRig) processEnv(env []string) []string {
+	all := append(sharedScratchBroker().dispatchEnv(), env...)
+	if len(b.server.proofOrigins) > 0 {
+		all = append(all, "DISPATCH_PROOF_ORIGINS="+strings.Join(b.server.proofOrigins, ","))
+	}
+	return all
 }
 
 // beside starts another Dispatch process from binary on the board's database, its NATS and its
@@ -375,8 +384,8 @@ func (b *rankBoardRig) beside(binary string, env ...string) *scratchDispatch {
 	first := b.server
 	d := &scratchDispatch{
 		t: t, binary: binary, dir: first.dir, webDist: first.webDist, database: first.database, natsURL: first.natsURL,
-		token: first.token, home: filepath.Join(t.TempDir(), "home"), log: first.log, env: append([]string{rankSigningKey}, env...),
-		github: first.github,
+		token: first.token, home: filepath.Join(t.TempDir(), "home"), log: first.log, env: b.processEnv(append([]string{rankSigningKey}, env...)),
+		github: first.github, proofOrigins: slices.Clone(first.proofOrigins),
 	}
 	if d.github != "" {
 		d.env = append([]string{"DISPATCH_GITHUB_API_BASE=" + d.github, "DISPATCH_APP_CLIENT_ID=Iv1.scratch", "DISPATCH_APP_PEM_B64=" + scratchAppKey(t)}, d.env...)

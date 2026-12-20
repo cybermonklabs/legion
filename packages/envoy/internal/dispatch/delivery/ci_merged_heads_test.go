@@ -82,10 +82,12 @@ func wantKept(t *testing.T, what string, kept map[string]keptRun, record cistore
 func (r *recordWatchRig) recordRun(owner, repo string, number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
 	observed := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC).Add(time.Duration(id) * time.Second).Format(time.RFC3339)
-	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
-		AppID: keptAppID, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
-		URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
-		Status: status, Conclusion: conclusion, ObservedAt: observed}); err != nil {
+	if err := writeRecord(r.t, func() error {
+		return r.listener.Record(r.ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+			AppID: keptAppID, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
+			URL:    fmt.Sprintf("https://github.com/%s/%s/runs/%d", owner, repo, id),
+			Status: status, Conclusion: conclusion, ObservedAt: observed})
+	}); err != nil {
 		r.t.Fatalf("record run %d of %s/%s#%d at %.7s: %v", id, owner, repo, number, sha, err)
 	}
 }

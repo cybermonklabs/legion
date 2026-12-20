@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // leftVerifyingLine is the one line a close-wait notice writes when its delivery finds it no
@@ -178,9 +179,9 @@ func newCloseWaitRig(t *testing.T, checkRole claim.Role) *closeWaitRig {
 	r.trees = outboxTreeStore(t, r.pool, root)
 	r.publisher.setAbsent(architectTopic(t, root))
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, ProductionCheckRole: checkRole}, quietLogger())
+		Linger: time.Hour, ProductionCheckRole: checkRole}, quietLogger(), workflowtest.Core)
 	r.runner = &outbox{log: slog.New(slog.NewJSONHandler(&r.logged, nil)), pool: r.pool, dispatchProject: "LEGION", records: r.records,
-		notices: r.publisher, supervisor: sup, trees: r.trees, engine: engine, project: "legion", now: r.clock.Now, clock: r.clock}
+		notices: r.publisher, supervisor: sup, trees: r.trees, engine: engine, project: "legion", now: r.clock.Now, clock: r.clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
 	return r
 }
 
