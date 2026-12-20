@@ -53,9 +53,12 @@ go_test(
         "run_test.go",
         "verdict_test.go",
     ],
-    # The history and run tests put the repository's own base script into their origin, read at
-    # its path from this package in the checkout and in the runfiles.
-    data = ["//.github/scripts:edited-migrations-base.sh"],  # keep
+    # The history and run tests put the repository's own base script and setup-bazel's home-rc.sh
+    # into their origin, read at their paths from this package in the checkout and in the runfiles.
+    data = [
+        "//.github/actions/setup-bazel:home-rc.sh",
+        "//.github/scripts:edited-migrations-base.sh",
+    ],  # keep
     embed = [":runner"],
     deps = [
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",

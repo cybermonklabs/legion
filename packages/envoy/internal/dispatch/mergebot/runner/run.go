@@ -460,7 +460,7 @@ func (p *pass) execute(ctx context.Context) {
 		p.unavailable("runner_setup", "the run's working directory: "+err.Error())
 		return
 	}
-	if !p.history(ctx) || ctx.Err() != nil || !p.choose(ctx) {
+	if !p.history(ctx) || ctx.Err() != nil || !p.downloader(ctx) || !p.choose(ctx) {
 		return
 	}
 	for _, step := range []func(context.Context){p.ciStep, p.serviceSettings, p.validate, p.service, p.tests, p.evidence, p.judge, p.failedTargets, p.graphChecks, p.browserRows, p.untouched} {
@@ -517,11 +517,11 @@ func (p *pass) env() []string {
 	return env
 }
 
-// command runs argv in dir with the run's environment, its output kept in the run's log of
-// step, and answers its exit status, its standard output and the tail of its standard error. A
-// run that ends (cancelled, or past its bound) interrupts the command as a step's timeout
-// interrupts it on GitHub: SIGINT, then a kill.
-func (p *pass) command(ctx context.Context, step, dir string, stdin io.Reader, argv ...string) (int, []byte, string) {
+// command runs argv in dir with the run's environment, extra's variables over it, its output
+// kept in the run's log of step, and answers its exit status, its standard output and the tail of
+// its standard error. A run that ends (cancelled, or past its bound) interrupts the command as a
+// step's timeout interrupts it on GitHub: SIGINT, then a kill.
+func (p *pass) command(ctx context.Context, step, dir string, extra []string, argv ...string) (int, []byte, string) {
 	log, err := os.OpenFile(filepath.Join(p.temp, "logs", step+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return -1, nil, "the step's log cannot be written: " + err.Error()
@@ -529,7 +529,7 @@ func (p *pass) command(ctx context.Context, step, dir string, stdin io.Reader, a
 	defer log.Close()
 	_, _ = fmt.Fprintf(log, "$ %s\n", strings.Join(argv, " "))
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir, cmd.Env, cmd.Stdin = dir, p.env(), stdin
+	cmd.Dir, cmd.Env = dir, append(p.env(), extra...)
 	if !strings.ContainsRune(argv[0], '/') {
 		// exec finds a bare name on this process's PATH; the run's command is the one on the
 		// run's PATH, the bazel wrapper first.
@@ -585,6 +585,34 @@ func (p *pass) serverPID() string {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
+}
+
+// downloaderScript is setup-bazel's script that writes the ~/.bazelrc of every Bazel command of a
+// GitHub job and the downloader config it names (`common --downloader_config=<path>`).
+const downloaderScript = ".github/actions/setup-bazel/home-rc.sh"
+
+// downloader runs the tree's own setup-bazel script before the run's first Bazel command, as
+// each job's setup-bazel step runs it, into this architecture's home on the volume, which every
+// Bazel command of the run (and of its scripts) reads as ~/.bazelrc: so each rule a GitHub job's
+// downloader config holds (a rewrite, an allow, a block) holds the runner's fetches too, from the
+// same source and never a copy. RUNNER_TEMP is that home, so the config's path, and Bazel's
+// options with it, stay the same from one run to the next. A script that fails is the tree's
+// failure, as on GitHub: `red: downloader`.
+func (p *pass) downloader(ctx context.Context) bool {
+	home := p.r.archDir("home")
+	exit, stdout, detail := p.command(ctx, "downloader", p.checkout.dir, []string{"RUNNER_TEMP=" + home}, "bash", downloaderScript)
+	if exit != 0 {
+		p.record("downloader", Failed, fmt.Sprintf("%s exited %d: %s", downloaderScript, exit, detail))
+		return false
+	}
+	config := strings.TrimSpace(string(stdout))
+	rc, err := os.ReadFile(filepath.Join(home, ".bazelrc"))
+	if err != nil || !strings.Contains(string(rc), "--downloader_config="+config) {
+		p.record("downloader", Failed, fmt.Sprintf("%s printed %q, which the ~/.bazelrc it wrote does not name: %v", downloaderScript, config, err))
+		return false
+	}
+	p.record("downloader", Passed, config)
+	return true
 }
 
 // choose runs the selection as the targets job runs it on the group route, and reads this
