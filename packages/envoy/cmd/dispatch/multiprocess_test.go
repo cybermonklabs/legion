@@ -84,7 +84,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -5267,9 +5266,9 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 
 	// The cookies signed under generation 0's key are what the drop signs out: no process holds
 	// the key that verifies them any more, so each answers 401 rather than the person's name.
-	// This is the loss the README's 30 days prevent - waited out, no such cookie is left to
-	// refuse - and never something the component's inputs can guarantee, so the row asserts the
-	// refusal rather than pretending the drop is free.
+	// The 30-day wait in docs/site/src/content/docs/dispatch/server/identity.md ("Identity")
+	// lets those cookies expire before the drop. The component inputs cannot guarantee that
+	// wait, so this test expects the refusal.
 	for _, signedOut := range []struct {
 		what    string
 		session *http.Cookie
@@ -8392,12 +8391,12 @@ func TestARateLimitOneProcessMetStopsTheOtherFromCallingGitHub(t *testing.T) {
 }
 
 // rateLimitRetryAfterSeconds is the Retry-After, in seconds, the GitHub stand-in answers an
-// exhausted limit with: the longest wait the processes honour (serverwait.MaxWait, an hour, past
-// which they hold GitHub's to it), staged state they judge against their own clocks, not a wait.
+// exhausted limit with. It is staged state the processes judge against their own clocks, not
+// a wait in the test.
 // It is longer than the multiprocess job's go test -timeout (20 minutes), the one lane this row
 // runs in, so B's read, however late a loaded machine makes it after A's, comes inside the limit A
 // met.
-const rateLimitRetryAfterSeconds = int(serverwait.MaxWait / time.Second)
+const rateLimitRetryAfterSeconds = 3600
 
 // ───── the database's clock ────────────────────────────────────────────────
 

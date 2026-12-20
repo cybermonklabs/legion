@@ -63,12 +63,13 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 
 // The capped count of a statement of the present tests each row's own project label before its
 // match and its owner, access and visibility tests (searchBM25Counted), and the label drops no row
-// the owner tests keep (TestNothingMovesASearchItemToAnotherProject), so the page statement answers
-// the same rows, total, reach and cap with it as without it, where OTHER holds many rows that match
-// and SCOPE a few (newLabelWorld): for a search of one project, of another, of several, of every
-// project and of conditions alone, in the count statement and in the page statement's count over
-// the fused hits alone while the GIN index is missing (countLabelAnswer), and in the keyword
-// statement and a meaning statement.
+// the owner tests keep (nothing moves an item or its owner to another project: the code-rule
+// analyzer searchlabel, and TestNoMigrationOrScriptMovesASearchItemToAnotherProject), so the page
+// statement answers the same rows, total, reach and cap with it as without it, where OTHER holds
+// many rows that match and SCOPE a few (newLabelWorld): for a search of one project, of another,
+// of several, of every project and of conditions alone, in the count statement and in the page
+// statement's count over the fused hits alone while the GIN index is missing (countLabelAnswer),
+// and in the keyword statement and a meaning statement.
 func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	t.Parallel()
 	database := newLabelWorld(t)

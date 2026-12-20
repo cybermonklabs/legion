@@ -14,8 +14,9 @@
 # resolves from this package): a run empties its output directory when it starts, so a shared one
 # would lose the other target's artifacts.
 #
-# e2e/own-network.sh runs it in a network namespace of its own, so an address another container
-# adds to the machine reaches no page of its browser; the script's header says what that avoids.
+# Its Chromium preloads e2e/chromium-netlink.c, as every Chromium of the browser suite does
+# (e2e/chromium-network.ts), so an address another container adds to the machine fails none of its
+# pages' requests.
 #
 # Run from packages/dispatch, as the targets run it (bazel/sh/checkout.sh --in packages/dispatch).
 set -euo pipefail
@@ -38,4 +39,4 @@ if [[ -z "$dir" ]]; then
 fi
 export DISPATCH_E2E_BINARY_B="$dir/envoy-dispatch"
 export DISPATCH_E2E_WEB_DIST_B="$dir/web"
-exec e2e/own-network.sh bun run e2e:multiprocess:run -- --output "e2e/test-results/$target" cross-build.multiprocess
+exec bun run e2e:multiprocess:run -- --output "e2e/test-results/$target" cross-build.multiprocess
