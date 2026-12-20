@@ -201,9 +201,12 @@ instance (s : State) : Decidable (MergeMissingAttestationHead s) := by
 /-- An open task that implements waits for its attestation, its join ready, at a step that is no review, whose row is
 not completed and holds no reviewer's own approval (`WorkUnstood`). The settle leaves it waiting: it moves a task whose
 work does not stand past no step but a review, which it enters again (LEGION 2026-12-19 20:38:36Z, as he read it at
-2026-12-20 02:06:49Z). ClassifyUnstood's route 3 (`origin/infra-6532/classify-unstood-implementing` 2573b1d3) reads the
-state as unreachable: a task that implements waits for its attestation only at a step it reported, and only a review
-writes a person's decision over a row. The other configurations of the classification's row "Review handler:
+2026-12-20 02:06:49Z). The state is reachable before rule 9a (R2, t-report-place): a report of another place's run in
+the same phase completes that place's row and moves the task on to wait where no report completed its row
+(`Witnesses.UnstoodSamePhase.samePhase_stalls`, infra-6532/g1-rhb-inv). After rule 9a, which takes a report only from
+the task's own current run at an active place, a task that implements waits for its attestation only at a step it
+reported (ClassifyUnstood's route 3, `origin/infra-6532/classify-unstood-implementing` 2573b1d3). The other
+configurations of the classification's row "Review handler:
 HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)" are no stall: the settle rejoins such a task that
 implements nothing, and enters again the review of one that implements, a person's approval kept for the reviewer's
 report, or moves it on by its own merge (LEGION 2026-12-17 22:52Z). -/
