@@ -91,7 +91,7 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
  *   of its node (`packages/envoy/internal/dispatch/api/decisions.go`). A decision's words still
  *   name the blocks it shaped and the ask it settles, as a reader would write them.
  * - **Depth below a document.** `document_blocks` holds no parent and no ordinal
- *   (`packages/envoy/internal/dispatch/store/migrations/0121_block_graph.up.sql:16-27`, read
+ *   (`packages/envoy/internal/dispatch/store/migrations/0121_block_graph.up.sql:31-42`, read
  *   2026-11-05), and a document is no node of the tree, so a typed block sits directly under the
  *   issue unless its own `serves` places it, and the deepest path a seed reaches is a turn's
  *   replies or a requirement's check and that check's result.

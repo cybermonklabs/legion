@@ -25,6 +25,7 @@ go_test(
     services = ["postgres"],
     deps = [
         ":deliveryaudit",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
@@ -40,6 +41,6 @@ go_test(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
-        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
     ],
 )

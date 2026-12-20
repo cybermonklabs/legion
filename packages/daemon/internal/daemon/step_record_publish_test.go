@@ -194,7 +194,7 @@ func newStepRecordRigOf(t *testing.T, rec record.OutboxPayload, answer func(int)
 	client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{}, answer: answer}
 	rig := &stepRecordRig{t: t, pool: pool, client: client, clock: microClock(), logs: logs}
 	rig.runner = &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client,
-		log: slog.New(slog.NewJSONHandler(logs, nil)), now: rig.clock.Now}
+		log: slog.New(slog.NewJSONHandler(logs, nil)), now: rig.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: rig.clock.Now}
 	enqueueOutbox(t, pool, record.NewStore(), mustOutboxRow(t, stepIssue, rec, rig.clock.Now()))
 	return rig
 }
@@ -688,7 +688,7 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 		t.Run(fixture.name, func(t *testing.T) {
 			rec := fixture.rec
 			client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{}}
-			runner := &outbox{dispatch: client, log: quietLogger()}
+			runner := &outbox{dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if err := runner.run(context.Background(), mustOutboxRow(t, stepIssue, rec, time.Now())); err != nil {
 				t.Fatalf("publish the record: %v", err)
 			}
@@ -842,7 +842,7 @@ func TestAStepRecordHoldsNoStatusWrite(t *testing.T) {
 	clock := microClock()
 	hold := make(chan struct{})
 	client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{issue: dispatch.Issue{Key: claimIssue, Status: "backlog"}}, hold: hold}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", dispatch: client, project: "legion"}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", dispatch: client, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runner.records = wakingRecords(runner)
 	runLanes(t, runner, clock, func() { close(hold) })
 

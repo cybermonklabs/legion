@@ -28,6 +28,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
@@ -889,11 +890,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	}
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := bus.Connect([]string{natsURL})
-	if err != nil {
-		t.Fatalf("connect the publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := connectEventPublisher(t, natsURL)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -937,7 +934,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1024,6 +1021,25 @@ func testGitHubApp(t *testing.T, baseURL string) *githubapp.Client {
 	return app
 }
 
+// connectEventPublisher is a bus client of the NATS at natsURL for a test that publishes the
+// events a Dispatch process takes, as the listener publishes them, closed when the test ends. Such
+// an event is the test's setup, not what it measures, so each publish on it waits until the test's
+// give-up (clocktest.TimeoutsAtGiveUp), not the bus's own 5 s bound on the wall clock
+// (publishBound), which a loaded machine's acknowledgement can pass. Publish and a core publish arm
+// that bound on the client's clock, a stored publish on the acknowledgement clock
+// (docs/testing/a-product-bound-a-test-does-not-measure.md).
+func connectEventPublisher(t *testing.T, natsURL string) *bus.Client {
+	t.Helper()
+	publisher, err := bus.Connect([]string{natsURL},
+		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	if err != nil {
+		t.Fatalf("connect the event publisher: %v", err)
+	}
+	t.Cleanup(publisher.Close)
+	return publisher
+}
+
 // A panic in main once the intakes have started runs main's deferred stop of them on its way out
 // (stopIntakesOnExit), and the panic still reaches the runtime, which prints it and ends the
 // process. The intakes' Runs return only once the process context ends, and main's only cancel of
@@ -1046,7 +1062,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	defer cancel()
 	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1738,7 +1754,7 @@ func TestAProcessThatExitsBeforeItIsHealthySaysWhy(t *testing.T) {
 		t.Fatalf("read the server's max_connections: %v", err)
 	}
 	refused := `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` +
-		"`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE 53300)\""
+		"`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE " + pgerrcode.TooManyConnections + ")\""
 	head = cause(exited(`level=INFO msg="dispatch: starting"`+"\n"+refused+"\n"+`level=INFO msg="dispatch duty: leased pass cut short by shutdown"`+"\n",
 		database.Pool.Config().ConnString()))
 	for _, want := range []string{"exited before it became healthy", refused, "max_connections=" + allowed, "client backends open"} {
@@ -2195,7 +2211,7 @@ func (p *dispatchProcess) exitCause() string {
 	}
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
-		if strings.Contains(line, tooManyConnections) {
+		if store.TextNamesSQLState(line, pgerrcode.TooManyConnections) {
 			return connectionRefusalCause(line, p.databaseURL, p.budget)
 		}
 	}

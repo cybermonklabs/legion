@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -251,6 +252,33 @@ func askForAToken(t *testing.T, url, asked string) (int, string) {
 		asked = `{"repositories":["proofs"]}`
 	}
 	return mintAt(t, url, 7, asked)
+}
+
+// mintAt makes one access_tokens request of one installation, the call the broker's minter
+// makes, and answers its status and body.
+func mintAt(t *testing.T, url string, installation int, asked string) (int, string) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost,
+		url+"/app/installations/"+strconv.Itoa(installation)+"/access_tokens", strings.NewReader(asked))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return send(t, http.DefaultClient, request)
+}
+
+// send makes one request and answers its status and its body, trimmed.
+func send(t *testing.T, client *http.Client, request *http.Request) (int, string) {
+	t.Helper()
+	answer, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("%s %s: %v", request.Method, request.URL, err)
+	}
+	defer answer.Body.Close()
+	read, err := io.ReadAll(answer.Body)
+	if err != nil {
+		t.Fatalf("read the answer to %s %s: %v", request.Method, request.URL, err)
+	}
+	return answer.StatusCode, strings.TrimSpace(string(read))
 }
 
 // TestTheAWSStandsRefusalsAreReadBack: the AWS stand's refusals are served beside its records, so

@@ -36,7 +36,6 @@ go_test(
         "anthropic_test.go",
         "ca_test.go",
         "front_test.go",
-        "github_test.go",
         "load_test.go",
         "main_test.go",
     ],

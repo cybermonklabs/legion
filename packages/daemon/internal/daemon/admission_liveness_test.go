@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // livenessProject is the project the liveness rig's daemon runs.
@@ -87,7 +88,7 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	records := record.NewStore()
 	logger := quietLogger()
 	clock := clocktest.New(livenessStart)
-	engine := workflow.New(records, workflow.Config{Project: livenessProject, Repositories: testRepositories}, logger)
+	engine := workflow.New(records, workflow.Config{Project: livenessProject, Repositories: testRepositories}, logger, workflowtest.Core)
 	a := admit.New(records, engine, capacity, livenessProject, logger)
 	a.UseClock(clock.Now)
 	r := &livenessRig{t: t, clock: clock, cap: capacity, bound: 2*longest + 10*time.Second,
@@ -405,12 +406,12 @@ type livenessBoard struct {
 	latency func() time.Duration
 	silent  bool
 	noRoute bool
-	// reads and answers count the reads made and answered; due is the moment the read under way
-	// is answered, and forever says it never is.
+	// reads and answers count the reads made and answered; answered is the answer of the read
+	// under way, a context the clock ends at the answer's moment, or one that never ends for a
+	// read made while the board is silent.
 	reads, answers int
 	inRead         bool
-	due            time.Time
-	forever        bool
+	answered       context.Context
 }
 
 func (b *livenessBoard) put(key string, issue *livenessIssue) {
@@ -456,7 +457,7 @@ func (b *livenessBoard) counts() (reads, answers int) {
 func (b *livenessBoard) holding() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.inRead && (b.forever || b.clock.Now().Before(b.due))
+	return b.inRead && b.answered.Err() == nil
 }
 
 func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -468,21 +469,25 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 		answer, err = dispatch.DeliveryRankAnswer{}, fmt.Errorf("%w: 404 page not found", dispatch.ErrNoDeliveryRankRoute)
 	}
 	latency := b.latency()
-	b.inRead, b.forever, b.due = true, b.silent, b.clock.Now().Add(latency)
+	b.inRead, b.answered = true, context.Background()
+	if !b.silent {
+		// Armed under the mutex holding reads, and asked by holding whether its moment has come:
+		// the rig moves the clock as soon as holding says the reader waits, so an answer armed
+		// later, or a moment read apart from its arm, could fall past a move the rig already made,
+		// and holding would call the reader free while it still waits for an answer no move reaches.
+		answered, stop := b.clock.WithTimeout(context.WithoutCancel(ctx), latency)
+		defer stop()
+		b.answered = answered
+	}
 	b.mu.Unlock()
 	defer func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		b.inRead = false
 	}()
-	if b.forever {
-		<-ctx.Done()
-		return dispatch.DeliveryRankAnswer{}, ctx.Err()
-	}
-	timer := b.clock.NewTimer(latency)
-	defer timer.Stop()
+	// A silent board's answer never ends, and its Done is nil, so only ctx ends the wait.
 	select {
-	case <-timer.C():
+	case <-b.answered.Done():
 	case <-ctx.Done():
 		return dispatch.DeliveryRankAnswer{}, ctx.Err()
 	}
