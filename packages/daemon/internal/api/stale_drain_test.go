@@ -445,8 +445,9 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 			GrantID: grantID, RequestID: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", Reason: "a stuck worker"}),
 		"POST /legion/v1/stall/stopped": refusedCoded(StallStoppedRequest{
 			GrantID: grantID, ToolCallID: "toolu_01", Tool: "bash", Stop: "evidence-unwritten"}),
-		"POST /legion/v1/signoff":     refusedCoded(SignOffRequest{GrantID: grantID, Issue: issue}),
-		"POST /legion/v1/roots/close": refusedCoded(RootCloseRequest{GrantID: grantID, Issue: issue, Reason: "nothing is left to do"}),
+		"POST /legion/v1/signoff":        refusedCoded(SignOffRequest{GrantID: grantID, Issue: issue}),
+		"POST /legion/v1/reviews/submit": refusedCoded(ReviewSubmitRequest{GrantID: grantID, Event: record.ReviewApprove}),
+		"POST /legion/v1/roots/close":    refusedCoded(RootCloseRequest{GrantID: grantID, Issue: issue, Reason: "nothing is left to do"}),
 		"POST /legion/v1/defects/report": refusedCoded(DefectReportRequest{
 			GrantID: grantID, Issue: issue, Defect: "the change breaks the build", Head: strings.Repeat("a", 40)}),
 		"POST /legion/v1/defects/withdraw": refusedCoded(DefectWithdrawRequest{
