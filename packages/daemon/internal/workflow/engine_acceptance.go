@@ -51,7 +51,7 @@ const childrenLeave = otherProjectChild + " A child you released and a child you
 const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
 
-// The three holds on an issue's acceptance (signOff) and on a root's close (closeRoot) after the
+// The three holds on an issue's acceptance (the workflow core's sign_off) and on a root's close (closeRoot) after the
 // work under it, by their refusal codes, in the order the daemon answers them when more than one
 // holds (dispatch://INFRA-3320, R8).
 const (
@@ -298,23 +298,22 @@ func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return s, nil, err
 }
 
-// acceptedReport is the place of the owner's acceptance on w, the walk of issue's run, and the
-// report it accepts: the phases row of the accepted step's role (acceptedRoleOn), or, where the
-// acceptance is the task's first step, a row of no role stamped with the issue alone, so the next
-// step is told no report. A line that holds no acceptance is an error, never a first step: the
-// caller's task stands at accepting, so such a line is a broken record, and a sign-off marked at no
-// place binds no move.
-func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.TaskPlace, record.PhaseRow, error) {
+// acceptedReport is the report the owner's acceptance on w, the walk of issue's run, accepts: the
+// phases row of the accepted step's role (acceptedRoleOn), or, where the acceptance is the task's
+// first step, a row of no role stamped with the issue alone, so the next step is told no report. A
+// line that holds no acceptance is an error, never a first step: the caller's task stands at
+// accepting, so such a line is a broken record.
+func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, error) {
 	place, ok := w.PlaceOf(phase.Accepting)
 	if !ok {
-		return record.TaskPlace{}, record.PhaseRow{}, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
+		return record.PhaseRow{}, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
 	}
 	accepted, ok := acceptedRoleOn(w, place)
 	if !ok {
-		return place, record.PhaseRow{Issue: issue.Key}, nil
+		return record.PhaseRow{Issue: issue.Key}, nil
 	}
 	report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
-	return place, report, err
+	return report, err
 }
 
 // acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w, accepts:
