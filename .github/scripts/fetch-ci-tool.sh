@@ -24,6 +24,8 @@
 #                              answers its HELM version, and the natslive tests of
 #                              packages/envoy/infra/gcp, each outside Bazel: under Bazel the
 #                              declared helm (bazel/tools/defs.bzl) is on PATH
+#   jj                         scripts/e2e/lib/daemon-go-job-run.sh (the daemon Job's runner), for
+#                              the tests that run the pinned jj (fixturegit.PinnedJJ)
 #   nats-server                scripts/e2e/lib/daemon-go-job-run.sh (the daemon Job's runner),
 #                              scripts/e2e/lib/nats-server.sh's fetch_nats_release, README.md and
 #                              scripts/e2e/docs/hook-prompt-two-builds.md
@@ -56,6 +58,8 @@ case "$tool:$machine" in
   changie:aarch64) row=changie-aarch64 arch=arm64 ;;
   helm:x86_64) row=helm arch=amd64 ;;
   helm:aarch64) row=helm-aarch64 arch=arm64 ;;
+  jj:x86_64) row=jj arch=amd64 ;;
+  jj:aarch64) row=jj-aarch64 arch=arm64 ;;
   nats-server:x86_64) row=nats-server arch=amd64 ;;
   nats-server:aarch64) row=nats-server-aarch64 arch=arm64 ;;
   natscli:x86_64) row=natscli arch=amd64 ;;
@@ -74,9 +78,10 @@ esac
 . "$(dirname "${BASH_SOURCE[0]}")/ci-tools.sh"
 version=$(ci_tools_field "$row" version)
 [ -n "$version" ] || { echo "fetch-ci-tool.sh: the $row row of .github/ci-tools.yaml names no version" >&2; exit 1; }
-# Where each release keeps its executable: the archive member, or nothing for a bare binary.
+# Where each release keeps its executable: the archive member, or nothing for a bare binary. A row
+# that names a primary_member, as the jj rows do, already yields that member, held to its digest.
 case $tool in
-  bazelisk | bazel-remote | shfmt) member='' ;;
+  bazelisk | bazel-remote | jj | shfmt) member='' ;;
   changie | prometheus-nats-exporter) member=$tool ;;
   helm) member=linux-$arch/helm ;;
   nats-server) member=nats-server-v$version-linux-$arch/nats-server ;;

@@ -2,6 +2,7 @@
 
 Run named Go tests in a build Job on a checkout of a commit.
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
+Unless `--no-jj` is set, the runner fetches the jj that the checked-out commit's `.github/ci-tools.yaml` pins and puts it last on `PATH`, for the tests of the pinned jj (`fixturegit.PinnedJJ`); every other test runs the jj it ran before.
 The PostgreSQL server has the extensions installed by `legion-testpg`.
 The test role is a superuser.
 The server allows at most 1,055 connections and 10 prepared transactions.

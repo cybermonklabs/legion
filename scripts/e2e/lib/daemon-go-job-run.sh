@@ -30,22 +30,22 @@ daemon_go_results() {
   ' "$log"
 }
 
-# daemon_go_nats_server <dir>: puts at <dir>/nats-server the nats-server release CI pins for this
+# daemon_go_tool <tool> <dir>: puts at <dir>/<tool> the release of <tool> CI pins for this
 # machine's architecture, with the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
-# nats-server row of .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where
-# set), fetches the release tarball from its primary under the row's max_time, falls back to its
-# second source, refuses a tarball of another digest, and takes the binary out of it.
+# tool's row of .github/ci-tools.yaml (the -aarch64 row on arm64; CI_TOOLS_MANIFEST where set),
+# fetches the release from its primary under the row's max_time, falls back to its second source,
+# refuses bytes of another digest, and takes the binary out of the release where it is archived.
 # scripts/e2e/daemon-go-job.sh puts that file, ci-tools.sh and the manifest in the Job's tools.tar
 # beside this runner, so the fetch is this runner's own and not REF's, which may predate it. It
 # runs as a program, not sourced: ci-tools.sh picks its fetch function at run time by a name the
 # source scan of lib/start-settings.test.ts cannot read in a file a script of scripts/e2e sources.
 # What it says goes to standard output where it succeeds and to standard error where it fails.
-daemon_go_nats_server() {
-  local dir=$1 said fetch
+daemon_go_tool() {
+  local tool=$1 dir=$2 said fetch
   fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.github/scripts/fetch-ci-tool.sh
-  if ! said=$("$fetch" nats-server "$dir/nats-server" 2>&1); then
+  if ! said=$("$fetch" "$tool" "$dir/$tool" 2>&1); then
     printf '%s\n' "$said" >&2
-    echo "the nats-server .github/ci-tools.yaml pins could not be fetched (above)" >&2
+    echo "the $tool .github/ci-tools.yaml pins could not be fetched (above)" >&2
     return 1
   fi
   printf '%s\n' "$said"
@@ -56,7 +56,7 @@ daemon_go_main() {
   local -a verdict_rows=() step_codes=()
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
-  mkdir -p "$out/artifacts" "$scratch/testpg" "$scratch/bin" "$scratch/nats"
+  mkdir -p "$out/artifacts" "$scratch/testpg" "$scratch/bin" "$scratch/nats" "$scratch/jj"
   export LEGION_TESTPG_DIR="$scratch/testpg"
   export LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'
   export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
@@ -88,7 +88,7 @@ daemon_go_main() {
   local -a package_parallel=()
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
-    daemon_go_nats_server "$scratch/bin" || return 3
+    daemon_go_tool nats-server "$scratch/bin" || return 3
     # The log exists before the start: the server's own redirect opens it in the background child,
     # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"
@@ -106,6 +106,24 @@ daemon_go_main() {
     reported_port "$out/nats.log" 'Starting http monitor on [^ ]*:' port || { cat "$out/nats.log" >&2; return 3; }
     export LEGION_TEST_NATS_URL="nats://127.0.0.1:$client_port"
     export LEGION_TEST_NATS_MONITOR_URL="http://127.0.0.1:$port"
+  fi
+  if [ "$(jq -r '.jj' "$config")" = true ]; then
+    # The tests of what the pinned jj does (fixturegit.PinnedJJ) read the jj row of the checkout's
+    # own .github/ci-tools.yaml and of no other manifest, and REF can pin a jj apart from
+    # tools.tar's manifest, so the fetch reads REF's file whatever CI_TOOLS_MANIFEST names. A REF
+    # whose file holds no jj row, or that has no file (before 2026-11-09), has no such test, and
+    # gets no fetch. Those tests take the first jj anywhere on PATH with that row's digest, so the
+    # pinned jj goes last on PATH: every other test still runs the jj it ran before.
+    local pins="$PWD/.github/ci-tools.yaml"
+    if [ -f "$pins" ] && grep -qE '^  - name: jj(-aarch64)?$' "$pins"; then
+      (
+        export CI_TOOLS_MANIFEST="$pins"
+        daemon_go_tool jj "$scratch/jj"
+      ) || return 3
+      export PATH="$PATH:$scratch/jj"
+    else
+      echo "the checked-out commit's .github/ci-tools.yaml pins no jj, so the runner fetches none"
+    fi
   fi
   while IFS= read -r step; do
     n=$((n + 1))

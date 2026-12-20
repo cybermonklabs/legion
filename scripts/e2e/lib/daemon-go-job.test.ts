@@ -11,8 +11,8 @@ const jobScript = join(root, "scripts/e2e/daemon-go-job.sh");
 const jobFunctions = scriptFunctions(jobScript);
 
 /** The runner as the Job runs it: tools.tar, written by daemon-go-job.sh's daemon_go_tools_tar,
- *  unpacked into `dir`/tools, so the runner fetches nats-server with the fetch files beside it
- *  and none of the checkout it runs in. Returns the unpacked runner's path. */
+ *  unpacked into `dir`/tools, so the runner fetches nats-server and jj with the fetch files beside
+ *  it and none of the checkout it runs in. Returns the unpacked runner's path. */
 function stagedRunner(dir: string): string {
   const tools = join(dir, "tools");
   mkdirSync(tools, { recursive: true });
@@ -1168,6 +1168,7 @@ test("dry-run carries steps, environment and race into its Job", () => {
   const config = JSON.parse(configText);
   expect(config.env).toEqual(callerEnv);
   expect(config.race).toBe(true);
+  expect(config.jj).toBe(true);
   expect(config.steps).toEqual([
     { dir: "packages/daemon", packages: ["./internal/admit"], tests: ["TestFirst", "TestSecond"] },
   ]);
@@ -1183,6 +1184,7 @@ test("dry-run carries steps, environment and race into its Job", () => {
       "abc",
       "--session-title",
       "fixture",
+      "--no-jj",
       "--dry-run",
       "--out",
       secondOut,
@@ -1192,6 +1194,7 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(second.exitCode).toBe(0);
   const secondConfig = JSON.parse(readFileSync(join(secondOut, "config.json"), "utf8"));
   expect(secondConfig.run).not.toBe(config.run);
+  expect(secondConfig.jj).toBe(false);
 });
 
 /**
@@ -1523,6 +1526,146 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   expect(existsSync(join(work, "bin", "nats-server"))).toBe(true);
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
     "1\tTestFake\tPASS\t./internal/intake\n"
+  );
+});
+
+/**
+ * Writes at `manifest` a ci-tools manifest whose jj rows name release tarballs holding `jj` as
+ * their `./jj` member, as the real rows do, at github.com addresses the CI_TOOLS_GITHUB_BASE seam
+ * set to `file://${release}` serves from `release`.
+ */
+function jjManifest(dir: string, manifest: string, jj: string, release: string): void {
+  const member = readFileSync(jj);
+  const memberDigest = new Bun.CryptoHasher("sha256").update(member).digest("hex");
+  const rows = [
+    ["jj", "x86_64"],
+    ["jj-aarch64", "aarch64"],
+  ].map(([row, arch]) => {
+    const packed = join(dir, `jj-${arch}`);
+    mkdirSync(packed, { recursive: true });
+    copyFileSync(jj, join(packed, "jj"));
+    const path = `sjawhar/jj/releases/download/v0.46.0-test/jj-v0.46.0-test-${arch}-unknown-linux-musl.tar.gz`;
+    mkdirSync(dirname(join(release, path)), { recursive: true });
+    const tar = Bun.spawnSync(["tar", "-czf", join(release, path), "-C", packed, "./jj"]);
+    if (tar.exitCode !== 0) throw new Error(`tar: ${tar.stderr.toString()}`);
+    const tarball = new Bun.CryptoHasher("sha256")
+      .update(readFileSync(join(release, path)))
+      .digest("hex");
+    return `  - name: ${row}
+    version: 0.46.0-test
+    digest: "${memberDigest}"
+    primary_source: github-release
+    primary: https://github.com/${path}
+    primary_digest: "${tarball}"
+    primary_digest_of: ""
+    primary_member: ./jj
+    second_source: ghcr-mirror
+    max_time: 60
+`;
+  });
+  mkdirSync(dirname(manifest), { recursive: true });
+  writeFileSync(manifest, `registry: ghcr.io/example/ci-tools\ntools:\n${rows.join("")}`);
+}
+
+/**
+ * Runs the staged runner with `jj: true` from a checkout `ref` whose .github/ci-tools.yaml pins a
+ * jj (`pins`) or that has no such file, with a stand-in image jj first on PATH and
+ * CI_TOOLS_MANIFEST naming a manifest that does not exist: the runner must read the checkout's own.
+ * Its go records the first jj on PATH and PATH's last entry. Returns what a test asserts on.
+ */
+function runJJ(pins: boolean) {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const remote = join(dir, "remote");
+  const ref = join(dir, "ref");
+  mkdirSync(bin);
+  mkdirSync(remote);
+  mkdirSync(join(ref, "packages/daemon"), { recursive: true });
+  fakePostgres(bin);
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(bin, "jj"), "#!/bin/sh\necho the image jj\n", { mode: 0o755 });
+  const pinned = join(dir, "pinned-jj");
+  writeFileSync(pinned, "#!/bin/sh\necho the pinned jj\n", { mode: 0o755 });
+  const release = join(dir, "release");
+  if (pins) jjManifest(dir, join(ref, ".github/ci-tools.yaml"), pinned, release);
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+command -v jj > "$LEGION_GO_JOB_ARTIFACTS/first-jj.txt"
+printf '%s\\n' "\${PATH##*:}" > "$LEGION_GO_JOB_ARTIFACTS/last-path.txt"
+echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"TestFake"}'
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi',
+    { mode: 0o755 }
+  );
+  const config = join(dir, "run.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      env: {},
+      nats: false,
+      jj: true,
+      race: false,
+      timeout: "60m",
+      steps: [{ dir: "packages/daemon", packages: ["./internal/daemon"], tests: ["TestFake"] }],
+    })
+  );
+  const work = join(dir, "work");
+  const result = Bun.spawnSync(
+    ["bash", stagedRunner(dir), config, join(dir, "out"), remote, work],
+    {
+      cwd: ref,
+      env: {
+        ...process.env,
+        CI_TOOLS_MANIFEST: join(dir, "no-such-manifest.yaml"),
+        CI_TOOLS_GITHUB_BASE: `file://${release}`,
+        PATH: `${bin}:${process.env.PATH}`,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  return { result, bin, pinned, remote, work };
+}
+
+// fixturegit.PinnedJJ reads the jj row of the checked-out commit's own .github/ci-tools.yaml, which
+// can pin a jj other than tools.tar's manifest and the worker image do, so the runner fetches that
+// row's jj and puts it last on PATH, where the test finds it and every other test's jj stays first.
+test("the runner puts the jj the checked-out commit pins last on PATH", () => {
+  const { result, bin, pinned, remote, work } = runJJ(true);
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(result.stdout.toString()).toContain("jj 0.46.0-test, the jj");
+  expect(readFileSync(join(work, "jj", "jj"), "utf8")).toBe(readFileSync(pinned, "utf8"));
+  expect(readFileSync(join(remote, "artifacts/first-jj.txt"), "utf8")).toBe(`${join(bin, "jj")}\n`);
+  expect(readFileSync(join(remote, "artifacts/last-path.txt"), "utf8")).toBe(
+    `${join(work, "jj")}\n`
+  );
+  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
+    "1\tTestFake\tPASS\t./internal/daemon\n"
+  );
+});
+
+// A commit from before .github/ci-tools.yaml, or whose file pins no jj, has no test of the pinned
+// jj, so the runner fetches none and runs its steps.
+test("the runner fetches no jj for a commit that pins none", () => {
+  const { result, bin, remote, work } = runJJ(false);
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(result.stdout.toString()).toContain("pins no jj, so the runner fetches none");
+  expect(existsSync(join(work, "jj", "jj"))).toBe(false);
+  expect(readFileSync(join(remote, "artifacts/first-jj.txt"), "utf8")).toBe(`${join(bin, "jj")}\n`);
+  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
+    "1\tTestFake\tPASS\t./internal/daemon\n"
   );
 });
 

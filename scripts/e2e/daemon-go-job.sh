@@ -3,7 +3,7 @@
 # Needs git, jq, python3, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
 set -euo pipefail
 ref='' out='' patch='' image=''
-timeout=60m deadline=7200 cpu=8 memory=32Gi race=false nats=true dry=false
+timeout=60m deadline=7200 cpu=8 memory=32Gi race=false nats=true jj=true dry=false
 wait_slack=${LEGION_DAEMON_GO_JOB_WAIT_SLACK:-3600}
 session=${OMP_SESSION_ID:-} title=''
 steps=() envs=()
@@ -12,6 +12,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --race) race=true; shift ;;
     --no-nats) nats=false; shift ;;
+    --no-jj) jj=false; shift ;;
     --dry-run) dry=true; shift ;;
     --ref|--step|--patch|--image|--timeout|--deadline|--cpu|--memory|--env|--session|--session-title|--out)
       [ "$#" -ge 2 ] || refuse "$1 needs a value"
@@ -42,7 +43,7 @@ for pair in "${envs[@]}"; do
 done
 root=$(cd "$here/../.." && pwd)
 # daemon_go_tools_tar <tar>: the Job's tools.tar: the runner, the port reporter it sources, and the
-# nats-server fetch it runs beside itself. The Job checks out REF, which may predate
+# nats-server and jj fetch it runs beside itself. The Job checks out REF, which may predate
 # .github/scripts/fetch-ci-tool.sh, so the runner never takes the fetch from REF. The three fetch
 # files keep their layout from the root, so ci-tools.sh's default manifest, ../ci-tools.yaml from
 # its own directory, resolves. lib/daemon-go-job.test.ts stages its runner with this function.
@@ -135,7 +136,7 @@ for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg k
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum "$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats}' <<<"$step_json" > "$work/config.json"
+jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson jj "$jj" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,jj:$jj}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
 bundle_gen=none bundle_sha=none patch_gen=none tools_gen=none tools_sha=none config_gen=none
