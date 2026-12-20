@@ -304,13 +304,13 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 	ending, _ := stepAt(t, t.At)
 	ended := Notice{To: s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: ending.Role, Phase: stands,
 		Summary: row.Summary, Verdict: row.Verdict}
-	// A review decision ends its step at the head the decision names, over the commit the completion
-	// reported and over the pull request's head then (the engine's reviewedCommitOf); a review of a
-	// task whose own work is on main ends at the head its report names, which alone decides it (spec
-	// v135, "A review round"), and at the decision's head only where no report names one.
+	// A review ends its step at the head it passes at (passedReviewHead): a decision's head where GitHub
+	// decides the step, over the commit the completion reported and over the pull request's head then
+	// (the engine's reviewedCommitOf); where the report alone decides, its own head, or an attester's
+	// own pull request's head.
 	endCommit := row.Commit
-	if stands == Reviewing && row.Decision.State != "" && (!onMain(t) || row.Commit == "") {
-		endCommit = row.Decision.Head
+	if stands == Reviewing {
+		endCommit = passedReviewHead(s, t, row, row.Decision.State != "")
 	}
 	return ended, StepRecord{Task: t.ID, Place: t.At, Role: ending.Role, Claim: row.Claim, Entry: entry.Entry,
 		Record: row.Record, Commit: endCommit}

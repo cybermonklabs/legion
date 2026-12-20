@@ -762,15 +762,17 @@
 // To settle the attestations, where Attests and the tree does not linger: each task whose
 // attestation is complete is made done; then each task whose join is ready (each input it joins
 // passed at a recorded head) is settled, where a step's work stands once its row completed, or on a
-// reviewer's own approval where the task's own work is not on main (on main only the step's report
-// stands it: no review on GitHub passes a step of work on main). One that implements nothing goes back to its first attesting place,
+// reviewer's own approval where GitHub decides the step (where the task's own work, or every input
+// its step attests, is on main, only the step's report stands it: no review on GitHub passes a step
+// of work on main). One that implements nothing goes back to its first attesting place,
 // running, its Pass and JoinAttempt raised, its owed tasks mooted as entry superseded, and its join
 // asked (join), whether or not its own work is on main (it implements nothing, so the rejoin
 // sends none of its merged work back), where its
 // join is no longer current and it is passed or runs, started (At above 0), with no wait and an
 // unblocked join, or where it waits for attestation at a step whose work stands and that work
 // failed (a reviewer's fail counts only where GitHub does not decide the step, verdictOf) or GitHub
-// requested changes on it where its own work is not on main, but for a failure the row marks recorded, which holds no task,
+// requested changes on it where GitHub decides the step, or where that request failed an input of
+// this join attempt before the input reached main, but for a failure the row marks recorded, which holds no task,
 // or its reviewer's row holds only the completion a rejoin kept
 // (Completed, no Commit and no Record) and no reviewer's own approval decides it, whatever a person
 // decided, or its join is no longer current. The rejoin enters that place, so its role's row there
@@ -788,8 +790,10 @@
 // Any other task that waits
 // for attestation at a step whose work stands moves on, carrying its row's report, at reviewing
 // only on an approval of its pull request's head, and on a person's approval only where the row
-// holds a report (a Commit or a Record), unless its work is on main or its row's failure names only
-// work on main: the wait of such a task is not held for its review.
+// holds a report (a Commit or a Record), unless GitHub does not decide the step (githubDecides) or
+// its row's failure names only work on main: the wait of such a task is not held for its review. A
+// review passes and ends at passedReviewHead's head: where the report alone decides, an attester's at
+// its own pull request's head.
 //
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
