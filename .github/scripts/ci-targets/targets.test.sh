@@ -746,23 +746,23 @@ class Labels(unittest.TestCase):
         return graph.select("named", job=job, event="workflow_dispatch", ref="refs/heads/feature", labels=labels)
 
     def test_labels_select_exactly_them_partitioned_as_usual(self):
-        # 1,150 s of work over LEG_SECONDS: two legs, the longest test first onto the least loaded.
+        # The labels' tests are packed as the class's whole run packs them: no leg holds more uncached
+        # work than the table's 40-minute limit allows (450 s), but a test that alone holds more.
         # slow_test, which a named dispatch keeps, runs, and as an external test is in no daily set.
         table = Partition().table(**{"//a:api_test": {"uncached_seconds": 500}, "//a:arm2_test": {"uncached_seconds": 300},
                                      "//a:arm_test": {"uncached_seconds": 250}, "//a:slow_test": {"uncached_seconds": 100}})
         graph = Graph(table=table)
         result = self.named(graph, "test-arm64", "//a:arm_test //a:api_test\n//a:arm2_test  //a:slow_test")
         self.assertEqual(result.returncode, 0, graph.stderr)
-        self.assertEqual(graph.leg_numbers(), {"test-arm64": [1, 2], "test-x86_64": [1], "test-browser": [1]})
+        self.assertEqual(graph.leg_numbers(), {"test-arm64": [1, 2, 3], "test-x86_64": [1], "test-browser": [1]})
         legs = graph.selection()["legs"]
         arm = legs["test-arm64"]
-        self.assertEqual(arm["1"]["labels"], ["//a:api_test", "//a:slow_test"])
-        self.assertEqual(arm["2"]["labels"], ["//a:arm2_test", "//a:arm_test"])
-        self.assertEqual([arm[n]["predicted_test_seconds"] for n in ("1", "2")], [600, 550])
-        self.assertEqual([arm[n]["bun_checkout"] for n in ("1", "2")], [True, False])
-        self.assertEqual(arm["1"]["daily"], ["//a:api_test"])
-        self.assertEqual(arm["2"]["daily"], ["//a:arm2_test", "//a:arm_test"])
-        for n in ("1", "2"):
+        self.assertEqual([arm[n]["labels"] for n in ("1", "2", "3")],
+                         [["//a:api_test"], ["//a:arm_test", "//a:slow_test"], ["//a:arm2_test"]])
+        self.assertEqual([arm[n]["predicted_test_seconds"] for n in ("1", "2", "3")], [500, 350, 300])
+        self.assertEqual([arm[n]["bun_checkout"] for n in ("1", "2", "3")], [True, False, False])
+        self.assertEqual([arm[n]["daily"] for n in ("1", "2", "3")], [["//a:api_test"], ["//a:arm_test"], ["//a:arm2_test"]])
+        for n in ("1", "2", "3"):
             self.assertEqual((graph.out / f"parts/test-arm64-{n}.txt").read_text().splitlines(), arm[n]["labels"])
         for job in ("test-x86_64", "test-browser"):
             self.assertEqual(legs[job]["1"]["labels"], [], job)
