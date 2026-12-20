@@ -266,14 +266,24 @@ func namedFailed(s State, t Task, row Row) []string {
 	return failed
 }
 
-// mergedFailure identifies a recorded on-main failure of this step's current run and join attempt.
-// A later merge does not turn an older returned failure into a recorded defect. A failure recorded
-// with no run of its step (MainFailureNoRun, a held claim's completion) stands only while the step
-// still has no run: a run started there is no longer that failure's run.
+// mergedFailure identifies a recorded on-main failure of this step's current run and join attempt
+// that still holds no task: every task it names (namedFailed, or t itself where it names none, as a
+// failure of t's own work does) is still on main. A later merge does not turn an older returned
+// failure into a recorded defect, and a task that leaves main again (its base's ancestry cleared, a
+// new passed head) makes the failure one of work not on main, which the settle judges as any other.
+// A failure recorded with no run of its step (MainFailureNoRun, a held claim's completion) stands
+// only while the step still has no run: a run started there is no longer that failure's run.
 func mergedFailure(s State, t Task, row Row) bool {
 	entry, ok := entryRun(s.Runs, t.ID, row.Place, row.Role)
-	return row.MainFailureRecorded && row.MainFailureNoRun == !ok && row.MainFailureEntry == entry.Entry &&
-		row.MainFailureAttempt == t.JoinAttempt
+	if !row.MainFailureRecorded || row.MainFailureNoRun != !ok || row.MainFailureEntry != entry.Entry ||
+		row.MainFailureAttempt != t.JoinAttempt {
+		return false
+	}
+	held := namedFailed(s, t, row)
+	if len(held) == 0 {
+		held = []string{t.ID}
+	}
+	return onMainFailure(s, held)
 }
 
 // mayRejoinAttester says whether the failure of t's own step, where it stood and was recorded as a
