@@ -1,6 +1,6 @@
 {
-  "command": "cd packages/envoy && PMDOC_CAPTURE_BASE=163919e41f247061eec059bd839dea75e6b6cb15 PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
-  "base": "163919e41f247061eec059bd839dea75e6b6cb15",
+  "command": "cd packages/envoy && PMDOC_CAPTURE_BASE=2ec2639cbdd40201805702f83d374b06605bfbbd PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
+  "base": "2ec2639cbdd40201805702f83d374b06605bfbbd",
   "inputs": [
     {
       "source": "corpus",
@@ -33,6 +33,50 @@
         "markdown": "sha256:6a1156b811d87e3d943a609a7ca3cd98fc79590a7263ba15f8cef3af1e0c8ebe",
         "token": "sha256:38e2c0ddddf3223ddd040c916457ed3694d07950a144e550ada0eb59496ccc07",
         "token_block_spans": "sha256:a17b5dd22e256330ad24ff1117daeb7224d9491c5d77b0328d666c7866f2de5b"
+      }
+    },
+    {
+      "source": "corpus",
+      "name": "testdata/corpus/ask-in-list-nested-33-deep.md",
+      "input_sha256": "d7dcc287b26a53db0d5487ebd97933263cf045a902268e7ccadca888d2f45654",
+      "fields": {
+        "full_json": "sha256:43da92e833ced61c7187165e151320582142079daa41ff9ca1278ac48d3ddbf2",
+        "markdown": "sha256:235928ab9945066aa929fb7ef2938908b05986949583ffce1b790e54cf19a00b",
+        "token": "sha256:fadb56d05c330c5b7638c14350c0b504675efc4d916ffd8420ee4c144238f9f1",
+        "token_block_spans": "sha256:e7c917a9f340a1e65c72ad463eac1e9f2ed5f0d59aab02d8be9119967f64a75f"
+      }
+    },
+    {
+      "source": "corpus",
+      "name": "testdata/corpus/ask-in-list-nested-8-deep.md",
+      "input_sha256": "d7c244883641b83d5e24df14c03e997661b746c9919c59295ccfdea934a7d000",
+      "fields": {
+        "full_json": "sha256:e0e745c2e1bd12e73edb540f069a49e042acbcbea7c0aa81bf658c6fbf90724d",
+        "markdown": "sha256:38af7da04c9a1056aeec6ad3d3d1d3f582d57509686a35894a4a18dc67d09871",
+        "token": "sha256:73b5a1345ce717c717c0ccb11abc7965b09269a510e8e9a7ff7d137f96ec4772",
+        "token_block_spans": "sha256:0aca4d7f6a8c6f3c4acb8f354c1de498a68c7745edd770fcbb90a6018b51e2dd"
+      }
+    },
+    {
+      "source": "corpus",
+      "name": "testdata/corpus/ask-in-quotes-nested-16-deep.md",
+      "input_sha256": "84bf02e4c56f1de101d151e4f36e36a5a6ea03f1c3b56592217971bc98977506",
+      "fields": {
+        "full_json": "sha256:d0b4310da0d67b08a5995d261b02c97cb5cc59491cff1d469153d149f16457a9",
+        "markdown": "sha256:de64e054d390ea5414676060aaeb7db726800162a7904982ef5cfe4075c2a13e",
+        "token": "sha256:27b9438fce476cb3d4420fd65eab06a925e437ded5d67f082ee1fe29a114e699",
+        "token_block_spans": "sha256:bdc145b46f89d9fc3913df2d3b10ed443f752c8d815e9fac157f8a43c51af1e5"
+      }
+    },
+    {
+      "source": "corpus",
+      "name": "testdata/corpus/ask-in-quotes-nested-60-deep.md",
+      "input_sha256": "bfbe1a1dd52f0f456f47204a6847df4dca263a1888044c84ddc52b3e75ac3060",
+      "fields": {
+        "full_json": "sha256:4dcb73eaa8e0b3db0432dbdc8b53440bb88fe6d1ba0abfb8f8e9317a0376c431",
+        "markdown": "sha256:e822bf177638494ee6af01ba965f55a58189c4c8208ac6ff169c539466453b2d",
+        "token": "sha256:5c110604c7c58720309db4a680721cb11af0fc95042feec1c419c01643bf3ae9",
+        "token_block_spans": "sha256:7426258f51b132166ebd4f261c3104f7ee066ab52f587d97970888766ac02303"
       }
     },
     {
@@ -1735,7 +1779,7 @@
       "input_sha256": "66c9a46b00be0db6229f157149cf0e2b81fc5954fb606bc057f8865f8fbd695f",
       "fields": {
         "full_json": "sha256:c32862005a242cbb45e906d5f0a8cd285ba971f8c97cef33f420208833666dff",
-        "markdown": "sha256:f26f28736d6999af3df858e7d4b942b044ef5460f2ba4201dbc919549f46e0a2",
+        "markdown": "sha256:019c92fef288af4da7e56a8146fe19329241f5348185ac29581bbff0ec221e06",
         "token": "sha256:6de162644684816cf47817f61c57a1f4fb5abe8271fce0f18428af3a01dda91f",
         "token_block_spans": "sha256:e7192db1a8ba8c0a64351a7ecd2d07e173b8596eb1ab94aa4378c10982ab4151"
       }
@@ -1848,6 +1892,17 @@
         "markdown": "sha256:1345af09f7d392240d864c4010b2d1407a1cc2418815cff6892ccefe2fc9ff06",
         "token": "sha256:948f036147ba3c37258176f278f91abe8cca9fd61f272fc7c1f53ae909bd7524",
         "token_block_spans": "sha256:69f1329937d8969d25b37033b02403a2018a079028030900786f56b5b32707b3"
+      }
+    },
+    {
+      "source": "corpus",
+      "name": "testdata/corpus/list-nested-33-deep-with-headings.md",
+      "input_sha256": "c76cf5473a4abfd87d87a7b45bced73c2e326480076ab4f3474a5205d7f1483d",
+      "fields": {
+        "full_json": "sha256:6ff06f59ecd3a4782eb2e828781e19b600ee92ca89874ccf23600c32f8caecf2",
+        "markdown": "sha256:c76cf5473a4abfd87d87a7b45bced73c2e326480076ab4f3474a5205d7f1483d",
+        "token": "sha256:b57c7ae86762a705ab3c71cad441977060e1f9320e41537aa18cee3ec2fb7da8",
+        "token_block_spans": "sha256:4b75f915f4b1e7d78670e1920357c0dd24fe02c7521897f73ad7040dc12e5e75"
       }
     },
     {
@@ -2464,6 +2519,17 @@
         "markdown": "sha256:47a8d93d8b3ca487a42cef63e9727a20f709379b7c8ed766cb7cb4758c306dfc",
         "token": "sha256:a33acc6dab2c40802d1daf19cfaa30f0f63b3b5484d5032f6c3d38d8584ea84d",
         "token_block_spans": "sha256:ecbb52218a5a8b9723c1100084161cd4d663d666aa8c6ca2a12c1a69d5801fcf"
+      }
+    },
+    {
+      "source": "corpus",
+      "name": "testdata/corpus/quotes-nested-100-deep-with-headings.md",
+      "input_sha256": "9bd557f31133761085a1e058d9e65bcbdcb06ff9f5150f069bc8aeceba3dd40d",
+      "fields": {
+        "full_json": "sha256:54da021f7711bfc5b8214d855f59457a0d707c55cd0088d14f1c0d0f2c46921e",
+        "markdown": "sha256:9bd557f31133761085a1e058d9e65bcbdcb06ff9f5150f069bc8aeceba3dd40d",
+        "token": "sha256:7b69f03b83fb2c5b7b187b2e35b311f643868878c640270b04ec0e2880ff70fd",
+        "token_block_spans": "sha256:e32326f9b7d63710ab8d1b888f883aa8707c022c190db0049e03885b4e942181"
       }
     },
     {
@@ -5009,6 +5075,70 @@
         "no_write": "true",
         "token": "sha256:38e2c0ddddf3223ddd040c916457ed3694d07950a144e550ada0eb59496ccc07",
         "token_block_spans": "sha256:a17b5dd22e256330ad24ff1117daeb7224d9491c5d77b0328d666c7866f2de5b"
+      }
+    },
+    {
+      "source": "fixtures.json",
+      "name": "ask-in-list-nested-33-deep",
+      "input_sha256": "04f1c967486334e58153ef9303b7d6213a23bcf7a63f05d9ba856bf18cf4614f",
+      "fields": {
+        "after_append_paragraph": "sha256:cbed55cce972a74e239b00fedb60d1771c88cfaef5d7d27e482aa5574ec93f48",
+        "after_append_table": "sha256:1d4f01b5fe08a344fd1d4a14136b392bb24bb554e3e8f38ae4223cf815e88694",
+        "after_copy_marked_run": "sha256:cbed55cce972a74e239b00fedb60d1771c88cfaef5d7d27e482aa5574ec93f48",
+        "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
+        "full_json": "sha256:ed820c253afc7e8e2e213371c94f3044db0a6b54cdb748e60a70e79f82665766",
+        "markdown": "sha256:235928ab9945066aa929fb7ef2938908b05986949583ffce1b790e54cf19a00b",
+        "no_write": "true",
+        "token": "sha256:fadb56d05c330c5b7638c14350c0b504675efc4d916ffd8420ee4c144238f9f1",
+        "token_block_spans": "sha256:e7c917a9f340a1e65c72ad463eac1e9f2ed5f0d59aab02d8be9119967f64a75f"
+      }
+    },
+    {
+      "source": "fixtures.json",
+      "name": "ask-in-list-nested-8-deep",
+      "input_sha256": "2c4118910fa92bff30f7cc7b90777414c477816cd0a42c347510f35609057ce7",
+      "fields": {
+        "after_append_paragraph": "sha256:c12500f4fc4159f33d9d7ea660982bd46391c1bdba6b2f4297215538485edb0d",
+        "after_append_table": "sha256:ae0759c2f549efeb878a3964f881fe6d8bbf656fe3c1ab59e7e24f9e69e39c18",
+        "after_copy_marked_run": "sha256:c12500f4fc4159f33d9d7ea660982bd46391c1bdba6b2f4297215538485edb0d",
+        "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
+        "full_json": "sha256:2bb5c97ab38a1adbc6425e3d86dc4a57090699ae70d5ed9a041b7d5128cc4e66",
+        "markdown": "sha256:38af7da04c9a1056aeec6ad3d3d1d3f582d57509686a35894a4a18dc67d09871",
+        "no_write": "true",
+        "token": "sha256:73b5a1345ce717c717c0ccb11abc7965b09269a510e8e9a7ff7d137f96ec4772",
+        "token_block_spans": "sha256:0aca4d7f6a8c6f3c4acb8f354c1de498a68c7745edd770fcbb90a6018b51e2dd"
+      }
+    },
+    {
+      "source": "fixtures.json",
+      "name": "ask-in-quotes-nested-16-deep",
+      "input_sha256": "6ead8a7a0a6138c0cc52438190511269b94bc6aab9d2915cadbc89f14ee43108",
+      "fields": {
+        "after_append_paragraph": "sha256:49497e5ed65f15411aab911a4c49bc24e1c47a3a4bfb0bc921a4e1c2c09b225c",
+        "after_append_table": "sha256:26d37068421e859a1bc895cdf90eb688cf0f6aa82ba1872a7e66295d789b835b",
+        "after_copy_marked_run": "sha256:49497e5ed65f15411aab911a4c49bc24e1c47a3a4bfb0bc921a4e1c2c09b225c",
+        "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
+        "full_json": "sha256:91043828a7d87b2e759f3919a8d0f6f335ce2c2706f7d9ff58f7fbd39ff6a8b0",
+        "markdown": "sha256:de64e054d390ea5414676060aaeb7db726800162a7904982ef5cfe4075c2a13e",
+        "no_write": "true",
+        "token": "sha256:27b9438fce476cb3d4420fd65eab06a925e437ded5d67f082ee1fe29a114e699",
+        "token_block_spans": "sha256:bdc145b46f89d9fc3913df2d3b10ed443f752c8d815e9fac157f8a43c51af1e5"
+      }
+    },
+    {
+      "source": "fixtures.json",
+      "name": "ask-in-quotes-nested-60-deep",
+      "input_sha256": "8f83e7299f3c7b8df14dec759b7cf06ec6e0c856f5075397ebd4675c2680674e",
+      "fields": {
+        "after_append_paragraph": "sha256:fcf2ea1b9a0ed4a07065b3d57b13976dd6f43c0580c555bcc8e4c76600e04735",
+        "after_append_table": "sha256:58604b9fd75eff01700b72363cba72bf9a6e1a93475a3f060f7bafbb6a43fce3",
+        "after_copy_marked_run": "sha256:fcf2ea1b9a0ed4a07065b3d57b13976dd6f43c0580c555bcc8e4c76600e04735",
+        "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
+        "full_json": "sha256:e4669a8f37a2fceac6e3a25460ca398ae05f80eceb3f9fd6c46cb282ab0f01ec",
+        "markdown": "sha256:e822bf177638494ee6af01ba965f55a58189c4c8208ac6ff169c539466453b2d",
+        "no_write": "true",
+        "token": "sha256:5c110604c7c58720309db4a680721cb11af0fc95042feec1c419c01643bf3ae9",
+        "token_block_spans": "sha256:7426258f51b132166ebd4f261c3104f7ee066ab52f587d97970888766ac02303"
       }
     },
     {
@@ -7653,6 +7783,22 @@
     },
     {
       "source": "fixtures.json",
+      "name": "list-nested-33-deep-with-headings",
+      "input_sha256": "f13222878ea0c4a8142c08f35ebfeb73c190bfda7c154d5c02b99999d16201b3",
+      "fields": {
+        "after_append_paragraph": "sha256:760127097064126f443876d41c78473fa0d216d43e7e641ffe7190f5fb3cfbf2",
+        "after_append_table": "sha256:ea86504ebd96636901033b547410725e26380a3667575364fe9ed84e84e12e02",
+        "after_copy_marked_run": "sha256:760127097064126f443876d41c78473fa0d216d43e7e641ffe7190f5fb3cfbf2",
+        "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
+        "full_json": "sha256:c5063a9ca6ab6d3eb22958ca60aaed673f54d398270f15d1c29079a20744987a",
+        "markdown": "sha256:c76cf5473a4abfd87d87a7b45bced73c2e326480076ab4f3474a5205d7f1483d",
+        "no_write": "true",
+        "token": "sha256:b57c7ae86762a705ab3c71cad441977060e1f9320e41537aa18cee3ec2fb7da8",
+        "token_block_spans": "sha256:4b75f915f4b1e7d78670e1920357c0dd24fe02c7521897f73ad7040dc12e5e75"
+      }
+    },
+    {
+      "source": "fixtures.json",
       "name": "list-nested-33-deep",
       "input_sha256": "4e3353daddf5edc4fb141e7d347c3b85da65712e7becc2342f14e0b3ccabdf81",
       "fields": {
@@ -8545,6 +8691,22 @@
         "no_write": "true",
         "token": "sha256:a33acc6dab2c40802d1daf19cfaa30f0f63b3b5484d5032f6c3d38d8584ea84d",
         "token_block_spans": "sha256:ecbb52218a5a8b9723c1100084161cd4d663d666aa8c6ca2a12c1a69d5801fcf"
+      }
+    },
+    {
+      "source": "fixtures.json",
+      "name": "quotes-nested-100-deep-with-headings",
+      "input_sha256": "e4b8f1cf8e5eeb239967b4bbb71b77b47677cf02f480722ab32ff337d70cdd0c",
+      "fields": {
+        "after_append_paragraph": "sha256:8a3a11216e75fca6fbd67fb798a4eafb5ba3b1f3d480817e499b19e9c8f00fd4",
+        "after_append_table": "sha256:0e7b7ceac47689bb4f2ff7b4161410266e73455fea7bed0996f14bd93b786634",
+        "after_copy_marked_run": "sha256:8a3a11216e75fca6fbd67fb798a4eafb5ba3b1f3d480817e499b19e9c8f00fd4",
+        "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
+        "full_json": "sha256:54da021f7711bfc5b8214d855f59457a0d707c55cd0088d14f1c0d0f2c46921e",
+        "markdown": "sha256:9bd557f31133761085a1e058d9e65bcbdcb06ff9f5150f069bc8aeceba3dd40d",
+        "no_write": "true",
+        "token": "sha256:7b69f03b83fb2c5b7b187b2e35b311f643868878c640270b04ec0e2880ff70fd",
+        "token_block_spans": "sha256:e32326f9b7d63710ab8d1b888f883aa8707c022c190db0049e03885b4e942181"
       }
     },
     {
