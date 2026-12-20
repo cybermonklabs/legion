@@ -46,14 +46,20 @@
 # with packages/envoy/scripts/build-dispatch-build.sh --commit <base> from the commit's checkout, and
 # runs the commit's harness against them with DISPATCH_E2E_WITNESS_MERGE_BASE=1,
 # DISPATCH_E2E_SERVER_BIN and DISPATCH_E2E_SERVER_WEB_DIST, as the README's merge-base commands do,
-# so each row asserts what main does. Each Job also lists every row of its file with Playwright's
-# `--list`, so the run shows that its shards together ran each one. A head-side Job that skips a row
+# so each row asserts what main does. Both sides give their servers the one-second registry
+# heartbeat of the witness's Bazel targets (DISPATCH_TEST_PROCESS_HEARTBEAT=1s), so each row's wait
+# for a pass of the schema-admission re-check is a live window of 3 seconds, not the default's 15.
+# Each Job also lists every row of its file with Playwright's `--list`, so the run shows that its
+# shards together ran each one, and the rows Playwright gives its own shard, with `--list
+# --fully-parallel --shard <i>/<n>`, which its rows must match. A head-side Job that skips a row
 # fails the run. On the base side the deliberate-delete report rows (`witness c-report:`) skip
 # themselves, since the merge base has no reporter to measure: a base-side Job fails the run when it
 # skips any other row, or runs one of the report rows its listing holds.
 # After both sides of a process count have run, this driver runs `bun
 # packages/dispatch/e2e/witness/compare-controls.ts <head records> <merge-base records>` from its
-# own checkout over the records the Jobs uploaded.
+# own checkout over the records the Jobs uploaded. Where a --grep run's records hold no control,
+# compare-controls.ts compares nothing, and the run counts that comparison as not run, which
+# neither passes nor fails it (exit 4 below).
 #
 # Every result depends on this file's bytes, so it runs only from a checkout of the commit it
 # builds: it refuses to run, a dry run too, when its checkout's HEAD is not --commit, when the file
@@ -193,16 +199,17 @@
 # content-checked, unpinned, written or rejected.
 #
 # What --out holds once the run ends: manifests/<part>.json, each Job's manifest as created;
-# jobs/<part>/, its results.tgz and what it holds (statuses, the log of each step, rows.json from
-# `--list`, controls-report.json and collect-report.json from Playwright's JSON reporter, the witness
-# records under results/, the script it ran, the commits it cloned, script-hashes,
-# postgres-preload and, with --cache, cache-objects) beside verdict.json, this driver's reading of
-# them; compare/<processes>.txt, compare-controls.ts's output; and summary.json: the commit, the
-# base, this driver's and the in-Job script's provenance, each file's provenance under scripts, the
-# image and its postgres step, every Job's name and results object, each shard's counts and failing
-# and skipped titles and the skips it may not make, the controls' verdicts, the rows of each side
-# and process count, each comparison's output and exit status, why a row count or a comparison
-# falls short, the grep, the cache, and the start and end times.
+# jobs/<part>/, its results.tgz and what it holds (statuses, the log of each step, rows.json and
+# shard-rows.json from `--list`, controls-report.json and collect-report.json from Playwright's JSON
+# reporter, the witness records under results/, the script it ran, the commits it cloned,
+# script-hashes, postgres-preload and, with --cache, cache-objects) beside verdict.json, this
+# driver's reading of them; compare/<processes>.txt, compare-controls.ts's output; and
+# summary.json: the commit, the base, this driver's and the in-Job script's provenance, each file's
+# provenance under scripts, the image and its postgres step, every Job's name and results object,
+# each shard's counts and failing and skipped titles and the skips it may not make, the controls'
+# verdicts, the rows of each side and process count, each comparison's output and exit status, why
+# a row count or a comparison falls short or a comparison did not run, the grep, the cache, and the
+# start and end times.
 #
 # Needs: a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the
 # namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
@@ -240,23 +247,29 @@
 #      rows other than at its deadline or its time budget (a build that did not end within its own
 #      bound, or whose module fetch ran out of every attempt, among them), a Job whose controls or
 #      rows wrote no report, or a report that ran no test and holds an error other than a wait that
-#      ran out, a Job whose listing of its rows failed, a Job that could not keep its witness
-#      records, a base-side Job that listed no rows, a shard that ran other than its share of the
-#      rows, a check run's Job whose record names a cache object it used neither content-checked nor
-#      at its pin, missing results, or shards that together did not run every row or a comparison
-#      without every shard's records, for a cause other than a Job that reached no verdict. Nothing
-#      is proved either way.
+#      ran out, a Job whose listing of its rows or of its shard failed, a Job that could not keep its
+#      witness records, a base-side Job that listed no rows, a shard whose rows finished other than
+#      the rows Playwright's listing of its shard gives it, a check run's Job whose record names a
+#      cache object it used neither content-checked nor at its pin, missing results, or shards that
+#      together did not run every row or a comparison without every shard's records, for a cause
+#      other than a Job that reached no verdict. Nothing is proved either way.
 #   3  a Job reached no verdict: its controls or its rows had not finished by its deadline, one of
 #      its steps reached its time budget, or the harness of its controls or rows did not start
 #      within its own wait, so their report ran no test and holds no other error. The rows such
 #      Jobs did not run, and a comparison their records are missing from, count here too where
-#      every other shard ran exactly its share. Nothing is proved either way.
+#      every other shard ran exactly the rows Playwright gave it. Nothing is proved either way.
+#   4  a --grep run whose rows, controls and Jobs all passed as for 0, and whose comparisons that
+#      ran passed, but where neither side's records of a process count hold a control:
+#      compare-controls.ts compared nothing there, so that comparison counts as not run (exit null
+#      in summary.json, with the reason "the --grep selects no control row"). The run proves its
+#      rows alone, and summary.json's verdict is "rows only", never "pass". Without --grep such
+#      records are a failed comparison, a 1.
 #
 # A run with more than one of these exits 1 where anything failed, else 2 where anything could not
-# run, else 3; summary.json gives each Job's own verdict and reasons. Read the verdict from the Jobs'
-# own statuses and Playwright reports, never from a Job's phase: a Job is Failed whenever its script
-# exits nonzero, as it does on a failed row as well as on a broken build, and Complete says only
-# that its container exited 0.
+# run, else 3 where a Job reached no verdict, else 4; summary.json gives each Job's own verdict and
+# reasons. Read the verdict from the Jobs' own statuses and Playwright reports, never from a Job's
+# phase: a Job is Failed whenever its script exits nonzero, as it does on a failed row as well as on
+# a broken build, and Complete says only that its container exited 0.
 #
 # This script is synchronous, runs for as long as its slowest Job (hours with the defaults), and its
 # clean-up, which deletes every Job of the run, is a trap, so a role that runs it from its own bash
@@ -361,7 +374,9 @@ labels and annotations are the deployment's own; this public repository carries 
 
 exit statuses: 0 every row, control and comparison passed; 1 the Jobs ran and one failed; 2 the
 harness could not run and nothing is proved; 3 a Job reached no verdict before its deadline, a
-step's time budget or its harness's wait to start ran out.
+step's time budget or its harness's wait to start ran out; 4 a --grep run passed, but the records
+of a process count hold no control, so compare-controls.ts compared nothing there: it proves its
+rows alone.
 USAGE
 }
 
@@ -712,9 +727,10 @@ IFS= read -r -d '' job_script << 'IN_JOB_SCRIPT' || true
 # by that driver, whose header says what the run proves, after the text of
 # scripts/e2e/lib/dispatch-driver.sh and scripts/e2e/lib/structural-witness-cache.sh. It clones the
 # commit, builds it and, on the base side, the merge base's server and dashboard, lists the rows of
-# its witness file, records the hash of each file of its checkout that it runs, runs the observer
-# and store-gate controls, then its shard of the rows, and uploads its statuses, logs, Playwright
-# reports and witness records to the results object the driver names, after every step.
+# its witness file and of its shard, records the hash of each file of its checkout that it runs,
+# runs the observer and store-gate controls, then its shard of the rows, and uploads its statuses,
+# logs, Playwright reports and witness records to the results object the driver names, after every
+# step.
 set -uo pipefail
 : "${SWJ_REPOSITORY_URL:?}" "${SWJ_COMMIT:?}" "${SWJ_BASE:?}" "${SWJ_SIDE:?}" "${SWJ_PROCESSES:?}"
 : "${SWJ_SHARD:?}" "${SWJ_SHARDS:?}" "${SWJ_GREP?}" "${SWJ_BUCKET:?}" "${SWJ_OBJECT:?}" "${SWJ_DEADLINE:?}"
@@ -1142,10 +1158,12 @@ structural_witness_step browsers bunx playwright install chromium || exit 2
 structural_witness_cache_save_step browsers structural_witness_cache_save_browsers
 structural_witness_step playwright-version bunx playwright --version || exit 2
 
-# The README's environment for each side and process count.
+# The README's environment for each side and process count, with the one-second registry heartbeat
+# the witness's Bazel targets give their servers (packages/dispatch/BUILD.bazel): each row waits for
+# a pass of the schema-admission re-check, which runs once a live window, three beats.
 count=one
 spec=e2e/concurrent-witness.e2e.ts
-side_env=(DISPATCH_E2E_WITNESS=1)
+side_env=(DISPATCH_E2E_WITNESS=1 DISPATCH_TEST_PROCESS_HEARTBEAT=1s)
 if [ "$SWJ_PROCESSES" = 2 ]; then
   count=two
   spec=e2e/concurrent-witness.multiprocess.e2e.ts
@@ -1169,6 +1187,12 @@ structural_witness_step script-hashes structural_witness_hash_files "${job_files
 # Every row of the file under this environment, unsharded, which the driver sums the shards against.
 structural_witness_step rows env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/rows.json" bunx playwright test \
   --config e2e/playwright.config.ts --project=chromium --list --reporter=json "$spec" "${grep_args[@]}"
+# The rows Playwright gives this Job's shard. It shares out groups whole, a describe of mode default
+# among them, and the listing above merges the anonymous describes of one line into one suite, so
+# only Playwright's own listing of the shard names them.
+structural_witness_step shard-rows env "${side_env[@]}" PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/shard-rows.json" bunx playwright test \
+  --config e2e/playwright.config.ts --project=chromium --list --reporter=json \
+  --fully-parallel --shard "$SWJ_SHARD/$SWJ_SHARDS" "$spec" "${grep_args[@]}"
 
 # The observer and store-gate controls first; no witness is collected when either fails. Their
 # records are copied as a step of their own, whose status the driver reads: a failed control stays
@@ -1590,19 +1614,14 @@ structural_witness_cache_record_of() {
 cache_strays_filter='[.[] | select(.use == "unpinned"
   or (.use == "pinned" and $pins[.object | sub("^.*/"; "")] != {generation, sha256})) | .object] | join(", ")'
 structural_witness_cache_strays_of() { jq -r --argjson pins "$2" "$cache_strays_filter" <<< "$1"; }
-# structural_witness_shared_of <report> <listing>: "<shared> <ran>": how many of the listing's tests
-# Playwright's shard split shares out, and how many of those the report ran. The split counts the
-# tests the listing does not skip at load, or every test where it skips them all; a row that skips
-# itself as it runs, as the base side's report rows do, still counts.
-# shellcheck disable=SC2016 # $listing, $report, $l, $r, $tests, $static and $skipped are jq's own variables
+# structural_witness_shared_of <report> <shard listing>: "<given> <ran> <same>": how many rows
+# Playwright's listing of the Job's shard holds, how many the report holds, and 1 where both hold
+# the same titles, else 0. Each counts every row, one that skips at load or as it runs too.
+# shellcheck disable=SC2016 # $listing, $report, $title, $given and $ran are jq's own variables
 shared_filter="$specs_filter"'
-  ($listing[0] | titles) as $l
-  | ([$l[].expected[]] | length) as $tests
-  | [$l[] | select(.expected | index("skipped")) | .title] as $static
-  | ([$l[].expected[] | select(. == "skipped")] | length) as $skipped
-  | ($report[0] | titles) as $r
-  | if $skipped == $tests then "\($tests) \([$r[].expected[]] | length)"
-    else "\($tests - $skipped) \([$r[] | select(.title | IN($static[]) | not) | .expected[]] | length)" end'
+  def rows: [titles[] | .title as $title | .expected[] | $title] | sort;
+  ($listing[0] | rows) as $given | ($report[0] | rows) as $ran
+  | "\($given | length) \($ran | length) \(if $given == $ran then 1 else 0 end)"'
 structural_witness_shared_of() {
   jq -nr --slurpfile report "$1" --slurpfile listing "$2" "$shared_filter"
 }
@@ -1643,6 +1662,7 @@ structural_witness_judge_unstarted() {
 any_fail=0
 any_cannot=0
 any_late=0
+any_rows_only=0
 declare -A collected_part=() listed_part=() ran_part=() late_part=() shared_part=()
 
 # structural_witness_judge_part <part>: verdict.json of one Job, from its own results, with in
@@ -1715,12 +1735,17 @@ structural_witness_judge_part() {
         reasons+=("the Job built the merge base [$base_built], not $base")
       fi
     fi
-    # A failed listing leaves no row count to hold the shards to, whether or not the Job reached
-    # its budget later.
+    # A failed listing, of the file or of the shard, leaves no rows to hold the shards to, whether
+    # or not the Job reached its budget later.
     listed_status=$(structural_witness_status_of "$dir" rows)
     if [[ $listed_status =~ ^[0-9]+$ ]] && [ "$listed_status" != 0 ]; then
       cannot=1
       reasons+=("the listing failed (rows=$listed_status)")
+    fi
+    listed_status=$(structural_witness_status_of "$dir" shard-rows)
+    if [[ $listed_status =~ ^[0-9]+$ ]] && [ "$listed_status" != 0 ]; then
+      cannot=1
+      reasons+=("the listing of its shard failed (shard-rows=$listed_status)")
     fi
     if [ -z "$controls" ] || [ "$controls" = timeout ]; then
       local stopped
@@ -1797,13 +1822,14 @@ structural_witness_judge_part() {
             reasons+=("$(jq length <<< "$skip_faults") row(s) skipped, and a head-side Job runs every row; skip_faults names each")
           fi
         fi
-        if [ "$rows" != null ]; then
-          if shared=$(structural_witness_shared_of "$dir/collect-report.json" "$dir/rows.json"); then
-            shared_part[$part]=$shared
-          else
-            cannot=1
-            reasons+=("the Job's report or listing could not be read for its share of the rows")
-          fi
+        if [ "$(structural_witness_rows_of "$dir/shard-rows.json")" = null ]; then
+          cannot=1
+          reasons+=("the Job wrote no listing of its shard, so the rows Playwright gave it are unknown")
+        elif shared=$(structural_witness_shared_of "$dir/collect-report.json" "$dir/shard-rows.json"); then
+          shared_part[$part]=$shared
+        else
+          cannot=1
+          reasons+=("the Job's report or the listing of its shard could not be read for its share of the rows")
         fi
         # The copy after the rows is the one whole set of the Job's records. A part whose copy
         # failed, or left no status, holds no set the coverage or the comparison can read, so it
@@ -1907,35 +1933,34 @@ for side in head base; do
         [ "$value" = "$listed" ] || agree=0
       done
     fi
-    # Playwright 1.64.1 gives shard i of n floor(T/n) of the T tests it shares out, and one more to
-    # each of the first T mod n shards (filterForShard in playwright/lib/runner/index.js). The Jobs'
-    # --reporter=list,json replaces the config's reporters, e2e/shard-reporter.ts among them, which
-    # would place rows by measured time instead, so that split is the one that runs. Each row of
-    # the witness files is a test group of its own (no serial suite, no beforeAll or afterAll), so a
-    # shard whose rows finished ran exactly that share, whatever its record copy did after; one that
-    # ran another count ran other rows than its own, and the rows of a late shard beside it are
-    # unknown. Playwright moves a group whole to the shard of its first row, so a group across two
-    # shards' ranges puts at least two shards off their share: could not run, unless each of them
-    # reached no verdict before its rows finished, which reads as no verdict, never a pass. A group
-    # inside them changes no share.
+    # Under --fully-parallel Playwright 1.64.1 shares out test groups, not rows (createTestGroups and
+    # filterForShard in playwright/lib/runner/index.js): the rows of the outermost describe of mode
+    # default or serial are one group, as each case of the one-process file is, and each row outside
+    # every such describe is a group of its own, unless a beforeAll or afterAll holds it. It sizes
+    # shard i of n at floor(T/n) of the T rows not skipped at load, and one more for each of the
+    # first T mod n, then gives each group whole to the shard whose range holds its first row, so a
+    # group across a boundary moves rows from one shard to the other. The Jobs' --reporter=list,json
+    # replaces the config's reporters, e2e/shard-reporter.ts among them, which would place rows by
+    # measured time instead. So each Job's listing of its own shard holds the rows Playwright gave
+    # it, and a shard whose rows finished must have run exactly those, whatever its record copy did
+    # after; one that ran others leaves unknown the rows of a late shard beside it.
     off_share=""
     for part in "${group[@]}"; do
       [ -n "${shared_part[$part]:-}" ] || continue
-      read -r shared shard_ran <<< "${shared_part[$part]}"
-      shard=${part##*-}
-      n=${part_shards[$part]}
-      share=$((shared / n))
-      [ "$shard" -gt $((shared % n)) ] || share=$((share + 1))
-      if [ "$shard_ran" -ne "$share" ]; then
-        off_share="shard $part ran $shard_ran of the $shared rows Playwright shares out, not its share of $share"
+      read -r given shard_ran same <<< "${shared_part[$part]}"
+      if [ "$shard_ran" -ne "$given" ]; then
+        off_share="shard $part ran $shard_ran rows, not the $given that Playwright's listing of its shard gives it"
+        break
+      elif [ "$same" != 1 ]; then
+        off_share="shard $part ran $shard_ran rows, not all of them the ones Playwright's listing of its shard gives it"
         break
       fi
     done
     # Every shard listed the same rows, every shard's report is read, each shard whose rows finished
-    # ran its share, the file lists at least one row, and the shards' rows add up to the rows it
-    # lists. A skipped row is in that sum: each Job's verdict judges its skips. Where the only
-    # shards short of a listing or of collected records reached no verdict, the rows are unproved
-    # for want of time, not for a fault.
+    # ran the rows Playwright gave it, the file lists at least one row, and the shards' rows add up
+    # to the rows it lists. A skipped row is in that sum: each Job's verdict judges its skips. Where
+    # the only shards short of a listing or of collected records reached no verdict, the rows are
+    # unproved for want of time, not for a fault.
     exhaustive=false
     coverage_reason=""
     if [ "$late_short" -eq 0 ] && [ "$other_short" -eq 0 ] && [ "$agree" -eq 1 ] && [ -z "$off_share" ] &&
@@ -2002,6 +2027,20 @@ if [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
     compare_exit=0
     (cd "$repo_root" && bun "$compare_script" "$out/compare/head-$processes" "$out/compare/base-$processes") \
       > "$out/compare/$processes.txt" 2>&1 || compare_exit=$?
+    # compare-controls.ts exits 1 with this line alone where neither side's records hold a record it
+    # compares. A --grep run may select no such row, and its comparison then proves nothing either
+    # way; a check run selects every control, so there none is a failure.
+    if [ "$grep_given" -eq 1 ] && [ "$compare_exit" -eq 1 ] &&
+      [ "$(cat "$out/compare/$processes.txt")" = "no control in either records directory" ]; then
+      any_rows_only=1
+      comparison_reason="the --grep selects no control row"
+      echo "  $processes process(es): not run, since $comparison_reason"
+      comparisons+=("$(jq -cn --argjson processes "$processes" --arg reason "$comparison_reason" \
+        --arg head "$out/compare/head-$processes" --arg base "$out/compare/base-$processes" \
+        --rawfile output "$out/compare/$processes.txt" \
+        '{processes: $processes, head: $head, base: $base, exit: null, output: $output, reason: $reason}')")
+      continue
+    fi
     [ "$compare_exit" -eq 0 ] || any_fail=1
     echo "  $processes process(es): exit $compare_exit, $(grep -vc ': same$' "$out/compare/$processes.txt" || true) line(s) not same; $out/compare/$processes.txt"
     comparisons+=("$(jq -cn --argjson processes "$processes" --argjson exit "$compare_exit" \
@@ -2014,6 +2053,7 @@ fi
 if [ "$any_fail" -eq 1 ]; then run_verdict=fail; run_exit=1
 elif [ "$any_cannot" -eq 1 ]; then run_verdict="could not run"; run_exit=2
 elif [ "$any_late" -eq 1 ]; then run_verdict="no verdict"; run_exit=3
+elif [ "$any_rows_only" -eq 1 ]; then run_verdict="rows only"; run_exit=4
 else run_verdict=pass; run_exit=0
 fi
 ended_at=$(date -u +%FT%TZ)

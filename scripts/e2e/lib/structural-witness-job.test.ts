@@ -1,12 +1,20 @@
 import { expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { libRowBoundMs, rowWaits } from "./row-waits";
 
-const programs = ["bash", "tar", "gzip", "sleep", "timeout"];
+rowWaits(libRowBoundMs);
+
+const programs = ["bash", "tar", "gzip", "sleep", "timeout", "jq", "awk"];
 const { test } = hostGate({ programs });
 const scratch = temporaryDirectories("structural-witness-job-test");
+/** Where the stand-in compare-controls.ts goes, which bun loads as a module. */
+const moduleScratch = temporaryDirectories("structural-witness-job-compare", {
+  root: bunModuleRoot(),
+});
 const driverPath = join(import.meta.dir, "..", "structural-witness-job.sh");
 const driver = readFileSync(driverPath, "utf8");
 
@@ -422,4 +430,337 @@ test("an install that succeeds runs once", () => {
   expect(result.out).toContain("install=0");
   expect(bunCalls(work)).toBe(1);
   expect(result.log("install")).not.toContain("runs once more");
+});
+
+/** The driver from its reading of the Jobs' results to its exit: every function and step that judges
+ *  a run once each Job's results are under <out>/jobs/<part>. */
+const verdictTail = (() => {
+  const start = driver.indexOf("# structural_witness_report_of <file>:");
+  if (start === -1) throw new Error(`${driverPath} holds no structural_witness_report_of`);
+  return driver.slice(start);
+})();
+const filesOf = `structural_witness_files_of() {${between(driver, "\nstructural_witness_files_of() {", "\n}\n")}\n}\n`;
+
+type Side = "head" | "base";
+const commit = "c".repeat(40);
+const base = "b".repeat(40);
+const blob = "f".repeat(40);
+const scriptSha = "5".repeat(64);
+const jobFiles = {
+  config: "packages/dispatch/e2e/playwright.config.ts",
+  server: "packages/dispatch/e2e/run-server.sh",
+  one: "packages/dispatch/e2e/concurrent-witness.e2e.ts",
+  two: "packages/dispatch/e2e/concurrent-witness.multiprocess.e2e.ts",
+  builder: "packages/envoy/scripts/build-dispatch-build.sh",
+};
+
+/** One Job of a run whose every step passed: `listed` its listing of the file, `given` its listing
+ *  of its shard, `ran` the rows its report holds, each passed. */
+interface Shard {
+  side: Side;
+  processes: 1 | 2;
+  shard: number;
+  shards: number;
+  listed: readonly string[];
+  given: readonly string[];
+  ran: readonly string[];
+}
+
+/** What the stand-in compare-controls.ts prints, and its exit status. */
+interface Answer {
+  stdout: string;
+  stderr: string;
+  code: number;
+}
+/** The real compare-controls.ts's answer where neither side's records hold a record it compares. */
+const noControl: Answer = { stdout: "", stderr: "no control in either records directory", code: 1 };
+const controlKey = "K-api-move-paragraph alone 1 process(es) @default";
+const sameControl: Answer = { stdout: `${controlKey}: same`, stderr: "", code: 0 };
+const otherControl: Answer = {
+  stdout: `${controlKey}: markdown.a.live: "a" != "b"`,
+  stderr: "",
+  code: 1,
+};
+
+interface Verdict {
+  code: number | null;
+  out: string;
+  summary: {
+    verdict: string;
+    exit: number;
+    rows: { side: Side; processes: number; exhaustive: boolean; reason?: string }[];
+    comparisons: { processes: number; exit: number | null; reason?: string }[];
+  };
+}
+
+const partOf = (shard: Shard) => `${shard.side}-${shard.processes}-${shard.shard}`;
+
+/** A Playwright JSON report, or a `--list` listing, of `titles` in one anonymous describe, each test
+ *  of `status`. */
+function report(titles: readonly string[], status: "expected" | "skipped") {
+  return {
+    suites: [
+      {
+        title: "concurrent-witness.e2e.ts",
+        specs: [],
+        suites: [
+          {
+            title: "",
+            specs: titles.map((title) => ({
+              title,
+              tests: [{ expectedStatus: "passed", status }],
+            })),
+          },
+        ],
+      },
+    ],
+    errors: [],
+    stats: {
+      expected: status === "expected" ? titles.length : 0,
+      skipped: status === "skipped" ? titles.length : 0,
+      unexpected: 0,
+      flaky: 0,
+    },
+  };
+}
+
+/** The results of one Job under <out>/jobs/<part>, as its upload unpacks there. */
+function writeJob(out: string, shard: Shard): void {
+  const dir = join(out, "jobs", partOf(shard));
+  mkdirSync(join(dir, "results", "collect"), { recursive: true });
+  const write = (file: string, text: string) => writeFileSync(join(dir, file), text);
+  const json = (file: string, value: unknown) => write(file, JSON.stringify(value));
+  const steps = [
+    "postgres",
+    "checkout",
+    "install",
+    ...(shard.side === "base" ? ["base-objects", "base-build"] : ["head-build"]),
+    "script-hashes",
+    "rows",
+    "shard-rows",
+    "controls",
+    "controls-records",
+    "collect",
+    "collect-records",
+  ];
+  write("statuses", steps.map((step) => `${step}=0\n`).join(""));
+  write("job-script.sha256", `${scriptSha}\n`);
+  write("cloned-commit", `${commit}\n`);
+  if (shard.side === "base") {
+    write("base-cloned-commit", `${base}\n`);
+    write("base-build-commit", `${base}\n`);
+  }
+  const files = [
+    jobFiles.config,
+    jobFiles.server,
+    shard.processes === 1 ? jobFiles.one : jobFiles.two,
+  ];
+  if (shard.side === "base") files.push(jobFiles.builder);
+  write("script-hashes", files.map((file) => `${file} ${blob} ${blob}\n`).join(""));
+  json("rows.json", report(shard.listed, "skipped"));
+  json("shard-rows.json", report(shard.given, "skipped"));
+  json(
+    "controls-report.json",
+    report(["witness control:observer", "witness control:store-gate"], "expected")
+  );
+  json("collect-report.json", report(shard.ran, "expected"));
+  write(join("results", "collect", "witness-row.json"), "{}");
+}
+
+/** A shell single-quoted word of `text`. */
+const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+
+/** The driver's judging of a run of `shards`, with `grep` where the run had --grep and `answer` as
+ *  what compare-controls.ts prints for each process count. */
+function judge(
+  work: string,
+  shards: readonly Shard[],
+  options: { grep?: string; answer?: Answer }
+): Verdict {
+  const out = join(work, "out");
+  for (const shard of shards) writeJob(out, shard);
+  const answer = options.answer ?? sameControl;
+  const checkout = moduleScratch("checkout");
+  const compare = join(checkout, "compare-controls.ts");
+  writeFileSync(
+    compare,
+    [
+      ...(answer.stdout === "" ? [] : [`console.log(${JSON.stringify(answer.stdout)});`]),
+      ...(answer.stderr === "" ? [] : [`console.error(${JSON.stringify(answer.stderr)});`]),
+      `process.exit(${answer.code});`,
+    ].join("\n")
+  );
+  const sides = [...new Set(shards.map((shard) => shard.side))];
+  const parts = shards.map(partOf);
+  const assoc = (value: (shard: Shard) => string | number) =>
+    `(${shards.map((shard) => `[${partOf(shard)}]=${quoted(String(value(shard)))}`).join(" ")})`;
+  const grep = options.grep;
+  const prelude = [
+    "set -euo pipefail",
+    `out=${quoted(out)}`,
+    `commit=${commit}`,
+    `base=${base}`,
+    "bucket=bucket results_prefix=prefix run_id=run queue_wait=10800",
+    `grep_rows=${quoted(grep ?? "")}`,
+    `grep_given=${grep === undefined ? 0 : 1}`,
+    `check_run=${grep === undefined && sides.length === 2}`,
+    `not_check_run=(${grep === undefined ? "" : quoted(`--grep ${grep} narrowed the rows: a smoke run`)})`,
+    `run_head=${sides.includes("head") ? 1 : 0}`,
+    `run_base=${sides.includes("base") ? 1 : 0}`,
+    `sides=${sides.join(",")}`,
+    `repo_root=${quoted(checkout)}`,
+    `compare_script=${quoted(compare)}`,
+    `job_script_sha256=${scriptSha}`,
+    `cache='' cache_pins_json='{}' cache_read_unpinned=0`,
+    `repository=o/r driver_path=scripts/e2e/structural-witness-job.sh driver_commit=${commit}`,
+    `driver_blob=${blob} driver_hash=${blob} compare_blob=${blob} compare_hash=${blob}`,
+    `job_libraries_json='[]' job_files_json='[]' base_from=--base image=example/image@sha256:${"0".repeat(64)}`,
+    `shards_one=${shards.find((shard) => shard.processes === 1)?.shards ?? 1}`,
+    `shards_two=${shards.find((shard) => shard.processes === 2)?.shards ?? 1}`,
+    "check_rows=witness job_grep=witness started_at=2026-12-20T00:00:00Z",
+    `job_config=${jobFiles.config} job_server=${jobFiles.server}`,
+    `job_spec_one=${jobFiles.one} job_spec_two=${jobFiles.two} job_builder=${jobFiles.builder}`,
+    `declare -A file_blob=(${Object.values(jobFiles)
+      .map((file) => `[${file}]=${blob}`)
+      .join(" ")})`,
+    `parts=(${parts.join(" ")})`,
+    `declare -A part_shards=${assoc((shard) => shard.shards)}`,
+    `declare -A job_name=${assoc((shard) => `structural-witness-${partOf(shard)}`)}`,
+    `declare -A part_outcome=${assoc(() => "Failed:BackoffLimitExceeded")}`,
+    filesOf,
+  ].join("\n");
+  const result = Bun.spawnSync(["bash", "-c", `${prelude}\n${verdictTail}`], {
+    env: { PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ""}`, HOME: work },
+    cwd: work,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: runMs,
+  });
+  const summary = join(out, "summary.json");
+  return {
+    code: result.exitCode,
+    out: result.stdout.toString() + result.stderr.toString(),
+    summary: existsSync(summary) ? JSON.parse(readFileSync(summary, "utf8")) : undefined,
+  };
+}
+
+/** `count` row titles of one witness case each, from `from`. */
+const rows = (from: number, count: number) =>
+  Array.from({ length: count }, (_, i) => `witness K-case-${from + i} a-first`);
+
+/** Ten rows of the one-process file in three of Playwright's groups, of 4, 4 and 2 rows. Playwright
+ *  sizes three shards of ten rows at 4, 3 and 3 and gives each group whole to the shard whose range
+ *  holds its first row (0, 4 and 8), so its shards hold 4, 4 and 2. */
+const listedOne = rows(0, 10);
+const givenOne = [listedOne.slice(0, 4), listedOne.slice(4, 8), listedOne.slice(8, 10)];
+const listedTwo = rows(100, 2);
+
+/** The head side of a run whose one-process shards ran `ranOne`, and whose one two-process shard ran
+ *  every row. */
+const groupedRun = (ranOne: readonly (readonly string[])[]): Shard[] => [
+  ...givenOne.map((given, i) => ({
+    side: "head" as const,
+    processes: 1 as const,
+    shard: i + 1,
+    shards: 3,
+    listed: listedOne,
+    given,
+    ran: ranOne[i] ?? [],
+  })),
+  {
+    side: "head",
+    processes: 2,
+    shard: 1,
+    shards: 1,
+    listed: listedTwo,
+    given: listedTwo,
+    ran: listedTwo,
+  },
+];
+
+test("shards that ran the rows Playwright's listing of each gave it pass, though groups unbalance them", () => {
+  const result = judge(scratch("shares-grouped"), groupedRun(givenOne), {});
+  expect(result.out).toContain(
+    "head, 1 process(es): listed 10 (10 10 10), ran 10 in 3 shards, exhaustive true"
+  );
+  expect(result.code).toBe(0);
+  expect(result.summary.verdict).toBe("pass");
+  expect(result.summary.rows.every((row) => row.exhaustive)).toBe(true);
+});
+
+test("a shard that ran other rows than Playwright's listing of it could not run, though the rows add up", () => {
+  // An even split of the ten rows, 4, 3 and 3: the second shard ran one row fewer than its listing
+  // gives it, and the third one more.
+  const even = judge(
+    scratch("shares-even"),
+    groupedRun([listedOne.slice(0, 4), listedOne.slice(4, 7), listedOne.slice(7, 10)]),
+    {}
+  );
+  expect(even.code).toBe(2);
+  expect(even.summary.verdict).toBe("could not run");
+  expect(even.summary.rows.find((row) => row.processes === 1)?.reason).toBe(
+    "shard head-1-2 ran 3 rows, not the 4 that Playwright's listing of its shard gives it"
+  );
+  // As many rows as each listing gives, but the first shard ran a row of the third.
+  const swapped = judge(
+    scratch("shares-swapped"),
+    groupedRun([
+      [...listedOne.slice(0, 3), listedOne[8] as string],
+      listedOne.slice(4, 8),
+      [listedOne[3] as string, listedOne[9] as string],
+    ]),
+    {}
+  );
+  expect(swapped.code).toBe(2);
+  expect(swapped.summary.rows.find((row) => row.processes === 1)?.reason).toBe(
+    "shard head-1-1 ran 4 rows, not all of them the ones Playwright's listing of its shard gives it"
+  );
+});
+
+/** Both sides of a run of one shard for each process count, each of which ran every row. */
+const bothSides = (): Shard[] =>
+  (["head", "base"] as const).flatMap((side) =>
+    ([1, 2] as const).map((processes) => {
+      const listed = rows(processes * 100, 2);
+      return { side, processes, shard: 1, shards: 1, listed, given: listed, ran: listed };
+    })
+  );
+
+test("a --grep run whose records hold no control exits 4, rows only, and runs no comparison", () => {
+  const result = judge(scratch("grep-no-control"), bothSides(), {
+    grep: "witness K-case",
+    answer: noControl,
+  });
+  expect(result.code).toBe(4);
+  expect(result.summary.verdict).toBe("rows only");
+  expect(result.summary.exit).toBe(4);
+  expect(result.summary.comparisons).toHaveLength(2);
+  for (const comparison of result.summary.comparisons) {
+    expect(comparison.exit).toBeNull();
+    expect(comparison.reason).toBe("the --grep selects no control row");
+  }
+});
+
+test("a --grep run whose records hold a control compares it: the same passes, a difference fails", () => {
+  const same = judge(scratch("grep-control-same"), bothSides(), {
+    grep: "witness K-api-move",
+    answer: sameControl,
+  });
+  expect(same.code).toBe(0);
+  expect(same.summary.verdict).toBe("pass");
+  expect(same.summary.comparisons.map((comparison) => comparison.exit)).toEqual([0, 0]);
+  const other = judge(scratch("grep-control-other"), bothSides(), {
+    grep: "witness K-api-move",
+    answer: otherControl,
+  });
+  expect(other.code).toBe(1);
+  expect(other.summary.verdict).toBe("fail");
+  expect(other.summary.comparisons.map((comparison) => comparison.exit)).toEqual([1, 1]);
+});
+
+test("a run without --grep whose records hold no control fails its comparison", () => {
+  const result = judge(scratch("no-grep-no-control"), bothSides(), { answer: noControl });
+  expect(result.code).toBe(1);
+  expect(result.summary.verdict).toBe("fail");
+  expect(result.summary.comparisons.map((comparison) => comparison.exit)).toEqual([1, 1]);
 });
