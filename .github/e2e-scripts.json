@@ -19,8 +19,7 @@
     "(each row's why_hosted says which).",
     "Such a row may also carry `head_worker_image: true` when its proof reads the worker image of",
     "its checkout's own commit: e2e.yaml then has worker-image.yaml build that image before the",
-    "proof starts.",
-    "why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first"
+    "proof starts."
   ],
   "hosted": [
     {
