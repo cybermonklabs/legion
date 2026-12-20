@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -230,10 +231,16 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		// A workflow_run is the one delivery that names its check suite's event, workflow file and
 		// attempts, which Dispatch's selection reads from the record of each pull request the run
-		// lists, so they are recorded before the run is published; the fold publishes nothing.
+		// lists, so they are recorded before the run is published; the fold publishes nothing. A
+		// fold the record refuses for good, as one at its bound, is logged and the run published
+		// still: every redelivery would meet the same refusal, and the run's publication is older
+		// than the fold.
 		recordedEvents := 0
 		for _, o := range contracts.GithubSuiteEventObservations(event, payload) {
-			if err := ci.RecordSuiteEvent(answer, o); err != nil {
+			if err := ci.RecordSuiteEvent(answer, o); errors.Is(err, bus.ErrRefused) {
+				log.Print(failureLine("github ci suite event record", "refused", err))
+				continue
+			} else if err != nil {
 				failures.deliveryFailed(w, delivery, "github ci suite event record", err)
 				return
 			}

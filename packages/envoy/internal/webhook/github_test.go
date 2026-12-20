@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"log"
@@ -1623,4 +1625,40 @@ func TestAWorkflowRunIsFoldedIntoTheRecordOfEachPullRequestItLists(t *testing.T)
 	if rec.Code != http.StatusServiceUnavailable || len(untouched.published) != 0 {
 		t.Fatalf("a fold that failed answered %d and published %d envelopes, want 503 and none", rec.Code, len(untouched.published))
 	}
+}
+
+// A workflow_run the CI record refuses to fold for good, as a record at its bound refuses it, which
+// every redelivery meets again, is still published as with no fold: the CI lane takes the pull
+// request's run, and the delivery answers 200. The control is a handler that stops at the refusal:
+// it answers 422 and the lane takes nothing.
+func TestAWorkflowRunTheRecordRefusesIsStillPublished(t *testing.T) {
+	body := githubFixture(t, "workflow-run-with-pr")
+	run := body["workflow_run"].(map[string]any)
+	run["check_suite_id"] = 131569172323
+	run["event"] = "pull_request"
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusing, lane := &mockRecorder{eventErr: bus.ErrTooLarge}, &recordingLane{}
+	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, refusing, NewBodyBudget(DefaultBodyBudget, nil),
+		WithCILane(lane, metrics.New().NewCounter(ciLaneCounter, "test")))
+	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
+	req.Header.Set("X-GitHub-Delivery", uuid.NewString())
+	req.Header.Set("X-GitHub-Event", "workflow_run")
+	req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if len(refusing.eventCalls) != 1 || rec.Code != http.StatusOK || len(lane.published) != 1 {
+		t.Fatalf("a run whose fold the record refused was folded %d times, answered %d and reached the CI lane %d times, want once, 200 and once",
+			len(refusing.eventCalls), rec.Code, len(lane.published))
+	}
+}
+
+// recordingLane is a CI lane that stores each envelope it is given.
+type recordingLane struct{ published []contracts.Envelope }
+
+func (l *recordingLane) PublishCI(_ context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {
+	l.published = append(l.published, envelope)
+	return bus.StoredAck{Sequence: uint64(len(l.published))}, nil
 }
