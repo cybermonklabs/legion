@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -124,10 +125,10 @@ func MergedRange(ctx context.Context, r *gitx.Repo, headRef, baseRef string) (_ 
 
 // checkEntry checks one entry of a merged range's first-parent line. A merge with two or more
 // parents beside its first, one or more of them outside base's history, integrates several pull
-// requests at once: each such parent is checked as its own pull request (integratedChange), so no
-// pull request's edit is charged to another's move. Any other entry is held to its first parent:
-// a commit, a merge of main into the line, and a merge of one pull request, which is that pull
-// request merged onto the first parent, as a pull request's own run merges its head onto its base.
+// requests at once and is checked one pull request at a time (integration). Any other entry is
+// held to its first parent: a commit, a merge of main into the line, and a merge of one pull
+// request, which is that pull request merged onto the first parent, as a pull request's own run
+// merges its head onto its base.
 func checkEntry(ctx context.Context, r *gitx.Repo, base, entry string, parents []string) (Report, error) {
 	if len(parents) == 0 {
 		return Report{Head: entry}, fmt.Errorf("registry range entry %s has no parent", entry)
@@ -148,67 +149,129 @@ func checkEntry(ctx context.Context, r *gitx.Repo, base, entry string, parents [
 	if len(integrated) == 0 {
 		return holdTo(ctx, r, entry, parents[0])
 	}
-	report := Report{Head: entry, Base: parents[0]}
-	for _, p := range integrated {
-		checked, err := integratedChange(ctx, r, parents[0], p, integrated)
+	return integration(ctx, r, entry, parents[0], integrated)
+}
+
+// integration checks a merge that integrates the pull request heads integrated at once, as the
+// merge train lands them: in parent order, a pull request stacked on another of them after the one
+// it holds, each merged onto the first parent with the ones before it merged in, and held to its
+// moves against that commit, as its own run holds it against its base. No pull request's edit is
+// charged to another's move, and a move that a pull request before it breaks is refused, as the
+// train refuses it. A pull request that adds a map is refused where its merge, or the merge of a
+// pull request it is stacked on, conflicts. The merge must hold what its pull requests merged in
+// that order make on every path the registry or one of their maps' writes selects, so an edit made
+// in the merge commit itself is checked too.
+func integration(ctx context.Context, r *gitx.Repo, entry, first string, integrated []string) (Report, error) {
+	report := Report{Head: entry, Base: first}
+	order, holds, err := stackOrder(ctx, r, integrated)
+	if err != nil {
+		return report, err
+	}
+	onto, scope := first, []string{manifest.RegistryDir}
+	var landed []string
+	conflicts := map[string][]string{}
+	for _, p := range order {
+		next, conflicted, err := mergeOnto(ctx, r, onto, p)
 		if err != nil {
 			return report, err
 		}
+		conflicts[p] = conflicted
+		checked, err := holdTo(ctx, r, next, onto)
+		if err != nil {
+			return report, err
+		}
+		// Name the merges this check made, which no ref names, by the commits they merge.
+		landing := mergedOnto(first, landed)
+		names := strings.NewReplacer(next, gitx.Short(p)+" merged onto "+landing, onto, landing)
+		for _, problem := range checked.Problems {
+			report.Problems = append(report.Problems, fmt.Errorf("pull request head %s, merged onto %s: %s", gitx.Short(p), landing, names.Replace(problem.Error())))
+		}
+		if len(checked.Moves) > 0 {
+			var conflicting []string
+			for _, q := range append([]string{p}, holds[p]...) {
+				if len(conflicts[q]) > 0 {
+					conflicting = append(conflicting, fmt.Sprintf("the merge of %s conflicts in %s", gitx.Short(q), refuse.Paths(conflicts[q])))
+				}
+			}
+			if len(conflicting) > 0 {
+				report.Problems = append(report.Problems, fmt.Errorf("pull request head %s adds the move maps %s, merged onto %s, and %s, so its moves do not apply there: take the move forward onto main with its map (tools/moves/README.md, \"Take `main` forward in a move\")",
+					gitx.Short(p), strings.Join(checked.Moves, " "), landing, strings.Join(conflicting, "; ")))
+			}
+			for _, id := range checked.Moves {
+				m, err := manifest.Read(ctx, r, next, id)
+				if err != nil {
+					return report, err
+				}
+				scope = append(scope, m.Writes...)
+			}
+		}
 		report.Moves = append(report.Moves, checked.Moves...)
-		report.Problems = append(report.Problems, checked.Problems...)
+		landed = append(landed, p)
+		onto = next
+	}
+	differ, err := r.DiffPaths(ctx, onto, entry)
+	if err != nil {
+		return report, err
+	}
+	var edited []string
+	for _, p := range differ {
+		if manifest.MatchAny(scope, p) {
+			edited = append(edited, p)
+		}
+	}
+	if len(edited) > 0 {
+		report.Problems = append(report.Problems, fmt.Errorf("merge %s is not its pull requests merged onto %s: it differs from them at %s, which the registry or one of their maps' writes selects; make an edit there in a pull request, not in the merge",
+			gitx.Short(entry), mergedOnto(first, landed), refuse.Paths(edited)))
 	}
 	return report, nil
 }
 
-// integratedChange holds the pull request head p, one of a merge's integrated parents, to its
-// moves as the pull request's own run does: p merged onto the merge's first parent, into which
-// each other integrated parent that p's history holds (a pull request p is stacked on) is merged
-// first, so p's change is its own commits alone. A pull request that adds a map and merges onto
-// that commit with conflicts is refused, as its move does not apply there.
-func integratedChange(ctx context.Context, r *gitx.Repo, first, p string, integrated []string) (Report, error) {
-	onto := first
-	for _, q := range integrated {
-		if q == p {
-			continue
-		}
-		stacked, err := r.IsAncestor(ctx, q, p)
-		if err != nil {
-			return Report{Head: p}, err
-		}
-		if stacked {
-			if onto, _, err = mergeOnto(ctx, r, onto, q); err != nil {
-				return Report{Head: p}, err
+// stackOrder is heads in their order, except that each comes after every other one its history
+// holds (a pull request after the one it is stacked on), with the heads each one holds.
+func stackOrder(ctx context.Context, r *gitx.Repo, heads []string) ([]string, map[string][]string, error) {
+	holds := map[string][]string{}
+	for _, p := range heads {
+		for _, q := range heads {
+			if q == p {
+				continue
+			}
+			held, err := r.IsAncestor(ctx, q, p)
+			if err != nil {
+				return nil, nil, err
+			}
+			if held {
+				holds[p] = append(holds[p], q)
 			}
 		}
 	}
-	merged, conflicted, err := mergeOnto(ctx, r, onto, p)
-	if err != nil {
-		return Report{Head: p}, err
+	order, remaining := make([]string, 0, len(heads)), slices.Clone(heads)
+	for len(remaining) > 0 {
+		// History is acyclic, so one remaining head always holds no other remaining head.
+		i := slices.IndexFunc(remaining, func(p string) bool {
+			return !slices.ContainsFunc(holds[p], func(q string) bool { return slices.Contains(remaining, q) })
+		})
+		order = append(order, remaining[i])
+		remaining = slices.Delete(remaining, i, i+1)
 	}
-	checked, err := holdTo(ctx, r, merged, onto)
-	if err != nil {
-		return Report{Head: p}, err
-	}
-	report := Report{Head: p, Base: onto, Moves: checked.Moves}
-	for _, problem := range checked.Problems {
-		report.Problems = append(report.Problems, fmt.Errorf("pull request head %s merged onto %s: %w", gitx.Short(p), gitx.Short(onto), problem))
-	}
-	if len(conflicted) > 0 && len(checked.Moves) > 0 {
-		report.Problems = append(report.Problems, fmt.Errorf("pull request head %s adds the move maps %s and merges onto %s with conflicts in %s, so its moves do not apply there: take the move forward onto main with its map (tools/moves/README.md, \"Take `main` forward in a move\")",
-			gitx.Short(p), strings.Join(checked.Moves, " "), gitx.Short(onto), refuse.Paths(conflicted)))
-	}
-	return report, nil
+	return order, holds, nil
 }
 
-// mergeOnto merges p onto onto over their one merge base, as a pull request's run merges its head
-// onto its base, and returns the merge, a commit no ref names whose parents are onto and p, with
-// the paths that conflict.
-func mergeOnto(ctx context.Context, r *gitx.Repo, onto, p string) (string, []string, error) {
-	mergeBase, err := r.SingleMergeBase(ctx, p, onto)
-	if err != nil {
-		return "", nil, err
+// mergedOnto names first with the pull request heads landed merged into it, in order.
+func mergedOnto(first string, landed []string) string {
+	if len(landed) == 0 {
+		return gitx.Short(first)
 	}
-	result, err := r.MergeTree(ctx, mergeBase, onto, p)
+	short := make([]string, len(landed))
+	for i, head := range landed {
+		short[i] = gitx.Short(head)
+	}
+	return gitx.Short(first) + " after " + strings.Join(short, ", ")
+}
+
+// mergeOnto merges p onto onto as git merge does (MergeCommits) and returns the merge, a commit no
+// ref names whose parents are onto and p, with the paths that conflict.
+func mergeOnto(ctx context.Context, r *gitx.Repo, onto, p string) (string, []string, error) {
+	result, err := r.MergeCommits(ctx, onto, p)
 	if err != nil {
 		return "", nil, err
 	}

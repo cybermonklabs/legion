@@ -549,8 +549,20 @@ func (r *Repo) MergeTree(ctx context.Context, base, ours, theirs string) (MergeR
 		}
 		commits[i] = c
 	}
-	out, err := r.Run(ctx, nil, "-c", "merge.conflictStyle=diff3", "-c", "merge.directoryRenames=conflict",
-		"merge-tree", "--write-tree", "-z", "--no-messages", "--merge-base="+commits[0], commits[1], commits[2])
+	return r.mergeTree(ctx, "--merge-base="+commits[0], commits[1], commits[2])
+}
+
+// MergeCommits merges the commits ours and theirs as git merge does, over the merge base git finds
+// in their history: where they have several, the virtual one made by merging those, so it has one
+// answer for a criss-cross history. It runs MergeTree's git merge-tree without --merge-base.
+func (r *Repo) MergeCommits(ctx context.Context, ours, theirs string) (MergeResult, error) {
+	return r.mergeTree(ctx, ours, theirs)
+}
+
+// mergeTree runs MergeTree's git merge-tree with args after its options and reads what it prints.
+func (r *Repo) mergeTree(ctx context.Context, args ...string) (MergeResult, error) {
+	out, err := r.Run(ctx, nil, append([]string{"-c", "merge.conflictStyle=diff3", "-c", "merge.directoryRenames=conflict",
+		"merge-tree", "--write-tree", "-z", "--no-messages"}, args...)...)
 	clean := err == nil
 	if err != nil && exitCode(err) != 1 {
 		return MergeResult{}, err
