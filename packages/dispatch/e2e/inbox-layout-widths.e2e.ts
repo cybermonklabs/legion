@@ -19,17 +19,21 @@ import { touchDrag } from "./touch";
 import { asUser, signIn } from "./users";
 
 /** Where the Inbox has `id` open: the reading view's row below the split width, the selected
- *  row beside the column from it, and the address's `item` at both. */
+ *  row beside the column from it, and the address's `item` at both. Beside the column the row
+ *  stands shown in the list: `main`'s middle view, which hid the list under the item from 768 to
+ *  1279 px, fails here. */
 async function expectOpen(page: Page, id: string, what: string): Promise<void> {
   const width = page.viewportSize()?.width ?? 0;
   if (width < SPLIT_WIDTH) {
     await expect(readingView(page), what).toHaveAttribute("data-inbox-reading-row", id);
   } else {
     await expect(inboxPane(page), `${what}: the pane`).toBeVisible();
+    const selected = page.locator('[data-inbox-row][data-inbox-selected="true"]');
+    await expect(selected, `${what}: the selected row`).toHaveAttribute("data-inbox-row", id);
     await expect(
-      page.locator('[data-inbox-row][data-inbox-selected="true"]'),
-      `${what}: the selected row`
-    ).toHaveAttribute("data-inbox-row", id);
+      selected,
+      `${what}: the selected row, shown in the list beside the pane`
+    ).toBeVisible();
   }
   await expect
     .poll(() => new URL(page.url()).searchParams.get("item"), { message: `${what}: the address` })
