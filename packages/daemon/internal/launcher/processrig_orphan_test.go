@@ -122,7 +122,8 @@ func TestALauncherWhoseTestBinaryIsKilledEndsAndDialsNoMore(t *testing.T) {
 
 	_ = run.Process.Signal(syscall.SIGKILL)
 	<-waited
-	// serveUntil logs each failed dial as "launcher: daemon connection: dial <address>: ...".
+	// serveUntil logs the first failed dial after the connection ended, whose reason differs from
+	// the end's, as "launcher: daemon connection: dial <address>: ...".
 	dialed := func() bool { return strings.Contains(launcherLog(), "launcher: daemon connection: dial ") }
 	testwait.Eventually(t, "launcher "+strconv.Itoa(pid)+" to end, or to dial again, once the binary that started it was killed", func() bool {
 		if dialed() {

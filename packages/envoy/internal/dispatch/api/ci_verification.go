@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // CIStamp is the verification stamp of one pull-request head's record in the listener's CI
@@ -60,7 +61,7 @@ func (s *server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 	owner, repo, err := refs.SplitGitHubRepo(query.Owner + "/" + query.Repo)
 	// The decoder holds a given number to min but leaves an absent one 0: `required` only documents
 	// the key (decode_v2.go, queryField.required).
-	if err != nil || !issueKeyPattern.MatchString(query.Issue) || query.Number < 1 || !resultCommitSHA.MatchString(query.SHA) {
+	if err != nil || !text.IsIssueKey(query.Issue) || query.Number < 1 || !resultCommitSHA.MatchString(query.SHA) {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery,
 			"issue, owner, repo, number and sha must name an issue, a GitHub repository, a positive pull-request number and a 40-character lowercase hex head commit"))
 		return
