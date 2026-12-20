@@ -599,10 +599,10 @@ theorem reach_back {Z : Stepping} {S : State} (hF : FixRel Z S) {a x : String}
 
 /-- The work `S` reads of a waiting task stands on `Z`, where it stands on `S`: on a completed row, or, where GitHub
 decides the step, on the reviewer's own approval (`WorkStandsDoc`). `hrowZ` carries the row and `hg` whether GitHub
-decides the step, which both states read alike. -/
-theorem workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.stepRow Zs v = rowHere s v)
-    (hg : githubDecides Zs v (attestedInputs Zs v v.«at») = githubDecides s v (attestedInputs s v v.«at»))
-    (hns : ¬ WorkUnstood s v) : SettleAttest.WorkStandsDoc Zs v := by
+decides the step, which the settle's stepping `X` and `S` read alike. -/
+theorem workStands_of {s : State} {Zs X : State} {v : Task} (h : SettleAttest.stepRow Zs v = rowHere s v)
+    (hg : githubDecides X v (attestedInputs X v v.«at») = githubDecides s v (attestedInputs s v v.«at»))
+    (hns : ¬ WorkUnstood s v) : SettleAttest.WorkStandsDoc Zs X v := by
   unfold SettleAttest.WorkStandsDoc
   rw [h, hg]
   unfold WorkUnstood at hns
@@ -621,9 +621,9 @@ theorem workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.step
   · exact Or.inl hc
 
 /-- The work `S` reads of a waiting task does not stand on `Z`, where it does not stand on `S`. -/
-theorem not_workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.stepRow Zs v = rowHere s v)
-    (hg : githubDecides Zs v (attestedInputs Zs v v.«at») = githubDecides s v (attestedInputs s v v.«at»))
-    (hu : WorkUnstood s v) : ¬ SettleAttest.WorkStandsDoc Zs v := by
+theorem not_workStands_of {s : State} {Zs X : State} {v : Task} (h : SettleAttest.stepRow Zs v = rowHere s v)
+    (hg : githubDecides X v (attestedInputs X v v.«at») = githubDecides s v (attestedInputs s v v.«at»))
+    (hu : WorkUnstood s v) : ¬ SettleAttest.WorkStandsDoc Zs X v := by
   unfold SettleAttest.WorkStandsDoc
   rw [h, hg]
   obtain ⟨hc, hd⟩ := hu
@@ -642,7 +642,7 @@ reached main (`hreq`, the late path, which rejoins it, e14d3d09), the settle nei
 other request on main, and on main a fail verdict is read as reported, and this row holds none) nor holds it for its
 review (`ReviewLets` reads only steps GitHub decides): it moves it on (`moveOn`). A request for changes on its own pull
 request is no stall. -/
-theorem movesOn_onMain {s x : State} {t : Task} (hws : SettleAttest.WaitsSettled s t) (hon : onMain t = true)
+theorem movesOn_onMain {s x : State} {t : Task} (hws : SettleAttest.WaitsSettled s x t) (hon : onMain t = true)
     (hv : (SettleAttest.stepRow s t).verdict ≠ VerdictFail) (hu : unreported (SettleAttest.stepRow s t) = false)
     (hj : joinedCurrent s.tasks t = true)
     (hreq : (SettleAttest.stepRow s t).decision.state ≠ DecisionChangesRequested ∨
@@ -773,9 +773,9 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
         · rw [stepsPassed_of_passed hpass] at hnp; exact absurd hnp (by decide)
         · exact h
       have hns : ¬ WorkUnstood S v := fun h => hX.workNotStanding ⟨v, hv.1, hv.2.1, hrun, hwt, hready, h⟩
-      have hws : SettleAttest.WaitsSettled Z.s v :=
+      have hws : SettleAttest.WaitsSettled Z.s (SettleAttest.settleAt Z j).s v :=
         ⟨hrun, hwt, hreadyZ, stepAt_of_waiting hI hv.1 hrun hwt, workStands_of (hF.stepRow hv.1 hv.2.2)
-          (githubDecides_mainView (hF.attests.symm) (mainView_agree hF.views).symm v v.«at») hns⟩
+          (by simp [githubDecides, hon]) hns⟩
       have hfaV : (stepAt v (firstAttesting v)).2 = true :=
         firstAttesting_ok v (line_pos_of_attesting hI hv.1 hv.2.2) (hI.1.1.2.2 v hv.1)
       -- the waiting rejoin takes an attester on main too (`Step.lean:500`): at the fixpoint it does not stand here
@@ -902,15 +902,14 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   -- waiting for its attestation with its join ready: outside the stalls, the rule moves it on, since its work stands,
   -- it is not rejoined, and its review's approval is at its pull request's head
   have movesZ : t.state = TaskRunning → t.wait = WaitAttestation → (joinInputs S.tasks t).2 = true →
-      SettleAttest.WaitsSettled Z.s t ∧ SettleAttest.MovesOn Z.s x t := by
+      SettleAttest.WaitsSettled Z.s x t ∧ SettleAttest.MovesOn Z.s x t := by
     intro hrun hwt hRd
     have hRdZ : SettleAttest.JoinReady Z.s t := by unfold SettleAttest.JoinReady; rw [joinZ hRd]; exact hRd
     have hJCZ' : joinedCurrent Z.s.tasks t = joinedCurrent S.tasks t := joinedCurrent_congr (joinZ hRd)
     have hns : ¬ WorkUnstood S t := fun hns => hX.workNotStanding ⟨t, ht, hF0, hrun, hwt, hRd, hns⟩
     have hok : (stepAt t t.«at»).2 = true := stepAt_of_waiting hI ht hrun hwt
-    have hws : SettleAttest.WaitsSettled Z.s t :=
-      ⟨hrun, hwt, hRdZ, hok,
-        workStands_of hrowZ (githubDecides_mainView (hF.attests.symm) (mainView_agree hF.views).symm t t.«at») hns⟩
+    have hws : SettleAttest.WaitsSettled Z.s x t :=
+      ⟨hrun, hwt, hRdZ, hok, workStands_of hrowZ hgdS hns⟩
     -- R7's guard of the rejoin reads the row of `t`'s step on the stepping the pass reaches `t` with, which holds
     -- `t`'s rows as `Z` does: it lets the rejoin wherever that row's failure is no recorded failure of work on main
     have hMR : ¬ SettleAttest.MergedRow Z.s x t → SettleAttest.MayRejoin x t := by

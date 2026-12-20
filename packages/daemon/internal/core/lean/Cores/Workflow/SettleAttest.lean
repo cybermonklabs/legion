@@ -1691,16 +1691,16 @@ theorem waiting_c1 {s : State} {T : Task} (hr : T.state = TaskRunning) (hw : T.w
   have h2 : (WaitAttestation == "") = false := by decide
   simp [hr, hw, h1, h2]
 
-theorem settled_guard {s : State} {T : Task} (h : WaitsSettled s T) :
+theorem settled_guard {s x : State} {T : Task} (h : WaitsSettled s x T) :
     (T.state != TaskRunning || T.wait != WaitAttestation || !(joinInputs s.tasks T).2 || !(stepAt T T.«at»).2) =
       false := by
   obtain ⟨hr, hw, hj, ho, -⟩ := h
   unfold JoinReady at hj
   simp [hr, hw, hj, ho]
 
-theorem stands_r1 {s : State} {T : Task} (h : WorkStandsDoc s T) :
+theorem stands_r1 {s x : State} {T : Task} (h : WorkStandsDoc s x T) :
     ((stepRow s T).completed == 0 &&
-      (!githubDecides s T (attestedInputs s T T.«at») || (stepRow s T).decision.state != DecisionApproved ||
+      (!githubDecides x T (attestedInputs x T T.«at») || (stepRow s T).decision.state != DecisionApproved ||
         (stepRow s T).decision.person)) = false := by
   rcases h with h | ⟨h0, h1, h2⟩
   · simp [h]
@@ -1772,11 +1772,11 @@ theorem guard_parts {s : State} {T : Task}
   simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq, Bool.not_eq_false'] at h
   exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
 
-theorem stands_of_r1 {s : State} {T : Task}
+theorem stands_of_r1 {s x : State} {T : Task}
     (h : ((stepRow s T).completed == 0 &&
-      (!githubDecides s T (attestedInputs s T T.«at») || (stepRow s T).decision.state != DecisionApproved ||
+      (!githubDecides x T (attestedInputs x T T.«at») || (stepRow s T).decision.state != DecisionApproved ||
         (stepRow s T).decision.person)) = false) :
-    WorkStandsDoc s T := by
+    WorkStandsDoc s x T := by
   by_cases hc : (stepRow s T).completed = 0
   · right
     simp only [hc, beq_self_eq_true, Bool.true_and, Bool.or_eq_false_iff, bne_eq_false_iff_eq,
@@ -1802,7 +1802,7 @@ theorem lets_of_r3 {s x : State} {T : Task}
   · exact Or.inl h3
   · exact Or.inr h3
 
-theorem waiting_of_r2 {s x : State} {T : Task} (hw : WaitsSettled s T)
+theorem waiting_of_r2 {s x : State} {T : Task} (hw : WaitsSettled s x T)
     (h : (!implements T && (!joinedCurrent s.tasks T || mayRejoinAttester x T &&
       (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = true) :
     RejoinsWaiting s x T := by
@@ -1815,7 +1815,7 @@ theorem waiting_of_r2 {s x : State} {T : Task} (hw : WaitsSettled s T)
   · exact Or.inr ⟨hm, Or.inl ⟨h, by rw [hf]; decide⟩⟩
   · exact Or.inr ⟨hm, Or.inr h⟩
 
-theorem moves_of_r2 {s x : State} {T : Task} (hw : WaitsSettled s T) (hl : ReviewLets s x T)
+theorem moves_of_r2 {s x : State} {T : Task} (hw : WaitsSettled s x T) (hl : ReviewLets s x T)
     (h : (!implements T && (!joinedCurrent s.tasks T || mayRejoinAttester x T &&
       (rowRejects x T (stepRow s T) && !mergedFailure x T (stepRow s T) || unreported (stepRow s T)))) = false) :
     MovesOn s x T := by
@@ -2116,7 +2116,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
     rcases h.2.2.2.1 with hp | ⟨hr, -⟩
     · exact hkeep h.2.2.1
     · exact hrun hr
-  have hwaits : WaitsSettled st.s T → U = T := fun h => hrun h.1
+  have hwaits : ∀ {y : State}, WaitsSettled st.s y T → U = T := fun h => hrun h.1
   split at hy
   · rename_i hc1
     injection hy with hy

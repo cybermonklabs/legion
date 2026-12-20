@@ -157,7 +157,7 @@ def noRowCase : Stepping := { soloCase with s.rows := [] }
 theorem old_guard_moved_without_row :
     (stepRow noRowCase.s (noRowCase.s.tasks.getD 0 default)).completed = 0 ∧
     WorkStands noRowCase.s (noRowCase.s.tasks.getD 0 default) ∧
-    ¬ WorkStandsDoc noRowCase.s (noRowCase.s.tasks.getD 0 default) ∧
+    ¬ WorkStandsDoc noRowCase.s (settleAt noRowCase 0).s (noRowCase.s.tasks.getD 0 default) ∧
     ¬ SettleAttest.MovesOn noRowCase.s (settleAt noRowCase 0).s (noRowCase.s.tasks.getD 0 default) ∧
     (settleAttestations noRowCase).s.tasks = noRowCase.s.tasks := by
   decide +kernel

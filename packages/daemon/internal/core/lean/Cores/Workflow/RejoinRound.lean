@@ -216,12 +216,12 @@ theorem pullRound_unreported_person («at» : Core.Time) (row : Row) (d : Review
 attestation at a step whose work stands, its join ready (`WaitsSettled`), whose row there holds only the completion a
 rejoin kept and no reviewer's own approval (`WorkUnreported`), and whose line has an attesting step to go back to, is
 joined again by the settle (`Rejoined`), whatever a person decided, where its join is no longer current or that row
-holds no recorded failure of work on main (`MayRejoin`, INFRA-3570 spec v129 R7, read on the stepping the settle holds
-at the task, `settleAt Z j`). -/
+holds no recorded failure of work on main (`MayRejoin`, INFRA-3570 spec v129 R7). Whether its work stands and `MayRejoin`
+are read on the stepping the settle holds at the task, `settleAt Z j`, as the settle reads them. -/
 def UnreportedRejoins (settle : Stepping → Stepping) : Prop :=
   ∀ (Z : Stepping) (j : Nat), (Z.s.tasks.map (·.id)).Nodup → Z.s.attests = true → Z.s.lingers = false →
     j < Z.s.tasks.length →
-    implements (Z.s.tasks.getD j default) = false → WaitsSettled Z.s (Z.s.tasks.getD j default) →
+    implements (Z.s.tasks.getD j default) = false → WaitsSettled Z.s (settleAt Z j).s (Z.s.tasks.getD j default) →
     WorkUnreported Z.s (Z.s.tasks.getD j default) →
     (joinedCurrent Z.s.tasks (Z.s.tasks.getD j default) = false ∨
       MayRejoin (settleAt Z j).s (Z.s.tasks.getD j default)) →
@@ -280,7 +280,7 @@ def ApprovalAfterRejoin (rejoin : Stepping → Nat → Stepping) (settle : Stepp
         j < Z.s.tasks.length →
         (Z.s.tasks.getD j default).id = T.id → (Z.s.tasks.getD j default).line = T.line →
         (Z.s.tasks.getD j default).«at» = place → step.role = Reviewer →
-        WaitsSettled Z.s (Z.s.tasks.getD j default) →
+        WaitsSettled Z.s (settleAt Z j).s (Z.s.tasks.getD j default) →
         (rowAt Z.s.rows T.id place step.role).commit = R.commit →
         (rowAt Z.s.rows T.id place step.role).record = R.record →
         (rowAt Z.s.rows T.id place step.role).decision.person = true →
