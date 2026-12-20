@@ -201,7 +201,7 @@ theorem moved_task {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h :
 /-- What rule 17 does before a move keeps the invariant: it closes only owed tasks of the reporting role, whose run is
 open (`EventOK`). -/
 theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
-    (hown : ∀ o ∈ s.owed, o.role = r.role → ∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
+    (hown : ∀ o ∈ s.owed, runMatch s r o = true → ∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
       x.generation = s.generation) {st : Stepping} (hp : Pre s t r st) : ProgressEntry.Keeps P st := by
   refine Pre.keeps_of (ProgressEntry.Keeps P) (fun row => ?_) (fun _ ti kept hk => keeps_keepAttestations hk ti r kept)
     (fun _ entry hk => keeps_mergerCompleted (keeps_mergerOwed hk false) r entry) (fun _ f hk => keeps_emit hk f)
@@ -212,12 +212,11 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
   refine ProgressEntry.closeOwed_keeps_runs ?_ _ _ ?_
   · exact h0.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
   intro o ho hm
-  simp only [runMatch, Bool.and_eq_true, beq_iff_eq] at hm
-  exact hown o ho hm.1.2
+  exact hown o ho hm
 
 /-- **A report keeps the invariant within a fact.** -/
 theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
-    (hown : ∀ o ∈ s.owed, o.role = r.role → ∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
+    (hown : ∀ o ∈ s.owed, runMatch s r o = true → ∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
       x.generation = s.generation) (hp : IdsPositive (report s t r).2) : InvAt P (report s t r).1 := by
   have h0 : ProgressEntry.Keeps P ({ s, effects := [], «at» := t } : Stepping) := ProgressEntry.Keeps.start h
   rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
@@ -257,9 +256,9 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
     rw [hout] at hp ⊢
     exact ProgressEntry.Keeps.invAt hK hp
 
-/-- `EventOK`'s report clause: each owed task of the reporting role has its run open. -/
+/-- `EventOK`'s report clause: each owed task the report closes (`runMatch`) has its run open. -/
 theorem eventOK_report {s : State} {e : Event} (h : EventOK s e) (hk : e.kind = EventReport) :
-    ∀ o ∈ s.owed, o.role = e.report.role →
+    ∀ o ∈ s.owed, runMatch s e.report o = true →
       ∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧ x.generation = s.generation := by
   obtain ⟨-, -, h4, -⟩ := h
   exact fun o ho hr => (h4 hk o ho hr).openRun

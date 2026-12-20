@@ -688,6 +688,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.NoFailedInputs",
         "Cores.Workflow.Witnesses.OwnHeadRead",
         "Cores.Workflow.Witnesses.PullHead",
+        "Cores.Workflow.Witnesses.RefusedStartOwe",
         "Cores.Workflow.Witnesses.ReportRefusals",
         "Cores.Workflow.Witnesses.RerunOnce",
         "Cores.Workflow.Witnesses.RerunUnmerged",
@@ -2008,6 +2009,10 @@ MODULES = {
     "Cores.Workflow.Witnesses.ReachMergeMissing": [
         "Cores.Workflow.ProgressClose",
         "Cores.Workflow.ProgressReportOpen",
+    ],
+    "Cores.Workflow.Witnesses.RefusedStartOwe": [
+        "Cores.Workflow.Progress",
+        "Cores.Workflow.Witnesses.ReportRefusals",
     ],
     "Cores.Workflow.Witnesses.ReportRefusals": [
         "Cores.Workflow.ReportSameRun",

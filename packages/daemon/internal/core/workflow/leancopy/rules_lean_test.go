@@ -4579,3 +4579,35 @@ func TestLean_RunsCurrentFindings_cx3_breaks(t *testing.T) {
 func TestLean_RunsCurrentFindings_cx4_breaks(t *testing.T) {
 	runsCurrentFindings.Check(t, "Workflow.RunsCurrentFindings.cx4_breaks")
 }
+
+var witnessesRefusedStartOwe = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.RefusedStartOwe",
+	"Workflow.Witnesses.RefusedStartOwe.inv",
+	"Workflow.Witnesses.RefusedStartOwe.move",
+	"Workflow.Witnesses.RefusedStartOwe.openRunCurrent",
+	"Workflow.Witnesses.RefusedStartOwe.refusedOweNoRun",
+	"Workflow.Witnesses.RefusedStartOwe.eventOK",
+	"Workflow.Witnesses.RefusedStartOwe.narrowed_not_old")
+
+func TestLean_Witnesses_RefusedStartOwe_inv(t *testing.T) {
+	witnessesRefusedStartOwe.Check(t, "Workflow.Witnesses.RefusedStartOwe.inv")
+}
+
+func TestLean_Witnesses_RefusedStartOwe_move(t *testing.T) {
+	witnessesRefusedStartOwe.Check(t, "Workflow.Witnesses.RefusedStartOwe.move")
+}
+
+func TestLean_Witnesses_RefusedStartOwe_openRunCurrent(t *testing.T) {
+	witnessesRefusedStartOwe.Check(t, "Workflow.Witnesses.RefusedStartOwe.openRunCurrent")
+}
+
+func TestLean_Witnesses_RefusedStartOwe_refusedOweNoRun(t *testing.T) {
+	witnessesRefusedStartOwe.Check(t, "Workflow.Witnesses.RefusedStartOwe.refusedOweNoRun")
+}
+
+func TestLean_Witnesses_RefusedStartOwe_eventOK(t *testing.T) {
+	witnessesRefusedStartOwe.Check(t, "Workflow.Witnesses.RefusedStartOwe.eventOK")
+}
+
+func TestLean_Witnesses_RefusedStartOwe_narrowed_not_old(t *testing.T) {
+	witnessesRefusedStartOwe.Check(t, "Workflow.Witnesses.RefusedStartOwe.narrowed_not_old")
+}

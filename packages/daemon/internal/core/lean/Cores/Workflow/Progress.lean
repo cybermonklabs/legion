@@ -509,8 +509,10 @@ def StartMatches (s : State) (start : Owe) : Prop :=
 (`HandOffEndsWait`), so no exclusion of a stale hand-off remains here. The run of an owed task is open from the
 transaction that applied its owe (`EngineWrite.startRun`; `corerun/workflowcore/carry.go:166-202`, `record.StartRun` in
 the owe's transaction), before its delivery (`daemon/outbox.go:5026-5038`, a later transaction) and before any report of
-its worker; so a delivery, and a report of a role, find the run of each owe's own entry open (`OweRunOpen`, P2 and P3,
-LEGION 2026-12-20 12:01:17Z and 12:05:09Z). The completion route takes a tester's report, and a plan role's, only
+its worker; so a delivery finds the run of each owe its effect reads open, and a report finds it open only for the owes
+it closes: those matching the newest run at the place, `Case.entry`, in its task, place, role and entry (`closeOwed`
+closes only those owes, `Step.lean:795-796`, Go `core/workflow/step.go:208-211` with `:544-559`; `runMatch`). The run of each owe is of
+that run's own entry (`OweRunOpen`, P2 and P3, LEGION 2026-12-20 12:01:17Z, 12:05:09Z and 14:23:26Z). The completion route takes a tester's report, and a plan role's, only
 with the verdict pass or fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). An own
 pull request's event carries the pull request the record holds (the handler writes the row, then raises the event in the
 same fact, `workflow/pullrequest.go:437` then `:522`), or, at a task that stands at its merge, rule 2's answer
@@ -523,7 +525,7 @@ nothing; checked by decide +kernel when the clause was set, 2026-12-19). -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect → OweRunOpen s o) ∧
-  (e.kind = EventReport → ∀ o ∈ s.owed, o.role = e.report.role → OweRunOpen s o) ∧
+  (e.kind = EventReport → ∀ o ∈ s.owed, runMatch s e.report o = true → OweRunOpen s o) ∧
   (e.kind = EventReport → (e.report.role = Tester ∨ isLegionRole e.report.role = false) →
     e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
   (e.kind = EventPullRequest → e.pullRequest.own = true →

@@ -7959,6 +7959,36 @@
       "test": "TestLean_ReportRefusals_RunningNoInput_control"
     },
     {
+      "name": "Workflow.Witnesses.RefusedStartOwe.inv",
+      "module": "Cores.Workflow.Witnesses.RefusedStartOwe",
+      "test": "TestLean_Witnesses_RefusedStartOwe_inv"
+    },
+    {
+      "name": "Workflow.Witnesses.RefusedStartOwe.move",
+      "module": "Cores.Workflow.Witnesses.RefusedStartOwe",
+      "test": "TestLean_Witnesses_RefusedStartOwe_move"
+    },
+    {
+      "name": "Workflow.Witnesses.RefusedStartOwe.openRunCurrent",
+      "module": "Cores.Workflow.Witnesses.RefusedStartOwe",
+      "test": "TestLean_Witnesses_RefusedStartOwe_openRunCurrent"
+    },
+    {
+      "name": "Workflow.Witnesses.RefusedStartOwe.refusedOweNoRun",
+      "module": "Cores.Workflow.Witnesses.RefusedStartOwe",
+      "test": "TestLean_Witnesses_RefusedStartOwe_refusedOweNoRun"
+    },
+    {
+      "name": "Workflow.Witnesses.RefusedStartOwe.eventOK",
+      "module": "Cores.Workflow.Witnesses.RefusedStartOwe",
+      "test": "TestLean_Witnesses_RefusedStartOwe_eventOK"
+    },
+    {
+      "name": "Workflow.Witnesses.RefusedStartOwe.narrowed_not_old",
+      "module": "Cores.Workflow.Witnesses.RefusedStartOwe",
+      "test": "TestLean_Witnesses_RefusedStartOwe_narrowed_not_old"
+    },
+    {
       "name": "Workflow.Progress.SameRun.joinInputEdge_wellFounded",
       "module": "Cores.Workflow.ReportSameRun",
       "test": "TestLean_SameRun_joinInputEdge_wellFounded"
