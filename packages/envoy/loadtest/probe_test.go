@@ -30,53 +30,23 @@ func TestEveryFamilyHasAProbeRead(t *testing.T) {
 	}
 }
 
-// The nine (query, field) pairs copy.json records an expected count for each reader (copy_probe.go
-// readProbeExpectations). The probe's count reads must name exactly these.
-func probeCountContract(nonce string) map[[2]string]bool {
-	popWord := probePopPrefix + nonce
-	return map[[2]string]bool{
-		{"GET /api/v1/issues?label=" + probePopLabel + "&limit=1", "total"}:                                   true,
-		{"GET /api/v1/asks/open?project=" + probeProjectA, "count"}:                                           true,
-		{"GET /api/v1/asks/open?project=" + probeProjectB, "count"}:                                           true,
-		{"GET /api/v1/search?q=" + popWord + "&keywords_only=true", "total"}:                                  true,
-		{"GET /api/v1/priorities?project=" + probeProjectA + "&summary=true", "work_under_no_priority.count"}: true,
-		{"GET /api/v1/priorities?project=" + probeProjectA + "&summary=true", "priority_work_parked.count"}:   true,
-		{"GET /api/v1/priorities?project=" + probeProjectB + "&summary=true", "work_under_no_priority.count"}: true,
-		{"GET /api/v1/priorities?project=" + probeProjectB + "&summary=true", "priority_work_parked.count"}:   true,
-		{"GET /api/v1/issues/" + probeA1 + "/references", "linked_from"}:                                      true,
-	}
-}
-
-// TestEachCountQueryHasAnExpectedCountForEachReader holds the probe's count reads to copy.json's
-// expectation table: the inventory's (query, field) pairs are exactly the nine copy.json records,
-// and each resolves to an expected count for both readers in a copyProbe built by copy_probe.go.
+// TestEachCountQueryHasAnExpectedCountForEachReader: a copyProbe that records an expected count of
+// each of the probe's count reads for both readers, as copy_probe.go records them by
+// probeRead.query(), gives newProbe an expected count of each read for each reader. Which counts
+// copy.json records, and that each is the server's own, TestEachProbeCountIsTheServersOwnCount
+// holds against a server.
 func TestEachCountQueryHasAnExpectedCountForEachReader(t *testing.T) {
 	nonce := "deadbeef1234"
-	want := probeCountContract(nonce)
-	got := map[[2]string]bool{}
+	var exp []copyProbeExpectation
 	for _, r := range probeReads(nonce) {
 		for _, f := range r.Fields {
-			got[[2]string{r.query(), f}] = true
+			for _, reader := range []string{probeReaderA, probeReaderAB} {
+				exp = append(exp, copyProbeExpectation{Query: r.query(), Field: f, Reader: reader, Count: 1})
+			}
 		}
 	}
-	for k := range want {
-		if !got[k] {
-			t.Errorf("the probe's count reads miss the copy.json pair %v", k)
-		}
-	}
-	for k := range got {
-		if !want[k] {
-			t.Errorf("the probe has a count read %v copy.json records no expectation for", k)
-		}
-	}
-
-	// Build a copyProbe shaped as copy_probe.go writes it (both readers, every pair) and check
-	// newProbe resolves every count read for each reader.
-	var exp []copyProbeExpectation
-	for k := range want {
-		for _, reader := range []string{probeReaderA, probeReaderAB} {
-			exp = append(exp, copyProbeExpectation{Query: k[0], Field: k[1], Reader: reader, Count: 1})
-		}
+	if len(exp) == 0 {
+		t.Fatal("the probe makes no count read")
 	}
 	p := newProbe(probeModeOne, "http://127.0.0.1", nil, copyProbe{Nonce: nonce, Expected: exp}, t.TempDir(), log.New(io.Discard, "", 0))
 	for _, r := range probeReads(nonce) {

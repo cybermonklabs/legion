@@ -399,11 +399,19 @@ func TestMixFetchParsesEveryLineShape(t *testing.T) {
 		{Route: "/ws/live", EndedPerDay: 1, MeanConcurrent: 1454.765 / 86400, LifetimeP50Seconds: 1454.765, LifetimeP95Seconds: 1454.765},
 		{Route: "/ws/doc/{room}", EndedPerDay: 1, MeanConcurrent: 8927.713 / 86400, LifetimeP50Seconds: 8927.713, LifetimeP95Seconds: 8927.713},
 	}
-	for i, w := range wantSockets {
+	if len(doc.Sockets) != len(wantSockets) {
+		t.Errorf("the mix describes %d sockets, want %d: %+v", len(doc.Sockets), len(wantSockets), doc.Sockets)
+	}
+	for _, w := range wantSockets {
+		i := slices.IndexFunc(doc.Sockets, func(s mixSocket) bool { return s.Route == w.Route })
+		if i < 0 {
+			t.Errorf("the mix describes no socket of %s: %+v", w.Route, doc.Sockets)
+			continue
+		}
 		got := doc.Sockets[i]
-		if got.Route != w.Route || got.EndedPerDay != w.EndedPerDay || !near(got.MeanConcurrent, w.MeanConcurrent) ||
+		if got.EndedPerDay != w.EndedPerDay || !near(got.MeanConcurrent, w.MeanConcurrent) ||
 			!near(got.LifetimeP50Seconds, w.LifetimeP50Seconds) || !near(got.LifetimeP95Seconds, w.LifetimeP95Seconds) {
-			t.Errorf("socket %d: %+v, want %+v", i, got, w)
+			t.Errorf("socket %s: %+v, want %+v", w.Route, got, w)
 		}
 	}
 

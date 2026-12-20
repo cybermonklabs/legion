@@ -61,7 +61,7 @@ func judgeInputFixture(t *testing.T) string {
 	write("summary.json", summary{Mix: &mixRecord{
 		MixSHA256: "mixsha", CopySHA256: "copysha", CorpusMultiple: 10, RateMultiple: 1, SessionMultiple: 1,
 		Changes: []mixChange{{Text: "move 0.5 GET /api/v1/issues/{key} -> GET /api/v2/issues/{key}?exclude=artifacts callers=session"}},
-		Entries: []mixEntryRecord{{Name: "issue-read", Offered: 100, Sent: 98, Answered: 97, Dropped: 2}},
+		Entries: []mixEntryRecord{issueReadPlanned},
 	}})
 
 	write(pgStatementsFileName, pgStatementsOut{
@@ -141,7 +141,7 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	if j.LockWaits != 3 {
 		t.Errorf("lock_waits = %d, want the 3 groups the file held", j.LockWaits)
 	}
-	if len(j.Entries) != 1 || j.Entries[0] != (replayEntryCounts{Entry: "issue-read", Offered: 100, Sent: 98, Answered: 97, Dropped: 2}) {
+	if len(j.Entries) != 1 || j.Entries[0] != (replayEntryCounts{Entry: issueReadPlanned.Name, Offered: 100, Sent: 98, Answered: 97, Dropped: 2}) {
 		t.Errorf("entries = %+v, want the one replay entry", j.Entries)
 	}
 	if _, has := j.RequestLineP95[familyIssueRead]; !has {
@@ -213,9 +213,10 @@ func TestReadJudgeInputReadsTheWrittenRequestLineP95(t *testing.T) {
 	}
 }
 
-// TestJudgeInputMarksAMixThatHoldsAResultsRoute: judge-input reads from the run's mix whether it
-// replays a results route, either the saved mix's own or one a -mix-change moved traffic to, and
-// the judge then judges the results family; a mix of neither route is not marked.
+// TestJudgeInputMarksAMixThatHoldsAResultsRoute: judge-input reads from the run's planned entries
+// whether it replays a results route, either the saved mix's own or one a -mix-change moved traffic
+// to, and the judge then judges the results family; a plan of neither route, or one whose change
+// moved all of the results route away, is not marked.
 func TestJudgeInputMarksAMixThatHoldsAResultsRoute(t *testing.T) {
 	if j := readAssembledInput(t, judgeInputFixture(t)); j.ResultsMix {
 		t.Error("a mix of the issue read alone is marked as holding a results route")
@@ -225,13 +226,10 @@ func TestJudgeInputMarksAMixThatHoldsAResultsRoute(t *testing.T) {
 		{Method: "GET", Route: "/api/v1/issues/{key}", Family: familyIssueRead, Kind: kindRead, RequestsPerDay: 5000},
 		{Method: "GET", Route: "/api/v1/issues/{key}/results", Family: familyOther, Kind: kindRead, RequestsPerDay: 14877},
 	}}
-	b, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "mix-2026-11-30.json"), b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	results := mixEntryRecord{Name: "GET /api/v1/issues/{key}/results", Method: "GET", Route: "/api/v1/issues/{key}/results",
+		Family: familyOther, Kind: kindRead, PerSecond: 14877.0 / 86400, RequestsPerDay: 14877}
+	writeJudgeStepJSON(t, dir, "mix-2026-11-30.json", doc)
+	writeJudgeStepJSON(t, dir, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned, results}}})
 	readAssembledInput(t, dir)
 	in, _, err := readJudgeInput(dir)
 	if err != nil {
@@ -242,15 +240,36 @@ func TestJudgeInputMarksAMixThatHoldsAResultsRoute(t *testing.T) {
 	}
 
 	moved := judgeInputFixture(t)
-	sum := summary{Mix: &mixRecord{Entries: []mixEntryRecord{{Name: "GET /api/v2/issues/{key}/checks", Offered: 10}}}}
-	if b, err = json.Marshal(sum); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(moved, "summary.json"), b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	checks := mixEntryRecord{Name: "GET /api/v2/issues/{key}/checks", Method: "GET", Route: "/api/v2/issues/{key}/checks",
+		Family: familyOther, Kind: kindRead, PerSecond: 0.01, RequestsPerDay: 864, Offered: 10}
+	writeJudgeStepJSON(t, moved, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned, checks}}})
 	if j := readAssembledInput(t, moved); !j.ResultsMix {
 		t.Error("a run that replayed GET /api/v2/issues/{key}/checks through a mix change is not marked")
+	}
+
+	emptied := judgeInputFixture(t)
+	results.PerSecond = 0
+	writeJudgeStepJSON(t, emptied, "mix-2026-11-30.json", doc)
+	writeJudgeStepJSON(t, emptied, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned, results}}})
+	if j := readAssembledInput(t, emptied); j.ResultsMix {
+		t.Error("a run whose -mix-change moved all of GET /api/v1/issues/{key}/results away is marked as holding a results route")
+	}
+}
+
+// issueReadPlanned is the planned entry a run of the fixture's mix writes for its issue read.
+var issueReadPlanned = mixEntryRecord{Name: "GET /api/v1/issues/{key}", Method: "GET", Route: "/api/v1/issues/{key}",
+	Family: familyIssueRead, Kind: kindRead, PerSecond: 5000.0 / 86400, RequestsPerDay: 5000,
+	Offered: 100, Sent: 98, Answered: 97, Dropped: 2}
+
+// writeJudgeStepJSON writes v as JSON to the step directory's file name.
+func writeJudgeStepJSON(t *testing.T, dir, name string, v any) {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -294,11 +313,13 @@ func TestJudgeInputCarriesTheGitHubFakesCountsToTheJudge(t *testing.T) {
 }
 
 // TestJudgeInputCarriesTheCopysSectionsIntoTheReport: a step's layout.json, background-start.json,
-// background-end.json, rollout.json and summary.json's minutes reach the judge through
-// judge-input.json, and REPORT.md renders each from them: the Deployment and the pod with their
-// roles, each loop's owed work at the window's start and at its end, each minute's 5xx and resets,
-// and the rollout's migrate Job and pods. A step without those files renders each section with
-// the reason it has none, naming the file it lacks.
+// background-end.json, rollout.json, stand-ins.json and summary.json's minutes reach the judge
+// through judge-input.json, and REPORT.md renders each from them: the Deployment and the pod with
+// their roles, each loop's owed work at the window's start and at its end ("unmeasured", never a
+// count, for a loop no count measured) and each loop out of R20 with its reason, each minute's 5xx
+// and resets, the rollout's migrate Job and pods, and each stand-in's answer time. A step without
+// those files renders each section with the reason it has none, naming the file it lacks, and
+// judge-input refuses a stand-in whose answer time states no time a run applied, naming it.
 func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 	dir := judgeInputFixture(t)
 	write := func(name string, v any) {
@@ -317,10 +338,14 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 	write(backgroundStartFile, backgroundFile{Phase: backgroundPhaseStart, Multiple: 10, At: start, Loops: []backgroundLoop{
 		{Loop: "embedding queue", Owed: 1370, Unit: "embeddings", How: "cleared the embedded hash of 1233 embedded rows"},
 		{Loop: "outbox publisher", Owed: 4, Unit: "events", How: "left at its count: published events stay published"},
-	}})
+		{Loop: "delivery intakes", Unit: "messages", Unmeasured: "no -nats was given", How: "unmeasured: no -nats was given"},
+		{Loop: "check states settler", Owed: 3, Unit: "issues", How: "raised to 3 issues"},
+	}, Out: []backgroundOut{{Loop: "registry prune", Reason: "it deletes rows of processes that ended, which the copy's load does not make"}}})
 	write(backgroundEndFile, backgroundFile{Phase: backgroundPhaseEnd, Multiple: 10, At: start.Add(30 * time.Minute), Loops: []backgroundLoop{
 		{Loop: "embedding queue", Owed: 12, Unit: "embeddings", How: "counted at the window's end"},
 		{Loop: "outbox publisher", Owed: 0, Unit: "events", How: "counted at the window's end"},
+		{Loop: "delivery intakes", Unit: "messages", Unmeasured: "no -nats was given", How: "unmeasured: no -nats was given"},
+		{Loop: "check states settler", Unit: "issues", Unmeasured: "its table was locked", How: "unmeasured: its table was locked"},
 	}})
 	ready := start.Add(15*time.Minute + 40*time.Second)
 	write(rolloutFileName, stepRollout{MigrateJob: &rolloutMigrateJob{Name: "migrate-dispatch-loadtest", CompletedAt: start.Add(15 * time.Minute)},
@@ -329,6 +354,10 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 		{Minute: start, Requests: 41},
 		{Minute: start.Add(time.Minute), Requests: 40, FiveXX: 3, Resets: 2, Aborted: 1},
 	}})
+	write(standInsFileName, stepStandIns{
+		MergeWindow: &standIn{AnswerTime: standInSample, Day: "2026-12-01", Source: "the merge-window worker's request lines", Answers: 1204, P50Seconds: 0.84, P95Seconds: 2.1},
+		Embed:       &standIn{AnswerTime: standInFallback, Latency: "300ms", Why: "no record of production's embedding calls holds the day"},
+	})
 
 	readAssembledInput(t, dir)
 	in, run, err := readJudgeInput(dir)
@@ -349,10 +378,17 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 		return rest
 	}
 	for heading, rows := range map[string][]string{
-		"Layout":                   {"Layout `all`.", "| dispatch | all | 2 | 16 | 32Gi | the defaults |", "| dispatch-7f9c-abcde | dispatch | all |"},
-		"Background work":          {"Multiple 10;", "| embedding queue | embeddings | 1370 | 12 | cleared the embedded hash of 1233 embedded rows |", "| outbox publisher | events | 4 | 0 |"},
+		"Layout": {"Layout `all`.", "| dispatch | all | 2 | 16 | 32Gi | the defaults |", "| dispatch-7f9c-abcde | dispatch | all |"},
+		"Background work": {"Multiple 10;", "| embedding queue | embeddings | 1370 | 12 | cleared the embedded hash of 1233 embedded rows |", "| outbox publisher | events | 4 | 0 |",
+			"| delivery intakes | messages | unmeasured | unmeasured | unmeasured: no -nats was given |",
+			"| check states settler | issues | 3 | unmeasured | raised to 3 issues; at the window's end, unmeasured: its table was locked |",
+			"Not counted, as out of R20:", "| registry prune | it deletes rows of processes that ended, which the copy's load does not make |"},
 		"5xx and resets by minute": {"| 2026-12-01T12:00:00Z | 41 | 0 | 0 | 0 |", "| 2026-12-01T12:01:00Z | 40 | 3 | 2 | 1 |"},
 		"Rollout":                  {"Migrate Job migrate-dispatch-loadtest completed at 2026-12-01T12:15:00Z.", "| dispatch-8a1b-fghij | dispatch | tobuild | 2026-12-01T12:15:10Z | 2026-12-01T12:15:40Z | — |"},
+		"Stand-ins": {"| merge window | drawn from a sample: p50 0.84 s, p95 2.1 s | 1204 answers of 2026-12-01, from the merge-window worker's request lines |",
+			"| chat | not run | — |",
+			"| model gateway | not run | — |",
+			"| embed | the fallback, 300ms | no record of production's embedding calls holds the day |"},
 	} {
 		got := section(md, heading)
 		for _, row := range rows {
@@ -370,10 +406,22 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 	}
 	md = renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
 	for heading, file := range map[string]string{
-		"Layout": layoutFileName, "Background work": backgroundStartFile, "5xx and resets by minute": "summary.json", "Rollout": rolloutFileName, "Sizing": layoutFileName,
+		"Layout": layoutFileName, "Background work": backgroundStartFile, "5xx and resets by minute": "summary.json", "Rollout": rolloutFileName, "Sizing": layoutFileName, "Stand-ins": standInsFileName,
 	} {
 		if got := section(md, heading); !strings.HasPrefix(got, "\nSkipped: ") || !strings.Contains(got, file) {
 			t.Errorf("the %s section of a step without %s gives no reason naming it:\n%s", heading, file, got)
+		}
+	}
+
+	for name, bad := range map[string]stepStandIns{
+		"an answer time that is neither kind": {Chat: &standIn{AnswerTime: "measured", Latency: "1s", Why: "x"}},
+		"a sample with no answers":            {Chat: &standIn{AnswerTime: standInSample, Day: "2026-12-01", Source: "the access log", P50Seconds: 1, P95Seconds: 2}},
+		"a fallback with no reason":           {Chat: &standIn{AnswerTime: standInFallback, Latency: "1s"}},
+	} {
+		dir = judgeInputFixture(t)
+		write(standInsFileName, bad)
+		if err := runJudgeInput([]string{"-step", dir}); err == nil || !strings.Contains(err.Error(), standInsFileName) || !strings.Contains(err.Error(), "chat") {
+			t.Errorf("%s: judge-input answered %v; want a refusal naming %s and the stand-in chat", name, err, standInsFileName)
 		}
 	}
 }

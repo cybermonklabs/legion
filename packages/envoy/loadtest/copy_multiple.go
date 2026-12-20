@@ -119,19 +119,21 @@ func readCopySource(ctx context.Context, database *store.Store, target copyTarge
 	return copySource{Kind: kind, SnapshotTime: recoveryPoint.UTC()}, nil
 }
 
-// countOpenChecks counts the open issues that hold an unretracted production or graph result, as
-// the recording issue or as the check's owner: the subjects of the deploy fan-out
-// (delivery.liveCheckIssues) for every program and repository.
+// sqlOpenCheckIssues selects the open issues that hold an unretracted production or graph result,
+// as the recording issue or as the check's owner: the issues the deploy fan-out announces a deploy
+// on (delivery.liveCheckIssues) over every program and repository, which a test holds it to.
+const sqlOpenCheckIssues = `
+	select distinct candidate.issue_key
+	from check_results r
+	cross join lateral (values (r.issue_key), (r.check_issue_key)) candidate(issue_key)
+	join issues issue on issue.key = candidate.issue_key and issue.closed_at is null
+	where r.check_subject in ('production', 'graph')
+		and not exists (select 1 from check_result_retractions x where x.result_id = r.id)`
+
+// countOpenChecks counts the issues sqlOpenCheckIssues selects.
 func countOpenChecks(ctx context.Context, pool *store.Pool) (int64, error) {
 	var n int64
-	err := pool.QueryRow(ctx, `
-		select count(distinct candidate.issue_key)::bigint
-		from check_results r
-		cross join lateral (values (r.issue_key), (r.check_issue_key)) candidate(issue_key)
-		join issues issue on issue.key = candidate.issue_key and issue.closed_at is null
-		where r.check_subject in ('production', 'graph')
-			and not exists (select 1 from check_result_retractions x where x.result_id = r.id)`).Scan(&n)
-	if err != nil {
+	if err := pool.QueryRow(ctx, `select count(*)::bigint from (`+sqlOpenCheckIssues+`) open_checks`).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count the open issues with a live production or graph result: %w", err)
 	}
 	return n, nil

@@ -137,6 +137,33 @@ spec:
             # Dispatch refuses every send the replay's issues make, to a session or a role route.
             - name: ENVOY_ACCOUNT_TOKEN_FILE
               value: /var/run/secrets/envoy-listener/token
+            # The run's answerer, as dispatch.yaml gives it: loadgen stub-chat behind the Service
+            # stub-chat in the endpoint form, production's chat deployment as its model and that
+            # deployment's quota, the stand-in's certificate in SSL_CERT_DIR.
+            - name: DISPATCH_ANSWERER
+              value: endpoint
+            - name: DISPATCH_CHAT_ENDPOINT
+              value: https://stub-chat.__NAMESPACE__.svc:8444/models
+            - name: DISPATCH_CHAT_MODEL
+              value: grok-4.7
+            - name: DISPATCH_CHAT_TOKEN_FILE
+              value: /var/run/secrets/stub-chat/token
+            - name: DISPATCH_MODEL_DEPLOYMENT_QUOTAS
+              value: grok-4.7=1000000
+            - name: SSL_CERT_DIR
+              value: /var/run/stub-chat
+            # Rewrite and Define's model group, as dispatch.yaml gives it: the stand-in's Messages
+            # route at production's kind, deployment and tokens-per-minute ceiling.
+            - name: DISPATCH_REWRITE_DEFINE_MODEL_KIND
+              value: anthropic
+            - name: DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT
+              value: https://stub-chat.__NAMESPACE__.svc:8444
+            - name: DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT
+              value: claude-opus-5-5
+            - name: DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE
+              value: /var/run/secrets/stub-chat/token
+            - name: DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE
+              value: "200000"
             # @githubfake
             # The run's GitHub is the fake (manifests/github-fake.yaml), with the run's throwaway App
             # from the run's Secret. No DISPATCH_DEV_SIGNIN, so the base names the fake's Service.
@@ -152,6 +179,19 @@ spec:
                 secretKeyRef:
                   name: dispatch-credentials
                   key: DISPATCH_APP_PEM_B64
+            # Production's App ids (agent-infra dispatch/Pulumi.prod.yaml's appId and verdictAppId),
+            # which the copy's listener names too (manifests/listener.yaml).
+            - name: DISPATCH_APP_ID
+              value: "5341305"
+            - name: DISPATCH_VERDICT_APP_ID
+              value: "5341240"
+            # Production's merge window for its repositories the fake serves, asking the stand-in
+            # worker (manifests/stub-merge-window.yaml), its bot at production's settings; each line
+            # is left out until cluster.sh has read the repositories from the fake's heads.
+            - {name: DISPATCH_MERGE_WINDOW_REPOS, value: "__MERGE_WINDOW_REPOS__"}
+            - {name: DISPATCH_MERGE_WINDOW_WORKER_URL, value: "__MERGE_WINDOW_WORKER_URL__"}
+            - {name: DISPATCH_MERGE_BOT_MODES, value: "__MERGE_BOT_MODES__"}
+            - {name: DISPATCH_MERGE_BOT_GROUP_SIZES, value: "__MERGE_BOT_GROUP_SIZES__"}
             # @end
             # @stubembed
             # The run's embedder is loadgen stub-embed in the runner pod, behind the Service
@@ -187,6 +227,12 @@ spec:
             - name: envoy-listener-token
               mountPath: /var/run/secrets/envoy-listener
               readOnly: true
+            - name: stub-chat-cert
+              mountPath: /var/run/stub-chat
+              readOnly: true
+            - name: stub-chat-token
+              mountPath: /var/run/secrets/stub-chat
+              readOnly: true
             # @stubembed
             - name: stub-embed-cert
               mountPath: /var/run/stub-embed
@@ -201,6 +247,15 @@ spec:
             secretName: dispatch-credentials
             items:
               - key: ENVOY_ACCOUNT_TOKEN
+                path: token
+        - name: stub-chat-cert
+          configMap:
+            name: stub-chat-cert
+        - name: stub-chat-token
+          secret:
+            secretName: dispatch-credentials
+            items:
+              - key: STUB_CHAT_KEY
                 path: token
         # @stubembed
         - name: stub-embed-cert

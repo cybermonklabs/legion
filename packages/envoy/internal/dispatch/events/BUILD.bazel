@@ -48,6 +48,7 @@ go_test(
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
@@ -58,6 +59,8 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

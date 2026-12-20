@@ -24,16 +24,17 @@ sends, in the shape the server decodes, built from the request alone, after the 
 the same endpoint class took in the latency sample (-latency sample, github-latency.json) or
 at once (-latency 0). It serves one installation for each owner of -repos, mints installation tokens
 for it, and answers the X-RateLimit-* headers with production's installation's limits (core %d,
-graphql %d an hour), so the server's own GitHub counter and the fake's counts agree. A head's
-sha is HeadSHA of its repository and number, and its check runs are drawn from the sample's
-check-run counts with the sha as the seed, as loadgen pr-heads seeds them; its reviews are drawn
-from its sha too (ReviewCount). A repository's open pull requests are the open heads of -heads, the
-seeded-heads.json loadgen pr-heads writes, a search of its merged pull requests finds its merged
-heads, and neither finds any without it. A path no route names, and a
+graphql %d an hour) to each installation token it minted and each user access token, on that
+installation's or that user's counters, so the server's own GitHub counter and the fake's counts
+agree. A head's sha is HeadSHA of its repository and number, and its check runs are drawn from the
+sample's check-run counts with the sha as the seed, as loadgen pr-heads seeds them; its reviews are
+drawn from its sha too (ReviewCount). A repository's open pull requests are the open heads of
+-heads, the seeded-heads.json loadgen pr-heads writes, a search of its merged pull requests finds its
+merged heads, and neither finds any without it. A path no route names, and a
 GraphQL query of a field the fake does not hold, is answered 501 and counted unhandled, so a call
 the fake misses shows as a count.
 
-It counts every request by endpoint class and token class (%s, %s, %s) and each
+It counts every request by endpoint class and token class (%s, %s, %s, %s, %s) and each
 installation's charged calls by counter (core, graphql) and hour, and serves those counts as JSON at
 %s, which loadgen run -github-fake reads at the window's start and end into
 github-fake.json. It logs to standard error the address it listens on, its latency and each
@@ -41,7 +42,7 @@ installation, then one line for each request it has no route for.
 
 cluster.sh up --github-fake sample|0 --github-fake-image <ref> runs it as the Deployment and Service
 github-fake of the loadtest image, and results-load.sh runs it beside its stack.`,
-	CoreLimit, GraphQLLimit, TokenInstallation, TokenAppJWT, TokenNone, CountsPath)
+	CoreLimit, GraphQLLimit, TokenInstallation, TokenAppJWT, TokenUser, TokenUnknown, TokenNone, CountsPath)
 
 // Flags are github-fake's flags on a flag set (RegisterFlags), read once the set has parsed
 // (Command).

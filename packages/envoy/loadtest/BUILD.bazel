@@ -149,7 +149,9 @@ go_library(
         "sizing.go",
         "sse.go",
         "stepcheck.go",
+        "stubchat.go",
         "stubembed.go",
+        "stubmergewindow.go",
         "tables.go",
         "util.go",
         "vmsample.go",
@@ -178,6 +180,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
@@ -222,25 +225,36 @@ go_test(
     srcs = [
         "accept_test.go",
         "api_test.go",
+        "background_inventory_test.go",
         "background_test.go",
         "cgroup_test.go",
         "cgrouptables_test.go",
         "ci_revisions_seed_test.go",
         "cloudsqlcpu_test.go",
+        "cluster_settings_test.go",
         "codepaths_test.go",
+        "copy_boot_rows_test.go",
         "copy_census_test.go",
+        "copy_compaction_test.go",
         "copy_complete_test.go",
+        "copy_event_ids_test.go",
+        "copy_event_payloads_test.go",
         "copy_fixture_test.go",
         "copy_guard_test.go",
         "copy_largest_test.go",
         "copy_multiple_test.go",
         "copy_multiply_test.go",
         "copy_owned_test.go",
+        "copy_payload_keys_test.go",
         "copy_probe_test.go",
         "copy_rules_test.go",
         "copy_scrub_test.go",
         "copy_test_target_test.go",
+        "copy_trigger_owners_test.go",
+        "copy_value_tuples_test.go",
         "copy_vectors_test.go",
+        "copyinv_open_checks_test.go",
+        "copyinv_search_kinds_test.go",
         "copymeta_test.go",
         "curves_test.go",
         "dashboard_test.go",
@@ -276,6 +290,7 @@ go_test(
         "merges_test.go",
         "metrics_test.go",
         "mix_fetch_test.go",
+        "mix_plan_test.go",
         "mix_redact_test.go",
         "mix_replay_run_test.go",
         "mix_replay_test.go",
@@ -336,12 +351,17 @@ go_test(
         "schedule_test.go",
         "scrape_processes_test.go",
         "seed_polls_test.go",
+        "seedfinish_fills_test.go",
         "seedfinish_test.go",
+        "seedfinish_totals_test.go",
         "server_latency_test.go",
+        "server_routes_test.go",
         "sizing_test.go",
         "sse_test.go",
         "stepcheck_test.go",
+        "stubchat_test.go",
         "stubembed_test.go",
+        "stubmergewindow_test.go",
         "tables_test.go",
         "testmain_test.go",
         "vmsample_test.go",
@@ -352,11 +372,18 @@ go_test(
         anchored(ALONE + LOOPSEED_DB),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        # cluster_settings_test.go holds the copy's manifests and cluster.sh to production's settings.
+        "cluster/cluster.sh",  # keep
+        "cluster/manifests/dispatch-migrate.yaml",  # keep
+        "cluster/manifests/dispatch.yaml",  # keep
+        "common.sh",  # keep
         "//packages/envoy/cmd/dispatch-seed",  # keep
-        # families_test.go parses the process's routing.Mount declarations.
-        "//packages/envoy/cmd/dispatch:mounted_paths.go",  # keep
         "//packages/envoy/cmd/listener",  # keep
-        "//packages/envoy/internal/dispatch/delivery:deploys.go",  # keep
+        # The tests that derive their lists from the server read its Go source: the envoy module's,
+        # and the infra module's that renders production's settings.
+        "//packages/envoy:go_tree",  # keep
+        "//packages/envoy/infra/core:go_files",  # keep
+        "//packages/envoy/infra/gcp:go_files",  # keep
         # fence_cases_test.go and key_cases_test.go read the shared fence and key cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
@@ -386,9 +413,13 @@ go_test(
         "LEGION_TEST_PG_DSN": "",
     },  # keep
     deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
         "//packages/envoy/cievidence",
+        "//packages/envoy/going",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
@@ -400,15 +431,20 @@ go_test(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/modelrun",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
@@ -417,6 +453,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
@@ -444,6 +481,7 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//provider/websocket",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sync//errgroup",

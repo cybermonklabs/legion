@@ -362,13 +362,16 @@ func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 	}
 }
 
-// heardBy waits until framing, listening, has heard committing's stamps: a probe publish of
-// committing's broker, timed by a bus delivery framing waits with.
-func heardBy(t *testing.T, framing *events.LiveDelivery, committing *events.Broker, probe int64) {
+// heardOn waits until framing, listening, has heard a probe stamp sent on pool's database: from
+// then on, its LISTEN hears every stamp sent there.
+func heardOn(t *testing.T, framing *events.LiveDelivery, pool *store.Pool) {
 	t.Helper()
+	const probe = -1
 	framing.Delivered(events.DeliveredBus, probe, framing.Now())
 	testwait.Until(t, "the framing process to hear a probe stamp", func() (int, bool) {
-		committing.Publish(model.Event{ID: probe})
+		if err := store.NotifyCommits(context.Background(), pool, []string{fmt.Sprintf("%d:%d", framing.Now().UnixMicro(), probe)}); err != nil {
+			t.Fatalf("send the probe stamp: %v", err)
+		}
 		waiting := framing.Waiting()
 		return waiting, waiting == 0
 	})
@@ -376,10 +379,12 @@ func heardBy(t *testing.T, framing *events.LiveDelivery, committing *events.Brok
 
 // A stamp that arrives once waitBackground has returned, inside the final lines' wait for stamps,
 // still gives the frame that waited for it its real time from the commit: 0.1 s, not +Inf. The
-// stamp comes from another process, through Postgres on dispatch_event_commits, to the stamp
-// listener that outlives the process context, on a store whose pool the stop does not close.
+// event commits on another process, whose broker stamps it at its commit and whose sender sends
+// the stamp through Postgres on dispatch_event_commits, to the stamp listener that outlives the
+// process context, on a store whose pool the stop does not close.
 func TestAStampAfterWaitBackgroundStillTimesItsFrame(t *testing.T) {
 	t.Parallel()
+	ctx := context.Background()
 	database := storetest.Open(t)
 	other := storetest.SecondProcess(t, database)
 	at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
@@ -389,19 +394,32 @@ func TestAStampAfterWaitBackgroundStillTimesItsFrame(t *testing.T) {
 	committing := events.NewLiveDelivery(metrics.New(), committingClock)
 	broker := events.NewBroker()
 	broker.TimeDelivery(committing)
-	stamps, stopStamps := context.WithCancel(context.Background())
+	stamps, stopStamps := context.WithCancel(ctx)
 	t.Cleanup(stopStamps)
 	go commitStampListener(framing, other.Pool).Run(stamps)
 	go committing.SendCommits(stamps, sendCommitStamps(other.Pool))
-	heardBy(t, framing, broker, -1)
+	heardOn(t, framing, other.Pool)
 
-	const id = 77
-	framing.Delivered(events.DeliveredSocket, id, framing.Now())
+	tx, err := other.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	event, err := broker.Append(ctx, tx, model.Event{
+		Type: "priority.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.PriorityEventPayload{ID: "stamped-after-the-wait", Change: model.PriorityChanged},
+	})
+	if err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	framing.Delivered(events.DeliveredSocket, event.ID, framing.Now())
 	background := make(chan struct{})
 	rig := startStopRig(t, database, registry, framing, nil, func() { close(background) }, nil)
 	rig.cancel()
 	testwait.Receive(t, "the stop's wait for the background work to return", background)
-	broker.Publish(model.Event{ID: id})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
 	lines, _ := rig.stopped(t)
 	text := finalText(lines)
 	series := events.LiveDeliveryMetric + `_bucket{path="socket",le="%s"}`
@@ -420,9 +438,7 @@ func TestTheFinalLinesHoldADeliveryThatEndsAfterHTTPDrained(t *testing.T) {
 	deliveries := clocktest.New(at)
 	registry := metrics.New()
 	delivery := events.NewLiveDelivery(registry, deliveries)
-	broker := events.NewBroker()
-	broker.TimeDelivery(delivery)
-	broker.Publish(model.Event{ID: 1}, model.Event{ID: 2})
+	delivery.Heard(store.CommitsChannel, fmt.Sprintf("%d:1,2", at.UnixMicro()))
 	outboxStopped := make(chan struct{})
 	rig := startStopRig(t, storetest.Open(t), registry, delivery, nil, func() {
 		deliveries.Advance(50 * time.Millisecond)

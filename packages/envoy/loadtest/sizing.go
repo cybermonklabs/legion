@@ -56,6 +56,13 @@ const cgroupDispatchContainer = "envoy-dispatch"
 // (cmd/dispatch's logProcessRoles).
 const rolesBootMessage = "dispatch: roles"
 
+// rolesBootPoolKeys are the keys the `dispatch: roles` line names a pool's size by, the LogKey of
+// each configurable row of the pool table (sizing_test.go's dispatchPoolTable). The line holds
+// other whole numbers beside them, its connections and lease callers among them, so a field is a
+// pool's size only by its key. TestTheBootLineCountsEachPoolOfThePoolTableAndNoOtherField holds
+// these keys to the pool table.
+var rolesBootPoolKeys = []string{"shared", "rooms", "room_appends", "compaction", "event_horizon", "outbox", "text_trees", "leases"}
+
 // sizingRule is the rule the report prints beside the counts it gives.
 var sizingRule = fmt.Sprintf("Replicas: the fewest pods whose CPU requests hold the role's p95 minute of CPU at %.0f%% of them, "+
 	"ceil(p95 cores / (%.1f × the pod's CPU request)). Autoscaler: the minimum is those replicas, the target %.0f%% CPU, and the maximum "+
@@ -403,12 +410,8 @@ func readRolesBootLine(path string) (connections int, sizes map[string]int, foun
 			return 0, nil, false, fmt.Errorf("%s: the %s line names no whole connections count: %q", path, rolesBootMessage, values["connections"])
 		}
 		sizes := map[string]int{}
-		for key, v := range values {
-			switch key {
-			case "time", "level", "msg", "roles", "connections", "lease_callers", "process":
-				continue
-			}
-			if n, err := strconv.Atoi(v); err == nil {
+		for _, key := range rolesBootPoolKeys {
+			if n, err := strconv.Atoi(values[key]); err == nil {
 				sizes[key] = n
 			}
 		}

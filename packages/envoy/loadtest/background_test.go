@@ -5,58 +5,137 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// TestBackgroundRaisesEachLoopsOwedWorkToItsMultiple: on a Dispatch database that owes 3
-// embeddings, 5 events to the keyword fill, 2 queued search items, 2 mention excerpts and a check
-// states settle of 1 of its 4 issues with check states, loadgen background at the window's start
-// with -multiple 1 counts those and changes nothing (the control), and with -multiple 3 raises
-// each to 3 times its count by marking rows it had done owed again: 6 more embedded rows pending,
-// the keyword fill's cursor 10 events back with the keyword rows and spec marks of those events
-// deleted and its reach lowered, 4 more stored items queued, 4 more stored excerpts cleared, and 2
-// more issues owed a settle. A loop left at its count (the outbox's unpublished events) counts the
-// same at both. At the window's end it only counts.
-func TestBackgroundRaisesEachLoopsOwedWorkToItsMultiple(t *testing.T) {
-	database := storetest.Open(t)
+// backgroundCopy is a copy loadgen background counts: its database, the file holding its URL, and
+// its NATS, with the notification stream and the buckets a listener copies.
+type backgroundCopy struct {
+	database *store.Store
+	pgFile   string
+	natsURL  string
+	stream   natsgo.StreamConfig
+	js       natsgo.JetStreamContext
+	conn     *natsgo.Conn
+	dir      string
+}
+
+func openBackgroundCopy(t *testing.T) backgroundCopy {
+	t.Helper()
 	ctx := context.Background()
-	exec := func(sql string, args ...any) {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
+	c := backgroundCopy{database: storetest.Open(t), dir: t.TempDir()}
+	c.pgFile = filepath.Join(c.dir, "pg-url")
+	if err := os.WriteFile(c.pgFile, []byte(isolatedTestDatabaseURL(t, ctx, c.database)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	exec(`insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`)
-	exec(`insert into projects (key, name, next_number, default_assignee) values ('BGW', 'Background fixture', 5, 'alice')`)
+	_, c.natsURL = testnats.Start(t)
+	c.stream = bustest.ProvisionStream(t, []string{c.natsURL}, testnatsstream.Settings{})
+	c.conn = testnats.Connect(t, c.natsURL)
+	if err := bustest.Provision(c.conn, 1); err != nil {
+		t.Fatal(err)
+	}
+	js, err := c.conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.js = js
+	return c
+}
+
+func (c backgroundCopy) exec(t *testing.T, sql string, args ...any) {
+	t.Helper()
+	if _, err := c.database.Pool.Exec(context.Background(), sql, args...); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+// run is loadgen background at phase with args, its file read back by loop.
+func (c backgroundCopy) run(t *testing.T, phase, multiple string, args ...string) (backgroundFile, map[string]backgroundLoop) {
+	t.Helper()
+	out := filepath.Join(c.dir, "background-"+phase+"-"+multiple+".json")
+	args = append([]string{"-pg-file", c.pgFile, "-nats", c.natsURL, "-phase", phase, "-multiple", multiple, "-out", out}, args...)
+	if err := runBackground(args); err != nil {
+		t.Fatalf("loadgen background %q: %v", args, err)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f backgroundFile
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	if f.Phase != phase || len(f.Loops) != len(backgroundLoops) || len(f.Out) != len(backgroundOutLoops) {
+		t.Fatalf("the file names phase %q, %d loops and %d out, want %q, %d and %d", f.Phase, len(f.Loops), len(f.Out), phase, len(backgroundLoops), len(backgroundOutLoops))
+	}
+	loops := map[string]backgroundLoop{}
+	for _, l := range f.Loops {
+		loops[l.Loop] = l
+	}
+	return f, loops
+}
+
+// file is where run wrote phase's file at multiple.
+func (c backgroundCopy) file(phase, multiple string) string {
+	return filepath.Join(c.dir, "background-"+phase+"-"+multiple+".json")
+}
+
+// TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR: on a Dispatch database that owes 3
+// embeddings, 5 events to the keyword fill and 5 to the suggestion sweep, 2 queued search items, 2
+// mention excerpts and a check states settle of 1 of its 4 issues with check states, loadgen
+// background at the window's start with no counts of a pre-window phase and -multiple 1 counts
+// those and changes nothing (the control), and its file records multiple 1. Counted before the
+// phase (B), then with one owed embedding done (R = 2), -phase start -multiple 3 raises each re-mark
+// loop by 3 × max(B, R) − R, to 3 × max(B, R), by marking work it had done owed again: the queue's
+// 9 pending rows, the keyword fill's and the sweep's cursors 10 events back (the fill's keyword
+// rows and spec marks of those events deleted and its reach lowered), 4 more stored items queued,
+// 4 more stored excerpts cleared and 2 more issues owed a settle. Its file records multiple 3. A
+// loop the pre-window phase raises (the outbox's unpublished events) counts the same before and
+// after. At the window's end it only counts.
+func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	c.exec(t, `insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`)
+	c.exec(t, `insert into projects (key, name, next_number, default_assignee) values ('BGW', 'Background fixture', 5, 'alice')`)
 	rk := ""
 	for n := 1; n <= 4; n++ {
 		key := "BGW-" + strconv.Itoa(n)
 		rk = rank.Between(rk, "")
-		exec(`insert into issues (key, project_key, number, title, status, created_by, rank)
+		c.exec(t, `insert into issues (key, project_key, number, title, status, created_by, rank)
 			values ($1, 'BGW', $2, $1, 'triage', '{"kind":"user","id":"alice"}'::jsonb, $3)`, key, n, rk)
-		exec(`insert into check_state_sets (issue_key, repo, head_sha, event_seq) values ($1, 'acme/app', repeat('a', 40), 1)`, key)
+		c.exec(t, `insert into check_state_sets (issue_key, repo, head_sha, event_seq) values ($1, 'acme/app', repeat('a', 40), 1)`, key)
 	}
 	// The issues' own triggers queue their embeddings, search items and settles; the fixture's
 	// counts below are the rows it writes itself.
-	exec(`delete from embeddings`)
-	exec(`delete from search_items_queue`)
-	exec(`delete from check_states_owed`)
-	exec(`select check_states_owe('BGW-1')`)
-	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding)
+	c.exec(t, `delete from embeddings`)
+	c.exec(t, `delete from search_items_queue`)
+	c.exec(t, `delete from check_states_owed`)
+	c.exec(t, `select check_states_owe('BGW-1')`)
+	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding)
 		select 'comment_block', 'done-' || g, 'text ' || g, 'h' || g, 'h' || g, array_fill(0.1::real, array[1536])::vector
 		from generate_series(1, 30) g`)
-	exec(`insert into embeddings (kind, id, text_snapshot, content_hash)
+	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash)
 		select 'comment_block', 'owed-' || g, 'owed text ' || g, 'o' || g from generate_series(1, 3) g`)
 
-	exec(`insert into events (seq, type, actor, payload, notify)
+	c.exec(t, `insert into events (seq, type, actor, payload, notify)
 		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 50) g`)
 	var ids []int64
-	rows, err := database.Pool.Query(ctx, `select id from events where type = 'loadtest.fixture' order by id`)
+	rows, err := c.database.Pool.Query(ctx, `select id from events where type = 'loadtest.fixture' order by id`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,114 +150,298 @@ func TestBackgroundRaisesEachLoopsOwedWorkToItsMultiple(t *testing.T) {
 	if len(ids) != 50 {
 		t.Fatalf("seeded %d events, want 50", len(ids))
 	}
-	var before int64
-	if err := database.Pool.QueryRow(ctx, `select count(*) from events where id > $1`, ids[44]).Scan(&before); err != nil || before != 5 {
-		t.Fatalf("%d events above the cursor (%v), want the 5 seeded ones alone", before, err)
+	var above int64
+	if err := c.database.Pool.QueryRow(ctx, `select count(*) from events where id > $1`, ids[44]).Scan(&above); err != nil || above != 5 {
+		t.Fatalf("%d events above the cursors (%v), want the 5 seeded ones alone", above, err)
 	}
-	exec(`insert into search_text_versions_fill (id, event_id, event_at, reach, rules) values (1, $1, now(), now(), 1)
+	c.exec(t, `insert into search_text_versions_fill (id, event_id, event_at, reach, rules) values (1, $1, now(), now(), 1)
 		on conflict (id) do update set event_id = excluded.event_id, event_at = excluded.event_at, reach = excluded.reach`, ids[44])
-	exec(`insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
+	c.exec(t, `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 		select 'comment', 'version-' || e.id, 'FIX', e.id, 1, now(), 'body', 'event', to_tsvector('body')
 		from events e where e.id = any($1)`, ids[29:45])
-	exec(`insert into search_text_versions_spec (id, event_seq, spec_vector, fill_token) values
+	c.exec(t, `insert into search_text_versions_spec (id, event_seq, spec_vector, fill_token) values
 		('version-' || $1::bigint, 1, 'row', gen_random_uuid()), ('version-' || $2::bigint, 1, 'row', gen_random_uuid())`, ids[40], ids[30])
+	c.exec(t, `update suggestion_outcome_cursor set event_id = $1`, ids[44])
 
-	exec(`insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+	c.exec(t, `insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
 		select 'comment', 'item-' || g, 'FIX', now(), 'comment', 'node-' || g, 'item text', to_tsvector('item text')
 		from generate_series(1, 20) g`)
-	exec(`insert into search_items_queue (kind, item_id) values ('comment', 'item-1'), ('comment', 'item-2')`)
+	c.exec(t, `insert into search_items_queue (kind, item_id) values ('comment', 'item-1'), ('comment', 'item-2')`)
 
-	exec(`insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version)
+	c.exec(t, `insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version)
 		select 'artifact', gen_random_uuid()::text, 'issue', 'FIX-' || g, case when g <= 2 then null else 1 end
 		from generate_series(1, 12) g`)
 
-	dir := t.TempDir()
-	dsnPath := filepath.Join(dir, "pg-url")
-	if err := os.WriteFile(dsnPath, []byte(isolatedTestDatabaseURL(t, ctx, database)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	run := func(phase, multiple string) map[string]backgroundLoop {
-		t.Helper()
-		out := filepath.Join(dir, "background-"+phase+"-"+multiple+".json")
-		if err := runBackground([]string{"-pg-file", dsnPath, "-phase", phase, "-multiple", multiple, "-out", out}); err != nil {
-			t.Fatalf("loadgen background -phase %s -multiple %s: %v", phase, multiple, err)
-		}
-		b, err := os.ReadFile(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var f backgroundFile
-		if err := json.Unmarshal(b, &f); err != nil {
-			t.Fatal(err)
-		}
-		if f.Phase != phase || len(f.Loops) != len(backgroundLoops) {
-			t.Fatalf("the file names phase %q and %d loops, want %q and %d", f.Phase, len(f.Loops), phase, len(backgroundLoops))
-		}
-		loops := map[string]backgroundLoop{}
-		for _, l := range f.Loops {
-			loops[l.Loop] = l
-		}
-		return loops
-	}
-	raised := map[string]int64{"embedding queue": 3, "keyword fill": 5, "search items worker": 2, "reference excerpt reconciliation": 2, "check states settler": 1}
+	before := map[string]int64{"embedding queue": 3, "keyword fill": 5, "suggestion outcome sweep": 5, "search items worker": 2, "reference excerpt reconciliation": 2, "check states settler": 1}
 
-	one := run(backgroundPhaseStart, "1")
-	for loop, owed := range raised {
+	oneFile, one := c.run(t, backgroundPhaseStart, "1")
+	if oneFile.Multiple != 1 {
+		t.Errorf("the file of -multiple 1 records multiple %g", oneFile.Multiple)
+	}
+	for loop, owed := range before {
 		if got := one[loop].Owed; got != owed {
-			t.Errorf("at multiple 1, %s owes %d, want the %d the database holds (%s)", loop, got, owed, one[loop].How)
+			t.Errorf("at multiple 1 with no pre-window phase, %s owes %d, want the %d the database holds (%s)", loop, got, owed, one[loop].How)
 		}
 	}
 	outbox := one["outbox publisher"].Owed
 
-	three := run(backgroundPhaseStart, "3")
-	for loop, owed := range raised {
-		if got := three[loop].Owed; got != 3*owed {
-			t.Errorf("at multiple 3, %s owes %d, want 3 × %d = %d (%s)", loop, got, owed, 3*owed, three[loop].How)
+	c.run(t, backgroundPhaseBefore, "3")
+	c.exec(t, `update embeddings set embedded_hash = content_hash where id = 'owed-1'`)
+	held := map[string]int64{}
+	for loop, owed := range before {
+		held[loop] = owed
+	}
+	held["embedding queue"] = 2
+	c.run(t, backgroundPhaseHeld, "3")
+
+	threeFile, three := c.run(t, backgroundPhaseStart, "3", "-before", c.file(backgroundPhaseBefore, "3"), "-held", c.file(backgroundPhaseHeld, "3"))
+	if threeFile.Multiple != 3 {
+		t.Errorf("the file of -multiple 3 records multiple %g", threeFile.Multiple)
+	}
+	for loop, b := range before {
+		want := 3 * max(b, held[loop])
+		if got := three[loop].Owed; got != want {
+			t.Errorf("at multiple 3, %s owes %d, want 3 × max(%d, %d) = %d (%s)", loop, got, b, held[loop], want, three[loop].How)
 		}
 	}
-	if got := three["outbox publisher"]; got.Owed != outbox || !strings.HasPrefix(got.How, "left at its count") {
-		t.Errorf("the outbox publisher at multiple 3: %+v, want its count at multiple 1, %d, left as it was", got, outbox)
+	if got := three["outbox publisher"].Owed; got != outbox {
+		t.Errorf("the outbox publisher at multiple 3 owes %d, want the %d it owed before: loadgen background raises none of it (%s)", got, outbox, three["outbox publisher"].How)
 	}
 
-	var cursor, versions, marks int64
+	var cursor, sweep, versions, marks int64
 	var reachBelow bool
-	if err := database.Pool.QueryRow(ctx, `select event_id, reach <= (select created_at from events where id = $1) from search_text_versions_fill where id = 1`, ids[34]).Scan(&cursor, &reachBelow); err != nil {
+	if err := c.database.Pool.QueryRow(ctx, `select event_id, reach <= (select created_at from events where id = $1) from search_text_versions_fill where id = 1`, ids[34]).Scan(&cursor, &reachBelow); err != nil {
 		t.Fatal(err)
 	}
 	if cursor != ids[34] || !reachBelow {
 		t.Errorf("the keyword fill's cursor stands at %d with its reach lowered %t, want event %d and lowered", cursor, reachBelow, ids[34])
 	}
-	if err := database.Pool.QueryRow(ctx, `select (select count(*) from search_text_versions where event_id > $1), (select count(*) from search_text_versions_spec)`, ids[34]).Scan(&versions, &marks); err != nil {
+	if err := c.database.Pool.QueryRow(ctx, `select event_id from suggestion_outcome_cursor`).Scan(&sweep); err != nil {
+		t.Fatal(err)
+	}
+	if sweep != ids[34] {
+		t.Errorf("the suggestion sweep's cursor stands at %d, want event %d, 10 events back", sweep, ids[34])
+	}
+	if err := c.database.Pool.QueryRow(ctx, `select (select count(*) from search_text_versions where event_id > $1), (select count(*) from search_text_versions_spec)`, ids[34]).Scan(&versions, &marks); err != nil {
 		t.Fatal(err)
 	}
 	if versions != 0 || marks != 1 {
 		t.Errorf("%d keyword rows above the new cursor and %d spec marks are left, want 0 and the one mark of a row below it", versions, marks)
 	}
 
-	end := run(backgroundPhaseEnd, "3")
-	for loop, owed := range raised {
-		if got := end[loop].Owed; got != 3*owed {
-			t.Errorf("at the window's end %s owes %d, want the %d no server drained", loop, got, 3*owed)
+	endFile, end := c.run(t, backgroundPhaseEnd, "3")
+	if endFile.Multiple != 3 {
+		t.Errorf("the end file of a run of -multiple 3 records multiple %g", endFile.Multiple)
+	}
+	for loop := range before {
+		if got := end[loop].Owed; got != three[loop].Owed {
+			t.Errorf("at the window's end %s owes %d, want the %d no server drained", loop, got, three[loop].Owed)
 		}
 	}
 }
 
-// TestBackgroundRefusesWhatItCannotCount: a phase it does not know, a multiple below 1, and no
-// database or output are refused before it connects to anything.
+// TestBackgroundStopsARaiseTheCopyHoldsTooLittleDoneWorkFor: a copy whose embedding queue owes 1
+// row and holds 2 embedded rows cannot raise the queue by 5 × max(1, 1) − 1 = 4, so loadgen
+// background at -multiple 5 fails naming the loop, and the queue still owes its 1 row; at
+// -multiple 3 the raise of 2 fits.
+func TestBackgroundStopsARaiseTheCopyHoldsTooLittleDoneWorkFor(t *testing.T) {
+	c := openBackgroundCopy(t)
+	c.exec(t, `delete from embeddings`)
+	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding)
+		select 'comment_block', 'done-' || g, 'text ' || g, 'h' || g, 'h' || g, array_fill(0.1::real, array[1536])::vector
+		from generate_series(1, 2) g`)
+	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'owed-1', 'owed text', 'o1')`)
+	c.exec(t, `update suggestion_outcome_cursor set event_id = 0`)
+	c.run(t, backgroundPhaseBefore, "5")
+	c.run(t, backgroundPhaseHeld, "5")
+	err := runBackground([]string{"-pg-file", c.pgFile, "-nats", c.natsURL, "-phase", backgroundPhaseStart, "-multiple", "5",
+		"-before", c.file(backgroundPhaseBefore, "5"), "-held", c.file(backgroundPhaseHeld, "5"), "-out", filepath.Join(c.dir, "start-5.json")})
+	if err == nil || !strings.HasPrefix(err.Error(), "embedding queue:") {
+		t.Fatalf("loadgen background -multiple 5 on 2 embedded rows: %v, want a refusal naming the embedding queue", err)
+	}
+	var owed int64
+	if err := c.database.Pool.QueryRow(context.Background(), `select count(*) from embeddings where embedded_hash is distinct from content_hash`).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	if owed != 1 {
+		t.Errorf("after the refused raise the queue owes %d rows, want its 1: a raise that cannot finish marks nothing", owed)
+	}
+	_, three := c.run(t, backgroundPhaseStart, "3", "-before", c.file(backgroundPhaseBefore, "5"), "-held", c.file(backgroundPhaseHeld, "5"))
+	if got := three["embedding queue"].Owed; got != 3 {
+		t.Errorf("at multiple 3 the queue owes %d, want 3 × max(1, 1) = 3 (%s)", got, three["embedding queue"].How)
+	}
+}
+
+// TestBackgroundHoldsTheSweepUnmeasuredWhileItsCursorIsNull: on a copy whose suggestion sweep has
+// run no pass, its cursor null, the sweep owes one first pass over every pending suggestion, not
+// the events: loadgen background writes it unmeasured, not as the copy's 5 events, and a raise
+// from that count is refused naming the loop. Once a pass has set the cursor to the newest event,
+// as a serving process's first pass does, it is counted, owing 0.
+func TestBackgroundHoldsTheSweepUnmeasuredWhileItsCursorIsNull(t *testing.T) {
+	c := openBackgroundCopy(t)
+	c.exec(t, `insert into events (seq, type, actor, payload, notify)
+		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 5) g`)
+	c.exec(t, `insert into search_text_versions_fill (id, event_id, event_at, reach, rules) select 1, max(id), now(), now(), 1 from events
+		on conflict (id) do update set event_id = excluded.event_id`)
+	c.exec(t, `update suggestion_outcome_cursor set event_id = null`)
+	_, before := c.run(t, backgroundPhaseBefore, "3")
+	if sweep := before["suggestion outcome sweep"]; sweep.Unmeasured == "" {
+		t.Errorf("with its cursor null the sweep is counted %d %s (%s), want it unmeasured", sweep.Owed, sweep.Unit, sweep.How)
+	}
+	if fill := before["keyword fill"]; fill.Unmeasured != "" || fill.Owed != 0 {
+		t.Errorf("the keyword fill, its cursor at the newest event, reads %+v, want 0 counted", fill)
+	}
+	c.run(t, backgroundPhaseHeld, "3")
+	err := runBackground([]string{"-pg-file", c.pgFile, "-nats", c.natsURL, "-phase", backgroundPhaseStart, "-multiple", "3",
+		"-before", c.file(backgroundPhaseBefore, "3"), "-held", c.file(backgroundPhaseHeld, "3"), "-out", filepath.Join(c.dir, "start-null.json")})
+	if err == nil || !strings.Contains(err.Error(), "suggestion outcome sweep") {
+		t.Errorf("a raise from an unmeasured sweep: %v, want a refusal naming the sweep", err)
+	}
+	c.exec(t, `update suggestion_outcome_cursor set event_id = (select max(id) from events)`)
+	_, set := c.run(t, backgroundPhaseEnd, "3")
+	if sweep := set["suggestion outcome sweep"]; sweep.Unmeasured != "" || sweep.Owed != 0 {
+		t.Errorf("with its cursor at the newest event the sweep reads %+v, want 0 counted", sweep)
+	}
+}
+
+// TestBackgroundCountsTheNATSLoopsOnTheCopysNATS: the intakes' owed work is the messages their
+// durable consumers of the notification stream hold unacknowledged, delivered or not, and CI
+// verify's is the verify and read requests the CI bucket holds, as Dispatch's own CI record writer
+// lists them: a record's key and a deleted request are not counted. With no -nats, each of those
+// loops is unmeasured, and each database loop is still counted.
+func TestBackgroundCountsTheNATSLoopsOnTheCopysNATS(t *testing.T) {
+	c := openBackgroundCopy(t)
+	c.exec(t, `update suggestion_outcome_cursor set event_id = 0`)
+	ctx := context.Background()
+	if len(c.stream.Subjects) == 0 {
+		t.Fatalf("the notification stream holds no subject: %+v", c.stream)
+	}
+	base := strings.NewReplacer(".>", "", ".*", "").Replace(c.stream.Subjects[0])
+	consumers := []struct {
+		durable, subject string
+		messages         int
+	}{
+		{bus.DispatchDeliveryDurable, base + ".loadtest.github", 3},
+		{bus.DispatchJobDurable, base + ".loadtest.jobs", 2},
+		{bus.DispatchLegionStateDurable, base + ".loadtest.legion", 4},
+	}
+	for _, consumer := range consumers {
+		if _, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: consumer.durable, AckPolicy: natsgo.AckExplicitPolicy, FilterSubject: consumer.subject}); err != nil {
+			t.Fatalf("add consumer %s: %v", consumer.durable, err)
+		}
+		for i := range consumer.messages {
+			if _, err := c.js.Publish(consumer.subject, []byte(strconv.Itoa(i))); err != nil {
+				t.Fatalf("publish to %s: %v", consumer.subject, err)
+			}
+		}
+	}
+	sub, err := c.js.PullSubscribe(consumers[0].subject, consumers[0].durable, natsgo.Bind(bus.Stream, consumers[0].durable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delivered, err := sub.Fetch(1, natsgo.Context(testnats.Context(t))); err != nil || len(delivered) != 1 {
+		t.Fatalf("fetch one message of %s unacknowledged: %d, %v", consumers[0].durable, len(delivered), err)
+	}
+
+	kv, err := c.js.KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(key string, value any) {
+		t.Helper()
+		b, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := kv.Put(key, b); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+	request := func(kind string, n int) (string, map[string]any) {
+		number, sha := strconv.Itoa(n), strings.Repeat(strconv.Itoa(n%10), 40)
+		return kind + "." + cistore.Key("acme", "app", number, sha), map[string]any{"kind": kind, "owner": "acme", "repo": "app", "number": number, "sha": sha, "generation": 1, "claim_id": "claim-" + number}
+	}
+	for n := 1; n <= 2; n++ {
+		put(request("verify", n))
+	}
+	for n := 3; n <= 5; n++ {
+		put(request("read", n))
+	}
+	gone, value := request("read", 6)
+	put(gone, value)
+	if err := kv.Delete(gone); err != nil {
+		t.Fatal(err)
+	}
+	put(cistore.Key("acme", "app", "7", strings.Repeat("7", 40)), map[string]any{"owner": "acme"})
+
+	writer, err := cistore.OpenWriter(c.conn, c.js, logging.New("background test"), cistore.NewVerifyWatch(logging.New("background test")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads, err := writer.ReadRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifies, err := writer.VerifyRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := len(reads) + len(verifies)
+	if listed != 5 {
+		t.Fatalf("Dispatch's CI record writer lists %d read and %d verify requests, want the 3 and 2 written", len(reads), len(verifies))
+	}
+
+	_, loops := c.run(t, backgroundPhaseEnd, "1")
+	for loop, want := range map[string]int64{"delivery intakes": 5, "Legion state intake": 4, "CI verify": int64(listed)} {
+		if got := loops[loop].Owed; got != want {
+			t.Errorf("%s owes %d, want %d (%s)", loop, got, want, loops[loop].How)
+		}
+	}
+	dbOnly := filepath.Join(c.dir, "background-database-only.json")
+	if err := runBackground([]string{"-pg-file", c.pgFile, "-phase", backgroundPhaseEnd, "-out", dbOnly}); err != nil {
+		t.Fatalf("loadgen background with no -nats: %v", err)
+	}
+	f, _, err := readStepFile[backgroundFile](dbOnly, "background", "a background file", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range f.Loops {
+		nats := slices.ContainsFunc(backgroundLoops, func(def backgroundLoopDef) bool { return def.name == l.Loop && def.count == "" })
+		if nats != (l.Unmeasured != "") {
+			t.Errorf("with no -nats, %s is unmeasured %t (%q), want %t: only a loop whose owed work is on NATS is unmeasured", l.Loop, l.Unmeasured != "", l.Unmeasured, nats)
+		}
+	}
+}
+
+// TestBackgroundRefusesWhatItCannotCount: a phase it does not know, a multiple below 1, no database
+// or output, a raise above multiple 1 with no counts of a pre-window phase, one of the two counts
+// alone, and counts at a phase that raises nothing are refused before it connects to anything.
 func TestBackgroundRefusesWhatItCannotCount(t *testing.T) {
 	pgFile := credentialFileAt(t, "pg-url", "postgres://loadgen@127.0.0.1:1/dispatch\n")
 	out := filepath.Join(t.TempDir(), "background.json")
+	nats := "nats://127.0.0.1:1"
 	for _, c := range []struct {
 		args []string
 		want string
 	}{
-		{[]string{"-phase", "start", "-out", out}, "-pg or -pg-file is required"},
-		{[]string{"-pg-file", pgFile, "-phase", "middle", "-out", out}, "-phase must be start or end"},
-		{[]string{"-pg-file", pgFile, "-phase", "start", "-multiple", "0.5", "-out", out}, "-multiple must be a number of at least 1"},
-		{[]string{"-pg-file", pgFile, "-phase", "start"}, "-out is required"},
+		{[]string{"-nats", nats, "-phase", "start", "-out", out}, "-pg or -pg-file is required"},
+		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "middle", "-out", out}, "-phase must be before, held, start or end"},
+		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start", "-multiple", "0.5", "-out", out}, "-multiple must be a number of at least 1"},
+		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start", "-multiple", "10", "-out", out}, "-multiple above 1 at -phase start needs -before and -held"},
+		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start", "-multiple", "10", "-before", out, "-out", out}, "-before and -held come together"},
+		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "end", "-before", out, "-held", out, "-out", out}, "-before and -held belong to -phase start"},
+		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start"}, "-out is required"},
 	} {
 		if err := runBackground(c.args); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("loadgen background %q: %v, want %q", c.args, err, c.want)
 		}
+	}
+	before := filepath.Join(t.TempDir(), backgroundBeforeFile)
+	if err := writeIndentedJSON(before, backgroundFile{Phase: backgroundPhaseHeld}); err != nil {
+		t.Fatal(err)
+	}
+	err := runBackground([]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start", "-multiple", "10", "-before", before, "-held", before, "-out", out})
+	if err == nil || !strings.Contains(err.Error(), `holds the counts of phase "held", not before`) {
+		t.Errorf("loadgen background with a held file as -before: %v, want it refused", err)
 	}
 }

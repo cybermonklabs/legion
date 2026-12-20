@@ -8,6 +8,25 @@
 # it. cluster.sh fills every placeholder, __OIDC_ISSUER__ with the copy's own token issuer,
 # served inside the namespace (manifests/oidc-issuer.yaml), since the namespace's pods reach
 # nothing outside it.
+#
+# Production's listener settings (agent-infra envoy-cluster/listener.go:532-700 and
+# envoy-cluster/Pulumi.prod.yaml, at e25fd0b7), beside this listener's:
+#   set as production sets them: ENVOY_LISTEN_HOST, ENVOY_ALLOW_REMOTE_NATS, ENVOY_NATS_REPLICAS,
+#     ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION, ENVOY_SENDER_MESSAGES_PER_MINUTE,
+#     ENVOY_SENDER_MESSAGE_BURST and ENVOY_SESSION_MAX_AGE; and, with --github-fake, production's
+#     GitHub route: ENVOY_WEBHOOKS=github, ENVOY_GITHUB_WEBHOOK_SECRET (the run's own),
+#     ENVOY_REVIEWER_APP_ID, ENVOY_VERDICT_APP_ID, ENVOY_MERGE_WINDOW_APP_ID, ENVOY_CI_VERIFY=on
+#     and ENVOY_CI_LANE=on, so the webhooks a sender signs with the run's secret reach CI verify;
+#   set to the copy's own: ENVOY_MACHINE_ID, NATS_URLS and ENVOY_API_TOKEN;
+#   not set: NATS_SERVICE_TOKEN_FILE and NATS_NKEY_SEED_FILE (the copy's NATS has no auth);
+#     ENVOY_AGENT_SECRETS_URL, ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE and ENVOY_PUBLIC_URL
+#     (production's secrets broker and public origin, which no copy may reach); the slack route
+#     and ENVOY_SLACK_SIGNING_SECRET (no Slack reaches the copy); GOMEMLIMIT (production's is for its
+#     3Gi container, more than this 512Mi one); ENVOY_STREAM_MAX_BYTES, ENVOY_CONSUMER_NAMES and
+#     ENVOY_STREAMS_OPERATOR_MADE (production's stack renders none of them: hubEntrance tailnet, no
+#     consumerNames, no streamsOperatorMade); and the GitHub route's ENVOY_GITHUB_MENTION_TRIGGER,
+#     ENVOY_GITHUB_REPOSITORY_RENAMES, ENVOY_MERGE_BOT_APP_ID and ENVOY_WEBHOOK_BODY_BUDGET
+#     (production renders none of them, so each takes its default).
 apiVersion: v1
 kind: Service
 metadata:
@@ -87,6 +106,35 @@ spec:
               value: system:serviceaccount:__NAMESPACE__:default
             - name: ENVOY_DISPATCH_PRINCIPAL
               value: system:serviceaccount:__NAMESPACE__:default
+            - name: ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION
+              value: "1"
+            - name: ENVOY_SENDER_MESSAGES_PER_MINUTE
+              value: "4"
+            - name: ENVOY_SENDER_MESSAGE_BURST
+              value: "8"
+            - name: ENVOY_SESSION_MAX_AGE
+              value: 2h
+            # @githubfake
+            # Production's GitHub route, checking each webhook against the run's throwaway secret,
+            # with production's App ids (the merge window's is the copy's Dispatch's DISPATCH_APP_ID).
+            - name: ENVOY_WEBHOOKS
+              value: github
+            - name: ENVOY_GITHUB_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: listener-credentials
+                  key: ENVOY_GITHUB_WEBHOOK_SECRET
+            - name: ENVOY_REVIEWER_APP_ID
+              value: "5341243"
+            - name: ENVOY_VERDICT_APP_ID
+              value: "5341240"
+            - name: ENVOY_MERGE_WINDOW_APP_ID
+              value: "5341305"
+            - name: ENVOY_CI_VERIFY
+              value: "on"
+            - name: ENVOY_CI_LANE
+              value: "on"
+            # @end
           ports:
             - name: http
               containerPort: 9020

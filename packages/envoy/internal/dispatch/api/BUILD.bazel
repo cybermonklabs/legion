@@ -2008,6 +2008,7 @@ go_test(
         "subscribers_subject_test.go",
         "subscribers_test.go",
         "suggestion_offers_test.go",
+        "suggestion_outcomes_second_read_test.go",
         "suggestion_outcomes_test.go",
         "suggestions_test.go",
         "sweep_runners_test.go",

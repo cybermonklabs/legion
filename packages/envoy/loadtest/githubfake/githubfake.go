@@ -6,7 +6,9 @@
 // The load test's judge reads those counts at CountsPath.
 //
 // It answers the X-RateLimit-* headers the server's counter (githubrate.Counter) reads, with the
-// limits of production's installation, so the server's own counts and the fake's agree. A path
+// limits of production's installation, to each token that spends a budget of its own: an
+// installation token it minted, on that installation's counters, and a user access token, on its
+// user's. So the server's own counts and the fake's agree. A path
 // no route names, and a GraphQL query of a field the fake does not hold, is answered 501 and
 // counted unhandled, so a call the fake misses shows in a run as a count rather than as nothing.
 //
@@ -45,16 +47,27 @@ import (
 // no request of the server's reaches it.
 const CountsPath = "/_githubfake/counts"
 
-// The token classes a request is counted under: a token the fake minted, a bearer with two dots
-// (the App's JSON Web Token, whose signature the fake does not check), and anything else.
+// The token classes a request is counted under, one for each credential kind githubrate's
+// counter names a call's token (its native receipts' credential): a token the fake minted, an
+// installation's; a bearer with two dots, the App's JSON Web Token, whose signature the fake does
+// not check; a user access token, by the prefix GitHub gives a user's token (userTokenPrefixes);
+// any other bearer; and no bearer.
 const (
 	TokenInstallation = "installation"
 	TokenAppJWT       = "app_jwt"
+	TokenUser         = "user"
+	TokenUnknown      = "unknown"
 	TokenNone         = "none"
 )
 
+// userTokenPrefixes begin each token GitHub gives a person: a GitHub App's user access token
+// (ghu_), the one a GitHub account link holds, an OAuth App's (gho_) and a personal access token
+// (ghp_, github_pat_). Each spends its user's budget, never an installation's.
+var userTokenPrefixes = []string{"ghu_", "gho_", "ghp_", "github_pat_"}
+
 // The limits of each installation's counters in an hour: those of production's installation, as
-// its github_rate_reading line names them (core_limit, graphql_limit).
+// its github_rate_reading line names them (core_limit, graphql_limit). A user's counters run to
+// the same limits: no reading of production's names a user's.
 const (
 	CoreLimit    = 15000
 	GraphQLLimit = 12500
@@ -124,6 +137,15 @@ type Fake struct {
 	requests  map[string]map[string]int
 	unhandled int
 	created   int64
+	// users are the counters of each user a user access token acts for, by the user's login.
+	users map[string]budgets
+}
+
+// budgets are one holder's counters by the resource GitHub names: an installation's, or a user's.
+type budgets map[string]*budget
+
+func newBudgets() budgets {
+	return budgets{core: {limit: CoreLimit}, graphql: {limit: GraphQLLimit}}
 }
 
 // installation is one installation the fake serves: an owner's, labelled inst-<n> in the counts.
@@ -132,11 +154,11 @@ type installation struct {
 	label        string
 	owner        string
 	repositories []string
-	budgets      map[string]*budget
+	budgets      budgets
 }
 
-// budget is one counter of one installation: its limit, every call charged to it since the fake
-// started, and the calls of each hour that held one.
+// budget is one counter of one installation or user: its limit, every call charged to it since
+// the fake started, and the calls of each hour that held one.
 type budget struct {
 	limit   int
 	charged int
@@ -170,6 +192,7 @@ func New(options Options) (*Fake, error) {
 		draws:     rand.New(rand.NewPCG(drawSeed, drawSeed)),
 		tokens:    map[string]*installation{},
 		requests:  map[string]map[string]int{},
+		users:     map[string]budgets{},
 	}
 	for _, head := range options.Heads {
 		repository := strings.ToLower(head.Repository)
@@ -212,7 +235,7 @@ func New(options Options) (*Fake, error) {
 		served := &installation{
 			id: int64(101 + n), label: "inst-" + strconv.Itoa(n+1), owner: strings.SplitN(repositories[0], "/", 2)[0],
 			repositories: slices.Compact(repositories),
-			budgets:      map[string]*budget{core: {limit: CoreLimit}, graphql: {limit: GraphQLLimit}},
+			budgets:      newBudgets(),
 		}
 		fake.installations = append(fake.installations, served)
 		fake.byOwner[owner] = served
@@ -242,8 +265,8 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.refuse(w, r, "")
 		return
 	}
-	token, held := f.tokenOf(r)
-	answer := matched.answer(&call{fake: f, request: r, params: params, installation: held})
+	token, held, spends := f.tokenOf(r)
+	answer := matched.answer(&call{fake: f, request: r, params: params, installation: held, budgets: spends})
 	if answer.unhandled != "" {
 		f.refuse(w, r, answer.unhandled)
 		return
@@ -258,11 +281,11 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			answer.status, answer.body = http.StatusNotModified, nil
 		}
 	}
-	if held != nil {
+	if spends != nil {
 		resource := cmp.Or(matched.resource, core)
 		// GitHub charges no call to GET /rate_limit and no 304 an authenticated read is answered.
 		charged := !matched.free && answer.status != http.StatusNotModified
-		used, limit, reset := f.charge(held, resource, charged)
+		used, limit, reset := f.charge(spends, resource, charged)
 		answer.header.Set("X-RateLimit-Limit", strconv.Itoa(limit))
 		answer.header.Set("X-RateLimit-Remaining", strconv.Itoa(max(limit-used, 0)))
 		answer.header.Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
@@ -293,23 +316,30 @@ func (f *Fake) refuse(w http.ResponseWriter, r *http.Request, why string) {
 	writeAnswer(w, jsonAnswer(http.StatusNotImplemented, map[string]string{"message": "githubfake: no handler"}))
 }
 
-// tokenOf is the class of r's bearer, and the installation it is a token of when the fake minted
-// it. GitHub takes an installation token under the scheme "Bearer" or "token".
-func (f *Fake) tokenOf(r *http.Request) (string, *installation) {
+// tokenOf is the class of r's bearer, the installation it is a token of when the fake minted it,
+// and the counters it spends: its installation's, or, for a user access token, its user's. GitHub
+// takes a token under the scheme "Bearer" or "token".
+func (f *Fake) tokenOf(r *http.Request) (string, *installation, budgets) {
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !ok || token == "" || (!strings.EqualFold(scheme, "bearer") && !strings.EqualFold(scheme, "token")) {
-		return TokenNone, nil
+		return TokenNone, nil, nil
 	}
 	f.mu.Lock()
-	held := f.tokens[token]
-	f.mu.Unlock()
+	defer f.mu.Unlock()
+	if held := f.tokens[token]; held != nil {
+		return TokenInstallation, held, held.budgets
+	}
 	switch {
-	case held != nil:
-		return TokenInstallation, held
 	case strings.Count(token, ".") == 2:
-		return TokenAppJWT, nil
+		return TokenAppJWT, nil, nil
+	case slices.ContainsFunc(userTokenPrefixes, func(prefix string) bool { return strings.HasPrefix(token, prefix) }):
+		_, login := accountOf(token)
+		if f.users[login] == nil {
+			f.users[login] = newBudgets()
+		}
+		return TokenUser, nil, f.users[login]
 	default:
-		return TokenNone, nil
+		return TokenUnknown, nil, nil
 	}
 }
 
@@ -320,13 +350,13 @@ func (f *Fake) windowAt(now time.Time) (start, reset time.Time) {
 	return start, start.Add(window)
 }
 
-// charge charges one call to the installation's resource counter when charged, and answers the
+// charge charges one call to the resource counter of spends when charged, and answers the
 // counter's used count in the window that holds now, its limit and the window's reset.
-func (f *Fake) charge(held *installation, resource string, charged bool) (used, limit int, reset time.Time) {
+func (f *Fake) charge(spends budgets, resource string, charged bool) (used, limit int, reset time.Time) {
 	start, reset := f.windowAt(time.Now())
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	counter := held.budgets[resource]
+	counter := spends[resource]
 	last := len(counter.windows) - 1
 	if charged {
 		if last < 0 || !counter.windows[last].Start.Equal(start) {

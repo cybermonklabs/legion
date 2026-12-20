@@ -167,8 +167,8 @@ func (rig deliveryRig) appendIn(t *testing.T, tx pgx.Tx, event model.Event) mode
 	return appended
 }
 
-// commitAndPublish commits tx and hands its events to the broker, as a route does once its Commit
-// returned: the moment the broker stamps.
+// commitAndPublish commits tx, whose answered COMMIT is the moment the broker stamps its events,
+// and hands them to the broker, as a route does once its Commit returned.
 func (rig deliveryRig) commitAndPublish(t *testing.T, tx pgx.Tx, appended ...model.Event) {
 	t.Helper()
 	if err := tx.Commit(context.Background()); err != nil {
@@ -341,10 +341,11 @@ func TestALiveFrameIsTimedFromItsCommit(t *testing.T) {
 	})
 }
 
-// Two servers on one database: an event committed on the first, which stamps it and sends the
-// stamp on dispatch_event_commits, is framed on a socket of the second, which times the frame from
-// the first's commit, on its own clock: 0.3 s, the second's clock standing 0.3 s past the first's.
-// The first, which framed nothing, observes nothing.
+// Two servers on one database: an event committed on the first, which stamps it as its commit is
+// answered and sends the stamp on dispatch_event_commits, is framed on a socket of the second,
+// which times the frame from the first's commit, on its own clock: 0.3 s, the second's clock
+// standing 0.3 s past the first's. The first, which framed nothing, observes nothing. A probe stamp
+// sent on the channel first shows the second server's listener is up.
 func TestAnEventCommittedOnOneProcessIsTimedWhereItIsFramed(t *testing.T) {
 	t.Parallel()
 	committing := newDeliveryRig(t, testServerOptions{}, deliveryEpoch)
@@ -354,8 +355,11 @@ func TestAnEventCommittedOnOneProcessIsTimedWhereItIsFramed(t *testing.T) {
 	framing := newDeliveryRig(t, testServerOptions{store: storetest.SecondProcess(t, committing.database)}, deliveryEpoch.Add(300*time.Millisecond))
 	framing.listenStamps(t)
 	framing.delivery.Delivered(events.DeliveredBus, -1, framing.delivery.Now())
-	testwait.Until(t, "the second server to hear the first's probe stamp", func() (int, bool) {
-		committing.served.deps.Events.Publish(model.Event{ID: -1})
+	probe := []string{strconv.FormatInt(deliveryEpoch.UnixMicro(), 10) + ":-1"}
+	testwait.Until(t, "the second server to hear a probe stamp", func() (int, bool) {
+		if err := store.NotifyCommits(context.Background(), committing.database.Pool, probe); err != nil {
+			t.Fatalf("send the probe stamp: %v", err)
+		}
 		waiting := framing.delivery.Waiting()
 		return waiting, waiting == 0
 	})
@@ -377,8 +381,8 @@ func TestAnEventCommittedOnOneProcessIsTimedWhereItIsFramed(t *testing.T) {
 	}
 }
 
-// A transaction that rolls back is handed to no broker, so its event is stamped by no one and sent
-// in no notification, and the relay frames it never: the socket's next frame is the event committed
+// A transaction that rolls back never commits, so its event is stamped by no one and sent in no
+// notification, and the relay frames it never: the socket's next frame is the event committed
 // after it, and every stamp sent names that one alone.
 func TestAStampAfterARollbackIsNeverSent(t *testing.T) {
 	t.Parallel()

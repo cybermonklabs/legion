@@ -28,6 +28,10 @@ import (
 // checks no signature.
 const appJWT = "header.payload.signature"
 
+// userToken stands for a person's user access token, as a GitHub account link holds one: GitHub
+// begins it ghu_.
+const userToken = "ghu_notasecrettoken"
+
 // headSHA is a whole commit sha the server reads check runs and pull requests of.
 const headSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
@@ -158,7 +162,7 @@ type endpointRow struct {
 	class  string
 	method string
 	path   string
-	token  string // "installation", "app_jwt" or "none"
+	token  string // a token class: githubfake.TokenInstallation, TokenAppJWT, TokenUser, TokenUnknown or TokenNone
 	bearer string
 	body   any
 	header http.Header
@@ -274,7 +278,7 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 					t.Errorf("the query answered %+v; want acme/widgets at a cost of 1 point", data)
 				}
 			}},
-		{name: "a user token's account", class: "GET /user", method: "GET", path: "/user", token: "none", bearer: "not-a-secret-token", status: 200,
+		{name: "a user token's account", class: "GET /user", method: "GET", path: "/user", token: "user", bearer: userToken, status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				user := decode[struct {
 					ID    int64  `json:"id"`
@@ -286,7 +290,7 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			}},
 		{name: "a user token's account with no token", class: "GET /user", method: "GET", path: "/user", token: "none", status: 401},
 		{name: "a user token's revocation", class: "DELETE /applications/{client_id}/token", method: "DELETE", path: "/applications/Iv1.githubfake/token", token: "none",
-			header: http.Header{"Authorization": {"Basic SXYxLmdpdGh1YmZha2U6c2VjcmV0"}}, body: map[string]string{"access_token": "not-a-secret-token"}, status: 204,
+			header: http.Header{"Authorization": {"Basic SXYxLmdpdGh1YmZha2U6c2VjcmV0"}}, body: map[string]string{"access_token": userToken}, status: 204,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				if len(body) != 0 {
 					t.Errorf("the revocation answered %q; want no body", body)
@@ -614,6 +618,17 @@ var unreadSites = map[string]string{
 		"names, off the API base; the fake lists no artifact and answers each download 404, so it names no storage",
 }
 
+// wholeRepositoryHoles are the functions of the server that fill the hole after /repos/ of a
+// request's path with a repository's whole name, owner/name, with where it comes from. The
+// reading of the code reads each hole as one segment, so it reads such a path as /repos/{},
+// which the fake answers 501; the request sends the name as two segments, which the fake
+// answers. Any other request read as /repos/{} is answered as one segment, and fails the test by
+// its site.
+var wholeRepositoryHoles = map[string]string{
+	"cmd/dispatch.openMergeBotWriter": "each repository the merge bot writes to (DISPATCH_MERGE_BOT_MODES), whose " +
+		"whole name brokertokens.readRepository joins to /repos/ at GET /repos/{owner}/{name}",
+}
+
 // proxyREST is the function of the server that sends the path the web app asks for, which the
 // reading of its code cannot read: its paths are the reads the proxy's pattern allows
 // (serverReading.proxyReads).
@@ -662,6 +677,11 @@ func serverRequests(t *testing.T) []serverRequest {
 				}
 				continue
 			}
+			if rest, ok := strings.CutPrefix(c.path, "/repos/{}"); ok && wholeRepositoryHoles[fn] != "" {
+				seen[fn] = true
+				requests = append(requests, serverRequest{method: c.method, path: "/repos/7/7" + strings.ReplaceAll(rest, "{}", "7"), sites: s})
+				continue
+			}
 			own = true
 		}
 		if own {
@@ -671,6 +691,11 @@ func serverRequests(t *testing.T) []serverRequest {
 	for fn := range notTheAPIBase {
 		if !seen[fn] {
 			t.Errorf("notTheAPIBase names %s, which sends no request the reading of the server's code finds", fn)
+		}
+	}
+	for fn := range wholeRepositoryHoles {
+		if !seen[fn] {
+			t.Errorf("wholeRepositoryHoles names %s, which sends no request under /repos/ whose next segment it fills", fn)
 		}
 	}
 	if !seen[proxyREST] || len(reading.proxyReads) == 0 {

@@ -15,14 +15,14 @@ import (
 // recovery point; 0 is the open-ended oldest band.
 var copyAgeBandCutoffs = []int{1, 7, 30, 90, 365, 0}
 
-// copySearchCoverageKinds are the five search coverage kinds counted by GET /api/v1/search/coverage.
-var copySearchCoverageKinds = []string{
-	"issue",
-	"document_block",
-	"comment_block",
-	"message_block",
-	"ask_part",
-}
+// copySearchWindowKinds are the window kinds GET /api/v1/search/coverage counts from rows of
+// embeddings. The load test's module note does not admit dispatch-embedqueue to its non-test
+// code, so the list is written here and a test holds it to embedqueue.WindowCoverageKinds.
+var copySearchWindowKinds = []string{"document_block", "comment_block", "message_block", "ask_part"}
+
+// copySearchCoverageKinds are the kinds GET /api/v1/search/coverage counts: issues, which the
+// census counts from issues, and the window kinds.
+var copySearchCoverageKinds = append([]string{"issue"}, copySearchWindowKinds...)
 
 // runCopyCensus reads every count, distribution, 30-day event breakdown, search coverage window
 // count, and named-day write_targets from pool by SQL, BEFORE any mutation or migration runs.
@@ -169,8 +169,8 @@ func countEventsByTypeHour(ctx context.Context, pool *store.Pool, from, to time.
 
 // countSearchWindows counts searchable items per kind using the exact predicates of
 // GET /api/v1/search/coverage (embedqueue/coverage.go): issues with non-whitespace
-// issue_embedding_text(title, issue_embedding_spec(key)), and embeddings rows of the four window
-// kinds with non-whitespace text_snapshot.
+// issue_embedding_text(title, issue_embedding_spec(key)), and embeddings rows of the window kinds
+// (copySearchWindowKinds) with non-whitespace text_snapshot.
 func countSearchWindows(ctx context.Context, pool *store.Pool) ([]copyKindCount, error) {
 	counts := map[string]int64{}
 
@@ -187,10 +187,10 @@ func countSearchWindows(ctx context.Context, pool *store.Pool) ([]copyKindCount,
 	rows, err := pool.Query(ctx, `
 		select kind, count(*)::bigint
 		from embeddings
-		where kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
+		where kind = any($1::text[])
 		  and text_snapshot ~ '[^[:space:]]'
 		group by kind
-	`)
+	`, copySearchWindowKinds)
 	if err != nil {
 		return nil, fmt.Errorf("census search coverage windows: %w", err)
 	}

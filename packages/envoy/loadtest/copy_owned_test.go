@@ -259,11 +259,11 @@ func (s *ownedSchema) keptOwnedTables() []string {
 	return out
 }
 
-// holdsNoProjectText is the set of rule's columns the rule names as holding no project's text:
-// keys, identifiers and structural metadata.
+// holdsNoProjectText is the set of rule's columns the rule names as holding no project's prose:
+// keys, identifiers, structural metadata and repository names, which the repository rule replaces.
 func holdsNoProjectText(rule copyTableRule) map[string]bool {
 	out := map[string]bool{}
-	for _, list := range [][]string{rule.MetaTextCols, rule.KeyCols, rule.IDCols, rule.UUIDCols, {rule.ProjectKeyCol, rule.IssueKeyCol}} {
+	for _, list := range [][]string{rule.MetaTextCols, rule.KeyCols, rule.IDCols, rule.UUIDCols, rule.RepoCols, {rule.ProjectKeyCol, rule.IssueKeyCol}} {
 		for _, c := range list {
 			if c != "" {
 				out[c] = true
@@ -282,7 +282,7 @@ func censusOfPrivateText(t *testing.T, s *ownedSchema) {
 	for _, table := range s.keptOwnedTables() {
 		rule := copyRules[table]
 		plain := holdsNoProjectText(rule)
-		for _, list := range [][]string{rule.TextCols, rule.MetaTextCols, rule.KeyCols, rule.IDCols, rule.UUIDCols, rule.PKCols, {rule.ProjectKeyCol, rule.IssueKeyCol}} {
+		for _, list := range [][]string{rule.TextCols, rule.MetaTextCols, rule.KeyCols, rule.IDCols, rule.UUIDCols, rule.RepoCols, rule.PKCols, {rule.ProjectKeyCol, rule.IssueKeyCol}} {
 			for _, c := range list {
 				if c != "" && s.column(table, c) == nil {
 					t.Errorf("the copy rule of %s names %q, which is no column of it", table, c)
@@ -293,7 +293,7 @@ func censusOfPrivateText(t *testing.T, s *ownedSchema) {
 			if !isTextBearingType(c.DataType, c.UDTName) || plain[c.Name] || slices.Contains(rule.TextCols, c.Name) {
 				continue
 			}
-			t.Errorf("%s holds a project's rows, and its column %s (%s) can hold a private project's text: name it in the copy rule's TextCols, so the copy replaces it, or as holding no project text (MetaTextCols, KeyCols, IDCols, UUIDCols, ProjectKeyCol, IssueKeyCol)", table, c.Name, c.UDTName)
+			t.Errorf("%s holds a project's rows, and its column %s (%s) can hold a private project's text: name it in the copy rule's TextCols, so the copy replaces it, or as holding no project prose (MetaTextCols, KeyCols, IDCols, UUIDCols, RepoCols, ProjectKeyCol, IssueKeyCol)", table, c.Name, c.UDTName)
 		}
 		if len(rule.TextCols) > 0 {
 			if _, err := scrubWhereClause(rule); err != nil {
@@ -308,19 +308,26 @@ func censusOfPrivateText(t *testing.T, s *ownedSchema) {
 
 // plantEveryOwnedTable writes marker into every column of every kept owned table that the copy
 // must replace for a private project (each text-bearing column its rule does not name as holding
-// no project text), in the private rows the table holds; where it holds none, it first adds one
-// that hangs off private rows, so no owned table goes unplanted.
-func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private []string, issueKey, marker string) {
+// no project text), and the private repository repo, which holds the marker too, into each column
+// that holds a repository (RepoCols), identifier and metadata columns among them, in the private
+// rows the table holds; where it holds none, it first adds one that hangs off private rows, so no
+// owned table goes unplanted.
+func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private []string, issueKey, marker, repo string) {
 	t.Helper()
 	for n, table := range s.keptOwnedTables() {
-		plain := holdsNoProjectText(copyRules[table])
-		var planted []ownedColumn
+		rule := copyRules[table]
+		plain := holdsNoProjectText(rule)
+		var planted, repos []ownedColumn
 		for _, c := range s.cols[table] {
-			if !c.Generated && !plain[c.Name] && isTextBearingType(c.DataType, c.UDTName) {
+			switch {
+			case c.Generated || !isTextBearingType(c.DataType, c.UDTName):
+			case slices.Contains(rule.RepoCols, c.Name):
+				repos = append(repos, c)
+			case !plain[c.Name]:
 				planted = append(planted, c)
 			}
 		}
-		if len(planted) == 0 {
+		if len(planted)+len(repos) == 0 {
 			continue
 		}
 		where := s.privateWhere(table, "t", 0)
@@ -330,7 +337,7 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 			continue
 		}
 		if held == 0 {
-			if err := insertPrivateRow(ctx, database, s, table, plain, private, issueKey, marker, n); err != nil {
+			if err := insertPrivateRow(ctx, database, s, table, plain, private, issueKey, marker, repo, n); err != nil {
 				t.Errorf("add a private row to %s: %v", table, err)
 				continue
 			}
@@ -340,7 +347,65 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				t.Errorf("plant the marker in %s.%s: %v", table, c.Name, err)
 			}
 		}
+		// A value that names the repository already, as a URL of it does, keeps its form. A check
+		// across columns that refuses the repository in a second column of one row (repo_projects'
+		// renamed_to <> repo) gets the name the repository was renamed from, which the private
+		// project's row names too.
+		for _, c := range repos {
+			col := quoteIdent(c.Name)
+			sql := fmt.Sprintf("update %s t set %s = %s where %s and (t.%s is null or strpos(lower(t.%s::text), $2) = 0)", quoteIdent(table), col, typedValue(c, "$2"), where, col, col)
+			_, err := database.Pool.Exec(ctx, sql, private, repo)
+			if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23514" {
+				_, err = database.Pool.Exec(ctx, sql, private, repo+"-renamed")
+			}
+			if err != nil {
+				t.Errorf("plant the private repository in %s.%s: %v\n%s", table, c.Name, err, sql)
+			}
+		}
 	}
+}
+
+// plantPrivateValueTuples adds, in every tuple table a rule names the node table of
+// (ValueTuplesOf), a value tuple holding marker to each private node: each node of a private
+// project, where the node table names projects, and each whose visibility is 'author'. A node
+// table that holds no private node first gets an author-only node, so every tuple table holds a
+// private value. It answers how many tuples it added to each table.
+func plantPrivateValueTuples(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private []string, marker string) map[string]int64 {
+	t.Helper()
+	added := map[string]int64{}
+	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
+		nodes := copyRules[table].ValueTuplesOf
+		if nodes == "" {
+			continue
+		}
+		owner := `($1::text[] is not null and n.visibility = 'author')`
+		if s.column(nodes, "project_key") != nil {
+			owner = `(n.project_key = any($1::text[]) or n.visibility = 'author')`
+		}
+		var held bool
+		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(`select exists (select 1 from %s n where %s)`, quoteIdent(nodes), owner), private).Scan(&held); err != nil {
+			t.Errorf("read the private nodes of %s: %v", nodes, err)
+			continue
+		}
+		if !held {
+			if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
+				insert into %s (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+				values ('planted', 'author-only', 'planted', 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, quoteIdent(nodes))); err != nil {
+				t.Errorf("add an author-only node to %s: %v", nodes, err)
+				continue
+			}
+		}
+		tag, err := database.Pool.Exec(ctx, fmt.Sprintf(`
+			insert into %s (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select n.kind, n.id, 'planted_note', 'value', 'planted ' || $2::text || ' ' || n.id, now(), coalesce(n.made_by, '{"kind":"user","id":"alice"}'::jsonb), 0, true
+			from %s n where %s`, quoteIdent(table), quoteIdent(nodes), owner), private, marker)
+		if err != nil {
+			t.Errorf("add a private value tuple to %s: %v", table, err)
+			continue
+		}
+		added[table] = tag.RowsAffected()
+	}
+	return added
 }
 
 // plantColumn writes marker into column c of table's private rows: it adds the marker to each
@@ -449,13 +514,14 @@ func (s *ownedSchema) allows(ctx context.Context, database *store.Store, table s
 
 // insertPrivateRow adds one row to table that a private project owns: the columns of the foreign
 // key it hangs off take a private row's, the columns that name an issue or a project take the
-// private ones, each other required column a value its type and its checks allow, and each column
-// the copy must replace carries the marker. Where a check across columns refuses the row with
-// false in each required boolean, it is added with true.
-func insertPrivateRow(ctx context.Context, database *store.Store, s *ownedSchema, table string, plain map[string]bool, private []string, issueKey, marker string, n int) error {
+// private ones, each repository column (RepoCols) the private repository repo, each other required
+// column a value its type and its checks allow, and each column the copy must replace carries the
+// marker. Where a check across columns refuses the row with false in each required boolean, it is
+// added with true.
+func insertPrivateRow(ctx context.Context, database *store.Store, s *ownedSchema, table string, plain map[string]bool, private []string, issueKey, marker, repo string, n int) error {
 	var err error
 	for _, boolean := range []string{"false", "true"} {
-		if err = insertPrivateRowWith(ctx, database, s, table, plain, private, issueKey, marker, n, boolean); err == nil {
+		if err = insertPrivateRowWith(ctx, database, s, table, plain, private, issueKey, marker, repo, n, boolean); err == nil {
 			return nil
 		}
 		var pgErr *pgconn.PgError
@@ -466,7 +532,7 @@ func insertPrivateRow(ctx context.Context, database *store.Store, s *ownedSchema
 	return err
 }
 
-func insertPrivateRowWith(ctx context.Context, database *store.Store, s *ownedSchema, table string, plain map[string]bool, private []string, issueKey, marker string, n int, boolean string) error {
+func insertPrivateRowWith(ctx context.Context, database *store.Store, s *ownedSchema, table string, plain map[string]bool, private []string, issueKey, marker, repo string, n int, boolean string) error {
 	parent, hangs := s.parent[table]
 	fkOf := map[string]schemaFK{}
 	for _, f := range s.fks[table] {
@@ -499,6 +565,8 @@ func insertPrivateRowWith(ctx context.Context, database *store.Store, s *ownedSc
 			v = param(private[0]) + "::text"
 		case f.Ref != "" && !c.Nullable:
 			v = pickReferenced(s, f, c.Name)
+		case slices.Contains(copyRules[table].RepoCols, c.Name) && s.allows(ctx, database, table, c, typedValue(c, "$1"), repo):
+			v = typedValue(c, param(repo))
 		case isTextBearingType(c.DataType, c.UDTName) && !plain[c.Name]:
 			var found bool
 			for _, candidate := range markerCandidates(marker, c.Name) {

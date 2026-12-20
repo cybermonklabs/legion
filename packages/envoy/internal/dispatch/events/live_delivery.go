@@ -9,7 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -44,6 +47,8 @@ const (
 	unstampedLogEvery = time.Second
 	// stampSendRetry is how long the sender waits before it sends again stamps whose send failed.
 	stampSendRetry = time.Second
+	// stampSendTimeout bounds one statement that sends stamps.
+	stampSendTimeout = 5 * time.Second
 )
 
 // UnstampedMessage is the line that gives the running total of deliveries observed in the top
@@ -55,8 +60,8 @@ const UnstampedMessage = "dispatch: live delivery unstamped"
 var unstampedSeconds = math.Nextafter(StampWait.Seconds(), math.Inf(1))
 
 // LiveDelivery times every live delivery this process makes, from the commit time of its event,
-// which the committing process stamps (Broker.Publish, after the commit returned) and sends to
-// every process on store.CommitsChannel (SendCommits), so an event committed on one process is timed on
+// which the committing process stamps as the event's COMMIT is answered (stampCommit) and sends to
+// every process on store.CommitsChannel, so an event committed on one process is timed on
 // each process that frames or publishes it, on the framing process's clock less the committing
 // process's: the pods' clocks are assumed to agree. A delivery made before its stamp arrives waits
 // for it, by event id, so a late notification changes nothing; one whose stamp has not come within
@@ -137,8 +142,59 @@ func (d *LiveDelivery) Now() time.Time {
 	return d.clock.Now()
 }
 
-// committed stamps ids, the events of one write this process committed just now, and queues the
-// stamp for every other process (SendCommits).
+// commitStamps is the stamp every append adds to its transaction (Broker.QueueAppend), which runs
+// once the transaction commits (store.CommitHook, stampCommit), whichever broker appended the event
+// and whether or not its writer ever publishes it.
+var commitStamps = store.NewCommitHook("events: commit stamps", stampCommit)
+
+// appendedEvent is one event an append added to its transaction's commit stamp: its id, and the
+// timer of the broker that appended it, nil for a broker given none.
+type appendedEvent struct {
+	id       int64
+	delivery *LiveDelivery
+}
+
+// stampCommit stamps the events of one transaction, just after Postgres answered its COMMIT on conn. An
+// event of a broker with the process's timer is stamped on that timer, at its clock's moment, which
+// queues the stamp for the process's sender (committed, SendCommits). Every other event, such as
+// the boot's throwaway broker's or a maintenance command's, which starts no sender, is sent here at
+// the real clock's moment, in one notification statement on conn for the transaction.
+//
+// A broker with a timer leaves the sending to the sender, which sends a burst of commits in one
+// statement: pg_notify gives the notifying transaction a transaction id (Postgres's
+// PreCommit_Notify calls GetCurrentTransactionId), so a notification of its own for each commit
+// would add a transaction id and a WAL commit record to every event write.
+func stampCommit(ctx context.Context, conn *pgx.Conn, appended []appendedEvent) error {
+	var unsent []int64
+	for len(appended) > 0 {
+		delivery := appended[0].delivery
+		run := 1
+		for run < len(appended) && appended[run].delivery == delivery {
+			run++
+		}
+		if delivery == nil {
+			for _, event := range appended[:run] {
+				unsent = append(unsent, event.id)
+			}
+		} else {
+			ids := make([]int64, run)
+			for index, event := range appended[:run] {
+				ids[index] = event.id
+			}
+			delivery.committed(ids)
+		}
+		appended = appended[run:]
+	}
+	if len(unsent) == 0 {
+		return nil
+	}
+	bounded, cancel := context.WithTimeout(ctx, stampSendTimeout)
+	defer cancel()
+	return store.NotifyCommits(bounded, conn, encodeStamps([]commitStamp{{at: time.Now(), ids: unsent}}))
+}
+
+// committed stamps ids, the events of one transaction this process committed just now through a
+// broker with d as its timer (stampCommit), and queues the stamp for every process (SendCommits).
 func (d *LiveDelivery) committed(ids []int64) {
 	if d == nil || len(ids) == 0 {
 		return
@@ -398,7 +454,7 @@ func (d *LiveDelivery) Heard(_, payload string) {
 	}
 }
 
-// SendCommits sends every stamp this process makes (Broker.Publish) to every process, its own
+// SendCommits sends every stamp this process queues (committed) to every process, its own
 // included, with exec, which runs store.NotifyCommits with the payloads (encodeStamps): one statement
 // for every stamp queued since the last, so a burst of commits costs one statement, and an idle
 // process sends none. A send that fails is logged and made again a second later. Once ctx ends it
@@ -443,7 +499,7 @@ func (d *LiveDelivery) sendQueued(ctx context.Context, exec func(ctx context.Con
 	if len(queued) == 0 {
 		return true
 	}
-	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	bounded, cancel := context.WithTimeout(ctx, stampSendTimeout)
 	defer cancel()
 	if err := exec(bounded, encodeStamps(queued)); err != nil {
 		if log {

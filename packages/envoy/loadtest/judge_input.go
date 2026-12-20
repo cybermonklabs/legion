@@ -71,6 +71,9 @@ import (
 //                            that counted none.
 //   - rollout.json           the rollout's migrate Job and each pod's build and times
 //                            (stepRollout); absent for a run that rolled no build.
+//   - stand-ins.json         each stand-in's answer time, drawn from a sample of production's
+//                            answers on a named day or the stated fallback (stepStandIns); absent
+//                            for a run that states none, whose report says so.
 //   - cgroup.jsonl           the run's cgroup samples, whose Dispatch containers' samples by their
 //                            deployment the sizing reads each role's CPU and memory from
 //                            (sizingReadingsOf), with layout split only.
@@ -170,12 +173,11 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	families, routeDaily := mixFamiliesAndRouteDaily(mixDoc)
-
 	sum, err := readStepSummary(step)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	families, routeDaily := plannedFamiliesAndRouteDaily(sum.Mix)
 
 	stmts, partial, lockWaits, err := readStepStatements(step)
 	if err != nil {
@@ -229,6 +231,10 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	standIns, err := readStepStandIns(step)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
 	sizing, err := sizingReadingsOf(step, layout, procs, sum, ws, we)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -257,10 +263,11 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		Background:            reportBackground{Start: bgStart, End: bgEnd},
 		Rollout:               rollout,
 		Minutes:               sum.Minutes,
+		StandIns:              standIns,
 		Sizing:                sizing,
 	}
-	j.ResultsMix = mixHolds(mixDoc, sum, keepResults)
-	j.DeployMix = mixHolds(mixDoc, sum, keepDeploys)
+	j.ResultsMix = mixHolds(sum, keepResults)
+	j.DeployMix = mixHolds(sum, keepDeploys)
 	u := sum.UngrantedLocks
 	j.DeployLock = &deployLockReading{Samples: u.Samples, Errors: u.Errors, LongestS: u.DeployLockLongestWaitS}
 	if found {
@@ -406,44 +413,55 @@ func readMixDocument(path string) (mixDocument, error) {
 	return doc, nil
 }
 
-// mixFamiliesAndRouteDaily are the (family, kind) the mix drove, in the order they first appear,
-// and the routes of more than 1,000 requests a day in the mix's source day, keyed "<method>
-// <route>" as the judge names them; a route of family none is neither.
-func mixFamiliesAndRouteDaily(doc mixDocument) ([]routeClass, map[string]int64) {
+// plannedFamiliesAndRouteDaily are the (family, kind) the run's plan sent, in the order they
+// first appear, and the routes of more than routeDailyJudged requests a day of the named day it
+// sent, keyed "<method> <route>" as the judge names them: its entries with a rate after the
+// changes, and the socket routes it held sockets of. A route of family none is neither, and a run
+// that drove no saved mix (rec nil) has neither.
+func plannedFamiliesAndRouteDaily(rec *mixRecord) ([]routeClass, map[string]int64) {
 	var families []routeClass
 	seen := map[routeClass]bool{}
-	daily := map[string]int64{}
-	for _, r := range doc.Routes {
-		if r.Family == familyNone {
-			continue
+	perDay := map[string]float64{}
+	sent := func(method, route string, family routeFamily, kind routeKind, day float64) {
+		if family == familyNone {
+			return
 		}
-		class := routeClass{Family: r.Family, Kind: r.Kind}
+		class := routeClass{Family: family, Kind: kind}
 		if !seen[class] {
 			seen[class] = true
 			families = append(families, class)
 		}
-		if n := int64(math.Round(r.RequestsPerDay)); n > routeDailyJudged {
-			daily[r.Method+" "+r.Route] = n
+		perDay[method+" "+route] += day
+	}
+	if rec != nil {
+		for _, e := range rec.Entries {
+			if e.PerSecond > 0 {
+				sent(e.Method, e.Route, e.Family, e.Kind, e.RequestsPerDay)
+			}
+		}
+		for _, s := range rec.Sockets {
+			if s.Sockets > 0 {
+				sent(s.Method, s.Route, s.Family, s.Kind, s.RequestsPerDay)
+			}
+		}
+	}
+	daily := map[string]int64{}
+	for route, day := range perDay {
+		if n := int64(math.Round(day)); n > routeDailyJudged {
+			daily[route] = n
 		}
 	}
 	return families, daily
 }
 
-// mixHolds is whether the mix the run replayed holds a route keep accepts: the saved mix's own, or
-// an entry the run sent it as, which a -mix-change adds.
-func mixHolds(doc mixDocument, sum summary, keep func(map[string]string) bool) bool {
-	for _, r := range doc.Routes {
-		if keep(map[string]string{"method": r.Method, "route": r.Route}) {
-			return true
-		}
-	}
+// mixHolds is whether the run's plan sent a route keep accepts: an entry with a rate after the
+// changes, the saved mix's own or one a -mix-change added.
+func mixHolds(sum summary, keep func(map[string]string) bool) bool {
 	if sum.Mix == nil {
 		return false
 	}
 	for _, e := range sum.Mix.Entries {
-		method, route, _ := strings.Cut(e.Name, " ")
-		route, _, _ = strings.Cut(route, "?")
-		if keep(map[string]string{"method": method, "route": route}) {
+		if e.PerSecond > 0 && keep(map[string]string{"method": e.Method, "route": e.Route}) {
 			return true
 		}
 	}

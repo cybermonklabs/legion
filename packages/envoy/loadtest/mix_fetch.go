@@ -13,11 +13,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/oauth2"
-
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // loadgen mix-fetch reads one named day of production's request lines from the request-log view
@@ -117,8 +116,16 @@ func newMixTallies(basis mixBasis) *mixTallies {
 	return &mixTallies{basis: basis, routes: map[mixKey]*mixRouteTally{}}
 }
 
-// mixSocketRoutes are the websocket routes mixSocket describes.
-var mixSocketRoutes = []mixKey{{http.MethodGet, accesslog.LiveSocketRoute}, {http.MethodGet, "/ws/doc/{room}"}}
+// mixSocketRoutes are the websocket routes mixSocket describes: the websockets family of the
+// classifier (familyTable), so each socket route the server mounts is described once it is
+// classed.
+var mixSocketRoutes = sync.OnceValue(func() []mixKey {
+	var out []mixKey
+	for _, route := range familyMounts(familyWebsockets) {
+		out = append(out, mixKey{route.Method, route.Pattern})
+	}
+	return out
+})
 
 // add counts one redacted line at weight.
 func (m *mixTallies) add(line requestLine, weight float64) {
@@ -171,7 +178,7 @@ func (m *mixTallies) add(line requestLine, weight float64) {
 	if line.SearchShape != "" {
 		t.searchShapes[line.SearchShape] += weight
 	}
-	if slices.Contains(mixSocketRoutes, key) && line.Status == http.StatusSwitchingProtocols {
+	if slices.Contains(mixSocketRoutes(), key) && line.Status == http.StatusSwitchingProtocols {
 		t.socketEnded += weight
 		t.lifetimeSeconds += weight * float64(line.ElapsedMS) / 1000
 		t.lifetimesMS = append(t.lifetimesMS, line.ElapsedMS)
@@ -331,8 +338,8 @@ func quantileInt(values []int64, q float64) int64 {
 
 // mixSockets are the websocket routes' connections over the day.
 func (m *mixTallies) mixSockets() []mixSocket {
-	sockets := make([]mixSocket, 0, len(mixSocketRoutes))
-	for _, key := range mixSocketRoutes {
+	sockets := make([]mixSocket, 0, len(mixSocketRoutes()))
+	for _, key := range mixSocketRoutes() {
 		socket := mixSocket{Route: key.route}
 		if t := m.routes[key]; t != nil {
 			socket.EndedPerDay = t.socketEnded

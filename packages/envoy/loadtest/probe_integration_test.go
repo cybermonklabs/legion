@@ -79,6 +79,104 @@ func totalItems(p *probe) int {
 	return n
 }
 
+// TestEachProbeCountIsTheServersOwnCount holds the counts copy.json records for the probe
+// (readProbeExpectations, read from the database) to the server's own answers. copy.json records a
+// count of exactly the probe's count reads, for each reader. Each count of probe-ab, who reads both
+// projects, is what the server answers probe-ab. Each count of probe-a, who reads PROBEA alone, is
+// what the server answers probe-ab for PROBEA's part: the read scoped to PROBEA where it takes a
+// project, 0 where the read is scoped to PROBEB, and for the references of PROBEA-1 those whose
+// node is of no PROBEB project.
+func TestEachProbeCountIsTheServersOwnCount(t *testing.T) {
+	_, srv, pr := newProbeServer(t)
+	expected := map[probeExpKey]int64{}
+	for _, e := range pr.Expected {
+		expected[probeExpKey{e.Query, e.Field, e.Reader}] = e.Count
+	}
+	type countRead struct {
+		read  probeRead
+		field string
+	}
+	var reads []countRead
+	for _, r := range probeReads(pr.Nonce) {
+		for _, f := range r.Fields {
+			reads = append(reads, countRead{r, f})
+		}
+	}
+	if len(reads) == 0 {
+		t.Fatal("the probe makes no count read")
+	}
+	for key := range expected {
+		if !slices.ContainsFunc(reads, func(c countRead) bool { return c.read.query() == key.query && c.field == key.field }) {
+			t.Errorf("copy.json records a count of %s [%s] for %s, which no count read of the probe makes", key.query, key.field, key.reader)
+		}
+	}
+	answer := func(path, reader string) map[string]any {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Dispatch-User", reader)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode/100 != 2 {
+			t.Fatalf("GET %s as %s -> %d: %s", path, reader, resp.StatusCode, body)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(body, &doc); err != nil {
+			t.Fatalf("GET %s as %s answered no JSON object: %v", path, reader, err)
+		}
+		return doc
+	}
+	count := func(path, field, reader string) int64 {
+		t.Helper()
+		n, ok := fieldValue(answer(path, reader), field)
+		if !ok {
+			t.Fatalf("GET %s as %s answered no count at %s", path, reader, field)
+		}
+		return n
+	}
+	for _, c := range reads {
+		query, path := c.read.query(), c.read.Path
+		for _, reader := range []string{probeReaderA, probeReaderAB} {
+			if _, ok := expected[probeExpKey{query, c.field, reader}]; !ok {
+				t.Errorf("the probe reads %s [%s], and copy.json records no count of it for %s", query, c.field, reader)
+			}
+		}
+		both := count(path, c.field, probeReaderAB)
+		if want := expected[probeExpKey{query, c.field, probeReaderAB}]; want != both {
+			t.Errorf("copy.json expects %d of %s [%s] for %s, and the server answers %s %d", want, query, c.field, probeReaderAB, probeReaderAB, both)
+		}
+		var onlyA int64
+		switch {
+		case strings.Contains(path, "project="+probeProjectB):
+			onlyA = 0
+		case strings.Contains(path, "project="+probeProjectA):
+			onlyA = both
+		case c.field == "linked_from":
+			links, _ := answer(path, probeReaderAB)["linked_from"].([]any)
+			for _, link := range links {
+				node, _ := link.(map[string]any)["node"].(map[string]any)
+				if node["project"] != probeProjectB {
+					onlyA++
+				}
+			}
+		default:
+			onlyA = count(path+"&project="+probeProjectA, c.field, probeReaderAB)
+		}
+		if want := expected[probeExpKey{query, c.field, probeReaderA}]; want != onlyA {
+			t.Errorf("copy.json expects %d of %s [%s] for %s, and the server answers %d of PROBEA's part to %s", want, query, c.field, probeReaderA, onlyA, probeReaderAB)
+		}
+	}
+}
+
 // TestProbeCountsATotalAboveItsReadersCount: probe-a reads the labelled-issue total, which the
 // head leaks PROBEB's rows into, so it answers above probe-a's expected count and counts a leak.
 func TestProbeCountsATotalAboveItsReadersCount(t *testing.T) {

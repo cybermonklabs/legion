@@ -5,10 +5,12 @@ body: |-
   run with the step's error when it fails; a build without `migrate` keeps today's start.
   `cluster.sh up --layout split` runs the roles apart, one Deployment of `api,rooms` and one of
   `worker`, each with its own replicas, pod size and pool sizes, and the generator's Service selects
-  only the API's pods. `replay-mix --background-multiple M --stub-embed-latency D` raises each
-  background loop's owed work to M times (`loadgen background`) against the stub embedder at a
-  stated answer time, and a rollout with the roles apart rolls each role's Deployment one pod at a
-  time after the migrate step. `tenfold --seed [--seed-image REF]` runs on a seed, made by an older
+  only the API's pods. `loadgen background` counts the owed work of each background loop the load
+  test covers, at the window's start and end, lists each loop it leaves out with the reason, and
+  writes a loop it cannot count as unmeasured; `replay-mix --stub-embed-latency D` answers the copy's
+  embeddings through the stub embedder at a stated time. A rollout with the roles apart rolls each
+  role's Deployment one pod at a time after the migrate step. `tenfold --seed [--seed-image REF]`
+  runs on a seed, made by an older
   build where one is named, in place of a dump. The judge reports the layout, each loop's owed work
   at the start and the end, each minute's 5xx answers and resets, the rollout, and, with the roles
   apart, a sizing of each role: replicas from p95 CPU at 60% of the requests, an autoscaler maximum

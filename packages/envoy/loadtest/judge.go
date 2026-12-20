@@ -36,8 +36,8 @@ const (
 	liveDeliveryMetric = events.LiveDeliveryMetric
 )
 
-// routeDailyJudged is the requests a day a route needs in the mix's source day to be judged on its
-// own, above which (strictly) it gets its own measure.
+// routeDailyJudged is the requests a day of the named day, as the run's plan sends the route after
+// its changes, above which (strictly) a route gets its own measure.
 const routeDailyJudged = 1000
 
 // errorShareLimitFamily and errorShareLimitGlobal are the 5xx-share limits: one family at most 1
@@ -118,13 +118,14 @@ type judgeInput struct {
 	// ArtifactsLargestBytes is the largest answer of GET /api/v1/projects/{key}/artifacts in the
 	// copy's request lines, nil where they hold none.
 	ArtifactsLargestBytes *int64
-	// Layout, Background, Rollout and Minutes are the report's sections of a run on the cluster
-	// copy (report_sections.go), and Sizing the readings the sizing applies its rule to
+	// Layout, Background, Rollout, Minutes and StandIns are the report's sections of a run on the
+	// cluster copy (report_sections.go), and Sizing the readings the sizing applies its rule to
 	// (sizing.go); each nil or empty where the run wrote none.
 	Layout     *stepLayout
 	Background reportBackground
 	Rollout    *stepRollout
 	Minutes    []minuteFailures
+	StandIns   *stepStandIns
 	Sizing     *sizingReadings
 }
 
@@ -183,7 +184,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 		measures = append(measures, errorShareMeasure(id, in.Window.Delta, keepFamily(family), errorShareLimitFamily))
 	}
 
-	// Per route of more than 1,000 a day in the mix's source day, but the artifacts listing, which
+	// Per route the run sends at more than 1,000 a day of the named day, but the artifacts listing, which
 	// is judged only with its family.
 	for _, route := range sortedKeys(in.RouteDaily) {
 		if in.RouteDaily[route] <= routeDailyJudged {
@@ -582,6 +583,7 @@ func renderReportMarkdown(r report) string {
 	renderBackgroundMarkdown(&b, r.Background)
 	renderMinutesMarkdown(&b, r.Minutes)
 	renderRolloutMarkdown(&b, r.Rollout)
+	renderStandInsMarkdown(&b, r.StandIns)
 	renderSizingMarkdown(&b, r.Sizing)
 	return b.String()
 }
@@ -726,7 +728,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 func reportOf(in judgeInput, run reportRun, measures []measure) report {
 	run.FamiliesVersion = familiesVersion
 	return report{Schema: reportSchema, Run: run, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
-		Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes,
+		Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes, StandIns: in.StandIns,
 		Sizing: sizingOf(in.Layout, in.Sizing, measures)}
 }
 
@@ -829,13 +831,14 @@ type judgeInputJSON struct {
 	// lines (final-metrics-<pod>.log), absent where they hold none.
 	ArtifactsLargestBytes *int64 `json:"artifacts_largest_bytes,omitempty"`
 	// Layout is the step's layout.json, Background its background-start.json and
-	// background-end.json, Rollout its rollout.json, Minutes summary.json's minutes, and Sizing the
-	// sizing's readings of a run of layout split (sizingReadingsOf); each absent where the step
-	// holds none.
+	// background-end.json, Rollout its rollout.json, Minutes summary.json's minutes, StandIns its
+	// stand-ins.json, and Sizing the sizing's readings of a run of layout split (sizingReadingsOf);
+	// each absent where the step holds none.
 	Layout     *stepLayout      `json:"layout,omitempty"`
 	Background reportBackground `json:"background"`
 	Rollout    *stepRollout     `json:"rollout,omitempty"`
 	Minutes    []minuteFailures `json:"minutes,omitempty"`
+	StandIns   *stepStandIns    `json:"stand_ins,omitempty"`
 	Sizing     *sizingReadings  `json:"sizing,omitempty"`
 }
 
@@ -880,6 +883,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Background:            j.Background,
 		Rollout:               j.Rollout,
 		Minutes:               j.Minutes,
+		StandIns:              j.StandIns,
 		Sizing:                j.Sizing,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {

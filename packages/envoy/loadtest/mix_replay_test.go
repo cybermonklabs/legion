@@ -437,12 +437,12 @@ func TestMixOnlyOnAPollRouteUsesThatRoutesRate(t *testing.T) {
 func TestDryMixPoolsGivesEachTableDistinctIDs(t *testing.T) {
 	p := dryMixPools(4)
 	seen := map[string]string{}
-	for _, table := range mixIDTables {
-		for _, id := range p.ids[table] {
+	for _, table := range mixIDPools() {
+		for _, id := range p.ids[table.pool()] {
 			if other, dup := seen[id]; dup {
-				t.Errorf("dry id %s is in both %s and %s", id, other, table)
+				t.Errorf("dry id %s is in both %s and %s", id, other, table.pool())
 			}
-			seen[id] = table
+			seen[id] = table.pool()
 		}
 	}
 }

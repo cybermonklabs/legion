@@ -150,10 +150,11 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 // PoolConfig's, so every connection it opens scans timestamptz in UTC and carries sessionSettings,
 // as every connection opened from Pool.Config does; each also adds each statement and each wait
 // for a connection a request makes to that request's access-log line (requestTimer), gives back a
-// large statement's encoded arguments when it returns to its pool (argumentReleaser), and times
-// every wait for one of its connections under the pool's name once ObserveAcquires is called
+// large statement's encoded arguments when it returns to its pool (argumentReleaser), runs the
+// commit hooks its transactions added once their COMMIT is answered (commitHooks, CommitHook), and
+// times every wait for one of its connections under the pool's name once ObserveAcquires is called
 // (poolTracer, SharedPoolName). The pools Pool.separate copies from its configuration do all
-// five, each under its own name, and inherit MaxConnIdleTime and HealthCheckPeriod when
+// six, each under its own name, and inherit MaxConnIdleTime and HealthCheckPeriod when
 // WithMaxConnIdleTime sets them. A URL holding an "@" after its user part, where a password
 // holding an "@" or a "/" leaves part of itself, is refused by DSNSetting alone before anything
 // connects (pgdsn.Refusal), and every failure to parse, open or reach the database is named
@@ -204,7 +205,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.MaxConnIdleTime = maxConnIdleTime
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
-	config.ConnConfig.Tracer = namedPool(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)), SharedPoolName, &acquireTimes{})
+	config.ConnConfig.Tracer = namedPool(withCommitHooks(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))), SharedPoolName, &acquireTimes{})
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)

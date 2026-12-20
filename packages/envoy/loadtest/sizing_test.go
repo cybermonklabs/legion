@@ -3,11 +3,17 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestSizingRuleGivesTheCountsOfItsReadings: the rule gives each role the fewest replicas whose
@@ -269,5 +275,132 @@ func TestSizingIsSkippedWithItsReasonWithoutTheRolesApart(t *testing.T) {
 	md := renderReportMarkdown(report{Layout: j.Layout, Sizing: sizingOf(j.Layout, j.Sizing, nil)})
 	if section := md[strings.Index(md, "## Sizing"):]; !strings.Contains(section, "Skipped: the run's layout is all") {
 		t.Errorf("the Sizing section of a run of layout all gives no reason:\n%s", section)
+	}
+}
+
+// dispatchPoolRow is one pool of the server's pool table that a setting sizes: the setting, the key
+// a process's `dispatch: roles` boot line names its size by, and the roles whose processes open it.
+type dispatchPoolRow struct {
+	setting, logKey string
+	roles           []string
+}
+
+// dispatchPoolTable is INFRA-7369's pool table, the Setting, LogKey and Roles of each configurable
+// row of store.PoolTable on INFRA-7369's branch, keyed by the field of this head's store.PoolSizes
+// that sizes the same pool. The server at this head reads no pool setting and logs no
+// `dispatch: roles` line, while the copy's split runs need a build that carries INFRA-7369, so the
+// setting, the key and the roles are that branch's, and TestEveryPoolOfTheServerHasARowOfThePoolTable
+// holds the pools to this head's. These tests read store.PoolTable in its place once main carries
+// INFRA-7369.
+var dispatchPoolTable = map[string]dispatchPoolRow{
+	"Shared":      {"DISPATCH_POOL_SIZE_SHARED", "shared", []string{"api", "rooms", "worker"}},
+	"Rooms":       {"DISPATCH_POOL_SIZE_ROOMS", "rooms", []string{"api", "rooms", "worker"}},
+	"RoomAppends": {"DISPATCH_POOL_SIZE_ROOM_APPENDS", "room_appends", []string{"api", "rooms", "worker"}},
+	"Compaction":  {"DISPATCH_POOL_SIZE_COMPACTION", "compaction", []string{"api", "rooms", "worker"}},
+	"Horizon":     {"DISPATCH_POOL_SIZE_EVENT_HORIZON", "event_horizon", []string{"api", "worker"}},
+	"Outbox":      {"DISPATCH_POOL_SIZE_OUTBOX", "outbox", []string{"worker"}},
+	"TextTrees":   {"DISPATCH_POOL_SIZE_TEXT_TREES", "text_trees", []string{"worker"}},
+	"Leases":      {"DISPATCH_POOL_SIZE_LEASES", "leases", []string{"api", "rooms", "worker"}},
+}
+
+// TestEveryPoolOfTheServerHasARowOfThePoolTable: each pool whose size a Dispatch process sets, a
+// field of the server's store.PoolSizes, has one row of the pool table, and each row names one such
+// pool, so a pool the server adds or drops fails here by name.
+func TestEveryPoolOfTheServerHasARowOfThePoolTable(t *testing.T) {
+	pools := reflect.TypeFor[store.PoolSizes]()
+	fields := map[string]bool{}
+	for i := range pools.NumField() {
+		name := pools.Field(i).Name
+		fields[name] = true
+		if _, ok := dispatchPoolTable[name]; !ok {
+			t.Errorf("the server's pool store.PoolSizes.%s has no row of the pool table, so neither its setting nor its boot line key is known", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(dispatchPoolTable)) {
+		if !fields[name] {
+			t.Errorf("the pool table's row %s (%s) names no pool of the server's store.PoolSizes", name, dispatchPoolTable[name].setting)
+		}
+	}
+}
+
+// TestTheBootLineCountsEachPoolOfThePoolTableAndNoOtherField: the `dispatch: roles` boot line's
+// field of each pool of the pool table is read as that pool's size, and no other field is, whatever
+// whole number it holds: not the connections, not the lease callers, and not a count the server
+// adds to the line.
+func TestTheBootLineCountsEachPoolOfThePoolTableAndNoOtherField(t *testing.T) {
+	want := map[string]int{}
+	line := `time=2026-12-01T11:50:00Z level=INFO msg="dispatch: roles" roles=all`
+	for i, name := range slices.Sorted(maps.Keys(dispatchPoolTable)) {
+		want[dispatchPoolTable[name].logKey] = 10 + i
+		line += fmt.Sprintf(" %s=%d", dispatchPoolTable[name].logKey, 10+i)
+	}
+	others := map[string]int{"connections": 129, "lease_callers": 37, "listener_connections": 3}
+	for _, key := range slices.Sorted(maps.Keys(others)) {
+		line += fmt.Sprintf(" %s=%d", key, others[key])
+	}
+	path := filepath.Join(t.TempDir(), finalLogPrefix+"dispatch-5d9c"+finalLogSuffix)
+	if err := os.WriteFile(path, []byte(line+" process=dispatch-5d9c\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	connections, sizes, found, err := readRolesBootLine(path)
+	if err != nil || !found || connections != 129 {
+		t.Fatalf("readRolesBootLine of %q gave connections %d, found %v, error %v; want 129, true and none", line, connections, found, err)
+	}
+	for _, key := range slices.Sorted(maps.Keys(want)) {
+		if got, ok := sizes[key]; !ok || got != want[key] {
+			t.Errorf("the boot line's pool %s=%d was read as %d (read %v), want its size", key, want[key], got, ok)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(sizes)) {
+		if _, ok := want[key]; !ok {
+			t.Errorf("the boot line's field %s=%d was read as a pool size, but no pool of the pool table has that key", key, sizes[key])
+		}
+	}
+}
+
+// TestClusterShSizesEachPoolOfThePoolTable: cluster.sh's pool size settings, which up's --api-pools
+// and --worker-pools take and dispatch.yaml renders, are the pool table's, and the ones it refuses on
+// the Deployment of api,rooms (POOL_WORKER_ONLY) are those no process of api or rooms opens, so each
+// setting cluster.sh lacks, adds or places on the wrong Deployment fails here by name. cluster.sh's
+// --worker-pools refuses none, so a pool the worker role does not open fails too.
+func TestClusterShSizesEachPoolOfThePoolTable(t *testing.T) {
+	out, err := exec.Command("bash", "-c", `source cluster/cluster.sh && printf 'setting %s\n' "${POOL_SETTINGS[@]}" && printf 'worker-only %s\n' $POOL_WORKER_ONLY`).CombinedOutput()
+	if err != nil {
+		t.Fatalf("reading cluster.sh's pool settings: %v\n%s", err, out)
+	}
+	settings, workerOnly := map[string]bool{}, map[string]bool{}
+	for line := range strings.Lines(string(out)) {
+		kind, name, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch kind {
+		case "setting":
+			settings[name] = true
+		case "worker-only":
+			workerOnly[name] = true
+		}
+	}
+	inTable := map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(dispatchPoolTable)) {
+		row := dispatchPoolTable[name]
+		inTable[row.setting] = true
+		if !settings[row.setting] {
+			t.Errorf("cluster.sh's POOL_SETTINGS lacks %s, the setting of the pool table's %s", row.setting, name)
+		}
+		apiRooms := slices.Contains(row.roles, "api") || slices.Contains(row.roles, "rooms")
+		if apiRooms == workerOnly[row.setting] {
+			t.Errorf("cluster.sh's POOL_WORKER_ONLY holds %s: %v, but the pool table opens %s for %v", row.setting, workerOnly[row.setting], name, row.roles)
+		}
+		if !slices.Contains(row.roles, "worker") {
+			t.Errorf("the pool table opens %s (%s) for %v alone, and cluster.sh's --worker-pools takes it", name, row.setting, row.roles)
+		}
+	}
+	for _, setting := range slices.Sorted(maps.Keys(settings)) {
+		if !inTable[setting] {
+			t.Errorf("cluster.sh's POOL_SETTINGS holds %s, which sizes no pool of the pool table", setting)
+		}
+	}
+	for _, setting := range slices.Sorted(maps.Keys(workerOnly)) {
+		if !inTable[setting] {
+			t.Errorf("cluster.sh's POOL_WORKER_ONLY holds %s, which sizes no pool of the pool table", setting)
+		}
 	}
 }

@@ -33,12 +33,14 @@ type route struct {
 	segments []string
 }
 
-// call is one request a route answers: its path's parameters and the installation of its token.
+// call is one request a route answers: its path's parameters, the installation of its token, and
+// the counters its token spends (an installation's or a user's), nil for a token that spends none.
 type call struct {
 	fake         *Fake
 	request      *http.Request
 	params       map[string]string
 	installation *installation
+	budgets      budgets
 }
 
 // The App the fake is, as GET /app and each installation name it.
@@ -64,10 +66,11 @@ var permissions = map[string]string{
 var recorded = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
 // routes are the REST paths and GraphQL's path that the Dispatch server sends: every request its
-// two GitHub clients send (internal/dispatch/githubapp's and githuboauth's), the paths their own
-// methods build and the paths the server's other packages build and hand to githubapp's generic
-// reads. TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt reads them from the server's code.
-// A path the server comes to call that no route names shows in a run's counts as unhandled.
+// GitHub clients send (the packages that build requests on DISPATCH_GITHUB_API_BASE), the paths
+// their own methods build and the paths the server's other packages build and hand to githubapp's
+// generic reads. TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt reads them from the
+// server's code. A path the server comes to call that no route names shows in a run's counts as
+// unhandled.
 var routes = compile([]route{
 	{method: "GET", pattern: "/app", answer: func(*call) answer {
 		return jsonAnswer(http.StatusOK, map[string]any{"id": appID, "slug": appSlug, "name": appSlug, "owner": map[string]string{"login": appSlug}})
@@ -465,8 +468,8 @@ func (c *call) mint() answer {
 	})
 }
 
-// rateLimit is GET /rate_limit: the token's installation's counters as they stand, which the
-// call does not charge.
+// rateLimit is GET /rate_limit: the counters the token spends as they stand (its installation's or
+// its user's), which the call does not charge.
 func (c *call) rateLimit() answer {
 	start, reset := c.fake.windowAt(time.Now())
 	resources := map[string]any{}
@@ -475,9 +478,9 @@ func (c *call) rateLimit() answer {
 		if resource == graphql {
 			limit = GraphQLLimit
 		}
-		if c.installation != nil {
+		if c.budgets != nil {
 			c.fake.mu.Lock()
-			counter := c.installation.budgets[resource]
+			counter := c.budgets[resource]
 			if last := len(counter.windows) - 1; last >= 0 && counter.windows[last].Start.Equal(start) {
 				used = counter.windows[last].Used
 			}
@@ -583,14 +586,20 @@ func (c *call) workflowRun(attempt string) answer {
 	})
 }
 
-// user is GET /user: the account of the bearer, a user access token, made of the token so each
-// read of one token answers one account; GitHub answers 401 to a request with no token.
+// user is GET /user: the account of the bearer, a user access token (accountOf); GitHub answers
+// 401 to a request with no token.
 func (c *call) user() answer {
 	scheme, token, _ := strings.Cut(c.request.Header.Get("Authorization"), " ")
 	if token == "" || !strings.EqualFold(scheme, "bearer") && !strings.EqualFold(scheme, "token") {
 		return jsonAnswer(http.StatusUnauthorized, map[string]string{"message": "Requires authentication"})
 	}
+	id, login := accountOf(token)
+	return jsonAnswer(http.StatusOK, map[string]any{"id": id, "login": login, "type": "User"})
+}
+
+// accountOf is the GitHub account a user access token acts for, made of the token, so each read
+// of one token answers one account and its calls spend one user's counters.
+func accountOf(token string) (id int64, login string) {
 	sum := sha256.Sum256([]byte(token))
-	id := int64(binary.BigEndian.Uint32(sum[:4]))
-	return jsonAnswer(http.StatusOK, map[string]any{"id": id, "login": "user-" + hex.EncodeToString(sum[:4]), "type": "User"})
+	return int64(binary.BigEndian.Uint32(sum[:4])), "user-" + hex.EncodeToString(sum[:4])
 }

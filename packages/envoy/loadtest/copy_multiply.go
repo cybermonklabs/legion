@@ -232,13 +232,22 @@ func loadCopyTableMeta(ctx context.Context, pool *store.Pool) (map[string]*copyT
 // relationship: either a trigger of the listed table also writes rows of this table (so the copy
 // writes this table after it and the replica keeps its source's row rather than the trigger's), or
 // a trigger on this table reads the listed table at commit (priority_tuples_priority_members reads
-// the replica's issues rows when priority_tuples commits).
+// the replica's issues rows when priority_tuples commits; embeddings' meaning_vectors triggers read
+// the replica's owner of each embedding). TestEveryTriggerOwnerIsWrittenInOrder reads both from
+// pg_trigger and the triggers' functions, and fails naming each pair this map lacks.
 var copyWrittenAfter = map[string][]string{
-	"document_block_versions": {"artifact_versions"},
-	"search_text_versions":    {"artifact_versions"},
-	"user_threads":            {"asks", "comments", "messages"},
-	"session_titles":          {"events"},
-	"priority_tuples":         {"issues"},
+	"document_block_versions":       {"artifact_versions"},
+	"search_text_versions":          {"artifact_versions"},
+	"user_threads":                  {"asks", "comments", "messages"},
+	"session_titles":                {"events"},
+	"priority_tuples":               {"issues"},
+	"embeddings":                    {"artifact_versions", "artifacts", "asks", "comments", "embedding_issue_sources", "issues", "messages"},
+	"ask_block_state":               {"asks", "comments", "messages"},
+	"comment_block_state":           {"asks", "comments", "messages"},
+	"message_block_state":           {"asks", "comments", "messages"},
+	"delivery_rank_issue_revisions": {"issue_links", "issues"},
+	"issue_role_session_holders":    {"issue_role_holders"},
+	"legion_current":                {"legion_observations"},
 }
 
 // copyReplicatedTables is every replicate table the copy writes itself (a table a trigger keeps,
@@ -408,6 +417,36 @@ create function loadtest_copy.idsj(jsonb, integer) returns jsonb language sql st
 	select case when $1 is null then null else loadtest_copy.ids($1::text, $2)::jsonb end
 $f$;
 `
+
+// copyEventPayloadFunctionsSQL are the copy's functions over an event's payload, made after
+// copyFunctionsSQL: loadtest_copy.evp maps, by the event map, each number that a key of
+// copyPayloadEventIDKeys holds, itself or in an array, at any depth of the payload. A payload
+// whose text names none of the keys is answered as it is, unwalked.
+func copyEventPayloadFunctionsSQL() string {
+	return `
+create function loadtest_copy.evp_walk(p jsonb, r integer, listed boolean) returns jsonb language plpgsql stable as $f$
+begin
+	case jsonb_typeof(p)
+	when 'number' then
+		if listed then
+			return to_jsonb(loadtest_copy.ev((p #>> '{}')::bigint, r));
+		end if;
+	when 'object' then
+		return (select coalesce(jsonb_object_agg(k.key, loadtest_copy.evp_walk(k.value, r, k.key = any('{` + strings.Join(copyPayloadEventIDKeys, ",") + `}'::text[]))), '{}'::jsonb)
+			from jsonb_each(p) k);
+	when 'array' then
+		return (select coalesce(jsonb_agg(loadtest_copy.evp_walk(a.value, r, listed) order by a.o), '[]'::jsonb)
+			from jsonb_array_elements(p) with ordinality a(value, o));
+	else
+		null;
+	end case;
+	return p;
+end
+$f$;
+create function loadtest_copy.evp(jsonb, integer) returns jsonb language sql stable as $f$
+	select case when $1::text ~ '"(` + strings.Join(copyPayloadEventIDKeys, "|") + `)": ' then loadtest_copy.evp_walk($1, $2, false) else $1 end
+$f$;`
+}
 
 // copyMultiplier is Part B step 4: it writes replicas 1..m-1 of every row of every replicate
 // table, inside each project (decision 3), resumably.
@@ -674,6 +713,9 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 		if _, err := tx.Exec(ctx, copyFunctionsSQL); err != nil {
 			return fmt.Errorf("copy functions: %w", err)
 		}
+		if _, err := tx.Exec(ctx, copyEventPayloadFunctionsSQL()); err != nil {
+			return fmt.Errorf("copy functions over events' payloads: %w", err)
+		}
 		return nil
 	})
 	return err
@@ -864,6 +906,8 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return "case when t.issue_key is null and t.project_key is not null then t.slug || '-r' || $1 else t.slug end", true
 	case table == "events" && c.Name == "seq":
 		return "case when t.issue_key is null and t.artifact_id is null and t.project_key is not null then t.seq + $1 * lp.s_p else t.seq end", true
+	case table == "events" && c.Name == "payload":
+		return "loadtest_copy.evp(loadtest_copy.idsj(t.payload, $1), $1)", true
 	}
 	in := func(list []string) bool { return slices.Contains(list, c.Name) }
 	if in(rule.VectorCols) {
@@ -1240,7 +1284,9 @@ func (mp *copyMultiplier) rooms(ctx context.Context, r int) error {
 }
 
 // numbers moves each project's next_number past its replicas' numbers and its event counter
-// past its replicas' project events.
+// past its replicas' project events, and sets the cursors of the server's passes over the copied
+// log and items: the keyword fill's to the copy's newest event, the search items fill's and the
+// suggestion outcome sweep's to the start of a pass.
 func (mp *copyMultiplier) numbers(ctx context.Context) error {
 	_, err := mp.runStep(ctx, copyStepNumbers, "", 0, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
@@ -1273,13 +1319,17 @@ func (mp *copyMultiplier) numbers(ctx context.Context) error {
 		set kind = '', id = '', done = false, completed_at = null`); err != nil {
 			return fmt.Errorf("reset search_items_fill cursor: %w", err)
 		}
+		if _, err := tx.Exec(ctx, `update suggestion_outcome_cursor set event_id = null`); err != nil {
+			return fmt.Errorf("move the suggestion outcome cursor to the start of a pass: %w", err)
+		}
 		return nil
 	})
 	return err
 }
 
 // rebuild empties again every omit, derived and cache table that the copy's own writes filled
-// (owed re-reads of rows the copy already carries, queues), and drops the copy's maps.
+// (owed re-reads of rows the copy already carries, queues), names in doc_compaction_owed each
+// document whose doc_updates a compaction could fold, and drops the copy's maps.
 func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	done, err := mp.progress.done(ctx, copyStepRebuild, "", 0)
 	if err != nil || done {
@@ -1293,6 +1343,11 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// The server's append names a document owed as it writes its second row; the copy writes
+	// doc_updates rows without it, so this is migration 20261028195714's rule for the rows held.
+	if _, err := tx.Exec(ctx, `insert into doc_compaction_owed (artifact_id) select artifact_id from doc_updates group by artifact_id having count(*) > 1`); err != nil {
+		return fmt.Errorf("name the documents owing a compaction: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `drop schema if exists loadtest_copy cascade`); err != nil {
 		return err
 	}

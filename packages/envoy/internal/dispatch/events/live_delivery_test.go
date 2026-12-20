@@ -3,12 +3,18 @@ package events
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -237,23 +243,153 @@ func TestEveryStampOfABigCommitIsSentWithinTheNotificationBound(t *testing.T) {
 	}
 }
 
-// The broker stamps every event of one Publish with the moment it was handed them, the commit's,
-// and queues one stamp for the sender; a broker given no timer stamps nothing and sends nothing.
-func TestTheBrokerStampsEachCommitItPublishes(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC))
-	d := NewLiveDelivery(metrics.New(), fake)
-	broker := NewBroker()
-	broker.Publish(eventWithID(1))
-	broker.TimeDelivery(d)
-	broker.Publish(eventWithID(2), eventWithID(3))
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if _, stamped := d.stamps[1]; stamped {
-		t.Fatal("an event published before the broker was given its timer is stamped")
+// listeningProcess is a serving process's timer of live deliveries on c, nil being the real clock,
+// with the stamp listener cmd/dispatch holds, a LISTEN on store.CommitsChannel on database, which a
+// probe stamp sent on that channel has reached.
+func listeningProcess(t *testing.T, database *store.Store, c clock.Clock) (*LiveDelivery, *metrics.Registry) {
+	t.Helper()
+	registry := metrics.New()
+	framing := NewLiveDelivery(registry, c)
+	listening, stopListening := context.WithCancel(context.Background())
+	listened := make(chan struct{})
+	go func() {
+		defer close(listened)
+		(&pglisten.Listener{Owner: "dispatch", Dial: database.Pool.Listener, Channels: []string{store.CommitsChannel}, OnNotify: framing.Heard}).Run(listening)
+	}()
+	t.Cleanup(func() {
+		stopListening()
+		<-listened
+	})
+	const probeID = -1
+	probe := encodeStamps([]commitStamp{{at: framing.Now(), ids: []int64{probeID}}})
+	testwait.Until(t, "the serving process to hear a probe stamp on its LISTEN", func() (error, bool) {
+		if err := store.NotifyCommits(context.Background(), database.Pool, probe); err != nil {
+			return err, false
+		}
+		framing.mu.Lock()
+		defer framing.mu.Unlock()
+		_, heard := framing.stamps[probeID]
+		return nil, heard
+	})
+	return framing, registry
+}
+
+// loggedStore is a store on database's own database whose connections keep the shared pool's
+// tracer, commit hooks included, and also report every statement to log.
+func loggedStore(t *testing.T, database *store.Store, log *statementLog) *store.Store {
+	t.Helper()
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, log)
+	})
+}
+
+// commitEvents appends events through broker in one transaction on database and commits it, and
+// publishes none of them.
+func commitEvents(t *testing.T, database *store.Store, broker *Broker, events ...model.Event) []model.Event {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
 	}
-	if len(d.outgoing) != 1 || len(d.outgoing[0].ids) != 2 || !d.outgoing[0].at.Equal(fake.Now()) {
-		t.Fatalf("the queued stamps are %+v, want one of events 2 and 3 at the commit's moment", d.outgoing)
+	defer tx.Rollback(ctx)
+	appended := make([]model.Event, len(events))
+	for index, event := range events {
+		if appended[index], err = broker.Append(ctx, tx, event); err != nil {
+			t.Fatalf("append %s: %v", event.Type, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	return appended
+}
+
+// priorityUpdated is an event with no owner row, which any database at the newest schema takes.
+func priorityUpdated(id string) model.Event {
+	return model.Event{
+		Type: "priority.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.PriorityEventPayload{ID: id, Change: model.PriorityChanged},
+	}
+}
+
+// An event committed through a broker given no timer, as the boot's throwaway broker and a
+// maintenance command's are, and published by no one is stamped all the same: its transaction's
+// commit sends one notification on the committing connection, right after the COMMIT, which a
+// serving process hears and times each frame of the events from, in a bucket below +Inf.
+func TestAnEventCommittedThroughABrokerWithNoTimerIsTimedByAServingProcess(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	framing, registry := listeningProcess(t, database, nil)
+	log := &statementLog{}
+	logged := loggedStore(t, database, log)
+	since := log.mark()
+	appended := commitEvents(t, logged, NewBroker(), priorityUpdated("first"), priorityUpdated("second"))
+	log.mu.Lock()
+	sent := log.statements[since:]
+	log.mu.Unlock()
+	commit := slices.Index(sent, "commit")
+	if notices := log.count(since, store.CommitsChannel); notices != 1 || commit < 0 || commit+1 >= len(sent) || !strings.Contains(sent[commit+1], store.CommitsChannel) {
+		t.Fatalf("the transaction sent %d notifications on %s, in %q; want one, right after its commit", notices, store.CommitsChannel, sent)
+	}
+	for _, event := range appended {
+		framing.Delivered(DeliveredSocket, event.ID, framing.Now())
+	}
+	testwait.Until(t, "the serving process to hear the stamps of the commit", func() (int, bool) {
+		waiting := framing.Waiting()
+		return waiting, waiting == 0
+	})
+	if series := deliverySeriesOf(t, registry, DeliveredSocket); series.count != 2 || series.buckets["60"] != 2 || framing.Unstamped() != 0 {
+		t.Fatalf("the two frames were observed %d times, %d of them within 60 s, %d unstamped; want both, each from its commit", series.count, series.buckets["60"], framing.Unstamped())
+	}
+}
+
+// An event a broker with the process's timer commits is stamped on that timer as its commit is
+// answered, though no one publishes it: each event of the transaction at the commit's moment on the
+// timer's clock, queued as one stamp for the process's sender, which the committing connection does
+// not send as well; and a serving process that hears it from the sender times the event's frame
+// from that commit, 0.1 s on a clock 0.1 s ahead. Publish, which a writer calls once its Commit
+// returned, stamps nothing.
+func TestAnEventATimedBrokerCommitsIsStampedThoughNeverPublished(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	framing, registry := listeningProcess(t, database, clocktest.New(at.Add(100*time.Millisecond)))
+	committing := NewLiveDelivery(metrics.New(), clocktest.New(at))
+	broker := NewBroker()
+	broker.TimeDelivery(committing)
+	log := &statementLog{}
+	logged := loggedStore(t, database, log)
+	since := log.mark()
+	appended := commitEvents(t, logged, broker, priorityUpdated("first"), priorityUpdated("second"))
+	if notices := log.count(since, store.CommitsChannel); notices != 0 {
+		t.Fatalf("the committing connection sent %d notifications on %s, want none: the timer's sender sends the stamp", notices, store.CommitsChannel)
+	}
+	broker.Publish(eventWithID(99))
+	committing.mu.Lock()
+	stamps, queued := maps.Clone(committing.stamps), slices.Clone(committing.outgoing)
+	committing.mu.Unlock()
+	for _, event := range appended {
+		if stamp, ok := stamps[event.ID]; !ok || !stamp.Equal(at) {
+			t.Fatalf("event %d is stamped %v (%t), want the commit's moment %v", event.ID, stamp, ok, at)
+		}
+	}
+	if _, ok := stamps[99]; ok {
+		t.Fatal("Publish stamped an event")
+	}
+	if len(queued) != 1 || !slices.Equal(queued[0].ids, []int64{appended[0].ID, appended[1].ID}) || !queued[0].at.Equal(at) {
+		t.Fatalf("the queued stamps are %+v, want one of events %d and %d at %v", queued, appended[0].ID, appended[1].ID, at)
+	}
+	runSender(t, committing, func(ctx context.Context, payloads []string) error {
+		return store.NotifyCommits(ctx, database.Pool, payloads)
+	})
+	framing.Delivered(DeliveredSocket, appended[0].ID, framing.Now())
+	testwait.Until(t, "the serving process to hear the stamp from the committing process's sender", func() (int, bool) {
+		waiting := framing.Waiting()
+		return waiting, waiting == 0
+	})
+	if series := deliverySeriesOf(t, registry, DeliveredSocket); series.count != 1 || math.Abs(series.sum-0.1) > 1e-6 || series.buckets["0.075"] != 0 || series.buckets["0.1"] != 1 {
+		t.Fatalf("the frame was observed %d times summing %g s (buckets %v), want once at 0.1 s from its commit", series.count, series.sum, series.buckets)
 	}
 }
 

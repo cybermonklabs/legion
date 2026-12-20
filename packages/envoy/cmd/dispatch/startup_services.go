@@ -229,8 +229,8 @@ func (startup *startupState) configureRuntime() {
 	built.Metrics = met
 	// The load test's four series (docs/site/src/content/docs/dispatch/server/load-test-series.md):
 	// every pool's waits for a connection, and every live delivery timed from its commit, which
-	// the broker stamps once each write commits and this process sends to every other on
-	// dispatch_event_commits, in one statement after each committing write. The stamp listener
+	// the broker stamps as each write's COMMIT is answered and this process's sender sends to every
+	// other on dispatch_event_commits, a burst of commits in one statement. The stamp listener
 	// and the sender run on a context of their own, past the process context's end: a request
 	// answered during the drain still commits and is stamped, and a frame written then still
 	// finds its stamp, until the shutdown's final step is over.

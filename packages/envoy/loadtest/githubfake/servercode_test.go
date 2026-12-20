@@ -19,22 +19,19 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// gitHubClients are the two packages the server's GitHub API base is handed to (githubapp.New,
-// githuboauth.New, from DISPATCH_GITHUB_API_BASE): each request the server sends to GitHub's API
-// is one a function of theirs builds, through net/http or go-github. A third package that took the
-// base and built requests of its own would be read by none of this file.
-var gitHubClients = []string{"internal/dispatch/githubapp", "internal/dispatch/githuboauth"}
-
 // serverCode is the non-test Go of the Dispatch server: cmd/dispatch and every package of the
 // module it imports, directly or through another, each file as go build compiles it for this
 // platform with no tag of its own (go/build's MatchFile), so a file only a tagged build holds is
-// left out.
+// left out. Its GitHub clients, each package whose client flag is set, are the packages that build
+// requests on the API base the server reads (apiBase): every request the server sends to GitHub's
+// API is one a function of theirs builds, through net/http or go-github.
 type serverCode struct {
 	fset    *token.FileSet
 	module  string
 	pkgs    map[string]*codePackage
 	funcs   []*codeFunc
 	methods map[string][]*codeFunc
+	apiBase *apiBaseFlow
 }
 
 type codePackage struct {
@@ -90,8 +87,9 @@ type local struct {
 }
 
 // theServerCode is the reading of the server's code that every test of the binary shares, made
-// once: each request it sends, each site whose path it cannot read, each request whose method it
-// cannot read, each place it makes a GraphQL query, and each path the GitHub proxy forwards.
+// once: the code itself, each request it sends, each site whose path it cannot read, each request
+// whose method it cannot read, each place it makes a GraphQL query, and each path the GitHub proxy
+// forwards.
 var theServerCode = sync.OnceValue(func() serverReading {
 	code, err := readServerCode()
 	if err != nil {
@@ -102,15 +100,18 @@ var theServerCode = sync.OnceValue(func() serverReading {
 		return serverReading{err: err}
 	}
 	calls, unread, problems := serverCalls(code)
-	return serverReading{calls: calls, unread: unread, problems: problems, queries: serverQueries(code), proxyReads: reads}
+	return serverReading{code: code, calls: calls, unread: unread, problems: problems, queries: serverQueries(code), proxyReads: reads}
 })
+
+// proxyPackage is the server's GitHub proxy, which forwards the web app's reads to GitHub.
+const proxyPackage = "internal/dispatch/githubapi"
 
 // proxyReads is a path of each read the GitHub proxy forwards, made from the proxy's own pattern,
 // readable (internal/dispatch/githubapi/proxy.go): one path for each way through the pattern's
 // alternatives, with the pattern's first two groups acme and widgets, its group checks the head
 // headSHA, and each number 7.
 func proxyReads(code *serverCode) ([]string, error) {
-	const proxyPackage, patternVar = "internal/dispatch/githubapi", "readable"
+	const patternVar = "readable"
 	pkg := code.pkgs[code.module+"/"+proxyPackage]
 	if pkg == nil {
 		return nil, fmt.Errorf("the server's code holds no %s, whose pattern names the proxy's reads", proxyPackage)
@@ -213,6 +214,7 @@ func followedBy(prefixes, parts []string) []string {
 
 type serverReading struct {
 	err        error
+	code       *serverCode
 	calls      []serverCall
 	unread     map[string][]string
 	problems   []string
@@ -246,7 +248,7 @@ func readServerCode() (*serverCode, error) {
 			return nil, fmt.Errorf("read %s, a package of the server: %w", rel, err)
 		}
 		pkg := &codePackage{
-			path: module + "/" + rel, rel: rel, client: slices.Contains(gitHubClients, rel),
+			path: module + "/" + rel, rel: rel,
 			values: map[string]valueDecl{}, types: map[string]typeDecl{}, funcs: map[string]*codeFunc{},
 		}
 		for _, entry := range entries {
@@ -281,15 +283,17 @@ func readServerCode() (*serverCode, error) {
 		}
 		code.pkgs[pkg.path] = pkg
 	}
-	for _, rel := range gitHubClients {
-		if code.pkgs[module+"/"+rel] == nil {
-			return nil, fmt.Errorf("the server's code holds no %s, so its GitHub clients were not read", rel)
-		}
-	}
 	for _, pkg := range code.pkgs {
 		for _, file := range pkg.files {
 			code.index(file)
 		}
+	}
+	code.apiBase = readAPIBase(code)
+	if len(code.apiBase.clients) == 0 {
+		return nil, fmt.Errorf("the server's code builds no request on %s that this reading finds (read at %v), so its GitHub clients were not read", apiBaseSetting, code.apiBase.sources)
+	}
+	for rel := range code.apiBase.clients {
+		code.pkgs[module+"/"+rel].client = true
 	}
 	return code, nil
 }
@@ -954,7 +958,7 @@ func (d *derivation) read(fn *codeFunc) {
 			before += len(f)
 		}
 		sites := len(d.sites)
-		d.walk(fn, base, func(node ast.Node, r *reader) {
+		walkBody(fn, base, func(node ast.Node, r *reader) {
 			switch node := node.(type) {
 			case *ast.CallExpr:
 				d.callback(fn, node, r)
@@ -985,22 +989,39 @@ func (d *derivation) read(fn *codeFunc) {
 	}
 }
 
-// walk visits every node of fn's body with the reader of the function literals around it.
-func (d *derivation) walk(fn *codeFunc, base *reader, visit func(ast.Node, *reader)) {
-	var walk func(ast.Node, *reader)
-	walk = func(root ast.Node, r *reader) {
-		ast.Inspect(root, func(node ast.Node) bool {
-			if lit, ok := node.(*ast.FuncLit); ok && node != root {
-				walk(lit, r.enter(lit))
-				return false
-			}
-			if node != nil {
-				visit(node, r)
-			}
-			return true
-		})
+// walkBody visits every node of fn's body with the reader of the function literals around it.
+func walkBody(fn *codeFunc, base *reader, visit func(ast.Node, *reader)) {
+	walkFrom(fn.decl.Body, base, visit)
+}
+
+// walkFrom visits every node of root, and of each function literal in it with the reader that
+// enters the literal.
+func walkFrom(root ast.Node, r *reader, visit func(ast.Node, *reader)) {
+	ast.Inspect(root, func(node ast.Node) bool {
+		if lit, ok := node.(*ast.FuncLit); ok && node != root {
+			walkFrom(lit, r.enter(lit), visit)
+			return false
+		}
+		if node != nil {
+			visit(node, r)
+		}
+		return true
+	})
+}
+
+// requestURLArg is the argument that names the URL of a request external, a function outside the
+// server's code, makes: net/http's request makers' and go-github's, each with the method in the
+// argument before it; -1 where external makes none.
+func requestURLArg(external string) int {
+	switch {
+	case external == "net/http.NewRequestWithContext":
+		return 2
+	case external == "net/http.NewRequest":
+		return 1
+	case strings.Contains(external, "/go-github/") && strings.HasSuffix(external, ".Client.NewRequest"):
+		return 2
 	}
-	walk(fn.decl.Body, base)
+	return -1
 }
 
 // callback holds fn as a callback where call calls one of fn's function parameters with an
@@ -1046,17 +1067,8 @@ func (d *derivation) usesOf(call *ast.CallExpr, r *reader, flows map[*ast.FuncTy
 	}
 	var uses []use
 	if d.kind == "url" && r.fn.pkg.client {
-		url, method := -1, -1
-		switch {
-		case external == "net/http.NewRequestWithContext":
-			url, method = 2, 1
-		case external == "net/http.NewRequest":
-			url, method = 1, 0
-		case strings.Contains(external, "/go-github/") && strings.HasSuffix(external, ".Client.NewRequest"):
-			url, method = 2, 1
-		}
-		if arg(url) != nil {
-			uses = append(uses, use{texts: args(url), methodExpr: arg(method), via: external})
+		if url := requestURLArg(external); arg(url) != nil {
+			uses = append(uses, use{texts: args(url), methodExpr: arg(url - 1), via: external})
 		}
 	}
 	for _, fn := range funcs {

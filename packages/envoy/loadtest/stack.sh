@@ -4,6 +4,7 @@
 # listener and Dispatch, all state kept under LOADTEST_ROOT.
 #
 #   stack.sh -h | --help | help   print this help without touching the stack.
+#   stack.sh COMMAND -h | --help  the same, for every COMMAND but loadgen, whose -h is loadgen's.
 #   stack.sh setup          build envoy-dispatch, envoy-listener, dev-oidc-issuer, fixturebuckets
 #                           and loadgen into $LOADTEST_ROOT/bin, build nats-server (the version
 #                           packages/envoy/go.mod pins), select an installed PostgreSQL 18, initdb,
@@ -111,9 +112,9 @@
 #     artifacts, artifact_versions, ref_targets, ref_target_versions, ref_sources,
 #     artifact_refs, events) and event_extension ({min_events, cloned_comment_events} or null).
 #
-# Requires Linux, Go, uv (for Python 3.12 and pgserver 0.1.4), gcc (for the btree_gin extension),
-# jq, curl and flock. CPU pinning also needs taskset. Git records the build commit when installed
-# and is required to build from another commit. The stack does not need Docker.
+# Requires Linux, Go, a native PostgreSQL 18 (LOADTEST_PG_BINDIR, below), jq, curl, flock and GNU
+# find 4.9 or later. CPU pinning also needs taskset. Git records the build commit when installed
+# and is required to build from another commit. The stack needs no Docker, Python or uv.
 # For seed times, see dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md.
 # For disk space, see dispatch://INFRA-7294/artifact/loadtest-readings-of-closed-issues-md.
 #
@@ -170,6 +171,11 @@
 # setup records pg_bindir and postgres_version in stack.json. Later commands use that installation
 # with the override unset and refuse a conflicting override. It must supply the server, clients,
 # vector, btree_gin and pg_textsearch 1.5.1. The stack installs none of those files.
+# setup, start, seed, reset, restart-dispatch, replay-seed, replay-get and replay-prepare refuse,
+# before they change anything, a root whose pg/data another major of PostgreSQL wrote, whose
+# stack.json records a version other than 18, or that holds data and records no installation
+# (common.sh check_pg_data): use a fresh LOADTEST_ROOT. stop and status do not refuse it, so stop
+# still ends its processes by pid.
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
 # (envoy_proxy) in front of the listener;
@@ -209,6 +215,12 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$here/common.sh"
 case ${1:-} in
   -h | --help | help) help_text ;;
+  loadgen) ;;
+  *)
+    case ${2:-} in
+      -h | --help) help_text ;;
+    esac
+    ;;
 esac
 resolve_paths
 ENVOY_SRC=$SRC/packages/envoy

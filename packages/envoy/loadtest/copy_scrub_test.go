@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -98,6 +100,8 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		marker      = "PrivateSentinel7159Alpha"
 		markerLower = "privatesentinel7159alpha"
 		publicKeep  = "PublicKeep7159Bravo"
+		// privateRepo is PRIVDB's repository: a private project's repository name is its text.
+		privateRepo = "privrepo-" + markerLower + "/" + markerLower + "-app"
 	)
 
 	// Create three projects:
@@ -273,8 +277,18 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		{`insert into embedding_issue_sources (key, source) values ($1, $2) on conflict (key) do update set source = excluded.source`, []any{privDBIssue.Key, planted}},
 		{`insert into legion_current (project, issue_key, field, value, observed_at) values ('PRIVDB', $1, 'note', jsonb_build_object('text', $2::text), now())`, []any{privDBIssue.Key, planted}},
 		{`insert into going_requests (author, project, words, ends_at) values ('{"kind":"user","id":"alice"}'::jsonb, 'PRIVDB', $1, now() + interval '1 hour')`, []any{planted}},
-		{`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url) values ('example/repo', 42, 'deadbeef', 'feat/' || $2, 'main/' || $2, 'open', $1, $2, 'https://example.invalid/' || $2) on conflict (repo, number) do update set title = excluded.title, head_ref = excluded.head_ref, base_ref = excluded.base_ref, url = excluded.url`, []any{privDBIssue.Key, planted}},
-		{`insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body, commit_messages) values ('example/repo', 42, 'deadbeef', 'feat/' || $1, 'example/repo', 'main/' || $1, $1, $1, array[$1]) on conflict (repo, number) do update set title = excluded.title, body = excluded.body, commit_messages = excluded.commit_messages, head_ref = excluded.head_ref, base_ref = excluded.base_ref`, []any{planted}},
+		{`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url) values ($3, 42, 'deadbeef', 'feat/' || $2, 'main/' || $2, 'open', $1, $2, 'https://github.com/' || $3 || '/pull/42') on conflict (repo, number) do update set title = excluded.title, head_ref = excluded.head_ref, base_ref = excluded.base_ref, url = excluded.url`, []any{privDBIssue.Key, planted, privateRepo}},
+		{`insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body, commit_messages) values ($2, 42, 'deadbeef', 'feat/' || $1, $2, 'main/' || $1, $1, $1, array[$1]) on conflict (repo, number) do update set title = excluded.title, body = excluded.body, commit_messages = excluded.commit_messages, head_ref = excluded.head_ref, base_ref = excluded.base_ref`, []any{planted, privateRepo}},
+		// PRIVDB's repository in the columns that hold one: its project's, its issue's, a pull
+		// request's and the delivery tables' of no project, whose run and job a foreign key that
+		// does not cascade ties by repository.
+		{`insert into repo_projects (repo, project, created_by) values ($1, 'PRIVDB', '{"kind":"user","id":"alice"}'::jsonb)`, []any{privateRepo}},
+		{`update projects set default_repo = $1 where key = 'PRIVDB'`, []any{privateRepo}},
+		{`update issues set repo = $2 where key = $1`, []any{privDBIssue.Key, privateRepo}},
+		{`insert into delivery_pull_requests (repo, number, title, url, author, issue_key) values ($2, 42, 'pull', 'https://github.com/' || $2 || '/pull/42', 'alice', $1)`, []any{privDBIssue.Key, privateRepo}},
+		{`insert into delivery_runs (repo, run_id, kind, head_sha, head_commit_at, started_at, url) values ($1, 7, 'deploy', 'deadbeef', now(), now(), 'https://github.com/' || $1 || '/actions/runs/7')`, []any{privateRepo}},
+		{`insert into delivery_run_jobs (repo, run_id, name) values ($1, 7, 'apply')`, []any{privateRepo}},
+		{`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'deadbeef', '{}', now())`, []any{privateRepo}},
 		{`insert into legion_event_cursors (project, state_url) values ('PRIVDB', 'https://example.invalid/state') on conflict (project) do nothing`, nil},
 		{`insert into legion_event_parts (project, first_seq, last_seq, run, state_id, at, bytes, events) values ('PRIVDB', 1, 1, 'run-1', 'state-1', now(), octet_length($1), $1) on conflict (project, first_seq) do update set events = excluded.events`, []any{planted}},
 		{`insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids, steps, total_us, status, http_status, pipeline_version) values (gen_random_uuid(), now(), '/api/v1/search', 'user', 'alice', 'test', $1, false, '{"projects":["PRIVDB"],"project_count":1}'::jsonb, true, 20, 0, 1, false, 'keyword', array['issue'], array[$2], '[]'::jsonb, 100, 'ok', 200, '1')`, []any{planted, privDBIssue.Key}},
@@ -285,7 +299,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		// near copy holds its spec, a refused check-run read its reason, and a suggestion from an
 		// issue names that issue.
 		{`insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec, spec_sha256, refuse_score, nudge_score) values ('PRIVDB', 'user', 'alice', 'refused', false, $1, $1, 'sha', 1, 0)`, []any{planted}},
-		{`insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, reason_code, reason, results) values ('example/repo', 1, 1, 'PRIVDB', '.github/workflows/check.yaml', 'pull_request', repeat('a', 40), 'refused', 'PLANTED', $1, 0)`, []any{planted}},
+		{`insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, reason_code, reason, results) values ($2, 1, 1, 'PRIVDB', '.github/workflows/check.yaml', 'pull_request', repeat('a', 40), 'refused', 'PLANTED', $1, 0)`, []any{planted, privateRepo}},
 		{`insert into write_suggestions (source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id, outcome_detail) values ('issue', $1, 'user', 'alice', 'related', 1, 'issue', $1, $2)`, []any{privDBIssue.Key, planted}},
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
@@ -296,10 +310,20 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	// Every table a project owns, read from the schema rather than listed here: each of its
 	// columns that can hold a private project's text is replaced by the copy or named by its rule
 	// as holding none, and each such column carries the marker in a private row, which the test
-	// adds where the table holds none.
+	// adds where the table holds none; each column that holds a repository carries PRIVDB's, and
+	// each private node a value tuple that holds the marker.
 	owned := readOwnedSchema(t, ctx, database)
 	censusOfPrivateText(t, owned)
-	plantEveryOwnedTable(t, ctx, database, owned, []string{"PRIVDB", "PRIVFLG"}, privDBIssue.Key, marker)
+	plantEveryOwnedTable(t, ctx, database, owned, []string{"PRIVDB", "PRIVFLG"}, privDBIssue.Key, marker, privateRepo)
+	valueTuples := plantPrivateValueTuples(t, ctx, database, owned, []string{"PRIVDB", "PRIVFLG"}, marker)
+	if len(valueTuples) == 0 {
+		t.Error("no rule names a tuple table's node table (ValueTuplesOf), so the test plants no value tuple")
+	}
+	for _, table := range slices.Sorted(maps.Keys(valueTuples)) {
+		if valueTuples[table] == 0 {
+			t.Errorf("%s: no private node got a value tuple, so the test checks none of its values", table)
+		}
+	}
 	if t.Failed() {
 		t.FailNow()
 	}

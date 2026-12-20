@@ -670,6 +670,24 @@ var workloadMounts = sync.OnceValue(func() []mountedRoute {
 	return out
 })
 
+// familyMounts are the routes familyTable holds under family, in its order.
+func familyMounts(family routeFamily) []mountedRoute {
+	var out []mountedRoute
+	for _, group := range familyTable {
+		if group.family != family {
+			continue
+		}
+		for _, route := range group.routes {
+			method, pattern, named := strings.Cut(route, " ")
+			if !named {
+				method, pattern = "", route
+			}
+			out = append(out, mountedRoute{Method: method, Pattern: pattern})
+		}
+	}
+	return out
+}
+
 // classifyRoute is the family and kind of a request of method to the route pattern names, as a
 // request line and a series name them: pattern is the mount's pattern ("/api/v1/issues/{key}"),
 // "unmatched" for a path no route answered. A route the table does not hold is of family none.

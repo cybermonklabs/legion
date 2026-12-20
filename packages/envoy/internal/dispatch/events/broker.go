@@ -27,7 +27,7 @@ import (
 type Broker struct {
 	stream *Stream[model.Event]
 	// delivery is the process's timer of live deliveries (TimeDelivery), nil until one is given:
-	// a broker a test builds times nothing.
+	// the commits of a broker with none send their own stamps (stampCommit).
 	delivery atomic.Pointer[LiveDelivery]
 }
 
@@ -185,7 +185,9 @@ const ownerClosedAtJSON = `coalesce((
 // appended receives the event as written - its id, sequence, time, the owner's project and the
 // payload as stored - once the batch has read those statements' results, before any statement
 // queued after them is read. A statement queued right after these may name the event's id as
-// store.LatestEventID.
+// store.LatestEventID. The append also adds the event to its transaction's commit stamp
+// (commitStamps), which stamps it once the transaction commits, whether or not its writer ever
+// hands it to Publish.
 //
 // A caller with several events to write queues each of them here: the batch sends them all in one
 // round trip, so the transaction's statements grow with the events but its round trips do not.
@@ -288,13 +290,16 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			update projects set last_seq = appended.seq from appended where projects.key = $3
 		)
 		select id, seq, created_at, thread_logins, closed_at, rank_revision from appended
-	`, args...).QueryRow(func(row pgx.Row) error {
+	`, args...).Query(func(rows pgx.Rows) error {
 		var threadLogins []string
 		var closedAt *time.Time
 		var rankRevision *int64
-		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision); err != nil {
+		if _, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) {
+			return struct{}{}, row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision)
+		}); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
+		commitStamps.Add(rows.Conn(), appendedEvent{id: event.ID, delivery: b.Delivery()})
 		if logins != nil {
 			withLogins, err := withThreadLogins(event.Payload, threadLogins)
 			if err != nil {
@@ -793,9 +798,9 @@ func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subs
 // SubscriberCount reports the active local fan-out subscriptions.
 func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
 
-// TimeDelivery has the broker stamp every commit it is handed (Publish) on delivery, the process's
-// one timer of live deliveries, which every reader of the broker then observes its deliveries on
-// (Delivery). cmd/dispatch gives it one before the process serves.
+// TimeDelivery has every event the broker appends stamped on delivery, the process's one timer of
+// live deliveries, once its transaction commits (stampCommit), and every reader of the broker then
+// observes its deliveries on it (Delivery). cmd/dispatch gives it one before the process serves.
 func (b *Broker) TimeDelivery(delivery *LiveDelivery) { b.delivery.Store(delivery) }
 
 // Delivery is the timer of live deliveries TimeDelivery gave the broker, nil when none was given
@@ -809,17 +814,10 @@ func (b *Broker) Delivery() *LiveDelivery {
 
 // Publish fans committed events out to local subscribers, which the caller does only once the
 // appending transaction has committed: a caller hands every event of one transaction to one call,
-// right after its Commit returned, and that moment is the events' commit time, which the broker
-// stamps and sends to every process (LiveDelivery) when it times deliveries. An overflowed
-// subscriber is dropped and its channel closed (Stream.Publish).
+// right after its Commit returned. An overflowed subscriber is dropped and its channel closed
+// (Stream.Publish). It stamps nothing: each event was stamped as its COMMIT was answered
+// (stampCommit), so an event no writer publishes is timed too.
 func (b *Broker) Publish(committed ...model.Event) {
-	if delivery := b.delivery.Load(); delivery != nil && len(committed) > 0 {
-		ids := make([]int64, len(committed))
-		for index, event := range committed {
-			ids[index] = event.ID
-		}
-		delivery.committed(ids)
-	}
 	for _, event := range committed {
 		b.stream.Publish(event)
 	}

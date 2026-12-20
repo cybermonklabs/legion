@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // envoy-dispatch project-owner <KEY> <email> gives a project to another full member at any time:
@@ -120,5 +124,55 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 				t.Errorf("project-owner %q moved events from %d to %d", refused.args, before, after)
 			}
 		})
+	}
+}
+
+// The project.access_changed event `envoy-dispatch project-owner` commits is stamped though the
+// command's broker has no timer and the command starts no sender: a serving process listening for
+// commit stamps on the database times the event's frame from that commit, in a bucket below +Inf.
+func TestAProjectOwnerCommandsEventIsTimedByAServingProcess(t *testing.T) {
+	// Not parallel: it installs pmdoc's process-wide block schema (the command's openMigrated).
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into people (email, member_kind) values ('olga@example.com', 'full'), ('carol@example.com', 'full');
+		insert into projects (key, name, default_assignee) values ('WID', 'Widgets', 'olga@example.com');
+	`); err != nil {
+		t.Fatalf("seed people and a project: %v", err)
+	}
+	registry := metrics.New()
+	serving := events.NewLiveDelivery(registry, nil)
+	listening, stopListening := context.WithCancel(ctx)
+	listened := make(chan struct{})
+	go func() {
+		defer close(listened)
+		commitStampListener(serving, database.Pool).Run(listening)
+	}()
+	t.Cleanup(func() {
+		stopListening()
+		<-listened
+	})
+	heardOn(t, serving, database.Pool)
+
+	var stdout, stderr bytes.Buffer
+	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
+	if code := runSubcommand(ctx, []string{"project-owner", "WID", "carol@example.com"}, env, &stdout, &stderr); code != 0 {
+		t.Fatalf("project-owner WID carol: exit %d, want 0:\n%s%s", code, stdout.String(), stderr.String())
+	}
+	var id int64
+	if err := database.Pool.QueryRow(ctx, `
+		select id from events where project_key = 'WID' and type = 'project.access_changed' order by id desc limit 1
+	`).Scan(&id); err != nil {
+		t.Fatalf("read the command's event: %v", err)
+	}
+	serving.Delivered(events.DeliveredSocket, id, serving.Now())
+	testwait.Until(t, "the serving process to hear the stamp of the command's commit", func() (int, bool) {
+		waiting := serving.Waiting()
+		return waiting, waiting == 0
+	})
+	text := string(registry.Text(events.LiveDeliveryMetric))
+	series := events.LiveDeliveryMetric + `_bucket{path="socket",le="%s"}`
+	if seriesCount(t, text, fmt.Sprintf(series, "60")) != 1 || serving.Unstamped() != 0 {
+		t.Fatalf("the serving process holds\n%s\nand %d unstamped; want the frame within 60 s of its commit, not in +Inf", text, serving.Unstamped())
 	}
 }

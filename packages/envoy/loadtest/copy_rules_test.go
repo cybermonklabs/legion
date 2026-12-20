@@ -157,6 +157,7 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 			addList("EventIDCols", rule.EventIDCols)
 			addList("TextCols", rule.TextCols)
 			addList("MetaTextCols", rule.MetaTextCols)
+			addList("RepoCols", rule.RepoCols)
 			addList("PKCols", rule.PKCols)
 
 			for _, c := range cols {

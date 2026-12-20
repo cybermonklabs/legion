@@ -155,6 +155,10 @@ type mixEntry struct {
 	Kind   routeKind
 	// rates are the requests a second by caller kind, after the multiples and the changes.
 	rates map[string]float64
+	// perDay is the requests a day of the named day the entry stands for after the changes: its
+	// route's, or its form's, less what a move took from it and plus what a change gave it. The
+	// judge reads it to judge each route over routeDailyJudged a day the run sends.
+	perDay float64
 	// source is the mix's route whose spreads, answer bytes and search shapes the entry draws by.
 	source *mixRoute
 	// poll is the answers poll, offered over the registered sessions in turn and with no
@@ -303,11 +307,12 @@ type mixSetup struct {
 	leftOut []mixLeftOut
 	// sessions are the live sessions registered on the listener, pollsPerSecond the answers
 	// polls a second over them, liveSockets and docSockets the browser sockets on /ws/live and
-	// /ws/doc/{room}.
+	// /ws/doc/{room}, and sockets the socket routes of the mix the replay holds sockets of.
 	sessions       int
 	pollsPerSecond float64
 	liveSockets    int
 	docSockets     int
+	sockets        []mixSocketPlan
 	// spans are copy.json's N_P by project, projects them sorted with spanCum their cumulative
 	// issues, for a draw of a project by its issues.
 	spans    map[string]int
@@ -464,7 +469,7 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		}
 		// planEntries keeps no websocket route as an entry, so only is never a socket route and
 		// the run opens none under -mix-only.
-		s.liveSockets, s.docSockets = 0, 0
+		s.liveSockets, s.docSockets, s.sockets = 0, 0, nil
 	}
 	for _, key := range sortedKeys(s.pools.sources) {
 		if len(s.pools.sources[key]) > 0 {
@@ -514,6 +519,33 @@ func (s *mixSetup) socketsOf(route string) int {
 	return 0
 }
 
+// mixDocSocketRoute is the document socket's route. The replay holds sockets of it and of the live
+// socket (accesslog.LiveSocketRoute), each a population of the plan, not an entry.
+const mixDocSocketRoute = "/ws/doc/{room}"
+
+// heldSockets is how many sockets of route the replay holds, and whether it holds sockets of that
+// route at all.
+func (s *mixSetup) heldSockets(route string) (int, bool) {
+	switch route {
+	case accesslog.LiveSocketRoute:
+		return s.liveSockets, true
+	case mixDocSocketRoute:
+		return s.docSockets, true
+	}
+	return 0, false
+}
+
+// mixSocketPlan is one socket route the replay holds sockets of: the sockets, and the
+// connections a day of the named day that the judge judges the route by.
+type mixSocketPlan struct {
+	Method         string      `json:"method"`
+	Route          string      `json:"route"`
+	Family         routeFamily `json:"family"`
+	Kind           routeKind   `json:"kind"`
+	Sockets        int         `json:"sockets"`
+	RequestsPerDay float64     `json:"requests_per_day"`
+}
+
 // planPopulations sets the sessions, the polls and the sockets: the registered sessions are the
 // peak live sessions of the chosen hour (the day's for day and peak) times s, the answers polls
 // the chosen hour's polls a second times s, spread over them, and each socket route the day's
@@ -526,13 +558,14 @@ func (s *mixSetup) planPopulations() {
 	s.sessions = int(math.Round(peak * s.opt.sessions))
 	s.pollsPerSecond = s.sessionStat().AnswersPollsPerSecond * s.opt.sessions
 	s.liveSockets = s.socketsOf(accesslog.LiveSocketRoute)
-	s.docSockets = s.socketsOf("/ws/doc/{room}")
+	s.docSockets = s.socketsOf(mixDocSocketRoute)
 }
 
 // planEntries lays out the mix's entries: each route at its rate of the chosen hour times r, a
 // route of forms as one entry per form, the answers polls at the hour's aggregate rate times s
-// shared by the poll routes by their requests, and no entry for a socket route (its sockets are a
-// population) or a route of no workload.
+// shared by the poll routes by their requests, no entry for a route of no workload, and for a
+// socket route the replay holds sockets of a socket plan rather than an entry. Any other socket
+// route becomes an entry, which gap leaves out by name.
 func (s *mixSetup) planEntries() {
 	var pollRoutes []*mixRoute
 	var pollRequests float64
@@ -544,7 +577,13 @@ func (s *mixSetup) planEntries() {
 			s.leftOut = append(s.leftOut, mixLeftOut{Name: name, RequestsPerDay: r.RequestsPerDay, Why: "no workload route (family none)"})
 			continue
 		case familyWebsockets:
-			continue
+			if n, held := s.heldSockets(r.Route); held {
+				if n > 0 {
+					s.sockets = append(s.sockets, mixSocketPlan{Method: r.Method, Route: r.Route, Family: r.Family, Kind: r.Kind,
+						Sockets: n, RequestsPerDay: r.RequestsPerDay})
+				}
+				continue
+			}
 		case familyAnswersPoll:
 			pollRoutes = append(pollRoutes, r)
 			pollRequests += s.perSecond(r.RequestsPerDay, r.RequestsPerHour)
@@ -554,28 +593,29 @@ func (s *mixSetup) planEntries() {
 			for _, form := range forms {
 				for _, counted := range r.Forms {
 					if counted.Form == form.Name {
-						s.addEntry(r, form.Query, s.perSecond(counted.PerDay, counted.PerHour)*s.opt.rate)
+						s.addEntry(r, form.Query, s.perSecond(counted.PerDay, counted.PerHour)*s.opt.rate, counted.PerDay)
 					}
 				}
 			}
 			continue
 		}
-		s.addEntry(r, "", s.perSecond(r.RequestsPerDay, r.RequestsPerHour)*s.opt.rate)
+		s.addEntry(r, "", s.perSecond(r.RequestsPerDay, r.RequestsPerHour)*s.opt.rate, r.RequestsPerDay)
 	}
 	for _, r := range pollRoutes {
 		share := 1 / float64(len(pollRoutes))
 		if pollRequests > 0 {
 			share = s.perSecond(r.RequestsPerDay, r.RequestsPerHour) / pollRequests
 		}
-		e := s.addEntry(r, "", s.pollsPerSecond*share)
+		e := s.addEntry(r, "", s.pollsPerSecond*share, r.RequestsPerDay)
 		e.poll = true
 	}
 }
 
-// addEntry adds the entry of route r with query at rate, split by the route's caller kinds.
-func (s *mixSetup) addEntry(r *mixRoute, query string, rate float64) *mixEntry {
+// addEntry adds the entry of route r with query at rate, split by the route's caller kinds, which
+// stands for perDay requests of the named day.
+func (s *mixSetup) addEntry(r *mixRoute, query string, rate, perDay float64) *mixEntry {
 	e := &mixEntry{Name: mixEntryName(r.Method, r.Route, query), Method: r.Method, Route: r.Route, Query: query,
-		Family: r.Family, Kind: r.Kind, rates: map[string]float64{}, source: r}
+		Family: r.Family, Kind: r.Kind, rates: map[string]float64{}, perDay: perDay, source: r}
 	for kind, share := range callerShares(r) {
 		e.rates[kind] = rate * share
 	}
@@ -613,7 +653,8 @@ func (s *mixSetup) entry(name string) *mixEntry {
 
 // apply applies one change. An add sends the target at share of the source's cohort rate, beside
 // the source; a move takes share of the source's cohort rate from it to the target, so the total
-// stays. The target draws its items by the source's spreads, and keeps its template's query.
+// stays. The target draws its items by the source's spreads, and keeps its template's query. The
+// requests a day the change gives the target are the same part of the source's as its rate.
 func (s *mixSetup) apply(c mixChange) error {
 	src := s.entry(c.Source)
 	if src == nil {
@@ -636,11 +677,23 @@ func (s *mixSetup) apply(c mixChange) error {
 			rates: map[string]float64{}, source: src.source}
 		s.entries = append(s.entries, dst)
 	}
+	var srcRate, movedRate float64
+	for _, kind := range sortedKeys(src.rates) {
+		srcRate += src.rates[kind]
+	}
 	for _, kind := range kinds {
 		moved := c.Share * src.rates[kind]
+		movedRate += moved
 		dst.rates[kind] += moved
 		if c.Op == "move" {
 			src.rates[kind] -= moved
+		}
+	}
+	if srcRate > 0 {
+		perDay := src.perDay * movedRate / srcRate
+		dst.perDay += perDay
+		if c.Op == "move" {
+			src.perDay -= perDay
 		}
 	}
 	return nil
@@ -656,19 +709,93 @@ const (
 	resolveText    = "text"
 )
 
-// mixUUIDTables are the tables a uuid hole draws from, by the path segment before it; a uuid hole
-// under any other segment has no resolver.
-var mixUUIDTables = map[string]string{
-	"artifacts": "artifacts",
-	"comments":  "comments",
-	"asks":      "asks",
-	"messages":  "messages",
-	"doc":       "artifacts",
+// mixIDTable is the stored row an id hole names: its table, the column its value is and Where the
+// rows of that table of the hole's kind ("" for every row); or no Table, and Why the replay can
+// name no such row of the copy.
+type mixIDTable struct {
+	Table, Column, Where string
+	Why                  string
 }
 
-// holeResolver is how a hole of route is filled: the resolver and, for a uuid, its table; "" for
-// a hole with no resolver.
-func holeResolver(route, hole string) (resolver, table string) {
+// pool names the pool of the copy's own ids of t (mixPools.ids).
+func (t mixIDTable) pool() string {
+	if t.Where == "" {
+		return t.Table
+	}
+	return t.Table + " where " + t.Where
+}
+
+// How the copy holds the rows an id hole names, by its rule (copyRules): each replica writes its
+// own row under the replica's id (copyReplicaID), or the copy keeps the clone's row once, under
+// the id production gave it.
+const (
+	mixIDReplicated = "replicated"
+	mixIDOnce       = "once"
+)
+
+// held is how the copy holds t's rows, mixIDReplicated or mixIDOnce, or "" and why it holds none
+// a request could name.
+func (t mixIDTable) held() (how, why string) {
+	if t.Table == "" {
+		return "", t.Why
+	}
+	rule, ok := copyRules[t.Table]
+	switch {
+	case !ok:
+		return "", t.Table + ", which no copy rule names"
+	case rule.Table == copyRuleGlobal:
+		return mixIDOnce, ""
+	case rule.Table != copyRuleReplicate:
+		return "", fmt.Sprintf("%s, which the copy holds no row of (its rule is %s)", t.Table, rule.Table)
+	case rule.ReplicaWhere == "" && (slices.Contains(rule.UUIDCols, t.Column) || slices.Contains(rule.IDCols, t.Column)):
+		return mixIDReplicated, ""
+	}
+	// The copy writes the column as the clone holds it, so the production value names the clone's
+	// row.
+	return mixIDOnce, ""
+}
+
+// mixUUIDTables are what each id hole ({id}, {room} or {block_id}) names, by the path segment
+// before it. TestEveryIDHoleOfTheServerNamesATable holds it to every such hole of the server's
+// workload routes and to the kind each route states its {id} is.
+var mixUUIDTables = map[string]mixIDTable{
+	"agent-tokens": {Table: "agent_tokens", Column: "id"},
+	"artifacts":    {Table: "artifacts", Column: "id"},
+	"asks":         {Table: "asks", Column: "id"},
+	"blocks":       {Table: "document_block_texts", Column: "block_id"},
+	"broadcasts":   {Table: "broadcasts", Column: "id"},
+	"comments":     {Table: "comments", Column: "id"},
+	// The secrets broker holds credential grants and requests, machine logins and sign-ins, in a
+	// database the copy does not hold; Dispatch relays these routes to it.
+	"credential-grants":   {Why: "a credential grant, which the secrets broker holds outside Dispatch's database"},
+	"credential-requests": {Why: "a credential request, which the secrets broker holds outside Dispatch's database"},
+	"decisions":           {Table: "document_block_texts", Column: "block_id"},
+	"definitions":         {Table: "definitions", Column: "id"},
+	"deploy-runs":         {Table: "delivery_runs", Column: "run_id"},
+	"doc":                 {Table: "artifacts", Column: "id"},
+	"documents":           {Table: "artifacts", Column: "id"},
+	"going-requests":      {Table: "going_requests", Column: "id"},
+	"handoffs":            {Table: "handoffs", Column: "id"},
+	"machine-logins":      {Why: "a machine login, which the secrets broker holds outside Dispatch's database"},
+	"messages":            {Table: "messages", Column: "id"},
+	"near-copy-checks":    {Table: "near_copy_checks", Column: "id"},
+	"nodes":               {Table: "graph_nodes", Column: "id"},
+	"plans":               {Table: "graph_nodes", Column: "id", Where: "kind = 'plan'"},
+	"priorities":          {Table: "priority_nodes", Column: "id"},
+	"requests":            {Table: "going_requests", Column: "id"},
+	"results":             {Table: "check_results", Column: "id"},
+	"runs":                {Table: "delivery_runs", Column: "run_id"},
+	"search-records":      {Table: "search_records", Column: "id"},
+	"session-groups":      {Table: "delivery_session_groups", Column: "id"},
+	"signins":             {Why: "a sign-in, which the secrets broker holds outside Dispatch's database"},
+	"steps":               {Table: "graph_nodes", Column: "id", Where: "kind = 'step'"},
+	"threads":             {Table: "user_threads", Column: "thread_id"},
+	"{kind}":              {Why: "an item of whatever kind the path's {kind} names"},
+}
+
+// holeResolver is how a hole of route is filled: the resolver and, for an id, the row it names;
+// "" for a hole with no resolver.
+func holeResolver(route, hole string) (resolver string, table mixIDTable) {
 	segments := strings.Split(strings.TrimPrefix(route, "/"), "/")
 	prev := ""
 	for _, seg := range segments {
@@ -680,25 +807,45 @@ func holeResolver(route, hole string) (resolver, table string) {
 	switch hole {
 	case "key":
 		if prev == "projects" {
-			return resolveProject, ""
+			return resolveProject, mixIDTable{}
 		}
-		return resolveIssue, ""
+		return resolveIssue, mixIDTable{}
 	case "session_id":
-		return resolveSession, ""
+		return resolveSession, mixIDTable{}
 	case "number":
-		return resolveNumber, ""
+		return resolveNumber, mixIDTable{}
 	case "id", "room", "block_id":
-		// A uuid hole: map a source id to its replica (copyReplicaID). Known segments carry a
-		// pool of the copy's own ids for the spread's rest (mixUUIDTables); any other draws the
-		// spread's top ids alone.
-		return resolveUUID, mixUUIDTables[prev]
+		table, ok := mixUUIDTables[prev]
+		if !ok {
+			table.Why = fmt.Sprintf("an id under %q, which mixUUIDTables names no table for", prev)
+		}
+		return resolveUUID, table
 	case "slug", "phase", "owner", "repo":
 		// A hole the mix keeps as a placeholder (keyOrUUID is false, mix_redact.go): a document
 		// slug, a handoff phase, a GitHub owner or repository. The replay sends the placeholder
 		// the spread drew; the real value was redacted and cannot be recovered.
-		return resolveText, ""
+		return resolveText, mixIDTable{}
 	}
-	return "", ""
+	return "", mixIDTable{}
+}
+
+// redactedHole is whether the spread of route r's hole holds a placeholder the redactor wrote for
+// a value that was no key, id or number (mix_redact.go), which names nothing of the copy.
+func redactedHole(r *mixRoute, hole string) bool {
+	if r == nil {
+		return false
+	}
+	for _, k := range r.Keys {
+		if k.Hole != hole {
+			continue
+		}
+		for _, top := range k.Top {
+			if n, ok := strings.CutPrefix(top.Key, hole+"-"); ok && numberShape.MatchString(n) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // routeHoles are the wildcards of a pattern, in order.
@@ -757,19 +904,185 @@ var mixBodyTargets = map[string]string{
 	"POST /api/v1/issues": "issue.created",
 }
 
+// mixQueryModifiers are the query fields that page, expand, sort or time-travel a read and never
+// name what it reads. A read whose declared query holds a field outside them is classed in
+// mixReadQueries.
+var mixQueryModifiers = []string{"limit", "offset", "as_of", "include", "sort"}
+
+// mixReadQuery is what the replay sends in the query of one read. Subject is the declared fields
+// that name what the read reads, nil where its path names that or it reads a whole collection,
+// which its other fields narrow. Query is the template modeledQuery fills, "" for no query. A
+// read with a Subject and no Query is left out (gap).
+type mixReadQuery struct {
+	Subject []string
+	Query   string
+}
+
+// mixReadQueries are the workload reads whose declared query holds a field outside
+// mixQueryModifiers, by mount. TestEveryReadOfTheServerSendsTheQueryItDeclares holds it to every
+// such read the server mounts and to the fields each declares. The templates' draws are
+// modeledQuery's: {project} a project by its issues, {key} an issue by the issue read's spread,
+// {key_ref} that issue as a dispatch:// reference, {repo} a repository of the copy's deploys,
+// {words} two words of the copy's text, {question} the question map's kind and id, {search} a
+// search's words and shape, and the correlated {handoff_ids}, {from_version} and {to_version}.
+var mixReadQueries = map[string]mixReadQuery{
+	"GET /api/v1/agents/known":                                           {Subject: []string{"id"}},
+	"GET /api/v1/agents/states":                                          {Subject: []string{"id", "role"}},
+	"GET /api/v1/agents/{session_id}/answers":                            {},
+	"GET /api/v1/agents/{session_id}/stream/history":                     {Subject: []string{"before"}},
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {},
+	"GET /api/v1/artifacts/{id}/asks":                                    {},
+	"GET /api/v1/artifacts/{id}/changes":                                 {Subject: []string{"from", "to"}, Query: "from={from_version}&to={to_version}"},
+	"GET /api/v1/artifacts/{id}/events":                                  {},
+	"GET /api/v1/artifacts/{id}/spec-form":                               {},
+	"GET /api/v1/artifacts/{id}/text":                                    {},
+	"GET /api/v1/artifacts/{id}/versions/{number}":                       {},
+	"GET /api/v1/asks/open":                                              {Subject: []string{"author_session", "project"}, Query: "project={project}"},
+	"GET /api/v1/block-links":                                            {Subject: []string{"from", "to"}},
+	"GET /api/v1/ci-verification":                                        {Subject: []string{"issue", "owner", "repo", "number", "sha"}},
+	"GET /api/v1/comments/{id}":                                          {},
+	"GET /api/v1/comments/{id}/history":                                  {},
+	"GET /api/v1/credential-grants":                                      {},
+	"GET /api/v1/credential-requests":                                    {},
+	"GET /api/v1/delivery/measures":                                      {},
+	"GET /api/v1/delivery/pipeline":                                      {},
+	"GET /api/v1/delivery/timeline":                                      {},
+	"GET /api/v1/deploys":                                                {Subject: []string{"repo"}, Query: "repo={repo}"},
+	"GET /api/v1/events/log":                                             {},
+	"GET /api/v1/inbox":                                                  {},
+	"GET /api/v1/issues":                                                 {Query: "project={project}"},
+	"GET /api/v1/issues/resolve":                                         {Subject: []string{"ref"}, Query: "ref={key}"},
+	"GET /api/v1/issues/{key}":                                           {},
+	"GET /api/v1/issues/{key}/artifacts":                                 {},
+	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                     {},
+	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":        {},
+	"GET /api/v1/issues/{key}/asks":                                      {},
+	"GET /api/v1/issues/{key}/comments":                                  {Query: "artifact=spec"},
+	"GET /api/v1/issues/{key}/events":                                    {Query: "after=0&limit=200"},
+	"GET /api/v1/issues/{key}/handoffs/bodies":                           {Subject: []string{"ids"}, Query: "ids={handoff_ids}"},
+	"GET /api/v1/issues/{key}/messages":                                  {},
+	"GET /api/v1/issues/{key}/references":                                {},
+	"GET /api/v1/issues/{key}/results":                                   {},
+	"GET /api/v1/lenses":                                                 {Subject: []string{"on"}},
+	"GET /api/v1/me/agreements":                                          {},
+	"GET /api/v1/me/answers":                                             {},
+	"GET /api/v1/me/replies":                                             {},
+	"GET /api/v1/me/reviews":                                             {},
+	"GET /api/v1/messages/{id}/history":                                  {},
+	"GET /api/v1/near-copy-checks":                                       {Subject: []string{"project"}, Query: "project={project}"},
+	"GET /api/v1/priorities":                                             {},
+	"GET /api/v1/projects/{key}/artifacts":                               {},
+	"GET /api/v1/projects/{key}/artifacts/{slug}/text":                   {},
+	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}":      {},
+	"GET /api/v1/projects/{key}/legion/observations":                     {Subject: []string{"from", "to"}},
+	"GET /api/v1/projects/{key}/plans":                                   {},
+	"GET /api/v1/projects/{key}/related":                                 {Subject: []string{"title", "text"}, Query: "title={words}"},
+	"GET /api/v1/projects/{key}/results":                                 {Subject: []string{"commit"}},
+	"GET /api/v1/reference-reads":                                        {Subject: []string{"read"}},
+	"GET /api/v1/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
+	"GET /api/v1/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
+	"GET /api/v1/references/questions":                                   {Subject: []string{"kind", "id"}, Query: "{question}"},
+	"GET /api/v1/related-checks":                                         {},
+	"GET /api/v1/repositories/{owner}/{repo}/snippet":                    {Subject: []string{"blob"}},
+	"GET /api/v1/search":                                                 {Subject: []string{"q"}, Query: "{search}"},
+	"GET /api/v1/search-records":                                         {Subject: []string{"from", "to"}},
+	"GET /api/v1/search/results":                                         {Subject: []string{"q"}, Query: "{search}"},
+	"GET /api/v1/words":                                                  {Subject: []string{"reader"}},
+	"GET /api/v2/agents/states":                                          {Subject: []string{"id", "role"}},
+	"GET /api/v2/agents/{session_id}/answers":                            {},
+	"GET /api/v2/agents/{session_id}/artifacts":                          {},
+	"GET /api/v2/agents/{session_id}/messages":                           {},
+	"GET /api/v2/agents/{session_id}/stream/history":                     {Subject: []string{"before"}},
+	"GET /api/v2/artifacts/{id}/asks":                                    {},
+	"GET /api/v2/artifacts/{id}/changes":                                 {Subject: []string{"version_from", "version_to"}, Query: "version_from={from_version}&version_to={to_version}"},
+	"GET /api/v2/artifacts/{id}/events":                                  {},
+	"GET /api/v2/artifacts/{id}/references":                              {},
+	"GET /api/v2/artifacts/{id}/versions/{number}":                       {},
+	"GET /api/v2/asks":                                                   {},
+	"GET /api/v2/block-links":                                            {Subject: []string{"from", "to"}},
+	"GET /api/v2/ci-reconcile-passes":                                    {},
+	"GET /api/v2/ci-verification":                                        {Subject: []string{"issue", "owner", "repo", "number", "sha"}},
+	"GET /api/v2/comments/{id}/corrections":                              {},
+	"GET /api/v2/delivery/measures":                                      {},
+	"GET /api/v2/delivery/pipeline":                                      {},
+	"GET /api/v2/delivery/timeline":                                      {},
+	"GET /api/v2/deploys":                                                {Subject: []string{"repo"}, Query: "repo={repo}"},
+	"GET /api/v2/design-gate-changes":                                    {Subject: []string{"day"}},
+	"GET /api/v2/events":                                                 {},
+	"GET /api/v2/events/pages":                                           {Subject: []string{"issue"}, Query: "issue={key}"},
+	"GET /api/v2/issues":                                                 {Query: "project={project}"},
+	"GET /api/v2/issues/{key}":                                           {},
+	"GET /api/v2/issues/{key}/artifacts":                                 {},
+	"GET /api/v2/issues/{key}/asks":                                      {},
+	"GET /api/v2/issues/{key}/checks":                                    {},
+	"GET /api/v2/issues/{key}/comments":                                  {},
+	"GET /api/v2/issues/{key}/events":                                    {},
+	"GET /api/v2/issues/{key}/handoffs":                                  {},
+	"GET /api/v2/issues/{key}/references":                                {},
+	"GET /api/v2/known-sessions":                                         {Subject: []string{"id"}},
+	"GET /api/v2/lenses":                                                 {Subject: []string{"on", "chain"}},
+	"GET /api/v2/me/marks":                                               {},
+	"GET /api/v2/me/threads":                                             {},
+	"GET /api/v2/merge-bot/groups":                                       {Subject: []string{"repo", "day"}},
+	"GET /api/v2/merge-bot/journal":                                      {Subject: []string{"repo", "day"}},
+	"GET /api/v2/merge-bot/shadow":                                       {Subject: []string{"repo", "day"}},
+	"GET /api/v2/merge-bot/staging":                                      {Subject: []string{"repo", "day"}},
+	"GET /api/v2/merge-bot/tree-checks":                                  {Subject: []string{"repo", "day"}},
+	"GET /api/v2/merge-window/decisions":                                 {Subject: []string{"repo", "day"}},
+	"GET /api/v2/messages/{id}/corrections":                              {},
+	"GET /api/v2/nodes":                                                  {Subject: []string{"person"}},
+	"GET /api/v2/priorities":                                             {},
+	"GET /api/v2/projects/{key}/artifacts":                               {},
+	"GET /api/v2/projects/{key}/issues":                                  {},
+	"GET /api/v2/projects/{key}/legion/observations":                     {Subject: []string{"from", "to"}},
+	"GET /api/v2/projects/{key}/near-copy-checks":                        {},
+	"GET /api/v2/projects/{key}/plans":                                   {},
+	"GET /api/v2/reference-reads":                                        {Subject: []string{"read"}},
+	"GET /api/v2/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
+	"GET /api/v2/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
+	"GET /api/v2/related-check-stats":                                    {},
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":              {Subject: []string{"base", "from", "to"}},
+	"GET /api/v2/repositories/{owner}/{repo}/snippet":                    {Subject: []string{"blob"}},
+	"GET /api/v2/search-records":                                         {Subject: []string{"from", "to"}},
+	"GET /api/v2/search-results":                                         {Subject: []string{"q"}, Query: "{search}"},
+	"GET /api/v2/words":                                                  {Subject: []string{"reader"}},
+}
+
 // gap is why the replay cannot send e, "" when it can.
 func (s *mixSetup) gap(e *mixEntry) string {
 	var why []string
+	if e.Family == familyWebsockets {
+		why = append(why, "the replay opens no socket of this route")
+	}
 	for _, hole := range routeHoles(e.Route) {
 		if e.poll && hole == "session_id" {
 			continue
 		}
-		if res, _ := holeResolver(e.Route, hole); res == "" {
+		res, table := holeResolver(e.Route, hole)
+		switch {
+		case res == "":
 			why = append(why, fmt.Sprintf("its placeholder {%s} has no resolver", hole))
+		case res == resolveUUID:
+			if how, none := table.held(); how == "" {
+				why = append(why, fmt.Sprintf("its {%s} names %s", hole, none))
+			} else if redactedHole(e.source, hole) {
+				why = append(why, fmt.Sprintf("its {%s} values are placeholders the mix redacted, which name no row of %s", hole, table.Table))
+			}
+		}
+	}
+	mount := e.Method + " " + e.Route
+	if e.Kind == kindRead {
+		q := mixReadQueries[mount]
+		switch {
+		case len(q.Subject) > 0 && q.Query == "":
+			why = append(why, fmt.Sprintf("its query names what it reads (%s), and the replay builds no such query", strings.Join(q.Subject, ", ")))
+		case !s.pools.dry && strings.Contains(q.Query, "{handoff_ids}") && len(s.pools.handoffIssues) == 0:
+			why = append(why, "its query names handoffs of its issue, and the copy holds none of an issue the mix names")
+		case !s.pools.dry && strings.Contains(q.Query, "{from_version}") && len(s.pools.changePairs) == 0:
+			why = append(why, "its query names two versions of its document, and the copy holds no document of two versions")
 		}
 	}
 	if e.Kind == kindWrite {
-		mount := e.Method + " " + e.Route
 		if mixBodyGens[mount] == nil {
 			why = append(why, "the write has no body generator")
 		}
@@ -784,7 +1097,7 @@ func (s *mixSetup) gap(e *mixEntry) string {
 // on rec cannot send, and why: the inventory of TestEveryRouteOfTheMixHasAResolverAndAGenerator.
 func mixRouteGaps(doc mixDocument, rec copyRecord) []string {
 	s := &mixSetup{opt: mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay}, doc: doc, copy: rec, hour: -1,
-		createTargets: map[string][]copyWriteTarget{}}
+		createTargets: map[string][]copyWriteTarget{}, pools: mixPools{dry: true}}
 	for _, t := range rec.WriteTargets.Targets {
 		s.createTargets[t.EventType] = append(s.createTargets[t.EventType], t)
 	}
@@ -803,19 +1116,21 @@ func mixRouteGaps(doc mixDocument, rec copyRecord) []string {
 }
 
 // mixHoleDraw draws one hole's source values by the mix's spread: a top key by its weight, else a
-// value of the rest's pool, which holds as many values as the spread names beyond its top.
+// value of the rest's pool, which holds as many values as the spread names beyond its top. An id
+// hole's table is the row it names and held how the copy holds that row (mixIDTable.held).
 type mixHoleDraw struct {
 	hole     string
 	resolver string
-	table    string
+	table    mixIDTable
+	held     string
 	top      []string
 	cum      []float64
 	rest     []string
 }
 
 // draw is one source value and whether it was drawn from the rest pool, "" for a hole whose spread
-// holds none. For a uuid hole the rest pool holds the copy's own ids (already replica ids), which
-// must be sent as drawn; the top keys are production ids, each mapped to one of its replicas.
+// holds none. For an id hole the rest pool holds the copy's own ids, which must be sent as drawn;
+// a top key is a production id, which names one of its replicas where the copy replicates its row.
 func (h *mixHoleDraw) draw(r *rand.Rand) (value string, pooled bool) {
 	u := r.Float64()
 	for i, c := range h.cum {
@@ -863,6 +1178,9 @@ func (s *mixSetup) planHoles() {
 func (s *mixSetup) newHoleDraw(route string, spread mixKeySpread) *mixHoleDraw {
 	h := &mixHoleDraw{hole: spread.Hole}
 	h.resolver, h.table = holeResolver(route, spread.Hole)
+	if h.resolver == resolveUUID {
+		h.held, _ = h.table.held()
+	}
 	acc := 0.0
 	for _, k := range spread.Top {
 		acc += k.Weight
@@ -883,7 +1201,7 @@ func (s *mixSetup) newHoleDraw(route string, spread mixKeySpread) *mixHoleDraw {
 			}
 		}
 	case resolveUUID:
-		pool := s.pools.ids[h.table]
+		pool := s.pools.ids[h.table.pool()]
 		for _, id := range pool {
 			if len(h.rest) == restN {
 				break
@@ -951,6 +1269,13 @@ func (s *mixSetup) project(r *rand.Rand) string {
 // is past it) draws an issue of the same project, or of the copy when its project is not held,
 // and is remapped.
 func (s *mixSetup) replicaKey(source string, r *rand.Rand) (key string, remapped bool) {
+	key, _, remapped = s.replicaKeyOf(source, r)
+	return key, remapped
+}
+
+// replicaKeyOf is replicaKey with the replica it drew, whose ids a row of the issue's carries
+// (copyReplicaID).
+func (s *mixSetup) replicaKeyOf(source string, r *rand.Rand) (key string, replica int, remapped bool) {
 	project, num, err := splitIssueKey(source)
 	span := s.spans[project]
 	if err != nil || span == 0 || num > span {
@@ -960,12 +1285,12 @@ func (s *mixSetup) replicaKey(source string, r *rand.Rand) (key string, remapped
 			span = s.spans[project]
 		}
 		if span == 0 {
-			return source, true
+			return source, 0, true
 		}
 		num = s.remapIssueNumber(span, r)
 	}
-	replica := r.IntN(s.copy.Multiple)
-	return project + "-" + strconv.Itoa(num+replica*span), remapped
+	replica = r.IntN(s.copy.Multiple)
+	return project + "-" + strconv.Itoa(num+replica*span), replica, remapped
 }
 
 // copyReplicaID is replica r of a uuid (K4's id rule): md5(id || ':' || r)::uuid, the id itself for
@@ -1029,9 +1354,11 @@ type mixSourceRef struct {
 }
 
 // mixPools are the copy's own values a request draws that copy.json does not hold: the ids of each
-// uuid table, the question-map sources of each clone issue (replica 0), the words of its text, and
-// the documents, handoffs, blocks, versions and repositories a document, handoff, block, version
-// or github route names (correlate). A dry plan makes its own (dryMixPools).
+// table an id hole names, by its pool name (mixIDTable.pool), the question-map sources of each
+// clone issue (replica 0), the words of its text, the documents, handoffs, blocks, versions and
+// repositories a document, handoff, block, version or github route names, and the handoffs,
+// documents of two versions and deployed repositories a read's query names (correlate). A dry plan
+// makes its own (dryMixPools).
 type mixPools struct {
 	ids     map[string][]string
 	sources map[string][]mixSourceRef
@@ -1039,15 +1366,19 @@ type mixPools struct {
 	// docs is each owner's documents, keyed by the owner the route names: an issue by its source
 	// (replica 0) key, since a replica issue holds the same slugs, or a project by its key, whose
 	// slugs already hold the replica suffix K4 gives a project document.
-	docs         map[string][]mixDoc
-	docIssues    []string            // issue source keys that hold a document
-	docProjects  []string            // project keys that hold a document
-	phases       map[string][]string // issue source key -> its handoff phases
-	phaseIssues  []string
-	blockPairs   [][2]string // (artifact id, block id) the copy holds
-	versionPairs [][2]string // (artifact id, version number) the copy holds
-	repos        [][2]string // (owner, repo) the copy holds
-	dry          bool
+	docs          map[string][]mixDoc
+	docIssues     []string            // issue source keys that hold a document
+	docProjects   []string            // project keys that hold a document
+	phases        map[string][]string // issue source key -> its handoff phases
+	phaseIssues   []string
+	handoffs      map[string][]string // issue source key -> its handoff ids
+	handoffIssues []string
+	blockPairs    [][2]string // (artifact id, block id) the copy holds
+	versionPairs  [][2]string // (artifact id, version number) the copy holds
+	changePairs   [][2]string // (artifact id, its newest version number, 2 or more) the copy holds
+	repos         [][2]string // (owner, repo) the copy holds
+	deployRepos   []string    // owner/repo of the copy's deploys
+	dry           bool
 }
 
 // mixDoc is one document of an owner: its slug and the version numbers it holds.
@@ -1056,9 +1387,23 @@ type mixDoc struct {
 	versions []string
 }
 
-// mixIDTables are the tables whose ids fill the uuid pools, in a stable order; a table's index names
-// it in a dry plan's made-up ids.
-var mixIDTables = []string{"artifacts", "comments", "asks", "messages"}
+// mixIDPools are the tables of mixUUIDTables whose rows the copy holds, each once and in a stable
+// order: the pools of the copy's own ids an id hole's rest draws from. A table's index names it in
+// a dry plan's made-up ids.
+func mixIDPools() []mixIDTable {
+	seen := map[string]bool{}
+	var out []mixIDTable
+	for _, segment := range sortedKeys(mixUUIDTables) {
+		table := mixUUIDTables[segment]
+		if how, _ := table.held(); how == "" || seen[table.pool()] {
+			continue
+		}
+		seen[table.pool()] = true
+		out = append(out, table)
+	}
+	slices.SortFunc(out, func(a, b mixIDTable) int { return cmp.Compare(a.pool(), b.pool()) })
+	return out
+}
 
 // mixSourceTables pair a question source's kind with its table: the pools loadMixPools reads and the
 // dry question source draws from.
@@ -1072,9 +1417,9 @@ var mixSourceTables = []struct{ Kind, Table string }{
 // dryMixPools are the pools of a plan that sends nothing: made-up ids, n of each table, and words.
 func dryMixPools(n int) mixPools {
 	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, dry: true}
-	for ti, table := range mixIDTables {
+	for ti, table := range mixIDPools() {
 		for i := range n {
-			p.ids[table] = append(p.ids[table], fmt.Sprintf("00000000-0000-4000-a%03d-%012d", ti, i+1))
+			p.ids[table.pool()] = append(p.ids[table.pool()], fmt.Sprintf("00000000-0000-4000-a%03d-%012d", ti, i+1))
 		}
 	}
 	for i := range 64 {
@@ -1085,13 +1430,16 @@ func dryMixPools(n int) mixPools {
 
 // correlate draws a document, handoff, block, version or repository of the copy for a route whose
 // holes name one, so its path points at an item the copy holds rather than a redacted placeholder
-// (the slug, phase, owner, repo and block holes mix-fetch cannot keep). It returns each hole's
-// value and source value, how many draws the copy could not pair (remapped), and the issue key the
-// path names; nil for a route that names no such item, which the per-hole resolvers fill.
+// (the slug, phase, owner, repo and block holes mix-fetch cannot keep), and the handoffs or the
+// versions a read's query names with the item its path names. It returns each hole's value and
+// source value, each query draw's value by its placeholder ({handoff_ids}), how many draws the
+// copy could not pair (remapped), and the issue key the path names; nil for a route that names no
+// such item, which the per-hole resolvers fill.
 func (d *mixDrawer) correlate(r *rand.Rand, e *mixEntry) (vals, srcs map[string]string, remapped int, issueKey string) {
 	s := d.s
 	holes := e.routeHoles
 	has := func(h string) bool { return slices.Contains(holes, h) }
+	query := mixReadQueries[e.Method+" "+e.Route].Query
 	switch {
 	case has("owner") && has("repo"):
 		o, p := s.drawRepo(r)
@@ -1106,8 +1454,74 @@ func (d *mixDrawer) correlate(r *rand.Rand, e *mixEntry) (vals, srcs map[string]
 	case has("number") && has("id"):
 		id, num := s.drawVersion(r)
 		return map[string]string{"id": id, "number": num}, map[string]string{"id": id, "number": num}, 0, ""
+	case strings.Contains(query, "{handoff_ids}"):
+		return d.correlateHandoffs(r, e)
+	case strings.Contains(query, "{from_version}"):
+		id, from, to := s.drawChange(r)
+		return map[string]string{"id": id, "{from_version}": from, "{to_version}": to}, map[string]string{"id": id}, 0, ""
 	}
 	return nil, nil, 0, ""
+}
+
+// mixHandoffIDsMax is the most handoff ids one read of their bodies names
+// (GET /api/v1/issues/{key}/handoffs/bodies takes 1 to 20).
+const mixHandoffIDsMax = 20
+
+// correlateHandoffs draws the issue e's key spread names and the ids of its handoffs, those of the
+// replica the key names, redrawing a key the copy holds no handoff of from the issues that hold one
+// (remapped).
+func (d *mixDrawer) correlateHandoffs(r *rand.Rand, e *mixEntry) (map[string]string, map[string]string, int, string) {
+	s := d.s
+	src := ""
+	if h := s.keyHole(e); h != nil {
+		src, _ = h.draw(r)
+	}
+	if s.pools.dry {
+		source := cmp.Or(src, s.sourceKey(r))
+		key, replica, _ := s.replicaKeyOf(source, r)
+		id := copyReplicaID(fmt.Sprintf("00000000-0000-4000-c000-%012d", 1+r.IntN(1000)), replica)
+		return map[string]string{"key": key, "{handoff_ids}": id}, map[string]string{"key": source}, 0, key
+	}
+	remapped := 0
+	ids := s.pools.handoffs[src]
+	if len(ids) == 0 {
+		if len(s.pools.handoffIssues) > 0 {
+			src = s.pools.handoffIssues[r.IntN(len(s.pools.handoffIssues))]
+			ids = s.pools.handoffs[src]
+		}
+		remapped++
+	}
+	if len(ids) == 0 {
+		return nil, nil, 0, ""
+	}
+	key, replica, _ := s.replicaKeyOf(src, r)
+	named := make([]string, 0, min(len(ids), mixHandoffIDsMax))
+	for _, id := range ids[:min(len(ids), mixHandoffIDsMax)] {
+		named = append(named, copyReplicaID(id, replica))
+	}
+	return map[string]string{"key": key, "{handoff_ids}": strings.Join(named, ",")}, map[string]string{"key": src}, remapped, key
+}
+
+// drawChange draws a document of two versions or more the copy holds and its two newest version
+// numbers, older first; a made-up document in a dry plan.
+func (s *mixSetup) drawChange(r *rand.Rand) (id, from, to string) {
+	if !s.pools.dry && len(s.pools.changePairs) > 0 {
+		p := s.pools.changePairs[r.IntN(len(s.pools.changePairs))]
+		if n, err := strconv.Atoi(p[1]); err == nil && n >= 2 {
+			return p[0], strconv.Itoa(n - 1), p[1]
+		}
+	}
+	return fmt.Sprintf("00000000-0000-4000-8002-%012d", 1+r.IntN(1000)), "1", "2"
+}
+
+// deployRepo is a repository the copy's deploys name, as owner/repo; one drawRepo draws in a dry
+// plan or a copy with no deploy.
+func (s *mixSetup) deployRepo(r *rand.Rand) string {
+	if !s.pools.dry && len(s.pools.deployRepos) > 0 {
+		return s.pools.deployRepos[r.IntN(len(s.pools.deployRepos))]
+	}
+	owner, repo := s.drawRepo(r)
+	return owner + "/" + repo
 }
 
 // keyHole is entry e's {key} hole draw, nil when it has none.
@@ -1379,7 +1793,7 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 			}
 		case resolveUUID:
 			value = src
-			if !pooled {
+			if !pooled && h.held == mixIDReplicated {
 				value = copyReplicaID(src, r.IntN(s.copy.Multiple))
 			}
 		case resolveText:
@@ -1394,7 +1808,7 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 		b.WriteString(url.PathEscape(value))
 	}
 	query := e.Query
-	if modeled := d.modeledQuery(r, e, issueKey); modeled != "" {
+	if modeled := d.modeledQuery(r, e, issueKey, cvals); modeled != "" {
 		if query != "" {
 			query += "&"
 		}
@@ -1419,45 +1833,46 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 	return req
 }
 
-// mixListQueries are the query strings of the list routes, in the shape of the baseline's routes
-// (routes-2026-10-26-1719Z.txt): {project} a project drawn by its issues, {key_ref} an issue the
-// issue read's spread draws.
-var mixListQueries = map[string]string{
-	"GET /api/v1/issues":                "project={project}",
-	"GET /api/v2/issues":                "project={project}",
-	"GET /api/v1/asks/open":             "project={project}",
-	"GET /api/v1/issues/{key}/events":   "after=0&limit=200",
-	"GET /api/v1/issues/{key}/comments": "artifact=spec",
-	"GET /api/v1/references":            "to={key_ref}",
-}
-
-// modeledQuery is the query the request line does not hold and the replay models: the
-// question-map poll's kind and id, a search's words and shape, a list route's query.
-func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string) string {
+// modeledQuery is the query the request line does not hold and the replay models: the template of
+// e's read (mixReadQueries) with each draw filled, those correlate drew beside the item the path
+// names first.
+func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, correlated map[string]string) string {
 	s := d.s
-	mount := e.Method + " " + e.Route
-	switch {
-	case e.Family == familyQuestionMap:
-		kind, id := s.questionSource(r)
-		return "kind=" + url.QueryEscape(kind) + "&id=" + url.QueryEscape(id)
-	case e.Family == familySearch && e.Method == "GET":
-		return s.searchQuery(r, e)
-	}
-	tmpl, ok := mixListQueries[mount]
-	if !ok {
+	query := mixReadQueries[e.Method+" "+e.Route].Query
+	if query == "" {
 		return ""
 	}
-	if strings.Contains(tmpl, "{project}") {
-		tmpl = strings.ReplaceAll(tmpl, "{project}", url.QueryEscape(s.project(r)))
-	}
-	if strings.Contains(tmpl, "{key_ref}") {
-		key := issueKey
-		if key == "" {
-			key = s.issueKey(r)
+	for _, name := range sortedKeys(correlated) {
+		if strings.HasPrefix(name, "{") {
+			query = strings.ReplaceAll(query, name, url.QueryEscape(correlated[name]))
 		}
-		tmpl = strings.ReplaceAll(tmpl, "{key_ref}", url.QueryEscape("dispatch://"+key))
 	}
-	return tmpl
+	key := func() string {
+		if issueKey == "" {
+			issueKey = s.issueKey(r)
+		}
+		return issueKey
+	}
+	for _, draw := range []struct {
+		name  string
+		value func() string
+	}{
+		{"{question}", func() string {
+			kind, id := s.questionSource(r)
+			return "kind=" + url.QueryEscape(kind) + "&id=" + url.QueryEscape(id)
+		}},
+		{"{search}", func() string { return s.searchQuery(r, e) }},
+		{"{project}", func() string { return url.QueryEscape(s.project(r)) }},
+		{"{key_ref}", func() string { return url.QueryEscape("dispatch://" + key()) }},
+		{"{key}", func() string { return url.QueryEscape(key()) }},
+		{"{repo}", func() string { return url.QueryEscape(s.deployRepo(r)) }},
+		{"{words}", func() string { return url.QueryEscape(s.twoWords(r)) }},
+	} {
+		if strings.Contains(query, draw.name) {
+			query = strings.ReplaceAll(query, draw.name, draw.value())
+		}
+	}
+	return query
 }
 
 // issueKey is an issue of the copy drawn by the issue read's key spread.
@@ -1498,15 +1913,20 @@ func (s *mixSetup) questionSource(r *rand.Rand) (kind, id string) {
 	return ref.Kind, copyReplicaID(ref.ID, replica)
 }
 
+// twoWords are two words of the copy's own text.
+func (s *mixSetup) twoWords(r *rand.Rand) string {
+	words := s.pools.words
+	if len(words) == 0 {
+		return "load test"
+	}
+	return words[r.IntN(len(words))] + " " + words[r.IntN(len(words))]
+}
+
 // searchQuery is a search's query: two words of the copy's own text, and the parameters that give
 // the day's search_shape in its share.
 func (s *mixSetup) searchQuery(r *rand.Rand, e *mixEntry) string {
 	route := e.source
-	words := s.pools.words
-	q := "load test"
-	if len(words) > 0 {
-		q = words[r.IntN(len(words))] + " " + words[r.IntN(len(words))]
-	}
+	q := s.twoWords(r)
 	shape := ""
 	if len(route.SearchShapes) > 0 {
 		var sum float64

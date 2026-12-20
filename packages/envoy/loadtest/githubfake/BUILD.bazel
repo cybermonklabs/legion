@@ -18,8 +18,11 @@ go_library(
 go_test(
     name = "githubfake_test",
     srcs = [
+        "apibase_test.go",
+        "credential_test.go",
         "githubfake_test.go",
         "graphql_test.go",
+        "hub_test.go",
         "sample_test.go",
         "servercode_test.go",
         "testmain_test.go",

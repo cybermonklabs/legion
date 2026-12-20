@@ -31,13 +31,14 @@ type report struct {
 	// CPU says where the database's CPU lines came from and what they judge; nil for a run whose
 	// step holds no CPU file.
 	CPU *reportCPU `json:"cpu,omitempty"`
-	// Layout, Background, Rollout and Minutes are a cluster copy's run's sections
+	// Layout, Background, Rollout, Minutes and StandIns are a cluster copy's run's sections
 	// (report_sections.go), and Sizing its sizing (sizing.go): each nil or empty for a run that
 	// wrote none, whose REPORT.md says so in the section's place.
 	Layout     *stepLayout      `json:"layout,omitempty"`
 	Background reportBackground `json:"background"`
 	Rollout    *stepRollout     `json:"rollout,omitempty"`
 	Minutes    []minuteFailures `json:"minutes,omitempty"`
+	StandIns   *stepStandIns    `json:"stand_ins,omitempty"`
 	Sizing     *reportSizing    `json:"sizing,omitempty"`
 }
 

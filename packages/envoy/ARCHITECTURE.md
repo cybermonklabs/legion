@@ -50,6 +50,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- Every event append is stamped at its commit: `events.Broker.QueueAppend` adds the event to a `store.CommitHook`, which the store's connection tracer runs once Postgres answers the transaction's `COMMIT`, so live delivery's series times an event that no writer hands to `Publish`.
+  A pool whose configuration replaces that tracer, as the test pools of `storetest.Traced`, `storetest.TracedStore` and `storetest.LinkedStore` do, stamps nothing, and so does a transaction that commits inside a pipeline.
+
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.

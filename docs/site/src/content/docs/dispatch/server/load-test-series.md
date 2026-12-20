@@ -3,9 +3,10 @@ title: The load test's series
 ---
 ## The load test's series
 
-Four series of `/metrics` serve the load test's judge (`packages/envoy/loadtest`) and production's reads of the server, under these names.
+These four series of `/metrics` serve the load test's judge (`packages/envoy/loadtest`) and production's reads of the server, under these names.
 Each latency histogram has one list of bounds, `metrics.LimitBuckets`: 0.005 to 60 s, every response-time limit among them.
 A series exists only once what it counts has happened.
+The judge also reads three series that are not among the four and not in the final lines: the delivery hub's `envoy_dispatch_delivery_view_dirty_age_seconds` and `envoy_dispatch_delivery_view_recompute_seconds`, each with bounds of its own, and the server's count of its GitHub calls, `envoy_dispatch_github_requests_total`.
 
 - `envoy_dispatch_http_request_duration_seconds{method,route,code}` is the server's time for each request a route's line is written for (`accesslog.Observer`, which the server's base context carries to every request: `accesslog.WithObserver`, set by `newHTTPServer`).
   A reply is timed from the route taking it to the end of its last write: the last `Write`, `ReadFrom` or `Flush`, or the `WriteHeader` of an answer with no body.
@@ -27,8 +28,11 @@ A series exists only once what it counts has happened.
 
 - `envoy_dispatch_live_delivery_seconds{path}` is the time from an event's commit to its delivery.
   `path` is `socket` for a fresh frame of it written to a live socket (a replayed or caught-up frame is not observed, nor is a write that failed), and `bus` for its publish acknowledged by Envoy's bus, once, after its retries.
-  The commit time is the moment the committing process's `Commit` returned, which the broker stamps (`events.Broker.Publish`).
-  The process sends each write's event ids with that time in one statement, `select pg_notify('dispatch_event_commits', …)`, at most 7,000 bytes a notification.
+  The commit time is the moment Postgres answered the committing transaction's `COMMIT`.
+  Every event append stamps it once its transaction commits (`events.Broker.QueueAppend`'s commit stamp, a `store.CommitHook`), whether or not its writer calls `Publish`.
+  A process whose broker has its timer sends the stamps queued since its last send in one statement, `select pg_notify('dispatch_event_commits', …)`.
+  A broker with no timer (the boot's owner fallback, a maintenance command) sends each transaction's stamps in one such statement on the committing connection, right after the `COMMIT`.
+  Each notification holds at most 7,000 bytes.
   Every process listens on `dispatch_event_commits` on a connection of its own from its start until its final lines (`store.listenerConnections`), and keeps each stamp an hour or 262,144 events.
   It times a delivery made before its stamp once the stamp arrives, on its own clock less the committing process's: the pods' clocks are taken to agree.
   A delivery whose stamp has not come within 60 s is observed in `+Inf`.

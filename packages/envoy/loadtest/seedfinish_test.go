@@ -27,12 +27,14 @@ import (
 
 // fakeSeedDB answers seed-finish's queries: each count query its counts in turn (the last one
 // again once they run out), the block-index table check `indexed`, the request_keys table check
-// `keyed`. ran is every statement in order.
+// `keyed`, the search-items tables check `searchItems` and the search_term_totals table check
+// `termTotals`. ran is every statement in order.
 type fakeSeedDB struct {
 	counts      map[string][]int64
 	indexed     bool
 	keyed       bool
 	searchItems bool
+	termTotals  bool
 	ran         []string
 }
 
@@ -59,6 +61,8 @@ func (db *fakeSeedDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row 
 		return fakeRow{db.keyed}
 	case sqlSearchItemsTables:
 		return fakeRow{db.searchItems}
+	case sqlSearchTermTotalsTable:
+		return fakeRow{db.termTotals}
 	}
 	if strings.HasPrefix(sql, "select to_regclass(") {
 		return fakeRow{false}
@@ -239,7 +243,7 @@ func TestSeedFinishFailsWhenTheSearchItemsFillDoesNotFinish(t *testing.T) {
 	}
 }
 
-// The existing priority-members gate and both newer projection gates share the same behavior.
+// The priority-members gate and every other projection gate share the same behavior.
 func TestSeedFinishWaitsForThePriorityMembersFillThenPasses(t *testing.T) {
 	seedFinishProjectionCompletes(t, seedProjectionFills[0])
 }
