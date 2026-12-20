@@ -552,10 +552,12 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
       continue
     -- A failure that names only work on main holds no task (`mergedFailure`, R7): the step went on as after a pass, so it
     -- is neither a rejection nor a review the wait is held for. A reviewer's verdict counts only where the report decides
-    -- (`verdictOf`), and a request for changes on GitHub decides nothing where `t`'s own work is on main, since its report
-    -- alone does; one that fails an input on main still rejoins, to read the merged head (`rowRejects`).
+    -- (`verdictOf`), and a request for changes on GitHub only where GitHub decides the step (`githubDecides`), or where it
+    -- already failed an input of this attempt before that input reached main, whose return still needs the merged head
+    -- read: a request beside a report that decided the step does not join the task again (`rowRejects`; LEGION
+    -- 2026-12-20 18:41Z).
     let merged := mergedFailure st.s t row
-    let rejected := rowRejects t row && !merged
+    let rejected := rowRejects st.s t row && !merged
     -- A rejected or stale wait rejoins an attester whose own work is on main too, as main's engine does
     -- (`workflow/attestation.go:719` at 6ad3bb3e; LEGION 2026-12-19 02:28:59Z, its 20:16Z rule for this branch): the
     -- rejoin runs its attesting step again and sends none of its merged work back, since it implements nothing. Moved
@@ -568,10 +570,10 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     if !implements t && (!joinedCurrent settled.tasks t || mayRejoinAttester st.s t && (rejected || unreported row)) then
       st := rejoinAttester st ti
       continue
-    -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge. A
+    -- A wait GitHub does not decide is not held for its review: it moves on, and its gate opens on its own merge. A
     -- person's approval waits for its reviewer's report, as the round reads it (`pullRound`): a row the rejoin cleared
     -- holds none (`rejoinedRow`; LEGION 2026-12-19 11:30:16Z).
-    if step.phase == Reviewing && !onMain t && !merged &&
+    if step.phase == Reviewing && githubDecides st.s t (attestedInputs st.s t t.«at») && !merged &&
         !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
           (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
