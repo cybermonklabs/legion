@@ -494,14 +494,18 @@ def tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) : Steppin
       if kind == ToldLinkedUndecided then linkedUndecidedWords pull head t.id else inputsRequestOnMainWords pull head t.id failed
   | none => st
 
-/-- Go's `tellRequestOnMain`: tell the reviewer of `t`, whose own work is already on main, once of a request for changes
-on GitHub its round holds, on `t`'s own pull request or a linked one (`reviewRound`'s rejection): the request decides
-nothing, and the verdict of the step's completion does (INFRA-3570 spec v135, "A review round"). Its told record is
-`tellReviewerOnce`'s, keyed as a fail's tell at the same head (`tellFailStands`). -/
+/-- Go's `tellRequestOnMain`: tell the reviewer of `t`, whose step GitHub does not decide (`t`'s own work, or every input
+its step attests, is already on main), once of a request for changes on GitHub its round holds, on `t`'s own pull request
+or a linked one (`reviewRound`'s rejection): the request decides nothing, and the verdict of the step's completion does
+(INFRA-3570 spec v135, "A review round"). Where `t`'s own work is on main the words name it; else they name the inputs on
+main the step attests (`inputsRequestOnMainWords`), with no linked-undecided words, since the report decides. Its told
+record is `tellReviewerOnce`'s, keyed as a fail's tell at the same head (`tellFailStands`). -/
 def tellRequestOnMain (st : Stepping) (t : Task) (row : Row) («at» : Core.Time) : Stepping :=
   let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
-    tellReviewerOnce st t row r.other ToldFailureOnMain fun pull head => ownRequestOnMainWords pull head t.id
+    tellReviewerOnce st t row r.other ToldFailureOnMain fun pull head =>
+      if onMain t then ownRequestOnMainWords pull head t.id
+      else inputsRequestOnMainWords pull head t.id (attestedInputs st.s t t.«at»)
   else st
 
 /-- The words of a review round of `task` at `place` that answered nothing (LEGION 2026-12-17 23:07Z), which the

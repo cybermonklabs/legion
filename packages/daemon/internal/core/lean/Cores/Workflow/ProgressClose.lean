@@ -219,13 +219,14 @@ def ApprovalNotAtHead (s : State) : Prop :=
     ¬ ((rowHere s t).decision.state = DecisionApproved ∧ (rowHere s t).decision.head = t.pullHead ∧
       ((rowHere s t).decision.person = true → (rowHere s t).commit ≠ "" ∨ (rowHere s t).record ≠ ""))
 
-/-- Off main a reviewer's row gives its step the same verdict whatever it reports, a fail or none: `verdictOf` answers
-"" for the reviewer of a task whose own work is not on main, since there its report alone decides no round (INFRA-3570
-spec v135, "A review round"). So the rejection `ApprovalNotAtHead` reads through `rowRejects` (hence `verdictOf`) holds
-of a reviewer's fail off main exactly as of a reviewer's silence: the newly-reachable fail state falls into the same
-exclusion by the predicate, not by any widening of the clause. -/
-theorem verdictOf_reviewer_offMain {t : Task} (h : onMain t = false) (v w : String) :
-    verdictOf t Reviewer v = verdictOf t Reviewer w := by
+/-- Where GitHub decides the step, a reviewer's row gives it the same verdict whatever it reports, a fail or none:
+`verdictOf` answers "" for the reviewer there, since its report alone decides no round (INFRA-3570 spec v135, "A review
+round"; LEGION 2026-12-20 18:36Z). So the rejection `ApprovalNotAtHead` reads through `rowRejects` (hence `verdictOf`)
+holds of a reviewer's fail where GitHub decides exactly as of a reviewer's silence: the newly-reachable fail state falls
+into the same exclusion by the predicate, not by any widening of the clause. -/
+theorem verdictOf_reviewer_githubDecides {s : State} {t : Task} {inputs : List String}
+    (h : githubDecides s t inputs = true) (v w : String) :
+    verdictOf s t inputs Reviewer v = verdictOf s t inputs Reviewer w := by
   simp [verdictOf, h]
 
 /-- **SHARED stall (row "Attestation-head scope").** An open passed task that neither implements nor merges, whose

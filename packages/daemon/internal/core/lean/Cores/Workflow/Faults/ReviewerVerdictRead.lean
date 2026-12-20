@@ -3,9 +3,10 @@ import Cores.Workflow.Proofs
 /-!
 # ReviewerVerdictRead: rule 14c that reads a reviewer's verdict where GitHub decides the round
 
-Since LEGION's ruling of 2026-12-20 12:42:04Z a reviewer may send a verdict on any task, and the core reads it only for a
-task whose own work is on main (`verdictOf`); elsewhere the round stays GitHub's (INFRA-3570 plan task
-p-mc-review-pass widens the read). Before the ruling a reviewer could send no verdict, and the copy refused a fail
+Since LEGION's ruling of 2026-12-20 12:42:04Z a reviewer may send a verdict on any task, and the core reads it only where
+GitHub does not decide the step (`verdictOf`, 18:36Z: the task's own work, or every input its step attests, is on main);
+elsewhere the round stays GitHub's (INFRA-3570 plan task p-mc-review-pass widens the read). Before the ruling a reviewer
+could send no verdict, and the copy refused a fail
 verdict under an approval FAILED_TASKS_NEED_REJECTION, as if the report failed the one input it attests. `verdictRead`
 is the copy's `attestationOf` with that refusal kept. On `Witness.reviewHeadGap`, `d` reviews `a`, its reviewer's row
 approved, `d`'s own work not on main; its reviewer's fail verdict naming no task is refused by the plant and by no rule
@@ -75,8 +76,8 @@ theorem namedCode_ne_rejection (s : State) (t : Task) (inputs : List String) (ro
   all_goals decide
 
 /-- Under spec v135's `GitHubDecides`, rule 14c refuses FAILED_TASKS_NEED_REJECTION only a report that names failed
-tasks: a fail verdict implies a failed input only where the task's own work is on main, where GitHub decides nothing,
-and a request for changes is no approval. So the reading `Faults/AttestNamesOnly` planted is the rule. -/
+tasks: a fail verdict implies a failed input only where GitHub does not decide the step for it, where an approval refuses
+nothing, and a request for changes is no approval. So the reading `Faults/AttestNamesOnly` planted is the rule. -/
 theorem needRejection_names (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool)
     (h : attestCode s t row entry r current late = "FAILED_TASKS_NEED_REJECTION") : r.failedTasks ≠ [] := by
   intro hF
@@ -90,10 +91,14 @@ theorem needRejection_names (s : State) (t : Task) (row : Row) (entry : Run) (r 
   split at h
   · rename_i hR
     obtain ⟨hrole, hfh, happ, hgh⟩ := hR
-    rcases hfh with hf | ⟨hfl, -⟩
+    rcases hfh with hf | ⟨hfl, hlen⟩
     · exact hf hF
-    · rcases hfl with ⟨-, hon⟩ | ⟨-, hf | ⟨hcr, -⟩⟩
-      · exact absurd hgh.1 (by rw [hon hrole]; decide)
+    · have hN : Names s t (attestedInputs s t t.«at») row r = attestedInputs s t t.«at» := by
+        unfold Names
+        rw [if_neg (fun h => h hF), if_pos ⟨hfl, hlen⟩]
+      rcases hfl with ⟨-, hng⟩ | ⟨-, ⟨hf, -⟩ | ⟨hcr, -⟩⟩
+      · rw [hN] at hgh
+        exact hng hrole hgh
       · exact hf hF
       · rw [happ] at hcr
         exact absurd hcr (by decide)

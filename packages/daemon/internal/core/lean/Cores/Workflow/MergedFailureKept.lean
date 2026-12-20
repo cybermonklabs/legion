@@ -717,15 +717,16 @@ theorem attestationOf_kept {s : State} {t : Task} {row : Row} {entry : Run} {r :
   · rfl
 
 /-- The attestation `attestationsKept` keeps of the input `id`: of `t`'s place, run `entry` and join attempt, read at
-the report's commit, `fail` where the report fails `id`, `read` for a reviewer's approval of a task whose own work is not
-on main. -/
+the report's commit, `fail` where the report fails `id`, `read` for a reviewer's approval where GitHub decides the step
+(`githubDecides`). -/
 def keptFor (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (id : String) : Attestation :=
   let fails := reportFails s t (attestedInputs s t t.«at») r.role r.verdict r.failedTasks row.decision
   let failed := (attestationReport t.id (attestedInputs s t t.«at») r.failedTasks fails).1
   { task := id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
     sourceHead := headOf (completionInputs s t t.«at»).1 id, readHead := r.commit,
     verdict := if failed.contains id then VerdictFail
-      else if r.role == Reviewer && !fails && !onMain t then VerdictRead else VerdictPass,
+      else if r.role == Reviewer && !fails && githubDecides s t (attestedInputs s t t.«at») then VerdictRead
+      else VerdictPass,
     report := r.record }
 
 theorem run_forIn_snoc {f : String → Attestation} :
