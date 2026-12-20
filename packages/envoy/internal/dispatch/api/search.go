@@ -69,11 +69,12 @@ const (
 	// found by its spec alone, and a hit at the floor (0.10) beside the weakest keyword hit
 	// there is, so meaning fills what the words miss without displacing an exact match.
 	searchMeaningWeight = 0.4
-	// searchOwnKeyLead is what q.own_key is worth: an issue whose key is the whole query leads
-	// the page, since ts_rank_cd scores its own key no higher than the title of another issue
-	// citing it (TestSearchListsAnIssueFirstForItsOwnKey). 1 is above every score the legs can
-	// reach together, (searchKeywordWeight + searchMeaningWeight) / (searchFusionK + 1), about
-	// 0.023, so the lead is absolute rather than one more term to be outweighed.
+	// searchOwnKeyLead is what q.own_key is worth: an issue the query names by key
+	// (searchOwnIssueKeys) leads the page, since ts_rank_cd scores its own key no higher than the
+	// title of another issue citing it (TestSearchListsAnIssueFirstForItsOwnKey). 1 is above every
+	// score the legs can reach together, (searchKeywordWeight + searchMeaningWeight) /
+	// (searchFusionK + 1), about 0.023, so the lead is absolute rather than one more term to be
+	// outweighed.
 	searchOwnKeyLead = 1.0
 	// searchAuthorMax bounds the author filter's value, in UTF-16 units as every other cap on
 	// this route counts: 320 is the longest address RFC 5321 allows, and an author is a person's
@@ -2727,11 +2728,14 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // stopword-only or operator-only query never pays for an embedding it would throw away. At a cut the
 // numnode round trip also reads whether any plain word gives a lexeme (stopWordsOnly), which chooses
 // the post pipeline (ranksFirstAtACut). At the present, the engine reading supplies numnode.
-// A query naming an issue by key answers it even when no lexeme matches, so the numnode check is
-// skipped: the key forms need no statement at all (searchOwnIssueKeys), and typing a key is what
-// the bar does on every keystroke. Nor does such a query need the lexeme read: the
-// plain word that holds its key's number gives a lexeme, so its words alone choose rightly. It
-// tries meaning search first when an embedder is configured. It falls back to keywords if the
+// A query that is wholly a key naming an issue answers it even when no lexeme matches, so the
+// numnode check is skipped: the key forms need no statement at all (searchOwnIssueKeys), and
+// typing a key is what the bar does on every keystroke. Nor does such a query need the lexeme
+// read: the plain word that holds its key's number gives a lexeme, so its words alone choose
+// rightly. A longer query that names keys among its words takes both reads as any query does, so
+// its key words never make a query of no lexeme answer.
+//
+// It tries meaning search first when an embedder is configured. It falls back to keywords if the
 // embedding fails, if every meaning slot stays held through an interactive search's wait for one
 // (runKeywordBusy), or if PostgreSQL times out the meaning statement and a bounded keyword read
 // finds results; at a cut the two statements share the bound (searchBoundsAtACut). An empty or
@@ -2806,13 +2810,13 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 	}
 	step := trace.start(searchStepKeys)
-	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope())
+	keys, readWords, err := s.searchOwnIssueKeys(ctx, parameters)
 	step.endWith(ctx, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	parameters.ownKeys = keys
-	if len(keys) == 0 {
+	if readWords {
 		const nodesSQL = "select numnode(websearch_to_tsquery('english', " + searchWebsearchText + "))"
 		var nodes int
 		step := trace.start(searchStepNumnode)
