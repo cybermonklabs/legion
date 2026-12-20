@@ -3932,7 +3932,8 @@ theorem afterTaken_fails (hv : Valid s r) (ha : s.attests = false) (hf : Failed 
     simp only [hfail, hfp, beq_self_eq_true, Bool.false_eq_true, ↓reduceIte, returnReason, hnr]
   · rw [show failRt s r = 0 by simp [failRt, h], afterTaken_reviewing_off hv ha hmg hl h hm,
       takenSt_off ha (by rw [stands_beq h]; decide),
-      settleRound_rejected (by exact ha) (by exact hm) (by exact RoundRules.copy_outcome hround)]
+      settleRound_rejected (by exact ha) (by exact onMain_of_githubDecidesOf hm)
+        (by exact RoundRules.copy_outcome hround)]
     simp only [returnReason, h, ↓reduceIte] <;> rfl
 
 /-- A step that stands at a phase of a step stands at a place of its line. -/
@@ -4030,7 +4031,10 @@ theorem clause8 (hv : Valid s r) (ha : s.attests = false) (hf : Failed s t r) :
   have hm := afterTaken_fails hv ha hf
   unfold Returns
   dsimp only
-  rw [returnWork_taken0 ha (target_ne hf) (by rcases hf with ⟨h | h, -⟩ <;> exact h.2.2)] at hm
+  rw [returnWork_taken0 ha (target_ne hf) (by
+    rcases hf with ⟨h | h, -⟩
+    · exact h.2.2
+    · exact onMain_of_githubDecidesOf h.2.2)] at hm
   have hLF : LeavesFor (taken0 s t r) ((taken0 s t r).s.tasks.getD (Case.index s r) default)
       (targetOf ((taken0 s t r).s.tasks.getD (Case.index s r) default) (failRt s r)) =
       LeavesFor (taken0 s t r) (Case.task s r) (target s r) := rfl
