@@ -102,6 +102,9 @@ trap 'rm -rf "$work"' EXIT
 has() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
 # count <text> <fixed string>: the lines that hold it.
 count() { grep -cF -- "$2" <<<"$1" || true; }
+# last_is <text> <prefix> <line>: true when the text's last line that starts with the prefix is the
+# line, so a leg is judged by its own call, not an earlier leg's left in the same log.
+last_is() { [ "$(grep -F -- "$2" <<<"$1" | tail -n 1)" = "$3" ] && echo true || echo false; }
 
 head_sha=0123456789abcdef0123456789abcdef01234567
 base_sha=89abcdef0123456789abcdef0123456789abcdef
@@ -256,6 +259,7 @@ case "$command" in
     printf 'omp LEGION_TEST_OMP=%s\n' "${LEGION_TEST_OMP-unset}" >> "$STUB_LOG"
     printf 'registry REGISTRY_MODE=%s REGISTRY_HEAD_SHA=%s REGISTRY_BASE_SHA=%s\n' \
       "${REGISTRY_MODE-unset}" "${REGISTRY_HEAD_SHA-unset}" "${REGISTRY_BASE_SHA-unset}" >> "$STUB_LOG"
+    printf 'migrations MIGRATIONS_LAND=%s\n' "${MIGRATIONS_LAND-unset}" >> "$STUB_LOG"
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
@@ -682,6 +686,7 @@ leg service test-arm64 1
 leg ordinary test-arm64 1
 check "pull requests check the named head against the selected base" \
   "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+check "a pull request's migrations land as one change" "$(last_is "$calls" "migrations " "migrations MIGRATIONS_LAND=whole")"
 event=merge_group
 leg ordinary test-arm64 1
 check "merge groups check each commit in the merged range" \
@@ -690,10 +695,12 @@ event=workflow_dispatch ref=refs/heads/main
 leg ordinary test-arm64 1
 check "a manual main run checks the merged range" \
   "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+check "a manual main run's migrations land entry by entry" "$(last_is "$calls" "migrations " "migrations MIGRATIONS_LAND=entries")"
 event=workflow_dispatch ref=refs/heads/feature
 leg ordinary test-arm64 1
 check "a branch dispatch checks its head" \
   "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+check "a branch dispatch's migrations land as one change" "$(last_is "$calls" "migrations " "migrations MIGRATIONS_LAND=whole")"
 # The merge bot's push of its branch takes the group route (the manifest's route): a group's merged
 # range, as a merge group's. A push of another branch, and a named job on the bot's ref, check
 # their head.
@@ -707,6 +714,7 @@ rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "the merge bot's push of $ref checks the merged range" \
   "$(has "$calls" "registry REGISTRY_MODE=merged-range REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+check "the merge bot's push's migrations land entry by entry" "$(last_is "$calls" "migrations " "migrations MIGRATIONS_LAND=entries")"
 event=push ref=refs/heads/feature
 rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
@@ -718,12 +726,18 @@ rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "a named job on the bot's ref checks its head" \
   "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+check "a named job's migrations land as one change" "$(last_is "$calls" "migrations " "migrations MIGRATIONS_LAND=whole")"
 route_to group
 ref=refs/heads/force-march/train-1
 rm -f "$temp/bazel.log"
 leg ordinary test-arm64 1
 check "the group route on the train's ref checks its head" \
   "$(has "$calls" "registry REGISTRY_MODE=head REGISTRY_HEAD_SHA=$head_sha REGISTRY_BASE_SHA=$base_sha")"
+event=workflow_dispatch
+rm -f "$temp/bazel.log"
+leg ordinary test-arm64 1
+check "the train's dispatch of its force-march ref lands its migrations entry by entry" \
+  "$(last_is "$calls" "migrations " "migrations MIGRATIONS_LAND=entries")"
 route_to pull_request
 actions=false
 printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"

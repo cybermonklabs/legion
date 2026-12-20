@@ -73,18 +73,38 @@ func Read(repository, commit, dir string) (fstest.MapFS, error) {
 // Names answers the names of the files directly in dir, a directory of repository, as commit
 // holds them, in git's order, and whether commit holds dir at all: a commit from before the
 // directory existed, or from before a set moved there, holds none, which is no error. A commit
-// the repository cannot read is an error, never a commit that holds no dir, so a mistyped commit
-// cannot read as an empty set. It reads trees alone, never a file, so it fetches no blob in a
-// partial clone: a check that reads versions from file names, as the migration order's does,
-// costs a few git calls for each commit it reads. A directory inside dir is listed by its name.
+// the repository cannot read is an error, and so is a tree on the way to dir it cannot read, never
+// a commit that holds no dir, so neither a mistyped commit nor a partial clone's failed fetch of a
+// tree can read as an empty set. A dir that commit holds as anything but a directory is an error
+// too. It reads trees alone, never a file, so it fetches no blob in a partial clone: a check that
+// reads versions from file names, as the migration order's does, costs a few git calls for each
+// commit it reads. A directory inside dir is listed by its name.
 func Names(repository, commit, dir string) ([]string, bool, error) {
-	if _, err := git(repository, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", commit+"^{tree}"); err != nil {
+	root, err := git(repository, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", commit+"^{tree}")
+	if err != nil {
 		return nil, false, fmt.Errorf("read %s: %w", commit, err)
 	}
-	if _, err := git(repository, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", commit+":"+dir); err != nil {
-		return nil, false, nil
+	tree := strings.TrimSpace(string(root))
+	if clean := path.Clean(dir); clean != "." {
+		// git rev-parse <commit>:<dir> exits 1, saying nothing, both where the commit holds no dir
+		// and where it cannot read a tree on the way, while git ls-tree prints nothing for the first
+		// and fails for the second. --full-tree reads clean from the root, as <commit>:<dir> does,
+		// wherever in the worktree repository stands; ls-tree reads a path as it is, never as a glob.
+		entry, err := git(repository, nil, "ls-tree", "-z", "--full-tree", tree, "--", clean)
+		if err != nil {
+			return nil, false, fmt.Errorf("find %s at %s: %w", dir, commit, err)
+		}
+		if len(entry) == 0 {
+			return nil, false, nil
+		}
+		meta, name, _ := strings.Cut(strings.TrimSuffix(string(entry), "\x00"), "\t")
+		fields := strings.Fields(meta) // mode, type, object id
+		if len(fields) != 3 || fields[1] != "tree" || name != clean {
+			return nil, false, fmt.Errorf("find %s at %s: git ls-tree lists %q, not the directory", dir, commit, entry)
+		}
+		tree = fields[2]
 	}
-	listing, err := git(repository, nil, "ls-tree", "-z", "--name-only", commit+":"+dir)
+	listing, err := git(repository, nil, "ls-tree", "-z", "--name-only", tree)
 	if err != nil {
 		return nil, false, fmt.Errorf("list %s at %s: %w", dir, commit, err)
 	}

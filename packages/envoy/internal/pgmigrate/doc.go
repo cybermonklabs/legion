@@ -164,12 +164,14 @@
 // git mv, run from the repository's root, that renames every migration the change adds to fresh
 // versions in their order, each rollback script beside its migration: in a timestamped set the
 // check's clock or the second after the newest landed one, in a numbered set the next numbers.
-// Where the test leg marks the run REGISTRY_MODE=merged-range (a merge group, a dispatch of main,
-// the merge bot's staging push), the command judges each first-parent entry of base..HEAD against
-// the base and the entries below it, the order they land in, so two pull requests that each sort
-// above the base's newest but land out of order against each other are refused at the later one.
-// Every other run is one change, the working tree against the base: a branch's own commits need
-// not land one by one. It reads each commit's migration names from its tree ([Named], and
+// Where the test leg marks the run MIGRATIONS_LAND=entries (the group route: a merge group, the
+// merge bot's staging push and the train's dispatch; and a dispatch of main), the command judges
+// each first-parent entry of base..HEAD against the base and every entry below it, the order they
+// land in, so two pull requests that each sort above the base's newest but land out of order
+// against each other are refused at the later one. A migration an entry deletes stays landed for
+// the entries above it, and main's migrations that a train's batch merges in are landed at the
+// base. Every other run is one change, the working tree against the base: a branch's own commits
+// need not land one by one. It reads each commit's migration names from its tree ([Named], and
 // gitfs.Names), so it fetches no blob.
 //
 // .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first

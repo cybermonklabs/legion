@@ -379,6 +379,17 @@ validate_selection() {
        [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; }; then
     export REGISTRY_MODE=merged-range
   fi
+  # The migration order check (//packages/envoy:edited_migrations) judges each first-parent commit
+  # of base..HEAD against the commits below it wherever those commits land one by one, in that
+  # order: on the group route, which ci-route.sh gives a merge group, the merge bot's staging push
+  # and the train's dispatch of a force-march/ ref, and on a dispatch of main. Every other run is
+  # one change, the tree against its base. The train's batch can merge main into itself; the order
+  # check reads main's migrations there as landed at the base, so the train needs no other shape.
+  export MIGRATIONS_LAND=whole
+  if [ "$(field route)" = group ] ||
+     { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; }; then
+    export MIGRATIONS_LAND=entries
+  fi
   if [ -n "${LEGION_BASE_SHA:-}" ]; then
     export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
   fi

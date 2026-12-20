@@ -154,8 +154,30 @@ func TestCheckOrderRenamesANumberedSetToTheNextNumbers(t *testing.T) {
 		t.Fatalf("refused %v, want the one migration below the newest", check.Refused)
 	}
 	const dir = "packages/envoy/internal/cipher/store/migrations/"
-	if want := "git mv " + dir + "0061_late.up.sql " + dir + "0064_late.up.sql"; check.Rename != want {
+	want := "git mv " + dir + "0061_late.up.sql " + dir + "0064_late.up.sql"
+	if check.Rename != want {
 		t.Errorf("rename = %q, want %q", check.Rename, want)
+	}
+	var report strings.Builder
+	check.Write(&report)
+	if line := "to fix this change, give each migration it adds a fresh number, keeping their order: " + want; !strings.Contains(report.String(), line) {
+		t.Errorf("report = %q, want it to say %q", report.String(), line)
+	}
+}
+
+// The rename is pasted into a shell, so a path with any byte but letters, digits and ._/- is one
+// single-quoted word, a quote in it included; the store directories' names need no quotes.
+func TestShellWordQuotesAPathTheShellWouldSplit(t *testing.T) {
+	t.Parallel()
+	for path, want := range map[string]string{
+		"packages/envoy/internal/dispatch/store/migrations/20261220031415_x.up.sql": "packages/envoy/internal/dispatch/store/migrations/20261220031415_x.up.sql",
+		"migrations/1_two words.up.sql":                                             "'migrations/1_two words.up.sql'",
+		"migrations/1_it's.up.sql":                                                  `'migrations/1_it'\''s.up.sql'`,
+		"migrations/1_$(true).up.sql":                                               "'migrations/1_$(true).up.sql'",
+	} {
+		if got := shellWord(path); got != want {
+			t.Errorf("shellWord(%q) = %s, want %s", path, got, want)
+		}
 	}
 }
 

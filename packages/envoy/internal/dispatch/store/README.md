@@ -15,7 +15,7 @@ Dispatch creates the table under its advisory lock so that simultaneous boots do
 **A new migration sorts above every migration landed before it.**
 The pre-merge check refuses a change that adds a migration at or below the newest landed version, naming both files and the `git mv` that gives each migration the change adds a fresh timestamp ([`pgmigrate`'s documentation](../../pgmigrate/doc.go), "Checking edits before merge").
 Without it, a database that ran the newer migration would apply the added one after it, while a fresh database applies it first, and the two could end in different schemas.
-The check judges a merged range one entry at a time, in landing order, so two pull requests that each sort above the base's newest cannot land out of order against each other.
+Where commits land one by one, in a merge group, the merge bot's staging push, the merge train and a dispatch of main, the check judges each one in landing order, so two pull requests that each sort above the base's newest cannot land out of order against each other.
 The runner still records a version that arrives below one already applied, once (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`): `20261217175329_check_states_sha256_heads` and `20261217230838_core_outage_items` sort below `20261219115016_merge_window_code_owners`, which landed first.
 Do not depend on a migration in a concurrent pull request; write a migration that needs another's effect after that migration merges.
 See [migration `0008`](migrations/0008_legacy_documents.up.sql) for why version 8 has no SQL.

@@ -33,8 +33,8 @@ type OrderCheck struct {
 	// Refused are the migrations of Added whose version does not sort above Newest's.
 	Refused []Migration
 	// Rename, where Refused holds any, is the command, run from the repository's root, that gives
-	// each migration of Added a fresh timestamp in the order Added has them: a git mv of its file,
-	// and of its rollback script where it has one, joined by &&.
+	// each migration of Added a fresh version in the order Added has them (freshVersions): a git mv
+	// of its file, and of its rollback script where it has one, joined by &&.
 	Rename string
 }
 
@@ -84,17 +84,17 @@ func CheckOrder(store, change, dir string, landed, head []Migration, fresh time.
 // landed version is a timestamp, else the numbers above newest's, each written with as many digits
 // as newest's file name gives its version.
 func freshVersions(newest Migration, fresh time.Time, count int) []string {
-	versions := make([]string, 0, count)
+	versions := make([]string, count)
 	if newest.Version < migrationid.NarrowerThanATimestamp {
 		digits, _, _ := strings.Cut(newest.Name, "_")
-		for i := 1; i <= count; i++ {
-			versions = append(versions, fmt.Sprintf("%0*d", len(digits), newest.Version+i))
+		for i := range versions {
+			versions[i] = fmt.Sprintf("%0*d", len(digits), newest.Version+1+i)
 		}
 		return versions
 	}
 	start := firstFresh(newest.Version, fresh)
-	for i := range count {
-		versions = append(versions, start.Add(time.Duration(i)*time.Second).Format(versionLayout))
+	for i := range versions {
+		versions[i] = start.Add(time.Duration(i) * time.Second).Format(versionLayout)
 	}
 	return versions
 }
@@ -113,23 +113,26 @@ func firstFresh(newest int, fresh time.Time) time.Time {
 // file and of its rollback script, each path below dir, joined by &&.
 func renameCommand(dir string, added []Migration, newest Migration, fresh time.Time) string {
 	versions := freshVersions(newest, fresh, len(added))
-	var moves []string
+	moves := make([]string, 0, 2*len(added))
 	for i, migration := range added {
-		for _, name := range []string{migration.Name, migration.DownName} {
-			if name == "" {
-				continue
-			}
-			_, rest, _ := strings.Cut(name, "_")
-			moves = append(moves, "git mv "+shellWord(path.Join(dir, name))+" "+shellWord(path.Join(dir, versions[i]+"_"+rest)))
+		moves = append(moves, move(dir, migration.Name, versions[i]))
+		if migration.DownName != "" {
+			moves = append(moves, move(dir, migration.DownName, versions[i]))
 		}
 	}
 	return strings.Join(moves, " && ")
 }
 
+// move is the git mv of the file of name below dir to the same name under version.
+func move(dir, name, version string) string {
+	_, rest, _ := strings.Cut(name, "_")
+	return "git mv " + shellWord(path.Join(dir, name)) + " " + shellWord(path.Join(dir, version+"_"+rest))
+}
+
 // shellWord is s as one word of a POSIX shell: as it is where it holds only letters, digits and
 // ._/-, else in single quotes.
 func shellWord(s string) string {
-	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-") == "" {
+	if strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-") == "" {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
@@ -140,11 +143,11 @@ func shellWord(s string) string {
 // A change that adds no migration says so.
 func (c *OrderCheck) Write(w io.Writer) {
 	prefix := "edited-migrations: " + c.Store + ": order: "
-	switch {
-	case len(c.Added) == 0:
+	if len(c.Added) == 0 {
 		_, _ = fmt.Fprintf(w, "%s%s adds no migration\n", prefix, c.Change)
 		return
-	case c.Newest.Name == "":
+	}
+	if c.Newest.Name == "" {
 		_, _ = fmt.Fprintf(w, "%s%s adds %s, and no migration landed before it: 0 refused\n", prefix, c.Change, migrationCount(len(c.Added)))
 		return
 	}
@@ -155,7 +158,11 @@ func (c *OrderCheck) Write(w io.Writer) {
 			prefix, migration.Name, migration.Version, c.Newest.Version, c.Newest.Name, c.Change, c.Newest.Name, migration.Name)
 	}
 	if c.Rename != "" {
-		_, _ = fmt.Fprintf(w, "%sto fix %s, give each migration it adds a fresh timestamp, keeping their order: %s\n", prefix, c.Change, c.Rename)
+		fresh := "timestamp"
+		if c.Newest.Version < migrationid.NarrowerThanATimestamp {
+			fresh = "number"
+		}
+		_, _ = fmt.Fprintf(w, "%sto fix %s, give each migration it adds a fresh %s, keeping their order: %s\n", prefix, c.Change, fresh, c.Rename)
 	}
 }
 

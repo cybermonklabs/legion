@@ -31,12 +31,12 @@ func dispatchDir(t *testing.T) string {
 }
 
 // orderRepository makes a repository whose base commit holds one migration of each store and
-// Dispatch's newestLanded, with no REGISTRY_MODE and no CI_COMPARISON_KIND in the environment, and
+// Dispatch's newestLanded, with no MIGRATIONS_LAND and no CI_COMPARISON_KIND in the environment, and
 // answers its root and the base's commit.
 func orderRepository(t *testing.T) (string, string) {
 	t.Helper()
 	fact(t, "", false)
-	fixtureenv.Unset(t, "REGISTRY_MODE")
+	fixtureenv.Unset(t, "MIGRATIONS_LAND")
 	files := storeFiles()
 	files[path.Join(dispatchDir(t), newestLanded)] = "create table code_owners (id int);\n"
 	root := repository(t, files)
@@ -158,12 +158,12 @@ func TestAMigrationAddedBelowTheNewestLandedOneIsRefusedWithItsRename(t *testing
 		"edited-migrations: ok")
 }
 
-// In a merged range (REGISTRY_MODE=merged-range: a merge group, a dispatch of main, the merge
-// bot's staging push), each first-parent entry is a pull request landing in that order, and each
-// is held to the newest migration of the base and of the entries below it. Two entries that each
+// In a merged range (MIGRATIONS_LAND=entries: a merge group, the merge bot's staging push, the
+// train, a dispatch of main), each first-parent entry is a pull request landing in that order, and
+// each is held to the newest migration of the base and of the entries below it. Two entries that each
 // add a migration above the base's newest, the second's below the first's, land out of order: the
 // second entry is refused, naming the first entry's migration as the newest landed before it. The
-// controls: the same two entries judged as one change (REGISTRY_MODE=head, a pull request's run)
+// controls: the same two entries judged as one change (MIGRATIONS_LAND=whole, a pull request's run)
 // pass, since both sort above the base's newest, which is why the order is judged where the
 // landing order is known; and the entries landing in the other order pass as a merged range.
 func TestAMergedRangeRefusesAnEntryThatLandsBelowAnEarlierEntrysMigration(t *testing.T) {
@@ -172,7 +172,7 @@ func TestAMergedRangeRefusesAnEntryThatLandsBelowAnEarlierEntrysMigration(t *tes
 	commitMigrations(t, root, "feat: first", first)
 	entry := commitMigrations(t, root, "feat: second", second)
 
-	t.Setenv("REGISTRY_MODE", "merged-range")
+	t.Setenv("MIGRATIONS_LAND", "entries")
 	status, output := runOrder(t, base)
 	if status != 1 {
 		t.Errorf("a merged range whose second entry lands below its first: exit %d, want 1", status)
@@ -187,7 +187,7 @@ func TestAMergedRangeRefusesAnEntryThatLandsBelowAnEarlierEntrysMigration(t *tes
 	}
 	renamedVersion(t, output, second, 20261220000002)
 
-	t.Setenv("REGISTRY_MODE", "head")
+	t.Setenv("MIGRATIONS_LAND", "whole")
 	if status, output := runOrder(t, base); status != 0 || !strings.Contains(output, "edited-migrations: dispatch: order: this change adds 2 migrations; the newest migration landed before it is "+newestLanded+": 0 refused") {
 		t.Errorf("the same range as one change: exit %d; want 0, both migrations above %s", status, newestLanded)
 	}
@@ -195,17 +195,80 @@ func TestAMergedRangeRefusesAnEntryThatLandsBelowAnEarlierEntrysMigration(t *tes
 	root, base = orderRepository(t)
 	commitMigrations(t, root, "feat: second", second)
 	commitMigrations(t, root, "feat: first", first)
-	t.Setenv("REGISTRY_MODE", "merged-range")
+	t.Setenv("MIGRATIONS_LAND", "entries")
 	if status, _ := runOrder(t, base); status != 0 {
 		t.Errorf("a merged range whose entries land in version order: exit %d, want 0", status)
 	}
+}
+
+// A migration an entry of a merged range deletes stays landed for the entries above it, since a
+// database that ran it before that entry has still run it. Here the first entry reverts the base's
+// newest migration, the second adds one below it, and the third lands the reverted one again: the
+// range's tree holds the base's set and a migration below its newest, which a database at the base
+// applies after that newest and a fresh one before it. The second entry is refused, naming the
+// reverted migration, and the third adds none. The controls: the same range judged as one change
+// is refused too; the second entry's migration above the reverted one passes; and a range that
+// reverts and relands a migration below the newest passes, as no migration was added.
+func TestAMergedRangeHoldsAnEntryToAMigrationAnEarlierEntryDeleted(t *testing.T) {
+	revert := func(root, subject, name string) {
+		t.Helper()
+		gitIn(t, root, "rm", "-q", path.Join(dispatchDir(t), name))
+		gitIn(t, root, "commit", "-q", "-m", subject)
+	}
+	reland := func(root, base, subject, name string) string {
+		t.Helper()
+		gitIn(t, root, "checkout", base, "--", path.Join(dispatchDir(t), name))
+		gitIn(t, root, "commit", "-q", "-m", subject)
+		return gitIn(t, root, "rev-parse", "HEAD")
+	}
+	const late = "20261218000000_late.up.sql"
+	root, base := orderRepository(t)
+	revert(root, "revert: merge window code owners", newestLanded)
+	entry := commitMigrations(t, root, "feat: late", late)
+	relanded := reland(root, base, "feat: merge window code owners again", newestLanded)
+
+	t.Setenv("MIGRATIONS_LAND", "entries")
+	status, output := runOrder(t, base)
+	if status != 1 {
+		t.Errorf("a merged range whose second entry lands below the migration its first entry reverts: exit %d, want 1", status)
+	}
+	change := "entry " + entry + " (feat: late)"
+	requireLines(t, output,
+		"edited-migrations: dispatch: order: "+change+" adds 1 migration; the newest migration landed before it is "+newestLanded+": 1 refused",
+		"edited-migrations: dispatch: order: REFUSED "+late+": its version 20261218000000 does not sort above 20261219115016, the version of "+newestLanded+", the newest migration landed before "+change,
+		"edited-migrations: dispatch: order: entry "+relanded+" (feat: merge window code owners again) adds no migration",
+		"edited-migrations: NOT OK")
+
+	t.Setenv("MIGRATIONS_LAND", "whole")
+	if status, output := runOrder(t, base); status != 1 || !strings.Contains(output, "edited-migrations: dispatch: order: REFUSED "+late) {
+		t.Errorf("the same range as one change: exit %d; want 1, %s refused", status, late)
+	}
+
+	root, base = orderRepository(t)
+	revert(root, "revert: merge window code owners", newestLanded)
+	commitMigrations(t, root, "feat: next", "20261220000000_next.up.sql")
+	reland(root, base, "feat: merge window code owners again", newestLanded)
+	t.Setenv("MIGRATIONS_LAND", "entries")
+	if status, _ := runOrder(t, base); status != 0 {
+		t.Errorf("a merged range whose second entry lands above the migration its first entry reverts: exit %d, want 0", status)
+	}
+
+	root, base = orderRepository(t)
+	t.Setenv("MIGRATIONS_LAND", "entries")
+	revert(root, "revert: init", "0001_init.up.sql")
+	relanded = reland(root, base, "feat: init again", "0001_init.up.sql")
+	status, output = runOrder(t, base)
+	if status != 0 {
+		t.Errorf("a merged range that reverts and relands 0001_init.up.sql: exit %d, want 0", status)
+	}
+	requireLines(t, output, "edited-migrations: dispatch: order: entry "+relanded+" (feat: init again) adds no migration")
 }
 
 // A merged range with no entry, where HEAD is the base, is the one change: the working tree's
 // edits against the base, as on any other run.
 func TestAMergedRangeWithNoEntryJudgesTheWorkingTree(t *testing.T) {
 	root, base := orderRepository(t)
-	t.Setenv("REGISTRY_MODE", "merged-range")
+	t.Setenv("MIGRATIONS_LAND", "entries")
 	const late = "20261218000000_late.up.sql"
 	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(dispatchDir(t)), late), []byte("select 1;\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -215,4 +278,92 @@ func TestAMergedRangeWithNoEntryJudgesTheWorkingTree(t *testing.T) {
 		t.Errorf("a working tree that adds a migration below %s: exit %d, want 1", newestLanded, status)
 	}
 	requireLines(t, output, "edited-migrations: dispatch: order: REFUSED "+late+": its version 20261218000000 does not sort above 20261219115016")
+}
+
+// The last entry of a merged range is judged with the working tree's edits, here in a range of one
+// entry: a migration the tree adds below the newest landed one, beside the entry's own above it, is
+// refused as the entry's. The control: the entry alone, with a clean tree, passes.
+func TestAMergedRangeJudgesItsLastEntryWithTheWorkingTree(t *testing.T) {
+	root, base := orderRepository(t)
+	t.Setenv("MIGRATIONS_LAND", "entries")
+	const next, late = "20261220000000_next.up.sql", "20261218000000_late.up.sql"
+	entry := commitMigrations(t, root, "feat: next", next)
+	if status, output := runOrder(t, base); status != 0 || !strings.Contains(output, "edited-migrations: dispatch: order: entry "+entry+" (feat: next) adds 1 migration") {
+		t.Errorf("a merged range of one entry above %s: exit %d; want 0, the entry adding 1 migration", newestLanded, status)
+	}
+	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(dispatchDir(t)), late), []byte("select 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status, output := runOrder(t, base)
+	if status != 1 {
+		t.Errorf("a working tree that adds a migration below %s to the range's one entry: exit %d, want 1", newestLanded, status)
+	}
+	change := "entry " + entry + " (feat: next)"
+	requireLines(t, output,
+		"edited-migrations: dispatch: order: "+change+" adds 2 migrations; the newest migration landed before it is "+newestLanded+": 1 refused",
+		"edited-migrations: dispatch: order: REFUSED "+late+": its version 20261218000000 does not sort above 20261219115016, the version of "+newestLanded+", the newest migration landed before "+change)
+}
+
+// A train lands its members one by one in the order its force-march/ branch merges them, and its
+// run passes MIGRATIONS_LAND=entries with main's tip as the base. The batch here forks from an
+// older main, merges pr-a, merges main's tip (which landed a migration of its own meanwhile), then
+// merges pr-b; pr-a and pr-b each add a migration above main's newest, pr-b's below pr-a's. pr-b's
+// entry is refused, naming pr-a's migration; main's own migration, landed at the base, is no
+// entry's, so the merge of main adds none. The controls: the same batch judged as one change
+// (MIGRATIONS_LAND=whole) passes, since both sort above main's newest, and a batch that merges the
+// two in version order passes as entries.
+func TestATrainRefusesAMemberThatLandsBelowAnEarlierMembersMigration(t *testing.T) {
+	const first, second, mainNewer = "20261220000002_first.up.sql", "20261220000001_second.up.sql", "20261219120000_main_newer.up.sql"
+	batch := func(order ...string) (string, string, string) {
+		root, fork := orderRepository(t)
+		for _, member := range []struct{ branch, name string }{{"pr-a", first}, {"pr-b", second}} {
+			gitIn(t, root, "checkout", "-q", "-b", member.branch, fork)
+			commitMigrations(t, root, "feat: "+member.branch, member.name)
+		}
+		gitIn(t, root, "checkout", "-q", "main")
+		tip := commitMigrations(t, root, "feat: main newer", mainNewer)
+		gitIn(t, root, "checkout", "-q", "-b", "force-march/train-1", fork)
+		gitIn(t, root, "merge", "-q", "--no-ff", "-m", "Merge "+order[0], order[0])
+		gitIn(t, root, "merge", "-q", "--no-ff", "-m", "Merge main into the batch", "main")
+		gitIn(t, root, "merge", "-q", "--no-ff", "-m", "Merge "+order[1], order[1])
+		return root, tip, gitIn(t, root, "rev-parse", "HEAD")
+	}
+
+	_, tip, last := batch("pr-a", "pr-b")
+	t.Setenv("MIGRATIONS_LAND", "entries")
+	status, output := runOrder(t, tip)
+	if status != 1 {
+		t.Errorf("a train whose second member lands below its first: exit %d, want 1", status)
+	}
+	change := "entry " + last + " (Merge pr-b)"
+	requireLines(t, output,
+		"edited-migrations: dispatch: order: REFUSED "+second+": its version 20261220000001 does not sort above 20261220000002, the version of "+first+", the newest migration landed before "+change,
+		" (Merge main into the batch) adds no migration",
+		"edited-migrations: NOT OK")
+	for _, landed := range []string{first, mainNewer} {
+		if strings.Contains(output, "REFUSED "+landed) {
+			t.Errorf("%s is refused, though it lands above everything before it", landed)
+		}
+	}
+	t.Setenv("MIGRATIONS_LAND", "whole")
+	if status, _ := runOrder(t, tip); status != 0 {
+		t.Errorf("the same train as one change: exit %d; want 0, both migrations above %s", status, mainNewer)
+	}
+
+	_, tip, _ = batch("pr-b", "pr-a")
+	t.Setenv("MIGRATIONS_LAND", "entries")
+	if status, _ := runOrder(t, tip); status != 0 {
+		t.Errorf("a train whose members land in version order: exit %d, want 0", status)
+	}
+}
+
+// A MIGRATIONS_LAND the command does not know stops it before it judges anything, so a misspelt
+// mode cannot pass a train as one change.
+func TestAnUnknownLandingModeStopsTheCheck(t *testing.T) {
+	_, base := orderRepository(t)
+	t.Setenv("MIGRATIONS_LAND", "merged-range")
+	status, output := runOrder(t, base)
+	if status != 2 || !strings.Contains(output, `edited-migrations: MIGRATIONS_LAND is "merged-range"`) {
+		t.Errorf("MIGRATIONS_LAND=merged-range: exit %d; want 2, naming the value", status)
+	}
 }

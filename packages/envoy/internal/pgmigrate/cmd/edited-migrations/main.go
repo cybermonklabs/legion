@@ -25,14 +25,15 @@
 // orders. The refusal names the newest landed migration, the added one, and the git mv that gives
 // each migration the change adds a fresh version, keeping their order.
 //
-// Where the run checks a merged range, which the test leg marks with REGISTRY_MODE=merged-range
-// (a merge group, a dispatch of main, the merge bot's staging push: .github/scripts/ci-leg.sh),
-// the order rule judges each first-parent entry of base..HEAD on its own, against the base and
-// every entry below it, which is the order they land in: two pull requests that each sort above
-// the base's newest but land out of order against each other pass alone and are refused there.
-// Every other run (a pull request's merge commit, a branch dispatch, a person's run) is one
-// change, the working tree against the base. The order rule reads file names alone, through
-// git ls-tree, so it fetches no blob of a commit.
+// Where the run's commits land one by one, which the test leg marks with MIGRATIONS_LAND=entries
+// (a merge group, the merge bot's staging push and the train's dispatch, all on the group route,
+// and a dispatch of main: .github/scripts/ci-leg.sh), the order rule judges each first-parent
+// entry of base..HEAD on its own, against the base and every entry below it, which is the order
+// they land in: two pull requests that each sort above the base's newest but land out of order
+// against each other pass alone and are refused there. With MIGRATIONS_LAND=whole or unset (a pull
+// request's merge commit, a branch dispatch, a person's run) the run is one change, the working
+// tree against the base; any other value exits 2, so a misspelt mode cannot read as one change.
+// The order rule reads file names alone, through git ls-tree, so it fetches no blob of a commit.
 //
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
 //	CI_COMPARISON_KIND=none ./edited-migrations
@@ -130,7 +131,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "edited-migrations: no base: nothing compared")
 		return 0
 	}
-	steps, err := orderSteps(repository, *base, os.Getenv("REGISTRY_MODE") == "merged-range")
+	land := os.Getenv("MIGRATIONS_LAND")
+	if land != "" && land != "whole" && land != "entries" {
+		fmt.Fprintf(stderr, "edited-migrations: MIGRATIONS_LAND is %q: a run whose commits land one by one passes entries, and any other run whole or nothing\n", land)
+		return 2
+	}
+	steps, err := orderSteps(repository, *base, land == "entries")
 	if err != nil {
 		fmt.Fprintf(stderr, "edited-migrations: %v\n", err)
 		return 2
@@ -166,7 +172,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				failed = true
 			}
 		}
-		orders, err := checkOrder(repository, store.name, store.dir, store.former, steps, head, fresh)
+		orders, err := checkOrder(repository, *base, store.name, store.dir, store.former, steps, head, fresh)
 		if err != nil {
 			fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
 			return 2
@@ -189,70 +195,92 @@ func run(args []string, stdout, stderr io.Writer) int {
 // now is the check's clock, which the fresh versions an order refusal offers read.
 var now = time.Now
 
-// orderStep is one change the order rule judges: the revision below it, its own ("" for the
-// working tree), and its name in the check's lines.
+// orderStep is one change the order rule judges: its revision ("" for the working tree) and its
+// name in the check's lines.
 type orderStep struct {
-	before, after, change string
+	after, change string
 }
 
 // orderSteps lists the changes the order rule judges. Unless the run checks a merged range
 // (split), that is one change, the working tree against base: a pull request's merge commit, or a
 // branch whose own commits need not land one by one, since a branch can add a migration in one
 // commit and rename it in the next, or merge a main that landed one. A run that splits lists the
-// entries of base..HEAD along the first parent, oldest first, each against the one below it and
-// the last with the working tree's edits: each entry is one pull request's commit, and they land
-// in that order. A merged range with no entry, where HEAD is base, is the one change too.
+// entries of base..HEAD along the first parent, oldest first, the last with the working tree's
+// edits: each entry is one pull request's commit, and they land in that order. A merged range with
+// no entry, where HEAD is base, is the one change too. The entries and their subjects come from
+// rev-list, which no log.showSignature setting writes a signature's lines into.
 func orderSteps(repository, base string, split bool) ([]orderStep, error) {
-	whole := []orderStep{{before: base, change: "this change"}}
+	whole := []orderStep{{change: "this change"}}
 	if !split {
 		return whole, nil
 	}
-	out, err := git("-C", repository, "rev-list", "--first-parent", "--reverse", "--end-of-options", base+"..HEAD")
+	out, err := git("-C", repository, "rev-list", "--first-parent", "--reverse", "--no-commit-header", "--format=%H %s", "--end-of-options", base+"..HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("list the entries of %s..HEAD: %w", base, err)
 	}
-	entries := strings.Fields(string(out))
-	if len(entries) == 0 {
+	if len(out) == 0 {
 		return whole, nil
 	}
+	entries := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 	steps := make([]orderStep, 0, len(entries))
-	before := base
 	for i, entry := range entries {
-		subject, err := git("-C", repository, "log", "-1", "--format=%s", entry)
-		if err != nil {
-			return nil, fmt.Errorf("read the subject of %s: %w", entry, err)
-		}
-		after := entry
+		commit, subject, _ := strings.Cut(entry, " ")
+		after := commit
 		if i == len(entries)-1 {
 			after = ""
 		}
-		steps = append(steps, orderStep{before: before, after: after, change: "entry " + entry + " (" + strings.TrimSpace(string(subject)) + ")"})
-		before = entry
+		steps = append(steps, orderStep{after: after, change: "entry " + commit + " (" + strings.TrimSpace(subject) + ")"})
 	}
 	return steps, nil
 }
 
-// checkOrder holds each of steps to the order rule (pgmigrate.CheckOrder) for the store of dir:
-// the first against the set the base holds, each later one against the set the step below it
-// lands, and the working tree's step against head, this tree's set. A commit's set is read from
-// its listing alone (listed).
-func checkOrder(repository, store, dir, former string, steps []orderStep, head []pgmigrate.Migration, fresh time.Time) ([]*pgmigrate.OrderCheck, error) {
-	landed, err := listed(repository, steps[0].before, dir, former)
+// checkOrder holds each of steps to the order rule (pgmigrate.CheckOrder) for the store of dir,
+// against every migration base and the steps below it hold: one a step below deletes stays
+// landed, since a database that ran it before that step has still run it. The working tree's step
+// lands head, this tree's set. A commit's set is read from its listing alone (listed).
+func checkOrder(repository, base, store, dir, former string, steps []orderStep, head []pgmigrate.Migration, fresh time.Time) ([]*pgmigrate.OrderCheck, error) {
+	landed, err := listed(repository, base, dir, former)
 	if err != nil {
 		return nil, err
 	}
 	checks := make([]*pgmigrate.OrderCheck, 0, len(steps))
-	for _, step := range steps {
-		set := head
+	var set []pgmigrate.Migration
+	for i, step := range steps {
+		if i > 0 {
+			landed = land(landed, set)
+		}
+		set = head
 		if step.after != "" {
 			if set, err = listed(repository, step.after, dir, former); err != nil {
 				return nil, err
 			}
 		}
 		checks = append(checks, pgmigrate.CheckOrder(store, step.change, dir, landed, set, fresh))
-		landed = set
 	}
 	return checks, nil
+}
+
+// land is every migration of landed and of set, each given in version order, in version order: a
+// version both hold keeps landed's migration, the file that landed it first.
+func land(landed, set []pgmigrate.Migration) []pgmigrate.Migration {
+	merged := make([]pgmigrate.Migration, 0, len(landed)+len(set))
+	i, j := 0, 0
+	for i < len(landed) && j < len(set) {
+		switch {
+		case landed[i].Version < set[j].Version:
+			merged = append(merged, landed[i])
+			i++
+		case set[j].Version < landed[i].Version:
+			merged = append(merged, set[j])
+			j++
+		default:
+			merged = append(merged, landed[i])
+			i++
+			j++
+		}
+	}
+	merged = append(merged, landed[i:]...)
+	return append(merged, set[j:]...)
 }
 
 // listed is the forward migrations of dir as rev holds them, or of former where rev holds the set

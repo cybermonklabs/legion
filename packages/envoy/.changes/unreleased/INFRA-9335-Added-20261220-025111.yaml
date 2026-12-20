@@ -1,5 +1,5 @@
 kind: Added
-body: The edited-migrations check refuses a change that adds a migration whose version does not sort above every migration landed before it, in Dispatch's, the broker's and the event store's sets, naming the newest landed file and the added one and printing the git mv that gives each added migration a fresh version in its order. In a merge group, a dispatch of main and the merge bot's staging push it judges each first-parent entry against the entries below it, so two pull requests that land out of order against each other are refused at the later one.
+body: The edited-migrations check refuses a change that adds a migration whose version does not sort above every migration landed before it, in Dispatch's, the broker's and the event store's sets, naming the newest landed file and the added one and printing the git mv that gives each added migration a fresh version in its order. In a merge group, the merge bot's staging push, the merge train and a dispatch of main, which a test leg marks with MIGRATIONS_LAND=entries, it judges each first-parent entry against the base and the entries below it, so two pull requests that land out of order against each other are refused at the later one.
 time: 2026-12-20T02:51:11.694895380Z
 custom:
     Issue: INFRA-9335
