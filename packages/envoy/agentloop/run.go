@@ -288,7 +288,8 @@ func finalOutput(final json.RawMessage) (*finalPartials, error) {
 // callSpec is what a Run and a Call each make their model calls of: the model, the conversation,
 // the schema the reply is read against, the bounds of one call, the callbacks that hear of the
 // stream, and the plumbing. A Call leaves onPartial and onStep nil, and sets blocks, which keeps
-// each Anthropic call's content blocks as its output items (Step.Native).
+// each Anthropic call's content blocks as its output items (Step.Native), and places where it has
+// tool changes to place (caller.at).
 type callSpec struct {
 	model          Model
 	system         string
@@ -307,6 +308,7 @@ type callSpec struct {
 	clock          Clock
 	base           http.RoundTripper
 	blocks         bool
+	places         bool
 }
 
 // caller is what one Run or one Call holds across the stream of its model calls: what it calls
@@ -322,7 +324,8 @@ type caller struct {
 	// history converted to; afterHistory finds where they end in a step's messages, and the
 	// marks a step moves are the ones after them. at is the index in messages of each message of
 	// the history followed by the input, -1 for one that converted to no part, which is where a
-	// Call places its tool changes. clock is what every wait runs on.
+	// Call places its tool changes, and nil for a caller that places none (callSpec.places).
+	// clock is what every wait runs on.
 	transport *modelTransport
 	model     provider.LanguageModel
 	opts      []aisdk.StreamOption
@@ -375,19 +378,23 @@ type caller struct {
 // model call is made.
 func newCaller(spec callSpec) (*caller, error) {
 	kind := spec.model.Endpoint.Kind
-	history, historyAt, err := toProvider(spec.history, kind)
+	history, historyAt, err := toProvider(spec.history, kind, spec.places)
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: the request's history: %w", err)
 	}
-	input, inputAt, err := toProvider(spec.input, kind)
+	input, inputAt, err := toProvider(spec.input, kind, spec.places)
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: the request's input: %w", err)
 	}
 	messages := append(history, input...)
-	for i, at := range inputAt {
-		if at >= 0 {
-			inputAt[i] = at + len(history)
+	var at []int
+	if spec.places {
+		for i, p := range inputAt {
+			if p >= 0 {
+				inputAt[i] = p + len(history)
+			}
 		}
+		at = append(historyAt, inputAt...)
 	}
 
 	// Every wait is on one clock: the time bound, which the caller arms, and the transport's one
@@ -415,7 +422,7 @@ func newCaller(spec callSpec) (*caller, error) {
 	c := &caller{
 		kind: kind, raw: readsRawChunks(kind) || blocks, blocks: blocks,
 		transport: transport, model: model, messages: messages, history: len(history), clock: clk,
-		at:    append(historyAt, inputAt...),
+		at:    at,
 		price: spec.model.Price, replyLimit: spec.replyLimit,
 		onText: spec.onText, onPartial: spec.onPartial, onStep: spec.onStep,
 	}

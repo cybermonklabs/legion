@@ -141,6 +141,7 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 		noCache: req.NoCache, final: req.Final, outputTokens: req.OutputTokens, time: req.Time,
 		streamLimit: req.StreamLimit, replyLimit: req.ReplyLimit,
 		onText: req.OnText, onWait: req.OnWait, log: req.Log, clock: req.Clock, base: req.base, blocks: true,
+		places: len(plan.systems) > 0,
 	})
 	if err != nil {
 		return CallResult{}, err

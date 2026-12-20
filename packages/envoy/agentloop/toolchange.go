@@ -302,10 +302,10 @@ func (w toolRewrite) betas(h http.Header) (string, error) {
 	sent := false
 	for _, value := range h.Values("anthropic-beta") {
 		for _, beta := range strings.Split(value, ",") {
-			switch beta {
+			switch beta = strings.TrimSpace(beta); beta {
 			case sdkToolChangesBeta:
 				sent = true
-			case sdkSystemMessageBeta, InlineToolsBeta:
+			case "", sdkSystemMessageBeta, InlineToolsBeta:
 			default:
 				betas = append(betas, beta)
 			}

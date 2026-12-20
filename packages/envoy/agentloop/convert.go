@@ -13,12 +13,15 @@ import (
 // each block as the caller handed it over: Anthropic thinking with its signature and its
 // redacted payload as they came, an OpenAI reasoning item with its id and encrypted content byte
 // for byte, text, tool calls, tool results and images. A message that converts to no part at all
-// is left out, as is a block the protocol cannot be given back; at is where each message went
-// among the provider messages, -1 for one left out. An error names the message by its one-based
-// position and what it could not convert, and is a run the caller cannot make.
-func toProvider(messages []Message, kind Kind) (out []provider.Message, at []int, err error) {
+// is left out, as is a block the protocol cannot be given back. Where place is set, at is where
+// each message went among the provider messages, -1 for one left out; else it is nil. An error
+// names the message by its one-based position and what it could not convert, and is a run the
+// caller cannot make.
+func toProvider(messages []Message, kind Kind, place bool) (out []provider.Message, at []int, err error) {
 	out = make([]provider.Message, 0, len(messages))
-	at = make([]int, len(messages))
+	if place {
+		at = make([]int, len(messages))
+	}
 	for i, m := range messages {
 		var parts []provider.ContentPart
 		var build func(...provider.ContentPart) provider.Message
@@ -38,9 +41,13 @@ func toProvider(messages []Message, kind Kind) (out []provider.Message, at []int
 		if err != nil {
 			return nil, nil, fmt.Errorf("message %d: %w", i+1, err)
 		}
-		at[i] = -1
+		if place {
+			at[i] = -1
+		}
 		if len(parts) > 0 {
-			at[i] = len(out)
+			if place {
+				at[i] = len(out)
+			}
 			out = append(out, build(parts...))
 		}
 	}

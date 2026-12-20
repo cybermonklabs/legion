@@ -627,6 +627,8 @@ func TestToolChangeBetas(t *testing.T) {
 			want: "structured-outputs-2025-11-13,inline-tools-2026-09-15"},
 		{name: "in two header lines", values: []string{"mid-conversation-tool-changes-2026-07-01", "files-api-2025-04-14"},
 			want: "files-api-2025-04-14,inline-tools-2026-09-15"},
+		{name: "with spaces", values: []string{" files-api-2025-04-14 , mid-conversation-system-2026-04-07, mid-conversation-tool-changes-2026-07-01 ,"},
+			want: "files-api-2025-04-14,inline-tools-2026-09-15"},
 		{name: "no tool changes sent", values: []string{"structured-outputs-2025-11-13,mid-conversation-system-2026-04-07"}},
 	} {
 		h := http.Header{}
