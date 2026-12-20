@@ -359,6 +359,9 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, opts AppendOpts
 	if err != nil || found {
 		return first, found, err
 	}
+	if h.state == StateEnded {
+		return 0, false, ErrEnded
+	}
 	busy := h.openTurn > 0 || len(h.pendingWake) > 0
 	if opts.IfIdle && busy {
 		return 0, false, ErrBusy
