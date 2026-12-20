@@ -1,8 +1,9 @@
 package api
 
 // capability_judge.go judges one step of a capability check: a binding the call takes, judged on
-// the check's read-only transaction by the predicates the call's own layers run, in the order a
-// request meets them (routeLayers), and then by its route's judge, which runs the handler's rules.
+// the check's read-only transaction by the judges of the layers the call meets, in the order a
+// request meets them (routeLayerTable), and then by its route's judge, which runs the handler's
+// rules.
 
 import (
 	"context"
@@ -151,15 +152,16 @@ func (s *server) stepTargetsReadable(ctx context.Context, q queryer, caller rule
 	return err
 }
 
-// judgeStep judges planned for caller on q, the check's read-only transaction: the predicates of
-// the layers routeLayers wraps the route's handler in, in the order a request meets them and under
-// the same conditions on the route's fields, then the read of the path's targets, where the
-// handler's first read stands (the judge's own, for a route of targetsReadByJudge), then judge.
-// The first refusal is the step's denial, with the code and message the call answers, in the
-// version of r, the capability request (handlerRefusalOf); a refusal of the call's body is at-call
-// INPUT_REFUSED, and a target the call would answer as not found, or that the caller cannot read,
-// at-call TARGET_NOT_READABLE. A refusal of 500 or more is no verdict but the check's own failure,
-// and so is a judge that answers both a rule at call and an error.
+// judgeStep judges planned for caller on q, the check's read-only transaction: the judge of each
+// row of routeLayerTable that applies to the route, in the table's order, which is the order a
+// request meets the layers routeLayers wraps the route's handler in from the same rows, then judge.
+// The innermost row's judge reads the path's targets where the handler's first read stands (the
+// judge's own, for a route of targetsReadByJudge). The first refusal is the step's denial, with
+// the code and message the call answers, in the version of r, the capability request
+// (handlerRefusalOf); a refusal of the call's body is at-call INPUT_REFUSED, and a target the call
+// would answer as not found, or that the caller cannot read, at-call TARGET_NOT_READABLE. A
+// refusal of 500 or more is no verdict but the check's own failure, and so is a judge that answers
+// both a rule at call and an error.
 func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, caller ruleCaller, planned plannedStep, judge capabilityJudge) (verdict stepVerdict, err error) {
 	defer func() {
 		if err == nil && !verdict.stated {
@@ -187,98 +189,22 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 		}
 		return inputRefusedStep(refusal, input), nil
 	}
-	if err := limitedTokenRefusal(caller.credential, limitedTokenFactsOf(route), s.limitedTokenMessages()); err != nil {
-		return refused(err)
-	}
-	if len(route.OAuthScopes) > 0 {
-		if err := routeScopeRefusal(caller.credential, route.OAuthScopes); err != nil {
-			return refused(err)
+	for _, layer := range routeLayerTable {
+		if !layer.applies(route) {
+			continue
 		}
-	}
-	readable, err := s.resolveStepPrefixes(ctx, q, caller, &step)
-	if err != nil {
-		return refused(err)
-	}
-	if !readable {
-		return unreadableTargetStep(), nil
-	}
-	if route.Method != http.MethodGet {
-		if err := signInRefusal(caller.actor, caller.broker); err != nil {
-			return refused(err)
-		}
-		if err := sessionScopeRefusal(caller.session, route, step.path); err != nil {
-			return refused(err)
-		}
-		if err := s.projectScopeRefusal(ctx, q, caller.project, caller.credential, caller.readsProjects, route, step.path); err != nil {
-			return refused(err)
-		}
-	}
-	if route.decoded() {
-		step.decoded = &v2Request{}
-		switch route.Body.Kind {
-		case bodyJSON, bodyStateUnion, bodyKindUnion:
-			if caller.delegated() && route.Delegation != "" {
-				// The delegation's layer reads and decodes a delegated write's body itself, before
-				// the body layer, which then reads nothing (gateDelegatedWrite, readV2Body).
-				decoded, delivery, decodeErr, err := s.delegatedWriteRefusal(ctx, q, caller.project, caller.actor.ID, route, step.path, planned.body)
-				switch {
-				case decodeErr != nil:
-					return inputRefused(decodeErr)
-				case err != nil:
-					return refused(err)
-				case delivery != nil:
-					return atCallStep(ruleAtCallOf(apicode.DelegationOnlyToken,
-						"the delivery names another session, and only the Envoy listener says whether this subject holds the message's role or replaced that session", delegatedReplierRefusal)), nil
-				}
-				step.decoded = decoded
-			} else {
-				decoded, err := decodeV2Body(route, step.path, planned.body)
-				if err != nil {
-					return inputRefused(err)
-				}
-				step.decoded = decoded
-			}
-		}
-		if err := credentialCreationStateRefusal(caller.credential, route, step.decoded); err != nil {
-			return refused(err)
-		}
-		if err := approveOnlyStateRefusal(caller.credential, route, step.decoded); err != nil {
-			return refused(err)
-		}
-		if err := authorityRefusal(caller.credential, caller.session, route, step.path, step.decoded); err != nil {
-			return refused(err)
-		}
-	}
-	if route.RefusesClosedOwner {
-		readable, err := s.closedOwnerRefusal(ctx, q, caller.readsProjects, route, step.path)
-		if err != nil {
-			return refused(err)
-		}
-		if !readable {
-			return unreadableTargetStep(), nil
-		}
-	}
-	if keyedMethod(*route) {
-		// The going call sends no Idempotency-Key (GoingCaller.Do), so the step is judged as the
-		// unkeyed request it is.
-		if err := s.approveOnlyAskAnswerRefusal(ctx, q, caller.credential, false, route, step.path); err != nil {
-			return refused(err)
-		}
-	}
-	if route.decoded() && route.Body.Kind == bodyUpload {
-		decoded, err := decodeV2Body(route, step.path, planned.body)
-		if err != nil {
-			return inputRefused(err)
-		}
-		step.decoded = decoded
-	}
-	if !targetsReadByJudge[route.Method+" "+route.Pattern] {
-		readable, err = s.readStepTargets(ctx, q, caller, step)
-		if err != nil {
+		judged, err := layer.judge(s, ctx, q, caller, &step, planned.body)
+		switch {
+		case err != nil:
 			return stepVerdict{}, err
-		}
-		if !readable {
+		case judged.refusal != nil:
+			return refused(judged.refusal)
+		case judged.inputRefusal != nil:
+			return inputRefused(judged.inputRefusal)
+		case judged.unreadable:
 			return unreadableTargetStep(), nil
+		case judged.atCall != nil:
+			return atCallStep(judged.atCall), nil
 		}
 	}
 	atCall, err := judge(s, ctx, q, caller, step)

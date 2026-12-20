@@ -2143,7 +2143,8 @@ walk api.decodeV2Body	api.dependencyFaultFirst 400 INVALID_JSON	1
 walk api.decodeV2Body	api.unstorableText 400 INVALID_UTF8	1
 walk api.decodeV2Body	api.unstorableText 400 NUL_CHARACTER	1
 walk api.decodeV2Body	caller api.server.delegatedWriteRefusal	1
-walk api.decodeV2Body	caller api.server.judgeStep	2
+walk api.decodeV2Body	caller api.server.judgeV2Body	1
+walk api.decodeV2Body	caller api.server.judgeV2Upload	1
 walk api.decodeV2Body	caller api.v2Decoder.readJSON	1
 walk api.displayTreeReader.storeOf	caller api.displayTreeReader.resolve	1
 walk api.drainingWriter.begin	api.drainingWriter.begin a code it cannot read	1
@@ -2332,7 +2333,7 @@ walk api.server.queueIssueComment	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LAR
 walk api.server.queueIssueComment	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 walk api.server.readThroughPullRequests	caller api.server.recordCheckResultFrom	1
 walk api.server.refuseChangedLogin	a function literal in api.server.refuseChangedLogin 409 LOGIN_CHANGED	1
-walk api.server.refuseChangedLogin	caller api.server.routeLayers	1
+walk api.server.refuseChangedLogin	caller api.server.refuseChangedLoginLayer	1
 walk api.server.storeDisplayTreesIn	caller api.server.storeBodyDisplayTrees	1
 walk api.server.storeDisplayTreesIn	caller api.server.storeDisplayTrees	1
 walk api.server.storeDisplayTreesIn	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
@@ -2342,7 +2343,7 @@ walk api.server.storeEventDisplayTrees	pmdoc.elementCount.tooMany 413 REQUEST_TO
 walk api.server.storeEventDisplayTrees	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 walk api.server.withinGoingRun	api.requestKeyHeader 400 KEY_INVALID	1
 walk api.server.withinGoingRun	api.writeGoingRequestNotFound 404 GOING_REQUEST_NOT_FOUND	1
-walk api.server.withinGoingRun	caller api.server.routeLayers	1
+walk api.server.withinGoingRun	caller api.server.withinGoingRunLayer	1
 walk api.storedMarkdown	caller api.server.readDuplicateCandidates	1
 walk api.storedMarkdown	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.storedMarkdown	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2

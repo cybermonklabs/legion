@@ -13,15 +13,15 @@ import (
 // ends while its route's handler still runs (reportsContextEnd).
 const contextEndLine = "dispatch: test hook: a request's context ended while its handler ran"
 
-// routeOwnHandler is route's handler as routeLayers puts every layer around it: under
-// Deps.TestHooksEnabled, the handler that reports its context's end (reportsContextEnd), and on
-// every other server route.Handler itself, so a server without test hooks serves the handler as
-// it is.
-func (s *server) routeOwnHandler(route apiRoute) http.HandlerFunc {
+// reportsContextEndLayer is routeLayerTable's innermost row, just around the route's own handler:
+// under Deps.TestHooksEnabled, next as the handler that reports its context's end
+// (reportsContextEnd), and on every other server next itself, so a server without test hooks
+// serves the handler as it is.
+func (s *server) reportsContextEndLayer(_ apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if s.deps.TestHooksEnabled {
-		return s.reportsContextEnd(route.Handler)
+		return s.reportsContextEnd(next)
 	}
-	return route.Handler
+	return next
 }
 
 // reportsContextEnd is handler, which writes contextEndLine, with the request's method, path and
